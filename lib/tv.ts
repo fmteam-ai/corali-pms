@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import { db } from "@/lib/db";
+import { enrollOnSetup } from "../scripts/tv-identity.mjs";
 import { cronWatchdog } from "@/lib/alerts";
 import { env } from "@/lib/env";
 import { translatedText } from "@/lib/public-rate";
@@ -48,17 +49,34 @@ export async function listScreens(ownerId: string): Promise<TvScreenRow[]> {
 export const SETUP_CODE_MS = 30 * 60_000;
 export const setupCodeHash = (code: string) => createHash("sha256").update(`corali-tv-setup:${code}`).digest("hex");
 
-/** Exchange a setup code for the room's screen link (and use the code up). Null when unknown, expired or inactive. */
-export async function redeemSetupCode(code: string): Promise<{ url: string; roomCode: string } | null> {
+/**
+ * Exchange a setup code for the room's screen link (and use the code up). Null when unknown, expired or inactive.
+ * v206: the code is also the staff authorisation to enroll the TV's installation (Corali TV ≥ 1.21 sends its id):
+ * enrolled / confirmed → VERIFIED with the binding version; a second installation for an enrolled room → PENDING
+ * (staff approve it in PMS → Corali TV); an app without an id (≤ 1.20) → LEGACY, as before.
+ */
+export async function redeemSetupCode(code: string, installId: unknown = null, version: number | null = null): Promise<{ url: string; roomCode: string; screenId: number; identity: { state: string; bindingVersion: number | null } } | null> {
   if (!/^\d{6}$/.test(code)) return null;
-  const r = await db().query(
-    `UPDATE tv_screens s SET setup_code_hash=NULL,setup_expires_at=NULL FROM rooms r
-     WHERE s.setup_code_hash=$1 AND s.setup_expires_at>$2 AND s.active=1 AND r.id=s.room_id AND r.owner_id=s.owner_id AND r.active=1
-     RETURNING s.token,r.code AS room_code`,
-    [setupCodeHash(code), Date.now()],
-  );
-  const row = r.rows[0];
-  return row ? { url: tvUrl(String(row.token)), roomCode: String(row.room_code) } : null;
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+    const r = await client.query(
+      `UPDATE tv_screens s SET setup_code_hash=NULL,setup_expires_at=NULL FROM rooms r
+       WHERE s.setup_code_hash=$1 AND s.setup_expires_at>$2 AND s.active=1 AND r.id=s.room_id AND r.owner_id=s.owner_id AND r.active=1
+       RETURNING s.id,s.owner_id,s.token,r.code AS room_code`,
+      [setupCodeHash(code), Date.now()],
+    );
+    const row = r.rows[0];
+    if (!row) { await client.query("COMMIT"); return null; }
+    const e = await enrollOnSetup(client, { owner: String(row.owner_id), screenId: Number(row.id), installId, version });
+    await client.query("COMMIT");
+    return { url: tvUrl(String(row.token)), roomCode: String(row.room_code), screenId: Number(row.id), identity: { state: e.state, bindingVersion: e.bindingVersion } };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 export const tvUrl = (token: string) => `${env().BOOKING_ORIGIN}/tv/${token}`;

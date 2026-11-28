@@ -261,12 +261,21 @@ public class SetupActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String error = null, url = null, room = null;
+                String error = null, url = null, room = null, idState = "";
+                long binding = -1, screenId = 0;
                 try {
-                    JSONObject r = post(base + "/api/public/tv/setup", new JSONObject().put("code", c).toString());
+                    // 1.21 (v206): the setup code (made by staff for this room) also enrolls this installation.
+                    JSONObject r = post(base + "/api/public/tv/setup", new JSONObject().put("code", c)
+                            .put("installId", prefs.installId()).put("version", WakeService.VERSION_CODE).toString());
                     if (r.optBoolean("ok") && r.optString("url").startsWith("https://")) {
                         url = r.getString("url");
                         room = r.optString("roomCode");
+                        screenId = r.optLong("screenId", 0);
+                        JSONObject id = r.optJSONObject("identity");
+                        if (id != null) {
+                            idState = id.optString("state");
+                            binding = id.isNull("bindingVersion") ? -1 : id.optLong("bindingVersion", -1);
+                        }
                     } else if ("TOO_MANY_ATTEMPTS".equals(r.optString("error"))) {
                         error = Prefs.t("Πολλές προσπάθειες. Δοκιμάστε ξανά σε 30 λεπτά.", "Too many attempts. Try again in 30 minutes.");
                     } else {
@@ -275,15 +284,19 @@ public class SetupActivity extends Activity {
                 } catch (Exception e) {
                     error = Prefs.t("Δεν υπάρχει σύνδεση με τον server. Ελέγξτε το Wi-Fi.", "Cannot reach the server. Check the Wi-Fi.");
                 }
-                final String fError = error, fUrl = url, fRoom = room;
+                final String fError = error, fUrl = url, fRoom = room, fState = idState;
+                final long fBinding = binding, fScreen = screenId;
                 main.post(new Runnable() {
                     @Override
                     public void run() {
                         connect.setEnabled(true);
                         if (fError != null) { status.setText(fError); return; }
                         prefs.saveScreen(fUrl, fRoom, base);
+                        // A new room / binding: the verified binding is the one the PMS just gave (none while pending).
+                        prefs.setBinding("VERIFIED".equals(fState) ? fBinding : -1, fScreen, fState);
                         WakeService.start(SetupActivity.this);
-                        status.setText(Prefs.t("Συνδέθηκε με το δωμάτιο ", "Connected to room ") + fRoom);
+                        status.setText(Prefs.t("Συνδέθηκε με το δωμάτιο ", "Connected to room ") + fRoom
+                                + ("PENDING".equals(fState) ? Prefs.t(" — αναμένει έγκριση στο PMS (Corali TV → Ταυτότητα TV)", " — waiting for approval in PMS (Corali TV → TV identity)") : ""));
                         startActivity(new Intent(SetupActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
                         finish();
                     }

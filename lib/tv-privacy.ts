@@ -6,7 +6,10 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
-import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult, STAFF_RECHECK_MS } from "../scripts/tv-privacy-core.mjs";
+import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult } from "../scripts/tv-privacy-core.mjs";
+import { authorizeAgentJob, blockJob, claimAgentJob, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
+import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
+import { soundPolicies } from "@/lib/tv-commands";
 
 type Job = Record<string, unknown> & { id: string | number; owner_id: string; booking_id: string | number; room_id: string | number; tv_screen_id: string | number; checkout_at_ms: string | number };
 
@@ -33,28 +36,7 @@ async function allowedRooms(client: PoolClient, owner: string): Promise<number[]
   return (await client.query(`SELECT room_id FROM tv_screens WHERE owner_id=$1 AND active=1 AND privacy_clear=1 AND privacy_executor='gateway'`, [owner])).rows.map((r) => Number(r.room_id));
 }
 
-/** Another guest in the room since this check-out: no more clearing for the old job (late checkout / new check-in). */
-async function newGuestInRoom(client: PoolClient, j: Job) {
-  const rows = (await client.query(
-    `SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND (status='checked_in' OR COALESCE(checked_in_at,0)>$3)`,
-    [j.owner_id, j.room_id, j.checkout_at_ms],
-  )).rows;
-  return rows.some((r) => Number(r.id) !== Number(j.booking_id));
-}
-
-/** The TV is still the room's active, enabled screen and the booking is still checked out. */
-async function stillRegistered(client: PoolClient, j: Job) {
-  const tv = (await client.query(`SELECT 1 FROM tv_screens WHERE id=$1 AND owner_id=$2 AND room_id=$3 AND active=1 AND privacy_clear=1`, [j.tv_screen_id, j.owner_id, j.room_id])).rowCount;
-  const b = (await client.query(`SELECT status FROM bookings WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [j.booking_id, j.owner_id, j.room_id])).rows[0];
-  return Boolean(tv) && b?.status === "checked_out";
-}
-
-async function block(client: PoolClient, j: Job, code: "NEW_GUEST" | "TV_OR_CHECKOUT_NOT_VALID") {
-  await client.query(
-    `UPDATE tv_privacy_jobs SET status=$3,error_code=$4,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=$5 WHERE owner_id=$1 AND id=$2`,
-    [j.owner_id, j.id, code === "NEW_GUEST" ? "BLOCKED_NEW_GUEST" : "BLOCKED_UNREGISTERED", code, Date.now()],
-  );
-}
+const block = (client: PoolClient, j: Job, code: "NEW_GUEST" | "TV_OR_CHECKOUT_NOT_VALID") => blockJob(client, j, code);
 
 async function claim(client: PoolClient, owner: string) {
   await client.query("BEGIN");
@@ -157,93 +139,44 @@ async function reportUninstall(client: PoolClient, owner: string, data: LeaseDat
 // ---- v162: the TV clears itself (Corali TV ≥ 1.13 through its own ADB). Authenticated by the screen's token, which
 // only ever reaches the job of its own room.
 
-export type AgentPrivacyTask = { id: number; leaseToken: string; packages: string[]; uninstall: { id: number; package: string }[] };
+export type { AgentPrivacyTask };
 
-/** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null. */
-export async function agentPrivacyClaim(ownerId: string, roomId: number, version: number | null): Promise<AgentPrivacyTask | null> {
-  if (version === null || version < AGENT_MIN_VERSION) return null;
+/** v206: the identity of a client using a screen token (records the installation as seen, and any mismatch). */
+export async function tvIdentity(ownerId: string, screenId: number, installId: unknown, binding: unknown, version: number | null): Promise<TvIdentity> {
+  return checkIdentity(db(), { owner: ownerId, screenId, installId, binding, version });
+}
+
+/** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */
+export async function agentPrivacyClaim(ownerId: string, roomId: number, version: number | null, identity: TvIdentity | null = null): Promise<AgentPrivacyTask | null> {
   const client = await db().connect();
-  try {
-    await client.query("BEGIN");
-    const now = Date.now();
-    const j = (await client.query(
-      `SELECT j.* FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
-        WHERE j.owner_id=$1 AND j.room_id=$2 AND j.executor='tv_agent' AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent'
-          AND (j.status='QUEUED' OR (j.status IN ('RETRY_PENDING','NEEDS_STAFF') AND COALESCE(j.next_retry_ms,0)<=$3) OR (j.status='RUNNING' AND j.lease_until_ms<$3))
-        ORDER BY j.id ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`,
-      [ownerId, roomId, now],
-    )).rows[0] as Job | undefined;
-    if (!j) { await client.query("COMMIT"); return null; }
-    if (await newGuestInRoom(client, j)) { await block(client, j, "NEW_GUEST"); await client.query("COMMIT"); return null; }
-    if (!(await stillRegistered(client, j))) { await block(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return null; }
-    const leaseToken = randomBytes(32).toString("hex");
-    await client.query(
-      `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5) WHERE owner_id=$1 AND id=$2`,
-      [ownerId, j.id, sha(leaseToken), now + AGENT_LEASE_MS, now],
-    );
-    // Guest-installed apps an admin approved for removal (one by one in the PMS), carried out in the same run.
-    const un = (await client.query(
-      `UPDATE tv_privacy_uninstalls SET status='RUNNING',attempt_count=attempt_count+1 WHERE owner_id=$1 AND job_id=$2 AND status IN ('APPROVED','RUNNING') RETURNING id,package`,
-      [ownerId, j.id],
-    )).rows.filter((u) => isRemovableGuestPackage(u.package)).map((u) => ({ id: Number(u.id), package: String(u.package) }));
-    await client.query("COMMIT");
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un };
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw e;
-  } finally {
-    client.release();
-  }
+  try { return await claimAgentJob(client, { owner: ownerId, roomId, version, identity }); } finally { client.release(); }
+}
+
+/** v206: the TV asks once more immediately before it clears anything (lease, booking, room, installation, binding). */
+export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string }> {
+  const client = await db().connect();
+  try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }
+}
+
+/** Is the room's sound policy the one the TV applied? NONE: the room has no policy. */
+async function policyState(ownerId: string, roomId: number): Promise<"SAME" | "CHANGED" | "NONE"> {
+  const policy = (await soundPolicies(ownerId))[roomId] as { rev?: number } | undefined;
+  if (!policy || !policy.rev) return "NONE";
+  const applied = (await db().query(`SELECT policy_rev_applied FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0]?.policy_rev_applied;
+  return applied !== null && applied !== undefined && Number(applied) === Number(policy.rev) ? "SAME" : "CHANGED";
 }
 
 /** POST /api/public/tv/<token>/privacy: the TV's evidence for one run. Returns the job's new status. */
-export async function agentPrivacyReport(ownerId: string, roomId: number, data: Record<string, unknown>): Promise<{ ok: boolean; status?: string; error?: string }> {
-  const jobId = positive(data.jobId);
-  if (!jobId || typeof data.leaseToken !== "string" || !/^[0-9a-f]{64}$/.test(data.leaseToken)) return { ok: false, error: "INVALID_LEASE" };
+export async function agentPrivacyReport(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ ok: boolean; status?: string; error?: string }> {
+  const policy = await policyState(ownerId, roomId);
   const client = await db().connect();
-  try {
-    await client.query("BEGIN");
-    const now = Date.now();
-    const j = (await client.query(`SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND executor='tv_agent' FOR UPDATE`, [ownerId, jobId, roomId])).rows[0] as Job | undefined;
-    if (!j || j.status !== "RUNNING" || j.claim_hash !== sha(data.leaseToken) || Number(j.lease_until_ms) <= now) { await client.query("COMMIT"); return { ok: false, error: "NO_VALID_LEASE" }; }
-    if (await newGuestInRoom(client, j)) { await block(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_NEW_GUEST" }; }
-    const out = agentOutcome(data);
-    const attempts = Number(j.attempt_count) || 1;
-    const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;
-    await client.query(
-      `UPDATE tv_privacy_jobs SET status=$3::text,error_code=$4,checks=$5::jsonb,package_results=CASE WHEN $10::boolean THEN $6::jsonb ELSE package_results END,added_packages=CASE WHEN $10::boolean THEN $7::jsonb ELSE added_packages END,next_retry_ms=$8::bigint,
-              ready_at_ms=CASE WHEN $3::text='READY' THEN $9::bigint ELSE NULL END,finished_at_ms=$9::bigint,claim_hash=NULL,lease_until_ms=NULL,
-              -- v205: the TV inspected itself (ADB worked) and did not prove the clearing: newer evidence than any manual
-              -- staff check — the check no longer settles it. Without ADB the TV learnt nothing new: the check stays.
-              staff_checked_at_ms=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_at_ms END,
-              staff_checked_by=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_by END WHERE owner_id=$1 AND id=$2`,
-      [ownerId, j.id, out.status, out.code, JSON.stringify({ ...out.checks, pending: out.pending }),
-       JSON.stringify(out.checks.apps.filter((a) => a.status !== "MISSING").map((a) => ({ package: a.package, status: a.status, code: "" }))),
-       JSON.stringify(out.checks.guestApps.map((g) => g.package)), next, now, out.checks.adb === "PASS"],
-    );
-    // (Without ADB the TV learnt nothing: the last known app results and guest apps stay.)
-    // Results of the approved removals in this run (only ids of this job; anything unreported is retried next run).
-    const un = Array.isArray(data.uninstall) ? data.uninstall.slice(0, 30) : [];
-    for (const u of un as { id?: unknown; status?: unknown; code?: unknown }[]) {
-      const id = positive(u?.id);
-      if (!id) continue;
-      const r = normalizeUninstallResult({ status: u.status, code: u.code });
-      await client.query(`UPDATE tv_privacy_uninstalls SET status=$4,error_code=$5,finished_at_ms=$6 WHERE owner_id=$1 AND job_id=$2 AND id=$3 AND status='RUNNING'`, [ownerId, j.id, id, r.status, r.code, now]);
-    }
-    await client.query(`UPDATE tv_privacy_uninstalls SET status='APPROVED' WHERE owner_id=$1 AND job_id=$2 AND status='RUNNING'`, [ownerId, j.id]);
-    await client.query("COMMIT");
-    return { ok: true, status: out.status };
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw e;
-  } finally {
-    client.release();
-  }
+  try { return await reportAgentJob(client, { owner: ownerId, roomId, data, identity, policy }); } finally { client.release(); }
 }
 
 /** The TV saved its guest-free reference state (apps, accounts, profiles, Bluetooth) on its set-up screen. */
-export async function agentBaselineSeen(ownerId: string, roomId: number, at: number) {
-  await db().query(`UPDATE tv_screens SET privacy_baseline_at=$3 WHERE owner_id=$1 AND room_id=$2 AND COALESCE(privacy_baseline_at,0)<>$3`, [ownerId, roomId, at]);
+export async function agentBaselineSeen(ownerId: string, roomId: number, at: number, binding: number | null = null) {
+  // v206: with the binding it was made for (1.21+, only from the room's own installation; null for older apps).
+  await db().query(`UPDATE tv_screens SET privacy_baseline_at=$3,privacy_baseline_binding=$4 WHERE owner_id=$1 AND room_id=$2 AND (COALESCE(privacy_baseline_at,0)<>$3 OR privacy_baseline_binding IS DISTINCT FROM $4::bigint)`, [ownerId, roomId, at, binding]);
 }
 
 const noStore = { "Cache-Control": "no-store" };

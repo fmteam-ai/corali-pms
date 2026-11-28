@@ -2,7 +2,8 @@ import { z } from "zod";
 import { allowAttempt, clientIp } from "@/lib/request-limit";
 import { redeemSetupCode } from "@/lib/tv";
 
-const input = z.object({ code: z.string().trim().regex(/^\d{6}$/) });
+// v206: Corali TV ≥ 1.21 also sends its installation id and versionCode (optional: older apps send the code only).
+const input = z.object({ code: z.string().trim().regex(/^\d{6}$/), installId: z.string().max(64).optional(), version: z.number().int().positive().max(100000).optional() });
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
 
 /** Corali TV app: exchange the 6-digit code from PMS → Corali TV for the room's screen link (one use). */
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 400, headers: noStore });
   try {
-    const screen = await redeemSetupCode(parsed.data.code);
+    const screen = await redeemSetupCode(parsed.data.code, parsed.data.installId ?? null, parsed.data.version ?? null);
     if (!screen) return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 404, headers: noStore });
     return Response.json({ ok: true, ...screen }, { headers: noStore });
   } catch (e) {

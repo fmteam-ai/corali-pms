@@ -101,6 +101,12 @@ function ChannelPlayer({ channel, texts, onClose }: { channel: Channel; texts: T
   );
 }
 
+/** Guest privacy notice (v206): Greek on a Greek screen, English for every other language (approved wording). */
+const PRIVACY_NOTICE = {
+  el: "Πριν από την αναχώρησή σας, αποσυνδεθείτε από τους προσωπικούς σας λογαριασμούς. Μπορείτε επίσης να αφαιρέσετε την τηλεόραση από τη λίστα συσκευών του λογαριασμού σας.",
+  en: "Before checkout, please sign out of your personal accounts. You can also remove this TV from your account's device list.",
+};
+
 export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const [data, setData] = useState<TvScreenData | null>(null);
   const [missing, setMissing] = useState(false);
@@ -372,6 +378,9 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
         {g && !g.departureToday && (
           <div className="tvStay"><span>{t.room} <b>{data.roomCode}</b></span><span>{t.stay} <b>{day(g.checkIn)} → {day(g.checkOut)}</b></span><span>{t.checkout} <b>{t.until} {data.checkOutTime}</b></span></div>
         )}
+        {/* v206 (Phase 2): the hotel clears the TV's apps locally after check-out — that never signs the TV out of a
+            guest's account on the provider's side, so the guest is asked to sign out / remove the TV themselves. */}
+        <p className="tvPrivacyNote">{data.lang === "el" ? PRIVACY_NOTICE.el : PRIVACY_NOTICE.en}</p>
       </section>
 
       {(data.info.length > 0 || rq || data.channels.length > 0 || apps.length > 0 || data.assistant) && (

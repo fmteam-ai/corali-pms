@@ -1,0 +1,13 @@
+import type { IdentityStateName } from "./tv-identity-core.mjs";
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+export type TvIdentity = { state: IdentityStateName; code: string; installId: string | null; binding: number | null; screenId: number | null; roomCode: string | null };
+export declare const MAX_PENDING_PER_SCREEN: number;
+export declare function enrollOnSetup(client: Q, x: { owner: string; screenId: number; installId: unknown; version?: number | null; now?: number }): Promise<{ state: "VERIFIED" | "PENDING" | "LEGACY"; action: string; bindingVersion: number | null; screenId: number | null }>;
+export declare function checkIdentity(client: Q, x: { owner: string; screenId: number; installId: unknown; binding: unknown; version?: number | null; now?: number; record?: boolean }): Promise<TvIdentity>;
+export declare function approveInstallation(client: Q, x: { owner: string; installationId: number; staffId: string; now?: number }): Promise<{ ok: boolean; error?: string; bindingVersion?: number; screenId?: number }>;
+export declare function rejectInstallation(client: Q, x: { owner: string; installationId: number; staffId: string; now?: number }): Promise<{ ok: boolean; error?: string }>;
+export declare function acknowledgeMismatch(client: Q, x: { owner: string; screenId: number }): Promise<{ ok: boolean }>;
+export type IdentityScreen = { screenId: number; roomId: number; roomCode: string; installShort: string | null; bindingVersion: number; boundAt: number | null; appVersion: number | null; mismatchAt: number | null; mismatchCode: string; mismatchCount: number; baselineAt: number | null; baselineBinding: number | null; baselineValid: boolean };
+export type IdentityInstallation = { id: number; installShort: string; screenId: number; roomCode: string; status: string; code: string; bindingVersion: number; appVersion: number | null; via: string; firstSeenAt: number; lastSeenAt: number; decidedAt: number | null; decidedBy: string | null };
+export declare function identityOverview(client: Q, owner: string): Promise<{ screens: IdentityScreen[]; installations: IdentityInstallation[] }>;
+export declare function identityRisks(pool: Q, owner: string): Promise<{ mismatch: { screenId: number; roomCode: string; at: number; code: string; count: number }[]; pending: string[] }>;

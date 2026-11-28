@@ -1,0 +1,10 @@
+import type { TvIdentity } from "./tv-identity.mjs";
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+type JobRow = Record<string, unknown>;
+export type AgentPrivacyTask = { id: number; leaseToken: string; packages: string[]; uninstall: { id: number; package: string }[]; installId: string | null; bindingVersion: number | null; screenId: number | null; roomCode: string | null };
+export declare function newGuestInRoom(client: Q, j: JobRow): Promise<boolean>;
+export declare function stillRegistered(client: Q, j: JobRow): Promise<boolean>;
+export declare function blockJob(client: Q, j: JobRow, code: "NEW_GUEST" | "TV_OR_CHECKOUT_NOT_VALID"): Promise<void>;
+export declare function claimAgentJob(client: Q, x: { owner: string; roomId: number; version: number | null; identity: TvIdentity | null; now?: number }): Promise<AgentPrivacyTask | null>;
+export declare function authorizeAgentJob(client: Q, x: { owner: string; roomId: number; data: Record<string, unknown>; identity: TvIdentity | null; now?: number }): Promise<{ allowed: boolean; error?: string }>;
+export declare function reportAgentJob(client: Q, x: { owner: string; roomId: number; data: Record<string, unknown>; identity: TvIdentity | null; policy?: "SAME" | "CHANGED" | "NONE"; now?: number }): Promise<{ ok: boolean; status?: string; error?: string }>;

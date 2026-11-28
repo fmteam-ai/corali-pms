@@ -90,10 +90,20 @@ export const TV_CAPABILITIES = Object.freeze({
 // baseline; the PMS shows the additions and an admin may approve removing ONE listed package at a time. Never a
 // protected / hotel / streaming-allowlist package, never a name that is not a plain Android package id.
 export const PACKAGE_NAME = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+// v206 (Phase 2): ONE protected list for inventory, guest-app detection and clearing — the same prefixes as the
+// Corali TV app (SelfAdbProbe.PROTECTED_PREFIXES; tests/tv-identity.test.ts compares the two): this app, Google's,
+// Android's and the TV makers' own packages (HORIZON: Realtek / Expressluck / MediaTek / Amlogic; Xiaomi: com.xiaomi.*,
+// com.mitv.*). The two YouTube apps of the streaming allowlist are cleared by name only (never as «guest apps»).
+export const PROTECTED_PREFIXES = Object.freeze([
+  'gr.hotelcorali.', 'com.google.', 'com.android.', 'android', 'com.realtek.', 'com.expressluck.',
+  'com.mediatek.', 'com.amlogic.', 'com.xiaomi.', 'com.mitv.',
+]);
+export function isProtectedPackage(pkg) {
+  return typeof pkg !== 'string' || PROTECTED_PACKAGES.includes(pkg) || PROTECTED_PREFIXES.some((x) => pkg.startsWith(x));
+}
 export function isRemovableGuestPackage(pkg, baseline = []) {
   return typeof pkg === 'string' && pkg.length <= 150 && PACKAGE_NAME.test(pkg) &&
-    !PROTECTED_PACKAGES.includes(pkg) && !APPROVED_PACKAGES.includes(pkg) && !baseline.includes(pkg) &&
-    !pkg.startsWith('com.google.android.') && !pkg.startsWith('com.android.') && !pkg.startsWith('com.realtek.') && !pkg.startsWith('com.expressluck.');
+    !isProtectedPackage(pkg) && !APPROVED_PACKAGES.includes(pkg) && !baseline.includes(pkg);
 }
 export const UNINSTALL_STATUSES = Object.freeze(['APPROVED', 'RUNNING', 'REMOVED', 'NOT_INSTALLED', 'FAILED', 'BLOCKED_NEW_GUEST', 'BLOCKED_SECURITY', 'BLOCKED_PROTECTED']);
 export function normalizeUninstallResult(r) {
@@ -114,13 +124,18 @@ export function agentRetryDelayMs(attempt) {
 }
 /** Staff checks are re-verified by the TV every 5 minutes: once the account / pairing is gone, the room becomes ready. */
 export const STAFF_RECHECK_MS = 5 * 60_000;
-const count = (v) => (Number.isSafeInteger(Number(v)) && Number(v) >= 0 && Number(v) < 100 ? Number(v) : null);
+// v206: null / empty is «not read» (Number(null) is 0 — a JSON null must never count as «none found»).
+const count = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isSafeInteger(Number(v)) && Number(v) >= 0 && Number(v) < 100 ? Number(v) : null);
 /**
  * The outcome of one run reported by the TV. READY only with positive evidence for every step; anything missing,
  * unknown or failed keeps the job pending. Returns {status, code, pending: [reasons], checks}.
  */
-export function agentOutcome(report) {
+export function agentOutcome(report, options = {}) {
   const r = report && typeof report === 'object' ? report : {};
+  // v206 (Phase 1+2): evidence v2 — only from a Corali TV ≥ 1.21 whose installation the PMS verified for this run
+  // (options.identity, set by the server, never by the TV). It adds the tri-state reads (an account / profile /
+  // Bluetooth list that could not be read is UNKNOWN, not 0), the hotel account and the protected settings.
+  const v2 = options && options.v2 === true;
   const apps = Array.isArray(r.results) ? r.results : [];
   const found = new Map();
   for (const a of apps) if (a && APPROVED_PACKAGES.includes(a.package) && ['CLEARED_LOCAL', 'NOT_INSTALLED', 'FAILED'].includes(a.status)) found.set(a.package, a.status);
@@ -138,16 +153,51 @@ export function agentOutcome(report) {
     bluetooth: count(r.bluetooth),
     welcome: r.welcome === true,
   };
+  if (v2) {
+    const st = (v, ok) => (ok.includes(v) ? v : v === undefined || v === null ? 'UNKNOWN' : String(v).replace(/[^A-Z_]/g, '').slice(0, 16) || 'UNKNOWN');
+    const p = r.protected && typeof r.protected === 'object' ? r.protected : {};
+    Object.assign(checks, {
+      evidence: 2,
+      guestAppsRead: r.guestAppsRead === true,
+      identity: options.identity === 'VERIFIED' ? 'VERIFIED' : 'UNVERIFIED',
+      baselineState: st(r.baselineState, ['VALID', 'MISSING', 'OUTDATED', 'WRONG_ROOM', 'WRONG_INSTALLATION']),
+      accountsState: checks.accounts === null ? 'UNKNOWN' : checks.accounts > 0 ? 'ENTRIES' : 'EMPTY',
+      profilesState: checks.profiles === null ? 'UNKNOWN' : checks.profiles > 0 ? 'ENTRIES' : 'EMPTY',
+      bluetoothState: checks.bluetooth === null ? 'UNKNOWN' : checks.bluetooth > 0 ? 'ENTRIES' : 'EMPTY',
+      protected: {
+        hotelAccount: st(p.hotelAccount, ['PRESENT', 'MISSING']),
+        hotelAccounts: count(p.hotelAccounts),
+        network: st(p.network, ['SAME', 'CHANGED']),
+        lock: st(p.lock, ['SAME', 'CHANGED']),
+        apps: st(p.apps, ['SAME', 'CHANGED']),
+        policy: st(options.policy, ['SAME', 'CHANGED', 'NONE']),
+      },
+    });
+    if (checks.baseline && checks.baselineState !== 'VALID') checks.baseline = false;
+  }
   if (checks.adb !== 'PASS') return { status: 'RETRY_PENDING', code: `ADB_${checks.adb}`.slice(0, 32), pending: ['ADB'], checks };
-  if (!checks.baseline) return { status: 'NEEDS_STAFF', code: 'BASELINE_MISSING', pending: ['BASELINE'], checks };
+  if (v2 && checks.identity !== 'VERIFIED') return { status: 'NEEDS_STAFF', code: 'DEVICE_IDENTITY_MISMATCH', pending: ['IDENTITY'], checks };
+  if (!checks.baseline) return v2 && checks.baselineState !== 'MISSING' && checks.baselineState !== 'UNKNOWN'
+    ? { status: 'NEEDS_STAFF', code: `BASELINE_${checks.baselineState}`.slice(0, 32), pending: ['BASELINE_BINDING'], checks }
+    : { status: 'NEEDS_STAFF', code: 'BASELINE_MISSING', pending: ['BASELINE'], checks };
   const failed = [];
   if (checks.apps.some((a) => a.status === 'FAILED' || a.status === 'MISSING')) failed.push('APPS');
   if (guestApps.some((g) => g.status === 'FAILED')) failed.push('GUEST_APPS');
   if (!checks.cache) failed.push('CACHE');
-  if (checks.accounts === null || checks.profiles === null || checks.bluetooth === null) failed.push('CHECKS');
+  if (v2 && !checks.guestAppsRead && !failed.includes('GUEST_APPS')) failed.push('GUEST_APPS');
+  if (!v2 && (checks.accounts === null || checks.profiles === null || checks.bluetooth === null)) failed.push('CHECKS');
   if (!checks.welcome) failed.push('WELCOME');
   if (failed.length) return { status: 'RETRY_PENDING', code: `FAILED_${failed[0]}`, pending: failed, checks };
   const staff = [];
+  if (v2) {
+    // Not readable = UNKNOWN: never 0, never READY; staff check by hand (the TV re-checks every 5 minutes).
+    if (checks.accounts === null) staff.push('ACCOUNTS_UNKNOWN');
+    if (checks.profiles === null) staff.push('PROFILES_UNKNOWN');
+    if (checks.bluetooth === null) staff.push('BLUETOOTH_UNKNOWN');
+    const pr = checks.protected;
+    if (pr.hotelAccount !== 'PRESENT') staff.push(pr.hotelAccount === 'MISSING' ? 'HOTEL_ACCOUNT_MISSING' : 'HOTEL_ACCOUNT_UNKNOWN');
+    if (pr.network !== 'SAME' || pr.lock !== 'SAME' || pr.apps !== 'SAME' || (pr.policy !== 'SAME' && pr.policy !== 'NONE')) staff.push('PROTECTED_SETTINGS');
+  }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');
   if (checks.bluetooth > 0) staff.push('GUEST_BLUETOOTH');

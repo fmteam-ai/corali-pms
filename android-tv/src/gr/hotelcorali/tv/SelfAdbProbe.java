@@ -65,13 +65,23 @@ public final class SelfAdbProbe {
         Pattern.compile("shell:pm trim-caches 999G"),
         Pattern.compile("shell:pm clear (" + PKG + ")"),
         Pattern.compile("shell:pm uninstall --user 0 (" + PKG + ")"),
-        Pattern.compile("shell:pm remove-user [1-9][0-9]{1,4}"),
+        // 1.21 (v206): «pm remove-user» is no longer allowed — guest profiles are counted, removed only by staff.
     };
+    /**
+     * 1.21 (v206): the protected list — the SAME as the PMS (scripts/tv-privacy-core.mjs PROTECTED_PREFIXES /
+     * PROTECTED_PACKAGES; tests/tv-identity.test.ts compares them). HORIZON: Realtek / Expressluck / MediaTek / Amlogic;
+     * Xiaomi: com.xiaomi.* / com.mitv.*; com.netflix.tokenmanager and com.mediatek.browservice are never cleared.
+     */
+    static final String[] PROTECTED_PREFIXES = {"gr.hotelcorali.", "com.google.", "com.android.", "android", "com.realtek.", "com.expressluck.",
+        "com.mediatek.", "com.amlogic.", "com.xiaomi.", "com.mitv."};
+    static final String[] PROTECTED_EXACT = {"gr.hotelcorali.tv", "com.netflix.tokenmanager", "com.google.android.gms", "com.google.android.gsf",
+        "com.android.vending", "com.android.tv.settings", "com.google.android.apps.tv.launcherx"};
     /** Packages no command may clear or remove: this app, Google's / Android's / the TV maker's (except the two YouTube apps). */
     static boolean protectedPackage(String p) {
         if (p.equals("com.google.android.youtube.tv") || p.equals("com.google.android.youtube.tvmusic")) return false;
-        return p.equals("gr.hotelcorali.tv") || p.startsWith("com.google.") || p.startsWith("com.android.") || p.startsWith("android")
-                || p.startsWith("com.realtek.") || p.startsWith("com.expressluck.") || p.startsWith("com.mediatek.") || p.startsWith("com.amlogic.");
+        for (String x : PROTECTED_EXACT) if (p.equals(x)) return true;
+        for (String x : PROTECTED_PREFIXES) if (p.startsWith(x)) return true;
+        return false;
     }
     static boolean allowed(String command) {
         if (COMMAND.equals(command) || START_WELCOME.equals(command) || START_HOME.equals(command)) return true;

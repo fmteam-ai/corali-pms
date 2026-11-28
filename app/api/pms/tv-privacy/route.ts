@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { privacyOverview } from "@/lib/tv-privacy";
 import { isRemovableGuestPackage } from "../../../../scripts/tv-privacy-core.mjs";
+import { acknowledgeMismatch, approveInstallation, identityOverview, rejectInstallation } from "../../../../scripts/tv-identity.mjs";
 
 const input = z.discriminatedUnion("action", [
   // Admin: which rooms' TVs are cleared at check-out.
@@ -19,21 +20,45 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("retry"), jobId: z.number().int().positive() }),
   // Admin: remove ONE guest-installed app the gateway reported for this check-out (never a protected package).
   z.object({ action: z.literal("approve_uninstall"), jobId: z.number().int().positive(), package: z.string().max(150) }),
+  // v206 (Phase 1), admin: an installation waiting for staff becomes the room's verified TV (the previous one is
+  // superseded, never deleted) — or is rejected (stays recorded, never verified).
+  z.object({ action: z.literal("approve_install"), installationId: z.number().int().positive() }),
+  z.object({ action: z.literal("reject_install"), installationId: z.number().int().positive() }),
+  // Reception: the room's TV was checked after a DEVICE_IDENTITY_MISMATCH alert (it returns on the next mismatch).
+  z.object({ action: z.literal("ack_identity"), screenId: z.number().int().positive() }),
 ]);
 
 export async function GET() {
   const u = await requireApiUser("reservations.read");
   if (u instanceof Response) return u;
-  return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)) }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)), identity: await identityOverview(db(), u.ownerId) }, { headers: { "Cache-Control": "no-store" } });
 }
 
 async function handlePOST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   const x = parsed.data;
-  const u = await requireApiUser(x.action === "review" || x.action === "review_departure" ? "reservations.write" : "integrations.write");
+  const u = await requireApiUser(x.action === "review" || x.action === "review_departure" || x.action === "ack_identity" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  if (x.action === "approve_install" || x.action === "reject_install" || x.action === "ack_identity") {
+    const client = await db().connect();
+    let res: { ok: boolean; error?: string };
+    try {
+      await client.query("BEGIN");
+      res = x.action === "approve_install" ? await approveInstallation(client, { owner: u.ownerId, installationId: x.installationId, staffId: String(u.id) })
+        : x.action === "reject_install" ? await rejectInstallation(client, { owner: u.ownerId, installationId: x.installationId, staffId: String(u.id) })
+        : await acknowledgeMismatch(client, { owner: u.ownerId, screenId: x.screenId });
+      await client.query(res.ok ? "COMMIT" : "ROLLBACK");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+    if (!res.ok) return Response.json({ ok: false, error: res.error ?? "NOT_ALLOWED" }, { status: 409 });
+    return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)), identity: await identityOverview(db(), u.ownerId) });
+  }
   let r;
   if (x.action === "room") {
     r = await db().query(`UPDATE tv_screens SET privacy_clear=$3,privacy_executor=COALESCE($4,privacy_executor) WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId, x.enabled ? 1 : 0, x.executor ?? null]);
@@ -88,7 +113,7 @@ async function handlePOST(request: Request) {
     );
   }
   if (!r.rowCount) return Response.json({ ok: false, error: "NOT_ALLOWED" }, { status: 409 });
-  return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)) });
+  return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)), identity: await identityOverview(db(), u.ownerId) });
 }
 
 export const POST = audited("tv_privacy", handlePOST);

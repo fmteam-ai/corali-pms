@@ -3062,3 +3062,43 @@ ALTER TABLE room_readiness_settings ADD CONSTRAINT room_readiness_settings_tv_pr
 -- status 'STAFF_CHECK' (never handed to a TV or the gateway — their claims select executor 'tv_agent' / 'gateway').
 -- The room's last departure is looked up per room for the check-in rule and the privacy alert.
 CREATE INDEX IF NOT EXISTS bookings_room_departure_idx ON bookings(owner_id, room_id, status, checked_out_at);
+-- v206 (Phase 1): Corali TV installation identity. Additive only (rollback: the new columns / table are ignored by
+-- v205; nothing existing is changed or deleted). One row per app installation (a random UUID created by Corali TV
+-- ≥ 1.21 in its private storage — not a hardware id, not a secret; the screen token stays the authentication).
+-- tv_screens.install_id = the room's VERIFIED installation, binding_version = changed on every enrollment /
+-- approval / reassignment (a baseline or clearing made for an older binding is never accepted as proof).
+-- Enrollment is staff-authorised (the room's 6-digit setup code, or «Έγκριση» in PMS → Corali TV); a second
+-- installation for an enrolled room waits for staff (PENDING); nothing is revoked or deleted automatically.
+CREATE TABLE IF NOT EXISTS tv_installations (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ install_id TEXT NOT NULL CHECK (install_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
+ tv_screen_id BIGINT NOT NULL,
+ room_id BIGINT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('APPROVED','PENDING','SUPERSEDED','REJECTED','UNBOUND')),
+ status_code TEXT NOT NULL DEFAULT '',
+ binding_version BIGINT NOT NULL DEFAULT 0,
+ app_version BIGINT,
+ enrolled_via TEXT NOT NULL DEFAULT '' CHECK (enrolled_via IN ('','setup_code','staff_approval','heartbeat')),
+ first_seen_at BIGINT NOT NULL,
+ last_seen_at BIGINT NOT NULL,
+ decided_at BIGINT,
+ decided_by TEXT,
+ UNIQUE(owner_id, install_id)
+);
+CREATE INDEX IF NOT EXISTS tv_installations_screen_idx ON tv_installations(owner_id, tv_screen_id, status);
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS install_id TEXT;
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS binding_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS bound_at BIGINT;
+-- One room per verified installation (an installation bound to two rooms would be two «verified» TVs).
+CREATE UNIQUE INDEX IF NOT EXISTS tv_screens_install_uniq ON tv_screens(owner_id, install_id) WHERE install_id IS NOT NULL;
+-- The last identity mismatch seen with this screen's token (another installation, an old client on an enrolled TV,
+-- an installation of another room): a staff-visible DEVICE_IDENTITY_MISMATCH alert until staff acknowledge it.
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS identity_mismatch_at BIGINT;
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS identity_mismatch_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS identity_mismatch_count BIGINT NOT NULL DEFAULT 0;
+-- The binding the TV's saved baseline was made for (reported with bl=…; null = none / made before v206).
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS privacy_baseline_binding BIGINT;
+-- The installation / binding a clearing run was handed to: its evidence is accepted only from the same ones.
+ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS install_id TEXT;
+ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS binding_version BIGINT;

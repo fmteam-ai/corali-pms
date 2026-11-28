@@ -5,16 +5,28 @@
 import { useCallback, useEffect, useState } from "react";
 import type { PrivacyJob } from "@/lib/tv-privacy";
 import { TV_CAPABILITIES } from "../../../scripts/tv-privacy-core.mjs";
+import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
+import type { IdentityInstallation, IdentityScreen } from "../../../scripts/tv-identity.mjs";
 import { Fold } from "./fold";
 
 type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null };
 type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
-type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[] };
+type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
+/** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
+const proven = (j: PrivacyJob) => privacyJobVerdict({ status: j.status, checks: j.checks, readyAt: j.ready_at_ms, staffCheckedAt: j.staff_checked_at_ms }).state === "done";
 
 const EL: Record<string, string> = {
   title: "Καθαρισμός στο check-out (GDPR)",
   help: "Στο check-out ενός δωματίου με ενεργό καθαρισμό, ο υπολογιστής-gateway του ξενοδοχείου (στο τοπικό δίκτυο, με ADB) σβήνει τα δεδομένα του επισκέπτη από YouTube, Netflix, Prime Video, Disney+ και YouTube Music. Ο λογαριασμός Google του ξενοδοχείου, το Corali TV, το καλωσόρισμα, το Wi-Fi και οι ρυθμίσεις Hotel Mode δεν αγγίζονται. Το «καθαρίστηκε» σημαίνει τοπικό σβήσιμο δεδομένων της εφαρμογής — όχι πιστοποιημένη αποσύνδεση: ελέγξτε την οθόνη κάθε εφαρμογής και πατήστε «Ελέγχθηκε».",
-  help2: "Από τη v162 μπορεί να το κάνει η ίδια η τηλεόραση (Corali TV 1.13, «Εκτέλεση: η ίδια η TV»), χωρίς υπολογιστή: καθαρίζει εφαρμογές και προσωρινά αρχεία, αφαιρεί προφίλ επισκέπτη και ελέγχει για λογαριασμό Google ή Bluetooth επισκέπτη. Μέχρι να αποδειχθούν όλα, το δωμάτιο δείχνει «Εκκρεμεί εκκαθάριση προσωπικών δεδομένων» και η TV ξαναδοκιμάζει μόνη της.",
+  help2: "Από τη v162 μπορεί να το κάνει η ίδια η τηλεόραση (Corali TV 1.13, «Εκτέλεση: η ίδια η TV»), χωρίς υπολογιστή: καθαρίζει εφαρμογές και προσωρινά αρχεία και ελέγχει για λογαριασμό Google, προφίλ ή Bluetooth επισκέπτη (από τη v206 δεν αφαιρεί τίποτα από αυτά αυτόματα — τα αφαιρεί το προσωπικό). Μέχρι να αποδειχθούν όλα, το δωμάτιο δείχνει «Εκκρεμεί εκκαθάριση προσωπικών δεδομένων» και η TV ξαναδοκιμάζει μόνη της. Από τη v206 (Corali TV 1.21) καθαρίζει μόνο η επιβεβαιωμένη εγκατάσταση της TV του δωματίου. Ο τοπικός καθαρισμός ΔΕΝ αφαιρεί την TV από τον λογαριασμό του επισκέπτη στον πάροχο (Google, Netflix κ.λπ.) — γι' αυτό η TV ζητά από τον επισκέπτη να αποσυνδεθεί πριν φύγει.",
+  idTitle: "Ταυτότητα TV (εγκατάσταση Corali TV)", idHelp: "Κάθε εγκατάσταση του Corali TV (1.21+) έχει δικό της τυχαίο αναγνωριστικό. Επιβεβαιώνεται με τον 6ψήφιο κωδικό του δωματίου ή με «Έγκριση» εδώ. Μόνο η επιβεβαιωμένη εγκατάσταση κάνει τον καθαρισμό στο check-out· μετά από επανεγκατάσταση ή διαγραφή δεδομένων της εφαρμογής χρειάζεται νέα επιβεβαίωση και νέα αρχική κατάσταση. Τίποτα δεν διαγράφεται ή ανακαλείται αυτόματα.",
+  idInstall: "Εγκατάσταση", idBinding: "Έκδοση σύνδεσης", idBaseline: "Αρχική κατάσταση", idNone: "καμία επιβεβαιωμένη (εφαρμογή ≤ 1.20 ή χωρίς έγκριση)", idValid: "✓ για αυτή τη σύνδεση", idOutdated: "παλιά / άλλης σύνδεσης — αποθηκεύστε νέα στην TV",
+  idMismatch: "⚠ DEVICE_IDENTITY_MISMATCH", idAck: "Ελέγχθηκε η TV", idPending: "Εγκαταστάσεις σε αναμονή / ιστορικό", idApprove: "Έγκριση", idReject: "Απόρριψη",
+  idApproveConfirm: "Η εγκατάσταση {i} γίνεται η επιβεβαιωμένη TV του δωματίου {r}.\n\nΑν υπάρχει άλλη επιβεβαιωμένη εγκατάσταση, θα αντικατασταθεί (δεν διαγράφεται). Η αρχική κατάσταση της TV πρέπει να αποθηκευτεί ξανά.",
+  i_APPROVED: "✓ επιβεβαιωμένη", i_PENDING: "⏳ αναμένει έγκριση", i_SUPERSEDED: "αντικαταστάθηκε", i_REJECTED: "απορρίφθηκε", i_UNBOUND: "μεταφέρθηκε σε άλλο δωμάτιο", idSeen: "τελευταία επαφή",
+  p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
+  p_ACCOUNTS_UNKNOWN: "οι λογαριασμοί της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_PROFILES_UNKNOWN: "τα προφίλ της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_BLUETOOTH_UNKNOWN: "το Bluetooth δεν διαβάστηκε (κλειστό ή χωρίς πρόσβαση: άγνωστο) — ελέγξτε τη TV",
+  p_HOTEL_ACCOUNT_MISSING: "ο λογαριασμός Google του ξενοδοχείου λείπει ή άλλαξε στην TV", p_HOTEL_ACCOUNT_UNKNOWN: "ο λογαριασμός του ξενοδοχείου δεν επιβεβαιώθηκε", p_PROTECTED_SETTINGS: "ρυθμίσεις του ξενοδοχείου (δίκτυο, κλείδωμα, εφαρμογές, ήχος) άλλαξαν ή δεν επιβεβαιώθηκαν — ελέγξτε τη TV",
   gateway: "Gateway", gwNever: "δεν έχει συνδεθεί ποτέ", gwOnline: "συνδεδεμένο", gwOffline: "εκτός σύνδεσης από", dry: "δοκιμαστική λειτουργία (χωρίς διαγραφές)", live: "κανονική λειτουργία",
   notConfigured: "Η σύνδεση gateway δεν είναι ενεργή: χρειάζεται TV_PRIVACY_BRIDGE_TOKEN (≥ 32 χαρακτήρες) στο runtime.env του PMS (οδηγίες: tools/tv-privacy-gateway/INSTALL-GR.md).",
   rooms: "Δωμάτια με καθαρισμό στο check-out",
@@ -71,7 +83,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
   // v162: a TV that clears itself — «pending» until every step is proven; what is missing, and what staff must do.
   const agentStatus = (j: PrivacyJob) => {
     const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
-    if (j.status === "READY") return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
+    if (j.status === "READY" && proven(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
     return (
       <>
@@ -103,7 +115,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
         <thead><tr><th>{T.room}</th><th>{T.executor}</th><th>{T.status}</th></tr></thead>
         <tbody>{data.rooms.map((r) => {
           const last = data.jobs.find((j) => j.room_id === r.room_id);
-          const ready = last && last.status === "READY";
+          const ready = last && proven(last);
           const pendingNow = last && last.executor === "tv_agent" && !ready;
           return (
             <tr key={r.room_id}>
@@ -118,6 +130,39 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
         })}</tbody>
       </table></div>
       </Fold>
+
+      {data.identity && <Fold title={T.idTitle} count={data.identity.screens.filter((x) => x.mismatchAt).length || undefined}>
+        <small className="muted">{T.idHelp}</small>
+        <div className="tableWrap"><table>
+          <thead><tr><th>{T.room}</th><th>{T.idInstall}</th><th>{T.idBinding}</th><th>{T.idBaseline}</th><th>{T.status}</th></tr></thead>
+          <tbody>{data.identity.screens.map((x) => (
+            <tr key={x.screenId}>
+              <td><b>{x.roomCode}</b></td>
+              <td>{x.installShort ? <code>{x.installShort}…</code> : <small className="muted">{T.idNone}</small>}{x.appVersion !== null && <small className="muted"> · v{x.appVersion}</small>}</td>
+              <td>{x.installShort ? <>{x.bindingVersion}{x.boundAt ? <small className="muted"> · {at(x.boundAt)}</small> : null}</> : T.none}</td>
+              <td>{!x.installShort ? T.none : x.baselineValid ? <small className="credit">{T.idValid}</small> : <small className="debit">{T.idOutdated}</small>}</td>
+              <td>{x.mismatchAt ? <><span className="debit">{T.idMismatch}</span><br /><small className="muted">{x.mismatchCode} · {at(x.mismatchAt)}{x.mismatchCount > 1 ? ` · ${x.mismatchCount}×` : ""}</small>
+                {canReview && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "ack_identity", screenId: x.screenId })}>{T.idAck}</button></>}</> : T.none}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+        {data.identity.installations.length > 0 && <Fold title={T.idPending} count={data.identity.installations.filter((i) => i.status === "PENDING").length || undefined}>
+          <div className="tableWrap"><table>
+            <thead><tr><th>{T.room}</th><th>{T.idInstall}</th><th>{T.status}</th><th>{T.idSeen}</th><th></th></tr></thead>
+            <tbody>{data.identity.installations.map((i) => (
+              <tr key={i.id}>
+                <td><b>{i.roomCode}</b></td>
+                <td><code>{i.installShort}…</code>{i.appVersion !== null && <small className="muted"> · v{i.appVersion}</small>}</td>
+                <td><small className={i.status === "APPROVED" ? "credit" : i.status === "PENDING" ? "debit" : "muted"}>{tx(`i_${i.status}`)}</small>{i.code && <small className="muted"> · {i.code}</small>}{i.decidedBy && <small className="muted"> · {i.decidedBy}</small>}</td>
+                <td><small>{at(i.lastSeenAt)}</small></td>
+                <td>{canAdmin && i.status === "PENDING" && <>
+                  <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idApproveConfirm.replace("{i}", i.installShort).replace("{r}", i.roomCode))) void post({ action: "approve_install", installationId: i.id }); }}>{T.idApprove}</button>{" "}
+                  <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "reject_install", installationId: i.id })}>{T.idReject}</button></>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </Fold>}
+      </Fold>}
 
       {(data.uncovered?.length ?? 0) > 0 && <Fold title={T.uncovered} count={data.uncovered!.length}>
         <p className="muted">{T.uncoveredHelp}</p>

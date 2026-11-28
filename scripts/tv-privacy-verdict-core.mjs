@@ -25,7 +25,9 @@ const FAILED = { FAILED: "η εκκαθάριση απέτυχε", PARTIAL: "η 
  * (Review round 2: without this a stuck clearing blocked the room's check-in under «block» with no way out.)
  */
 export const STAFF_SETTLES = new Set(["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF", "CLEARED_LOCAL_NEEDS_REVIEW", "STAFF_CHECK"]);
-const STAFF_PENDING = { GUEST_GOOGLE_ACCOUNT: "λογαριασμός Google επισκέπτη στην TV", GUEST_PROFILE: "προφίλ επισκέπτη στην TV", GUEST_BLUETOOTH: "σύζευξη Bluetooth επισκέπτη", BASELINE: "δεν έχει αποθηκευτεί αρχική κατάσταση στην TV", ADB: "η TV δεν έδωσε πρόσβαση ADB", APPS: "εφαρμογές δεν καθαρίστηκαν", GUEST_APPS: "εφαρμογές επισκέπτη δεν καθαρίστηκαν", CACHE: "τα προσωρινά αρχεία δεν καθαρίστηκαν", CHECKS: "έλεγχοι δεν διαβάστηκαν", WELCOME: "δεν επέστρεψε στην οθόνη καλωσορίσματος" };
+const STAFF_PENDING = { GUEST_GOOGLE_ACCOUNT: "λογαριασμός Google επισκέπτη στην TV", GUEST_PROFILE: "προφίλ επισκέπτη στην TV", GUEST_BLUETOOTH: "σύζευξη Bluetooth επισκέπτη", BASELINE: "δεν έχει αποθηκευτεί αρχική κατάσταση στην TV", ADB: "η TV δεν έδωσε πρόσβαση ADB", APPS: "εφαρμογές δεν καθαρίστηκαν", GUEST_APPS: "εφαρμογές επισκέπτη δεν καθαρίστηκαν", CACHE: "τα προσωρινά αρχεία δεν καθαρίστηκαν", CHECKS: "έλεγχοι δεν διαβάστηκαν", WELCOME: "δεν επέστρεψε στην οθόνη καλωσορίσματος",
+  // v206 (Phase 1+2)
+  IDENTITY: "η ταυτότητα της εγκατάστασης της TV δεν επιβεβαιώθηκε", BASELINE_BINDING: "η αρχική κατάσταση ανήκει σε άλλο δωμάτιο / εγκατάσταση ή είναι παλιά — αποθηκεύστε νέα", ACCOUNTS_UNKNOWN: "οι λογαριασμοί της TV δεν διαβάστηκαν (άγνωστο)", PROFILES_UNKNOWN: "τα προφίλ της TV δεν διαβάστηκαν (άγνωστο)", BLUETOOTH_UNKNOWN: "οι συζεύξεις Bluetooth δεν διαβάστηκαν (άγνωστο)", HOTEL_ACCOUNT_MISSING: "ο λογαριασμός Google του ξενοδοχείου λείπει ή άλλαξε", HOTEL_ACCOUNT_UNKNOWN: "ο λογαριασμός του ξενοδοχείου δεν επιβεβαιώθηκε", PROTECTED_SETTINGS: "ρυθμίσεις του ξενοδοχείου (δίκτυο, κλείδωμα, εφαρμογές, ήχος) άλλαξαν ή δεν επιβεβαιώθηκαν" };
 
 const parse = (v) => {
   if (v && typeof v === "object") return v;
@@ -49,6 +51,18 @@ export function readyEvidenceGaps(checks) {
   if (!zero(c.profiles)) gaps.push("PROFILES");
   if (!zero(c.bluetooth)) gaps.push("BLUETOOTH");
   if (Array.isArray(c.pending) && c.pending.length) gaps.push("PENDING");
+  // v206 (Phase 1+2): evidence v2 (Corali TV ≥ 1.21) must also prove the installation's identity, a baseline of this
+  // room / installation / binding, READ (not unknown) empty account / profile / Bluetooth lists, the hotel account
+  // and the protected settings unchanged. v1 evidence (v205 and older history) keeps the v205 rules above.
+  if (Number(c.evidence) >= 2) {
+    const p = c.protected && typeof c.protected === "object" ? c.protected : {};
+    if (c.identity !== "VERIFIED") gaps.push("IDENTITY");
+    if (c.guestAppsRead !== true && !gaps.includes("GUEST_APPS")) gaps.push("GUEST_APPS");
+    if (c.baselineState !== "VALID") gaps.push("BASELINE_BINDING");
+    if (c.accountsState !== "EMPTY" || c.profilesState !== "EMPTY" || c.bluetoothState !== "EMPTY") gaps.push("UNKNOWN_OR_ENTRIES");
+    if (p.hotelAccount !== "PRESENT") gaps.push("HOTEL_ACCOUNT");
+    if (p.network !== "SAME" || p.lock !== "SAME" || p.apps !== "SAME" || !(p.policy === "SAME" || p.policy === "NONE")) gaps.push("PROTECTED_SETTINGS");
+  }
   return gaps;
 }
 

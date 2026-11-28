@@ -3,14 +3,22 @@ package gr.hotelcorali.tv;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.Uri;
 import android.os.PowerManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -23,10 +31,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Corali TV 1.13 (PMS v162): clears THIS TV after a check-out, through its own ADB (Self-ADB), and reports the
  * evidence to the PMS. The PMS keeps the room «pending personal-data clearing» until every step is proven.
  *
- * Steps: clear the data of YouTube / Netflix / Prime Video / Disney+ / YouTube Music (signs the guest out locally);
- * clear the data of apps the guest installed (not in the baseline); approved removals; clear all apps' caches;
- * remove guest profiles (Android users not in the baseline, never user 0); count guest Google accounts and guest
- * Bluetooth pairings (Android lets no app remove those: staff do it, the TV re-checks); back to the welcome home page.
+ * Steps: clear the data of YouTube / Netflix / Prime Video / Disney+ / YouTube Music (local data only — this is NOT a
+ * sign-out on the provider's side); clear the data of apps the guest installed (not in the baseline); approved
+ * removals; clear all apps' caches; COUNT guest profiles, guest Google accounts and guest Bluetooth pairings (1.21:
+ * nothing of these is removed automatically — staff do it, the TV re-checks); back to the welcome home page.
+ *
+ * 1.21 (v206): only for this installation's verified binding: the run must name this installation, binding version and
+ * room; the baseline must have been saved for the same; the PMS is asked once more («authorize») right before the
+ * first change. Unreadable lists are reported as unknown (never 0). The evidence also covers the hotel's Google account
+ * (still there) and protected settings (network, settings lock, hotel / system apps) unchanged since the baseline.
  *
  * Never touched: Wi-Fi, the hotel's Google account, the welcome screen's set-up, sound / Hotel Mode settings,
  * Google / Android / TV-maker apps. Account names and Bluetooth addresses never leave the TV (hashes, counts only).
@@ -42,24 +55,37 @@ final class PrivacyAgent {
 
     /** Reads and stores the guest-free state. Returns a short summary, or an error text. */
     static String saveBaseline(Context c) {
+        Prefs prefs = new Prefs(c);
+        // 1.21: a baseline belongs to this installation's verified binding (room / TV record / binding version).
+        if (prefs.bindingVersion() < 1 || prefs.screenId() <= 0) return "✗ " + Prefs.t("Η TV δεν είναι επιβεβαιωμένη στο PMS (κωδικός δωματίου ή «Έγκριση» στο Corali TV → Ταυτότητα TV)", "This TV is not verified in the PMS (room code, or «Approve» in Corali TV → TV identity)");
         File dir = c.getFilesDir();
         SelfAdbProbe.Result third = SelfAdbProbe.shell(dir, "shell:pm list packages -3");
         if (third.status != SelfAdbProbe.Status.PASS) return "✗ ADB: " + third.status;
+        SelfAdbProbe.Result all = SelfAdbProbe.shell(dir, "shell:pm list packages");
         SelfAdbProbe.Result users = SelfAdbProbe.shell(dir, "shell:pm list users");
         SelfAdbProbe.Result accounts = SelfAdbProbe.shell(dir, "shell:dumpsys account");
         List<String> acc = accounts.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(accounts.detail) : null;
         List<Integer> u = users.status == SelfAdbProbe.Status.PASS ? PrivacyParse.users(users.detail) : new ArrayList<Integer>();
         if (acc == null || !u.contains(0)) return "✗ " + Prefs.t("Δεν διαβάστηκαν λογαριασμοί / προφίλ", "Could not read accounts / profiles");
-        List<String> pk = PrivacyParse.packages(third.detail);
         List<String> bt = bonded();
+        if (bt == null) return "✗ " + Prefs.t("Το Bluetooth δεν διαβάστηκε — ανοίξτε το Bluetooth της TV και δοκιμάστε ξανά", "Bluetooth could not be read — turn the TV's Bluetooth on and try again");
+        if (all.status != SelfAdbProbe.Status.PASS) return "✗ ADB: " + all.status;
+        String lock = lockState(c);
+        String net = network(c);
+        List<String> pk = PrivacyParse.packages(third.detail);
         try {
             long at = System.currentTimeMillis();
             JSONObject b = new JSONObject().put("at", at).put("packages", new JSONArray(pk)).put("accounts", new JSONArray(acc))
-                    .put("users", new JSONArray(u)).put("bluetooth", new JSONArray(bt));
-            new Prefs(c).setPrivacyBaseline(b.toString());
-            BootLog.add(c, "privacy baseline saved: " + pk.size() + " apps, " + acc.size() + " accounts, " + u.size() + " profiles, " + bt.size() + " BT");
+                    .put("users", new JSONArray(u)).put("bluetooth", new JSONArray(bt))
+                    .put("installId", prefs.installId()).put("bindingVersion", prefs.bindingVersion()).put("screenId", prefs.screenId()).put("room", prefs.room())
+                    .put("protectedApps", protectedApps(PrivacyParse.packages(all.detail)));
+            if (lock != null) b.put("lock", lock);
+            if (net != null) b.put("network", net);
+            prefs.setPrivacyBaseline(b.toString());
+            BootLog.add(c, "privacy baseline saved: " + pk.size() + " apps, " + acc.size() + " accounts, " + u.size() + " profiles, " + bt.size() + " BT, binding " + prefs.bindingVersion());
             return "✓ " + pk.size() + Prefs.t(" εφαρμογές, ", " apps, ") + acc.size() + Prefs.t(" λογαριασμοί, ", " accounts, ")
-                    + u.size() + Prefs.t(" προφίλ, ", " profiles, ") + bt.size() + " Bluetooth";
+                    + u.size() + Prefs.t(" προφίλ, ", " profiles, ") + bt.size() + " Bluetooth"
+                    + (lock == null ? Prefs.t(" · κλείδωμα: άγνωστο", " · lock: unknown") : "") + (net == null ? Prefs.t(" · δίκτυο: άγνωστο", " · network: unknown") : "");
         } catch (Exception e) {
             return "✗ " + e.getClass().getSimpleName();
         }
@@ -67,6 +93,11 @@ final class PrivacyAgent {
 
     static long baselineAt(Context c) {
         try { return new JSONObject(new Prefs(c).privacyBaseline()).optLong("at", 0); } catch (Exception e) { return 0; }
+    }
+
+    /** 1.21: the binding version the saved baseline was made for (-1: none / made by an older version). */
+    static long baselineBinding(Context c) {
+        try { return new JSONObject(new Prefs(c).privacyBaseline()).optLong("bindingVersion", -1); } catch (Exception e) { return -1; }
     }
 
     // ---- one run, handed out by the PMS in the 20-second check
@@ -85,20 +116,43 @@ final class PrivacyAgent {
     private static void runTask(Context c, JSONObject task) throws Exception {
         long id = task.getLong("id");
         String lease = task.getString("leaseToken");
+        Prefs prefs = new Prefs(c);
         File dir = c.getFilesDir();
-        JSONObject report = new JSONObject().put("jobId", id).put("leaseToken", lease);
+        String iid = prefs.installId();
+        long binding = prefs.bindingVersion();
+        JSONObject report = new JSONObject().put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding);
         BootLog.add(c, "privacy job " + id + ": start");
+
+        // 1.21: the run must be for THIS installation, binding and room — otherwise nothing is touched (the PMS
+        // hands the run to the verified TV again once its lease ends).
+        if (!iid.equals(task.optString("installId")) || binding < 1 || binding != task.optLong("bindingVersion", -2)
+                || (task.has("roomCode") && !prefs.room().equals(task.optString("roomCode")))) {
+            BootLog.add(c, "privacy job " + id + ": not for this installation / binding / room — nothing done");
+            return;
+        }
 
         SelfAdbProbe.Result all = SelfAdbProbe.shell(dir, "shell:pm list packages");
         report.put("adb", all.status.name());
-        if (all.status != SelfAdbProbe.Status.PASS) { send(c, report); return; }
+        if (all.status != SelfAdbProbe.Status.PASS) { send(c, report, "privacy"); return; }
         JSONObject base;
-        try { base = new JSONObject(new Prefs(c).privacyBaseline()); } catch (Exception e) { base = null; }
-        if (base == null || base.optLong("at", 0) <= 0) { report.put("baseline", false); send(c, report); return; }
-        report.put("baseline", true);
+        try { base = new JSONObject(prefs.privacyBaseline()); } catch (Exception e) { base = null; }
+        String bs = base == null || base.optLong("at", 0) <= 0 || base.optString("installId").isEmpty() ? "MISSING"
+                : !iid.equals(base.optString("installId")) ? "WRONG_INSTALLATION"
+                : base.optLong("screenId", 0) != prefs.screenId() || !prefs.room().equals(base.optString("room")) ? "WRONG_ROOM"
+                : base.optLong("bindingVersion", -1) != binding ? "OUTDATED" : "VALID";
+        if (!"VALID".equals(bs)) { report.put("baseline", false).put("baselineState", bs); send(c, report, "privacy"); return; }
+        report.put("baseline", true).put("baselineBinding", new JSONObject().put("installId", base.optString("installId"))
+                .put("bindingVersion", base.optLong("bindingVersion")).put("screenId", base.optLong("screenId")).put("room", base.optString("room")));
+
+        // Immediately before the first change: lease, booking, room (no new guest) and identity still valid?
+        JSONObject auth = send(c, new JSONObject().put("op", "authorize").put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding), "authorize");
+        if (auth == null || !auth.optBoolean("allowed")) {
+            BootLog.add(c, "privacy job " + id + ": not authorized (" + (auth == null ? "no answer" : auth.optString("error")) + ") — nothing done");
+            return;
+        }
         List<String> installed = PrivacyParse.packages(all.detail);
 
-        // 1. Streaming apps: clear their data (the guest's sign-in, history, profiles in the app).
+        // 1. Streaming apps: clear their local data (sign-in, history, profiles in the app). Not a provider-side sign-out.
         JSONArray results = new JSONArray();
         for (String p : APPS) {
             String status;
@@ -108,8 +162,10 @@ final class PrivacyAgent {
         }
         report.put("results", results);
 
-        // 2. Apps the guest installed (not in the baseline): clear their data; approved removals.
-        List<String> third = PrivacyParse.packages(run(dir, "shell:pm list packages -3"));
+        // 2. Apps the guest installed (not in the baseline, never protected): clear their data; approved removals.
+        SelfAdbProbe.Result thirdRead = SelfAdbProbe.shell(dir, "shell:pm list packages -3");
+        report.put("guestAppsRead", thirdRead.status == SelfAdbProbe.Status.PASS);
+        List<String> third = PrivacyParse.packages(thirdRead.status == SelfAdbProbe.Status.PASS ? thirdRead.detail : "");
         List<String> guest = new ArrayList<String>();
         for (String p : PrivacyParse.minus(third, strings(base.optJSONArray("packages")))) if (!APPS.contains(p) && !SelfAdbProbe.protectedPackage(p)) guest.add(p);
         JSONArray guestApps = new JSONArray();
@@ -129,31 +185,78 @@ final class PrivacyAgent {
         SelfAdbProbe.Result cache = SelfAdbProbe.shell(dir, "shell:pm trim-caches 999G");
         report.put("cache", cache.status == SelfAdbProbe.Status.PASS && !cache.detail.contains("Error") && !cache.detail.contains("Exception"));
 
-        // 4. Guest profiles (Android users that are not in the baseline; never user 0).
+        // 4. Guest profiles (Android users not in the baseline): COUNTED only (1.21: never removed automatically).
         List<Integer> baseUsers = ints(base.optJSONArray("users"));
-        int removed = 0;
-        for (Integer u : PrivacyParse.minus(PrivacyParse.users(run(dir, "shell:pm list users")), baseUsers)) {
-            if (u > 0 && PrivacyParse.success(run(dir, "shell:pm remove-user " + u))) removed++;
-        }
         SelfAdbProbe.Result users = SelfAdbProbe.shell(dir, "shell:pm list users");
         if (users.status == SelfAdbProbe.Status.PASS && PrivacyParse.users(users.detail).contains(0)) {
             report.put("profiles", PrivacyParse.minus(PrivacyParse.users(users.detail), baseUsers).size());
         }
-        report.put("profilesRemoved", removed);
+        report.put("profilesRemoved", 0);
 
-        // 5. Guest Google accounts (counted, never named; staff remove them, the TV re-checks).
+        // 5. Google accounts: guest ones counted (never named), the hotel's must all still be there.
         SelfAdbProbe.Result acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
         List<String> hashes = acc.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(acc.detail) : null;
-        if (hashes != null) report.put("accounts", PrivacyParse.minus(hashes, strings(base.optJSONArray("accounts"))).size());
+        List<String> hotel = strings(base.optJSONArray("accounts"));
+        JSONObject prot = new JSONObject();
+        if (hashes != null) {
+            report.put("accounts", PrivacyParse.minus(hashes, hotel).size());
+            prot.put("hotelAccount", PrivacyParse.minus(hotel, hashes).isEmpty() ? "PRESENT" : "MISSING").put("hotelAccounts", hotel.size());
+        } else prot.put("hotelAccount", "UNKNOWN");
 
-        // 6. Guest Bluetooth pairings (counted; the remote is in the baseline).
-        report.put("bluetooth", PrivacyParse.minus(bonded(), strings(base.optJSONArray("bluetooth"))).size());
+        // 6. Guest Bluetooth pairings (counted; the remote is in the baseline). Not readable → left out = unknown.
+        List<String> bt = bonded();
+        if (bt != null) report.put("bluetooth", PrivacyParse.minus(bt, strings(base.optJSONArray("bluetooth"))).size());
 
-        // 7. Back to the room's welcome home page (its set-up and settings unchanged).
+        // 7. Protected settings unchanged since the baseline: network, settings lock, hotel / system apps.
+        String net = network(c), lock = lockState(c);
+        prot.put("network", net == null || !base.has("network") ? "UNKNOWN" : net.equals(base.optString("network")) ? "SAME" : "CHANGED");
+        prot.put("lock", lock == null || !base.has("lock") ? "UNKNOWN" : lock.equals(base.optString("lock")) ? "SAME" : "CHANGED");
+        SelfAdbProbe.Result after = SelfAdbProbe.shell(dir, "shell:pm list packages");
+        prot.put("apps", after.status != SelfAdbProbe.Status.PASS || !base.has("protectedApps") ? "UNKNOWN"
+                : protectedApps(PrivacyParse.packages(after.detail)).equals(base.optString("protectedApps")) ? "SAME" : "CHANGED");
+        report.put("protected", prot);
+
+        // 8. Back to the room's welcome home page (its set-up and settings unchanged).
         report.put("welcome", home(c, dir));
 
         BootLog.add(c, "privacy job " + id + ": done, reporting");
-        send(c, report);
+        send(c, report, "privacy");
+    }
+
+    /** The settings lock as Android reports it, or null when the Settings app's state cannot be read. */
+    private static String lockState(Context c) {
+        String r = MenuLock.readFull(c);
+        return r.startsWith("sx") ? null : r;
+    }
+
+    /** Hash of the installed protected packages (this app, Google / Android / TV-maker apps): must not change. */
+    static String protectedApps(List<String> installed) {
+        List<String> p = new ArrayList<String>();
+        for (String x : installed) if (SelfAdbProbe.protectedPackage(x) && !APPS.contains(x)) p.add(x);
+        return PrivacyParse.sha("apps|" + PrivacyParse.sorted(p).toString());
+    }
+
+    /**
+     * Fingerprint of the network the TV is on (transport, interface, gateway, DNS) — readable without location
+     * permission; the Wi-Fi name itself is not readable to the app on Android 10+. Null when there is no network.
+     */
+    static String network(Context c) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+            LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
+            if (caps == null || lp == null) return null;
+            StringBuilder sb = new StringBuilder(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi" : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "eth" : "other");
+            sb.append('|').append(lp.getInterfaceName());
+            List<String> gw = new ArrayList<String>(), dns = new ArrayList<String>();
+            for (RouteInfo r : lp.getRoutes()) if (r.isDefaultRoute() && r.getGateway() != null) gw.add(r.getGateway().getHostAddress());
+            for (InetAddress a : lp.getDnsServers()) dns.add(a.getHostAddress());
+            sb.append('|').append(PrivacyParse.sorted(gw)).append('|').append(PrivacyParse.sorted(dns));
+            return PrivacyParse.sha("net|" + sb);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** Opens the welcome screen's home page; true once MainActivity confirms it (or, with the screen off, it is armed for power-on). */
@@ -178,15 +281,21 @@ final class PrivacyAgent {
         return r.status == SelfAdbProbe.Status.PASS ? r.detail : "";
     }
 
+    /**
+     * Bonded Bluetooth devices (hashed addresses), or null when they cannot be read: no adapter, Bluetooth off (Android
+     * then reports an empty list even when pairings exist) or no permission — unknown, never «none».
+     */
     @SuppressWarnings("MissingPermission")
     private static List<String> bonded() {
         List<String> out = new ArrayList<String>();
         try {
             BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
-            Set<BluetoothDevice> set = a == null ? null : a.getBondedDevices();
-            if (set != null) for (BluetoothDevice d : set) out.add(PrivacyParse.sha("bt|" + d.getAddress()));
-        } catch (RuntimeException ignored) {
-            // No Bluetooth / not readable: counted as none.
+            if (a == null || !a.isEnabled()) return null;
+            Set<BluetoothDevice> set = a.getBondedDevices();
+            if (set == null) return null;
+            for (BluetoothDevice d : set) out.add(PrivacyParse.sha("bt|" + d.getAddress()));
+        } catch (RuntimeException e) {
+            return null;
         }
         return PrivacyParse.sorted(out);
     }
@@ -203,11 +312,12 @@ final class PrivacyAgent {
         return out;
     }
 
-    private static void send(Context c, JSONObject report) {
+    /** POSTs to /api/public/tv/<token>/privacy; the answer (also for HTTP 409), or null when unreachable. */
+    private static JSONObject send(Context c, JSONObject body, String what) {
         Prefs prefs = new Prefs(c);
         Uri screen = Uri.parse(prefs.screenUrl());
         String token = screen.getLastPathSegment();
-        if (token == null) return;
+        if (token == null) return null;
         HttpURLConnection http = null;
         try {
             URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/privacy");
@@ -218,11 +328,19 @@ final class PrivacyAgent {
             http.setDoOutput(true);
             http.setRequestProperty("Content-Type", "application/json");
             OutputStream out = http.getOutputStream();
-            out.write(report.toString().getBytes("UTF-8"));
+            out.write(body.toString().getBytes("UTF-8"));
             out.close();
-            BootLog.add(c, "privacy report → HTTP " + http.getResponseCode());
+            int code = http.getResponseCode();
+            BootLog.add(c, "privacy " + what + " → HTTP " + code);
+            InputStream in = code < 400 ? http.getInputStream() : http.getErrorStream();
+            if (in == null) return null;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[2048];
+            for (int n; (n = in.read(chunk)) > 0 && buf.size() < 16384; ) buf.write(chunk, 0, n);
+            return new JSONObject(buf.toString("UTF-8"));
         } catch (Exception e) {
-            BootLog.add(c, "privacy report failed: " + e.getClass().getSimpleName() + " (the PMS retries)");
+            BootLog.add(c, "privacy " + what + " failed: " + e.getClass().getSimpleName() + " (the PMS retries)");
+            return null;
         } finally {
             if (http != null) http.disconnect();
         }

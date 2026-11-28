@@ -14,6 +14,7 @@ import { alertDeliveryIssues } from "./alert-core.mjs";
 import { otaReconcile, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { turnoverBoard } from "./turnover-core.mjs";
 import { privacyRisks } from "./tv-privacy-checkin.mjs";
+import { identityRisks } from "./tv-identity.mjs";
 import { reportDataUnavailable, recentDataUnavailable } from "./data-availability.mjs";
 
 export const AREAS = [
@@ -242,6 +243,20 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   for (const x of risks.filter((r) => r.kind === "unproven")) add("turnover", { key: `tv-privacy-risk:${x.jobId ?? `b${x.bookingId}`}`, level: "fail", text: `Δωμάτιο ${x.roomCode}: επισκέπτης στο δωμάτιο${x.nextIn ? ` (από ${hhmm(x.nextIn)})` : ""} ενώ η εκκαθάριση των δεδομένων του προηγούμενου επισκέπτη από την TV δεν έχει επιβεβαιωθεί (${x.detail.slice(0, 140)}) — πιθανή πρόσβαση σε λογαριασμούς / δεδομένα του προηγούμενου επισκέπτη. Ελέγξτε την τηλεόραση και σημειώστε «Ελέγχθηκε» στο Corali TV → Καθαρισμός στο check-out.`, link: "/pms/tv", at: x.nextIn ?? now });
   const unprotected = risks.filter((r) => r.kind === "not_protected");
   if (unprotected.length) add("turnover", { key: "tv-privacy-unprotected", level: "warn", text: `${unprotected.length} δωμάτιο(α) με επισκέπτη και TV χωρίς εκκαθάριση στο check-out (${unprotected.slice(0, 12).map((x) => x.roomCode).join(", ")}${unprotected.length > 12 ? ", …" : ""}) — τα δεδομένα του προηγούμενου επισκέπτη δεν διαγράφονται αυτόματα`, link: "/pms/tv", at: now });
+  // v206 (Phase 1): DEVICE_IDENTITY_MISMATCH — the token of a room's TV used by another installation, an old client
+  // on an enrolled TV or an installation of another room (one HIGH alert per room; it closes only when staff approve /
+  // reject the installation or mark the TV as checked). Installations waiting for enrollment approval: one warning.
+  const ids = await identityRisks(pool, owner).catch((e) => { add("turnover", { key: "data-unavailable:turnover:tv-identity", level: "fail", text: `DATA_UNAVAILABLE: ο έλεγχος ταυτότητας των TV δεν μπόρεσε να διαβαστεί (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`, at: now }); return { mismatch: [], pending: [] }; });
+  for (const x of ids.mismatch) add("turnover", { key: `tv-identity:${x.screenId}`, level: "fail", text: `DEVICE_IDENTITY_MISMATCH · Δωμάτιο ${x.roomCode}: ο σύνδεσμος της TV χρησιμοποιήθηκε από εγκατάσταση που δεν είναι η επιβεβαιωμένη TV του δωματίου (${x.code}${x.count > 1 ? ` · ${x.count} φορές` : ""}). Δεν εκτελείται εκκαθάριση και δεν δίνεται «έτοιμη» μέχρι να το ελέγξει το προσωπικό — Corali TV → Ταυτότητα TV.`, link: "/pms/tv", at: x.at });
+  if (ids.pending.length) add("turnover", { key: "tv-identity-pending", level: "warn", text: `${ids.pending.length} TV περιμένουν έγκριση εγκατάστασης (${ids.pending.slice(0, 12).join(", ")}${ids.pending.length > 12 ? ", …" : ""}) — μέχρι την έγκριση δεν εκτελούν εκκαθάριση στο check-out`, link: "/pms/tv", at: now });
+  // v206 (Phase 2): the TV settings lock must stay on while a guest is in the room (the PMS refuses an unlock then);
+  // a room whose TV reports UNLOCKED / PARTIAL with a guest checked in → one grouped warning (nothing is changed on the TV).
+  const unlocked = await pool.query(
+    `SELECT DISTINCT r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in'
+      WHERE s.owner_id=$1 AND s.active=1 AND s.menu_lock_state IN ('UNLOCKED','PARTIAL') ORDER BY r.code`,
+    [owner],
+  ).then((r) => r.rows.map((x) => String(x.code))).catch((e) => { add("turnover", { key: "data-unavailable:turnover:tv-lock", level: "warn", text: `DATA_UNAVAILABLE: το κλείδωμα ρυθμίσεων των TV δεν μπόρεσε να διαβαστεί (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`, at: now }); return []; });
+  if (unlocked.length) add("turnover", { key: "tv-settings-unlocked-occupied", level: "warn", text: `${unlocked.length} δωμάτιο(α) με επισκέπτη και TV με ξεκλείδωτες ρυθμίσεις (${unlocked.slice(0, 12).join(", ")}${unlocked.length > 12 ? ", …" : ""}) — κλειδώστε τις από Corali TV → Ήχος & έλεγχος`, link: "/pms/tv", at: now });
   const todayAthens = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
   for (const x of turn.turnovers) {
     // v194 dynamic readiness: a room confirmed ready that is no longer ready now (new serious fault, reversed inspection).

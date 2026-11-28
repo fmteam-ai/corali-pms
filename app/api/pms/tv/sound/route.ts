@@ -63,10 +63,14 @@ async function handlePOST(request: Request) {
     if (!(await allowAttempt(`tv-menu-lock:${u.ownerId}:${u.id}`, 30, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
     const apps = new Map((await db().query(`SELECT room_id,app_version FROM tv_screens WHERE owner_id=$1 AND active=1`, [u.ownerId])).rows.map((r) => [Number(r.room_id), r.app_version === null ? null : Number(r.app_version)]));
     const results: Record<number, { queued: boolean; id?: number; error?: string }> = {};
+    const occupied = new Set(x.lock ? [] : (await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND status='checked_in' AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => Number(r.room_id)));
     for (const roomId of x.roomIds) {
       const version = apps.get(roomId);
       if (version === undefined) { results[roomId] = { queued: false, error: "NO_SCREEN" }; continue; }
       if (version === null || version < MENU_LOCK_APP) { results[roomId] = { queued: false, error: "LOCK_APP_TOO_OLD" }; continue; }
+      // v206 (Phase 2): the settings lock stays on while a guest is in the room — a (maintenance) unlock only in an
+      // empty room. Locking is always allowed.
+      if (!x.lock && occupied.has(roomId)) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
       const cmd = await queueCommand(u.ownerId, roomId, x.lock ? "MENU_LOCK" : "MENU_UNLOCK", "manual", u.id, null, { ttlMs: 5 * 60_000 });
       results[roomId] = cmd ? { queued: true, id: cmd.id } : { queued: false, error: "NO_SCREEN" };
     }

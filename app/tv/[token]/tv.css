@@ -26,6 +26,7 @@
 /* Welcome */
 .tvHero h1{font-family:"Corali TV Serif",Georgia,serif;font-weight:600;font-size:3.3vw;line-height:1.12;margin:0 0 .5vw;letter-spacing:-.005em}
 .tvHero p{font-size:1.28vw;line-height:1.55;margin:0;max-width:64vw;color:rgba(255,255,255,.88);font-weight:400}
+.tvHero .tvPrivacyNote{margin:.8vw 0 0;max-width:62vw;font-size:1.05vw;line-height:1.35;opacity:.82}
 .tvHero .tvNotice{display:inline-block;background:var(--gold);color:var(--ink);padding:.55vw 1.1vw;border-radius:.6vw;font-weight:700}
 .tvStay{display:flex;gap:.6vw;margin-top:.8vw;flex-wrap:wrap}
 .tvStay span{display:inline-flex;gap:.45vw;align-items:baseline;font-size:1.02vw;padding:.38vw .9vw;border:1px solid var(--line);border-radius:999px;background:var(--glass);color:var(--muted)}
@@ -96,7 +97,7 @@
 @media (max-width:900px),(orientation:portrait){
   .tvScreen{padding:20px 16px 24px;gap:16px;background-attachment:scroll}
   .tvLogo{padding:6px 10px;border-radius:10px}.tvLogo img{height:40px}.tvClock b{font-size:26px}.tvClock span{font-size:13px}
-  .tvHero h1{font-size:28px}.tvHero p{font-size:16px;max-width:none}
+  .tvHero h1{font-size:28px}.tvHero p{font-size:16px;max-width:none}.tvHero .tvPrivacyNote{font-size:13px;max-width:none}
   .tvStay span{font-size:13px;padding:5px 10px}
   .tvTabs{flex-wrap:nowrap;overflow-x:auto;gap:8px;padding-bottom:4px;scrollbar-width:none}
   .tvTabs button{font-size:14px;padding:8px 13px;white-space:nowrap;gap:6px}.tvTabs button svg,.tvTabs .tvEmoji{font-size:14px}

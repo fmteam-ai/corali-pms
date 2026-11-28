@@ -666,6 +666,51 @@ try {
     return `χωρίς απόδειξη → «${tb.steps.tv.code}» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: ${warn.rule} (κίνδυνος ${warn.risk.code}) · νέος επισκέπτης → ειδοποίηση ${inc.priority}, έκλεισε μετά τον χειροκίνητο έλεγχο της TV (ίδια κρίση σε παράδοση και check-in: ${tb.steps.tv.code})`;
   });
 
+  await flow("F22", "Ταυτότητα Corali TV (v206): εγγραφή εγκατάστασης με κωδικό προσωπικού · εκκαθάριση μόνο από την επιβεβαιωμένη εγκατάσταση (claim → authorize → report, απόδειξη v2 → READY) · δεύτερη εγκατάσταση με τον ίδιο σύνδεσμο → DEVICE_IDENTITY_MISMATCH υψηλής προτεραιότητας, χωρίς εκκαθάριση ή διαγραφή", async () => {
+    const { enrollOnSetup, checkIdentity } = await import(path.join(pmsDir, "scripts/tv-identity.mjs"));
+    const { claimAgentJob, authorizeAgentJob, reportAgentJob } = await import(path.join(pmsDir, "scripts/tv-agent-privacy.mjs"));
+    const { APPROVED_PACKAGES } = await import(path.join(pmsDir, "scripts/tv-privacy-core.mjs"));
+    const { privacyJobVerdict } = await import(path.join(pmsDir, "scripts/tv-privacy-verdict-core.mjs"));
+    const { runReliabilityAlerts } = await import(path.join(pmsDir, "scripts/reliability-core.mjs"));
+    const t0 = Date.now(), H = 3_600_000;
+    const iidA = "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f", iidB = "7d444840-9dc0-41e2-b0a1-0123456789ab";
+    const rid = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA22','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
+    const sid = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor) VALUES($1,$2,$3,$4,1,1,'tv_agent') RETURNING id`, [owner, rid, `qa22-${rnd(8)}`, t0])).rows[0].id);
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const e = await enrollOnSetup(client, { owner, screenId: sid, installId: iidA, version: 22 });
+      await client.query("COMMIT");
+      must(e.state === "VERIFIED" && e.bindingVersion === 1, `εγγραφή: ${JSON.stringify(e)}`);
+      const prev = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA22-PREV','QA',$2,$3,'checked_in',$4,1,0,$5,$6) RETURNING id`, [owner, addDays(today, -2), today, rid, t0, t0 - 30 * H])).rows[0].id);
+      await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [prev, t0 - 60_000]);
+      const job = Number((await q(`SELECT id FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2`, [owner, prev])).rows[0]?.id ?? 0);
+      must(job > 0, "το check-out δεν δημιούργησε εκκαθάριση");
+      const clone = await checkIdentity(client, { owner, screenId: sid, installId: iidB, binding: 1, version: 22 });
+      must(clone.state === "MISMATCH" && (await claimAgentJob(client, { owner, roomId: rid, version: 22, identity: clone })) === null, `δεύτερη εγκατάσταση: ${JSON.stringify(clone)}`);
+      const id = await checkIdentity(client, { owner, screenId: sid, installId: iidA, binding: 1, version: 22 });
+      const task = await claimAgentJob(client, { owner, roomId: rid, version: 22, identity: id });
+      must(task && task.id === job && task.installId === iidA, `claim: ${JSON.stringify(task)}`);
+      const auth = await authorizeAgentJob(client, { owner, roomId: rid, data: { jobId: job, leaseToken: task.leaseToken }, identity: id });
+      must(auth.allowed === true, `authorize: ${JSON.stringify(auth)}`);
+      const report = { jobId: job, leaseToken: task.leaseToken, installId: iidA, bindingVersion: 1, adb: "PASS", baseline: true, baselineBinding: { installId: iidA, bindingVersion: 1, screenId: sid, room: "QA22" },
+        results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true, accounts: 0, profiles: 0, bluetooth: 0, welcome: true,
+        protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME" } };
+      const rep = await reportAgentJob(client, { owner, roomId: rid, data: report, identity: id, policy: "NONE" });
+      const row = (await q(`SELECT status,checks,ready_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
+      const v = privacyJobVerdict({ status: row.status, checks: row.checks, readyAt: Number(row.ready_at_ms) });
+      must(rep.status === "READY" && v.code === "READY" && row.checks.evidence === 2, `αναφορά: ${JSON.stringify(rep)} · ${JSON.stringify(v)}`);
+      const r1 = await runReliabilityAlerts({ pool: db, owner, emails: ["qa@example.invalid"], documentKey });
+      const inc = r1.incidents.find((i) => i.key === `tv-identity:${sid}`);
+      must(inc && inc.priority === "high", `DEVICE_IDENTITY_MISMATCH: ${JSON.stringify(r1.incidents.map((i) => i.key))}`);
+      const kept = (await q(`SELECT count(*)::int AS n FROM tv_installations WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, sid])).rows[0].n;
+      must(kept === 2, `καταγραφή εγκαταστάσεων: ${kept}`);
+      await q(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE id=$1`, [sid]);
+      await runReliabilityAlerts({ pool: db, owner, emails: ["qa@example.invalid"], documentKey });
+      return `εγγραφή → VERIFIED (σύνδεση 1) · δεύτερη εγκατάσταση → ${clone.code}, καμία εκκαθάριση · επιβεβαιωμένη: claim → authorize → report → ${v.code} (απόδειξη v2) · ειδοποίηση ${inc.priority} · καμία διαγραφή (${kept} εγκαταστάσεις καταγεγραμμένες)`;
+    } finally { client.release(); }
+  });
+
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {
     const runSentinelCron = () => spawnSync(process.execPath, [`--env-file=${path.join(pmsDir, "runtime.env")}`, "scripts/run-sentinel.mjs"], { cwd: pmsDir, encoding: "utf8", timeout: 150_000 });
     // A real fault: an availability change that failed to reach the OTAs 45′ ago.

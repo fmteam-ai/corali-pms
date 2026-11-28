@@ -1,6 +1,7 @@
 import { agentCheck } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
-import { agentBaselineSeen, agentPrivacyClaim } from "@/lib/tv-privacy";
+import { agentBaselineSeen, agentPrivacyClaim, tvIdentity } from "@/lib/tv-privacy";
+import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
 import { parseStandbyDiag } from "../../../../../../scripts/tv-command-core.mjs";
 
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
@@ -12,6 +13,9 @@ const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
  * and the room's sound policy. ≥ 1.13 (v162): bl=<time its guest-free baseline was saved> and, after a check-out in a
  * room whose TV clears itself, `privacy` = the clearing to run now (once per lease).
  * `screen: null` keeps a 1.7 app from acting on the v157 fields.
+ * ≥ 1.21 (v206): iid=<installation id>&bv=<binding version>&bb=<binding of its baseline>. `identity` answers which
+ * state the PMS sees; only a VERIFIED installation gets a clearing run, and a MISMATCH (another installation / an old
+ * client on an enrolled TV / an installation of another room) gets nothing and changes no screen state.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -21,7 +25,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const q = new URL(request.url).searchParams;
     const flag = (k: string) => (q.get(k) === "1" ? true : q.get(k) === "0" ? false : null);
     const v = Number(q.get("v"));
-    const room = await screenRoom(token);
+    const version = Number.isInteger(v) && v > 0 && v < 100000 ? v : null;
+    const found = await screenRoom(token);
+    const identity = found ? await tvIdentity(found.ownerId, found.screenId, q.get("iid"), q.get("bv"), version) : null;
+    // v206: a client whose identity does not match the room's verified TV is not this room's TV — no state, no commands.
+    const room = found && mayUseScreen(identity) ? found : null;
     const vol = Number(q.get("vol"));
     let caps: Record<string, unknown> | null = null;
     try { const c = q.get("caps"); if (c && c.length < 2000) caps = JSON.parse(c); } catch { caps = null; }
@@ -36,14 +44,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       // ≥ 1.15 (v164): Network Standby Manager state — locks held, Low Power Standby, idle, validated network.
       standby: q.has("ns") ? parseStandbyDiag(Object.fromEntries(q.entries())) : null,
     }) : { command: null, policy: null, standby: null };
-    const version = Number.isInteger(v) && v > 0 && v < 100000 ? v : null;
     let privacy = null;
     if (room) {
       const bl = Number(q.get("bl"));
-      if (/^\d{12,14}$/.test(q.get("bl") ?? "") && bl <= Date.now() + 86_400_000) await agentBaselineSeen(room.ownerId, room.roomId, bl);
-      privacy = await agentPrivacyClaim(room.ownerId, room.roomId, version);
+      // The baseline's binding counts only from the room's own installation (1.21+); older apps: none (not valid for v2).
+      const own = identity?.state === "VERIFIED" || identity?.state === "STALE_BINDING";
+      if (/^\d{12,14}$/.test(q.get("bl") ?? "") && bl <= Date.now() + 86_400_000) await agentBaselineSeen(room.ownerId, room.roomId, bl, own ? normalizeBinding(q.get("bb")) : null);
+      if (mayClear(identity)) privacy = await agentPrivacyClaim(room.ownerId, room.roomId, version, identity);
     }
-    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: pending?.wake ?? false, screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null }, { headers: noStore });
+    const id = identity ? { state: identity.state, code: identity.code, bindingVersion: identity.state === "VERIFIED" || identity.state === "STALE_BINDING" ? identity.binding : null, screenId: identity.state === "MISMATCH" ? null : identity.screenId } : null;
+    if (found && !room) return Response.json({ ok: true, urgent: null, wake: false, screen: null, command: null, policy: null, privacy: null, standby: null, identity: id }, { headers: noStore });
+    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: pending?.wake ?? false, screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null, identity: id }, { headers: noStore });
   } catch (e) {
     console.error("TV urgent check failed", e);
     return Response.json({ ok: false, error: "UNAVAILABLE" }, { status: 503, headers: noStore });

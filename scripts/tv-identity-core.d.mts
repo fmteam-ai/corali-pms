@@ -1,0 +1,10 @@
+export declare const IDENTITY_MIN_APP: number;
+export declare function normalizeInstallId(v: unknown): string | null;
+export declare function normalizeBinding(v: unknown): number | null;
+export type IdentityStateName = "VERIFIED" | "STALE_BINDING" | "UNENROLLED" | "LEGACY" | "MISMATCH";
+export declare const IDENTITY_STATES: readonly IdentityStateName[];
+export declare function identityState(x: { screen: { installId: string | null; binding: number } | null; installId: string | null; binding?: number | null; version?: number | null; boundElsewhere?: boolean }): { state: IdentityStateName; code: string };
+export declare function mayClear(s: { state: string } | null | undefined): boolean;
+export declare function mayUseScreen(s: { state: string } | null | undefined): boolean;
+export declare function enrollmentAction(x: { screen: { id: number; installId: string | null }; installId: string | null; boundScreenId?: number | null }): { action: "LEGACY" | "CONFIRM" | "ENROLL" | "REASSIGN" | "PENDING"; code: string };
+export declare function baselineState(x: { screen: { id?: number; installId: string | null; binding: number; roomCode?: string }; baseline: unknown }): "VALID" | "MISSING" | "OUTDATED" | "WRONG_ROOM" | "WRONG_INSTALLATION";

@@ -6,6 +6,7 @@ import android.os.Build;
 import android.provider.Settings;
 
 import java.util.Locale;
+import java.util.UUID;
 
 /** Saved set-up of this TV: the room's screen link, the hotel server and whether to come back on wake. */
 final class Prefs {
@@ -46,6 +47,28 @@ final class Prefs {
     void setBlank(boolean on) { p.edit().putBoolean("blank", on).apply(); }
     boolean homePending() { return p.getBoolean("home_pending", false); }
     void setHomePending(boolean on) { p.edit().putBoolean("home_pending", on).commit(); }
+
+    /**
+     * 1.21 (v206): this installation's id — a random UUID created once in the app's private storage (never a hardware
+     * id, never sent as a secret: the screen token stays the authentication). Stable across restarts and reboots; a
+     * reinstall or «clear data» creates a new one, which the PMS treats as a new installation needing enrollment.
+     */
+    synchronized String installId() {
+        String id = p.getString("install_id", "");
+        if (id.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return id;
+        id = UUID.randomUUID().toString();
+        p.edit().putString("install_id", id).commit();
+        return id;
+    }
+    /** 1.21: the PMS binding of this installation to its room (version, TV record); -1 / 0 = not verified (yet). */
+    long bindingVersion() { return p.getLong("binding_version", -1); }
+    long screenId() { return p.getLong("screen_id", 0); }
+    String identityState() { return p.getString("identity_state", ""); }
+    void setBinding(long version, long screenId, String state) {
+        SharedPreferences.Editor e = p.edit().putString("identity_state", state == null ? "" : state).putLong("binding_version", version < 0 ? -1 : version);
+        if (screenId > 0) e.putLong("screen_id", screenId);
+        e.commit();
+    }
 
     void saveScreen(String url, String room, String server) {
         p.edit().putString("screen_url", url).putString("room", room).putString("server", server).apply();

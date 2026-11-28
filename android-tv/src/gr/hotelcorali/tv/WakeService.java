@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 21;
+    static final int VERSION_CODE = 22;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -381,7 +381,7 @@ public class WakeService extends Service {
     private void diagnostics(long id, PowerManager pm) {
         NetworkStandbyManager ns = NetworkStandbyManager.get(this);
         StringBuilder sb = new StringBuilder();
-        sb.append("agent 1.18 · screen ").append(pm.isInteractive() ? "on" : "off").append(new Prefs(this).blank() ? " (black screen)" : "").append('\n');
+        sb.append("agent 1.21 · screen ").append(pm.isInteractive() ? "on" : "off").append(new Prefs(this).blank() ? " (black screen)" : "").append('\n');
         // 1.16: what the firmware says about silent boot / why it started (read only).
         sb.append("boot: quiescent=").append(sysProp("ro.boot.quiescent")).append(" · reason=").append(sysProp("sys.boot.reason"))
           .append(" · bootreason=").append(sysProp("ro.boot.bootreason")).append(" · factory_boot_mode=").append(sysProp("persist.sys.factory_boot_mode")).append('\n');
@@ -681,6 +681,22 @@ public class WakeService extends Service {
         lock.acquire(10_000);
     }
 
+    /**
+     * 1.21: the PMS's view of this installation. VERIFIED / STALE_BINDING: this installation is the room's TV — keep the
+     * binding version it gives (a changed one makes an older baseline invalid). Anything else: no verified binding.
+     */
+    private void identity(Prefs prefs, JSONObject id) {
+        if (id == null) return;
+        String state = id.optString("state");
+        boolean own = "VERIFIED".equals(state) || "STALE_BINDING".equals(state);
+        long binding = own && !id.isNull("bindingVersion") ? id.optLong("bindingVersion", -1) : -1;
+        long screen = id.isNull("screenId") ? 0 : id.optLong("screenId", 0);
+        if (!state.equals(prefs.identityState()) || (own && binding != prefs.bindingVersion())) {
+            BootLog.add(this, "identity " + state + (own ? " binding " + binding : "") + (id.optString("code").isEmpty() ? "" : " (" + id.optString("code") + ")"));
+        }
+        prefs.setBinding(own ? binding : -1, screen, state);
+    }
+
     /** /api/public/tv/<token>/urgent: {urgent, wake, screen:{auto, autoOn, autoOff, cmd:{id,on}}}; null when not set up. */
     private JSONObject check() throws Exception {
         Prefs prefs = new Prefs(this);
@@ -705,7 +721,9 @@ public class WakeService extends Service {
         state += "&lk=" + MenuLock.read(this) + "&mk=" + MenuLock.flags(this);
         state += NetworkStandbyManager.get(this).query();
         long bl = PrivacyAgent.baselineAt(this);
-        if (bl > 0) state += "&bl=" + bl;
+        if (bl > 0) state += "&bl=" + bl + "&bb=" + PrivacyAgent.baselineBinding(this);
+        // 1.21 (v206): this installation's id and the binding version it holds (the PMS answers with `identity`).
+        state += "&iid=" + prefs.installId() + "&bv=" + Math.max(0, prefs.bindingVersion());
         if (System.currentTimeMillis() - capsSentAt > CAPS_EVERY_MS) {
             state += "&caps=" + Uri.encode(volume.capabilities().toString());
             capsSentAt = System.currentTimeMillis();
@@ -721,6 +739,7 @@ public class WakeService extends Service {
             byte[] chunk = new byte[2048];
             for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
             JSONObject r = new JSONObject(buf.toString("UTF-8"));
+            if (r.optBoolean("ok")) identity(prefs, r.optJSONObject("identity"));
             return r.optBoolean("ok") ? r : null;
         } finally {
             http.disconnect();

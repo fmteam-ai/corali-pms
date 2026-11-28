@@ -1,0 +1,164 @@
+// v162 → v206: the check-out clearing run by the Corali TV app on its own TV (Self-ADB), database side. Moved here
+// from lib/tv-privacy.ts (unchanged rules) so the identity checks can be tested on the real schema. Every function
+// takes a client that supports BEGIN / COMMIT (lib/tv-privacy.ts hands in a pooled connection).
+//
+// v206 (Phase 1+2): a run is handed only to the room's VERIFIED installation holding the current binding version;
+// the TV asks again («authorize») immediately before the destructive steps; its evidence is accepted only from the
+// same installation and binding, and is judged as evidence v2 (UNKNOWN reads, hotel account, protected settings).
+// A mismatch never clears, never turns READY and never deletes evidence: the job waits for the verified TV / staff.
+import { createHash, randomBytes } from "node:crypto";
+import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
+import { baselineState, mayClear } from "./tv-identity-core.mjs";
+
+const sha = (v) => createHash("sha256").update(v).digest("hex");
+const positive = (x) => (Number.isSafeInteger(Number(x)) && Number(x) > 0 ? Number(x) : null);
+const validLease = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
+/** Another guest in the room since this check-out: no more clearing for the old job (late checkout / new check-in). */
+export async function newGuestInRoom(client, j) {
+  const rows = (await client.query(
+    `SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND (status='checked_in' OR COALESCE(checked_in_at,0)>$3)`,
+    [j.owner_id, j.room_id, j.checkout_at_ms],
+  )).rows;
+  return rows.some((r) => Number(r.id) !== Number(j.booking_id));
+}
+
+/** The TV is still the room's active, enabled screen and the booking is still checked out. */
+export async function stillRegistered(client, j) {
+  const tv = (await client.query(`SELECT 1 FROM tv_screens WHERE id=$1 AND owner_id=$2 AND room_id=$3 AND active=1 AND privacy_clear=1`, [j.tv_screen_id, j.owner_id, j.room_id])).rowCount;
+  const b = (await client.query(`SELECT status FROM bookings WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [j.booking_id, j.owner_id, j.room_id])).rows[0];
+  return Boolean(tv) && b?.status === "checked_out";
+}
+
+export async function blockJob(client, j, code) {
+  await client.query(
+    `UPDATE tv_privacy_jobs SET status=$3,error_code=$4,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=$5 WHERE owner_id=$1 AND id=$2`,
+    [j.owner_id, j.id, code === "NEW_GUEST" ? "BLOCKED_NEW_GUEST" : "BLOCKED_UNREGISTERED", code, Date.now()],
+  );
+}
+
+/** The run's installation / binding is no longer the room's verified one: back to staff, nothing cleared or deleted. */
+async function identityHold(client, j, now) {
+  await client.query(
+    `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='DEVICE_IDENTITY_MISMATCH',claim_hash=NULL,lease_until_ms=NULL,next_retry_ms=$3,
+            checks=jsonb_set(COALESCE(checks,'{}'::jsonb),'{pending}','["IDENTITY"]'::jsonb) WHERE owner_id=$1 AND id=$2`,
+    [j.owner_id, j.id, now + STAFF_RECHECK_MS],
+  );
+  await client.query(`UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code='CLEARING_IDENTITY_CHANGED',identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2`, [j.owner_id, j.tv_screen_id, now]);
+}
+
+/** The run is still this installation's and the installation is still the room's verified one (same binding). */
+const sameRun = (j, identity) => mayClear(identity) && j.install_id && j.install_id === identity.installId
+  && Number(j.binding_version) === Number(identity.binding) && Number(j.tv_screen_id) === Number(identity.screenId);
+
+/**
+ * From the TV's 20-second check: the room's pending clearing (once per lease), or null.
+ * identity: checkIdentity(…) of this request — only a VERIFIED installation gets a run.
+ */
+export async function claimAgentJob(client, { owner, roomId, version, identity, now = Date.now() }) {
+  if (version === null || version === undefined || version < AGENT_MIN_VERSION || !mayClear(identity)) return null;
+  await client.query("BEGIN");
+  try {
+    const j = (await client.query(
+      `SELECT j.* FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
+        WHERE j.owner_id=$1 AND j.room_id=$2 AND j.executor='tv_agent' AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent'
+          AND s.id=$4 AND s.install_id=$5 AND s.binding_version=$6
+          AND (j.status='QUEUED' OR (j.status IN ('RETRY_PENDING','NEEDS_STAFF') AND COALESCE(j.next_retry_ms,0)<=$3) OR (j.status='RUNNING' AND j.lease_until_ms<$3))
+        ORDER BY j.id ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`,
+      [owner, roomId, now, identity.screenId, identity.installId, identity.binding],
+    )).rows[0];
+    if (!j) { await client.query("COMMIT"); return null; }
+    if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return null; }
+    if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return null; }
+    const leaseToken = randomBytes(32).toString("hex");
+    await client.query(
+      `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5),install_id=$6,binding_version=$7 WHERE owner_id=$1 AND id=$2`,
+      [owner, j.id, sha(leaseToken), now + AGENT_LEASE_MS, now, identity.installId, identity.binding],
+    );
+    // Guest-installed apps an admin approved for removal (one by one in the PMS), carried out in the same run.
+    const un = (await client.query(
+      `UPDATE tv_privacy_uninstalls SET status='RUNNING',attempt_count=attempt_count+1 WHERE owner_id=$1 AND job_id=$2 AND status IN ('APPROVED','RUNNING') RETURNING id,package`,
+      [owner, j.id],
+    )).rows.filter((u) => isRemovableGuestPackage(u.package)).map((u) => ({ id: Number(u.id), package: String(u.package) }));
+    await client.query("COMMIT");
+    // The TV checks these against its own installation / binding / room before it changes anything.
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  }
+}
+
+async function leasedJob(client, owner, roomId, data, now) {
+  const jobId = positive(data?.jobId);
+  if (!jobId || !validLease(data?.leaseToken)) return { error: "INVALID_LEASE" };
+  const j = (await client.query(`SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND executor='tv_agent' FOR UPDATE`, [owner, jobId, roomId])).rows[0];
+  if (!j || j.status !== "RUNNING" || j.claim_hash !== sha(data.leaseToken) || Number(j.lease_until_ms) <= now) return { error: "NO_VALID_LEASE" };
+  return { j };
+}
+
+/**
+ * v206: POST /privacy {op:"authorize"} — immediately before the TV clears anything: the lease, the booking, the room
+ * (no new guest) and the installation / binding are all still valid. { allowed, error? }.
+ */
+export async function authorizeAgentJob(client, { owner, roomId, data, identity, now = Date.now() }) {
+  await client.query("BEGIN");
+  try {
+    const { j, error } = await leasedJob(client, owner, roomId, data, now);
+    if (!j) { await client.query("COMMIT"); return { allowed: false, error }; }
+    if (!sameRun(j, identity)) { await identityHold(client, j, now); await client.query("COMMIT"); return { allowed: false, error: "DEVICE_IDENTITY_MISMATCH" }; }
+    if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { allowed: false, error: "NEW_GUEST" }; }
+    if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return { allowed: false, error: "UNREGISTERED" }; }
+    await client.query("COMMIT");
+    return { allowed: true };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  }
+}
+
+/**
+ * POST /privacy: the TV's evidence for one run. identity: checkIdentity(…) of this request; policy: SAME | CHANGED |
+ * NONE (the room's sound policy is the one the TV applied). Returns { ok, status?, error? }.
+ */
+export async function reportAgentJob(client, { owner, roomId, data, identity, policy = "NONE", now = Date.now() }) {
+  await client.query("BEGIN");
+  try {
+    const { j, error } = await leasedJob(client, owner, roomId, data, now);
+    if (!j) { await client.query("COMMIT"); return { ok: false, error }; }
+    if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_NEW_GUEST" }; }
+    // Evidence only from the installation / binding the run was handed to, and still the room's verified TV.
+    if (!sameRun(j, identity)) { await identityHold(client, j, now); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
+    const screen = (await client.query(`SELECT s.id,s.install_id,s.binding_version,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.id=$2`, [owner, j.tv_screen_id])).rows[0];
+    // The baseline must be this room's, this installation's and this binding's — computed here, never taken from the TV.
+    const bs = data.baseline === true
+      ? baselineState({ screen: { id: Number(screen.id), installId: screen.install_id, binding: Number(screen.binding_version), roomCode: String(screen.room_code) }, baseline: data.baselineBinding })
+      : (["OUTDATED", "WRONG_ROOM", "WRONG_INSTALLATION"].includes(String(data.baselineState)) ? String(data.baselineState) : "MISSING");
+    const out = agentOutcome({ ...data, baselineState: bs }, { v2: true, identity: "VERIFIED", policy });
+    const attempts = Number(j.attempt_count) || 1;
+    const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;
+    const adbOk = out.checks.adb === "PASS";
+    await client.query(
+      `UPDATE tv_privacy_jobs SET status=$3::text,error_code=$4,checks=$5::jsonb,package_results=CASE WHEN $10::boolean THEN $6::jsonb ELSE package_results END,added_packages=CASE WHEN $10::boolean THEN $7::jsonb ELSE added_packages END,next_retry_ms=$8::bigint,
+              ready_at_ms=CASE WHEN $3::text='READY' THEN $9::bigint ELSE NULL END,finished_at_ms=$9::bigint,claim_hash=NULL,lease_until_ms=NULL,
+              staff_checked_at_ms=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_at_ms END,
+              staff_checked_by=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_by END WHERE owner_id=$1 AND id=$2`,
+      [owner, j.id, out.status, out.code, JSON.stringify({ ...out.checks, pending: out.pending }),
+       JSON.stringify(out.checks.apps.filter((a) => a.status !== "MISSING").map((a) => ({ package: a.package, status: a.status, code: "" }))),
+       JSON.stringify(out.checks.guestApps.map((g) => g.package)), next, now, adbOk],
+    );
+    const un = Array.isArray(data.uninstall) ? data.uninstall.slice(0, 30) : [];
+    for (const u of un) {
+      const id = positive(u?.id);
+      if (!id) continue;
+      const r = normalizeUninstallResult({ status: u.status, code: u.code });
+      await client.query(`UPDATE tv_privacy_uninstalls SET status=$4,error_code=$5,finished_at_ms=$6 WHERE owner_id=$1 AND job_id=$2 AND id=$3 AND status='RUNNING'`, [owner, j.id, id, r.status, r.code, now]);
+    }
+    await client.query(`UPDATE tv_privacy_uninstalls SET status='APPROVED' WHERE owner_id=$1 AND job_id=$2 AND status='RUNNING'`, [owner, j.id]);
+    await client.query("COMMIT");
+    return { ok: true, status: out.status };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  }
+}

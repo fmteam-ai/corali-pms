@@ -286,9 +286,11 @@ test("Room Turnover with the real board: a READY clearing with full evidence let
 });
 
 test("HORIZON / Corali TV 1.20 untouched: no Android, APK or TV-command change in Phase 0", () => {
+  // v206 (Phase 1+2) builds Corali TV 1.21 (versionCode 22) in the source, but NO TV is told to update:
+  // TV_APP_LATEST stays 1.20 until an approved, tested roll-out.
   const manifest = readFileSync("android-tv/AndroidManifest.xml", "utf8");
-  assert.match(manifest, /android:versionCode="21"/);
-  assert.match(manifest, /android:versionName="1\.20"/);
+  assert.match(manifest, /android:versionCode="22"/);
+  assert.match(manifest, /android:versionName="1\.21"/);
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));
@@ -314,7 +316,8 @@ test("review 2 P1: every stuck or unsuccessful clearing — and a departure with
   const row = (await query(`SELECT status,executor FROM tv_privacy_jobs WHERE booking_id=$1`, [p])).rows[0];
   assert.deepEqual([row.status, row.executor], ["STAFF_CHECK", "staff"], "never handed to a TV (executor 'staff')");
   // The TV agent and the gateway never claim it.
-  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /j\.executor='tv_agent'/);
+  // (v206: the TV-agent claim moved unchanged to scripts/tv-agent-privacy.mjs.)
+  assert.match(readFileSync("scripts/tv-agent-privacy.mjs", "utf8"), /j\.executor='tv_agent'/);
   assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /executor='gateway'/);
   // A departure of a room WITHOUT a TV, or not checked out, cannot get one.
   const q2 = await fresh(); const s2 = await setup(q2.query, { tv: false });
@@ -358,7 +361,8 @@ test("review 2: a TV-privacy alert that closes (e.g. the guest left) sends NO «
 test("review 3 P2: a NEWER automatic result replaces an earlier manual staff check (TV report with ADB, gateway report); no ADB = nothing new", async () => {
   const { query } = await fresh();
   const s = await setup(query);
-  const lib = readFileSync("lib/tv-privacy.ts", "utf8");
+  // (v206: the TV-agent report moved unchanged to scripts/tv-agent-privacy.mjs; the gateway's stays in lib.)
+  const lib = readFileSync("lib/tv-privacy.ts", "utf8") + readFileSync("scripts/tv-agent-privacy.mjs", "utf8");
   // The exact UPDATE of agentPrivacyReport (TV ≥ 1.13) and of the gateway report (withLease), run on the real schema.
   const agentSql = /`(UPDATE tv_privacy_jobs SET status=\$3::text,error_code=\$4,checks=\$5::jsonb[\s\S]*?WHERE owner_id=\$1 AND id=\$2)`/.exec(lib)![1];
   const gatewaySql = /`(UPDATE tv_privacy_jobs SET status=\$3,package_results=\$4::jsonb,error_code=\$5[\s\S]*?WHERE owner_id=\$1 AND id=\$2)`/.exec(lib)![1];
