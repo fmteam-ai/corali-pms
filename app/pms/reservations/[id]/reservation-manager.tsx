@@ -21,7 +21,7 @@ export function ReservationManager({ lang, booking, canDelete, canEdit, canLinks
     if (name !== "cancel" && !confirm(t("res.confirm"))) return;
     const r = await fetch(`/api/pms/reservations/${b.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: name, version: b.version, ...extra }) });
     const d = await r.json();
-    if (r.ok) { setBooking(d.booking); setMsg(t("res.updated")); router.refresh(); } else setMsg(errorText(d.error));
+    if (r.ok) { setBooking(d.booking); setMsg(d.warning === "TV_PRIVACY_PENDING" ? `${t("warn.TV_PRIVACY_PENDING")}${d.warningDetail ? ` (${d.warningDetail})` : ""}` : t("res.updated")); if (d.warning === "TV_PRIVACY_PENDING") window.alert(t("warn.TV_PRIVACY_PENDING")); router.refresh(); } else setMsg(errorText(d.error));
   }
   async function token(kind: "check-in" | "manage") {
     const r = await fetch(`/api/pms/reservations/${b.id}/${kind}-token`, { method: "POST" });

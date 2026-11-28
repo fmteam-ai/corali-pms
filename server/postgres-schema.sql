@@ -3051,3 +3051,9 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS reminded_at BIGINT;
 UPDATE alert_outbox SET status='cancelled',last_error='v202: ομαδοποιήθηκε σε ένα συμβάν (Alert Intelligence)',updated_at=(extract(epoch from now())*1000)::bigint
  WHERE status='pending' AND alert_id IN (SELECT id FROM alerts WHERE alert_key ~ '^rel:outbox:[0-9]+$');
 ALTER TABLE channel_sync_state ADD COLUMN IF NOT EXISTS failing_since BIGINT;
+-- v205 (Phase 0): check-in while the room TV's clearing of the previous guest is not proven — 'warn' (default: the
+-- check-in goes ahead, reception is warned and a high-priority alert is raised), 'block' (409 TV_PRIVACY_PENDING) or
+-- 'off' (as before v205). Room Turnover never shows such a TV as ready, whatever the rule.
+ALTER TABLE room_readiness_settings ADD COLUMN IF NOT EXISTS tv_privacy_checkin TEXT NOT NULL DEFAULT 'warn';
+ALTER TABLE room_readiness_settings DROP CONSTRAINT IF EXISTS room_readiness_settings_tv_privacy_checkin_check;
+ALTER TABLE room_readiness_settings ADD CONSTRAINT room_readiness_settings_tv_privacy_checkin_check CHECK (tv_privacy_checkin IN ('off','warn','block'));

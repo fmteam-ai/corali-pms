@@ -13,6 +13,7 @@ import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationS
 import { alertDeliveryIssues } from "./alert-core.mjs";
 import { otaReconcile, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { turnoverBoard } from "./turnover-core.mjs";
+import { privacyRisks } from "./tv-privacy-checkin.mjs";
 import { reportDataUnavailable, recentDataUnavailable } from "./data-availability.mjs";
 
 export const AREAS = [
@@ -233,6 +234,11 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   for (const d of turn.dataUnavailable ?? []) add("turnover", { key: `data-unavailable:turnover:${d.source}`, level: "fail", text: `DATA_UNAVAILABLE: τα στοιχεία «${d.source}» της παράδοσης δωματίων δεν μπόρεσαν να διαβαστούν (${d.cause}) — τα σχετικά βήματα δεν θεωρούνται ολοκληρωμένα ούτε «δεν ισχύει»`, at: now });
   // Other screens (comfort, root causes, repair follow-up) that hit a read failure in this process recently.
   for (const d of recentDataUnavailable(now)) if (d.area !== "turnover") add("integrations", { key: `data-unavailable:${d.area}:${d.source}`, level: "warn", text: `DATA_UNAVAILABLE: «${d.area}/${d.source}» δεν μπόρεσε να διαβαστεί (${d.cause}) ${ago(now, d.at)} πριν — η οθόνη το δείχνει ως μη διαθέσιμο`, at: d.at });
+  // v205: a new guest is in a room whose TV clearing of the previous guest is not proven (and no member of staff has
+  // checked it) — the new guest may see the previous guest's accounts or data. High priority (Room Turnover); it
+  // closes when the clearing is proven, staff check the TV, or the new guest checks out. A failed read is reported.
+  const risks = await privacyRisks(pool, owner, now).catch((e) => { add("turnover", { key: "data-unavailable:turnover:tv-privacy", level: "fail", text: `DATA_UNAVAILABLE: ο έλεγχος εκκαθάρισης των TV δεν μπόρεσε να διαβαστεί (${String(e?.code ?? e?.message ?? e).slice(0, 60)}) — δεν θεωρείται ότι δεν υπάρχει κίνδυνος`, at: now }); return []; });
+  for (const x of risks) add("turnover", { key: `tv-privacy-risk:${x.jobId}`, level: "fail", text: `Δωμάτιο ${x.code}: νέος επισκέπτης μπήκε ${hhmm(x.nextIn)} ενώ η εκκαθάριση των δεδομένων του προηγούμενου επισκέπτη από την TV δεν έχει επιβεβαιωθεί (${x.verdict.detail.slice(0, 140)}) — πιθανή πρόσβαση σε λογαριασμούς / δεδομένα του προηγούμενου επισκέπτη. Ελέγξτε την τηλεόραση τώρα.`, link: "/pms/tv", at: x.nextIn });
   const todayAthens = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
   for (const x of turn.turnovers) {
     // v194 dynamic readiness: a room confirmed ready that is no longer ready now (new serious fault, reversed inspection).

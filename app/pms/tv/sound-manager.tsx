@@ -282,7 +282,7 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
       )}
 
       <div className="tableWrap"><table>
-        <thead><tr><th /><th>{T.room}</th><th>{T.state}</th><th>{T.volume}</th><th>{T.policy}</th><th>{T.lockCol}</th><th>{T.caps}</th><th>{T.last}</th></tr></thead>
+        <thead><tr><th /><th>{T.room}</th><th>{T.state}</th><th>{T.volume}</th><th>{T.policy}</th><th>{T.lockCol}</th><th>{T.last}</th><th>{T.caps}</th></tr></thead>
         <tbody>{screens.map((s) => {
           const st = agentState(s.screen_seen_at, s.screen_interactive, now);
           const old = s.app_version === null || s.app_version < data.soundApp;
@@ -325,8 +325,8 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
                 {s.app_version !== null && (!data.canMenuLock || s.app_version < (data.menuLockApp ?? 19)) && <><br /><small className="muted">{!data.canMenuLock ? T.lockRole : T.lockNeedsApp.replace("{v}", appName(s.app_version))}</small></>}
                 {data.isOwner && s.app_version !== null && s.app_version >= (data.factoryMenuApp ?? 15) && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.factoryConfirm.replace("{r}", s.room_code))) void post({ action: "factory_menu", roomId: s.room_id, confirm: true }).then((d) => { if (d) void load(); }); }}>{T.openFactory}</button></>}
               </td>
-              <td>{caps.length ? <small>{caps.map(([k, val]) => `${tx(`cap_${k}`)}: ${val ?? "—"}`).join(" · ")}</small> : <span className="muted">—</span>}</td>
-              <td>{c ? <small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>{tx(`cmd_${c.command}`)}{c.value !== null ? ` ${c.value}%` : ""}{c.cap !== null && ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN"].includes(c.command) ? ` (≤${c.cap}%)` : ""} · {at(c.created_at)} → <b>{tx(`st_${c.status}`)}</b>{c.result_volume !== null ? ` · ${c.result_volume}%` : ""}{c.result_muted === 1 ? ` · ${T.muted}` : ""}{c.error ? ` · ${(T as Record<string, string>)[`err_${c.error}`] ?? c.error}` : ""}</small> : <span className="muted">—</span>}</td>
+              <td className="wrapCell">{c ? <small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>{tx(`cmd_${c.command}`)}{c.value !== null ? ` ${c.value}%` : ""}{c.cap !== null && ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN"].includes(c.command) ? ` (≤${c.cap}%)` : ""} · {at(c.created_at)} → <b>{tx(`st_${c.status}`)}</b>{c.result_volume !== null ? ` · ${c.result_volume}%` : ""}{c.result_muted === 1 ? ` · ${T.muted}` : ""}{c.error ? ` · ${(T as Record<string, string>)[`err_${c.error}`] ?? c.error}` : ""}</small> : <span className="muted">—</span>}</td>
+              <td className="wrapCell">{caps.length ? <small>{caps.map(([k, val]) => `${tx(`cap_${k}`)}: ${val ?? "—"}`).join(" · ")}</small> : <span className="muted">—</span>}</td>
             </tr>
           );
         })}</tbody>

@@ -2,13 +2,15 @@
 // next guest — every step proven from its own record, never assumed:
 //   cleaning    — a housekeeping task for the room finished after the check-out and approved at inspection;
 //   equipment   — a person confirmed the equipment check (and no serious fault is open for the room);
-//   tv          — the guest's accounts were cleared from the room TV (privacy job confirmed by staff);
+//   tv          — the guest's accounts were cleared from the room TV (v205: scripts/tv-privacy-verdict-core.mjs —
+//                 done only with positive proof: READY with complete evidence, or a gateway clearing checked by staff);
 //   wifi        — the guest's Wi-Fi password was removed from the network;
 //   access      — the guest's access cards were revoked or have expired.
 // A step that does not apply (no TV in the room, Wi-Fi not used) is «n/a». «Επιβεβαίωση» is possible only when every
 // applicable step is done; it stores the documented result (each step's evidence and time) and who confirmed it.
 import { DEFAULT_CHECKIN_TIME, hotelMs } from "./room-ready-core.mjs";
 import { reportDataUnavailable } from "./data-availability.mjs";
+import { tvPrivacyStep } from "./tv-privacy-verdict-core.mjs";
 
 /** Tolerance between the clocks that time the evidence (PMS server, staff devices): 2 minutes. */
 export const CLOCK_SKEW_MS = 2 * 60_000;
@@ -20,8 +22,6 @@ export const STEPS = [
   { key: "wifi", el: "Ανάκληση Wi-Fi" },
   { key: "access", el: "Ανάκληση καρτών πρόσβασης" },
 ];
-
-const TV_FAILED = new Set(["FAILED", "PARTIAL", "BLOCKED_SECURITY", "BLOCKED_UNREGISTERED", "UNVERIFIED"]);
 
 /** Pure: the state of each step from the facts of one check-out. */
 export function evaluateTurnover(f, now = Date.now()) {
@@ -90,12 +90,13 @@ export function evaluateTurnover(f, now = Date.now()) {
   else if (f.equipment?.ok) out.equipment = { state: "done", detail: `επιβεβαίωσε ${f.equipment.by}${f.equipment.note ? ` — ${f.equipment.note}` : ""}${minor.length ? ` · ${minor.length} μικρή(ές) βλάβη(ες) ανοιχτή(ές): ${String(minor[0].description).slice(0, 60)}` : ""}`, at: Number(f.equipment.at), remarks: minor.length };
   else out.equipment = { state: "pending", detail: "χρειάζεται επιβεβαίωση από το προσωπικό" };
   // TV accounts.
-  if (!f.hasTv) out.tv = { state: "na", detail: "χωρίς Corali TV στο δωμάτιο" };
-  else if (!f.tvJob) out.tv = { state: now - at > HOUR ? "failed" : "pending", detail: "δεν έχει ξεκινήσει καθαρισμός λογαριασμών" };
-  else if (f.tvJob.status === "CLEARED_LOCAL_NEEDS_REVIEW" && f.tvJob.staffCheckedAt) out.tv = { state: "done", detail: "καθαρίστηκε και ελέγχθηκε από το προσωπικό", at: Number(f.tvJob.staffCheckedAt) };
-  else if (f.tvJob.status === "CLEARED_LOCAL_NEEDS_REVIEW") out.tv = { state: "pending", detail: "καθαρίστηκε — χρειάζεται έλεγχος από το προσωπικό" };
-  else if (TV_FAILED.has(f.tvJob.status)) out.tv = { state: "failed", detail: `${f.tvJob.status}${f.tvJob.error ? ` · ${f.tvJob.error}` : ""}` };
-  else out.tv = { state: "pending", detail: f.tvJob.status };
+  // v205: one shared verdict (turnover = check-in rule = reliability alert). READY counts only with complete evidence;
+  // an unknown / unverified / not-protected TV is never «done».
+  {
+    const v = tvPrivacyStep({ hasTv: Boolean(f.hasTv), protectedRoom: f.tvProtected !== false, job: f.tvJob ?? null, age: now - at });
+    const doneAt = v.state === "done" ? Number(f.tvJob?.readyAt ?? f.tvJob?.staffCheckedAt ?? 0) || undefined : undefined;
+    out.tv = { state: v.state, code: v.code, detail: v.detail, ...(doneAt ? { at: doneAt } : {}) };
+  }
   // Wi-Fi.
   if (!f.wifi) out.wifi = { state: "na", detail: "δεν δόθηκε κωδικός Wi-Fi" };
   else if (f.wifi.status === "removed") out.wifi = { state: "done", detail: "ο κωδικός αφαιρέθηκε", at: Number(f.wifi.removedAt ?? 0) || undefined };
@@ -169,8 +170,8 @@ export async function turnoverBoard({ pool, owner, now = Date.now(), days = 3, b
   const [hk, faults, tvs, jobs, wifi, cards, saved, next, checkins, usedRows] = await Promise.all([
     q(`SELECT id,room_id,booking_id,status,assigned_to,created_at,completed_at,started_at,inspection_status,inspected_at,inspection_notes FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND (booking_id=ANY($4::bigint[]) OR completed_at>=$3 OR started_at>=$3 OR due_at>=$3)`, [owner, roomIds, since - 86_400_000, bookingIds]),
     soft("faults", `SELECT room_id,severity,description,reported_at FROM maintenance_notices WHERE owner_id=$1 AND status='open' AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
-    soft("tv", `SELECT room_id FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
-    soft("tv", `SELECT booking_id,room_id,status,error_code,staff_checked_at_ms FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
+    soft("tv", `SELECT room_id,privacy_clear FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
+    soft("tv", `SELECT booking_id,room_id,status,error_code,staff_checked_at_ms,checks,ready_at_ms FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
     soft("wifi", `SELECT booking_id,status,error,removed_at FROM guest_wifi WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
     soft("access", `SELECT booking_id,status,valid_until FROM access_cards WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
     q(`SELECT * FROM room_turnovers WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
@@ -202,7 +203,8 @@ export async function turnoverBoard({ pool, owner, now = Date.now(), days = 3, b
       faults: (faults ?? []).filter((m) => Number(m.room_id) === rid),
       equipment,
       hasTv: (tvs ?? []).some((t) => Number(t.room_id) === rid),
-      tvJob: job ? { status: job.status, error: job.error_code, staffCheckedAt: job.staff_checked_at_ms } : null,
+      tvProtected: (tvs ?? []).some((t) => Number(t.room_id) === rid && Number(t.privacy_clear) === 1),
+      tvJob: job ? { status: job.status, error: job.error_code, staffCheckedAt: job.staff_checked_at_ms, checks: job.checks, readyAt: job.ready_at_ms } : null,
       wifi: w ? { status: w.status, error: w.error, removedAt: w.removed_at } : null,
       cards: (cards ?? []).filter((c) => Number(c.booking_id) === bid).map((c) => ({ status: c.status, validUntil: Number(c.valid_until) })),
     };

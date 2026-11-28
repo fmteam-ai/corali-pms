@@ -40,8 +40,10 @@ async function handlePOST(request: Request) {
     r = await db().query(`UPDATE tv_screens SET privacy_clear=COALESCE($3,privacy_clear),privacy_executor=COALESCE($4,privacy_executor) WHERE owner_id=$1 AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds, x.enabled === undefined ? null : x.enabled ? 1 : 0, x.executor ?? null]);
   } else if (x.action === "review") {
     // Only a finished clearing can be marked as checked; the review never changes the job's own result.
+    // v205: also a clearing stopped by a new guest (BLOCKED_NEW_GUEST) — staff checked that TV by hand, which closes
+    // the high-priority alert; the turnover step still never counts it as a successful clearing.
     r = await db().query(
-      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','PARTIAL','UNVERIFIED') AND staff_checked_at_ms IS NULL`,
+      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','PARTIAL','UNVERIFIED','BLOCKED_NEW_GUEST') AND staff_checked_at_ms IS NULL`,
       [u.ownerId, x.jobId, Date.now(), u.id],
     );
   } else if (x.action === "approve_uninstall") {

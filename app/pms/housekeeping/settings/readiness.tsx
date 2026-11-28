@@ -2,7 +2,7 @@
 import { useState } from "react";
 
 /** v186: rooms that housekeeping has not approved are not sold for today and nobody is checked into them. */
-export function ReadinessSettings({ initial }: { initial: { blockSameDay: boolean; blockCheckin: boolean } }) {
+export function ReadinessSettings({ initial }: { initial: { blockSameDay: boolean; blockCheckin: boolean; tvPrivacyCheckin: "off" | "warn" | "block" } }) {
   const [s, setS] = useState(initial);
   const [msg, setMsg] = useState("");
   async function save(next: typeof s) {
@@ -16,6 +16,15 @@ export function ReadinessSettings({ initial }: { initial: { blockSameDay: boolea
       <p className="muted">«Έτοιμο» είναι ένα δωμάτιο χωρίς ανοιχτή εργασία housekeeping (για καθάρισμα, σε καθαρισμό, σε αναμονή έγκρισης, βλάβη). Για αφίξεις <b>επόμενων</b> ημερών το δωμάτιο πωλείται κανονικά, αφού θα έχει καθαριστεί ως τότε.</p>
       <label className="check"><input type="checkbox" checked={s.blockSameDay} onChange={(e) => void save({ ...s, blockSameDay: e.target.checked })} /> Να μην πωλείται για άφιξη <b>σήμερα</b> (σελίδα κρατήσεων και Booking.com / Airbnb / Expedia μέσω channel manager) μέχρι να εγκριθεί. Μόλις εγκριθεί, γίνεται ξανά διαθέσιμο αυτόματα.</label>
       <label className="check"><input type="checkbox" checked={s.blockCheckin} onChange={(e) => void save({ ...s, blockCheckin: e.target.checked })} /> Να μη γίνεται check-in σε δωμάτιο που δεν έχει εγκριθεί.</label>
+      <label style={{ display: "grid", gap: 6, marginTop: 12 }}>
+        <span><b>Τηλεόραση χωρίς επιβεβαιωμένη εκκαθάριση του προηγούμενου επισκέπτη</b> (Corali TV — λογαριασμοί YouTube / Netflix κ.λπ.):</span>
+        <select value={s.tvPrivacyCheckin} onChange={(e) => void save({ ...s, tvPrivacyCheckin: e.target.value as typeof s.tvPrivacyCheckin })}>
+          <option value="warn">Προειδοποίηση — το check-in γίνεται, με ειδοποίηση στη ρεσεψιόν (προεπιλογή)</option>
+          <option value="block">Φραγή — να μη γίνεται check-in μέχρι να επιβεβαιωθεί</option>
+          <option value="off">Ανενεργό — όπως πριν από τη v205</option>
+        </select>
+        <small className="muted">Σε κάθε περίπτωση η Παράδοση δωματίων δεν δείχνει ποτέ έτοιμη μια TV χωρίς επιβεβαιωμένη εκκαθάριση, και όταν μπαίνει νέος επισκέπτης πριν από την επιβεβαίωση στέλνεται ειδοποίηση υψηλής προτεραιότητας.</small>
+      </label>
       <p className="notice" role="status">{msg}</p>
     </section>
   );

@@ -619,6 +619,52 @@ try {
     return `δωμάτιο QA9 με πελάτη: δείκτης ${c.score} (${c.signals.map((x) => x.label).join(", ")}) · παράδοση: χωρίς στοιχεία απορρίφθηκε, με τα στοιχεία → ${tb.status} · νέα σοβαρή βλάβη → επιβεβαιωμένο αλλά «τώρα δεν είναι έτοιμο» · αιτία «${f.title}» → εργασία συντήρησης #${a.maintenanceId} (μία φορά)`;
   });
 
+  await flow("F21", "Εκκαθάριση TV επισκέπτη (v205): η παράδοση δεν δείχνει έτοιμη TV χωρίς απόδειξη · κανόνας check-in (προειδοποίηση / φραγή) · νέος επισκέπτης πριν την επιβεβαίωση → ειδοποίηση υψηλής προτεραιότητας, που κλείνει μετά τον έλεγχο προσωπικού", async () => {
+    const { turnoverBoard } = await import(path.join(pmsDir, "scripts/turnover-core.mjs"));
+    const { checkinPrivacy, privacyRisks } = await import(path.join(pmsDir, "scripts/tv-privacy-checkin.mjs"));
+    const { agentOutcome, APPROVED_PACKAGES } = await import(path.join(pmsDir, "scripts/tv-privacy-core.mjs"));
+    const { runReliabilityAlerts } = await import(path.join(pmsDir, "scripts/reliability-core.mjs"));
+    const t0 = Date.now(), H = 3_600_000;
+    const rid = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA21','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
+    const sid = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor) VALUES($1,$2,$3,$4,1,1,'tv_agent') RETURNING id`, [owner, rid, `qa21-${rnd(8)}`, t0])).rows[0].id);
+    const prev = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at) VALUES($1,'QA21-PREV','QA',$2,$3,'checked_out',$4,1,0,$5,$6,$7) RETURNING id`, [owner, addDays(today, -2), today, rid, t0, t0 - 30 * H, t0 - 2 * H])).rows[0].id);
+    const job = Number((await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor) VALUES($1,$2,$3,$4,$5,$5,'RETRY_PENDING','tv_agent') RETURNING id`, [owner, prev, rid, sid, t0 - 2 * H])).rows[0].id);
+    const tvStep = async () => (await turnoverBoard({ pool: db, owner })).turnovers.find((x) => x.bookingId === prev);
+    let tb = await tvStep();
+    must(tb && ["failed", "pending"].includes(tb.steps.tv.state), `TV: ${JSON.stringify(tb?.steps?.tv)}`);
+    must(tb.status !== "ready" && tb.current.state !== "ready", "η παράδοση δεν πρέπει να είναι έτοιμη χωρίς απόδειξη");
+    const warn = await checkinPrivacy(db, owner, rid);
+    must(warn.risk?.code === "RETRY_PENDING" && warn.rule === "warn", `κανόνας check-in (προεπιλογή «warn»): ${JSON.stringify(warn)}`);
+    await q(`INSERT INTO room_readiness_settings(owner_id,block_same_day,block_checkin,updated_at,tv_privacy_checkin) VALUES($1,1,1,$2,'block') ON CONFLICT(owner_id) DO UPDATE SET tv_privacy_checkin='block'`, [owner, t0]);
+    must((await checkinPrivacy(db, owner, rid)).rule === "block", "κανόνας «block»");
+    await q(`UPDATE room_readiness_settings SET tv_privacy_checkin='warn' WHERE owner_id=$1`, [owner]);
+    // A READY claimed without evidence is not trusted; with the TV's full evidence it is.
+    await q(`UPDATE tv_privacy_jobs SET status='READY',checks='{"adb":"PASS"}'::jsonb,ready_at_ms=$2 WHERE id=$1`, [job, t0 - H]);
+    tb = await tvStep();
+    must(tb.steps.tv.code === "READY_UNCONFIRMED" && tb.status !== "ready", `READY χωρίς απόδειξη: ${JSON.stringify(tb.steps.tv)}`);
+    const full = agentOutcome({ adb: "PASS", baseline: true, results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], cache: true, accounts: 0, profiles: 0, bluetooth: 0, welcome: true });
+    await q(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...full.checks, pending: full.pending })]);
+    tb = await tvStep();
+    must(tb.steps.tv.state === "done" && (await checkinPrivacy(db, owner, rid)).risk === null, `READY με απόδειξη: ${JSON.stringify(tb.steps.tv)}`);
+    // New guest while the clearing is unproven → one high-priority alert; staff check closes it.
+    await q(`UPDATE tv_privacy_jobs SET status='BLOCKED_NEW_GUEST',checks='{}'::jsonb,ready_at_ms=NULL WHERE id=$1`, [job]);
+    const next = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA21-NEXT','QA',$2,$3,'checked_in',$4,1,0,$5,$6) RETURNING id`, [owner, today, addDays(today, 2), rid, t0, t0 - H])).rows[0].id);
+    must((await privacyRisks(db, owner)).some((r) => r.jobId === job), "κίνδυνος δεν εντοπίστηκε");
+    const r1 = await runReliabilityAlerts({ pool: db, owner, emails: ["qa@example.invalid"], documentKey });
+    const inc = r1.incidents.find((i) => i.key === `tv-privacy-risk:${job}`);
+    must(inc && inc.priority === "high", `ειδοποίηση: ${JSON.stringify(r1.incidents)}`);
+    const al = (await q(`SELECT id,priority,resolved_at FROM alerts WHERE owner_id=$1 AND alert_key=$2`, [owner, `rel:tv-privacy-risk:${job}`])).rows[0];
+    must(al && al.priority === "high" && al.resolved_at === null, `alert: ${JSON.stringify(al)}`);
+    await q(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$2 WHERE id=$1`, [job, Date.now()]);
+    await runReliabilityAlerts({ pool: db, owner, emails: ["qa@example.invalid"], documentKey });
+    const closed = (await q(`SELECT resolved_at FROM alerts WHERE id=$1`, [al.id])).rows[0];
+    must(closed.resolved_at, "η ειδοποίηση δεν έκλεισε μετά τον έλεγχο προσωπικού");
+    tb = await tvStep();
+    must(tb.steps.tv.state === "failed", `μετά τον έλεγχο προσωπικού το βήμα TV δεν γίνεται επιτυχία: ${JSON.stringify(tb.steps.tv)}`);
+    await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [next, Date.now()]);
+    return `χωρίς απόδειξη → «${tb.steps.tv.code}» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: ${warn.rule} (κίνδυνος ${warn.risk.code}) · νέος επισκέπτης → ειδοποίηση ${inc.priority}, έκλεισε μετά τον έλεγχο προσωπικού`;
+  });
+
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {
     const runSentinelCron = () => spawnSync(process.execPath, [`--env-file=${path.join(pmsDir, "runtime.env")}`, "scripts/run-sentinel.mjs"], { cwd: pmsDir, encoding: "utf8", timeout: 150_000 });
     // A real fault: an availability change that failed to reach the OTAs 45′ ago.
