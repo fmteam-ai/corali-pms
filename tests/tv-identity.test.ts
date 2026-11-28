@@ -586,3 +586,24 @@ test("review: command results and queued unlocks respect identity and occupancy;
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Prefs.java", "utf8"), /private static final Object ID_LOCK/);
   assert.equal(agentOutcome({ adb: "REFUSED_IDENTITY" }, { v2: true, identity: "VERIFIED" }).status, "RETRY_PENDING");
 });
+
+test("review 2: a superseded installation's or a confirmed one's open move request is dropped with its notice", async () => {
+  const { pool, query } = await fresh();
+  const a = await room(query, "A1"), b = await room(query, "B1");
+  await enroll(pool, a.screen, A);
+  await enroll(pool, b.screen, B);
+  await enroll(pool, b.screen, A); // A asks to move to B
+  assert.equal((await query(`SELECT identity_mismatch_code FROM tv_screens WHERE id=$1`, [b.screen])).rows[0].identity_mismatch_code, "ENROLLMENT_NEEDS_APPROVAL");
+  assert.equal((await enroll(pool, a.screen, A)).action, "CONFIRM", "back in its own room");
+  assert.equal((await query(`SELECT requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0].requested_screen_id, null);
+  assert.equal((await query(`SELECT identity_mismatch_at FROM tv_screens WHERE id=$1`, [b.screen])).rows[0].identity_mismatch_at, null);
+  // Asks again; then room A's TV is replaced (C approved there): A is superseded and its request no longer listed.
+  await enroll(pool, b.screen, A);
+  await enroll(pool, a.screen, C);
+  const cid = Number((await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [C])).rows[0].id);
+  const c = await pool.connect();
+  try { await c.query("BEGIN"); assert.equal((await approveInstallation(c, { owner: o, installationId: cid, staffId: "2" })).ok, true); await c.query("COMMIT"); } finally { c.release(); }
+  const ra = (await query(`SELECT status,requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0];
+  assert.deepEqual([ra.status, ra.requested_screen_id], ["SUPERSEDED", null]);
+  assert.equal((await identityOverview(pool, o)).installations.some((i) => i.requestedRoom), false);
+});

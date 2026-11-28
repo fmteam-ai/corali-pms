@@ -42,6 +42,14 @@ async function seen(client, owner, { iid, screen, version, now, code, via = "hea
   return { id: Number(r.rows[0].id), status: String(r.rows[0].status) };
 }
 
+/** Drops an installation's open move request and the «needs approval» notice it raised on the requested room. */
+async function clearRequest(client, owner, installationId) {
+  const r = (await client.query(`SELECT requested_screen_id FROM tv_installations WHERE owner_id=$1 AND id=$2`, [owner, installationId])).rows[0];
+  if (!r || r.requested_screen_id === null || r.requested_screen_id === undefined) return;
+  await client.query(`UPDATE tv_installations SET requested_screen_id=NULL WHERE owner_id=$1 AND id=$2`, [owner, installationId]);
+  await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 AND identity_mismatch_code='ENROLLMENT_NEEDS_APPROVAL'`, [owner, r.requested_screen_id]);
+}
+
 async function bind(client, owner, screen, iid, now) {
   return Number((await client.query(
     `UPDATE tv_screens SET install_id=$3,binding_version=binding_version+1,bound_at=$4,identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 RETURNING binding_version`,
@@ -83,7 +91,9 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
   }
   if (a.action === "CONFIRM") {
     const row = await seen(client, owner, { iid, screen: s, version, now, code: "", via: "setup_code", force: true });
-    // Back in its own room: its record is this room's verified installation again (any earlier request is dropped).
+    // Back in its own room: its record is this room's verified installation again (any earlier request is dropped,
+    // with the «needs approval» notice it raised on the requested room).
+    if (row) await clearRequest(client, owner, row.id);
     if (row) await client.query(`UPDATE tv_installations SET status='APPROVED',status_code='',tv_screen_id=$3,room_id=$4,requested_screen_id=NULL WHERE owner_id=$1 AND id=$2`, [owner, row.id, s.id, s.room_id]);
     return { state: "VERIFIED", action: a.action, bindingVersion: Number(s.binding_version), screenId: Number(s.id) };
   }
@@ -130,6 +140,8 @@ export async function approveInstallation(client, { owner, installationId, staff
   const s = await screenRow(client, owner, target, true);
   if (!s || Number(s.active) !== 1) return { ok: false, error: "NO_SCREEN" };
   if (s.install_id && s.install_id !== row.install_id) {
+    const prev = (await client.query(`SELECT id FROM tv_installations WHERE owner_id=$1 AND install_id=$2 AND status='APPROVED'`, [owner, s.install_id])).rows[0];
+    if (prev) await clearRequest(client, owner, prev.id);
     await client.query(`UPDATE tv_installations SET status='SUPERSEDED',status_code='STAFF_APPROVED_OTHER',decided_at=$3,decided_by=$4 WHERE owner_id=$1 AND install_id=$2 AND status='APPROVED'`, [owner, s.install_id, now, staffId]);
   }
   const other = await boundScreen(client, owner, row.install_id);
