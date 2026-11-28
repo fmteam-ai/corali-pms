@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { privacyOverview } from "@/lib/tv-privacy";
 import { isRemovableGuestPackage } from "../../../../scripts/tv-privacy-core.mjs";
-import { acknowledgeMismatch, approveInstallation, identityOverview, rejectInstallation } from "../../../../scripts/tv-identity.mjs";
+import { acknowledgeMismatch, approveInstallation, identityOverview, rejectInstallation, releaseBinding } from "../../../../scripts/tv-identity.mjs";
 
 const input = z.discriminatedUnion("action", [
   // Admin: which rooms' TVs are cleared at check-out.
@@ -26,6 +26,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reject_install"), installationId: z.number().int().positive() }),
   // Reception: the room's TV was checked after a DEVICE_IDENTITY_MISMATCH alert (it returns on the next mismatch).
   z.object({ action: z.literal("ack_identity"), screenId: z.number().int().positive() }),
+  // Admin: the room has no verified TV any more (TV replaced / to be set up again); the installation stays recorded.
+  z.object({ action: z.literal("release_binding"), screenId: z.number().int().positive() }),
 ]);
 
 export async function GET() {
@@ -41,13 +43,14 @@ async function handlePOST(request: Request) {
   const u = await requireApiUser(x.action === "review" || x.action === "review_departure" || x.action === "ack_identity" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
-  if (x.action === "approve_install" || x.action === "reject_install" || x.action === "ack_identity") {
+  if (x.action === "approve_install" || x.action === "reject_install" || x.action === "ack_identity" || x.action === "release_binding") {
     const client = await db().connect();
     let res: { ok: boolean; error?: string };
     try {
       await client.query("BEGIN");
       res = x.action === "approve_install" ? await approveInstallation(client, { owner: u.ownerId, installationId: x.installationId, staffId: String(u.id) })
         : x.action === "reject_install" ? await rejectInstallation(client, { owner: u.ownerId, installationId: x.installationId, staffId: String(u.id) })
+        : x.action === "release_binding" ? await releaseBinding(client, { owner: u.ownerId, screenId: x.screenId, staffId: String(u.id) })
         : await acknowledgeMismatch(client, { owner: u.ownerId, screenId: x.screenId });
       await client.query(res.ok ? "COMMIT" : "ROLLBACK");
     } catch (e) {

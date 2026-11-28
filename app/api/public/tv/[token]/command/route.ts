@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { agentReport } from "@/lib/tv-commands";
 import { screenRoom } from "@/lib/tv-messages";
+import { tvIdentity } from "@/lib/tv-privacy";
+import { mayUseScreen } from "../../../../../../scripts/tv-identity-core.mjs";
 
 const input = z.object({
   id: z.number().int().positive(),
@@ -20,6 +22,9 @@ const input = z.object({
   blank: z.boolean().optional(),
   // ≥ 1.20: APP_UPDATE — the versionCode the app runs after the update (reported by the restarted app).
   version: z.number().int().min(1).max(100000).optional(),
+  // ≥ 1.21 (v206): the installation id and binding version — a result from a mismatching client is refused.
+  installId: z.string().max(64).optional(),
+  bindingVersion: z.number().int().min(0).max(1_000_000_000).optional(),
 });
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
 
@@ -31,6 +36,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   try {
     const room = await screenRoom(token);
     if (!room) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404, headers: noStore });
+    // v206: another installation / an old client on an enrolled TV / a TV of another room changes no command or screen state.
+    const identity = await tvIdentity(room.ownerId, room.screenId, parsed.data.installId ?? null, parsed.data.bindingVersion ?? null, parsed.data.version ?? null);
+    if (!mayUseScreen(identity)) return Response.json({ ok: false, error: "DEVICE_IDENTITY_MISMATCH" }, { status: 409, headers: noStore });
     const status = await agentReport(room.ownerId, room.roomId, parsed.data.id, parsed.data);
     if (!status) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404, headers: noStore });
     return Response.json({ ok: true, status }, { headers: noStore });

@@ -21,10 +21,11 @@ const EL: Record<string, string> = {
   help2: "Από τη v162 μπορεί να το κάνει η ίδια η τηλεόραση (Corali TV 1.13, «Εκτέλεση: η ίδια η TV»), χωρίς υπολογιστή: καθαρίζει εφαρμογές και προσωρινά αρχεία και ελέγχει για λογαριασμό Google, προφίλ ή Bluetooth επισκέπτη (από τη v206 δεν αφαιρεί τίποτα από αυτά αυτόματα — τα αφαιρεί το προσωπικό). Μέχρι να αποδειχθούν όλα, το δωμάτιο δείχνει «Εκκρεμεί εκκαθάριση προσωπικών δεδομένων» και η TV ξαναδοκιμάζει μόνη της. Από τη v206 (Corali TV 1.21) καθαρίζει μόνο η επιβεβαιωμένη εγκατάσταση της TV του δωματίου. Ο τοπικός καθαρισμός ΔΕΝ αφαιρεί την TV από τον λογαριασμό του επισκέπτη στον πάροχο (Google, Netflix κ.λπ.) — γι' αυτό η TV ζητά από τον επισκέπτη να αποσυνδεθεί πριν φύγει.",
   idTitle: "Ταυτότητα TV (εγκατάσταση Corali TV)", idHelp: "Κάθε εγκατάσταση του Corali TV (1.21+) έχει δικό της τυχαίο αναγνωριστικό. Επιβεβαιώνεται με τον 6ψήφιο κωδικό του δωματίου ή με «Έγκριση» εδώ. Μόνο η επιβεβαιωμένη εγκατάσταση κάνει τον καθαρισμό στο check-out· μετά από επανεγκατάσταση ή διαγραφή δεδομένων της εφαρμογής χρειάζεται νέα επιβεβαίωση και νέα αρχική κατάσταση. Τίποτα δεν διαγράφεται ή ανακαλείται αυτόματα.",
   idInstall: "Εγκατάσταση", idBinding: "Έκδοση σύνδεσης", idBaseline: "Αρχική κατάσταση", idNone: "καμία επιβεβαιωμένη (εφαρμογή ≤ 1.20 ή χωρίς έγκριση)", idValid: "✓ για αυτή τη σύνδεση", idOutdated: "παλιά / άλλης σύνδεσης — αποθηκεύστε νέα στην TV",
+  idRelease: "Αποδέσμευση", idReleaseConfirm: "Η TV του δωματίου {r} δεν θα είναι πλέον επιβεβαιωμένη (π.χ. αντικαταστάθηκε). Η εγκατάσταση μένει καταγεγραμμένη· η εκκαθάριση στο check-out δεν εκτελείται μέχρι νέα επιβεβαίωση. Συνέχεια;", idMove: "ζητά μεταφορά στο", idTvHint: "Το αναγνωριστικό φαίνεται και στην οθόνη ρυθμίσεων του Corali TV (1.21) — συγκρίνετέ το πριν την έγκριση.",
   idMismatch: "⚠ DEVICE_IDENTITY_MISMATCH", idAck: "Ελέγχθηκε η TV", idPending: "Εγκαταστάσεις σε αναμονή / ιστορικό", idApprove: "Έγκριση", idReject: "Απόρριψη",
   idApproveConfirm: "Η εγκατάσταση {i} γίνεται η επιβεβαιωμένη TV του δωματίου {r}.\n\nΑν υπάρχει άλλη επιβεβαιωμένη εγκατάσταση, θα αντικατασταθεί (δεν διαγράφεται). Η αρχική κατάσταση της TV πρέπει να αποθηκευτεί ξανά.",
   i_APPROVED: "✓ επιβεβαιωμένη", i_PENDING: "⏳ αναμένει έγκριση", i_SUPERSEDED: "αντικαταστάθηκε", i_REJECTED: "απορρίφθηκε", i_UNBOUND: "μεταφέρθηκε σε άλλο δωμάτιο", idSeen: "τελευταία επαφή",
-  p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
+  p_AUTHORIZE: "η TV δεν ζήτησε έγκριση πριν την εκκαθάριση — νέα προσπάθεια", p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
   p_ACCOUNTS_UNKNOWN: "οι λογαριασμοί της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_PROFILES_UNKNOWN: "τα προφίλ της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_BLUETOOTH_UNKNOWN: "το Bluetooth δεν διαβάστηκε (κλειστό ή χωρίς πρόσβαση: άγνωστο) — ελέγξτε τη TV",
   p_HOTEL_ACCOUNT_MISSING: "ο λογαριασμός Google του ξενοδοχείου λείπει ή άλλαξε στην TV", p_HOTEL_ACCOUNT_UNKNOWN: "ο λογαριασμός του ξενοδοχείου δεν επιβεβαιώθηκε", p_PROTECTED_SETTINGS: "ρυθμίσεις του ξενοδοχείου (δίκτυο, κλείδωμα, εφαρμογές, ήχος) άλλαξαν ή δεν επιβεβαιώθηκαν — ελέγξτε τη TV",
   gateway: "Gateway", gwNever: "δεν έχει συνδεθεί ποτέ", gwOnline: "συνδεδεμένο", gwOffline: "εκτός σύνδεσης από", dry: "δοκιμαστική λειτουργία (χωρίς διαγραφές)", live: "κανονική λειτουργία",
@@ -139,24 +140,26 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
             <tr key={x.screenId}>
               <td><b>{x.roomCode}</b></td>
               <td>{x.installShort ? <code>{x.installShort}…</code> : <small className="muted">{T.idNone}</small>}{x.appVersion !== null && <small className="muted"> · v{x.appVersion}</small>}</td>
-              <td>{x.installShort ? <>{x.bindingVersion}{x.boundAt ? <small className="muted"> · {at(x.boundAt)}</small> : null}</> : T.none}</td>
+              <td>{x.installShort ? <>{x.bindingVersion}{x.boundAt ? <small className="muted"> · {at(x.boundAt)}</small> : null}
+                {canAdmin && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idReleaseConfirm.replace("{r}", x.roomCode))) void post({ action: "release_binding", screenId: x.screenId }); }}>{T.idRelease}</button></>}</> : T.none}</td>
               <td>{!x.installShort ? T.none : x.baselineValid ? <small className="credit">{T.idValid}</small> : <small className="debit">{T.idOutdated}</small>}</td>
               <td>{x.mismatchAt ? <><span className="debit">{T.idMismatch}</span><br /><small className="muted">{x.mismatchCode} · {at(x.mismatchAt)}{x.mismatchCount > 1 ? ` · ${x.mismatchCount}×` : ""}</small>
                 {canReview && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "ack_identity", screenId: x.screenId })}>{T.idAck}</button></>}</> : T.none}</td>
             </tr>
           ))}</tbody>
         </table></div>
-        {data.identity.installations.length > 0 && <Fold title={T.idPending} count={data.identity.installations.filter((i) => i.status === "PENDING").length || undefined}>
+        {data.identity.installations.length > 0 && <Fold title={T.idPending} count={data.identity.installations.filter((i) => i.status === "PENDING" || i.requestedRoom).length || undefined}>
+          <small className="muted">{T.idTvHint}</small>
           <div className="tableWrap"><table>
             <thead><tr><th>{T.room}</th><th>{T.idInstall}</th><th>{T.status}</th><th>{T.idSeen}</th><th></th></tr></thead>
             <tbody>{data.identity.installations.map((i) => (
               <tr key={i.id}>
                 <td><b>{i.roomCode}</b></td>
                 <td><code>{i.installShort}…</code>{i.appVersion !== null && <small className="muted"> · v{i.appVersion}</small>}</td>
-                <td><small className={i.status === "APPROVED" ? "credit" : i.status === "PENDING" ? "debit" : "muted"}>{tx(`i_${i.status}`)}</small>{i.code && <small className="muted"> · {i.code}</small>}{i.decidedBy && <small className="muted"> · {i.decidedBy}</small>}</td>
+                <td><small className={i.status === "APPROVED" ? "credit" : i.status === "PENDING" ? "debit" : "muted"}>{tx(`i_${i.status}`)}</small>{i.requestedRoom && <small className="debit"> · {T.idMove} {i.requestedRoom}</small>}{i.code && <small className="muted"> · {i.code}</small>}{i.decidedBy && <small className="muted"> · {i.decidedBy}</small>}</td>
                 <td><small>{at(i.lastSeenAt)}</small></td>
-                <td>{canAdmin && i.status === "PENDING" && <>
-                  <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idApproveConfirm.replace("{i}", i.installShort).replace("{r}", i.roomCode))) void post({ action: "approve_install", installationId: i.id }); }}>{T.idApprove}</button>{" "}
+                <td>{canAdmin && (i.status === "PENDING" || i.requestedRoom) && <>
+                  <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idApproveConfirm.replace("{i}", i.installShort).replace("{r}", i.requestedRoom ?? i.roomCode))) void post({ action: "approve_install", installationId: i.id }); }}>{T.idApprove}</button>{" "}
                   <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "reject_install", installationId: i.id })}>{T.idReject}</button></>}</td>
               </tr>
             ))}</tbody>

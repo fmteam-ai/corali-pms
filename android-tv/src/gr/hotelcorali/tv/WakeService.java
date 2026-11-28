@@ -251,7 +251,9 @@ public class WakeService extends Service {
         if (token == null) return;
         HttpURLConnection http = null;
         try {
-            JSONObject body = new JSONObject().put("id", id).put("status", done ? "EXECUTED" : "FAILED").put("interactive", interactive);
+            JSONObject body = new JSONObject().put("id", id).put("status", done ? "EXECUTED" : "FAILED").put("interactive", interactive)
+                    // 1.21: the PMS accepts a result only from this room's own installation (no mismatch).
+                    .put("installId", prefs.installId()).put("bindingVersion", Math.max(0, prefs.bindingVersion()));
             if (!error.isEmpty()) body.put("error", error);
             if (sound != null) {
                 if (sound.has("volume")) body.put("volume", sound.getInt("volume"));

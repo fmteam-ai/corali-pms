@@ -4,9 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { acknowledgeMismatch, approveInstallation, checkIdentity, enrollOnSetup, identityOverview, identityRisks, rejectInstallation, MAX_PENDING_PER_SCREEN } from "../scripts/tv-identity.mjs";
+import { acknowledgeMismatch, approveInstallation, checkIdentity, enrollOnSetup, identityOverview, identityRisks, rejectInstallation, releaseBinding, MAX_PENDING_PER_SCREEN } from "../scripts/tv-identity.mjs";
 import { baselineState, enrollmentAction, identityState, IDENTITY_MIN_APP, mayClear, mayUseScreen, normalizeBinding, normalizeInstallId } from "../scripts/tv-identity-core.mjs";
-import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
+import { authorizeAgentJob, claimAgentJob, lockComparison, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 import { agentOutcome, APPROVED_PACKAGES, isProtectedPackage, isRemovableGuestPackage, PROTECTED_PACKAGES, PROTECTED_PREFIXES } from "../scripts/tv-privacy-core.mjs";
 import { checkinPrivacyRisk, normalizeCheckinRule, privacyJobVerdict, readyEvidenceGaps } from "../scripts/tv-privacy-verdict-core.mjs";
 import { checkinPrivacy } from "../scripts/tv-privacy-checkin.mjs";
@@ -49,17 +49,20 @@ async function checkout(q: Q, r: { id: number }, ref = "PREV") {
   assert.deepEqual([j.status, j.executor], ["QUEUED", "tv_agent"]);
   return { booking: b, job: Number(j.id) };
 }
-const enroll = async (pool: Awaited<ReturnType<typeof fresh>>["pool"], screenId: number, installId: string | null) => {
+const enroll = async (pool: Awaited<ReturnType<typeof fresh>>["pool"], screenId: number, installId: string | null, version: number | null = 22) => {
   const c = await pool.connect();
-  try { await c.query("BEGIN"); const r = await enrollOnSetup(c, { owner: o, screenId, installId, version: 22 }); await c.query("COMMIT"); return r; } finally { c.release(); }
+  try { await c.query("BEGIN"); const r = await enrollOnSetup(c, { owner: o, screenId, installId, version }); await c.query("COMMIT"); return r; } finally { c.release(); }
 };
+/** The TV's 20-second check reported the binding of its saved baseline (bb=). */
+const baselineSeen = (q: Q, screenId: number) => q(`UPDATE tv_screens SET privacy_baseline_at=$2,privacy_baseline_binding=binding_version WHERE id=$1`, [screenId, Date.now()]);
+const LOCKED = "s3a1h1p3g0e0", UNLOCKED = "s0a1h1p0g0e0";
 const ident = (pool: { query: Q }, screenId: number, installId: string | null, binding: number | null, version: number | null = 22) => checkIdentity(pool, { owner: o, screenId, installId, binding, version });
 /** A complete, successful report from Corali TV 1.21 (evidence v2). */
 const goodReport = (job: number, lease: string, id: { installId: string | null; binding: number | null; screenId: number | null; roomCode: string | null }) => ({
   jobId: job, leaseToken: lease, installId: id.installId, bindingVersion: id.binding, adb: "PASS", baseline: true, baselineState: "VALID", // (the server recomputes it)
   baselineBinding: { installId: id.installId, bindingVersion: id.binding, screenId: id.screenId, room: id.roomCode },
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
-  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME" },
+  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME" },
 });
 const v2Ready = () => { const out = agentOutcome(goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" }), { v2: true, identity: "VERIFIED", policy: "NONE" }); assert.equal(out.status, "READY", JSON.stringify(out)); return { ...out.checks, pending: out.pending }; };
 
@@ -267,6 +270,7 @@ test("11. success evidence: claim → authorize → report by the verified insta
   const { pool, query } = await fresh();
   const r = await room(query);
   await enroll(pool, r.screen, A);
+  await baselineSeen(query, r.screen);
   const { job } = await checkout(query, r);
   const id = await ident(pool, r.screen, A, 1);
   const c = await pool.connect();
@@ -379,7 +383,7 @@ test("14. manual staff verification still settles a job held for identity (STAFF
 test("15. backward compatibility: Corali TV ≤ 1.20 keeps its non-destructive functions (LEGACY) but never clears; v205 history is judged as before", async () => {
   const { pool, query } = await fresh();
   const r = await room(query);
-  const e = await enroll(pool, r.screen, null);
+  const e = await enroll(pool, r.screen, null, null);
   assert.deepEqual([e.state, e.action], ["LEGACY", "LEGACY"], "the setup code still hands out the link");
   const legacy = await ident(pool, r.screen, null, null, 21);
   assert.equal(legacy.state, "LEGACY");
@@ -410,6 +414,7 @@ test("16. concurrent / repeated jobs: one lease at a time, oldest job first, a r
   const { pool, query } = await fresh();
   const r = await room(query);
   await enroll(pool, r.screen, A);
+  await baselineSeen(query, r.screen);
   const first = await checkout(query, r, "P1");
   const id = await ident(pool, r.screen, A, 1);
   const c = await pool.connect();
@@ -417,6 +422,7 @@ test("16. concurrent / repeated jobs: one lease at a time, oldest job first, a r
     const t1 = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
     assert.equal(t1.id, first.job);
     assert.equal(await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }), null, "the running job is not handed out twice");
+    assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: first.job, leaseToken: t1.leaseToken }, identity: id }), { allowed: true });
     assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(first.job, t1.leaseToken, id), identity: id, policy: "NONE" }), { ok: true, status: "READY" });
     assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(first.job, t1.leaseToken, id), identity: id }), { ok: false, error: "NO_VALID_LEASE" }, "repeated report");
     // A second departure: its job; an expired lease is re-issued, the old token no longer works.
@@ -485,4 +491,98 @@ test("18. v205 check-in rule and alerts unchanged: warn (default) / block / off;
   const screen = readFileSync("app/tv/[token]/tv-screen.tsx", "utf8");
   assert.ok(screen.includes("Before checkout, please sign out of your personal accounts. You can also remove this TV from your account's device list."));
   assert.ok(screen.includes("Πριν από την αναχώρησή σας, αποσυνδεθείτε από τους προσωπικούς σας λογαριασμούς. Μπορείτε επίσης να αφαιρέσετε την τηλεόραση από τη λίστα συσκευών του λογαριασμού σας."));
+});
+
+test("review: a READY needs the «authorize» of the same lease, the TV-reported baseline binding and an unchanged lock STATE (not the raw string)", async () => {
+  assert.equal(lockComparison({ lockNow: LOCKED, lockBase: LOCKED }), "SAME");
+  assert.equal(lockComparison({ lockNow: "s3a1h1p3g1e0", lockBase: LOCKED }), "SAME", "a flag outside the lock itself is not a change");
+  assert.equal(lockComparison({ lockNow: UNLOCKED, lockBase: LOCKED }), "CHANGED");
+  assert.equal(lockComparison({ lockNow: "sxa1h1p3g0e0", lockBase: LOCKED }), "UNKNOWN");
+  assert.equal(lockComparison({}), "UNKNOWN");
+  const { pool, query } = await fresh();
+  const r = await room(query);
+  await enroll(pool, r.screen, A);
+  const { job } = await checkout(query, r);
+  const id = await ident(pool, r.screen, A, 1);
+  const c = await pool.connect();
+  try {
+    // Without the bb= report the baseline is not accepted.
+    let t = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
+    await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: t.leaseToken }, identity: id });
+    assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(job, t.leaseToken, id), identity: id }), { ok: true, status: "NEEDS_STAFF" });
+    assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].error_code, "BASELINE_OUTDATED");
+    await baselineSeen(query, r.screen);
+    // No «authorize» in this lease (a new claim clears the earlier one) → never READY.
+    await query(`UPDATE tv_privacy_jobs SET next_retry_ms=0 WHERE id=$1`, [job]);
+    t = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
+    assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(job, t.leaseToken, id), identity: id }), { ok: true, status: "NEEDS_STAFF" });
+    assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].error_code, "NOT_AUTHORIZED");
+    // Lock changed (unlocked since the baseline) → staff.
+    await query(`UPDATE tv_privacy_jobs SET next_retry_ms=0 WHERE id=$1`, [job]);
+    t = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
+    await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: t.leaseToken }, identity: id });
+    const rep = goodReport(job, t.leaseToken, id);
+    assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: { ...rep, protected: { ...rep.protected, lock: "SAME", lockNow: UNLOCKED } }, identity: id }), { ok: true, status: "NEEDS_STAFF" }, "the TV's own «lock: SAME» is ignored");
+    // Everything right → READY.
+    await query(`UPDATE tv_privacy_jobs SET next_retry_ms=0 WHERE id=$1`, [job]);
+    t = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
+    await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: t.leaseToken }, identity: id });
+    assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(job, t.leaseToken, id), identity: id }), { ok: true, status: "READY" });
+  } finally { c.release(); }
+});
+
+test("review: a move request keeps the verified record; staff code enrollment ignores the pending cap; staff can release a binding; rooms that cannot clear are flagged", async () => {
+  const { pool, query } = await fresh();
+  const a = await room(query, "A1"), b = await room(query, "B1");
+  await enroll(pool, a.screen, A);
+  await enroll(pool, b.screen, B);
+  // A asks (with B's code) to move into the occupied room B.
+  assert.equal((await enroll(pool, b.screen, A)).state, "PENDING");
+  let rowA = (await query(`SELECT id,status,tv_screen_id,requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0];
+  assert.deepEqual([rowA.status, Number(rowA.tv_screen_id), Number(rowA.requested_screen_id)], ["APPROVED", a.screen, b.screen], "still room A's TV, with a request for B");
+  assert.equal((await identityOverview(pool, o)).installations.find((i) => i.installShort === A.slice(0, 8))?.requestedRoom, "B1");
+  // Rejecting the move leaves A's binding and record intact.
+  assert.equal((await rejectInstallation(pool, { owner: o, installationId: Number(rowA.id), staffId: "3" })).ok, true);
+  rowA = (await query(`SELECT status,requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0];
+  assert.deepEqual([rowA.status, rowA.requested_screen_id], ["APPROVED", null]);
+  assert.equal((await ident(pool, a.screen, A, 1)).state, "VERIFIED");
+  // Ask again and approve: A moves to B (B's old TV superseded, room A left without a verified TV).
+  await enroll(pool, b.screen, A);
+  const c = await pool.connect();
+  try { await c.query("BEGIN"); assert.equal((await approveInstallation(c, { owner: o, installationId: Number(rowA.id ?? (await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [A])).rows[0].id), staffId: "3" })).ok, true); await c.query("COMMIT"); } finally { c.release(); }
+  assert.equal((await query(`SELECT install_id FROM tv_screens WHERE id=$1`, [b.screen])).rows[0].install_id, A);
+  assert.equal((await query(`SELECT install_id FROM tv_screens WHERE id=$1`, [a.screen])).rows[0].install_id, null);
+  assert.equal((await query(`SELECT status FROM tv_installations WHERE install_id=$1`, [B])).rows[0].status, "SUPERSEDED");
+  // A token holder fills the pending slots; a real reinstall with a staff code is still recorded for approval.
+  for (let i = 0; i < MAX_PENDING_PER_SCREEN + 2; i++) await ident(pool, b.screen, `${String(i).padStart(8, "0")}-2222-4222-8222-222222222222`, 1);
+  assert.equal((await enroll(pool, b.screen, C)).state, "PENDING");
+  assert.equal((await query(`SELECT status,enrolled_via FROM tv_installations WHERE install_id=$1`, [C])).rows[0]?.enrolled_via, "setup_code");
+  // Release: the room has no verified TV any more; nothing deleted.
+  const c2 = await pool.connect();
+  try { await c2.query("BEGIN"); assert.equal((await releaseBinding(c2, { owner: o, screenId: b.screen, staffId: "3" })).ok, true); await c2.query("COMMIT"); } finally { c2.release(); }
+  const sb = (await query(`SELECT install_id,binding_version,identity_mismatch_at FROM tv_screens WHERE id=$1`, [b.screen])).rows[0];
+  assert.deepEqual([sb.install_id, sb.identity_mismatch_at], [null, null]);
+  assert.equal((await query(`SELECT status,status_code FROM tv_installations WHERE install_id=$1`, [A])).rows[0].status_code, "STAFF_RELEASED");
+  assert.equal((await releaseBinding(pool, { owner: o, screenId: b.screen, staffId: "3" })).ok, false);
+  // A TV that clears itself, without a verified installation, with a clearing waiting → flagged (it cannot run).
+  await checkout(query, b, "PB");
+  assert.deepEqual((await identityRisks(pool, o)).unbound, ["B1"]);
+  const rel = await checkReliability({ pool, owner: o, now: Date.now() });
+  assert.equal(rel.areas.find((x: Row) => x.key === "turnover")?.items.find((i: Row) => i.key === "tv-identity-unbound")?.level, "warn");
+  // An app ≥ 1.21 without an id at setup is recorded at once.
+  await enroll(pool, a.screen, null, 22);
+  assert.equal((await query(`SELECT identity_mismatch_code FROM tv_screens WHERE id=$1`, [a.screen])).rows[0].identity_mismatch_code, "INSTALL_ID_MISSING");
+});
+
+test("review: command results and queued unlocks respect identity and occupancy; the TV shows its installation id and reports a refused run", () => {
+  const cmd = readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8");
+  assert.match(cmd, /if \(!mayUseScreen\(identity\)\) return Response\.json\(\{ ok: false, error: "DEVICE_IDENTITY_MISMATCH" \}, \{ status: 409/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /\.put\("installId", prefs\.installId\(\)\)\.put\("bindingVersion"/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /status='FAILED',error='ROOM_OCCUPIED'[\s\S]*command='MENU_UNLOCK'[\s\S]*b\.status='checked_in'/);
+  const setup = readFileSync("android-tv/src/gr/hotelcorali/tv/SetupActivity.java", "utf8");
+  assert.match(setup, /prefs\.installId\(\)\.substring\(0, 8\)/);
+  const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
+  assert.match(agent, /report\.put\("adb", "REFUSED_IDENTITY"\);/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Prefs.java", "utf8"), /private static final Object ID_LOCK/);
+  assert.equal(agentOutcome({ adb: "REFUSED_IDENTITY" }, { v2: true, identity: "VERIFIED" }).status, "RETRY_PENDING");
 });

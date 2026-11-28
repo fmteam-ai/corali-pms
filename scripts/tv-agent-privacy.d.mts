@@ -8,3 +8,4 @@ export declare function blockJob(client: Q, j: JobRow, code: "NEW_GUEST" | "TV_O
 export declare function claimAgentJob(client: Q, x: { owner: string; roomId: number; version: number | null; identity: TvIdentity | null; now?: number }): Promise<AgentPrivacyTask | null>;
 export declare function authorizeAgentJob(client: Q, x: { owner: string; roomId: number; data: Record<string, unknown>; identity: TvIdentity | null; now?: number }): Promise<{ allowed: boolean; error?: string }>;
 export declare function reportAgentJob(client: Q, x: { owner: string; roomId: number; data: Record<string, unknown>; identity: TvIdentity | null; policy?: "SAME" | "CHANGED" | "NONE"; now?: number }): Promise<{ ok: boolean; status?: string; error?: string }>;
+export declare function lockComparison(p: unknown): "SAME" | "CHANGED" | "UNKNOWN";

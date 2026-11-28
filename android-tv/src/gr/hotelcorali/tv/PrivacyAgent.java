@@ -78,7 +78,7 @@ final class PrivacyAgent {
             JSONObject b = new JSONObject().put("at", at).put("packages", new JSONArray(pk)).put("accounts", new JSONArray(acc))
                     .put("users", new JSONArray(u)).put("bluetooth", new JSONArray(bt))
                     .put("installId", prefs.installId()).put("bindingVersion", prefs.bindingVersion()).put("screenId", prefs.screenId()).put("room", prefs.room())
-                    .put("protectedApps", protectedApps(PrivacyParse.packages(all.detail)));
+                    .put("protectedApps", new JSONArray(protectedApps(PrivacyParse.packages(all.detail))));
             if (lock != null) b.put("lock", lock);
             if (net != null) b.put("network", net);
             prefs.setPrivacyBaseline(b.toString());
@@ -128,6 +128,9 @@ final class PrivacyAgent {
         if (!iid.equals(task.optString("installId")) || binding < 1 || binding != task.optLong("bindingVersion", -2)
                 || (task.has("roomCode") && !prefs.room().equals(task.optString("roomCode")))) {
             BootLog.add(c, "privacy job " + id + ": not for this installation / binding / room — nothing done");
+            // Reported (nothing was changed): the PMS keeps the job pending with the reason instead of a silent loop.
+            report.put("adb", "REFUSED_IDENTITY");
+            send(c, report, "privacy");
             return;
         }
 
@@ -210,10 +213,19 @@ final class PrivacyAgent {
         // 7. Protected settings unchanged since the baseline: network, settings lock, hotel / system apps.
         String net = network(c), lock = lockState(c);
         prot.put("network", net == null || !base.has("network") ? "UNKNOWN" : net.equals(base.optString("network")) ? "SAME" : "CHANGED");
-        prot.put("lock", lock == null || !base.has("lock") ? "UNKNOWN" : lock.equals(base.optString("lock")) ? "SAME" : "CHANGED");
+        // The lock: the raw states now and at the baseline — the PMS compares the derived state (LOCKED / PARTIAL /
+        // UNLOCKED), so a detail outside the lock itself does not count as a change.
+        if (lock != null) prot.put("lockNow", lock);
+        if (base.has("lock")) prot.put("lockBase", base.optString("lock"));
+        // Hotel / system apps: every one of the baseline still installed (a guest adding a protected-prefix app is
+        // reported as a count, not as a change of the hotel's apps).
         SelfAdbProbe.Result after = SelfAdbProbe.shell(dir, "shell:pm list packages");
-        prot.put("apps", after.status != SelfAdbProbe.Status.PASS || !base.has("protectedApps") ? "UNKNOWN"
-                : protectedApps(PrivacyParse.packages(after.detail)).equals(base.optString("protectedApps")) ? "SAME" : "CHANGED");
+        JSONArray baseApps = base.optJSONArray("protectedApps");
+        if (after.status != SelfAdbProbe.Status.PASS || baseApps == null) prot.put("apps", "UNKNOWN");
+        else {
+            List<String> now = protectedApps(PrivacyParse.packages(after.detail)), was = strings(baseApps);
+            prot.put("apps", PrivacyParse.minus(was, now).isEmpty() ? "SAME" : "CHANGED").put("protectedAdded", PrivacyParse.minus(now, was).size());
+        }
         report.put("protected", prot);
 
         // 8. Back to the room's welcome home page (its set-up and settings unchanged).
@@ -229,11 +241,11 @@ final class PrivacyAgent {
         return r.startsWith("sx") ? null : r;
     }
 
-    /** Hash of the installed protected packages (this app, Google / Android / TV-maker apps): must not change. */
-    static String protectedApps(List<String> installed) {
+    /** The installed protected packages (this app, Google / Android / TV-maker apps), sorted: none may disappear. */
+    static List<String> protectedApps(List<String> installed) {
         List<String> p = new ArrayList<String>();
         for (String x : installed) if (SelfAdbProbe.protectedPackage(x) && !APPS.contains(x)) p.add(x);
-        return PrivacyParse.sha("apps|" + PrivacyParse.sorted(p).toString());
+        return PrivacyParse.sorted(p);
     }
 
     /**
@@ -247,12 +259,16 @@ final class PrivacyAgent {
             NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
             LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
             if (caps == null || lp == null) return null;
+            // Coarse on purpose (review): the kind of network and its IPv4 default gateway — DNS lists, interface names
+            // and IPv6 addresses change on their own; a different gateway means a different network.
             StringBuilder sb = new StringBuilder(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi" : caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "eth" : "other");
-            sb.append('|').append(lp.getInterfaceName());
-            List<String> gw = new ArrayList<String>(), dns = new ArrayList<String>();
-            for (RouteInfo r : lp.getRoutes()) if (r.isDefaultRoute() && r.getGateway() != null) gw.add(r.getGateway().getHostAddress());
-            for (InetAddress a : lp.getDnsServers()) dns.add(a.getHostAddress());
-            sb.append('|').append(PrivacyParse.sorted(gw)).append('|').append(PrivacyParse.sorted(dns));
+            List<String> gw = new ArrayList<String>();
+            for (RouteInfo r : lp.getRoutes()) {
+                InetAddress g = r.getGateway();
+                if (r.isDefaultRoute() && g instanceof java.net.Inet4Address && !g.isAnyLocalAddress()) gw.add(g.getHostAddress());
+            }
+            if (gw.isEmpty()) return null;
+            sb.append('|').append(PrivacyParse.sorted(gw));
             return PrivacyParse.sha("net|" + sb);
         } catch (RuntimeException e) {
             return null;

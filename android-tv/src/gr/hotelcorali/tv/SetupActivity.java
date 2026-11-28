@@ -185,6 +185,11 @@ public class SetupActivity extends Activity {
         box.addView(baseResult);
 
         // 1.12 pilot: what happened at the last start-ups (receiver, service, attempts, visible or not).
+        // 1.21 (v206): this installation as the PMS sees it (staff compare the first 8 characters before «Approve»).
+        String st = prefs.identityState();
+        box.addView(text(Prefs.t("Εγκατάσταση: ", "Installation: ") + prefs.installId().substring(0, 8) + "… · "
+                + (st.isEmpty() ? Prefs.t("δεν έχει επικοινωνήσει ακόμα", "not reported yet") : st)
+                + (prefs.bindingVersion() > 0 ? Prefs.t(" · σύνδεση ", " · binding ") + prefs.bindingVersion() : ""), 16, false));
         box.addView(text(Prefs.t("Καταγραφή εκκίνησης (τελευταίες εγγραφές)", "Start-up log (latest entries)"), 20, true));
         final TextView bootLog = text("", 14, false);
         bootLog.setTypeface(Typeface.MONOSPACE);

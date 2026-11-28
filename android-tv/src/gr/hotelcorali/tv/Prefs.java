@@ -53,12 +53,16 @@ final class Prefs {
      * id, never sent as a secret: the screen token stays the authentication). Stable across restarts and reboots; a
      * reinstall or «clear data» creates a new one, which the PMS treats as a new installation needing enrollment.
      */
-    synchronized String installId() {
-        String id = p.getString("install_id", "");
-        if (id.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return id;
-        id = UUID.randomUUID().toString();
-        p.edit().putString("install_id", id).commit();
-        return id;
+    private static final Object ID_LOCK = new Object();
+    String installId() {
+        // One lock for every Prefs instance: the set-up screen and the background check may ask at the same moment.
+        synchronized (ID_LOCK) {
+            String id = p.getString("install_id", "");
+            if (id.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) return id;
+            id = UUID.randomUUID().toString();
+            p.edit().putString("install_id", id).commit();
+            return id;
+        }
     }
     /** 1.21: the PMS binding of this installation to its room (version, TV record); -1 / 0 = not verified (yet). */
     long bindingVersion() { return p.getLong("binding_version", -1); }

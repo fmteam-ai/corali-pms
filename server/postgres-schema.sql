@@ -3102,3 +3102,8 @@ ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS privacy_baseline_binding BIGINT;
 -- The installation / binding a clearing run was handed to: its evidence is accepted only from the same ones.
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS install_id TEXT;
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS binding_version BIGINT;
+-- v206 review: a verified installation that asks (with another room's staff code) to move to an occupied room keeps
+-- its record and binding; the request is kept here until staff approve / reject it.
+ALTER TABLE tv_installations ADD COLUMN IF NOT EXISTS requested_screen_id BIGINT;
+-- v206 review: when the TV asked «authorize» for the current lease (a READY needs it).
+ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS authorized_at_ms BIGINT;

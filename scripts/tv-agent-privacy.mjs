@@ -9,6 +9,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
+import { menuLockState } from "./tv-command-core.mjs";
 
 const sha = (v) => createHash("sha256").update(v).digest("hex");
 const positive = (x) => (Number.isSafeInteger(Number(x)) && Number(x) > 0 ? Number(x) : null);
@@ -47,9 +48,24 @@ async function identityHold(client, j, now) {
   await client.query(`UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code='CLEARING_IDENTITY_CHANGED',identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2`, [j.owner_id, j.tv_screen_id, now]);
 }
 
-/** The run is still this installation's and the installation is still the room's verified one (same binding). */
-const sameRun = (j, identity) => mayClear(identity) && j.install_id && j.install_id === identity.installId
-  && Number(j.binding_version) === Number(identity.binding) && Number(j.tv_screen_id) === Number(identity.screenId);
+/**
+ * The run is still this installation's and the installation is still the room's verified one (same binding) — the
+ * screen row is read again inside the transaction (FOR SHARE), so a binding changed meanwhile is seen.
+ */
+async function sameRun(client, j, identity) {
+  if (!(mayClear(identity) && j.install_id && j.install_id === identity.installId
+    && Number(j.binding_version) === Number(identity.binding) && Number(j.tv_screen_id) === Number(identity.screenId))) return false;
+  const s = (await client.query(`SELECT install_id,binding_version FROM tv_screens WHERE owner_id=$1 AND id=$2 FOR SHARE`, [j.owner_id, j.tv_screen_id])).rows[0];
+  return Boolean(s) && s.install_id === identity.installId && Number(s.binding_version) === Number(identity.binding);
+}
+
+/** The settings lock compared as its derived state (LOCKED / PARTIAL / UNLOCKED) at the baseline and now. */
+export function lockComparison(p) {
+  const now = typeof p?.lockNow === "string" ? menuLockState(p.lockNow) : "UNKNOWN";
+  const was = typeof p?.lockBase === "string" ? menuLockState(p.lockBase) : "UNKNOWN";
+  if (now === "UNKNOWN" || was === "UNKNOWN") return "UNKNOWN";
+  return now === was ? "SAME" : "CHANGED";
+}
 
 /**
  * From the TV's 20-second check: the room's pending clearing (once per lease), or null.
@@ -72,7 +88,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return null; }
     const leaseToken = randomBytes(32).toString("hex");
     await client.query(
-      `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5),install_id=$6,binding_version=$7 WHERE owner_id=$1 AND id=$2`,
+      `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5),install_id=$6,binding_version=$7,authorized_at_ms=NULL WHERE owner_id=$1 AND id=$2`,
       [owner, j.id, sha(leaseToken), now + AGENT_LEASE_MS, now, identity.installId, identity.binding],
     );
     // Guest-installed apps an admin approved for removal (one by one in the PMS), carried out in the same run.
@@ -106,9 +122,11 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
   try {
     const { j, error } = await leasedJob(client, owner, roomId, data, now);
     if (!j) { await client.query("COMMIT"); return { allowed: false, error }; }
-    if (!sameRun(j, identity)) { await identityHold(client, j, now); await client.query("COMMIT"); return { allowed: false, error: "DEVICE_IDENTITY_MISMATCH" }; }
+    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now); await client.query("COMMIT"); return { allowed: false, error: "DEVICE_IDENTITY_MISMATCH" }; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { allowed: false, error: "NEW_GUEST" }; }
     if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return { allowed: false, error: "UNREGISTERED" }; }
+    // Recorded: a READY is accepted only for a lease whose run asked here before changing anything.
+    await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
     await client.query("COMMIT");
     return { allowed: true };
   } catch (e) {
@@ -128,13 +146,17 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     if (!j) { await client.query("COMMIT"); return { ok: false, error }; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_NEW_GUEST" }; }
     // Evidence only from the installation / binding the run was handed to, and still the room's verified TV.
-    if (!sameRun(j, identity)) { await identityHold(client, j, now); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
-    const screen = (await client.query(`SELECT s.id,s.install_id,s.binding_version,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.id=$2`, [owner, j.tv_screen_id])).rows[0];
+    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
+    const screen = (await client.query(`SELECT s.id,s.install_id,s.binding_version,s.privacy_baseline_binding,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.id=$2`, [owner, j.tv_screen_id])).rows[0];
     // The baseline must be this room's, this installation's and this binding's — computed here, never taken from the TV.
-    const bs = data.baseline === true
+    // The TV's own baseline description is also cross-checked with the binding it reported in its checks (bb=).
+    let bs = data.baseline === true
       ? baselineState({ screen: { id: Number(screen.id), installId: screen.install_id, binding: Number(screen.binding_version), roomCode: String(screen.room_code) }, baseline: data.baselineBinding })
       : (["OUTDATED", "WRONG_ROOM", "WRONG_INSTALLATION"].includes(String(data.baselineState)) ? String(data.baselineState) : "MISSING");
-    const out = agentOutcome({ ...data, baselineState: bs }, { v2: true, identity: "VERIFIED", policy });
+    if (bs === "VALID" && Number(screen.privacy_baseline_binding ?? -1) !== Number(screen.binding_version)) bs = "OUTDATED";
+    const prot = data.protected && typeof data.protected === "object" ? data.protected : {};
+    let out = agentOutcome({ ...data, baselineState: bs, protected: { ...prot, lock: lockComparison(prot) } }, { v2: true, identity: "VERIFIED", policy });
+    if (out.status === "READY" && !(Number(j.authorized_at_ms) > 0)) out = { ...out, status: "NEEDS_STAFF", code: "NOT_AUTHORIZED", pending: ["AUTHORIZE"] };
     const attempts = Number(j.attempt_count) || 1;
     const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;
     const adbOk = out.checks.adb === "PASS";

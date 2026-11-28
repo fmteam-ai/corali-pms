@@ -101,6 +101,13 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
 
 /** Hand over the newest waiting command once (atomic). soundOnly: rooms not run by the app keep screen commands back. */
 async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean) {
+  // v206 (Phase 2): an unlock queued before a guest checked in is not handed out any more (settings stay locked
+  // while the room is occupied) — it ends FAILED · ROOM_OCCUPIED instead.
+  await db().query(
+    `UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='MENU_UNLOCK'
+       AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_in')`,
+    [ownerId, roomId, now],
+  );
   const next = (await db().query(
     `UPDATE tv_screen_commands SET status='DELIVERED',delivered_at=$3 WHERE id=(SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND COALESCE(not_before,0)<=$3 ${soundOnly ? "AND command NOT IN ('SCREEN_ON','SCREEN_OFF')" : ""} ORDER BY id ASC LIMIT 1) AND status='PENDING' RETURNING id,command,value,cap`,
     [ownerId, roomId, now],

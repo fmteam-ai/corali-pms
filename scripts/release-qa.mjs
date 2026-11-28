@@ -682,6 +682,8 @@ try {
       const e = await enrollOnSetup(client, { owner, screenId: sid, installId: iidA, version: 22 });
       await client.query("COMMIT");
       must(e.state === "VERIFIED" && e.bindingVersion === 1, `εγγραφή: ${JSON.stringify(e)}`);
+      // The TV's 20-second check reports the binding of the baseline it saved (bb=1).
+      await q(`UPDATE tv_screens SET privacy_baseline_at=$2,privacy_baseline_binding=binding_version WHERE id=$1`, [sid, t0]);
       const prev = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA22-PREV','QA',$2,$3,'checked_in',$4,1,0,$5,$6) RETURNING id`, [owner, addDays(today, -2), today, rid, t0, t0 - 30 * H])).rows[0].id);
       await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [prev, t0 - 60_000]);
       const job = Number((await q(`SELECT id FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2`, [owner, prev])).rows[0]?.id ?? 0);
@@ -695,7 +697,7 @@ try {
       must(auth.allowed === true, `authorize: ${JSON.stringify(auth)}`);
       const report = { jobId: job, leaseToken: task.leaseToken, installId: iidA, bindingVersion: 1, adb: "PASS", baseline: true, baselineBinding: { installId: iidA, bindingVersion: 1, screenId: sid, room: "QA22" },
         results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true, accounts: 0, profiles: 0, bluetooth: 0, welcome: true,
-        protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME" } };
+        protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lockNow: "s3a1h1p3g0e0", lockBase: "s3a1h1p3g0e0", apps: "SAME" } };
       const rep = await reportAgentJob(client, { owner, roomId: rid, data: report, identity: id, policy: "NONE" });
       const row = (await q(`SELECT status,checks,ready_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
       const v = privacyJobVerdict({ status: row.status, checks: row.checks, readyAt: Number(row.ready_at_ms) });
