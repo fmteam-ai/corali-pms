@@ -298,5 +298,17 @@ export async function privacyOverview(ownerId: string) {
     .map((x) => ({ room_id: Number(x.room_id), room_code: String(x.code), enabled: Number(x.privacy_clear) === 1, executor: String(x.privacy_executor ?? "gateway"),
       baseline_at: x.privacy_baseline_at === null ? null : Number(x.privacy_baseline_at), app_version: x.app_version === null ? null : Number(x.app_version) }));
   const gw = (await db().query(`SELECT last_seen_at,dry_run FROM tv_privacy_gateway WHERE owner_id=$1`, [ownerId])).rows[0];
-  return { jobs, rooms, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };
+  // v205: each active TV room's LAST departure that has no clearing job at all (clearing switched on later, or off):
+  // reception can check that TV by hand («Ελέγχθηκε» → a STAFF_CHECK record).
+  const uncovered = (await db().query(
+    `SELECT d.id AS booking_id,COALESCE(d.reference,d.id::text) AS booking_ref,r.code AS room_code,COALESCE(d.checked_out_at,0) AS checkout_at_ms,s.privacy_clear
+       FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
+       JOIN LATERAL (SELECT b.id,b.reference,b.checked_out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
+                      ORDER BY COALESCE(b.checked_out_at,0) DESC, b.id DESC LIMIT 1) d ON true
+      WHERE s.owner_id=$1 AND s.active=1 AND r.active=1
+        AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=s.owner_id AND j.booking_id=d.id AND j.room_id=s.room_id)
+      ORDER BY r.code`,
+    [ownerId],
+  )).rows.map((x) => ({ booking_id: Number(x.booking_id), booking_ref: String(x.booking_ref), room_code: String(x.room_code), checkout_at_ms: Number(x.checkout_at_ms), protected: Number(x.privacy_clear) === 1 }));
+  return { uncovered, jobs, rooms, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };
 }

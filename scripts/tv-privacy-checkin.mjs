@@ -46,14 +46,14 @@ export async function privacyRisks(pool, owner) {
        FROM bookings n JOIN rooms r ON r.owner_id=n.owner_id AND r.id=n.room_id
        JOIN tv_screens s ON s.owner_id=n.owner_id AND s.room_id=n.room_id AND s.active=1
       WHERE n.owner_id=$1 AND n.status='checked_in' AND n.room_id IS NOT NULL
-      LIMIT 300`,
+      ORDER BY n.room_id`,
     [owner],
   )).rows;
   const out = [];
   for (const r of rooms) {
     const last = (await pool.query(LAST_DEPARTURE, [owner, r.room_id])).rows[0];
     const risk = checkinPrivacyRisk({ hasTv: true, protectedRoom: Number(r.privacy_clear) === 1, lastDeparture: Boolean(last), lastJob: job(last) });
-    if (risk) out.push({ roomId: Number(r.room_id), roomCode: String(r.code), nextIn: Number(r.next_in ?? 0), jobId: last?.job_id == null ? null : Number(last.job_id), bookingId: Number(last.booking_id), ...risk });
+    if (risk) out.push({ roomId: Number(r.room_id), roomCode: String(r.code), nextIn: r.next_in == null ? null : Number(r.next_in), jobId: last?.job_id == null ? null : Number(last.job_id), bookingId: Number(last.booking_id), ...risk });
   }
   return out;
 }

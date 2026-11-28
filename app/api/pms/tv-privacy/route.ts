@@ -13,6 +13,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("rooms"), roomIds: z.array(z.number().int().positive()).min(1).max(200), enabled: z.boolean().optional(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // Reception / housekeeping lead: the app screens were checked on the TV after the clearing.
   z.object({ action: z.literal("review"), jobId: z.number().int().positive() }),
+  // v205: reception checked by hand the TV of a departure that has NO clearing job (clearing switched on later).
+  z.object({ action: z.literal("review_departure"), bookingId: z.number().int().positive() }),
   // Admin: try a failed / unverified job again (the gateway re-checks for a new guest before every clear).
   z.object({ action: z.literal("retry"), jobId: z.number().int().positive() }),
   // Admin: remove ONE guest-installed app the gateway reported for this check-out (never a protected package).
@@ -29,7 +31,7 @@ async function handlePOST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   const x = parsed.data;
-  const u = await requireApiUser(x.action === "review" ? "reservations.write" : "integrations.write");
+  const u = await requireApiUser(x.action === "review" || x.action === "review_departure" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
   let r;
@@ -40,12 +42,25 @@ async function handlePOST(request: Request) {
     r = await db().query(`UPDATE tv_screens SET privacy_clear=COALESCE($3,privacy_clear),privacy_executor=COALESCE($4,privacy_executor) WHERE owner_id=$1 AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds, x.enabled === undefined ? null : x.enabled ? 1 : 0, x.executor ?? null]);
   } else if (x.action === "review") {
     // Only a finished clearing can be marked as checked; the review never changes the job's own result.
-    // v205: any FINISHED clearing without proven success (failed, partial, unverified, dry run, blocked, or READY
-    // without full evidence): staff checked that TV by hand. This settles it for the turnover, the check-in rule and the
-    // alert alike (scripts/tv-privacy-verdict-core.mjs STAFF_SETTLES) — never a clearing still in progress.
+    // v205: any clearing without proven success, or stuck (failed, partial, unverified, dry run, blocked, READY without
+    // full evidence, TV offline / retrying / waiting for staff): staff checked that TV by hand. This settles it for the
+    // turnover, the check-in rule and the alert alike (scripts/tv-privacy-verdict-core.mjs STAFF_SETTLES) — never a
+    // clearing RUNNING right now. A later admin re-queue (retry, app removal) clears the check.
     r = await db().query(
-      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','FAILED','PARTIAL','UNVERIFIED','DRY_RUN','BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','READY') AND staff_checked_at_ms IS NULL`,
+      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','FAILED','PARTIAL','UNVERIFIED','DRY_RUN','BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','READY','QUEUED','RETRY_PENDING','NEEDS_STAFF') AND staff_checked_at_ms IS NULL`,
       [u.ownerId, x.jobId, Date.now(), u.id],
+    );
+  } else if (x.action === "review_departure") {
+    // Only a real check-out of a room with an active TV, and only when that departure has no clearing job at all.
+    const now = Date.now();
+    r = await db().query(
+      `INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,staff_checked_at_ms,staff_checked_by,finished_at_ms)
+       SELECT b.owner_id,b.id,b.room_id,s.id,COALESCE(b.checked_out_at,$3),$3,'STAFF_CHECK','staff',$3,$4,$3
+         FROM bookings b JOIN tv_screens s ON s.owner_id=b.owner_id AND s.room_id=b.room_id AND s.active=1
+        WHERE b.owner_id=$1 AND b.id=$2 AND b.status='checked_out'
+          AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=b.owner_id AND j.booking_id=b.id AND j.room_id=b.room_id)
+       ON CONFLICT (owner_id,booking_id,room_id) DO NOTHING`,
+      [u.ownerId, x.bookingId, now, u.id],
     );
   } else if (x.action === "approve_uninstall") {
     if (!isRemovableGuestPackage(x.package)) return Response.json({ ok: false, error: "PROTECTED_PACKAGE" }, { status: 400 });
@@ -59,12 +74,13 @@ async function handlePOST(request: Request) {
       [u.ownerId, x.jobId, x.package, u.id, Date.now()],
     );
     // v162: a TV that clears itself removes it on its next run (the room is pending again until then).
-    if (r.rowCount) await db().query(`UPDATE tv_privacy_jobs SET status='RETRY_PENDING',next_retry_ms=0,error_code='GUEST_APP_REMOVAL' WHERE owner_id=$1 AND id=$2 AND executor='tv_agent' AND status IN ('READY','NEEDS_STAFF','RETRY_PENDING')`, [u.ownerId, x.jobId]);
+    if (r.rowCount) await db().query(`UPDATE tv_privacy_jobs SET status='RETRY_PENDING',next_retry_ms=0,error_code='GUEST_APP_REMOVAL',staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=$1 AND id=$2 AND executor='tv_agent' AND status IN ('READY','NEEDS_STAFF','RETRY_PENDING')`, [u.ownerId, x.jobId]);
   } else {
     // Gateway jobs start again; TV jobs (v162) that wait for a retry / a staff re-check run at the TV's next check.
+    // v205: a re-queued clearing must prove itself again — any earlier manual staff check no longer settles it.
     r = await db().query(
       `UPDATE tv_privacy_jobs SET status=CASE WHEN executor='tv_agent' THEN status ELSE 'QUEUED' END,attempt_count=CASE WHEN executor='tv_agent' THEN attempt_count ELSE 0 END,
-              error_code=CASE WHEN executor='tv_agent' THEN error_code ELSE '' END,next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=CASE WHEN executor='tv_agent' THEN finished_at_ms ELSE NULL END
+              error_code=CASE WHEN executor='tv_agent' THEN error_code ELSE '' END,next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL,staff_checked_at_ms=NULL,staff_checked_by=NULL,finished_at_ms=CASE WHEN executor='tv_agent' THEN finished_at_ms ELSE NULL END
         WHERE owner_id=$1 AND id=$2 AND (status IN ('FAILED','PARTIAL','UNVERIFIED','DRY_RUN','BLOCKED_SECURITY') OR (executor='tv_agent' AND status IN ('RETRY_PENDING','NEEDS_STAFF')))`,
       [u.ownerId, x.jobId],
     );

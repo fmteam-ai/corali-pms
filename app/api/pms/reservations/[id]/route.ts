@@ -69,9 +69,13 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
           catch (e) {
             await client.query("ROLLBACK TO SAVEPOINT tv_privacy");
             console.error("TV privacy check-in read failed", e instanceof Error ? e.message : e);
+            // Review round 2: a room proven to have NO TV has no risk; otherwise the stored rule applies («warn» only
+            // when the rule itself cannot be read). Each read in its own savepoint.
+            let hasTv = true;
+            try { hasTv = Boolean((await client.query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`,[user.ownerId,Number(next.roomId)])).rowCount); await client.query("RELEASE SAVEPOINT tv_privacy"); } catch { await client.query("ROLLBACK TO SAVEPOINT tv_privacy"); }
             let rule: "off" | "warn" | "block" = "warn";
-            try { rule = await checkinRule(client,user.ownerId); await client.query("RELEASE SAVEPOINT tv_privacy"); } catch { await client.query("ROLLBACK TO SAVEPOINT tv_privacy"); }
-            tvp = { rule, risk: rule === "off" ? null : { kind: "unproven", code: "UNVERIFIABLE", detail: "η κατάσταση εκκαθάρισης της TV δεν μπόρεσε να διαβαστεί" } };
+            if (hasTv) { await client.query("SAVEPOINT tv_privacy"); try { rule = await checkinRule(client,user.ownerId); await client.query("RELEASE SAVEPOINT tv_privacy"); } catch { await client.query("ROLLBACK TO SAVEPOINT tv_privacy"); } }
+            tvp = { rule, risk: !hasTv || rule === "off" ? null : { kind: "unproven", code: "UNVERIFIABLE", detail: "η κατάσταση εκκαθάρισης της TV δεν μπόρεσε να διαβαστεί" } };
           }
           if (tvp.risk?.kind==="unproven" && tvp.rule==="block") throw new Error("TV_PRIVACY_PENDING");
           if (tvp.risk && tvp.rule!=="off") tvWarning = tvp.risk;

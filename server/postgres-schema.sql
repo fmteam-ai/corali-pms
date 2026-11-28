@@ -2332,7 +2332,7 @@ ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS next_retry_ms BIGINT;
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS ready_at_ms BIGINT;
 ALTER TABLE tv_privacy_jobs DROP CONSTRAINT IF EXISTS tv_privacy_jobs_status_check;
 ALTER TABLE tv_privacy_jobs ADD CONSTRAINT tv_privacy_jobs_status_check CHECK (status IN ('QUEUED','RUNNING','CLEARED_LOCAL_NEEDS_REVIEW','PARTIAL','FAILED',
-  'BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','UNVERIFIED','DRY_RUN','RETRY_PENDING','NEEDS_STAFF','READY'));
+  'BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','UNVERIFIED','DRY_RUN','RETRY_PENDING','NEEDS_STAFF','READY','STAFF_CHECK'));
 CREATE OR REPLACE FUNCTION tv_privacy_enqueue_on_checkout() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 DECLARE tv_id BIGINT; tv_exec TEXT;
@@ -3057,3 +3057,8 @@ ALTER TABLE channel_sync_state ADD COLUMN IF NOT EXISTS failing_since BIGINT;
 ALTER TABLE room_readiness_settings ADD COLUMN IF NOT EXISTS tv_privacy_checkin TEXT NOT NULL DEFAULT 'warn';
 ALTER TABLE room_readiness_settings DROP CONSTRAINT IF EXISTS room_readiness_settings_tv_privacy_checkin_check;
 ALTER TABLE room_readiness_settings ADD CONSTRAINT room_readiness_settings_tv_privacy_checkin_check CHECK (tv_privacy_checkin IN ('off','warn','block'));
+-- v205: a departure whose TV had no clearing job (clearing switched on later) or whose clearing is stuck can be
+-- settled by a member of staff who checked the TV by hand: such a departure gets a record with executor 'staff' and
+-- status 'STAFF_CHECK' (never handed to a TV or the gateway — their claims select executor 'tv_agent' / 'gateway').
+-- The room's last departure is looked up per room for the check-in rule and the privacy alert.
+CREATE INDEX IF NOT EXISTS bookings_room_departure_idx ON bookings(owner_id, room_id, status, checked_out_at);

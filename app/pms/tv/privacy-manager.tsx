@@ -8,7 +8,8 @@ import { TV_CAPABILITIES } from "../../../scripts/tv-privacy-core.mjs";
 import { Fold } from "./fold";
 
 type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null };
-type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean };
+type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
+type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[] };
 
 const EL: Record<string, string> = {
   title: "Καθαρισμός στο check-out (GDPR)",
@@ -34,7 +35,8 @@ const EL: Record<string, string> = {
   p_GUEST_BLUETOOTH: "υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)",
   nextTry: "επόμενη προσπάθεια", recheck: "Έλεγχος τώρα", executor: "Εκτέλεση", ex_gateway: "υπολογιστής-gateway", ex_tv_agent: "η ίδια η TV (Corali TV 1.13)",
   noBaseline: "χωρίς αρχική κατάσταση", oldApp: "χρειάζεται Corali TV 1.13", ready: "Έτοιμη", pending: "Εκκρεμεί",
-  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)",
+  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
+  uncovered: "Αναχωρήσεις χωρίς εκκαθάριση της TV", uncoveredHelp: "Τελευταία αναχώρηση δωματίων με ενεργή TV για την οποία δεν έγινε αυτόματη εκκαθάριση (π.χ. ο καθαρισμός ενεργοποιήθηκε αργότερα). Ελέγξτε την TV (λογαριασμοί YouTube / Netflix κ.λπ.) και πατήστε «Ελέγχθηκε».",
   a_CLEARED_LOCAL: "καθαρίστηκε", a_NOT_INSTALLED: "δεν υπάρχει", a_FAILED: "απέτυχε", a_BLOCKED_SECURITY: "μπλοκαρίστηκε", a_DRY_RUN: "δοκιμαστικά",
   u_APPROVED: "εγκρίθηκε", u_RUNNING: "εκτελείται", u_REMOVED: "αφαιρέθηκε", u_NOT_INSTALLED: "δεν υπάρχει πια", u_FAILED: "απέτυχε", u_BLOCKED_NEW_GUEST: "σταμάτησε: νέος επισκέπτης", u_BLOCKED_SECURITY: "σταμάτησε: λάθος συσκευή", u_BLOCKED_PROTECTED: "προστατευμένη — δεν αφαιρείται",
   c_volume: "Ένταση / σίγαση", c_powerOn: "Άναμμα από PMS (Power ON)", c_menuLock: "Κλείδωμα μενού", c_channelScanLock: "Κλείδωμα αναζήτησης καναλιών", c_checkoutClearAppData: "Καθαρισμός εφαρμογών στο check-out", c_removeGuestApps: "Αφαίρεση εφαρμογών επισκεπτών", c_hotelGoogleAccountProtected: "Προστασία λογαριασμού Google ξενοδοχείου",
@@ -117,6 +119,17 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
       </table></div>
       </Fold>
 
+      {(data.uncovered?.length ?? 0) > 0 && <Fold title={T.uncovered} count={data.uncovered!.length}>
+        <p className="muted">{T.uncoveredHelp}</p>
+        <div className="tableWrap"><table>
+          <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.review}</th></tr></thead>
+          <tbody>{data.uncovered!.map((d) => (
+            <tr key={d.booking_id}><td><b>{d.room_code}</b></td><td>{d.booking_ref}</td><td>{at(d.checkout_at_ms)}</td>
+              <td>{canReview ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review_departure", bookingId: d.booking_id })}>{T.markReviewed}</button> : T.none}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </Fold>}
+
       <Fold title={T.history} count={data.jobs.length}>
       {!data.jobs.length ? <p className="muted">{T.noJobs}</p> : (
         <div className="tableWrap"><table>
@@ -137,7 +150,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
                 return <li key={p}><code>{p}</code> {u ? <small className={u.status === "REMOVED" ? "credit" : u.status.startsWith("BLOCKED") || u.status === "FAILED" ? "debit" : ""}>{tx(`u_${u.status}`)}{u.error_code ? ` · ${u.error_code}` : ""}</small> : canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.removeConfirm.replace("{p}", p).replace("{r}", j.room_code))) void post({ action: "approve_uninstall", jobId: j.id, package: p }); }}>{T.remove}</button>}</li>;
               })}</ul>}</td>
               <td>{j.staff_checked_at_ms ? <small className="credit">✓ {at(j.staff_checked_at_ms)}{j.staff_checked_by ? ` · ${j.staff_checked_by}` : ""}</small>
-                : canReview && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
+                : canReview && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
             </tr>
           ))}</tbody>
         </table></div>

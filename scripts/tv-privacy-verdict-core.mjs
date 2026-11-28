@@ -15,11 +15,16 @@
 import { APPROVED_PACKAGES } from "./tv-privacy-core.mjs";
 
 /** Not finished yet: the TV is expected to complete or retry these on its own. */
-const IN_PROGRESS = { QUEUED: "σε αναμονή — η TV δεν έχει ξεκινήσει ακόμη την εκκαθάριση", RUNNING: "η εκκαθάριση εκτελείται", RETRY_PENDING: "απέτυχε προσωρινά — νέα αυτόματη προσπάθεια", NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού", CLEARED_LOCAL_NEEDS_REVIEW: "καθαρίστηκε — χρειάζεται έλεγχος από το προσωπικό" };
+const IN_PROGRESS = { STAFF_CHECK: "αναμένει χειροκίνητο έλεγχο της TV από το προσωπικό", QUEUED: "σε αναμονή — η TV δεν έχει ξεκινήσει ακόμη την εκκαθάριση", RUNNING: "η εκκαθάριση εκτελείται", RETRY_PENDING: "απέτυχε προσωρινά — νέα αυτόματη προσπάθεια", NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού", CLEARED_LOCAL_NEEDS_REVIEW: "καθαρίστηκε — χρειάζεται έλεγχος από το προσωπικό" };
 /** Final without success: data may still be on the TV. */
 const FAILED = { FAILED: "η εκκαθάριση απέτυχε", PARTIAL: "η εκκαθάριση ολοκληρώθηκε μόνο εν μέρει", UNVERIFIED: "το αποτέλεσμα δεν επαληθεύτηκε", DRY_RUN: "δοκιμαστική λειτουργία — δεν διαγράφηκε τίποτα", BLOCKED_NEW_GUEST: "σταμάτησε: μπήκε νέος επισκέπτης πριν ολοκληρωθεί", BLOCKED_UNREGISTERED: "σταμάτησε: η TV ή το check-out δεν ήταν πλέον έγκυρα", BLOCKED_SECURITY: "σταμάτησε: η ταυτότητα της TV δεν ταίριαξε" };
-/** Final statuses without success that a member of staff may settle by checking the TV by hand. */
-export const STAFF_SETTLES = new Set(["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY"]);
+/**
+ * Statuses a member of staff may settle by checking the TV by hand: every unsuccessful or stuck one — finished
+ * failures, and a clearing that cannot run (TV offline: QUEUED; ADB / staff issues: RETRY_PENDING, NEEDS_STAFF) —
+ * never one that is RUNNING right now. A re-queue by an admin (retry, approved app removal) clears the staff check.
+ * (Review round 2: without this a stuck clearing blocked the room's check-in under «block» with no way out.)
+ */
+export const STAFF_SETTLES = new Set(["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF", "CLEARED_LOCAL_NEEDS_REVIEW", "STAFF_CHECK"]);
 const STAFF_PENDING = { GUEST_GOOGLE_ACCOUNT: "λογαριασμός Google επισκέπτη στην TV", GUEST_PROFILE: "προφίλ επισκέπτη στην TV", GUEST_BLUETOOTH: "σύζευξη Bluetooth επισκέπτη", BASELINE: "δεν έχει αποθηκευτεί αρχική κατάσταση στην TV", ADB: "η TV δεν έδωσε πρόσβαση ADB", APPS: "εφαρμογές δεν καθαρίστηκαν", GUEST_APPS: "εφαρμογές επισκέπτη δεν καθαρίστηκαν", CACHE: "τα προσωρινά αρχεία δεν καθαρίστηκαν", CHECKS: "έλεγχοι δεν διαβάστηκαν", WELCOME: "δεν επέστρεψε στην οθόνη καλωσορίσματος" };
 
 const parse = (v) => {
@@ -61,10 +66,9 @@ export function privacyJobVerdict(job) {
     return { state: "done", code: "READY", detail: "η TV επιβεβαίωσε την εκκαθάριση όλων των προσωπικών δεδομένων" };
   }
   if (status === "CLEARED_LOCAL_NEEDS_REVIEW" && job.staffCheckedAt) return { state: "done", code: "REVIEWED", detail: "καθαρίστηκε και ελέγχθηκε από το προσωπικό" };
-  // A FINISHED clearing that did not succeed (nothing will retry it) is settled only by a person who checked the TV by
-  // hand («Ελέγχθηκε» in PMS → Corali TV). Without that it stays failed; a clearing still in progress cannot be
-  // «checked» away. (Without this path a final failure would block the room's check-in for good.)
-  if (job.staffCheckedAt && STAFF_SETTLES.has(status)) return { state: "done", code: "STAFF_VERIFIED", detail: `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (αυτόματο αποτέλεσμα: ${status})` };
+  // A clearing that did not succeed or cannot run is settled only by a person who checked the TV by hand
+  // («Ελέγχθηκε» in PMS → Corali TV); STAFF_CHECK = a departure that had no job at all, checked by hand.
+  if (job.staffCheckedAt && STAFF_SETTLES.has(status)) return { state: "done", code: "STAFF_VERIFIED", detail: status === "STAFF_CHECK" ? "η TV ελέγχθηκε χειροκίνητα από το προσωπικό (χωρίς αυτόματη εκκαθάριση)" : `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (αυτόματο αποτέλεσμα: ${status})` };
   if (status === "NEEDS_STAFF" || status === "RETRY_PENDING") {
     const pending = (parse(job.checks)?.pending ?? []).map((p) => STAFF_PENDING[p] ?? String(p)).slice(0, 4);
     return { state: "pending", code: status, detail: `${IN_PROGRESS[status]}${pending.length ? `: ${pending.join(", ")}` : ""}${error}` };

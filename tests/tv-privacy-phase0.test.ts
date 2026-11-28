@@ -49,7 +49,7 @@ test("READY counts only with complete positive evidence — every missing or unr
   assert.equal(privacyJobVerdict({ status: "READY", checks: readyChecks(), readyAt: null }).code, "READY_UNCONFIRMED", "no ready time");
 });
 
-test("every other job status: in progress = pending, final without success = failed, unknown = pending (never done); staff settle only FINISHED failures", () => {
+test("every other job status: in progress = pending, final without success = failed, unknown = pending (never done); staff settle unsuccessful or stuck clearings, never a RUNNING one", () => {
   for (const st of ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF", "CLEARED_LOCAL_NEEDS_REVIEW"]) assert.equal(privacyJobVerdict({ status: st }).state, "pending", st);
   for (const st of ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY"]) assert.equal(privacyJobVerdict({ status: st }).state, "failed", st);
   for (const st of ["", "UNKNOWN", "SOMETHING_NEW", "ready"]) { const v = privacyJobVerdict({ status: st }); assert.deepEqual([v.state, v.code], ["pending", "UNKNOWN"], st); }
@@ -60,8 +60,8 @@ test("every other job status: in progress = pending, final without success = fai
     assert.deepEqual([v.state, v.code], ["done", "STAFF_VERIFIED"], st);
   }
   assert.equal(privacyJobVerdict({ status: "READY", checks: {}, readyAt: 1, staffCheckedAt: 1 }).code, "STAFF_VERIFIED", "READY without evidence, checked by staff");
-  // …but a clearing still in progress or an unknown status is never «checked» away.
-  for (const st of ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF", "SOMETHING_NEW"]) assert.notEqual(privacyJobVerdict({ status: st, staffCheckedAt: 1 }).state, "done", st);
+  // …but a clearing RUNNING right now or an unknown status is never «checked» away (stuck ones can be: review 2).
+  for (const st of ["RUNNING", "SOMETHING_NEW"]) assert.notEqual(privacyJobVerdict({ status: st, staffCheckedAt: 1 }).state, "done", st);
   assert.match(privacyJobVerdict({ status: "NEEDS_STAFF", checks: { pending: ["GUEST_GOOGLE_ACCOUNT"] } }).detail, /λογαριασμός Google επισκέπτη/);
 });
 
@@ -292,4 +292,65 @@ test("HORIZON / Corali TV 1.20 untouched: no Android, APK or TV-command change i
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));
+});
+
+test("review 2 P1: every stuck or unsuccessful clearing — and a departure with NO job — can be settled by a manual staff check; RUNNING never", async () => {
+  for (const st of ["QUEUED", "RETRY_PENDING", "NEEDS_STAFF"]) assert.equal(privacyJobVerdict({ status: st, staffCheckedAt: 1 }).code, "STAFF_VERIFIED", st);
+  assert.notEqual(privacyJobVerdict({ status: "RUNNING", staffCheckedAt: 1 }).state, "done", "a clearing running right now");
+  assert.equal(privacyJobVerdict({ status: "STAFF_CHECK" }).state, "pending", "a manual-check record without the check is not done");
+  // A protected TV whose last departure has NO job (clearing switched on afterwards): NO_JOB → staff record settles it.
+  const { query } = await fresh();
+  const s = await setup(query);
+  const p = await s.bk("P", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 2 * H });
+  assert.equal((await checkinPrivacy({ query }, o, s.room)).risk?.code, "NO_JOB");
+  await query(`INSERT INTO room_readiness_settings(owner_id,block_same_day,block_checkin,updated_at,tv_privacy_checkin) VALUES($1,1,1,0,'block')`, [o]);
+  assert.equal((await checkinPrivacy({ query }, o, s.room)).rule, "block");
+  // The exact SQL of the «review_departure» action (app/api/pms/tv-privacy/route.ts), run against the real schema.
+  const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
+  const sql = /`(INSERT INTO tv_privacy_jobs\(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,staff_checked_at_ms,staff_checked_by,finished_at_ms\)[\s\S]*?DO NOTHING)`/.exec(route)![1];
+  assert.equal((await query(sql, [o, p, s.now, 7])).rowCount, 1);
+  assert.equal((await query(sql, [o, p, s.now, 7])).rowCount, 0, "only once");
+  assert.equal((await checkinPrivacy({ query }, o, s.room)).risk, null, "settled: check-in allowed again under «block»");
+  const row = (await query(`SELECT status,executor FROM tv_privacy_jobs WHERE booking_id=$1`, [p])).rows[0];
+  assert.deepEqual([row.status, row.executor], ["STAFF_CHECK", "staff"], "never handed to a TV (executor 'staff')");
+  // The TV agent and the gateway never claim it.
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /j\.executor='tv_agent'/);
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /executor='gateway'/);
+  // A departure of a room WITHOUT a TV, or not checked out, cannot get one.
+  const q2 = await fresh(); const s2 = await setup(q2.query, { tv: false });
+  const p2 = await s2.bk("P", "checked_out", { inAt: s2.now - 30 * H, outAt: s2.now - 2 * H });
+  assert.equal((await q2.query(sql, [o, p2, s2.now, 7])).rowCount, 0);
+  const staying = await s.bk("S", "checked_in", { inAt: s.now - H });
+  assert.equal((await query(sql, [o, staying, s.now, 7])).rowCount, 0);
+});
+
+test("review 2 P2: a re-queue (retry / approved app removal) clears an earlier staff check; review allowed for stuck states, not RUNNING", () => {
+  const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
+  assert.match(route, /status='RETRY_PENDING',next_retry_ms=0,error_code='GUEST_APP_REMOVAL',staff_checked_at_ms=NULL,staff_checked_by=NULL/);
+  assert.match(route, /lease_until_ms=NULL,staff_checked_at_ms=NULL,staff_checked_by=NULL,finished_at_ms=/);
+  const review = /UPDATE tv_privacy_jobs SET staff_checked_at_ms=\$3,staff_checked_by=\$4 WHERE owner_id=\$1 AND id=\$2 AND status IN \(([^)]*)\)/.exec(route)![1];
+  for (const st of ["FAILED", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF", "BLOCKED_NEW_GUEST", "READY"]) assert.ok(review.includes(`'${st}'`), st);
+  assert.ok(!review.includes("'RUNNING'"));
+});
+
+test("review 2 P2: read failure at check-in — a room without a TV is never warned; the stored rule applies otherwise", () => {
+  const route = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
+  assert.match(route, /risk: !hasTv \|\| rule === "off" \? null/);
+  assert.match(route, /SELECT 1 FROM tv_screens WHERE owner_id=\$1 AND room_id=\$2 AND active=1/);
+});
+
+test("review 2: a TV-privacy alert that closes (e.g. the guest left) sends NO «recovered» notice", async () => {
+  const { pool, query } = await fresh();
+  const s = await setup(query);
+  const prev = await s.bk("PREV", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 3 * H });
+  const j = await s.job(prev, "FAILED", s.now - 3 * H);
+  const next = await s.bk("NEXT", "checked_in", { inAt: s.now - H });
+  await runReliabilityAlerts({ pool, owner: o, now: s.now, emails: ["qa@example.invalid"] });
+  const al = (await query(`SELECT id FROM alerts WHERE owner_id=$1 AND alert_key=$2`, [o, `rel:tv-privacy-risk:${j}`])).rows[0];
+  assert.ok(al);
+  await query(`UPDATE alert_outbox SET status='sent' WHERE alert_id=$1`, [al.id]); // it was delivered
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [next, s.now]);
+  await runReliabilityAlerts({ pool, owner: o, now: s.now + MIN, emails: ["qa@example.invalid"] });
+  assert.ok((await query(`SELECT resolved_at FROM alerts WHERE id=$1`, [al.id])).rows[0].resolved_at);
+  assert.equal(Number((await query(`SELECT count(*)::int n FROM alert_outbox WHERE alert_id=$1 AND purpose='recovery'`, [al.id])).rows[0].n), 0);
 });
