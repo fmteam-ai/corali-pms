@@ -1,47 +1,59 @@
-// v205 (Phase 0): database side of the TV-privacy rules — the check-in rule (reservations API) and the risk the
-// reliability check turns into a high-priority alert. Read-only: nothing here changes a TV, a job or a booking.
-import { checkinPrivacyRisk, normalizeCheckinRule, privacyJobVerdict } from "./tv-privacy-verdict-core.mjs";
+// v205 (Phase 0): database side of the TV-privacy rules — the check-in rule (reservations API) and the risks the
+// reliability check turns into alerts. Read-only: nothing here changes a TV, a job or a booking.
+import { checkinPrivacyRisk, normalizeCheckinRule } from "./tv-privacy-verdict-core.mjs";
 
-const job = (r) => (r ? { status: String(r.status), checks: r.checks, readyAt: r.ready_at_ms, staffCheckedAt: r.staff_checked_at_ms, error: r.error_code } : null);
+const job = (r) => (r && r.status ? { status: String(r.status), checks: r.checks, readyAt: r.ready_at_ms, staffCheckedAt: r.staff_checked_at_ms, error: r.error_code } : null);
 
-/**
- * The check-in rule for a room: { rule: off|warn|block, risk: null | { code, detail } }.
- * The risk concerns the room's LAST departure only (its privacy job, when that departure created one). A read that
- * fails is never «no risk»: it is reported as risk UNVERIFIABLE (the caller warns or blocks according to the rule).
- */
-export async function checkinPrivacy(client, owner, roomId) {
-  // (Errors propagate: inside a transaction the caller isolates this read with a SAVEPOINT and treats a failure as
-  // risk UNVERIFIABLE — never as «no risk».)
+// The room's LAST check-out (the guest whose data may still be on the TV) with its privacy job, if any. One TV per
+// room (tv_screens UNIQUE(owner_id, room_id)). A guest moved INTO the room is covered too: the last departure of the
+// room is what matters, whenever the current guest arrived.
+const LAST_DEPARTURE = `
+  SELECT b.id AS booking_id,COALESCE(b.checked_out_at,0) AS out_at,j.id AS job_id,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code
+    FROM bookings b LEFT JOIN tv_privacy_jobs j ON j.owner_id=b.owner_id AND j.booking_id=b.id AND j.room_id=b.room_id
+   WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_out'
+   ORDER BY COALESCE(b.checked_out_at,0) DESC, b.id DESC LIMIT 1`;
+
+/** The stored check-in rule (off | warn | block); «warn» when none is stored. Errors propagate. */
+export async function checkinRule(client, owner) {
   const r = await client.query(`SELECT tv_privacy_checkin FROM room_readiness_settings WHERE owner_id=$1`, [owner]);
-  const rule = normalizeCheckinRule(r.rows[0]?.tv_privacy_checkin ?? "warn");
-  if (rule === "off") return { rule, risk: null };
-  const tv = await client.query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 LIMIT 1`, [owner, roomId]);
-  if (!tv.rowCount) return { rule, risk: null };
-  const last = (await client.query(
-    `SELECT b.id,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code
-       FROM bookings b LEFT JOIN tv_privacy_jobs j ON j.owner_id=b.owner_id AND j.booking_id=b.id AND j.room_id=b.room_id
-      WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_out'
-      ORDER BY COALESCE(b.checked_out_at,0) DESC, b.id DESC LIMIT 1`,
-    [owner, roomId],
-  )).rows[0];
-  return { rule, risk: last && last.status ? checkinPrivacyRisk({ hasTv: true, lastJob: job(last) }) : null };
+  return normalizeCheckinRule(r.rows[0]?.tv_privacy_checkin ?? "warn");
 }
 
 /**
- * Rooms where a NEW guest is checked in while the previous guest's TV clearing is not proven (and no member of staff
- * has checked that TV): the new guest may be able to see the previous guest's accounts or data. One entry per job;
- * the alert closes when the clearing is proven, staff check it, or the new guest leaves.
+ * The check-in rule for a room: { rule, risk } with risk null | { kind: unproven | not_protected, code, detail }.
+ * (Errors propagate: inside a transaction the caller isolates this read with a SAVEPOINT; a failure is never «no
+ * risk» — the caller applies the stored rule to an UNVERIFIABLE risk.)
  */
-export async function privacyRisks(pool, owner, now = Date.now()) {
-  const rows = (await pool.query(
-    `SELECT j.id,j.room_id,r.code,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code,j.checkout_at_ms,
-            (SELECT max(n.checked_in_at) FROM bookings n WHERE n.owner_id=j.owner_id AND n.room_id=j.room_id AND n.status='checked_in' AND n.id<>j.booking_id AND COALESCE(n.checked_in_at,0)>j.checkout_at_ms) AS next_in
-       FROM tv_privacy_jobs j JOIN rooms r ON r.owner_id=j.owner_id AND r.id=j.room_id
-      WHERE j.owner_id=$1 AND j.checkout_at_ms>$2 AND j.staff_checked_at_ms IS NULL
-        AND EXISTS (SELECT 1 FROM bookings n WHERE n.owner_id=j.owner_id AND n.room_id=j.room_id AND n.status='checked_in' AND n.id<>j.booking_id AND COALESCE(n.checked_in_at,0)>j.checkout_at_ms)
-      ORDER BY j.id DESC LIMIT 50`,
-    [owner, now - 30 * 86_400_000],
+export async function checkinPrivacy(client, owner, roomId) {
+  const rule = await checkinRule(client, owner);
+  if (rule === "off") return { rule, risk: null };
+  const tv = (await client.query(`SELECT privacy_clear FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [owner, roomId])).rows[0];
+  if (!tv) return { rule, risk: null };
+  const last = (await client.query(LAST_DEPARTURE, [owner, roomId])).rows[0];
+  return { rule, risk: checkinPrivacyRisk({ hasTv: true, protectedRoom: Number(tv.privacy_clear) === 1, lastDeparture: Boolean(last), lastJob: job(last) }) };
+}
+
+/**
+ * Rooms with a guest checked in now whose TV may still hold the PREVIOUS guest's data — judged on the room's last
+ * departure only (an older failed clearing that a later one superseded is not a risk). kind «unproven»: a clearing
+ * that failed / is unproven / never started (one high-priority alert per job, keyed by the job, or by the departure
+ * when no job exists); kind «not_protected»: the TV has no check-out clearing at all (one grouped warning). Staff
+ * settle a finished failure by checking the TV by hand («Ελέγχθηκε»).
+ */
+export async function privacyRisks(pool, owner) {
+  const rooms = (await pool.query(
+    `SELECT DISTINCT n.room_id,r.code,s.privacy_clear,max(n.checked_in_at) OVER (PARTITION BY n.room_id) AS next_in
+       FROM bookings n JOIN rooms r ON r.owner_id=n.owner_id AND r.id=n.room_id
+       JOIN tv_screens s ON s.owner_id=n.owner_id AND s.room_id=n.room_id AND s.active=1
+      WHERE n.owner_id=$1 AND n.status='checked_in' AND n.room_id IS NOT NULL
+      LIMIT 300`,
+    [owner],
   )).rows;
-  return rows.map((r) => ({ jobId: Number(r.id), roomId: Number(r.room_id), code: String(r.code), nextIn: Number(r.next_in), verdict: privacyJobVerdict(job(r)) }))
-    .filter((x) => x.verdict.state !== "done");
+  const out = [];
+  for (const r of rooms) {
+    const last = (await pool.query(LAST_DEPARTURE, [owner, r.room_id])).rows[0];
+    const risk = checkinPrivacyRisk({ hasTv: true, protectedRoom: Number(r.privacy_clear) === 1, lastDeparture: Boolean(last), lastJob: job(last) });
+    if (risk) out.push({ roomId: Number(r.room_id), roomCode: String(r.code), nextIn: Number(r.next_in ?? 0), jobId: last?.job_id == null ? null : Number(last.job_id), bookingId: Number(last.booking_id), ...risk });
+  }
+  return out;
 }

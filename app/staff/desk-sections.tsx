@@ -30,10 +30,12 @@ function usePart<D>(part: string, refreshKey: number) {
   return [data, load] as const;
 }
 
-async function call(url: string, method: string, body: unknown, t: T, toast: (s: string) => void): Promise<boolean> {
+async function call(url: string, method: string, body: unknown, t: T, toast: (s: string) => void): Promise<boolean | "warned"> {
   const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { const k = `err.${d.error}` as PmsKey; toast(t(k) !== k ? t(k) : t("desk.actionFailed")); }
+  // v205: a check-in that went ahead with a TV-privacy warning — shown instead of the plain success message.
+  if (r.ok && (d.warning === "TV_PRIVACY_PENDING" || d.warning === "TV_PRIVACY_NOT_PROTECTED")) { toast(t(`warn.${d.warning}` as PmsKey)); if (d.warning === "TV_PRIVACY_PENDING") window.alert(t("warn.TV_PRIVACY_PENDING")); return "warned"; }
   return r.ok;
 }
 
@@ -43,7 +45,7 @@ export function ReceptionSection({ lang, t, can, refreshKey, toast }: { lang: Pm
   const [busy, setBusy] = useState(false);
   const act = async (url: string, method: string, body: unknown, ok: string) => {
     setBusy(true);
-    try { if (await call(url, method, body, t, toast)) { toast(ok); await load(); } } finally { setBusy(false); }
+    try { const res = await call(url, method, body, t, toast); if (res === "warned") await load(); else if (res) { toast(ok); await load(); } } finally { setBusy(false); }
   };
   if (!data) return <p className="hkEmpty">…</p>;
   const stay = (s: Stay, action: "check_in" | "check_out") => (

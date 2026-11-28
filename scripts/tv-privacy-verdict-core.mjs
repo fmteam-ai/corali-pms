@@ -1,5 +1,7 @@
 // v205 (Phase 0): ONE answer to «has the departed guest's data really been removed from the room TV?», shared by the
-// Room Turnover step, the check-in rule and the reliability alert, so the three can never disagree.
+// Room Turnover step, the check-in rule and the reliability alert, so the three classify every case the same way
+// (they differ only in how loudly they say it: a TV without any check-out clearing is a notice at check-in and a
+// grouped warning, a clearing that failed / is unproven is a check-in warning or block and a high-priority alert).
 //
 // Success only with POSITIVE proof:
 //   • READY (Corali TV clears its own TV, v162): only when the stored evidence shows every mandatory check passed —
@@ -16,6 +18,8 @@ import { APPROVED_PACKAGES } from "./tv-privacy-core.mjs";
 const IN_PROGRESS = { QUEUED: "σε αναμονή — η TV δεν έχει ξεκινήσει ακόμη την εκκαθάριση", RUNNING: "η εκκαθάριση εκτελείται", RETRY_PENDING: "απέτυχε προσωρινά — νέα αυτόματη προσπάθεια", NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού", CLEARED_LOCAL_NEEDS_REVIEW: "καθαρίστηκε — χρειάζεται έλεγχος από το προσωπικό" };
 /** Final without success: data may still be on the TV. */
 const FAILED = { FAILED: "η εκκαθάριση απέτυχε", PARTIAL: "η εκκαθάριση ολοκληρώθηκε μόνο εν μέρει", UNVERIFIED: "το αποτέλεσμα δεν επαληθεύτηκε", DRY_RUN: "δοκιμαστική λειτουργία — δεν διαγράφηκε τίποτα", BLOCKED_NEW_GUEST: "σταμάτησε: μπήκε νέος επισκέπτης πριν ολοκληρωθεί", BLOCKED_UNREGISTERED: "σταμάτησε: η TV ή το check-out δεν ήταν πλέον έγκυρα", BLOCKED_SECURITY: "σταμάτησε: η ταυτότητα της TV δεν ταίριαξε" };
+/** Final statuses without success that a member of staff may settle by checking the TV by hand. */
+export const STAFF_SETTLES = new Set(["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY"]);
 const STAFF_PENDING = { GUEST_GOOGLE_ACCOUNT: "λογαριασμός Google επισκέπτη στην TV", GUEST_PROFILE: "προφίλ επισκέπτη στην TV", GUEST_BLUETOOTH: "σύζευξη Bluetooth επισκέπτη", BASELINE: "δεν έχει αποθηκευτεί αρχική κατάσταση στην TV", ADB: "η TV δεν έδωσε πρόσβαση ADB", APPS: "εφαρμογές δεν καθαρίστηκαν", GUEST_APPS: "εφαρμογές επισκέπτη δεν καθαρίστηκαν", CACHE: "τα προσωρινά αρχεία δεν καθαρίστηκαν", CHECKS: "έλεγχοι δεν διαβάστηκαν", WELCOME: "δεν επέστρεψε στην οθόνη καλωσορίσματος" };
 
 const parse = (v) => {
@@ -52,10 +56,15 @@ export function privacyJobVerdict(job) {
   const error = job?.error ? ` · ${String(job.error).slice(0, 60)}` : "";
   if (status === "READY") {
     const gaps = readyEvidenceGaps(job.checks);
+    if ((gaps.length || !(Number(job.readyAt) > 0)) && job.staffCheckedAt) return { state: "done", code: "STAFF_VERIFIED", detail: `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (αυτόματο αποτέλεσμα: READY χωρίς πλήρη απόδειξη — ${(gaps.length ? gaps : ["READY_AT"]).join(", ")})` };
     if (gaps.length || !(Number(job.readyAt) > 0)) return { state: "failed", code: "READY_UNCONFIRMED", detail: `δηλώθηκε έτοιμη χωρίς πλήρη απόδειξη (${(gaps.length ? gaps : ["READY_AT"]).join(", ")}) — δεν θεωρείται επιτυχία` };
     return { state: "done", code: "READY", detail: "η TV επιβεβαίωσε την εκκαθάριση όλων των προσωπικών δεδομένων" };
   }
   if (status === "CLEARED_LOCAL_NEEDS_REVIEW" && job.staffCheckedAt) return { state: "done", code: "REVIEWED", detail: "καθαρίστηκε και ελέγχθηκε από το προσωπικό" };
+  // A FINISHED clearing that did not succeed (nothing will retry it) is settled only by a person who checked the TV by
+  // hand («Ελέγχθηκε» in PMS → Corali TV). Without that it stays failed; a clearing still in progress cannot be
+  // «checked» away. (Without this path a final failure would block the room's check-in for good.)
+  if (job.staffCheckedAt && STAFF_SETTLES.has(status)) return { state: "done", code: "STAFF_VERIFIED", detail: `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (αυτόματο αποτέλεσμα: ${status})` };
   if (status === "NEEDS_STAFF" || status === "RETRY_PENDING") {
     const pending = (parse(job.checks)?.pending ?? []).map((p) => STAFF_PENDING[p] ?? String(p)).slice(0, 4);
     return { state: "pending", code: status, detail: `${IN_PROGRESS[status]}${pending.length ? `: ${pending.join(", ")}` : ""}${error}` };
@@ -78,13 +87,19 @@ export function tvPrivacyStep({ hasTv, protectedRoom, job, age }) {
 }
 
 /**
- * Check-in rule: the room's LAST departure left a TV whose clearing is not proven. lastJob: the privacy job of the
- * room's most recent check-out (null if that check-out has none). Returns null (no risk) or { code, detail }.
+ * Check-in rule: what the room's LAST departure left on its TV. lastDeparture: the room has a previous check-out;
+ * lastJob: that check-out's privacy job (null if none was created). Returns null (no risk) or
+ *   { kind: "unproven", code, detail } — a clearing that ran (or should have) without proven success: warned or blocked;
+ *   { kind: "not_protected", code: "NOT_PROTECTED", detail } — the TV has no check-out clearing at all: a notice only
+ *     (a configuration, not a pending clearing — blocking it would close every room whose TV is not in the pilot).
  */
-export function checkinPrivacyRisk({ hasTv, lastJob }) {
-  if (!hasTv || !lastJob) return null;
+export function checkinPrivacyRisk({ hasTv, protectedRoom = true, lastDeparture = true, lastJob }) {
+  if (!hasTv || !lastDeparture) return null;
+  if (!lastJob) return protectedRoom
+    ? { kind: "unproven", code: "NO_JOB", detail: "δεν δημιουργήθηκε εκκαθάριση για την τελευταία αναχώρηση" }
+    : { kind: "not_protected", code: "NOT_PROTECTED", detail: "η TV δεν έχει ενεργή εκκαθάριση στο check-out — τα δεδομένα του προηγούμενου επισκέπτη δεν διαγράφονται αυτόματα" };
   const v = privacyJobVerdict(lastJob);
-  return v.state === "done" ? null : { code: v.code, detail: v.detail };
+  return v.state === "done" ? null : { kind: "unproven", code: v.code, detail: v.detail };
 }
 
 export const TV_PRIVACY_CHECKIN_RULES = ["off", "warn", "block"];

@@ -48,7 +48,7 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
         return false;
       }
       setBookings((rows) => rows.map((row) => (row.id === booking.id ? { ...row, ...data.booking } : row)));
-      setMessage(data.warning === "TV_PRIVACY_PENDING" ? t("warn.TV_PRIVACY_PENDING") : success);
+      setMessage(data.warning === "TV_PRIVACY_PENDING" ? t("warn.TV_PRIVACY_PENDING") : data.warning === "TV_PRIVACY_NOT_PROTECTED" ? t("warn.TV_PRIVACY_NOT_PROTECTED") : success);
       if (data.warning === "TV_PRIVACY_PENDING") window.alert(t("warn.TV_PRIVACY_PENDING"));
       return true;
     } finally {

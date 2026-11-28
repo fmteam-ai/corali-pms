@@ -20,10 +20,10 @@ export function ReadinessSettings({ initial }: { initial: { blockSameDay: boolea
         <span><b>Τηλεόραση χωρίς επιβεβαιωμένη εκκαθάριση του προηγούμενου επισκέπτη</b> (Corali TV — λογαριασμοί YouTube / Netflix κ.λπ.):</span>
         <select value={s.tvPrivacyCheckin} onChange={(e) => void save({ ...s, tvPrivacyCheckin: e.target.value as typeof s.tvPrivacyCheckin })}>
           <option value="warn">Προειδοποίηση — το check-in γίνεται, με ειδοποίηση στη ρεσεψιόν (προεπιλογή)</option>
-          <option value="block">Φραγή — να μη γίνεται check-in μέχρι να επιβεβαιωθεί</option>
-          <option value="off">Ανενεργό — όπως πριν από τη v205</option>
+          <option value="block">Φραγή — να μη γίνεται check-in μέχρι να επιβεβαιωθεί (ή να ελεγχθεί η TV από το προσωπικό)</option>
+          <option value="off">Ανενεργό — το check-in όπως πριν από τη v205</option>
         </select>
-        <small className="muted">Σε κάθε περίπτωση η Παράδοση δωματίων δεν δείχνει ποτέ έτοιμη μια TV χωρίς επιβεβαιωμένη εκκαθάριση, και όταν μπαίνει νέος επισκέπτης πριν από την επιβεβαίωση στέλνεται ειδοποίηση υψηλής προτεραιότητας.</small>
+        <small className="muted">Ο κανόνας αφορά μόνο το check-in. Σε κάθε περίπτωση η Παράδοση δωματίων δεν δείχνει ποτέ έτοιμη μια TV χωρίς επιβεβαιωμένη εκκαθάριση, και όταν υπάρχει επισκέπτης πριν από την επιβεβαίωση στέλνεται ειδοποίηση υψηλής προτεραιότητας. Μια TV <b>χωρίς</b> εκκαθάριση στο check-out δεν μπλοκάρει ποτέ το check-in — εμφανίζεται μόνο σημείωση.</small>
       </label>
       <p className="notice" role="status">{msg}</p>
     </section>

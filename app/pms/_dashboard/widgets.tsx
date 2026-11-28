@@ -148,6 +148,7 @@ export function StayList({ t, lang, kind, stays, canEdit }: { t: T; lang: PmsLan
     setBusy(null);
     if (!ok) { const k = `err.${d.error}` as PmsKey; setMsg(t(k) !== k ? t(k) : t("desk.actionFailed")); return; }
     if (d.warning === "TV_PRIVACY_PENDING") { window.alert(t("warn.TV_PRIVACY_PENDING")); setMsg(t("warn.TV_PRIVACY_PENDING")); router.refresh(); return; }
+    if (d.warning === "TV_PRIVACY_NOT_PROTECTED") { setMsg(t("warn.TV_PRIVACY_NOT_PROTECTED")); router.refresh(); return; }
     setMsg("");
     router.refresh();
   }

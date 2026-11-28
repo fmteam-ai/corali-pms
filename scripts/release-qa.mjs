@@ -619,7 +619,7 @@ try {
     return `δωμάτιο QA9 με πελάτη: δείκτης ${c.score} (${c.signals.map((x) => x.label).join(", ")}) · παράδοση: χωρίς στοιχεία απορρίφθηκε, με τα στοιχεία → ${tb.status} · νέα σοβαρή βλάβη → επιβεβαιωμένο αλλά «τώρα δεν είναι έτοιμο» · αιτία «${f.title}» → εργασία συντήρησης #${a.maintenanceId} (μία φορά)`;
   });
 
-  await flow("F21", "Εκκαθάριση TV επισκέπτη (v205): η παράδοση δεν δείχνει έτοιμη TV χωρίς απόδειξη · κανόνας check-in (προειδοποίηση / φραγή) · νέος επισκέπτης πριν την επιβεβαίωση → ειδοποίηση υψηλής προτεραιότητας, που κλείνει μετά τον έλεγχο προσωπικού", async () => {
+  await flow("F21", "Εκκαθάριση TV επισκέπτη (v205): η παράδοση δεν δείχνει έτοιμη TV χωρίς απόδειξη · κανόνας check-in (προειδοποίηση / φραγή) · νέος επισκέπτης πριν την επιβεβαίωση → ειδοποίηση υψηλής προτεραιότητας, που κλείνει μετά τον χειροκίνητο έλεγχο της TV από το προσωπικό", async () => {
     const { turnoverBoard } = await import(path.join(pmsDir, "scripts/turnover-core.mjs"));
     const { checkinPrivacy, privacyRisks } = await import(path.join(pmsDir, "scripts/tv-privacy-checkin.mjs"));
     const { agentOutcome, APPROVED_PACKAGES } = await import(path.join(pmsDir, "scripts/tv-privacy-core.mjs"));
@@ -660,9 +660,10 @@ try {
     const closed = (await q(`SELECT resolved_at FROM alerts WHERE id=$1`, [al.id])).rows[0];
     must(closed.resolved_at, "η ειδοποίηση δεν έκλεισε μετά τον έλεγχο προσωπικού");
     tb = await tvStep();
-    must(tb.steps.tv.state === "failed", `μετά τον έλεγχο προσωπικού το βήμα TV δεν γίνεται επιτυχία: ${JSON.stringify(tb.steps.tv)}`);
+    must(tb.steps.tv.state === "done" && tb.steps.tv.code === "STAFF_VERIFIED", `μετά τον χειροκίνητο έλεγχο της TV από το προσωπικό: ${JSON.stringify(tb.steps.tv)}`);
+    must((await checkinPrivacy(db, owner, rid)).risk === null, "ο κανόνας check-in πρέπει να συμφωνεί με τον έλεγχο προσωπικού");
     await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [next, Date.now()]);
-    return `χωρίς απόδειξη → «${tb.steps.tv.code}» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: ${warn.rule} (κίνδυνος ${warn.risk.code}) · νέος επισκέπτης → ειδοποίηση ${inc.priority}, έκλεισε μετά τον έλεγχο προσωπικού`;
+    return `χωρίς απόδειξη → «${tb.steps.tv.code}» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: ${warn.rule} (κίνδυνος ${warn.risk.code}) · νέος επισκέπτης → ειδοποίηση ${inc.priority}, έκλεισε μετά τον χειροκίνητο έλεγχο της TV (ίδια κρίση σε παράδοση και check-in: ${tb.steps.tv.code})`;
   });
 
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {

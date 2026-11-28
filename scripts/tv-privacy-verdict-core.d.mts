@@ -3,6 +3,8 @@ export type PrivacyJobFacts = { status: string; checks?: unknown; readyAt?: numb
 export declare function readyEvidenceGaps(checks: unknown): string[];
 export declare function privacyJobVerdict(job: PrivacyJobFacts | null | undefined): PrivacyVerdict;
 export declare function tvPrivacyStep(x: { hasTv: boolean; protectedRoom: boolean; job: PrivacyJobFacts | null; age: number }): PrivacyVerdict;
-export declare function checkinPrivacyRisk(x: { hasTv: boolean; lastJob: PrivacyJobFacts | null }): { code: string; detail: string } | null;
+export type CheckinRisk = { kind: "unproven" | "not_protected"; code: string; detail: string };
+export declare const STAFF_SETTLES: ReadonlySet<string>;
+export declare function checkinPrivacyRisk(x: { hasTv: boolean; protectedRoom?: boolean; lastDeparture?: boolean; lastJob: PrivacyJobFacts | null }): CheckinRisk | null;
 export declare const TV_PRIVACY_CHECKIN_RULES: readonly string[];
 export declare function normalizeCheckinRule(v: unknown): "off" | "warn" | "block";

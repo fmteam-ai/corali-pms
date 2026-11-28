@@ -8,7 +8,7 @@ import { getReservation } from "@/lib/reservations";
 import { moveNights, recalcBooking } from "@/lib/folio-db";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ROOM_READY_SQL } from "../../../../../scripts/room-ready-core.mjs";
-import { checkinPrivacy } from "../../../../../scripts/tv-privacy-checkin.mjs";
+import { checkinPrivacy, checkinRule } from "../../../../../scripts/tv-privacy-checkin.mjs";
 import { validReservationTransition } from "@/lib/reservation-transition";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
@@ -43,7 +43,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     assertTrustedOrigin(request);
     const id = Number((await context.params).id); const input = updateSchema.parse(await request.json()); const now=Date.now();
     if ((input.action==="cancel"||input.action==="no_show") && !can(user.role,"reservations.delete",user.permissions)) return forbidden(user,"reservations.delete");
-    let tvWarning: { code: string; detail: string } | null = null;
+    let tvWarning: { kind: string; code: string; detail: string } | null = null;
     const updated = await withTransaction(async (client) => {
       const locked=await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",[user.ownerId,id]); const before=locked.rows[0];
       if(!before) throw new Error("NOT_FOUND"); if(Number(before.version)!==input.version) throw new Error("VERSION_CONFLICT");
@@ -59,15 +59,22 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         if (input.action==="check_in") {
           const ready=(await client.query(`SELECT ${ROOM_READY_SQL} AS ready,COALESCE((SELECT block_checkin FROM room_readiness_settings WHERE owner_id=r.owner_id),1) AS rule FROM rooms r WHERE r.owner_id=$1 AND r.id=$2`,[user.ownerId,next.roomId])).rows[0];
           if (ready && Number(ready.rule)===1 && !ready.ready) throw new Error("ROOM_NOT_READY");
-          // v205: the room TV still holding the previous guest's data (clearing not proven). Default «warn»: the
-          // check-in goes ahead with a warning (and the reliability check raises a high-priority alert); «block»
-          // refuses it. A read failure is never «no risk» (isolated in a savepoint so the check-in itself is unaffected).
+          // v205: the room TV may still hold the previous guest's data. «unproven» (a clearing that failed / is not
+          // proven): warned by default, refused with «block». «not_protected» (no check-out clearing on that TV): a
+          // notice only. A read failure is never «no risk»: the STORED rule is applied to it (isolated in savepoints so
+          // the check-in transaction itself is unaffected).
           await client.query("SAVEPOINT tv_privacy");
           let tvp: Awaited<ReturnType<typeof checkinPrivacy>>;
           try { tvp = await checkinPrivacy(client,user.ownerId,Number(next.roomId)); await client.query("RELEASE SAVEPOINT tv_privacy"); }
-          catch (e) { await client.query("ROLLBACK TO SAVEPOINT tv_privacy"); console.error("TV privacy check-in read failed", e instanceof Error ? e.message : e); tvp = { rule: "warn", risk: { code: "UNVERIFIABLE", detail: "η κατάσταση εκκαθάρισης της TV δεν μπόρεσε να διαβαστεί" } }; }
-          if (tvp.risk && tvp.rule==="block") throw new Error("TV_PRIVACY_PENDING");
-          if (tvp.risk && tvp.rule==="warn") tvWarning = tvp.risk;
+          catch (e) {
+            await client.query("ROLLBACK TO SAVEPOINT tv_privacy");
+            console.error("TV privacy check-in read failed", e instanceof Error ? e.message : e);
+            let rule: "off" | "warn" | "block" = "warn";
+            try { rule = await checkinRule(client,user.ownerId); await client.query("RELEASE SAVEPOINT tv_privacy"); } catch { await client.query("ROLLBACK TO SAVEPOINT tv_privacy"); }
+            tvp = { rule, risk: rule === "off" ? null : { kind: "unproven", code: "UNVERIFIABLE", detail: "η κατάσταση εκκαθάρισης της TV δεν μπόρεσε να διαβαστεί" } };
+          }
+          if (tvp.risk?.kind==="unproven" && tvp.rule==="block") throw new Error("TV_PRIVACY_PENDING");
+          if (tvp.risk && tvp.rule!=="off") tvWarning = tvp.risk;
         }
       }
       if(input.action==="check_in"){next.status="checked_in";next.checkedInAt=now;} if(input.action==="check_out"){next.status="checked_out";next.checkedOutAt=now;} if(input.action==="cancel")next.status="cancelled"; if(input.action==="no_show")next.status="no_show"; if(input.action==="confirm")next.status="confirmed";
@@ -106,8 +113,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void irAutoOnStay(user.ownerId,Number(updated.room_id),input.action==="check_in").catch((e)=>console.error("IR A/C failed",e));
     // Housekeeping phones: the room is free to clean.
     if(input.action==="check_out"&&updated?.room_id)void alertCheckout(user.ownerId,Number(updated.room_id));
-    const tvw = tvWarning as { code: string; detail: string } | null; // (assigned inside the transaction callback)
-    return Response.json(tvw ? {ok:true,booking:updated,warning:"TV_PRIVACY_PENDING",warningDetail:tvw.detail} : {ok:true,booking:updated});
+    const tvw = tvWarning as { kind: string; code: string; detail: string } | null; // (assigned inside the transaction callback)
+    return Response.json(tvw ? {ok:true,booking:updated,warning:tvw.kind==="not_protected"?"TV_PRIVACY_NOT_PROTECTED":"TV_PRIVACY_PENDING",warningDetail:tvw.detail} : {ok:true,booking:updated});
   } catch(error){
     if(error instanceof z.ZodError || (error instanceof Error && error.message==="INVALID_DATES")) return Response.json({ok:false,error:"INVALID_INPUT"},{status:400});
     if(error instanceof Error && error.message==="NOT_FOUND") return Response.json({ok:false,error:"NOT_FOUND"},{status:404});

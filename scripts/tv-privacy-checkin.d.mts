@@ -1,3 +1,5 @@
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
-export declare function checkinPrivacy(client: Q, owner: string, roomId: number): Promise<{ rule: "off" | "warn" | "block"; risk: { code: string; detail: string } | null }>;
-export declare function privacyRisks(pool: Q, owner: string, now?: number): Promise<{ jobId: number; roomId: number; code: string; nextIn: number; verdict: { state: string; code: string; detail: string } }[]>;
+export type CheckinRisk = { kind: "unproven" | "not_protected"; code: string; detail: string };
+export declare function checkinRule(client: Q, owner: string): Promise<"off" | "warn" | "block">;
+export declare function checkinPrivacy(client: Q, owner: string, roomId: number): Promise<{ rule: "off" | "warn" | "block"; risk: CheckinRisk | null }>;
+export declare function privacyRisks(pool: Q, owner: string): Promise<(CheckinRisk & { roomId: number; roomCode: string; nextIn: number; jobId: number | null; bookingId: number })[]>;

@@ -49,14 +49,19 @@ test("READY counts only with complete positive evidence — every missing or unr
   assert.equal(privacyJobVerdict({ status: "READY", checks: readyChecks(), readyAt: null }).code, "READY_UNCONFIRMED", "no ready time");
 });
 
-test("every other job status: in progress = pending, final without success = failed, unknown = pending (never done)", () => {
-  for (const s of ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF", "CLEARED_LOCAL_NEEDS_REVIEW"]) assert.equal(privacyJobVerdict({ status: s }).state, "pending", s);
-  for (const s of ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY"]) assert.equal(privacyJobVerdict({ status: s }).state, "failed", s);
-  for (const s of ["", "UNKNOWN", "SOMETHING_NEW", "ready"]) { const v = privacyJobVerdict({ status: s }); assert.deepEqual([v.state, v.code], ["pending", "UNKNOWN"], s); }
-  // Staff review makes only a gateway «cleared locally» a success — not a partial / unverified / blocked one.
-  assert.equal(privacyJobVerdict({ status: "CLEARED_LOCAL_NEEDS_REVIEW", staffCheckedAt: 1 }).state, "done");
-  for (const s of ["PARTIAL", "UNVERIFIED", "BLOCKED_NEW_GUEST", "NEEDS_STAFF"]) assert.notEqual(privacyJobVerdict({ status: s, staffCheckedAt: 1 }).state, "done", s);
-  // NEEDS_STAFF names what staff must do (counts only, no account names).
+test("every other job status: in progress = pending, final without success = failed, unknown = pending (never done); staff settle only FINISHED failures", () => {
+  for (const st of ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF", "CLEARED_LOCAL_NEEDS_REVIEW"]) assert.equal(privacyJobVerdict({ status: st }).state, "pending", st);
+  for (const st of ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY"]) assert.equal(privacyJobVerdict({ status: st }).state, "failed", st);
+  for (const st of ["", "UNKNOWN", "SOMETHING_NEW", "ready"]) { const v = privacyJobVerdict({ status: st }); assert.deepEqual([v.state, v.code], ["pending", "UNKNOWN"], st); }
+  assert.equal(privacyJobVerdict({ status: "CLEARED_LOCAL_NEEDS_REVIEW", staffCheckedAt: 1 }).code, "REVIEWED");
+  // Review finding P1: a finished failure is settled ONLY by a person who checked the TV (else it blocked check-ins for good).
+  for (const st of ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY"]) {
+    const v = privacyJobVerdict({ status: st, staffCheckedAt: 1 });
+    assert.deepEqual([v.state, v.code], ["done", "STAFF_VERIFIED"], st);
+  }
+  assert.equal(privacyJobVerdict({ status: "READY", checks: {}, readyAt: 1, staffCheckedAt: 1 }).code, "STAFF_VERIFIED", "READY without evidence, checked by staff");
+  // …but a clearing still in progress or an unknown status is never «checked» away.
+  for (const st of ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF", "SOMETHING_NEW"]) assert.notEqual(privacyJobVerdict({ status: st, staffCheckedAt: 1 }).state, "done", st);
   assert.match(privacyJobVerdict({ status: "NEEDS_STAFF", checks: { pending: ["GUEST_GOOGLE_ACCOUNT"] } }).detail, /λογαριασμός Google επισκέπτη/);
 });
 
@@ -87,16 +92,21 @@ test("turnover TV step: no TV = n/a; TV without clearing = NOT_PROTECTED (never 
   assert.equal(evaluateTurnover(facts({ hasTv: true, tvJob: { status: "CLEARED_LOCAL_NEEDS_REVIEW", staffCheckedAt: null } }), now).steps.tv.state, "pending");
 });
 
-test("check-in rule helpers: default «warn», unknown value → «warn», risk only for the last departure's unproven clearing", () => {
+test("check-in rule helpers: default «warn», unknown value → «warn», risk from the last departure only, two kinds", () => {
   assert.equal(normalizeCheckinRule(undefined), "warn");
   assert.equal(normalizeCheckinRule("block"), "block");
   assert.equal(normalizeCheckinRule("off"), "off");
   assert.equal(normalizeCheckinRule("BLOCK"), "warn");
   assert.equal(checkinPrivacyRisk({ hasTv: false, lastJob: { status: "FAILED" } }), null);
-  assert.equal(checkinPrivacyRisk({ hasTv: true, lastJob: null }), null);
+  assert.equal(checkinPrivacyRisk({ hasTv: true, lastDeparture: false, lastJob: null }), null, "no previous guest");
   assert.equal(checkinPrivacyRisk({ hasTv: true, lastJob: { status: "READY", checks: readyChecks(), readyAt: 1 } }), null);
-  assert.equal(checkinPrivacyRisk({ hasTv: true, lastJob: { status: "RETRY_PENDING" } })?.code, "RETRY_PENDING");
+  assert.deepEqual(checkinPrivacyRisk({ hasTv: true, lastJob: { status: "RETRY_PENDING" } })?.kind, "unproven");
   assert.equal(checkinPrivacyRisk({ hasTv: true, lastJob: { status: "READY", checks: {}, readyAt: 1 } })?.code, "READY_UNCONFIRMED");
+  assert.equal(checkinPrivacyRisk({ hasTv: true, lastJob: { status: "FAILED", staffCheckedAt: 5 } }), null, "settled by staff");
+  // Review finding P2: a TV with no check-out clearing is NOT «no risk» — it is its own kind (a notice).
+  const np = checkinPrivacyRisk({ hasTv: true, protectedRoom: false, lastDeparture: true, lastJob: null });
+  assert.deepEqual([np?.kind, np?.code], ["not_protected", "NOT_PROTECTED"]);
+  assert.deepEqual(checkinPrivacyRisk({ hasTv: true, protectedRoom: true, lastDeparture: true, lastJob: null })?.code, "NO_JOB", "clearing on, but no job for the departure");
 });
 
 // ---- database (PGlite, the real schema) ----
@@ -145,15 +155,17 @@ test("checkinPrivacy: default rule «warn» (no settings row), unproven last cle
   assert.equal((await checkinPrivacy({ query }, o, s.room)).risk, null);
 });
 
-test("checkinPrivacy: no TV, or TV without a job for the last departure → no check-in risk (shown as NOT_PROTECTED in the turnover instead)", async () => {
+test("checkinPrivacy: no TV → no risk; TV WITHOUT check-out clearing → «not_protected» notice (also shown as NOT_PROTECTED in the turnover)", async () => {
   const a = await fresh();
   const s1 = await setup(a.query, { tv: false });
   await s1.bk("P", "checked_out", { inAt: s1.now - 30 * H, outAt: s1.now - 2 * H });
   assert.equal((await checkinPrivacy({ query: a.query }, o, s1.room)).risk, null);
   const b = await fresh();
   const s2 = await setup(b.query, { privacy: false });
+  assert.equal((await checkinPrivacy({ query: b.query }, o, s2.room)).risk, null, "no previous guest yet");
   const p = await s2.bk("P", "checked_out", { inAt: s2.now - 30 * H, outAt: s2.now - 2 * H });
-  assert.equal((await checkinPrivacy({ query: b.query }, o, s2.room)).risk, null);
+  const r = await checkinPrivacy({ query: b.query }, o, s2.room);
+  assert.deepEqual([r.rule, r.risk?.kind, r.risk?.code], ["warn", "not_protected", "NOT_PROTECTED"]);
   const board = (await turnoverBoard({ pool: b.pool, owner: o, now: s2.now })).turnovers.find((t: Row) => t.bookingId === p) as Row & { steps: Record<string, Row> };
   assert.equal(board.steps.tv.code, "NOT_PROTECTED");
   assert.notEqual(board.status, "ready");
@@ -174,47 +186,78 @@ test("a failed read inside the check-in transaction is isolated by the savepoint
   assert.match(route, /SAVEPOINT tv_privacy/);
   assert.match(route, /ROLLBACK TO SAVEPOINT tv_privacy/);
   assert.match(route, /UNVERIFIABLE/);
-  assert.match(route, /tvp\.rule==="block"\) throw new Error\("TV_PRIVACY_PENDING"\)/);
+  assert.match(route, /rule = await checkinRule\(client,user\.ownerId\)/, "review P2: on a read failure the STORED rule applies (block stays block)");
+  assert.match(route, /tvp\.risk\?\.kind==="unproven" && tvp\.rule==="block"\) throw new Error\("TV_PRIVACY_PENDING"\)/);
+  assert.match(readFileSync("app/staff/desk-sections.tsx", "utf8"), /d\.warning === "TV_PRIVACY_PENDING"/, "review P2: the staff phone shows the warning");
   assert.match(route, /"ROOM_NOT_READY","TV_PRIVACY_PENDING","INVALID_TRANSITION"/, "409 for the block rule");
-  assert.match(route, /warning:"TV_PRIVACY_PENDING"/, "warn rule: 200 + warning");
+  assert.match(route, /warning:tvw\.kind==="not_protected"\?"TV_PRIVACY_NOT_PROTECTED":"TV_PRIVACY_PENDING"/, "warn rule: 200 + warning (two kinds)");
 });
 
-test("high-priority alert: new guest in the room while the previous clearing is unproven; closes on proof / staff check / departure", async () => {
+test("high-priority alert: a guest in the room while the LAST departure's clearing is unproven; closes on proof / staff check / departure", async () => {
   const { pool, query } = await fresh();
   const s = await setup(query);
   const prev = await s.bk("PREV", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 3 * H });
   const j = await s.job(prev, "QUEUED", s.now - 3 * H);
-  assert.deepEqual(await privacyRisks(pool, o, s.now), [], "nobody in the room yet: no risk alert (the turnover shows it)");
+  assert.deepEqual(await privacyRisks(pool, o), [], "nobody in the room yet: no alert (the turnover shows it)");
   const next = await s.bk("NEXT", "checked_in", { inAt: s.now - H });
-  const risks = await privacyRisks(pool, o, s.now);
+  const risks = await privacyRisks(pool, o);
   assert.equal(risks.length, 1);
-  assert.equal(risks[0].jobId, j);
+  assert.deepEqual([risks[0].jobId, risks[0].kind, risks[0].roomCode], [j, "unproven", "Q1"]);
   const rel = await checkReliability({ pool, owner: o, now: s.now });
   const item = rel.areas.find((a: Row) => a.key === "turnover")?.items.find((i: Row) => i.key === `tv-privacy-risk:${j}`);
   assert.ok(item, "reliability item");
   assert.equal(item.level, "fail");
-  assert.match(item.text, /πιθανή πρόσβαση σε λογαριασμούς/);
-  const inc = buildIncidents(rel, s.now).find((i: Row) => i.key === `tv-privacy-risk:${j}`);
-  assert.equal(inc?.priority, "high", "high priority (Room Turnover)");
+  assert.match(item.text, /Δωμάτιο Q1: .*πιθανή πρόσβαση σε λογαριασμούς/);
+  assert.equal(buildIncidents(rel, s.now).find((i: Row) => i.key === `tv-privacy-risk:${j}`)?.priority, "high", "high priority (Room Turnover)");
   const run1 = await runReliabilityAlerts({ pool, owner: o, now: s.now, emails: ["qa@example.invalid"] });
   assert.ok(run1.incidents.some((i: Row) => i.key === `tv-privacy-risk:${j}` && i.priority === "high"));
   const alert = (await query(`SELECT priority,resolved_at FROM alerts WHERE owner_id=$1 AND alert_key=$2`, [o, `rel:tv-privacy-risk:${j}`])).rows[0];
-  assert.equal(alert?.priority, "high");
-  assert.equal(alert?.resolved_at, null);
-  // Each closing path, one at a time:
+  assert.deepEqual([alert?.priority, alert?.resolved_at], ["high", null]);
+  // Each closing path:
   await query(`UPDATE tv_privacy_jobs SET status='BLOCKED_NEW_GUEST' WHERE id=$1`, [j]);
-  assert.equal((await privacyRisks(pool, o, s.now)).length, 1, "blocked by the new guest: still a risk");
+  assert.equal((await privacyRisks(pool, o)).length, 1, "blocked by the new guest: still a risk");
   await query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$2 WHERE id=$1`, [j, s.now]);
-  assert.equal((await privacyRisks(pool, o, s.now)).length, 0, "staff checked the TV");
+  assert.equal((await privacyRisks(pool, o)).length, 0, "staff checked the TV");
   await runReliabilityAlerts({ pool, owner: o, now: s.now + MIN, emails: ["qa@example.invalid"] });
   assert.ok((await query(`SELECT resolved_at FROM alerts WHERE owner_id=$1 AND alert_key=$2`, [o, `rel:tv-privacy-risk:${j}`])).rows[0].resolved_at, "alert resolved");
-  await query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,status='RETRY_PENDING' WHERE id=$1`, [j]);
-  await query(`UPDATE tv_privacy_jobs SET status='READY',checks=$2::jsonb,ready_at_ms=$3 WHERE id=$1`, [j, JSON.stringify(readyChecks()), s.now]);
-  assert.equal((await privacyRisks(pool, o, s.now)).length, 0, "proven clearing");
+  await query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,status='READY',checks=$2::jsonb,ready_at_ms=$3 WHERE id=$1`, [j, JSON.stringify(readyChecks()), s.now]);
+  assert.equal((await privacyRisks(pool, o)).length, 0, "proven clearing");
   await query(`UPDATE tv_privacy_jobs SET status='FAILED' WHERE id=$1`, [j]);
-  assert.equal((await privacyRisks(pool, o, s.now)).length, 1);
+  assert.equal((await privacyRisks(pool, o)).length, 1);
   await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [next, s.now]);
-  assert.equal((await privacyRisks(pool, o, s.now)).length, 0, "the new guest left");
+  assert.equal((await privacyRisks(pool, o)).length, 0, "the guest left (their own departure is judged at the next check-in)");
+});
+
+test("review P2: an OLDER failed clearing superseded by a later proven one raises no alert; a guest moved into the room is covered", async () => {
+  const { pool, query } = await fresh();
+  const s = await setup(query);
+  const a = await s.bk("A", "checked_out", { inAt: s.now - 80 * H, outAt: s.now - 60 * H });
+  await s.job(a, "FAILED", s.now - 60 * H);
+  const b = await s.bk("B", "checked_out", { inAt: s.now - 50 * H, outAt: s.now - 10 * H });
+  await s.job(b, "READY", s.now - 10 * H, { checks: readyChecks(), readyAt: s.now - 9 * H });
+  await s.bk("C", "checked_in", { inAt: s.now - H });
+  assert.deepEqual(await privacyRisks(pool, o), [], "guest A's failed clearing is superseded by B's proven one");
+  assert.equal((await checkinPrivacy({ query }, o, s.room)).risk, null);
+  // A guest who checked in ELSEWHERE earlier and was moved into this room: judged on this room's last departure.
+  const d = await s.bk("D", "checked_out", { inAt: s.now - 8 * H, outAt: s.now - 30 * MIN });
+  await s.job(d, "RETRY_PENDING", s.now - 30 * MIN);
+  const risks = await privacyRisks(pool, o);
+  assert.equal(risks.length, 1, "C's check-in time is earlier than D's departure, but D's TV data is the risk now");
+  assert.equal(risks[0].bookingId, d);
+});
+
+test("review P2: TVs without check-out clearing → ONE grouped warning (no e-mail flood), never a high-priority alert per room", async () => {
+  const { pool, query } = await fresh();
+  const s = await setup(query, { privacy: false });
+  await s.bk("P", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 3 * H });
+  await s.bk("N", "checked_in", { inAt: s.now - H });
+  const risks = await privacyRisks(pool, o);
+  assert.deepEqual(risks.map((r) => r.kind), ["not_protected"]);
+  const rel = await checkReliability({ pool, owner: o, now: s.now });
+  const items = rel.areas.find((a: Row) => a.key === "turnover")?.items.filter((i: Row) => String(i.key).startsWith("tv-privacy")) ?? [];
+  assert.deepEqual(items.map((i: Row) => [i.key, i.level]), [["tv-privacy-unprotected", "warn"]]);
+  assert.match(String(items[0].text), /1 δωμάτιο\(α\) με επισκέπτη και TV χωρίς εκκαθάριση στο check-out \(Q1\)/);
+  assert.equal(buildIncidents(rel, s.now).some((i: Row) => String(i.key).startsWith("tv-privacy")), false, "a warning is not an alert");
 });
 
 test("a failed read of the risk check is reported (DATA_UNAVAILABLE), never taken as «no risk»", async () => {
