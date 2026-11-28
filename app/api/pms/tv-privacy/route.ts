@@ -73,6 +73,8 @@ async function handlePOST(request: Request) {
        ON CONFLICT (owner_id,job_id,package) DO NOTHING`,
       [u.ownerId, x.jobId, x.package, u.id, Date.now()],
     );
+    // v205: an approved removal is pending work on that TV — an earlier manual staff check no longer settles the job.
+    if (r.rowCount) await db().query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=$1 AND id=$2`, [u.ownerId, x.jobId]);
     // v162: a TV that clears itself removes it on its next run (the room is pending again until then).
     if (r.rowCount) await db().query(`UPDATE tv_privacy_jobs SET status='RETRY_PENDING',next_retry_ms=0,error_code='GUEST_APP_REMOVAL',staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=$1 AND id=$2 AND executor='tv_agent' AND status IN ('READY','NEEDS_STAFF','RETRY_PENDING')`, [u.ownerId, x.jobId]);
   } else {

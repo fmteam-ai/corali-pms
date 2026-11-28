@@ -354,3 +354,31 @@ test("review 2: a TV-privacy alert that closes (e.g. the guest left) sends NO «
   assert.ok((await query(`SELECT resolved_at FROM alerts WHERE id=$1`, [al.id])).rows[0].resolved_at);
   assert.equal(Number((await query(`SELECT count(*)::int n FROM alert_outbox WHERE alert_id=$1 AND purpose='recovery'`, [al.id])).rows[0].n), 0);
 });
+
+test("review 3 P2: a NEWER automatic result replaces an earlier manual staff check (TV report with ADB, gateway report); no ADB = nothing new", async () => {
+  const { query } = await fresh();
+  const s = await setup(query);
+  const lib = readFileSync("lib/tv-privacy.ts", "utf8");
+  // The exact UPDATE of agentPrivacyReport (TV ≥ 1.13) and of the gateway report (withLease), run on the real schema.
+  const agentSql = /`(UPDATE tv_privacy_jobs SET status=\$3::text,error_code=\$4,checks=\$5::jsonb[\s\S]*?WHERE owner_id=\$1 AND id=\$2)`/.exec(lib)![1];
+  const gatewaySql = /`(UPDATE tv_privacy_jobs SET status=\$3,package_results=\$4::jsonb,error_code=\$5[\s\S]*?WHERE owner_id=\$1 AND id=\$2)`/.exec(lib)![1];
+  const prev = await s.bk("PREV", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 3 * H });
+  const j = await s.job(prev, "NEEDS_STAFF", s.now - 3 * H, { staffAt: s.now - H });
+  const verdict = async () => { const r = (await query(`SELECT status,checks,ready_at_ms,staff_checked_at_ms,error_code FROM tv_privacy_jobs WHERE id=$1`, [j])).rows[0]; return privacyJobVerdict({ status: String(r.status), checks: r.checks, readyAt: r.ready_at_ms as number, staffCheckedAt: r.staff_checked_at_ms as number, error: String(r.error_code) }); };
+  assert.equal((await verdict()).code, "STAFF_VERIFIED");
+  const report = (status: string, adb: boolean) => [o, j, status, "X", JSON.stringify({ adb: adb ? "PASS" : "PORT_CLOSED", pending: ["GUEST_GOOGLE_ACCOUNT"] }), "[]", "[]", null, s.now, adb];
+  // TV could not reach its ADB: it learnt nothing new → the manual check stays.
+  await query(agentSql, report("RETRY_PENDING", false));
+  assert.equal((await verdict()).code, "STAFF_VERIFIED");
+  // TV inspected itself and still finds a guest account → the manual check no longer settles it.
+  await query(agentSql, report("NEEDS_STAFF", true));
+  const v = await verdict();
+  assert.notEqual(v.state, "done");
+  assert.equal(v.code, "NEEDS_STAFF");
+  // Gateway: any new report clears an earlier check (a check made before the clearing proves nothing about it).
+  await query(`UPDATE tv_privacy_jobs SET status='QUEUED',executor='gateway',staff_checked_at_ms=$2 WHERE id=$1`, [j, s.now]);
+  await query(gatewaySql, [o, j, "CLEARED_LOCAL_NEEDS_REVIEW", "[]", "ACCOUNT_REVIEW_REQUIRED", s.now, "[]"]);
+  assert.equal((await verdict()).state, "pending", "needs a review AFTER the clearing");
+  // An approved guest-app removal also clears it, for both executors.
+  assert.match(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"), /if \(r\.rowCount\) await db\(\)\.query\(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=\$1 AND id=\$2`/);
+});

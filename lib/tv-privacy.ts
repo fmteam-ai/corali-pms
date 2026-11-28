@@ -106,7 +106,9 @@ async function withLease(client: PoolClient, op: "authorize" | "report", owner: 
     // Guest-installed apps reported by the gateway: only plain, non-protected package ids are kept (max 30).
     const added = Array.isArray(data.addedPackages) ? [...new Set(data.addedPackages.filter((p) => isRemovableGuestPackage(p)))].slice(0, 30) : [];
     await client.query(
-      `UPDATE tv_privacy_jobs SET status=$3,package_results=$4::jsonb,error_code=$5,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=$6,added_packages=$7::jsonb WHERE owner_id=$1 AND id=$2`,
+      // v205: a new automatic result replaces any earlier manual staff check (a check made before this clearing
+      // proves nothing about it; a later failure must not stay «settled»).
+      `UPDATE tv_privacy_jobs SET status=$3,package_results=$4::jsonb,error_code=$5,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=$6,added_packages=$7::jsonb,staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=$1 AND id=$2`,
       [owner, j.id, status, JSON.stringify(safe), status === "CLEARED_LOCAL_NEEDS_REVIEW" ? "ACCOUNT_REVIEW_REQUIRED" : status, Date.now(), JSON.stringify(added)],
     );
     await client.query("COMMIT");
@@ -210,7 +212,11 @@ export async function agentPrivacyReport(ownerId: string, roomId: number, data: 
     const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;
     await client.query(
       `UPDATE tv_privacy_jobs SET status=$3::text,error_code=$4,checks=$5::jsonb,package_results=CASE WHEN $10::boolean THEN $6::jsonb ELSE package_results END,added_packages=CASE WHEN $10::boolean THEN $7::jsonb ELSE added_packages END,next_retry_ms=$8::bigint,
-              ready_at_ms=CASE WHEN $3::text='READY' THEN $9::bigint ELSE NULL END,finished_at_ms=$9::bigint,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`,
+              ready_at_ms=CASE WHEN $3::text='READY' THEN $9::bigint ELSE NULL END,finished_at_ms=$9::bigint,claim_hash=NULL,lease_until_ms=NULL,
+              -- v205: the TV inspected itself (ADB worked) and did not prove the clearing: newer evidence than any manual
+              -- staff check — the check no longer settles it. Without ADB the TV learnt nothing new: the check stays.
+              staff_checked_at_ms=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_at_ms END,
+              staff_checked_by=CASE WHEN $10::boolean AND $3::text<>'READY' THEN NULL ELSE staff_checked_by END WHERE owner_id=$1 AND id=$2`,
       [ownerId, j.id, out.status, out.code, JSON.stringify({ ...out.checks, pending: out.pending }),
        JSON.stringify(out.checks.apps.filter((a) => a.status !== "MISSING").map((a) => ({ package: a.package, status: a.status, code: "" }))),
        JSON.stringify(out.checks.guestApps.map((g) => g.package)), next, now, out.checks.adb === "PASS"],
