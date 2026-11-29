@@ -212,6 +212,11 @@ adb -s "$TV113_IP:5555" reboot
   - **Finding for production rollout and v207:** default the executor to the TV agent for rooms with an enrolled Corali TV ≥ 1.21, and make «clearing off» a visible warning on rooms with an enrolled TV.
   - Cycle 1 is repeated with a new test booking.
 - **Cycle 1 (repeated, CR-2026-09D8B7D7): automatic clearing READY.** Check-out at 30/11 00:34; the PMS showed «✓ Έτοιμη για τον επόμενο επισκέπτη» at 00:35, about one minute later. YouTube, Netflix, Prime Video, Disney+ and YouTube Music were all «καθαρίστηκε»; no guest apps. Before check-out, the YouTube app was signed in with the account «FM». **On the TV, YouTube opens at its first-run screen** («Παρακολουθήστε τα πιο πρόσφατα βίντεο… Ξεκινήστε»): no account and no history. The guest sign-in was removed. **Cycle 1: PASS.** Cycle 2 is still to run.
+- **Cycle 2 (CR-2026-3AD77133): NEEDS_STAFF for Bluetooth, PASS (never READY).**
+  - Setup: YouTube was signed in («FM»). During the stay, a maintenance unlock («ακουστικά πελάτη») let the owner pair a phone, «Redmi Note 12 Pro», with the TV. Headphones and other devices did not pair with this Xiaomi.
+  - Check-out at 01:04. The PMS showed «⏳ Εκκρεμεί εκκαθάριση προσωπικών δεδομένων · χρειάζεται ενέργεια προσωπικού · υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)».
+  - Counts: temporary files ✓, guest accounts 0, guest profiles 0, guest Bluetooth 1, welcome ✓. All five streaming apps «καθαρίστηκε».
+  - Staff recovery is pending: unlock, remove the pairing, lock, «Έλεγχος τώρα».
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
 - **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
