@@ -103,7 +103,8 @@ if (cmd === "preflight") {
       } else console.log(`test database OK — «${db.d}» as «${db.u}», empty (first install)`);
     } else {
       await client.query(`CREATE TABLE IF NOT EXISTS corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
-      await client.query(`INSERT INTO corali_test_environment(owner_id,created_at,note) VALUES($1,$2,'Corali TV 1.21 pilot — TEST ONLY, never production') ON CONFLICT (owner_id) DO NOTHING`, [owner, Date.now()]);
+      // (The marker table exists only in TEST databases — never in the production schema.)
+      await client.query(`INSERT INTO corali_test_environment(owner_id,created_at,note) SELECT $1::text,$2::bigint,'Corali TV 1.21 pilot — TEST ONLY, never production' WHERE NOT EXISTS (SELECT 1 FROM corali_test_environment WHERE owner_id=$1::text)`, [owner, Date.now()]);
       console.log(`test marker recorded in «${db.d}»`);
     }
   } finally { await client.end(); }
