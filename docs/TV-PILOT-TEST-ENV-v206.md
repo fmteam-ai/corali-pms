@@ -2,6 +2,9 @@
 
 **Status: PROPOSED.** Nothing has been created, installed or changed. Each step below runs only after your explicit approval.
 
+> **Approval (29/11/2026):** the owner accepted this plan («Next priority: complete the isolated PMS v206 test environment»). Creating R1–R10 is approved. **Still needs separate authorization when we get there:** taking room 113 out of service in production, and switching TV 113 to the test PMS.
+> **Package:** `corali-pms-cpanel-v206-root.tar.gz`, SHA-256 `8cceb488a1068c77f8af34f629bca490dfd0988ec2df10eb2847e8319b2cfadc` (build «g», 23/23 flows, 580 tests). Since that build only docs have changed.
+
 ## 1. Goal and principles
 
 - Install a **completely separate** PMS v206 (PMS and booking roles) on the same cPanel account:
