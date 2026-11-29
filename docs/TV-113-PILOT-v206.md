@@ -181,6 +181,10 @@ adb -s "$TV113_IP:5555" reboot
    - briefly «STALE_BINDING · σύνδεση 1»: the TV still held its binding from before the production round-trip;
    - after one heartbeat, **«Εγκατάσταση: b617ab6a… · VERIFIED · σύνδεση 1»**, the self-healing path as designed.
 
+6. Test PMS «Ταυτότητα TV»: 113 · `b617ab6a…` · v22 · binding 1 (29/11 20:36). History: «113 · b617ab6a · ✓ επιβεβαιωμένη · REASSIGNED» (moved from T999); T999 has no verified installation.
+7. Unlock from the test PMS executed 20:54:06 and lock executed 20:56:22 (LOCKED 20:56:28). Commands from the test PMS reach the TV. Bluetooth: always on with the Xiaomi Bluetooth remote.
+8. Baseline saved on the TV while locked: «✓ 4 εφαρμογές, 1 λογαριασμοί, 2 προφίλ, 1 Bluetooth». The account is the hotel's, the BT device is the remote, and the 2 profiles are the TV's own. **B1 complete.**
+
 ## B2. Guest-page security on the real devices
 
 | # | Test | Expected | Result |
