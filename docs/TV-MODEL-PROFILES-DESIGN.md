@@ -316,3 +316,20 @@ Each cell is the status the PMS would show **today**, from recorded evidence. So
    - `LinkHistory` keeps one previous link. Two test switches in a row lose the one-press restore to production; it happened on 29/11, and the fallback was a production 6-digit code.
    - Proposal: keep the first non-test link pinned as «αρχικός σύνδεσμος», separately from the one-step history.
 
+### 6.1 Owner requirement (30/11/2026): no staff check of TVs after check-out
+
+> «Δεν θέλω ένας υπάλληλος να ελέγχει τις τηλεοράσεις μετά το checkout· όλα πρέπει να γίνονται από το PMS.»
+
+Target for v207 / 1.22: every guest item is removed **automatically**, each step verified by read-back and audited. Hotel items in the baseline are never touched (the remote, the hotel account, the hotel apps).
+
+| Guest item | v206 (today) | v207 target | How (to verify on each model first) |
+|---|---|---|---|
+| Streaming sign-ins (YouTube, Netflix, …) | automatic (PASS on 113, 30/11) | unchanged | `pm clear` |
+| Apps the guest installed | data cleared; uninstall needs approval | **automatic uninstall** of non-baseline apps | `pm uninstall --user 0` through Self-ADB, then re-list |
+| Bluetooth pairings | counted → staff | **automatic unpair** of non-baseline devices | code run with the shell identity through Self-ADB (BLUETOOTH_PRIVILEGED), then re-read the bonded list. Unverified on Xiaomi / HORIZON firmware |
+| Extra Android profiles | counted → staff | **automatic removal** of non-baseline users (never user 0) | `pm remove-user` through Self-ADB (the v162 path, disabled in v206) |
+| Google account added to the TV itself | counted → staff | **prevented**: Settings stay locked, so a guest cannot add one. If one still appears (e.g. added during a maintenance unlock) → automatic removal only with Device Owner; otherwise a PMS alert | Device Owner is excluded from this phase and needs the owner's separate decision |
+| Settings lock | manual Lock; maintenance re-lock after 15 min | plus **automatic lock at check-in and at check-out** | MENU_LOCK queued by the PMS |
+
+Where a step cannot be proven automatically, the PMS still never shows READY. It then raises an alert instead of relying on a routine staff check.
+
