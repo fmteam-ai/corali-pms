@@ -163,6 +163,18 @@ adb -s "$TV113_IP:5555" reboot
 7. Lock the settings (test PMS → Corali TV → Lock) and turn Bluetooth on.
 8. Press «Αποθήκευση αρχικής κατάστασης» on the set-up screen. The test PMS shows «✓ για αυτή τη σύνδεση».
 
+### B1 log (29/11/2026, evening)
+
+1. The first attempts failed with «Λάθος ή ληγμένος κωδικός». The TV was still sending the code to production: the server field had not been changed.
+   - Server-side checks showed the test endpoint was reachable. With curl's default User-Agent, ModSecurity answers 406; with a Dalvik User-Agent the endpoint answers `INVALID_CODE` as expected. ModSecurity is On for production too, and was left unchanged.
+   - The test DB held a valid, unused code for 113.
+2. **First connection by mistake to T999** (fingerprint `12e2ca61`), using T999's code. The restore button then correctly offered «δωμάτιο 113 · https://booking.hotelcorali.gr · f712573e».
+3. **Then a second test code, for 113, was redeemed before the restore was pressed.** The TV is on **test 113** (fingerprint `1966a926`), and the restore button now offers **T999 (test)**.
+   - **Finding (Corali TV 1.21):** `LinkHistory` keeps **one** previous link. Two switches in a row overwrite the production link, so the one-press restore to production is no longer available.
+   - Production is unaffected. The documented fallback still applies: a 6-digit code from production PMS returns the room's existing token, so the fingerprint should again be `f712573e`.
+   - The restoration drill is therefore run with that fallback.
+   - **Proposed for v207 / 1.22**, not implemented now: keep the first non-test link pinned («αρχικός σύνδεσμος παραγωγής»), so it can't be overwritten by test switches.
+
 ## B2. Guest-page security on the real devices
 
 | # | Test | Expected | Result |
