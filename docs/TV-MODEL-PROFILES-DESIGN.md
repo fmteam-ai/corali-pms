@@ -299,3 +299,20 @@ Each cell is the status the PMS would show **today**, from recorded evidence. So
 6. **HORIZON 112 runs 1.20.** It gets the probe only after it is upgraded to 1.22, the same way TV 113 was upgraded, with your approval. Until then it is LEGACY.
 7. **The software max volume is best-effort.** The remote can briefly exceed it until the app clamps it back.
 8. **A new firmware version always needs one technician confirmation** before vendor buttons return. That is deliberate.
+
+---
+
+## 6. Requirements raised during the v206 pilot (for v207 / 1.22, not implemented)
+
+1. **Temporary maintenance unlock while a guest is in the room.**
+   - Today `ROOM_OCCUPIED` refuses any unlock, so staff cannot help with Bluetooth headphones, language or picture settings until check-out.
+   - Proposal: owner/admin only; a mandatory reason; automatic re-lock after 10–15 minutes, verified by read-back; audited.
+   - The checkout evidence still catches anything the guest added.
+   - *Owner's decision pending.*
+2. **Local emergency unlock on the TV.**
+   - A TV that is offline and locked cannot be reached by any PMS command, so Settings, including Wi-Fi, are unreachable. The only fallbacks are an Ethernet cable or a computer with adb.
+   - Proposal: a button on the Corali TV set-up screen, protected by a staff code that the PMS issues in advance (one-time, per room). It enables Settings for a limited time, logs the action and reports it when the TV is back online.
+3. **Pinned production link.**
+   - `LinkHistory` keeps one previous link. Two test switches in a row lose the one-press restore to production; it happened on 29/11, and the fallback was a production 6-digit code.
+   - Proposal: keep the first non-test link pinned as «αρχικός σύνδεσμος», separately from the one-step history.
+
