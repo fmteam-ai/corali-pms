@@ -6,6 +6,16 @@
 > **Package:** `corali-pms-cpanel-v206-root.tar.gz`, SHA-256 `8cceb488a1068c77f8af34f629bca490dfd0988ec2df10eb2847e8319b2cfadc` (build «g», 23/23 flows, 580 tests). Since that build only docs have changed.
 
 ### Progress log
+- **29/11/2026, R4–R6 and the installation done.**
+  - cPanel created `corali_pmstest` as a NOLOGIN owner group. The login user is **`corali_ustest`**, a member of `corali_pmstest` only, with no access to production `corali_pms`. Its password was set by root with `\password`.
+  - The Terminal is WHM's root Terminal; the cPanel account has no Terminal. Node 22 comes from `/opt/cpanel/ea-nodejs22/bin`; the default `node` is v10.
+  - `INSTALL-TEST-ENV.sh` ran as root and printed `[1/8]` … `[8/8]`:
+    - test DB empty, backed up, schema created, marker recorded;
+    - post-install and loopback smoke tests OK (v206);
+    - permissions set to `corali`;
+    - **production files, roots, backups and crontab unchanged**; no cron jobs.
+  - The WARN on sandbox providers is expected: the test environment has no integrations.
+  - **Next:** R7 / R8 (Setup Node.js App), health checks, owner account and rooms.
 - **29/11/2026, R1–R3 done.**
   - Subdomains `pms-test` and `booking-test` created in cPanel, with default document roots outside the app roots.
   - Cloudflare A records added: proxied, same origin as production.
