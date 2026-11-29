@@ -18,7 +18,7 @@ trap cleanup EXIT
 su postgres -c "$pgbin/initdb -D $pgdir/data -A md5 -U postgres --pwfile=<(echo adminpw) >/dev/null" 2>/dev/null || su postgres -c "echo adminpw > $pgdir/pw && $pgbin/initdb -D $pgdir/data -A md5 -U postgres --pwfile=$pgdir/pw >/dev/null"
 su postgres -c "$pgbin/pg_ctl -D $pgdir/data -o '-p $port -k $pgdir -c listen_addresses=127.0.0.1' -l $pgdir/log -w start >/dev/null"
 psql_admin() { PGPASSWORD=adminpw psql -h 127.0.0.1 -p "$port" -U postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
-psql_admin -d postgres -c "CREATE USER corali_prod PASSWORD 'prodpw'; CREATE DATABASE corali_pms OWNER corali_prod; CREATE USER corali_pmstest PASSWORD 'testpw'; CREATE DATABASE corali_pmstest OWNER corali_pmstest;"
+for sql in "CREATE USER corali_prod PASSWORD 'prodpw'" "CREATE DATABASE corali_pms OWNER corali_prod" "CREATE USER corali_pmstest PASSWORD 'testpw'" "CREATE DATABASE corali_pmstest OWNER corali_pmstest"; do psql_admin -d postgres -c "$sql"; done
 PGPASSWORD=prodpw psql -h 127.0.0.1 -p "$port" -U corali_prod -d corali_pms -qAt -c "CREATE TABLE bookings(id int primary key, guest text); INSERT INTO bookings VALUES (1,'real guest');"
 prod_db_sum() { PGPASSWORD=prodpw psql -h 127.0.0.1 -p "$port" -U corali_prod -d corali_pms -qAt -c "SELECT md5(string_agg(t::text, ',' ORDER BY t::text)) FROM (SELECT table_name::text AS t FROM information_schema.tables WHERE table_schema='public' UNION ALL SELECT guest FROM bookings) x"; }
 
