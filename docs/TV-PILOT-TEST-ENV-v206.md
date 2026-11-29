@@ -15,7 +15,8 @@
     - permissions set to `corali`;
     - **production files, roots, backups and crontab unchanged**; no cron jobs.
   - The WARN on sandbox providers is expected: the test environment has no integrations.
-  - **Next:** R7 / R8 (Setup Node.js App), health checks, owner account and rooms.
+  - **R7 / R8** registered in cPanel **Application Manager** (Passenger): `corali-pms-test` and `corali-booking-test`. Live health: `corali-pms v206` and `corali-booking v206`.
+  - **Next:** test owner account (`scripts/create-admin.sh` in the test root), 2FA, rooms 113 and T999, test booking.
 - **29/11/2026, R1–R3 done.**
   - Subdomains `pms-test` and `booking-test` created in cPanel, with default document roots outside the app roots.
   - Cloudflare A records added: proxied, same origin as production.
