@@ -171,5 +171,5 @@ Four independent code reviews found no remaining P1. All P2 findings are fixed a
 - **Signature:** APK Signature Scheme v2 and v3 valid.
 - **Certificate:** `CN=Corali TV, O=Hotel Corali, C=GR`, SHA-256 `cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81`, the same as 1.20.
 - **APK SHA-256:** `61488c41f2d1162f9304de7bdcd2ba0bb9be0eeedd5593f38950e2a67878054d`.
-- **Installed on TV 113** (29/11/2026) as an update, no uninstall. Link fingerprint `f712573e` and room 113 kept. Part A is **in progress**; results so far are in `docs/TV-113-PILOT-v206.md` A3. The TV must be locked again from the PMS.
+- **Installed on TV 113** (29/11/2026) as an update, no uninstall. Link fingerprint `f712573e` and room 113 kept. Part A is **in progress**; results so far are in `docs/TV-113-PILOT-v206.md` A3. Re-locked from the PMS (LOCKED 13:09). **Finding:** PMS volume commands report «εκτελέστηκε» from an Android read-back, but the Xiaomi's own volume did not change. This is pre-existing (code unchanged since v159) and outside v206; see pilot doc A3.
 - **Unchanged:** not published on `/tvapp`, and `TV_APP_LATEST` stays 1.20.
