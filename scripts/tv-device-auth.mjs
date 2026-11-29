@@ -73,7 +73,8 @@ export async function deviceAccess(client, { token, cookie, now = Date.now() }) 
   const s = (await client.query(`SELECT id,owner_id,room_id,install_id,binding_version FROM tv_screens WHERE token=$1 AND active=1`, [token])).rows[0];
   if (!s) return null;
   const base = { ownerId: String(s.owner_id), roomId: Number(s.room_id), screenId: Number(s.id) };
-  if (!s.install_id) return { ...base, mode: "legacy", installId: null };
+  // Never enrolled: as before v206. Enrolled once and then released / moved away: device-only stays (guest).
+  if (!s.install_id) return { ...base, mode: Number(s.binding_version) > 0 ? "guest" : "legacy", installId: null };
   const session = sessionFromCookie(cookie);
   if (session) {
     const ok = (await client.query(

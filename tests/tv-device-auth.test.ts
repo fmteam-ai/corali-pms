@@ -135,7 +135,8 @@ test("security 5: revoked, released, superseded or reassigned installations lose
   assert.equal((await access(pool, a.token, cookieB))?.mode, "device", "the approved one works");
   // Reassigned: B moves to the empty room b → its session for a is gone; a new one works in b.
   await enroll(pool, b.screen, B, keyB);
-  assert.equal((await access(pool, a.token, cookieB))?.mode, "legacy", "room a has no verified TV now (legacy rules, warned)");
+  assert.equal((await access(pool, a.token, cookieB))?.mode, "guest", "room a stays device-only after the move (no fall-back to v205 rules)");
+  assert.equal((await access(pool, a.token, null))?.mode, "guest");
   assert.equal((await access(pool, b.token, cookieB))?.mode, "guest", "an old session never follows the TV to another room");
   assert.equal((await access(pool, b.token, await session(pool, b.screen, B, keyB)))?.mode, "device");
   // Expired sessions are refused.
@@ -210,4 +211,44 @@ test("security 8: checkout-clearing protections unchanged — only the verified,
   const item = rel.areas.find((x: Row) => x.key === "turnover")?.items.find((i: Row) => i.key === "tv-identity-not-enrolled");
   assert.equal(item?.level, "warn");
   assert.match(String(item?.text), /η αυτόματη εκκαθάριση ΔΕΝ είναι διαθέσιμη μέχρι να εγκατασταθεί και να επιβεβαιωθεί το Corali TV 1\.21/);
+});
+
+test("security review: a released or vacated room never falls back to v205 rules — the revoked TV, a copied link and a self-made installation all get nothing until staff enroll a TV again", async () => {
+  const { pool, query } = await fresh();
+  const r = await room(query, "Q1");
+  await enroll(pool, r.screen, A, keyA);
+  const cookie = await session(pool, r.screen, A, keyA);
+  const c = await pool.connect();
+  try { await c.query("BEGIN"); await releaseBinding(c, { owner: o, screenId: r.screen, staffId: "1" }); await c.query("COMMIT"); } finally { c.release(); }
+  for (const ck of [cookie, null]) assert.equal((await access(pool, r.token, ck))?.mode, "guest");
+  const revoked = await ident(pool, r.screen, A, keyA);
+  assert.deepEqual([revoked.state, revoked.code], ["MISMATCH", "INSTALLATION_REVOKED"], "the released TV itself");
+  assert.equal((await ident(pool, r.screen, null, null, null)).state, "MISMATCH", "a link-only client");
+  const selfMade = await ident(pool, r.screen, B, keyB);
+  assert.deepEqual([selfMade.state, mayUseScreen(selfMade)], ["MISMATCH", false], "a new installation made by a link holder");
+  assert.equal(await session(pool, r.screen, A, keyA), null);
+  // A staff code enrolls a TV again (the released one, or a new one) → device access again.
+  assert.equal((await enroll(pool, r.screen, A, keyA)).state, "VERIFIED");
+  assert.equal((await access(pool, r.token, await session(pool, r.screen, A, keyA)))?.mode, "device");
+  // A never-enrolled room keeps the v205 behaviour (and is listed for staff as an open link once an app uses it).
+  const old = await room(query, "Q9");
+  await query(`UPDATE tv_screens SET app_version=21 WHERE id=$1`, [old.screen]);
+  assert.equal((await access(pool, old.token, null))?.mode, "legacy");
+  assert.deepEqual((await identityRisks(pool, o)).openLinks, ["Q9"]);
+});
+
+test("security review: the device-session endpoint limits only FAILED attempts; a record without a key accepts a key only with a staff setup code", async () => {
+  const route = readFileSync("app/api/public/tv/[token]/device-session/route.ts", "utf8");
+  assert.ok(route.indexOf("allowAttempt(") > route.indexOf("createDeviceSession("), "the limiter runs after the key check, on failures only");
+  assert.match(route, /if \(!dh\.installId \|\| !dh\.deviceKey\) return Response\.json\(\{ ok: false, error: "NOT_VERIFIED" \}, \{ status: 403/);
+  const { pool, query } = await fresh();
+  const r = await room(query, "Q1");
+  // A pre-release record without a key (as a 1.21 test build could have left).
+  await query(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,first_seen_at,last_seen_at) VALUES($1,$2,$3,$4,'PENDING',1,1)`, [o, A, r.screen, r.id]);
+  assert.equal((await ident(pool, r.screen, A, keyX)).code, "DEVICE_KEY_MISSING", "a check cannot claim it");
+  assert.equal((await query(`SELECT device_key_hash FROM tv_installations WHERE install_id=$1`, [A])).rows[0].device_key_hash, null);
+  assert.equal((await enroll(pool, r.screen, A, keyA)).state, "VERIFIED", "a staff code can");
+  assert.equal((await ident(pool, r.screen, A, keyX)).code, "DEVICE_KEY_INVALID");
+  // The app renews when the cookie is gone, whatever the saved expiry says.
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/DeviceSession.java", "utf8"), /prefs\.sessionUntil\(\) - now > RENEW_BEFORE_MS && hasCookie\(prefs\)/);
 });

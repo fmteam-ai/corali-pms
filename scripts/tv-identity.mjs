@@ -60,14 +60,18 @@ async function clearRequest(client, owner, installationId) {
  * The installation's device key: «ok» when it matches the stored hash (or is recorded now, at first sight),
  * otherwise «missing» / «invalid». A copied installation id without its key is never this installation.
  */
-async function keyCheck(client, owner, iid, key) {
+async function keyCheck(client, owner, iid, key, allowFirstKey = false) {
   const k = normalizeDeviceKey(key);
   const row = (await client.query(`SELECT id,device_key_hash FROM tv_installations WHERE owner_id=$1 AND install_id=$2`, [owner, iid])).rows[0];
   if (!k) return "missing";
-  if (!row) return "ok"; // recorded with the new row
+  if (!row) return "ok"; // a new installation: its key is recorded with the new row
   if (!row.device_key_hash) {
-    await client.query(`UPDATE tv_installations SET device_key_hash=$3 WHERE owner_id=$1 AND id=$2 AND device_key_hash IS NULL`, [owner, row.id, deviceKeyHash(k)]);
-    return "ok";
+    // A record without a key (made by a pre-release 1.21 build): its key is accepted only with a staff setup code.
+    if (!allowFirstKey) return "missing";
+    const u = await client.query(`UPDATE tv_installations SET device_key_hash=$3 WHERE owner_id=$1 AND id=$2 AND device_key_hash IS NULL`, [owner, row.id, deviceKeyHash(k)]);
+    if (u.rowCount) return "ok";
+    const again = (await client.query(`SELECT device_key_hash FROM tv_installations WHERE owner_id=$1 AND id=$2`, [owner, row.id])).rows[0];
+    return again && deviceKeyMatches(String(again.device_key_hash), k) ? "ok" : "invalid";
   }
   return deviceKeyMatches(String(row.device_key_hash), k) ? "ok" : "invalid";
 }
@@ -93,7 +97,7 @@ export async function enrollOnSetup(client, { owner, screenId, installId, device
   if (!s) return { state: "LEGACY", action: "LEGACY", bindingVersion: null, screenId: null };
   const iid = normalizeInstallId(installId);
   if (iid) {
-    const kc = await keyCheck(client, owner, iid, deviceKey);
+    const kc = await keyCheck(client, owner, iid, deviceKey, true);
     if (kc !== "ok") {
       await recordMismatch(client, owner, s.id, kc === "invalid" ? "DEVICE_KEY_INVALID" : "DEVICE_KEY_MISSING", now);
       return { state: "MISMATCH", action: kc === "invalid" ? "DEVICE_KEY_INVALID" : "DEVICE_KEY_MISSING", bindingVersion: null, screenId: Number(s.id) };
@@ -146,7 +150,8 @@ export async function enrollOnSetup(client, { owner, screenId, installId, device
     `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,binding_version,app_version,enrolled_via,first_seen_at,last_seen_at,decided_at,decided_by,device_key_hash)
      VALUES($1,$2,$3,$4,'APPROVED',$5,$6,$7,'setup_code',$8,$8,$8,'setup_code',$9)
      ON CONFLICT(owner_id,install_id) DO UPDATE SET tv_screen_id=EXCLUDED.tv_screen_id,room_id=EXCLUDED.room_id,status='APPROVED',status_code=EXCLUDED.status_code,
-       binding_version=EXCLUDED.binding_version,app_version=COALESCE(EXCLUDED.app_version,tv_installations.app_version),enrolled_via='setup_code',last_seen_at=EXCLUDED.last_seen_at,decided_at=EXCLUDED.decided_at,decided_by='setup_code',requested_screen_id=NULL`,
+       binding_version=EXCLUDED.binding_version,app_version=COALESCE(EXCLUDED.app_version,tv_installations.app_version),enrolled_via='setup_code',last_seen_at=EXCLUDED.last_seen_at,decided_at=EXCLUDED.decided_at,decided_by='setup_code',requested_screen_id=NULL,
+       device_key_hash=COALESCE(tv_installations.device_key_hash,EXCLUDED.device_key_hash)`,
     [owner, iid, s.id, s.room_id, a.code, binding, version, now, deviceKeyHash(normalizeDeviceKey(deviceKey))],
   );
   return { state: "VERIFIED", action: a.action, bindingVersion: binding, screenId: Number(s.id) };
@@ -171,7 +176,8 @@ export async function checkIdentity(client, { owner, screenId, installId, bindin
     }
   }
   const other = await boundScreen(client, owner, iid);
-  const st = identityState({ screen: { installId: s.install_id, binding: Number(s.binding_version) }, installId: iid, binding: normalizeBinding(binding), version, boundElsewhere: Boolean(other && Number(other.id) !== Number(s.id)) });
+  const status = iid ? (await client.query(`SELECT status FROM tv_installations WHERE owner_id=$1 AND install_id=$2`, [owner, iid])).rows[0]?.status : null;
+  const st = identityState({ screen: { installId: s.install_id, binding: Number(s.binding_version) }, installId: iid, binding: normalizeBinding(binding), version, boundElsewhere: Boolean(other && Number(other.id) !== Number(s.id)), revoked: ["UNBOUND", "SUPERSEDED", "REJECTED"].includes(String(status)) });
   if (record) {
     // (An installation using ANOTHER room's token is not «seen» in its own room: only the mismatch there is recorded.)
     if (iid && st.code !== "WRONG_ROOM") await seen(client, owner, { iid, screen: s, version, now, code: st.code, key: deviceKey });
@@ -296,5 +302,12 @@ export async function identityRisks(pool, owner) {
       WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent' AND s.install_id IS NULL ORDER BY r.code`,
     [owner],
   )).rows.map((x) => String(x.code)).filter((c) => !unbound.includes(c));
-  return { mismatch, pending, unbound, notEnrolled };
+  // Rooms whose TV link is used by an app but that never had a verified installation: the welcome page (guest name,
+  // Wi-Fi password, messages) is still served to anyone with the link, as before v206, until the TV is enrolled.
+  const openLinks = (await pool.query(
+    `SELECT r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
+      WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.install_id IS NULL AND s.binding_version=0 AND s.app_version IS NOT NULL ORDER BY r.code`,
+    [owner],
+  )).rows.map((x) => String(x.code));
+  return { mismatch, pending, unbound, notEnrolled, openLinks };
 }

@@ -30,6 +30,16 @@ final class DeviceSession {
 
     private DeviceSession() {}
 
+    private static boolean hasCookie(Prefs prefs) {
+        try {
+            Uri screen = Uri.parse(prefs.screenUrl());
+            String all = CookieManager.getInstance().getCookie(screen.getScheme() + "://" + screen.getAuthority());
+            return all != null && all.contains(COOKIE + "=");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
      * Gets / renews the session when it is missing or ends within 6 h (force: always). Blocking (network): call it
      * from a background thread. True when a new session was put into the WebView.
@@ -38,7 +48,9 @@ final class DeviceSession {
         Prefs prefs = new Prefs(c);
         if (!prefs.configured() || prefs.bindingVersion() < 1) return false;
         long now = System.currentTimeMillis();
-        if (!force && prefs.sessionUntil() - now > RENEW_BEFORE_MS) return false;
+        // The cookie itself must still be in the WebView (it can be lost: WebView update / reset, power loss before
+        // the cookie store was written) — otherwise renew now, whatever the saved expiry says.
+        if (!force && prefs.sessionUntil() - now > RENEW_BEFORE_MS && hasCookie(prefs)) return false;
         if (!force && now - lastAttempt < RETRY_MS) return false;
         if (!BUSY.compareAndSet(false, true)) return false;
         lastAttempt = now;

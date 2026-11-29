@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Corali TV app (android-tv/) into public/downloads/corali-tv.apk without Gradle or the Google SDK manager:
+# Builds the Corali TV app (android-tv/) into public/downloads/corali-tv-1.21.apk (CORALI_TV_OUT to change) without Gradle or the Google SDK manager:
 # aapt2 + javac + dx + zipalign + apksigner (Debian/Ubuntu: apt install aapt dalvik-exchange zipalign apksigner,
 # which provide /usr/lib/android-sdk/build-tools/debian) and an API 30 android.jar.
 #
@@ -39,10 +39,10 @@ certs="$("$BT/apksigner" verify --verbose --print-certs "$OUT")"
 echo "$certs" | grep -E "Verified using|certificate SHA-256" || true
 cert="$(echo "$certs" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ': ' | tr 'A-F' 'a-f')"
 if [[ "$cert" != "$EXPECTED_CERT" ]]; then rm -f "$OUT"; echo "REFUSED: signed with certificate $cert, not the hotel's $EXPECTED_CERT" >&2; exit 1; fi
-badging="$("$BT/aapt" dump badging "$OUT" 2>/dev/null | head -1 || true)"
+badging="$({ "$BT/aapt2" dump badging "$OUT" 2>/dev/null || "$BT/aapt" dump badging "$OUT" 2>/dev/null; } | head -1 || true)"
 echo "$badging"
 want_code="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
 want_name="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
-[[ -z "$badging" || "$badging" == *"versionCode='$want_code'"* ]] || { echo "REFUSED: versionCode in the APK is not $want_code" >&2; exit 1; }
+[[ "$badging" == *"versionCode='$want_code'"* ]] || { rm -f "$OUT"; echo "REFUSED: could not confirm versionCode $want_code in the APK (${badging:-no badging output})" >&2; exit 1; }
 (cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" | tee "$(basename "$OUT").sha256")
 echo "Built $OUT ($(du -h "$OUT" | cut -f1)) · gr.hotelcorali.tv $want_name (versionCode $want_code) · certificate SHA-256 $cert"

@@ -40,15 +40,22 @@ export const IDENTITY_STATES = ["VERIFIED", "STALE_BINDING", "UNENROLLED", "LEGA
  *   boundElsewhere: true when installId is the verified installation of ANOTHER screen
  * Returns { state, code } — state ∈ IDENTITY_STATES.
  */
-export function identityState({ screen, installId, binding = null, version = null, boundElsewhere = false }) {
+export function identityState({ screen, installId, binding = null, version = null, boundElsewhere = false, revoked = false }) {
   const bound = screen && typeof screen.installId === "string" && screen.installId ? screen.installId : null;
+  // A room that has EVER had a verified TV (binding version > 0) stays device-only, also after a release or a move:
+  // a link-only client never gets the old v205 behaviour back.
+  const everEnrolled = Number(screen?.binding) > 0;
   if (!installId) {
     if (version !== null && version >= IDENTITY_MIN_APP) return { state: "MISMATCH", code: "INSTALL_ID_MISSING" };
-    if (bound) return { state: "MISMATCH", code: "LEGACY_CLIENT_ON_ENROLLED_TV" };
+    if (bound || everEnrolled) return { state: "MISMATCH", code: "LEGACY_CLIENT_ON_ENROLLED_TV" };
     return { state: "LEGACY", code: "NOT_ENROLLED_LEGACY_APP" };
   }
   if (boundElsewhere) return { state: "MISMATCH", code: "WRONG_ROOM" };
-  if (!bound) return { state: "UNENROLLED", code: "ENROLLMENT_REQUIRED" };
+  // Released / superseded / rejected by staff: not this room's TV any more (a new staff code enrolls it again).
+  if (revoked && bound !== installId) return { state: "MISMATCH", code: "INSTALLATION_REVOKED" };
+  // Not enrolled: non-destructive use only in a room that never had a verified TV; a room that had one stays
+  // device-only (a new installation there waits for a staff code / approval, like any mismatch).
+  if (!bound) return everEnrolled ? { state: "MISMATCH", code: "ENROLLMENT_REQUIRED" } : { state: "UNENROLLED", code: "ENROLLMENT_REQUIRED" };
   if (bound !== installId) return { state: "MISMATCH", code: "OTHER_INSTALLATION" };
   if (binding === null || binding !== Number(screen.binding)) return { state: "STALE_BINDING", code: "BINDING_VERSION_CHANGED" };
   return { state: "VERIFIED", code: "" };
