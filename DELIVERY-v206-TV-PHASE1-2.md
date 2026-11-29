@@ -163,3 +163,13 @@ Four independent code reviews found no remaining P1. All P2 findings are fixed a
   - The check-in rule warn (default) / block / off, STAFF_CHECK, the v205 alerts, housekeeping, room settings and TV controls are unchanged.
   - The only intended additions: identity-mismatch and rollout warnings, unlock refused in occupied rooms, and READY needing locked settings plus verified identity.
 - **Gateway kit:** its shared privacy core stays byte-identical.
+
+## Signed Corali TV 1.21 (verified)
+
+- **Built and signed** on GitHub Actions run https://github.com/fmteam-ai/corali-pms/actions/runs/46252916413 (commit `7c061afe`), after the owner's approval. The original hotel keystore was found in the owner's Downloads and verified locally by its certificate SHA-256 before use. It lives only in the owner's files and in the approval-gated environment `corali-tv-signing`.
+- **Package and version:** `gr.hotelcorali.tv`, versionName 1.21, versionCode 22.
+- **Signature:** APK Signature Scheme v2 and v3 valid.
+- **Certificate:** `CN=Corali TV, O=Hotel Corali, C=GR`, SHA-256 `cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81`, the same as 1.20.
+- **APK SHA-256:** `61488c41f2d1162f9304de7bdcd2ba0bb9be0eeedd5593f38950e2a67878054d`.
+- **Next:** TV 113 Part A (upgrade test against production v205), still pending.
+- **Unchanged:** not published on `/tvapp`, and `TV_APP_LATEST` stays 1.20.
