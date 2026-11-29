@@ -130,6 +130,7 @@ adb -s "$TV113_IP:5555" reboot
 - **Lock state:** the start-up log shows command 121 (28/11 22:05) unlocked settings, `s3a0h0p3g0e0 → s1a0h0p1g0e0`, with ADB PASS. Settings and Play Store are enabled, which is the unlock used for the install. **TV 113 must be locked again from the PMS** before the row «same lock state» can pass.
 - **Re-locked** from production PMS on 29/11 at 13:09: the row shows **LOCKED** (13:09:38) and screen on, so the TV communicates with v204. The v204 PMS page has no version column. 1.21 is proven by the set-up screen, whose «Εγκατάσταση» line exists only in 1.21, and by the lock control, which needs app ≥ 19.
 - **Volume and sound policy: PASS.** A volume set from the PMS executed: 28% at 13:29:14, then 9% at 13:29:50. The owner **heard the sound change** on the TV. The policy (8% at power-on, maximum 30%, enforced) reached the TV («πολιτική στην TV ✓»), and the remote cannot go above 30%. The first report that the volume stayed at 20% came from looking at the TV's on-screen level too early. It is withdrawn. One «+»/«−» step is 1 %, which cannot be heard.
+- **TV message: PASS.** A «Δοκιμή» message from PMS → «Μηνύματα τηλεόρασης» appeared on TV 113 (29/11).
 - **Still open:** welcome/message/volume; reboot; Downloader removed; `public_html/tv113` deleted.
 
 **Part A passes only if every row matches.** If any row fails, stop. Report the row, and do not connect TV 113 to the test PMS.
