@@ -177,6 +177,10 @@ adb -s "$TV113_IP:5555" reboot
 
 4. **Restoration drill (fallback path): PASS on the TV side.** A 6-digit code from production PMS v204 was redeemed with server `https://booking.hotelcorali.gr`. The set-up screen then showed «Συνδεδεμένη με το δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα **f712573e**», **identical to the A3 reference**, so production returned the same token. The restore button now offers test 113 (`1966a926`). Production PMS check: 113 shows «Οθόνη αναμμένη · τελευταίος έλεγχος 20:45:03 · Corali TV 1.21» and «Σελίδα ανοιχτή». **Restoration drill PASS.**
 
+5. Switched back to the test PMS with the one-press restore. The set-up screen shows test 113 (`1966a926`), with the restore button offering production 113 · `f712573e`. Identity:
+   - briefly «STALE_BINDING · σύνδεση 1»: the TV still held its binding from before the production round-trip;
+   - after one heartbeat, **«Εγκατάσταση: b617ab6a… · VERIFIED · σύνδεση 1»**, the self-healing path as designed.
+
 ## B2. Guest-page security on the real devices
 
 | # | Test | Expected | Result |
