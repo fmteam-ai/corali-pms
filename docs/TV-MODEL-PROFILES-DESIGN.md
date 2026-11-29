@@ -14,7 +14,7 @@
 7. The v206 identity, enrollment, privacy cleanup and guest-page security are preserved.
 8. Manufacturer-specific commands need VERIFIED identity **and** staff authorization.
 9. Factory and Design Menu never change settings automatically.
-10. Confirm the actual production PMS version before preparing migrations. *Last observed: **v204** (booking `/api/health`, 29/11/2026). Re-check immediately before writing the v207 migrations, since migrations must be additive from that version.*
+10. Confirm the actual production PMS version before preparing migrations. *Confirmed 29/11/2026 on the live endpoints: PMS **v204** and Booking **v204**. Migrations must therefore be additive from v204 (v205 and v206 were never deployed). Re-check immediately before writing the v207 migrations, since migrations must be additive from that version.*
 11. All existing regression tests re-run, plus the new acceptance flow F24.
 12. No production deployment or TV configuration change without the owner's approval.
 

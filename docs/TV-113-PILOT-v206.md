@@ -2,15 +2,15 @@
 
 **Test device:** room 113, Xiaomi TV A Pro 43" (ELA5956EU), Google TV.
 
-> **Production today runs v204** (`/api/health`, 29/11/2026), not v205. For the TV this changes nothing: between v204 and v205 the TV-facing code (`app/api/public/tv/**`, `lib/tv*.ts`, the TV cores) differs only in a server-side staff-check rule in `lib/tv-privacy.ts`, with no API change. So everything below written for «production v205» applies unchanged to production v204, including the 6-digit code fallback, which exists since v79.
+> **Production runs v204**, confirmed on the live health endpoints on 29/11/2026: PMS `corali-pms v204` and Booking `corali-booking v204`. It is not v205. For the TV this changes nothing: between v204 and v205 the TV-facing code (`app/api/public/tv/**`, `lib/tv*.ts`, the TV cores) differs only in a server-side staff-check rule in `lib/tv-privacy.ts`, with no API change. So everything written for production applies unchanged to production v204, including the 6-digit code fallback, which exists since v79.
 
 **The pilot has two separate parts.** Run them in this order:
 
 | | Part A: upgrade test | Part B: full acceptance |
 |---|---|---|
-| Server | **Production PMS v205** (unchanged) | **Isolated test PMS v206** (`TV-PILOT-TEST-ENV-v206.md`, after approval) |
-| Proves | The 1.20 → 1.21 upgrade keeps hotel account, room link, Wi-Fi, sound policy, settings lock, Device Admin and Self-ADB; 1.21 keeps working as a legacy TV against v205 | Enrollment, room binding, guest-page security, two checkout cleanup cycles, staff recovery, all security scenarios |
-| Does NOT prove | Anything of Phase 1 / 2 or the security fix: v205 has no enrollment, identity, device session or cleanup evidence. 1.21 runs **no automatic cleanup** against v205 | — |
+| Server | **Production PMS v204** (unchanged) | **Isolated test PMS v206** (`TV-PILOT-TEST-ENV-v206.md`, after approval) |
+| Proves | The 1.20 → 1.21 upgrade keeps hotel account, room link, Wi-Fi, sound policy, settings lock, Device Admin and Self-ADB; 1.21 keeps working as a legacy TV against v204 | Enrollment, room binding, guest-page security, two checkout cleanup cycles, staff recovery, all security scenarios |
+| Does NOT prove | Anything of Phase 1 / 2 or the security fix: v204 has no enrollment, identity, device session or cleanup evidence. 1.21 runs **no automatic cleanup** against v204 | — |
 | Room 113 | May stay in normal use | **Out of service in production** for the whole of Part B |
 
 **Rules for both parts**
@@ -58,7 +58,7 @@ Do not copy the APK to the server's `/tvapp` link, and do not change `TV_APP_LAT
 
 ---
 
-# PART A: upgrade test against production PMS v205
+# PART A: upgrade test against production PMS v204
 
 ## A1. Record the original configuration (TV 113 on Corali TV 1.20)
 
@@ -110,7 +110,7 @@ Expect versionCode 22.
 adb -s "$TV113_IP:5555" reboot
 ```
 
-## A3. Upgrade evidence (against production v205; the server stays `https://booking.hotelcorali.gr`)
+## A3. Upgrade evidence (against production v204; the server stays `https://booking.hotelcorali.gr`)
 
 | Check | Expected | Result |
 |---|---|---|
@@ -121,7 +121,7 @@ adb -s "$TV113_IP:5555" reboot
 | Production PMS → Corali TV, room 113 | online, app version 22, same sound policy and lock state | |
 | Welcome page, reception message, volume / mute command, Lock / Unlock state shown | work as with 1.20 | |
 | After a reboot | Corali TV comes back, welcome page shows | |
-| Automatic cleanup | **none** against v205 (expected). If a departure happens in 113, staff check the TV and press «Ελέγχθηκε» | |
+| Automatic cleanup | **none** against v204 (expected). If a departure happens in 113, staff check the TV and press «Ελέγχθηκε» | |
 
 ### A3 results so far (TV 113, 29/11/2026)
 
@@ -157,7 +157,7 @@ adb -s "$TV113_IP:5555" reboot
    - the welcome page shows production content.
 4. Press the button again («… · https://booking-test.hotelcorali.gr»): the TV is back on the test PMS.
 
-   **If step 3 fails, stop the pilot.** Restore with a production 6-digit code (v205 returns the same token) and report.
+   **If step 3 fails, stop the pilot.** Restore with a production 6-digit code (v204 returns the same token) and report.
 5. Check the set-up screen: «Εγκατάσταση: xxxxxxxx… · VERIFIED · σύνδεση 1».
 6. Check test PMS → Corali TV → «Ταυτότητα TV»: room 113 shows the same 8 characters, binding 1, no mismatch.
 7. Lock the settings (test PMS → Corali TV → Lock) and turn Bluetooth on.
@@ -215,14 +215,14 @@ Browser cleanup is added only after a safe, reproducible pilot with a test accou
 ## B6. Restore TV 113 to production (end of the pilot, or any time)
 
 1. On TV 113's set-up screen, press «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr». The original room, server and token come back exactly; no code is needed and nothing changes in production.
-   - Fallback: a 6-digit code from production PMS v205 → Corali TV («Κωδικός εφαρμογής»). v205 returns the room's existing token, so the fingerprint is the same.
+   - Fallback: a 6-digit code from production PMS v204 → Corali TV («Κωδικός εφαρμογής»). v204 returns the room's existing token, so the fingerprint is the same.
 2. Compare with A1 / A3:
    - the same **link fingerprint**;
    - the same accounts count, Device Admin and Wi-Fi;
    - production PMS → Corali TV shows 113 online, with the same sound policy and lock state.
 3. Reception puts room 113 back into service.
 
-The TV stays on 1.21. Against v205 it behaves as verified in Part A.
+The TV stays on 1.21. Against v204 it behaves as verified in Part A.
 
 ## Evidence to send back
 

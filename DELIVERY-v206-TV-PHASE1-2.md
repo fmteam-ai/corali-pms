@@ -67,7 +67,7 @@ adb install -r public/downloads/corali-tv-1.21.apk
 
 ## 3. TV 113 pilot — NOT RUN
 
-The current checklist is `docs/TV-113-PILOT-v206.md`. Part A is the upgrade test against production v205. Part B is full acceptance against the isolated test PMS (`docs/TV-PILOT-TEST-ENV-v206.md`, awaiting approval). The list below is the earlier summary.
+The current checklist is `docs/TV-113-PILOT-v206.md`. Part A is the upgrade test against production v204 (passed 29/11). Part B is full acceptance against the isolated test PMS (`docs/TV-PILOT-TEST-ENV-v206.md`, awaiting approval). The list below is the earlier summary.
 
 **Prerequisites**
 - The signed 1.21 APK.
@@ -157,7 +157,7 @@ Four independent code reviews found no remaining P1. All P2 findings are fixed a
 
 ## 7. v205 compatibility
 
-- **Database:** additive migration only, safe to re-run. Rolling back means reinstalling v205, which ignores the new tables and columns.
+- **Database:** additive migration only, safe to re-run. Rolling back means reinstalling production v204, which ignores the new tables and columns.
 - **API:** v205 and Android 1.20 API contracts are unchanged for rooms that were never enrolled.
 - **PMS and staff workflows:**
   - The check-in rule warn (default) / block / off, STAFF_CHECK, the v205 alerts, housekeeping, room settings and TV controls are unchanged.

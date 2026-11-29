@@ -74,4 +74,4 @@ The APK has the same package (`gr.hotelcorali.tv`) and the same certificate, so 
 - put the APK on the server's `/tvapp` link;
 - change `TV_APP_LATEST` (it stays 1.20, so no other TV updates).
 
-Then continue with `TV-113-PILOT-v206.md` **Part A** (upgrade evidence against production v205).
+Then continue with `TV-113-PILOT-v206.md` **Part A** (upgrade evidence against production v204).

@@ -8,8 +8,8 @@
   - its own subdomains, database, directories, secrets and owner id;
   - **no** cron jobs;
   - **no** external integrations.
-- Production PMS v205 stays exactly as it is: no files, database, cron jobs, tokens or settings change.
-- Only TV 113 connects to the test PMS, and only after Part A of `TV-113-PILOT-v206.md` passes (the 1.20 → 1.21 upgrade against production v205) and its original configuration is recorded.
+- Production PMS and Booking v204 stay exactly as they are: no files, database, cron jobs, tokens or settings change.
+- Only TV 113 connects to the test PMS, and only after Part A of `TV-113-PILOT-v206.md` passes (the 1.20 → 1.21 upgrade against production v204) and its original configuration is recorded.
 - `TV_APP_LATEST` stays 1.20. Automatic TV updates stay off and browser cleanup stays disabled.
 - Excluded: power outage, LPS / standby and Device Owner.
 
@@ -111,16 +111,16 @@ At the end it compares checksums of the production files, roots, backups and the
 7. **Owner account.** Create the owner account (new password and 2FA) and rooms 113 and T999, then a test booking.
 8. **Isolation check before any TV connects:**
    - `crontab -l` shows no entry with `apps-test`;
-   - `curl -s https://booking.hotelcorali.gr/api/health` still reports `v205`;
+   - `curl -s https://booking.hotelcorali.gr/api/health` still reports `v204` (and `https://pms.hotelcorali.gr/api/health` too);
    - `/home/corali/apps` and its `runtime.env` files are unchanged.
 9. **Later upgrades of the test environment** use `INSTALL-CPANEL.sh` with explicit test roots and URLs (`--pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url … --booking-url … --backup-dir /home/corali/backups-test --accept-uncertified-providers`).
 
-## 5. TV 113: record, switch, restore (v205-compatible, no change on production)
+## 5. TV 113: record, switch, restore (compatible with production v204, no change on production)
 
-**How the restore works.** Corali TV 1.21 keeps the link it used before a switch: room, server and screen token, in its private storage. After a switch, its set-up screen shows «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα xxxxxxxx». One press reconnects the TV with **exactly the original link** (the same token), with no new code and no action in production PMS v205. Pressing it again switches back. The set-up screen shows the link's fingerprint, the first 8 characters of a hash and never the token, so you can compare before and after.
+**How the restore works.** Corali TV 1.21 keeps the link it used before a switch: room, server and screen token, in its private storage. After a switch, its set-up screen shows «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα xxxxxxxx». One press reconnects the TV with **exactly the original link** (the same token), with no new code and no action in production PMS v204. Pressing it again switches back. The set-up screen shows the link's fingerprint, the first 8 characters of a hash and never the token, so you can compare before and after.
 
 - JVM test: `android-tv/test/LinkHistoryTest.java`.
-- **Fallback, also v205-compatible:** production v205 does support the 6-digit TV code (PMS → Corali TV → «Κωδικός εφαρμογής»). Redeeming it returns the room's **existing** token unchanged (v205 `lib/tv.ts` `redeemSetupCode`: it clears only the code; the token is never rotated). The fingerprint after such a restore is therefore also identical.
+- **Fallback, also v204-compatible:** production v204 does support the 6-digit TV code (PMS → Corali TV → «Κωδικός εφαρμογής»). Redeeming it returns the room's **existing** token unchanged (v204 `lib/tv.ts` `redeemSetupCode`, checked at the v204 commit: it clears only the code; the token is never rotated). The fingerprint after such a restore is therefore also identical.
 
 **Record (Part A §A1)**
 - Photograph the set-up screen: room, server, link fingerprint, Self-ADB, installation id.
