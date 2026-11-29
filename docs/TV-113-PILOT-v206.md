@@ -175,6 +175,8 @@ adb -s "$TV113_IP:5555" reboot
    - The restoration drill is therefore run with that fallback.
    - **Proposed for v207 / 1.22**, not implemented now: keep the first non-test link pinned («αρχικός σύνδεσμος παραγωγής»), so it can't be overwritten by test switches.
 
+4. **Restoration drill (fallback path): PASS on the TV side.** A 6-digit code from production PMS v204 was redeemed with server `https://booking.hotelcorali.gr`. The set-up screen then showed «Συνδεδεμένη με το δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα **f712573e**», **identical to the A3 reference**, so production returned the same token. The restore button now offers test 113 (`1966a926`). Production PMS «online» check: pending.
+
 ## B2. Guest-page security on the real devices
 
 | # | Test | Expected | Result |
