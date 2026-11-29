@@ -216,7 +216,14 @@ adb -s "$TV113_IP:5555" reboot
   - Setup: YouTube was signed in («FM»). During the stay, a maintenance unlock («ακουστικά πελάτη») let the owner pair a phone, «Redmi Note 12 Pro», with the TV. Headphones and other devices did not pair with this Xiaomi.
   - Check-out at 01:04. The PMS showed «⏳ Εκκρεμεί εκκαθάριση προσωπικών δεδομένων · χρειάζεται ενέργεια προσωπικού · υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)».
   - Counts: temporary files ✓, guest accounts 0, guest profiles 0, guest Bluetooth 1, welcome ✓. All five streaming apps «καθαρίστηκε».
-  - Staff recovery is pending: unlock, remove the pairing, lock, «Έλεγχος τώρα».
+  - **Staff recovery: PASS.**
+    - After an empty-room unlock, the pairing was removed on the TV. The retry at 01:09 ran **while Settings were still unlocked**: guest Bluetooth was 0, but the result was still NEEDS_STAFF («οι ρυθμίσεις της TV δεν είναι κλειδωμένες», «ρυθμίσεις του ξενοδοχείου … άλλαξαν»), so it was correctly never READY.
+    - After Lock (LOCKED 01:14:09), the next run gave **«✓ Έτοιμη για τον επόμενο επισκέπτη» at 01:14**.
+    - **Cycle 2: PASS.**
+  - UI findings:
+    - The highlighted (dark) Lock/Unlock button is always the opposite of the current state, and the owner pressed Unlock again by mistake once. Proposal: one state-aware button.
+    - The PMS factory-menu button stays visible on this Xiaomi although it cannot work there (v207 model profiles).
+  - **Owner requirement (30/11):** no staff check after check-out. Bluetooth / app / profile removal must become automatic (v207, see the design §6.1).
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
 - **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
