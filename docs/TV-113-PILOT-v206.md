@@ -2,6 +2,8 @@
 
 **Test device:** room 113, Xiaomi TV A Pro 43" (ELA5956EU), Google TV.
 
+> **Production today runs v204** (`/api/health`, 29/11/2026), not v205. For the TV this changes nothing: between v204 and v205 the TV-facing code (`app/api/public/tv/**`, `lib/tv*.ts`, the TV cores) differs only in a server-side staff-check rule in `lib/tv-privacy.ts`, with no API change. So everything below written for «production v205» applies unchanged to production v204, including the 6-digit code fallback, which exists since v79.
+
 **The pilot has two separate parts.** Run them in this order:
 
 | | Part A: upgrade test | Part B: full acceptance |
