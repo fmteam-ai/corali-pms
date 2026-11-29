@@ -206,6 +206,7 @@ adb -s "$TV113_IP:5555" reboot
 - **B2 S4: PASS (TV side).** A guest request sent from TV 113 («Επιπλέον πετσέτες», 22:47) appeared in the test PMS «Αιτήματα από TV», attributed to room 113 / Δοκιμή Επισκέπτης. The phone has no request UI: it sees only the logo, and the API refusals (401) are covered by `tests/tv-device-auth.test.ts`.
 - **B2 S5: PASS.** The copied link of test room T999, opened on the phone, showed only the logo, with nothing from 113.
 - **B2 S7: PASS (reboot part).** After a power cut and power-on with the remote, the welcome page came back by itself in about 40 s, with the guest checked in. Force-stop was not possible: Settings are locked, so App info is unreachable. That part is covered by the reboot, which restarts the app as well.
+- **Maintenance unlock (B3 step 3a): unlock PASS.** On build h, with the guest checked in, the unlock was executed at 23:28:16 and the TV read back **UNLOCKED** at 23:28:28. The PMS shows «ξεκλείδωμα συντήρησης · αυτόματο κλείδωμα στις 23:43:16». The automatic re-lock is pending verification.
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
 - **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
