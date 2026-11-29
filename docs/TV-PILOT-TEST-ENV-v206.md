@@ -18,7 +18,8 @@
   - **R7 / R8** registered in cPanel **Application Manager** (Passenger): `corali-pms-test` and `corali-booking-test`. Live health: `corali-pms v206` and `corali-booking v206`.
   - Test owner `testowner` created with `scripts/create-admin.sh` and a new password; sign-in works. **2FA skipped by the owner** for the test environment (test data only); to enable at the end or when the test environment is deleted.
   - Rooms **113** and **T999** created (type `test`).
-  - **Next, needs separate authorization:** room 113 out of service in production, and TV 113 switched to the test PMS (B1, starting with the restoration drill).
+  - **Authorization A, given:** production room 113 is out of order through a maintenance notice (severity «Εκτός λειτουργίας», reported by George, 29/11 20:22). This blocks new bookings and moves into 113. **At the end:** a different staff user resolves the notice («Επίλυση»), as the PMS requires a second person.
+  - **Next, needs authorization B:** switch TV 113 to the test PMS (B1, starting with the restoration drill).
 - **29/11/2026, R1–R3 done.**
   - Subdomains `pms-test` and `booking-test` created in cPanel, with default document roots outside the app roots.
   - Cloudflare A records added: proxied, same origin as production.
