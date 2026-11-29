@@ -123,6 +123,13 @@ adb -s "$TV113_IP:5555" reboot
 | After a reboot | Corali TV comes back, welcome page shows | |
 | Automatic cleanup | **none** against v205 (expected). If a departure happens in 113, staff check the TV and press «Ελέγχθηκε» | |
 
+### A3 results so far (TV 113, 29/11/2026)
+
+- **Installed** by the owner as an update over 1.20 (same certificate), from a temporary server download with the Downloader app. Nothing was uninstalled. The downloaded file's SHA-256 matched `61488c41…054d`.
+- **Set-up screen (photo):** «Συνδεδεμένη με το δωμάτιο 113»; server `https://booking.hotelcorali.gr`; **link fingerprint `f712573e`** (the restoration reference for B1/B6); «Εγκατάσταση: b617ab6a… · δεν έχει επικοινωνήσει ακόμα». The last part is expected against production v204: that server does not return an identity state. The baseline is kept (saved 28/11/2026 14:28). Automatic start and screen-off permission are still granted.
+- **Lock state:** the start-up log shows command 121 (28/11 22:05) unlocked settings, `s3a0h0p3g0e0 → s1a0h0p1g0e0`, with ADB PASS. Settings and Play Store are enabled, which is the unlock used for the install. **TV 113 must be locked again from the PMS** before the row «same lock state» can pass.
+- **Still open:** PMS → Corali TV shows room 113 online with app version 22; Lock again; welcome/message/volume; reboot; Downloader removed; `public_html/tv113` deleted.
+
 **Part A passes only if every row matches.** If any row fails, stop. Report the row, and do not connect TV 113 to the test PMS.
 
 ---
