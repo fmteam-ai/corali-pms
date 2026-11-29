@@ -227,6 +227,23 @@ adb -s "$TV113_IP:5555" reboot
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
 - **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
+### Paused 30/11/2026 01:20, to resume the next day
+- TV 113 is on the **test PMS** (`1966a926`), VERIFIED binding 1, LOCKED. The baseline is valid. The restore button offers production 113 · `f712573e`.
+- Production room 113 is **out of order** (maintenance notice by George, 29/11 20:22), so it is not sellable.
+- Done: B1, B2 (S1, S2, S4, S5, S7), cycles 1 and 2, maintenance unlock and automatic re-lock.
+- **Left:**
+  1. B4 identity scenarios: release + re-enroll, and a mismatch.
+  2. B6 restore to production with one press; check the fingerprint `f712573e` and that production sees 113 online.
+  3. Resolve the production maintenance notice with a user other than George.
+  4. Final report.
+- **Then v207 / 1.22**, owner's priorities:
+  1. Xiaomi Factory / Design Menu (MediaTek components from the owner);
+  2. automatic Bluetooth unpair, guest-app uninstall and profile removal (no staff check after check-out);
+  3. automatic lock at check-in and check-out;
+  4. a state-aware Lock button;
+  5. the executor defaulting to the TV agent;
+  6. the pinned production link.
+
 ## B3. Checkout cycle. Run it TWICE (cycle 1 and cycle 2), test accounts only.
 
 | # | Step | Expected | C1 | C2 |
