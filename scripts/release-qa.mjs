@@ -679,7 +679,8 @@ try {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
-      const e = await enrollOnSetup(client, { owner, screenId: sid, installId: iidA, version: 22 });
+      const keyA = "a".repeat(64), keyB = "b".repeat(64);
+      const e = await enrollOnSetup(client, { owner, screenId: sid, installId: iidA, version: 22, deviceKey: keyA });
       await client.query("COMMIT");
       must(e.state === "VERIFIED" && e.bindingVersion === 1, `εγγραφή: ${JSON.stringify(e)}`);
       // The TV's 20-second check reports the binding of the baseline it saved (bb=1).
@@ -688,9 +689,12 @@ try {
       await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [prev, t0 - 60_000]);
       const job = Number((await q(`SELECT id FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2`, [owner, prev])).rows[0]?.id ?? 0);
       must(job > 0, "το check-out δεν δημιούργησε εκκαθάριση");
-      const clone = await checkIdentity(client, { owner, screenId: sid, installId: iidB, binding: 1, version: 22 });
+      const clone = await checkIdentity(client, { owner, screenId: sid, installId: iidB, binding: 1, version: 22, deviceKey: keyB });
+      // A copy of the real installation id without its device key is not that installation either.
+      const copied = await checkIdentity(client, { owner, screenId: sid, installId: iidA, binding: 1, version: 22, deviceKey: keyB });
+      must(copied.state === "MISMATCH" && copied.code === "DEVICE_KEY_INVALID", `αντίγραφο αναγνωριστικού: ${JSON.stringify(copied)}`);
       must(clone.state === "MISMATCH" && (await claimAgentJob(client, { owner, roomId: rid, version: 22, identity: clone })) === null, `δεύτερη εγκατάσταση: ${JSON.stringify(clone)}`);
-      const id = await checkIdentity(client, { owner, screenId: sid, installId: iidA, binding: 1, version: 22 });
+      const id = await checkIdentity(client, { owner, screenId: sid, installId: iidA, binding: 1, version: 22, deviceKey: keyA });
       const task = await claimAgentJob(client, { owner, roomId: rid, version: 22, identity: id });
       must(task && task.id === job && task.installId === iidA, `claim: ${JSON.stringify(task)}`);
       const auth = await authorizeAgentJob(client, { owner, roomId: rid, data: { jobId: job, leaseToken: task.leaseToken }, identity: id });

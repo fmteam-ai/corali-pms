@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { acknowledgeMismatch, approveInstallation, checkIdentity, enrollOnSetup, identityOverview, identityRisks, rejectInstallation, releaseBinding, MAX_PENDING_PER_SCREEN } from "../scripts/tv-identity.mjs";
 import { baselineState, enrollmentAction, identityState, IDENTITY_MIN_APP, mayClear, mayUseScreen, normalizeBinding, normalizeInstallId } from "../scripts/tv-identity-core.mjs";
@@ -49,14 +50,16 @@ async function checkout(q: Q, r: { id: number }, ref = "PREV") {
   assert.deepEqual([j.status, j.executor], ["QUEUED", "tv_agent"]);
   return { booking: b, job: Number(j.id) };
 }
+/** Each test installation's device key (v206 security decision): fixed per installation id. */
+const keyOf = (iid: string | null) => (iid ? createHash("sha256").update(`key:${iid}`).digest("hex") : null);
 const enroll = async (pool: Awaited<ReturnType<typeof fresh>>["pool"], screenId: number, installId: string | null, version: number | null = 22) => {
   const c = await pool.connect();
-  try { await c.query("BEGIN"); const r = await enrollOnSetup(c, { owner: o, screenId, installId, version }); await c.query("COMMIT"); return r; } finally { c.release(); }
+  try { await c.query("BEGIN"); const r = await enrollOnSetup(c, { owner: o, screenId, installId, version, deviceKey: keyOf(installId) }); await c.query("COMMIT"); return r; } finally { c.release(); }
 };
 /** The TV's 20-second check reported the binding of its saved baseline (bb=). */
 const baselineSeen = (q: Q, screenId: number) => q(`UPDATE tv_screens SET privacy_baseline_at=$2,privacy_baseline_binding=binding_version WHERE id=$1`, [screenId, Date.now()]);
 const LOCKED = "s3a1h1p3g0e0", UNLOCKED = "s0a1h1p0g0e0";
-const ident = (pool: { query: Q }, screenId: number, installId: string | null, binding: number | null, version: number | null = 22) => checkIdentity(pool, { owner: o, screenId, installId, binding, version });
+const ident = (pool: { query: Q }, screenId: number, installId: string | null, binding: number | null, version: number | null = 22) => checkIdentity(pool, { owner: o, screenId, installId, binding, version, deviceKey: keyOf(installId) });
 /** A complete, successful report from Corali TV 1.21 (evidence v2). */
 const goodReport = (job: number, lease: string, id: { installId: string | null; binding: number | null; screenId: number | null; roomCode: string | null }) => ({
   jobId: job, leaseToken: lease, installId: id.installId, bindingVersion: id.binding, adb: "PASS", baseline: true, baselineState: "VALID", // (the server recomputes it)
@@ -364,7 +367,7 @@ test("14. manual staff verification still settles a job held for identity (STAFF
   try {
     const task = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
     // Staff approve another installation meanwhile → the running one's evidence is refused and the job waits.
-    await c.query("BEGIN"); await enrollOnSetup(c, { owner: o, screenId: r.screen, installId: B, version: 22 }); await c.query("COMMIT");
+    await c.query("BEGIN"); await enrollOnSetup(c, { owner: o, screenId: r.screen, installId: B, version: 22, deviceKey: keyOf(B) }); await c.query("COMMIT");
     const pend = Number((await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [B])).rows[0].id);
     await c.query("BEGIN"); await approveInstallation(c, { owner: o, installationId: pend, staffId: "1" }); await c.query("COMMIT");
     const stale = await ident({ query: c.query }, r.screen, A, 1);
@@ -407,7 +410,7 @@ test("15. backward compatibility: Corali TV ≤ 1.20 keeps its non-destructive f
   const urgent = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
   assert.match(urgent, /const room = found && mayUseScreen\(identity\) \? found : null;/);
   assert.match(urgent, /if \(mayClear\(identity\)\) privacy = await agentPrivacyClaim/);
-  assert.match(readFileSync("app/api/public/tv/[token]/privacy/route.ts", "utf8"), /tvIdentity\(room\.ownerId, room\.screenId, data\.installId, data\.bindingVersion/);
+  assert.match(readFileSync("app/api/public/tv/[token]/privacy/route.ts", "utf8"), /tvIdentity\(room\.ownerId, room\.screenId, dh\.installId \?\? data\.installId, data\.bindingVersion, null, dh\.deviceKey\)/);
   assert.match(readFileSync("app/api/public/tv/setup/route.ts", "utf8"), /installId: z\.string\(\)\.max\(64\)\.optional\(\)/);
 });
 
@@ -579,7 +582,7 @@ test("review: a move request keeps the verified record; staff code enrollment ig
 test("review: command results and queued unlocks respect identity and occupancy; the TV shows its installation id and reports a refused run", () => {
   const cmd = readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8");
   assert.match(cmd, /if \(!mayUseScreen\(identity\)\) return Response\.json\(\{ ok: false, error: "DEVICE_IDENTITY_MISMATCH" \}, \{ status: 409/);
-  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /\.put\("installId", prefs\.installId\(\)\)\.put\("bindingVersion"/);
+  assert.equal((readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8").match(/prefs\.sign\(http\);/g) ?? []).length, 2, "heartbeat and command results carry the identity headers");
   assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /status='FAILED',error='ROOM_OCCUPIED'[\s\S]*command='MENU_UNLOCK'[\s\S]*b\.status='checked_in'/);
   const setup = readFileSync("android-tv/src/gr/hotelcorali/tv/SetupActivity.java", "utf8");
   assert.match(setup, /prefs\.installId\(\)\.substring\(0, 8\)/);

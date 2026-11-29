@@ -270,6 +270,7 @@ public class SetupActivity extends Activity {
                 long binding = -1, screenId = 0;
                 try {
                     // 1.21 (v206): the setup code (made by staff for this room) also enrolls this installation.
+                    signer = prefs;
                     JSONObject r = post(base + "/api/public/tv/setup", new JSONObject().put("code", c)
                             .put("installId", prefs.installId()).put("version", WakeService.VERSION_CODE).toString());
                     if (r.optBoolean("ok") && r.optString("url").startsWith("https://")) {
@@ -299,6 +300,7 @@ public class SetupActivity extends Activity {
                         prefs.saveScreen(fUrl, fRoom, base);
                         // A new room / binding: the verified binding is the one the PMS just gave (none while pending).
                         prefs.setBinding("VERIFIED".equals(fState) ? fBinding : -1, fScreen, fState);
+                        prefs.setSessionUntil(0);
                         WakeService.start(SetupActivity.this);
                         status.setText(Prefs.t("Συνδέθηκε με το δωμάτιο ", "Connected to room ") + fRoom
                                 + ("PENDING".equals(fState) ? Prefs.t(" — αναμένει έγκριση στο PMS (Corali TV → Ταυτότητα TV)", " — waiting for approval in PMS (Corali TV → TV identity)") : ""));
@@ -310,8 +312,12 @@ public class SetupActivity extends Activity {
         }).start();
     }
 
+    /** 1.21: the identity headers for the set-up request (the device key proves the installation id). */
+    private static Prefs signer;
+
     private static JSONObject post(String address, String body) throws Exception {
         HttpURLConnection http = (HttpURLConnection) new URL(address).openConnection();
+        if (signer != null) signer.sign(http);
         try {
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);

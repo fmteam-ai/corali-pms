@@ -1,5 +1,5 @@
 import { screenRoom } from "@/lib/tv-messages";
-import { agentPrivacyAuthorize, agentPrivacyReport, tvIdentity } from "@/lib/tv-privacy";
+import { agentPrivacyAuthorize, agentPrivacyReport, deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
 
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
 
@@ -18,7 +18,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   const data = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!data || typeof data !== "object") return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400, headers: noStore });
   try {
-    const identity = await tvIdentity(room.ownerId, room.screenId, data.installId, data.bindingVersion, null);
+    const dh = deviceHeaders(request);
+    const identity = await tvIdentity(room.ownerId, room.screenId, dh.installId ?? data.installId, data.bindingVersion, null, dh.deviceKey);
     if (data.op === "authorize") {
       const a = await agentPrivacyAuthorize(room.ownerId, room.roomId, data, identity);
       return Response.json(a, { status: a.allowed ? 200 : 409, headers: noStore });

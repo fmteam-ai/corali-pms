@@ -1,6 +1,6 @@
 import { agentCheck } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
-import { agentBaselineSeen, agentPrivacyClaim, tvIdentity } from "@/lib/tv-privacy";
+import { agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
 import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
 import { parseStandbyDiag } from "../../../../../../scripts/tv-command-core.mjs";
 
@@ -13,7 +13,7 @@ const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
  * and the room's sound policy. ≥ 1.13 (v162): bl=<time its guest-free baseline was saved> and, after a check-out in a
  * room whose TV clears itself, `privacy` = the clearing to run now (once per lease).
  * `screen: null` keeps a 1.7 app from acting on the v157 fields.
- * ≥ 1.21 (v206): iid=<installation id>&bv=<binding version>&bb=<binding of its baseline>. `identity` answers which
+ * ≥ 1.21 (v206): headers X-Corali-Install / X-Corali-Device-Key, and bv=<binding version>&bb=<binding of its baseline>. `identity` answers which
  * state the PMS sees; only a VERIFIED installation gets a clearing run, and a MISMATCH (another installation / an old
  * client on an enrolled TV / an installation of another room) gets nothing and changes no screen state.
  */
@@ -27,7 +27,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const v = Number(q.get("v"));
     const version = Number.isInteger(v) && v > 0 && v < 100000 ? v : null;
     const found = await screenRoom(token);
-    const identity = found ? await tvIdentity(found.ownerId, found.screenId, q.get("iid"), q.get("bv"), version) : null;
+    // ≥ 1.21: the installation id and its device key come in headers (X-Corali-Install / X-Corali-Device-Key).
+    const dh = deviceHeaders(request);
+    const identity = found ? await tvIdentity(found.ownerId, found.screenId, dh.installId, q.get("bv"), version, dh.deviceKey) : null;
     // v206: a client whose identity does not match the room's verified TV is not this room's TV — no state, no commands.
     const room = found && mayUseScreen(identity) ? found : null;
     const vol = Number(q.get("vol"));

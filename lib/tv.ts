@@ -55,7 +55,7 @@ export const setupCodeHash = (code: string) => createHash("sha256").update(`cora
  * enrolled / confirmed → VERIFIED with the binding version; a second installation for an enrolled room → PENDING
  * (staff approve it in PMS → Corali TV); an app without an id (≤ 1.20) → LEGACY, as before.
  */
-export async function redeemSetupCode(code: string, installId: unknown = null, version: number | null = null): Promise<{ url: string; roomCode: string; screenId: number; identity: { state: string; bindingVersion: number | null } } | null> {
+export async function redeemSetupCode(code: string, installId: unknown = null, version: number | null = null, deviceKey: unknown = null): Promise<{ url: string; roomCode: string; screenId: number; identity: { state: string; bindingVersion: number | null } } | null> {
   if (!/^\d{6}$/.test(code)) return null;
   const client = await db().connect();
   try {
@@ -68,7 +68,8 @@ export async function redeemSetupCode(code: string, installId: unknown = null, v
     );
     const row = r.rows[0];
     if (!row) { await client.query("COMMIT"); return null; }
-    const e = await enrollOnSetup(client, { owner: String(row.owner_id), screenId: Number(row.id), installId, version });
+    const e = await enrollOnSetup(client, { owner: String(row.owner_id), screenId: Number(row.id), installId, version, deviceKey });
+    // (A refused device key also uses the code up and is recorded as a mismatch: staff make a new code.)
     await client.query("COMMIT");
     return { url: tvUrl(String(row.token)), roomCode: String(row.room_code), screenId: Number(row.id), identity: { state: e.state, bindingVersion: e.bindingVersion } };
   } catch (e) {

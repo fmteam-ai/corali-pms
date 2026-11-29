@@ -9,6 +9,7 @@ import { env } from "@/lib/env";
 import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult } from "../scripts/tv-privacy-core.mjs";
 import { authorizeAgentJob, blockJob, claimAgentJob, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
+import { deviceAccess, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
 
 type Job = Record<string, unknown> & { id: string | number; owner_id: string; booking_id: string | number; room_id: string | number; tv_screen_id: string | number; checkout_at_ms: string | number };
@@ -142,8 +143,18 @@ async function reportUninstall(client: PoolClient, owner: string, data: LeaseDat
 export type { AgentPrivacyTask };
 
 /** v206: the identity of a client using a screen token (records the installation as seen, and any mismatch). */
-export async function tvIdentity(ownerId: string, screenId: number, installId: unknown, binding: unknown, version: number | null): Promise<TvIdentity> {
-  return checkIdentity(db(), { owner: ownerId, screenId, installId, binding, version });
+export async function tvIdentity(ownerId: string, screenId: number, installId: unknown, binding: unknown, version: number | null, deviceKey: unknown = null): Promise<TvIdentity> {
+  return checkIdentity(db(), { owner: ownerId, screenId, installId, binding, version, deviceKey });
+}
+
+/** v206: the installation id and device key the app sends in request headers (never in a URL). */
+export function deviceHeaders(request: Request): { installId: string | null; deviceKey: string | null } {
+  return { installId: request.headers.get("x-corali-install"), deviceKey: request.headers.get("x-corali-device-key") };
+}
+
+/** v206: what a request with a screen token may do (legacy room / the room's verified TV / anybody else). */
+export async function tvAccess(token: string, request: Request): Promise<TvAccess | null> {
+  return deviceAccess(db(), { token, cookie: request.headers.get("cookie") });
 }
 
 /** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */

@@ -322,7 +322,8 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
       try {
         const r = await fetch(`/api/public/tv/${encodeURIComponent(token)}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`, { cache: "no-store" });
         if (!live) return;
-        if (r.status === 404) { setMissing(true); return; }
+        // 401: the room has a verified TV and this is not it (a copied link) — nothing of the room is shown.
+        if (r.status === 404 || r.status === 401) { setMissing(true); setData(null); return; }
         const d = await r.json();
         if (d.ok) { setData(d); setMissing(false); }
       } catch { /* keep the last screen while offline */ }

@@ -28,7 +28,7 @@ async function screen(token: string) {
  * A request from the TV. Only while a guest is staying in the room. The same open request within 10 minutes is not
  * repeated. Returns null for an unknown link / no guest, otherwise whether it was recorded and the do-not-disturb state.
  */
-export async function createTvRequest(token: string, kind: TvRequestKind | "dnd", dndOn?: boolean, transfer?: TransferDetails, problem?: ProblemDetails): Promise<{ recorded: boolean; dnd: boolean; error?: string } | null> {
+export async function createTvRequest(token: string, kind: TvRequestKind | "dnd", dndOn?: boolean, transfer?: TransferDetails, problem?: ProblemDetails, installId: string | null = null): Promise<{ recorded: boolean; dnd: boolean; error?: string } | null> {
   const s = await screen(token);
   if (!s || !s.bookingId) return null;
   // A transfer (the "taxi" request) carries where / when / how many; checked against the stay and the hotel clock.
@@ -48,7 +48,8 @@ export async function createTvRequest(token: string, kind: TvRequestKind | "dnd"
       const dup = await c.query(`SELECT 1 FROM tv_requests WHERE owner_id=$1 AND room_id=$2 AND kind=$3 AND status='open' AND created_at>$4 AND details_json IS NOT DISTINCT FROM $5`, [s.ownerId, s.roomId, kind, now - 10 * 60_000, details]);
       if (dup.rowCount) return { recorded: false, dnd: s.dnd };
     }
-    await c.query(`INSERT INTO tv_requests(owner_id,room_id,booking_id,kind,status,created_at,details_json) VALUES($1,$2,$3,$4,$5,$6,$7)`, [s.ownerId, s.roomId, s.bookingId, record, initialStatus(record), now, details]);
+    // v206: the verified installation that made it (null: a room without one).
+    await c.query(`INSERT INTO tv_requests(owner_id,room_id,booking_id,kind,status,created_at,details_json,install_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [s.ownerId, s.roomId, s.bookingId, record, initialStatus(record), now, details, installId]);
     const l = tvRequestLabels[record], who = s.guestName ? ` · ${s.guestName}` : "";
     const more = (lang: "el" | "en") => (detailObj ? ` ${requestDetailsSummary(detailObj, lang)}` : "");
     await pushNotification(c, s.ownerId, { kind: "tv_request", titleEl: `${l.icon} Δωμάτιο ${s.roomCode}${who}: ${l.el}${more("el")}`, titleEn: `${l.icon} Room ${s.roomCode}${who}: ${l.en}${more("en")}`, link: "/pms/tv-requests" });

@@ -251,9 +251,9 @@ public class WakeService extends Service {
         if (token == null) return;
         HttpURLConnection http = null;
         try {
+            // 1.21: the PMS accepts a result only from this room's own installation (headers, see Prefs.sign).
             JSONObject body = new JSONObject().put("id", id).put("status", done ? "EXECUTED" : "FAILED").put("interactive", interactive)
-                    // 1.21: the PMS accepts a result only from this room's own installation (no mismatch).
-                    .put("installId", prefs.installId()).put("bindingVersion", Math.max(0, prefs.bindingVersion()));
+                    .put("bindingVersion", Math.max(0, prefs.bindingVersion()));
             if (!error.isEmpty()) body.put("error", error);
             if (sound != null) {
                 if (sound.has("volume")) body.put("volume", sound.getInt("volume"));
@@ -267,6 +267,7 @@ public class WakeService extends Service {
             }
             URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/command");
             http = (HttpURLConnection) url.openConnection();
+            prefs.sign(http);
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
             http.setRequestMethod("POST");
@@ -696,6 +697,8 @@ public class WakeService extends Service {
         if (!state.equals(prefs.identityState()) || (own && binding != prefs.bindingVersion())) {
             BootLog.add(this, "identity " + state + (own ? " binding " + binding : "") + (id.optString("code").isEmpty() ? "" : " (" + id.optString("code") + ")"));
         }
+        // A new binding (approval / reassignment) invalidates the page's device session: get a new one now.
+        if (own && binding != prefs.bindingVersion()) prefs.setSessionUntil(0);
         prefs.setBinding(own ? binding : -1, screen, state);
     }
 
@@ -724,8 +727,8 @@ public class WakeService extends Service {
         state += NetworkStandbyManager.get(this).query();
         long bl = PrivacyAgent.baselineAt(this);
         if (bl > 0) state += "&bl=" + bl + "&bb=" + PrivacyAgent.baselineBinding(this);
-        // 1.21 (v206): this installation's id and the binding version it holds (the PMS answers with `identity`).
-        state += "&iid=" + prefs.installId() + "&bv=" + Math.max(0, prefs.bindingVersion());
+        // 1.21 (v206): the binding version it holds (its installation id and device key go in headers, never the URL).
+        state += "&bv=" + Math.max(0, prefs.bindingVersion());
         if (System.currentTimeMillis() - capsSentAt > CAPS_EVERY_MS) {
             state += "&caps=" + Uri.encode(volume.capabilities().toString());
             capsSentAt = System.currentTimeMillis();
@@ -735,13 +738,18 @@ public class WakeService extends Service {
         try {
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
+            prefs.sign(http);
             if (http.getResponseCode() != 200) { Log.w(TAG, "check → HTTP " + http.getResponseCode()); return null; }
             InputStream in = http.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[2048];
             for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
             JSONObject r = new JSONObject(buf.toString("UTF-8"));
-            if (r.optBoolean("ok")) identity(prefs, r.optJSONObject("identity"));
+            if (r.optBoolean("ok")) {
+                identity(prefs, r.optJSONObject("identity"));
+                // 1.21: the welcome page's device session, renewed well before it ends (only for the verified TV).
+                DeviceSession.ensure(this, false);
+            }
             return r.optBoolean("ok") ? r : null;
         } finally {
             http.disconnect();

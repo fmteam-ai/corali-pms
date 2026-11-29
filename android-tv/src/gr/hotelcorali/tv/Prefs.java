@@ -64,6 +64,31 @@ final class Prefs {
             return id;
         }
     }
+    /**
+     * 1.21 (v206): this installation's device key — 256 random bits created once with the installation id, kept only
+     * in the app's private storage and sent only in a request header over HTTPS (never in a URL, page or log). The
+     * PMS keeps its hash: it proves the installation id is this installation's.
+     */
+    String deviceKey() {
+        synchronized (ID_LOCK) {
+            String k = p.getString("device_key", "");
+            if (k.matches("[0-9a-f]{64}")) return k;
+            byte[] b = new byte[32];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format(Locale.ROOT, "%02x", x & 0xff));
+            p.edit().putString("device_key", sb.toString()).commit();
+            return sb.toString();
+        }
+    }
+    /** The identity headers of every request of the app itself (not of the welcome page). */
+    void sign(java.net.HttpURLConnection http) {
+        http.setRequestProperty("X-Corali-Install", installId());
+        http.setRequestProperty("X-Corali-Device-Key", deviceKey());
+    }
+    /** 1.21: until when the welcome page's device session (HttpOnly cookie in the WebView) is valid. */
+    long sessionUntil() { return p.getLong("session_until", 0); }
+    void setSessionUntil(long t) { p.edit().putLong("session_until", t).apply(); }
     /** 1.21: the PMS binding of this installation to its room (version, TV record); -1 / 0 = not verified (yet). */
     long bindingVersion() { return p.getLong("binding_version", -1); }
     long screenId() { return p.getLong("screen_id", 0); }

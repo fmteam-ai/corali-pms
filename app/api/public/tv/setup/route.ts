@@ -16,8 +16,10 @@ export async function POST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 400, headers: noStore });
   try {
-    const screen = await redeemSetupCode(parsed.data.code, parsed.data.installId ?? null, parsed.data.version ?? null);
+    const screen = await redeemSetupCode(parsed.data.code, parsed.data.installId ?? null, parsed.data.version ?? null, request.headers.get("x-corali-device-key"));
     if (!screen) return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 404, headers: noStore });
+    // v206: an installation id without its device key (or with another key) gets no link.
+    if (screen.identity.state === "MISMATCH") return Response.json({ ok: false, error: "DEVICE_KEY_INVALID" }, { status: 409, headers: noStore });
     return Response.json({ ok: true, ...screen }, { headers: noStore });
   } catch (e) {
     console.error("TV app setup failed", e);

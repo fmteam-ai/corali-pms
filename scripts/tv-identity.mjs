@@ -3,6 +3,7 @@
 // to run inside the caller's transaction and lock the screen row first. Nothing here deletes or revokes anything on
 // its own: a binding changes only with a staff setup code (enrollment) or a staff decision in the PMS.
 import { enrollmentAction, IDENTITY_MIN_APP, identityState, normalizeBinding, normalizeInstallId } from "./tv-identity-core.mjs";
+import { deviceKeyHash, deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 const num = (v) => (v === null || v === undefined ? null : Number(v));
 /** At most this many unapproved installations are recorded per screen (a token holder cannot flood the table). */
@@ -28,7 +29,7 @@ async function recordMismatch(client, owner, screenId, code, now) {
 }
 
 /** Records (or refreshes) an installation seen with a screen's token; never changes the status of a known one. */
-async function seen(client, owner, { iid, screen, version, now, code, via = "heartbeat", force = false }) {
+async function seen(client, owner, { iid, screen, version, now, code, via = "heartbeat", force = false, key = null }) {
   const known = (await client.query(`SELECT id,status FROM tv_installations WHERE owner_id=$1 AND install_id=$2`, [owner, iid])).rows[0];
   if (known) {
     // At most one write per installation per minute (the TV checks every 20 seconds).
@@ -40,9 +41,9 @@ async function seen(client, owner, { iid, screen, version, now, code, via = "hea
   // The cap is for installations only seen in checks; one with a staff setup code is always recorded.
   if (pending >= MAX_PENDING_PER_SCREEN && !force) return null;
   const r = await client.query(
-    `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,app_version,enrolled_via,first_seen_at,last_seen_at)
-     VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7,$8,$8) ON CONFLICT(owner_id,install_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at RETURNING id,status`,
-    [owner, iid, screen.id, screen.room_id, String(code ?? "").slice(0, 40), version, via, now],
+    `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,app_version,enrolled_via,first_seen_at,last_seen_at,device_key_hash)
+     VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7,$8,$8,$9) ON CONFLICT(owner_id,install_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at RETURNING id,status`,
+    [owner, iid, screen.id, screen.room_id, String(code ?? "").slice(0, 40), version, via, now, key ? deviceKeyHash(key) : null],
   );
   return { id: Number(r.rows[0].id), status: String(r.rows[0].status) };
 }
@@ -53,6 +54,22 @@ async function clearRequest(client, owner, installationId) {
   if (!r || r.requested_screen_id === null || r.requested_screen_id === undefined) return;
   await client.query(`UPDATE tv_installations SET requested_screen_id=NULL WHERE owner_id=$1 AND id=$2`, [owner, installationId]);
   await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 AND identity_mismatch_code='ENROLLMENT_NEEDS_APPROVAL'`, [owner, r.requested_screen_id]);
+}
+
+/**
+ * The installation's device key: «ok» when it matches the stored hash (or is recorded now, at first sight),
+ * otherwise «missing» / «invalid». A copied installation id without its key is never this installation.
+ */
+async function keyCheck(client, owner, iid, key) {
+  const k = normalizeDeviceKey(key);
+  const row = (await client.query(`SELECT id,device_key_hash FROM tv_installations WHERE owner_id=$1 AND install_id=$2`, [owner, iid])).rows[0];
+  if (!k) return "missing";
+  if (!row) return "ok"; // recorded with the new row
+  if (!row.device_key_hash) {
+    await client.query(`UPDATE tv_installations SET device_key_hash=$3 WHERE owner_id=$1 AND id=$2 AND device_key_hash IS NULL`, [owner, row.id, deviceKeyHash(k)]);
+    return "ok";
+  }
+  return deviceKeyMatches(String(row.device_key_hash), k) ? "ok" : "invalid";
 }
 
 async function bind(client, owner, screen, iid, now) {
@@ -71,10 +88,17 @@ async function unbind(client, owner, screenId, now, iid, code = "REASSIGNED", st
  * The setup-code exchange (inside the caller's transaction, after the code was used up for `screenId`).
  * Returns { state: VERIFIED | PENDING | LEGACY, action, bindingVersion, screenId }.
  */
-export async function enrollOnSetup(client, { owner, screenId, installId, version = null, now = Date.now() }) {
+export async function enrollOnSetup(client, { owner, screenId, installId, deviceKey = null, version = null, now = Date.now() }) {
   const s = await screenRow(client, owner, screenId, true);
   if (!s) return { state: "LEGACY", action: "LEGACY", bindingVersion: null, screenId: null };
   const iid = normalizeInstallId(installId);
+  if (iid) {
+    const kc = await keyCheck(client, owner, iid, deviceKey);
+    if (kc !== "ok") {
+      await recordMismatch(client, owner, s.id, kc === "invalid" ? "DEVICE_KEY_INVALID" : "DEVICE_KEY_MISSING", now);
+      return { state: "MISMATCH", action: kc === "invalid" ? "DEVICE_KEY_INVALID" : "DEVICE_KEY_MISSING", bindingVersion: null, screenId: Number(s.id) };
+    }
+  }
   const other = await boundScreen(client, owner, iid);
   const a = enrollmentAction({ screen: { id: Number(s.id), installId: s.install_id }, installId: iid, boundScreenId: other ? Number(other.id) : null });
   if (a.action === "LEGACY") {
@@ -83,7 +107,7 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
     return { state: "LEGACY", action: a.action, bindingVersion: null, screenId: Number(s.id) };
   }
   if (a.action === "PENDING") {
-    const row = await seen(client, owner, { iid, screen: s, version, now, code: a.code, via: "setup_code", force: true });
+    const row = await seen(client, owner, { iid, screen: s, version, now, code: a.code, via: "setup_code", force: true, key: deviceKey });
     if (row && other) {
       // Verified for another room: that binding and record stay as they are; the move is a request for staff.
       await client.query(`UPDATE tv_installations SET requested_screen_id=$3,status_code='MOVE_REQUESTED' WHERE owner_id=$1 AND id=$2`, [owner, row.id, s.id]);
@@ -95,7 +119,7 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
     return { state: "PENDING", action: a.action, bindingVersion: null, screenId: Number(s.id) };
   }
   if (a.action === "CONFIRM") {
-    const row = await seen(client, owner, { iid, screen: s, version, now, code: "", via: "setup_code", force: true });
+    const row = await seen(client, owner, { iid, screen: s, version, now, code: "", via: "setup_code", force: true, key: deviceKey });
     // Back in its own room: its record is this room's verified installation again (any earlier request is dropped,
     // with the «needs approval» notice it raised on the requested room).
     if (row) await clearRequest(client, owner, row.id);
@@ -110,7 +134,7 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
       [owner, other.id],
     )).rowCount;
     if (busy) {
-      const row = await seen(client, owner, { iid, screen: s, version, now, code: "MOVE_REQUESTED", via: "setup_code", force: true });
+      const row = await seen(client, owner, { iid, screen: s, version, now, code: "MOVE_REQUESTED", via: "setup_code", force: true, key: deviceKey });
       if (row) await client.query(`UPDATE tv_installations SET requested_screen_id=$3,status_code='MOVE_REQUESTED' WHERE owner_id=$1 AND id=$2`, [owner, row.id, s.id]);
       await recordMismatch(client, owner, s.id, "ENROLLMENT_NEEDS_APPROVAL", now);
       return { state: "PENDING", action: "PENDING", bindingVersion: null, screenId: Number(s.id) };
@@ -119,11 +143,11 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
   }
   const binding = await bind(client, owner, s, iid, now);
   await client.query(
-    `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,binding_version,app_version,enrolled_via,first_seen_at,last_seen_at,decided_at,decided_by)
-     VALUES($1,$2,$3,$4,'APPROVED',$5,$6,$7,'setup_code',$8,$8,$8,'setup_code')
+    `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,binding_version,app_version,enrolled_via,first_seen_at,last_seen_at,decided_at,decided_by,device_key_hash)
+     VALUES($1,$2,$3,$4,'APPROVED',$5,$6,$7,'setup_code',$8,$8,$8,'setup_code',$9)
      ON CONFLICT(owner_id,install_id) DO UPDATE SET tv_screen_id=EXCLUDED.tv_screen_id,room_id=EXCLUDED.room_id,status='APPROVED',status_code=EXCLUDED.status_code,
        binding_version=EXCLUDED.binding_version,app_version=COALESCE(EXCLUDED.app_version,tv_installations.app_version),enrolled_via='setup_code',last_seen_at=EXCLUDED.last_seen_at,decided_at=EXCLUDED.decided_at,decided_by='setup_code',requested_screen_id=NULL`,
-    [owner, iid, s.id, s.room_id, a.code, binding, version, now],
+    [owner, iid, s.id, s.room_id, a.code, binding, version, now, deviceKeyHash(normalizeDeviceKey(deviceKey))],
   );
   return { state: "VERIFIED", action: a.action, bindingVersion: binding, screenId: Number(s.id) };
 }
@@ -133,15 +157,24 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
  * Records the installation as seen, and a mismatch on the screen. Returns
  * { state, code, installId, binding (the screen's current binding version), screenId, roomCode }.
  */
-export async function checkIdentity(client, { owner, screenId, installId, binding, version = null, now = Date.now(), record = true }) {
+export async function checkIdentity(client, { owner, screenId, installId, binding, deviceKey = null, version = null, now = Date.now(), record = true }) {
   const s = await screenRow(client, owner, screenId);
   if (!s) return { state: "MISMATCH", code: "NO_SCREEN", installId: null, binding: null, screenId: null, roomCode: null };
   const iid = normalizeInstallId(installId);
+  if (iid) {
+    // The installation id is only a claim: the device key proves it (a copied id is a different client).
+    const kc = await keyCheck(client, owner, iid, deviceKey);
+    if (kc !== "ok") {
+      const code = kc === "invalid" ? "DEVICE_KEY_INVALID" : "DEVICE_KEY_MISSING";
+      if (record) await recordMismatch(client, owner, s.id, code, now);
+      return { state: "MISMATCH", code, installId: null, binding: Number(s.binding_version), screenId: Number(s.id), roomCode: String(s.room_code) };
+    }
+  }
   const other = await boundScreen(client, owner, iid);
   const st = identityState({ screen: { installId: s.install_id, binding: Number(s.binding_version) }, installId: iid, binding: normalizeBinding(binding), version, boundElsewhere: Boolean(other && Number(other.id) !== Number(s.id)) });
   if (record) {
     // (An installation using ANOTHER room's token is not «seen» in its own room: only the mismatch there is recorded.)
-    if (iid && st.code !== "WRONG_ROOM") await seen(client, owner, { iid, screen: s, version, now, code: st.code });
+    if (iid && st.code !== "WRONG_ROOM") await seen(client, owner, { iid, screen: s, version, now, code: st.code, key: deviceKey });
     if (st.state === "MISMATCH") await recordMismatch(client, owner, s.id, st.code, now);
   }
   return { ...st, installId: iid, binding: Number(s.binding_version), screenId: Number(s.id), roomCode: String(s.room_code) };
@@ -255,5 +288,13 @@ export async function identityRisks(pool, owner) {
       WHERE s.owner_id=$1 AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent' AND s.install_id IS NULL ORDER BY r.code`,
     [owner],
   )).rows.map((x) => String(x.code));
-  return { mismatch, pending, unbound };
+  // Rollout: every room whose TV should clear itself but has no verified installation (Corali TV ≤ 1.20 or not
+  // enrolled) — automatic clearing is not available there until 1.21 is installed and enrolled (rooms already in
+  // «unbound» are not repeated).
+  const notEnrolled = (await pool.query(
+    `SELECT r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
+      WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent' AND s.install_id IS NULL ORDER BY r.code`,
+    [owner],
+  )).rows.map((x) => String(x.code)).filter((c) => !unbound.includes(c));
+  return { mismatch, pending, unbound, notEnrolled };
 }

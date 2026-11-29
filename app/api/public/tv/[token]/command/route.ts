@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { agentReport } from "@/lib/tv-commands";
 import { screenRoom } from "@/lib/tv-messages";
-import { tvIdentity } from "@/lib/tv-privacy";
+import { deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
 import { mayUseScreen } from "../../../../../../scripts/tv-identity-core.mjs";
 
 const input = z.object({
@@ -37,7 +37,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     const room = await screenRoom(token);
     if (!room) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404, headers: noStore });
     // v206: another installation / an old client on an enrolled TV / a TV of another room changes no command or screen state.
-    const identity = await tvIdentity(room.ownerId, room.screenId, parsed.data.installId ?? null, parsed.data.bindingVersion ?? null, parsed.data.version ?? null);
+    const dh = deviceHeaders(request);
+    const identity = await tvIdentity(room.ownerId, room.screenId, dh.installId ?? parsed.data.installId ?? null, parsed.data.bindingVersion ?? null, parsed.data.version ?? null, dh.deviceKey);
     if (!mayUseScreen(identity)) return Response.json({ ok: false, error: "DEVICE_IDENTITY_MISMATCH" }, { status: 409, headers: noStore });
     const status = await agentReport(room.ownerId, room.roomId, parsed.data.id, parsed.data);
     if (!status) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404, headers: noStore });

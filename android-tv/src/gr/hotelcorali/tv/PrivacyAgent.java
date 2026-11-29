@@ -348,6 +348,7 @@ final class PrivacyAgent {
         try {
             URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/privacy");
             http = (HttpURLConnection) url.openConnection();
+            prefs.sign(http);
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
             http.setRequestMethod("POST");

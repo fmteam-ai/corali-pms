@@ -3107,3 +3107,21 @@ ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS binding_version BIGINT;
 ALTER TABLE tv_installations ADD COLUMN IF NOT EXISTS requested_screen_id BIGINT;
 -- v206 review: when the TV asked «authorize» for the current lease (a READY needs it).
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS authorized_at_ms BIGINT;
+-- v206 (security decision): TV-device credentials. The installation's device key (created by Corali TV ≥ 1.21 in
+-- its private storage, sent only in a request header) is kept as a SHA-256, fixed at first sight. Device sessions
+-- (24 h, HttpOnly cookie in the TV's own WebView) bind the welcome page and its actions to the room's verified
+-- installation and binding; a new binding invalidates them. Additive; v205 ignores both.
+ALTER TABLE tv_installations ADD COLUMN IF NOT EXISTS device_key_hash TEXT;
+CREATE TABLE IF NOT EXISTS tv_device_sessions (
+ id_hash TEXT PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ tv_screen_id BIGINT NOT NULL,
+ install_id TEXT NOT NULL,
+ binding_version BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ expires_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tv_device_sessions_screen_idx ON tv_device_sessions(owner_id, tv_screen_id, expires_at);
+-- Which verified installation made a guest request / assistant proposal (null: a TV without a verified installation).
+ALTER TABLE tv_requests ADD COLUMN IF NOT EXISTS install_id TEXT;
+ALTER TABLE tv_assistant_actions ADD COLUMN IF NOT EXISTS install_id TEXT;

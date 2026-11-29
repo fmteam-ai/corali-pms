@@ -1,3 +1,5 @@
+import { tvAccess } from "@/lib/tv-privacy";
+import { mayActAsTv } from "../../../../../../scripts/tv-device-auth.mjs";
 import { z } from "zod";
 import { allowAttempt } from "@/lib/request-limit";
 import { askTvAssistant, clearTvAssistant, decideTvAction, tvAssistantState } from "@/lib/tv-assistant";
@@ -15,6 +17,10 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   if (!valid(token)) return json({ ok: false, error: "NOT_FOUND" }, 404);
+  // v206: the room's conversation only for the room's verified TV (or a room without one).
+  const access = await tvAccess(token, request);
+  if (!access) return json({ ok: false, error: "NOT_FOUND" }, 404);
+  if (!mayActAsTv(access)) return json({ ok: false, error: "DEVICE_SESSION_REQUIRED" }, 401);
   const state = await tvAssistantState(token, new URL(request.url).searchParams.get("lang"));
   return state ? json({ ok: true, ...state }) : json({ ok: false, error: "NOT_FOUND" }, 404);
 }
@@ -23,6 +29,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   if (!valid(token)) return json({ ok: false, error: "NOT_FOUND" }, 404);
+  const access = await tvAccess(token, request);
+  if (!access) return json({ ok: false, error: "NOT_FOUND" }, 404);
+  if (!mayActAsTv(access)) return json({ ok: false, error: "DEVICE_SESSION_REQUIRED" }, 401);
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return json({ ok: false, error: "INVALID_INPUT" }, 400);
   try {
@@ -30,7 +39,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     if (!(await allowAttempt(`tv-assistant:${token}`, x.action === "ask" ? 15 : 30, 10 * 60_000, 10 * 60_000))) return json({ ok: false, error: "TOO_MANY" }, 429);
     if (x.action === "clear") return json({ ok: await clearTvAssistant(token) });
     if (x.action === "decide") { const r = await decideTvAction(token, x.id, x.confirm); return json(r, r.ok ? 200 : 400); }
-    const r = await askTvAssistant(token, x.question, x.lang);
+    const r = await askTvAssistant(token, x.question, x.lang, access.installId);
     return json(r, r.ok ? 200 : r.error === "NOT_FOUND" ? 404 : r.error === "FAILED" ? 503 : 400);
   } catch (e) {
     console.error("TV assistant route failed", e);

@@ -1,0 +1,12 @@
+import type { TvIdentity } from "./tv-identity.mjs";
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+export declare const DEVICE_SESSION_MS: number;
+export declare const DEVICE_COOKIE: string;
+export declare function normalizeDeviceKey(v: unknown): string | null;
+export declare function deviceKeyHash(key: string | null): string;
+export declare function deviceKeyMatches(storedHash: unknown, key: unknown): boolean;
+export declare function sessionFromCookie(header: unknown): string | null;
+export declare function createDeviceSession(client: Q, x: { owner: string; identity: TvIdentity | null; now?: number }): Promise<{ ok: boolean; session?: string; expiresAt?: number; error?: string }>;
+export type TvAccess = { mode: "legacy" | "device" | "guest"; ownerId: string; roomId: number; screenId: number; installId: string | null };
+export declare function deviceAccess(client: Q, x: { token: string; cookie: unknown; now?: number }): Promise<TvAccess | null>;
+export declare function mayActAsTv(a: TvAccess | null | undefined): boolean;

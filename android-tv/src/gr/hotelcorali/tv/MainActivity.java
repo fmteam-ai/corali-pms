@@ -187,6 +187,13 @@ public class MainActivity extends Activity {
         }
         WakeService.start(this);
         web.onResume();
+        // 1.21: the page's device session (after a reboot / restart / new binding); the page loads again once it is set.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (DeviceSession.ensure(MainActivity.this, false)) runOnUiThread(retry);
+            }
+        }, "corali-session").start();
         if (prefs.homePending()) {
             // 1.13: after a check-out clearing, back to the room's welcome home page (same link and settings).
             web.clearHistory();

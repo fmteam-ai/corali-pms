@@ -193,7 +193,7 @@ async function summarize(sc: Screen, a: TvAction): Promise<string | null> {
 export type AskResult = { ok: true; reply: string; action: { id: number; summary: string; status: string } | null; messages: TvChatMessage[]; spots: Spot[] } | { ok: false; error: "NOT_FOUND" | "NO_STAY" | "OFF" | "LIMIT" | "NO_AI" | "FAILED" };
 
 /** The guest asked something on the TV. */
-export async function askTvAssistant(token: string, question: string, langOverride?: string | null): Promise<AskResult> {
+export async function askTvAssistant(token: string, question: string, langOverride?: string | null, installId: string | null = null): Promise<AskResult> {
   const sc = await screenStay(token, langOverride);
   if (!sc) return { ok: false, error: "NOT_FOUND" };
   if (sc === "NO_STAY") return { ok: false, error: "NO_STAY" };
@@ -246,7 +246,7 @@ export async function askTvAssistant(token: string, question: string, langOverri
             results.push({ type: "tool_result", tool_use_id: block.id, is_error: true, content: actionId ? "Only one proposal per answer." : "Not possible: check the item id, quantity, and for appointments a date in the stay and a free time." });
             continue;
           }
-          actionId = Number((await db().query(`INSERT INTO tv_assistant_actions(owner_id,room_id,booking_id,payload_json,summary,created_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, [sc.ownerId, sc.roomId, sc.booking.id, JSON.stringify(parsed.data), summary, Date.now()])).rows[0].id);
+          actionId = Number((await db().query(`INSERT INTO tv_assistant_actions(owner_id,room_id,booking_id,payload_json,summary,created_at,install_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [sc.ownerId, sc.roomId, sc.booking.id, JSON.stringify(parsed.data), summary, Date.now(), installId])).rows[0].id);
           results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify({ shown_to_guest: summary, note: "A Confirm button is on the screen. Nothing happens until the guest presses it." }) });
         }
       }
