@@ -197,6 +197,11 @@ adb -s "$TV113_IP:5555" reboot
 | S6 | «Αποδέσμευση» of 113 in the test PMS | TV and phone both lose the room page; a new code re-enrolls the TV | |
 | S7 | Force-stop Corali TV; reboot the TV | welcome page comes back by itself; identity VERIFIED | |
 
+### B2 / B3 log (29/11/2026, evening)
+- Test booking CR-2026-9152D042 («Δοκιμή Επισκέπτης», 113, until 05/12).
+- Check-in was first refused with `ROOM_NOT_READY`: the new test rooms are created `dirty` with no housekeeping task, and the rule worked as designed. Both test rooms were set to `clean` directly in the **test** DB only (`UPDATE rooms … owner_id='hotel-corali-test'`).
+- **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). There is no override: a maintenance unlock is possible only with the room empty.
+
 ## B3. Checkout cycle. Run it TWICE (cycle 1 and cycle 2), test accounts only.
 
 | # | Step | Expected | C1 | C2 |
