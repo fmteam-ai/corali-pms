@@ -5,6 +5,14 @@
 > **Approval (29/11/2026):** the owner accepted this plan («Next priority: complete the isolated PMS v206 test environment»). Creating R1–R10 is approved. **Still needs separate authorization when we get there:** taking room 113 out of service in production, and switching TV 113 to the test PMS.
 > **Package:** `corali-pms-cpanel-v206-root.tar.gz`, SHA-256 `8cceb488a1068c77f8af34f629bca490dfd0988ec2df10eb2847e8319b2cfadc` (build «g», 23/23 flows, 580 tests). Since that build only docs have changed.
 
+### Upgrade of the test environment with the maintenance-unlock amendment (build «h», 29/11/2026)
+- Package `corali-pms-cpanel-v206-root.tar.gz`, SHA-256 `89e39db9779e9d332f97cb76b82cb23b50bf47406ae8f4b79665a96f527402a1`: release QA **23/23 PASS**, 581 tests. It **replaces** `8cceb488…`.
+- Install (root, WHM Terminal): extract into the new folder `/home/corali/release-v206h-test`, then:
+  ```bash
+  export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && cd /home/corali/release-v206h-test && sha256sum -c corali-pms-cpanel-v206-root.tar.gz.sha256 && bash INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+  ```
+  The installer keeps each root's `runtime.env` and backs up the test DB and the old roots under `apps-test` / `backups-test`. Production paths are never named.
+
 ### Progress log
 - **29/11/2026, R4–R6 and the installation done.**
   - cPanel created `corali_pmstest` as a NOLOGIN owner group. The login user is **`corali_ustest`**, a member of `corali_pmstest` only, with no access to production `corali_pms`. Its password was set by root with `\password`.
