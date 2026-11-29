@@ -16,7 +16,9 @@
     - **production files, roots, backups and crontab unchanged**; no cron jobs.
   - The WARN on sandbox providers is expected: the test environment has no integrations.
   - **R7 / R8** registered in cPanel **Application Manager** (Passenger): `corali-pms-test` and `corali-booking-test`. Live health: `corali-pms v206` and `corali-booking v206`.
-  - **Next:** test owner account (`scripts/create-admin.sh` in the test root), 2FA, rooms 113 and T999, test booking.
+  - Test owner `testowner` created with `scripts/create-admin.sh` and a new password; sign-in works. **2FA skipped by the owner** for the test environment (test data only); to enable at the end or when the test environment is deleted.
+  - Rooms **113** and **T999** created (type `test`).
+  - **Next, needs separate authorization:** room 113 out of service in production, and TV 113 switched to the test PMS (B1, starting with the restoration drill).
 - **29/11/2026, R1–R3 done.**
   - Subdomains `pms-test` and `booking-test` created in cPanel, with default document roots outside the app roots.
   - Cloudflare A records added: proxied, same origin as production.
