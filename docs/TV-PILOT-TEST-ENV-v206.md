@@ -5,6 +5,14 @@
 > **Approval (29/11/2026):** the owner accepted this plan («Next priority: complete the isolated PMS v206 test environment»). Creating R1–R10 is approved. **Still needs separate authorization when we get there:** taking room 113 out of service in production, and switching TV 113 to the test PMS.
 > **Package:** `corali-pms-cpanel-v206-root.tar.gz`, SHA-256 `8cceb488a1068c77f8af34f629bca490dfd0988ec2df10eb2847e8319b2cfadc` (build «g», 23/23 flows, 580 tests). Since that build only docs have changed.
 
+### Progress log
+- **29/11/2026, R1–R3 done.**
+  - Subdomains `pms-test` and `booking-test` created in cPanel, with default document roots outside the app roots.
+  - Cloudflare A records added: proxied, same origin as production.
+  - Let's Encrypt certificates issued by HTTP validation. The records were set to DNS-only for the issue, because Cloudflare's HTTPS redirect otherwise met the self-signed origin (526); they are proxied again.
+  - `https://pms-test.hotelcorali.gr` answers through Cloudflare with no 526.
+  - Production domains untouched; their Let's Encrypt certificates show «expire soon», with auto-renewal expected.
+
 ## 1. Goal and principles
 
 - Install a **completely separate** PMS v206 (PMS and booking roles) on the same cPanel account:
