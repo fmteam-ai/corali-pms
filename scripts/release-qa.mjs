@@ -697,7 +697,7 @@ try {
       must(auth.allowed === true, `authorize: ${JSON.stringify(auth)}`);
       const report = { jobId: job, leaseToken: task.leaseToken, installId: iidA, bindingVersion: 1, adb: "PASS", baseline: true, baselineBinding: { installId: iidA, bindingVersion: 1, screenId: sid, room: "QA22" },
         results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true, accounts: 0, profiles: 0, bluetooth: 0, welcome: true,
-        protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lockNow: "s3a1h1p3g0e0", lockBase: "s3a1h1p3g0e0", apps: "SAME" } };
+        protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lockNow: "s3a1h1p3g0e0", lockBase: "s3a1h1p3g0e0", apps: "SAME", protectedGuestApps: 0 } };
       const rep = await reportAgentJob(client, { owner, roomId: rid, data: report, identity: id, policy: "NONE" });
       const row = (await q(`SELECT status,checks,ready_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
       const v = privacyJobVerdict({ status: row.status, checks: row.checks, readyAt: Number(row.ready_at_ms) });

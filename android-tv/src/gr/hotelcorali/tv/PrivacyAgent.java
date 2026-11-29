@@ -71,6 +71,8 @@ final class PrivacyAgent {
         if (bt == null) return "✗ " + Prefs.t("Το Bluetooth δεν διαβάστηκε — ανοίξτε το Bluetooth της TV και δοκιμάστε ξανά", "Bluetooth could not be read — turn the TV's Bluetooth on and try again");
         if (all.status != SelfAdbProbe.Status.PASS) return "✗ ADB: " + all.status;
         String lock = lockState(c);
+        // The baseline is the state the next guest gets: the settings must be locked (Lock in PMS → Corali TV).
+        if (lock == null || !MenuLock.locked(lock)) return "✗ " + Prefs.t("Κλειδώστε πρώτα τις ρυθμίσεις της TV (Lock στο PMS → Corali TV) και δοκιμάστε ξανά", "Lock the TV's settings first (Lock in PMS → Corali TV) and try again");
         String net = network(c);
         List<String> pk = PrivacyParse.packages(third.detail);
         try {
@@ -170,7 +172,13 @@ final class PrivacyAgent {
         report.put("guestAppsRead", thirdRead.status == SelfAdbProbe.Status.PASS);
         List<String> third = PrivacyParse.packages(thirdRead.status == SelfAdbProbe.Status.PASS ? thirdRead.detail : "");
         List<String> guest = new ArrayList<String>();
-        for (String p : PrivacyParse.minus(third, strings(base.optJSONArray("packages")))) if (!APPS.contains(p) && !SelfAdbProbe.protectedPackage(p)) guest.add(p);
+        // A guest-installed app with a protected-prefix name (e.g. com.google.* / com.xiaomi.* from the store) is never
+        // cleared automatically, but it is COUNTED: it may hold the guest's sign-in, so the room waits for staff.
+        int protectedGuest = 0;
+        for (String p : PrivacyParse.minus(third, strings(base.optJSONArray("packages")))) {
+            if (APPS.contains(p)) continue;
+            if (SelfAdbProbe.protectedPackage(p)) protectedGuest++; else guest.add(p);
+        }
         JSONArray guestApps = new JSONArray();
         for (String p : guest) guestApps.put(new JSONObject().put("package", p).put("status", PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED"));
         report.put("guestApps", guestApps);
@@ -224,8 +232,9 @@ final class PrivacyAgent {
         if (after.status != SelfAdbProbe.Status.PASS || baseApps == null) prot.put("apps", "UNKNOWN");
         else {
             List<String> now = protectedApps(PrivacyParse.packages(after.detail)), was = strings(baseApps);
-            prot.put("apps", PrivacyParse.minus(was, now).isEmpty() ? "SAME" : "CHANGED").put("protectedAdded", PrivacyParse.minus(now, was).size());
+            prot.put("apps", PrivacyParse.minus(was, now).isEmpty() ? "SAME" : "CHANGED");
         }
+        if (thirdRead.status == SelfAdbProbe.Status.PASS) prot.put("protectedGuestApps", protectedGuest);
         report.put("protected", prot);
 
         // 8. Back to the room's welcome home page (its set-up and settings unchanged).
@@ -306,7 +315,8 @@ final class PrivacyAgent {
         List<String> out = new ArrayList<String>();
         try {
             BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
-            if (a == null || !a.isEnabled()) return null;
+            if (a == null) return out; // no Bluetooth hardware at all: there can be no pairing (read-empty)
+            if (!a.isEnabled()) return null; // off: Android then lists nothing even when pairings exist (unknown)
             Set<BluetoothDevice> set = a.getBondedDevices();
             if (set == null) return null;
             for (BluetoothDevice d : set) out.add(PrivacyParse.sha("bt|" + d.getAddress()));

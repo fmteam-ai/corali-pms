@@ -37,6 +37,19 @@ final class MenuLock {
         return "g" + global(c, "hotel_menu_key_lock") + "e" + global(c, "hotel_enable");
     }
 
+    /**
+     * 1.21: LOCKED as the PMS derives it (scripts/tv-command-core.mjs menuLockState): Settings disabled and the Play
+     * Store disabled (or absent). raw = read() / readFull() ("s<n>a<n>h<n>p<n>…").
+     */
+    static boolean locked(String raw) {
+        if (raw == null || raw.length() < 8 || raw.charAt(0) != 's') return false;
+        char st = raw.charAt(1);
+        int p = raw.indexOf('p');
+        char ps = p > 0 && p + 1 < raw.length() ? raw.charAt(p + 1) : 'x';
+        return off(st) && (ps == 'x' || off(ps));
+    }
+    private static boolean off(char v) { return v == '2' || v == '3' || v == '4'; }
+
     /** read() + flags(): what a Lock / Unlock command reports back. */
     static String readFull(Context c) { return read(c) + flags(c); }
 

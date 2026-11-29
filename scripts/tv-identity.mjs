@@ -19,7 +19,10 @@ const boundScreen = async (client, owner, iid) => (iid ? (await client.query(`SE
 
 async function recordMismatch(client, owner, screenId, code, now) {
   await client.query(
-    `UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code=$4,identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2`,
+    // Counted at most once a minute for the same cause (a client checking every 20 s is one incident, not three a minute).
+    // A clearing whose identity changed stays the recorded cause until staff acknowledge it (never replaced silently).
+    `UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code=CASE WHEN identity_mismatch_at IS NOT NULL AND identity_mismatch_code='CLEARING_IDENTITY_CHANGED' THEN identity_mismatch_code ELSE $4 END,identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2
+       AND (identity_mismatch_at IS NULL OR identity_mismatch_code<>$4 OR identity_mismatch_at<$3::bigint-60000)`,
     [owner, screenId, now, String(code).slice(0, 40)],
   );
 }
@@ -28,10 +31,12 @@ async function recordMismatch(client, owner, screenId, code, now) {
 async function seen(client, owner, { iid, screen, version, now, code, via = "heartbeat", force = false }) {
   const known = (await client.query(`SELECT id,status FROM tv_installations WHERE owner_id=$1 AND install_id=$2`, [owner, iid])).rows[0];
   if (known) {
-    await client.query(`UPDATE tv_installations SET last_seen_at=$3,app_version=COALESCE($4,app_version) WHERE owner_id=$1 AND id=$2`, [owner, known.id, now, version]);
+    // At most one write per installation per minute (the TV checks every 20 seconds).
+    await client.query(`UPDATE tv_installations SET last_seen_at=$3,app_version=COALESCE($4,app_version) WHERE owner_id=$1 AND id=$2 AND (last_seen_at<$3::bigint-60000 OR app_version IS DISTINCT FROM COALESCE($4,app_version))`, [owner, known.id, now, version]);
     return { id: Number(known.id), status: String(known.status) };
   }
-  const pending = Number((await client.query(`SELECT count(*)::int AS n FROM tv_installations WHERE owner_id=$1 AND tv_screen_id=$2 AND status='PENDING'`, [owner, screen.id])).rows[0].n);
+  // Pending or rejected ones seen only in checks count (a rejected one cannot be replaced by a new random id forever).
+  const pending = Number((await client.query(`SELECT count(*)::int AS n FROM tv_installations WHERE owner_id=$1 AND tv_screen_id=$2 AND (status='PENDING' OR (status='REJECTED' AND enrolled_via='heartbeat'))`, [owner, screen.id])).rows[0].n);
   // The cap is for installations only seen in checks; one with a staff setup code is always recorded.
   if (pending >= MAX_PENDING_PER_SCREEN && !force) return null;
   const r = await client.query(
@@ -97,7 +102,21 @@ export async function enrollOnSetup(client, { owner, screenId, installId, versio
     if (row) await client.query(`UPDATE tv_installations SET status='APPROVED',status_code='',tv_screen_id=$3,room_id=$4,requested_screen_id=NULL WHERE owner_id=$1 AND id=$2`, [owner, row.id, s.id, s.room_id]);
     return { state: "VERIFIED", action: a.action, bindingVersion: Number(s.binding_version), screenId: Number(s.id) };
   }
-  if (a.action === "REASSIGN") await unbind(client, owner, Number(other.id), now, iid);
+  if (a.action === "REASSIGN") {
+    // The source room has a guest or a clearing waiting: never left without its TV by a code alone — staff decide.
+    const busy = (await client.query(
+      `SELECT 1 FROM tv_screens s WHERE s.owner_id=$1 AND s.id=$2 AND (EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in')
+         OR EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=s.owner_id AND j.tv_screen_id=s.id AND j.status IN ('QUEUED','RUNNING','RETRY_PENDING','NEEDS_STAFF') AND j.staff_checked_at_ms IS NULL))`,
+      [owner, other.id],
+    )).rowCount;
+    if (busy) {
+      const row = await seen(client, owner, { iid, screen: s, version, now, code: "MOVE_REQUESTED", via: "setup_code", force: true });
+      if (row) await client.query(`UPDATE tv_installations SET requested_screen_id=$3,status_code='MOVE_REQUESTED' WHERE owner_id=$1 AND id=$2`, [owner, row.id, s.id]);
+      await recordMismatch(client, owner, s.id, "ENROLLMENT_NEEDS_APPROVAL", now);
+      return { state: "PENDING", action: "PENDING", bindingVersion: null, screenId: Number(s.id) };
+    }
+    await unbind(client, owner, Number(other.id), now, iid);
+  }
   const binding = await bind(client, owner, s, iid, now);
   await client.query(
     `INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,status_code,binding_version,app_version,enrolled_via,first_seen_at,last_seen_at,decided_at,decided_by)
@@ -147,7 +166,7 @@ export async function approveInstallation(client, { owner, installationId, staff
   const other = await boundScreen(client, owner, row.install_id);
   if (other && Number(other.id) !== Number(s.id)) await unbind(client, owner, Number(other.id), now, row.install_id);
   const binding = s.install_id === row.install_id ? Number(s.binding_version) : await bind(client, owner, s, row.install_id, now);
-  await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2`, [owner, s.id]);
+  await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 AND identity_mismatch_code IN ('ENROLLMENT_NEEDS_APPROVAL','OTHER_INSTALLATION','WRONG_ROOM','LEGACY_CLIENT_ON_ENROLLED_TV','INSTALL_ID_MISSING')`, [owner, s.id]);
   await client.query(`UPDATE tv_installations SET status='APPROVED',status_code='',tv_screen_id=$6,room_id=$7,requested_screen_id=NULL,binding_version=$3,enrolled_via='staff_approval',decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND id=$2`, [owner, row.id, binding, now, staffId, s.id, s.room_id]);
   return { ok: true, bindingVersion: binding, screenId: Number(s.id) };
 }
@@ -163,7 +182,7 @@ export async function rejectInstallation(client, { owner, installationId, staffI
   else if (row && row.status === "PENDING") await client.query(`UPDATE tv_installations SET status='REJECTED',decided_at=$3,decided_by=$4 WHERE owner_id=$1 AND id=$2`, [owner, installationId, now, staffId]);
   const r = { rows: move ? [{ tv_screen_id: row.requested_screen_id }] : row && row.status === "PENDING" ? [{ tv_screen_id: row.tv_screen_id }] : [] };
   if (!r.rows[0]) return { ok: false, error: "NOT_PENDING" };
-  await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2`, [owner, r.rows[0].tv_screen_id]);
+  await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 AND identity_mismatch_code IN ('ENROLLMENT_NEEDS_APPROVAL','OTHER_INSTALLATION','WRONG_ROOM','LEGACY_CLIENT_ON_ENROLLED_TV','INSTALL_ID_MISSING')`, [owner, r.rows[0].tv_screen_id]);
   return { ok: true };
 }
 

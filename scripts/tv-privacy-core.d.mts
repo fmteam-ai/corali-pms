@@ -25,4 +25,4 @@ export declare const AGENT_JOB_STATUSES: readonly string[];
 export declare const STAFF_RECHECK_MS: number;
 export declare function agentRetryDelayMs(attempt: number): number;
 export type AgentChecks = { adb: string; baseline: boolean; apps: { package: string; status: string }[]; guestApps: { package: string; status: string }[]; cache: boolean; accounts: number | null; profiles: number | null; profilesRemoved: number; bluetooth: number | null; welcome: boolean; evidence?: number; identity?: string; baselineState?: string; accountsState?: string; profilesState?: string; bluetoothState?: string; protected?: Record<string, string | number | null> };
-export declare function agentOutcome(report: unknown, options?: { v2?: boolean; identity?: string; policy?: string }): { status: string; code: string; pending: string[]; checks: AgentChecks };
+export declare function agentOutcome(report: unknown, options?: { v2?: boolean; identity?: string; policy?: string; lockState?: string }): { status: string; code: string; pending: string[]; checks: AgentChecks };

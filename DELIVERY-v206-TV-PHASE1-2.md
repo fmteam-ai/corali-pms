@@ -149,13 +149,15 @@ Excluded as instructed: power-outage tests, LPS / standby, Device Owner and fact
 
 ## 7. Security and backward-compatibility review
 
-**Two independent review rounds by separate agents, code only, no P1.**
+**Three independent review rounds by separate agents, code only, no P1.**
 - Round 1: six P2 findings, all fixed and tested. Mismatching command results; move requests; staff-code enrollment capped; staff release of a binding plus the TV showing its id; fragile protected-settings comparison; a rollout warning for rooms that cannot clear.
 - Round 2: no P2. Its P3 findings are fixed or documented in `QA-v206.md`.
+- Round 3 (full v205 → v206): six P2 findings; five fixed and tested (protected-prefix guest apps, READY requires LOCKED, no-Bluetooth-hardware TVs, server baseline check before clearing, behaviour tests), one documented as a limitation needing your decision (guest web pages, above). P3 findings fixed or documented.
 
 **Authentication** is still the screen token. The installation id is an identifier, not a secret, and is not stored as one.
 - Only the verified installation, holding the current binding, can claim a run. The claim is re-checked in SQL, `authorize` and the report re-read the binding inside the transaction, and READY requires an `authorize` on the same lease.
-- A mismatch gets no command, policy, screen-state update or clearing, and its command results are refused (409).
+- A mismatch gets no command, policy, heartbeat screen-state update or clearing, and its command results are refused (409).
+- **Limitation (not identity-checked, unchanged since v205):** the guest web pages of the TV link (`/tv/<token>` and its `seen`, `request`, `cancel`, `instay`, `assistant`, `message-image` calls). Whoever has the link sees the welcome page, including the room's Wi-Fi password as before. They can also mark a reception message as read and keep «last seen» fresh. These pages never clear anything, send commands or affect READY. Closing this needs the app to pass its id to the page (a future change, needs your decision).
 - Nothing is revoked or deleted automatically.
 - Account names and Bluetooth addresses never leave the TV (hashes and counts only).
 
@@ -167,7 +169,7 @@ Excluded as instructed: power-outage tests, LPS / standby, Device Owner and fact
 
 - **HORIZON 112 loses automatic clearing after deploy** until it runs 1.21, is enrolled and has a new baseline. Staff settle its departures with «Ελέγχθηκε». The PMS shows a warning: «… ΔΕΝ μπορεί να εκτελεστεί». Recommended order: install the 1.21 APK, enroll, save the baseline, then deploy v206 (or accept the manual period).
 - **Wi-Fi is checked by network kind plus IPv4 gateway**, not by Wi-Fi name: Android 10+ hides the name from the app. A TV with no IPv4 gateway can never be READY.
-- **Stricter rules mean more NEEDS_STAFF early on.** Bluetooth must be on for the baseline and checks. The settings lock must be in the same state as when the baseline was saved, so save the baseline in the TV's normal locked state.
+- **Stricter rules mean more NEEDS_STAFF early on.** Bluetooth must be on (a TV without Bluetooth hardware is fine). The settings must be **locked** both to save the baseline and for READY. A guest-installed app with a protected name (e.g. a store `com.google.*` app) is never cleared automatically → NEEDS_STAFF until staff remove it.
 - **Local clearing is not a provider-side sign-out.** The guest notice asks guests to sign out themselves. Removing Google accounts, Android profiles and Bluetooth pairings is left to staff (not automated, as instructed).
 - **Still unverified on real devices:**
   - whether `pm clear` really signs the guest out locally in each app on Xiaomi;

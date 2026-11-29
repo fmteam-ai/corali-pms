@@ -62,9 +62,9 @@ const goodReport = (job: number, lease: string, id: { installId: string | null; 
   jobId: job, leaseToken: lease, installId: id.installId, bindingVersion: id.binding, adb: "PASS", baseline: true, baselineState: "VALID", // (the server recomputes it)
   baselineBinding: { installId: id.installId, bindingVersion: id.binding, screenId: id.screenId, room: id.roomCode },
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
-  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME" },
+  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME", protectedGuestApps: 0 },
 });
-const v2Ready = () => { const out = agentOutcome(goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" }), { v2: true, identity: "VERIFIED", policy: "NONE" }); assert.equal(out.status, "READY", JSON.stringify(out)); return { ...out.checks, pending: out.pending }; };
+const v2Ready = () => { const out = agentOutcome(goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" }), { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" }); assert.equal(out.status, "READY", JSON.stringify(out)); return { ...out.checks, pending: out.pending }; };
 
 test("1. enrollment: a staff setup code enrolls the installation (binding 1), the TV is VERIFIED and may clear", async () => {
   const { pool, query } = await fresh();
@@ -151,9 +151,10 @@ test("5. reassignment: a staff code of an empty room moves the installation ther
   const { pool, query } = await fresh();
   const a = await room(query, "A1"), b = await room(query, "B1");
   await enroll(pool, a.screen, A);
-  const { job } = await checkout(query, a, "PA");
+  // (Room A is empty and has no clearing waiting — otherwise the move is a request for staff, see «full review».)
   const e = await enroll(pool, b.screen, A);
   assert.deepEqual([e.state, e.action, e.bindingVersion], ["VERIFIED", "REASSIGN", 1]);
+  const { job } = await checkout(query, a, "PA");
   const sa = (await query(`SELECT install_id,binding_version,token FROM tv_screens WHERE id=$1`, [a.screen])).rows[0];
   assert.deepEqual([sa.install_id, Number(sa.binding_version)], [null, 2], "room A: no verified TV, binding changed (old baselines invalid)");
   assert.ok(sa.token, "the token of room A is not revoked");
@@ -227,7 +228,7 @@ test("7. protected packages: one list for inventory, guest-app detection and cle
 test("8. hotel account preservation: the hotel's Google account missing or unconfirmed is never READY — staff check", () => {
   const base = goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" });
   for (const [hotelAccount, code] of [["MISSING", "HOTEL_ACCOUNT_MISSING"], ["UNKNOWN", "HOTEL_ACCOUNT_UNKNOWN"], [undefined, "HOTEL_ACCOUNT_UNKNOWN"]] as const) {
-    const out = agentOutcome({ ...base, protected: { ...base.protected, hotelAccount } }, { v2: true, identity: "VERIFIED", policy: "NONE" });
+    const out = agentOutcome({ ...base, protected: { ...base.protected, hotelAccount } }, { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" });
     assert.deepEqual([out.status, out.code], ["NEEDS_STAFF", code], String(hotelAccount));
     assert.ok(readyEvidenceGaps(out.checks).includes("HOTEL_ACCOUNT"));
   }
@@ -239,7 +240,7 @@ test("8. hotel account preservation: the hotel's Google account missing or uncon
 
 test("9. Bluetooth unreadable = UNKNOWN (not 0): never READY; read-empty / read-with-entries / unreadable are told apart", () => {
   const base = goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" });
-  const opts = { v2: true, identity: "VERIFIED", policy: "NONE" } as const;
+  const opts = { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" } as const;
   const unknown = agentOutcome({ ...base, bluetooth: undefined }, opts);
   assert.deepEqual([unknown.status, unknown.code, unknown.checks.bluetoothState], ["NEEDS_STAFF", "BLUETOOTH_UNKNOWN", "UNKNOWN"]);
   const entries = agentOutcome({ ...base, bluetooth: 1 }, opts);
@@ -249,13 +250,13 @@ test("9. Bluetooth unreadable = UNKNOWN (not 0): never READY; read-empty / read-
   assert.ok(readyEvidenceGaps(forged).includes("UNKNOWN_OR_ENTRIES"), "a stored UNKNOWN can never pass as READY");
   // The app reports «unknown» for no adapter / Bluetooth off / no permission (Android lists nothing then).
   const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
-  assert.match(agent, /if \(a == null \|\| !a\.isEnabled\(\)\) return null;/);
+  assert.match(agent, /if \(!a\.isEnabled\(\)\) return null;/);
   assert.match(agent, /if \(bt != null\) report\.put\("bluetooth"/);
 });
 
 test("10. accounts / profiles unreadable = UNKNOWN: never READY; v1 history keeps the v205 rule (RETRY_PENDING)", () => {
   const base = goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" });
-  const opts = { v2: true, identity: "VERIFIED", policy: "NONE" } as const;
+  const opts = { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" } as const;
   const a = agentOutcome({ ...base, accounts: null }, opts);
   assert.deepEqual([a.status, a.checks.accountsState], ["NEEDS_STAFF", "UNKNOWN"]);
   assert.ok(a.pending.includes("ACCOUNTS_UNKNOWN"));
@@ -291,7 +292,7 @@ test("11. success evidence: claim → authorize → report by the verified insta
 
 test("12. incomplete or contradictory evidence is never READY (baseline of another binding / room / installation, changed settings, unread guest apps, forged identity)", async () => {
   const base = goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" });
-  const opts = { v2: true, identity: "VERIFIED", policy: "NONE" } as const;
+  const opts = { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" } as const;
   for (const [patch, code] of [
     [{ protected: { ...base.protected, network: "CHANGED" } }, "PROTECTED_SETTINGS"],
     [{ protected: { ...base.protected, lock: "UNKNOWN" } }, "PROTECTED_SETTINGS"],
@@ -506,11 +507,12 @@ test("review: a READY needs the «authorize» of the same lease, the TV-reported
   const id = await ident(pool, r.screen, A, 1);
   const c = await pool.connect();
   try {
-    // Without the bb= report the baseline is not accepted.
+    // Without the bb= report the server refuses BEFORE anything is cleared (its own baseline check at authorize).
     let t = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
-    await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: t.leaseToken }, identity: id });
-    assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(job, t.leaseToken, id), identity: id }), { ok: true, status: "NEEDS_STAFF" });
-    assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].error_code, "BASELINE_OUTDATED");
+    assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: t.leaseToken }, identity: id }), { allowed: false, error: "BASELINE_OUTDATED" });
+    const held = (await query(`SELECT status,error_code,checks FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
+    assert.deepEqual([held.status, held.error_code, (held.checks as Row).pending], ["NEEDS_STAFF", "BASELINE_OUTDATED", ["BASELINE_BINDING"]]);
+    assert.equal((await query(`SELECT identity_mismatch_at FROM tv_screens WHERE id=$1`, [r.screen])).rows[0].identity_mismatch_at, null, "not an identity incident");
     await baselineSeen(query, r.screen);
     // No «authorize» in this lease (a new claim clears the earlier one) → never READY.
     await query(`UPDATE tv_privacy_jobs SET next_retry_ms=0 WHERE id=$1`, [job]);
@@ -584,7 +586,7 @@ test("review: command results and queued unlocks respect identity and occupancy;
   const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
   assert.match(agent, /report\.put\("adb", "REFUSED_IDENTITY"\);/);
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Prefs.java", "utf8"), /private static final Object ID_LOCK/);
-  assert.equal(agentOutcome({ adb: "REFUSED_IDENTITY" }, { v2: true, identity: "VERIFIED" }).status, "RETRY_PENDING");
+  assert.equal(agentOutcome({ adb: "REFUSED_IDENTITY" }, { v2: true, identity: "VERIFIED" }).status, "NEEDS_STAFF");
 });
 
 test("review 2: a superseded installation's or a confirmed one's open move request is dropped with its notice", async () => {
@@ -606,4 +608,69 @@ test("review 2: a superseded installation's or a confirmed one's open move reque
   const ra = (await query(`SELECT status,requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0];
   assert.deepEqual([ra.status, ra.requested_screen_id], ["SUPERSEDED", null]);
   assert.equal((await identityOverview(pool, o)).installations.some((i) => i.requestedRoom), false);
+});
+
+test("full review: protected-prefix guest apps, unlocked settings, no Bluetooth hardware, a pre-v206 run and the unlock delivery rule", async () => {
+  const base = goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" });
+  const opts = { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" } as const;
+  // A guest installed com.google.* / com.xiaomi.* from the store: never cleared automatically, never READY.
+  for (const n of [1, undefined]) {
+    const out = agentOutcome({ ...base, protected: { ...base.protected, protectedGuestApps: n } }, opts);
+    assert.deepEqual([out.status, out.pending.includes("PROTECTED_GUEST_APP")], ["NEEDS_STAFF", true], String(n));
+  }
+  // The settings must be LOCKED for the next guest — the same unlocked state as the baseline is not enough.
+  for (const ls of ["UNLOCKED", "PARTIAL", "UNKNOWN", undefined]) assert.ok(agentOutcome(base, { ...opts, lockState: ls as never }).pending.includes("SETTINGS_NOT_LOCKED"), String(ls));
+  for (const mutate of [(c: Row) => { (c.protected as Row).lockState = "UNLOCKED"; }, (c: Row) => { (c.protected as Row).protectedGuestApps = 2; }]) {
+    const c = JSON.parse(JSON.stringify(v2Ready())); mutate(c);
+    assert.equal(privacyJobVerdict({ status: "READY", checks: c, readyAt: 1 }).code, "READY_UNCONFIRMED");
+  }
+  // The TV refused the run (not its installation / binding / room) → an identity reason, not «ADB».
+  const ref = agentOutcome({ adb: "REFUSED_IDENTITY" }, opts);
+  assert.deepEqual([ref.status, ref.code, ref.pending], ["NEEDS_STAFF", "DEVICE_IDENTITY_MISMATCH", ["IDENTITY"]]);
+  // Android: no adapter = read-empty, Bluetooth off = unknown; the baseline needs the settings locked.
+  const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
+  assert.match(agent, /if \(a == null\) return out;/);
+  assert.match(agent, /if \(!a\.isEnabled\(\)\) return null;/);
+  assert.match(agent, /if \(lock == null \|\| !MenuLock\.locked\(lock\)\) return/);
+  assert.match(agent, /if \(SelfAdbProbe\.protectedPackage\(p\)\) protectedGuest\+\+; else guest\.add\(p\);/);
+  // A run handed out by v205 to a 1.20 TV (no installation on the job), reported after the update: held, no alert.
+  const { pool, query } = await fresh();
+  const r = await room(query);
+  const { job } = await checkout(query, r);
+  const lease = "b".repeat(64);
+  const crypto = await import("node:crypto");
+  await query(`UPDATE tv_privacy_jobs SET status='RUNNING',claim_hash=$2,lease_until_ms=$3 WHERE id=$1`, [job, crypto.createHash("sha256").update(lease).digest("hex"), Date.now() + 60_000]);
+  const legacy = await ident(pool, r.screen, null, null, 21);
+  const c = await pool.connect();
+  try { assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: { ...goodReport(job, lease, legacy) }, identity: legacy }), { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }); } finally { c.release(); }
+  assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].error_code, "LEGACY_RUN");
+  assert.equal((await query(`SELECT identity_mismatch_at FROM tv_screens WHERE id=$1`, [r.screen])).rows[0].identity_mismatch_at, null);
+  // The delivery rule for a queued unlock, run on the real schema (the exact SQL of lib/tv-commands.ts deliver()).
+  const sql = /`(UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED'[\s\S]*?)`/.exec(readFileSync("lib/tv-commands.ts", "utf8"))![1];
+  const now = Date.now();
+  const cmd = async (command: string) => Number((await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at) VALUES($1,$2,$3,'PENDING',$4,$5) RETURNING id`, [o, r.id, command, now, now + 300_000])).rows[0].id);
+  const u1 = await cmd("MENU_UNLOCK"), l1 = await cmd("MENU_LOCK");
+  await query(sql, [o, r.id, now]);
+  assert.equal((await query(`SELECT status FROM tv_screen_commands WHERE id=$1`, [u1])).rows[0].status, "PENDING", "empty room: delivered as before");
+  await booking(query, r.id, "IN", "checked_in", { inAt: now });
+  await query(sql, [o, r.id, now]);
+  const rows = (await query(`SELECT id,status,error FROM tv_screen_commands WHERE id IN ($1,$2) ORDER BY id`, [u1, l1])).rows;
+  assert.deepEqual(rows.map((x) => [x.status, x.error]), [["FAILED", "ROOM_OCCUPIED"], ["PENDING", ""]], "only the unlock, only with a guest in");
+});
+
+test("full review: reassignment from a room with a guest or a waiting clearing is a move request; approve / reject keep an unrelated clearing alert", async () => {
+  const { pool, query } = await fresh();
+  const a = await room(query, "A1"), b = await room(query, "B1");
+  await enroll(pool, a.screen, A);
+  await checkout(query, a, "PA"); // room A has a clearing waiting
+  const e = await enroll(pool, b.screen, A);
+  assert.equal(e.state, "PENDING", "not moved by a code alone");
+  assert.equal((await query(`SELECT install_id FROM tv_screens WHERE id=$1`, [a.screen])).rows[0].install_id, A);
+  assert.equal(Number((await query(`SELECT requested_screen_id FROM tv_installations WHERE install_id=$1`, [A])).rows[0].requested_screen_id), b.screen);
+  // A clearing-identity alert on room A is not closed by a decision about another installation.
+  await query(`UPDATE tv_screens SET identity_mismatch_at=$2,identity_mismatch_code='CLEARING_IDENTITY_CHANGED' WHERE id=$1`, [a.screen, Date.now()]);
+  await enroll(pool, a.screen, C);
+  const cid = Number((await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [C])).rows[0].id);
+  assert.equal((await rejectInstallation(pool, { owner: o, installationId: cid, staffId: "1" })).ok, true);
+  assert.equal((await query(`SELECT identity_mismatch_code FROM tv_screens WHERE id=$1`, [a.screen])).rows[0].identity_mismatch_code, "CLEARING_IDENTITY_CHANGED");
 });

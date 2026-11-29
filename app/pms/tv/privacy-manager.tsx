@@ -13,7 +13,10 @@ type Room = { room_id: number; room_code: string; enabled: boolean; executor: st
 type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
 type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
 /** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
-const proven = (j: PrivacyJob) => privacyJobVerdict({ status: j.status, checks: j.checks, readyAt: j.ready_at_ms, staffCheckedAt: j.staff_checked_at_ms }).state === "done";
+const verdictOf = (j: PrivacyJob) => privacyJobVerdict({ status: j.status, checks: j.checks, readyAt: j.ready_at_ms, staffCheckedAt: j.staff_checked_at_ms });
+const proven = (j: PrivacyJob) => verdictOf(j).state === "done";
+/** Proven automatically by the TV (READY with complete evidence), not settled by a manual staff check. */
+const autoReady = (j: PrivacyJob) => verdictOf(j).code === "READY";
 
 const EL: Record<string, string> = {
   title: "Καθαρισμός στο check-out (GDPR)",
@@ -21,11 +24,11 @@ const EL: Record<string, string> = {
   help2: "Από τη v162 μπορεί να το κάνει η ίδια η τηλεόραση (Corali TV 1.13, «Εκτέλεση: η ίδια η TV»), χωρίς υπολογιστή: καθαρίζει εφαρμογές και προσωρινά αρχεία και ελέγχει για λογαριασμό Google, προφίλ ή Bluetooth επισκέπτη (από τη v206 δεν αφαιρεί τίποτα από αυτά αυτόματα — τα αφαιρεί το προσωπικό). Μέχρι να αποδειχθούν όλα, το δωμάτιο δείχνει «Εκκρεμεί εκκαθάριση προσωπικών δεδομένων» και η TV ξαναδοκιμάζει μόνη της. Από τη v206 (Corali TV 1.21) καθαρίζει μόνο η επιβεβαιωμένη εγκατάσταση της TV του δωματίου. Ο τοπικός καθαρισμός ΔΕΝ αφαιρεί την TV από τον λογαριασμό του επισκέπτη στον πάροχο (Google, Netflix κ.λπ.) — γι' αυτό η TV ζητά από τον επισκέπτη να αποσυνδεθεί πριν φύγει.",
   idTitle: "Ταυτότητα TV (εγκατάσταση Corali TV)", idHelp: "Κάθε εγκατάσταση του Corali TV (1.21+) έχει δικό της τυχαίο αναγνωριστικό. Επιβεβαιώνεται με τον 6ψήφιο κωδικό του δωματίου ή με «Έγκριση» εδώ. Μόνο η επιβεβαιωμένη εγκατάσταση κάνει τον καθαρισμό στο check-out· μετά από επανεγκατάσταση ή διαγραφή δεδομένων της εφαρμογής χρειάζεται νέα επιβεβαίωση και νέα αρχική κατάσταση. Τίποτα δεν διαγράφεται ή ανακαλείται αυτόματα.",
   idInstall: "Εγκατάσταση", idBinding: "Έκδοση σύνδεσης", idBaseline: "Αρχική κατάσταση", idNone: "καμία επιβεβαιωμένη (εφαρμογή ≤ 1.20 ή χωρίς έγκριση)", idValid: "✓ για αυτή τη σύνδεση", idOutdated: "παλιά / άλλης σύνδεσης — αποθηκεύστε νέα στην TV",
-  idRelease: "Αποδέσμευση", idReleaseConfirm: "Η TV του δωματίου {r} δεν θα είναι πλέον επιβεβαιωμένη (π.χ. αντικαταστάθηκε). Η εγκατάσταση μένει καταγεγραμμένη· η εκκαθάριση στο check-out δεν εκτελείται μέχρι νέα επιβεβαίωση. Συνέχεια;", idMove: "ζητά μεταφορά στο", idTvHint: "Το αναγνωριστικό φαίνεται και στην οθόνη ρυθμίσεων του Corali TV (1.21) — συγκρίνετέ το πριν την έγκριση.",
+  staffChecked: "✓ ελέγχθηκε χειροκίνητα από το προσωπικό", idRelease: "Αποδέσμευση", idReleaseConfirm: "Η TV του δωματίου {r} δεν θα είναι πλέον επιβεβαιωμένη (π.χ. αντικαταστάθηκε). Η εγκατάσταση μένει καταγεγραμμένη· η εκκαθάριση στο check-out δεν εκτελείται μέχρι νέα επιβεβαίωση. Συνέχεια;", idMove: "ζητά μεταφορά στο", idTvHint: "Το αναγνωριστικό φαίνεται και στην οθόνη ρυθμίσεων του Corali TV (1.21) — συγκρίνετέ το πριν την έγκριση.",
   idMismatch: "⚠ DEVICE_IDENTITY_MISMATCH", idAck: "Ελέγχθηκε η TV", idPending: "Εγκαταστάσεις σε αναμονή / ιστορικό", idApprove: "Έγκριση", idReject: "Απόρριψη",
   idApproveConfirm: "Η εγκατάσταση {i} γίνεται η επιβεβαιωμένη TV του δωματίου {r}.\n\nΑν υπάρχει άλλη επιβεβαιωμένη εγκατάσταση, θα αντικατασταθεί (δεν διαγράφεται). Η αρχική κατάσταση της TV πρέπει να αποθηκευτεί ξανά.",
   i_APPROVED: "✓ επιβεβαιωμένη", i_PENDING: "⏳ αναμένει έγκριση", i_SUPERSEDED: "αντικαταστάθηκε", i_REJECTED: "απορρίφθηκε", i_UNBOUND: "μεταφέρθηκε σε άλλο δωμάτιο", idSeen: "τελευταία επαφή",
-  p_AUTHORIZE: "η TV δεν ζήτησε έγκριση πριν την εκκαθάριση — νέα προσπάθεια", p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
+  p_SETTINGS_NOT_LOCKED: "οι ρυθμίσεις της TV δεν είναι κλειδωμένες — Lock στο Corali TV → Ήχος & έλεγχος", p_PROTECTED_GUEST_APP: "ο επισκέπτης εγκατέστησε εφαρμογή με προστατευμένο όνομα (π.χ. com.google.*) — δεν καθαρίζεται αυτόματα: ελέγξτε / αφαιρέστε τη στην TV", p_AUTHORIZE: "η TV δεν ζήτησε έγκριση πριν την εκκαθάριση — νέα προσπάθεια", p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
   p_ACCOUNTS_UNKNOWN: "οι λογαριασμοί της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_PROFILES_UNKNOWN: "τα προφίλ της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_BLUETOOTH_UNKNOWN: "το Bluetooth δεν διαβάστηκε (κλειστό ή χωρίς πρόσβαση: άγνωστο) — ελέγξτε τη TV",
   p_HOTEL_ACCOUNT_MISSING: "ο λογαριασμός Google του ξενοδοχείου λείπει ή άλλαξε στην TV", p_HOTEL_ACCOUNT_UNKNOWN: "ο λογαριασμός του ξενοδοχείου δεν επιβεβαιώθηκε", p_PROTECTED_SETTINGS: "ρυθμίσεις του ξενοδοχείου (δίκτυο, κλείδωμα, εφαρμογές, ήχος) άλλαξαν ή δεν επιβεβαιώθηκαν — ελέγξτε τη TV",
   gateway: "Gateway", gwNever: "δεν έχει συνδεθεί ποτέ", gwOnline: "συνδεδεμένο", gwOffline: "εκτός σύνδεσης από", dry: "δοκιμαστική λειτουργία (χωρίς διαγραφές)", live: "κανονική λειτουργία",
@@ -84,7 +87,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
   // v162: a TV that clears itself — «pending» until every step is proven; what is missing, and what staff must do.
   const agentStatus = (j: PrivacyJob) => {
     const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
-    if (j.status === "READY" && proven(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
+    if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
     return (
       <>
@@ -123,9 +126,10 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
               <td><label className="inline"><input type="checkbox" checked={r.enabled} disabled={!canAdmin || busy} onChange={(e) => void post({ action: "room", roomId: r.room_id, enabled: e.target.checked })} /> <b>{r.room_code}</b></label></td>
               <td><select value={r.executor} disabled={!canAdmin || busy} onChange={(e) => void post({ action: "room", roomId: r.room_id, enabled: r.enabled, executor: e.target.value })}>
                 <option value="gateway">{T.ex_gateway}</option><option value="tv_agent">{T.ex_tv_agent}</option></select>
-                {r.executor === "tv_agent" && <><br /><small className={r.baseline_at ? "muted" : "debit"}>{r.baseline_at ? `✓ ${at(r.baseline_at)}` : T.noBaseline}</small>
+                {r.executor === "tv_agent" && (() => { const idr = data.identity?.screens.find((x) => x.roomId === r.room_id); const valid = r.baseline_at && (!idr || idr.baselineValid); return <><br /><small className={valid ? "muted" : "debit"}>{!r.baseline_at ? T.noBaseline : valid ? `✓ ${at(r.baseline_at)}` : `${at(r.baseline_at)} · ${T.idOutdated}`}</small></>; })()}
+                {r.executor === "tv_agent" && <>
                   {(r.app_version === null || r.app_version < 14) && <small className="debit"> · {T.oldApp}</small>}</>}</td>
-              <td>{!last ? T.none : ready ? <span className="credit">{T.readyTitle}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>
+              <td>{!last ? T.none : ready ? <span className="credit">{autoReady(last) ? T.readyTitle : T.staffChecked}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>
             </tr>
           );
         })}</tbody>

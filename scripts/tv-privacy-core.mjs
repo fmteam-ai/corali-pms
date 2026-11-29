@@ -170,11 +170,17 @@ export function agentOutcome(report, options = {}) {
         network: st(p.network, ['SAME', 'CHANGED']),
         lock: st(p.lock, ['SAME', 'CHANGED']),
         apps: st(p.apps, ['SAME', 'CHANGED']),
+        // Guest-installed apps with a protected-prefix name (never cleared automatically): must be read and 0.
+        protectedGuestApps: count(p.protectedGuestApps),
+        // The settings lock now, as the server derived it (LOCKED / PARTIAL / UNLOCKED / UNKNOWN): READY needs LOCKED.
+        lockState: st(options.lockState, ['LOCKED', 'PARTIAL', 'UNLOCKED']),
         policy: st(options.policy, ['SAME', 'CHANGED', 'NONE']),
       },
     });
     if (checks.baseline && checks.baselineState !== 'VALID') checks.baseline = false;
   }
+  // The TV refused the run (not its installation / binding / room): an identity question for staff, not an ADB one.
+  if (v2 && checks.adb === 'REFUSED_IDENTITY') return { status: 'NEEDS_STAFF', code: 'DEVICE_IDENTITY_MISMATCH', pending: ['IDENTITY'], checks };
   if (checks.adb !== 'PASS') return { status: 'RETRY_PENDING', code: `ADB_${checks.adb}`.slice(0, 32), pending: ['ADB'], checks };
   if (v2 && checks.identity !== 'VERIFIED') return { status: 'NEEDS_STAFF', code: 'DEVICE_IDENTITY_MISMATCH', pending: ['IDENTITY'], checks };
   if (!checks.baseline) return v2 && checks.baselineState !== 'MISSING' && checks.baselineState !== 'UNKNOWN'
@@ -197,6 +203,8 @@ export function agentOutcome(report, options = {}) {
     const pr = checks.protected;
     if (pr.hotelAccount !== 'PRESENT') staff.push(pr.hotelAccount === 'MISSING' ? 'HOTEL_ACCOUNT_MISSING' : 'HOTEL_ACCOUNT_UNKNOWN');
     if (pr.network !== 'SAME' || pr.lock !== 'SAME' || pr.apps !== 'SAME' || (pr.policy !== 'SAME' && pr.policy !== 'NONE')) staff.push('PROTECTED_SETTINGS');
+    if (pr.lockState !== 'LOCKED') staff.push('SETTINGS_NOT_LOCKED');
+    if (pr.protectedGuestApps !== 0) staff.push('PROTECTED_GUEST_APP');
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');

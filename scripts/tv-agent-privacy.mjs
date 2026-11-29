@@ -39,14 +39,16 @@ export async function blockJob(client, j, code) {
 }
 
 /** The run's installation / binding is no longer the room's verified one: back to staff, nothing cleared or deleted. */
-async function identityHold(client, j, now) {
+async function identityHold(client, j, now, code = "DEVICE_IDENTITY_MISMATCH", pending = "IDENTITY") {
   await client.query(
-    `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='DEVICE_IDENTITY_MISMATCH',claim_hash=NULL,lease_until_ms=NULL,next_retry_ms=$3,
-            checks=jsonb_set(COALESCE(checks,'{}'::jsonb),'{pending}','["IDENTITY"]'::jsonb) WHERE owner_id=$1 AND id=$2`,
-    [j.owner_id, j.id, now + STAFF_RECHECK_MS],
+    `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code=$4,claim_hash=NULL,lease_until_ms=NULL,next_retry_ms=$3,
+            checks=jsonb_set(COALESCE(checks,'{}'::jsonb),'{pending}',$5::jsonb) WHERE owner_id=$1 AND id=$2`,
+    [j.owner_id, j.id, now + STAFF_RECHECK_MS, code, JSON.stringify([pending])],
   );
-  await client.query(`UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code='CLEARING_IDENTITY_CHANGED',identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2`, [j.owner_id, j.tv_screen_id, now]);
+  // A run handed out before v206 (no installation recorded: an old app) is no identity incident — only a hold.
+  if (code === "DEVICE_IDENTITY_MISMATCH" && j.install_id) await client.query(`UPDATE tv_screens SET identity_mismatch_at=$3,identity_mismatch_code='CLEARING_IDENTITY_CHANGED',identity_mismatch_count=identity_mismatch_count+1 WHERE owner_id=$1 AND id=$2`, [j.owner_id, j.tv_screen_id, now]);
 }
+const holdFor = (j) => (j.install_id ? ["DEVICE_IDENTITY_MISMATCH", "IDENTITY"] : ["LEGACY_RUN", "IDENTITY"]);
 
 /**
  * The run is still this installation's and the installation is still the room's verified one (same binding) — the
@@ -122,9 +124,16 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
   try {
     const { j, error } = await leasedJob(client, owner, roomId, data, now);
     if (!j) { await client.query("COMMIT"); return { allowed: false, error }; }
-    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now); await client.query("COMMIT"); return { allowed: false, error: "DEVICE_IDENTITY_MISMATCH" }; }
+    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now, ...holdFor(j)); await client.query("COMMIT"); return { allowed: false, error: "DEVICE_IDENTITY_MISMATCH" }; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { allowed: false, error: "NEW_GUEST" }; }
     if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return { allowed: false, error: "UNREGISTERED" }; }
+    // The server's own baseline check before anything is cleared: the TV's saved baseline must be of this binding.
+    const sb = (await client.query(`SELECT privacy_baseline_binding,binding_version FROM tv_screens WHERE owner_id=$1 AND id=$2`, [owner, j.tv_screen_id])).rows[0];
+    if (!sb || sb.privacy_baseline_binding === null || Number(sb.privacy_baseline_binding) !== Number(sb.binding_version)) {
+      await identityHold(client, j, now, "BASELINE_OUTDATED", "BASELINE_BINDING");
+      await client.query("COMMIT");
+      return { allowed: false, error: "BASELINE_OUTDATED" };
+    }
     // Recorded: a READY is accepted only for a lease whose run asked here before changing anything.
     await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
     await client.query("COMMIT");
@@ -146,7 +155,7 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     if (!j) { await client.query("COMMIT"); return { ok: false, error }; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_NEW_GUEST" }; }
     // Evidence only from the installation / binding the run was handed to, and still the room's verified TV.
-    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
+    if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now, ...holdFor(j)); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
     const screen = (await client.query(`SELECT s.id,s.install_id,s.binding_version,s.privacy_baseline_binding,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.id=$2`, [owner, j.tv_screen_id])).rows[0];
     // The baseline must be this room's, this installation's and this binding's — computed here, never taken from the TV.
     // The TV's own baseline description is also cross-checked with the binding it reported in its checks (bb=).
@@ -155,7 +164,8 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
       : (["OUTDATED", "WRONG_ROOM", "WRONG_INSTALLATION"].includes(String(data.baselineState)) ? String(data.baselineState) : "MISSING");
     if (bs === "VALID" && Number(screen.privacy_baseline_binding ?? -1) !== Number(screen.binding_version)) bs = "OUTDATED";
     const prot = data.protected && typeof data.protected === "object" ? data.protected : {};
-    let out = agentOutcome({ ...data, baselineState: bs, protected: { ...prot, lock: lockComparison(prot) } }, { v2: true, identity: "VERIFIED", policy });
+    const lockState = typeof prot.lockNow === "string" ? menuLockState(prot.lockNow) : "UNKNOWN";
+    let out = agentOutcome({ ...data, baselineState: bs, protected: { ...prot, lock: lockComparison(prot) } }, { v2: true, identity: "VERIFIED", policy, lockState });
     if (out.status === "READY" && !(Number(j.authorized_at_ms) > 0)) out = { ...out, status: "NEEDS_STAFF", code: "NOT_AUTHORIZED", pending: ["AUTHORIZE"] };
     const attempts = Number(j.attempt_count) || 1;
     const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;

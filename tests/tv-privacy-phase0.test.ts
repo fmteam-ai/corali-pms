@@ -285,7 +285,7 @@ test("Room Turnover with the real board: a READY clearing with full evidence let
   assert.equal(v.steps?.tv.state, "done");
 });
 
-test("HORIZON / Corali TV 1.20 untouched: no Android, APK or TV-command change in Phase 0", () => {
+test("no TV is told to update (TV_APP_LATEST stays 1.20; the 1.21 source of v206 is not rolled out); gateway copy identical", () => {
   // v206 (Phase 1+2) builds Corali TV 1.21 (versionCode 22) in the source, but NO TV is told to update:
   // TV_APP_LATEST stays 1.20 until an approved, tested roll-out.
   const manifest = readFileSync("android-tv/AndroidManifest.xml", "utf8");
