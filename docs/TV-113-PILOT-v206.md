@@ -201,6 +201,7 @@ adb -s "$TV113_IP:5555" reboot
 - Test booking CR-2026-9152D042 («Δοκιμή Επισκέπτης», 113, until 05/12).
 - Check-in was first refused with `ROOM_NOT_READY`: the new test rooms are created `dirty` with no housekeeping task, and the rule worked as designed. Both test rooms were set to `clean` directly in the **test** DB only (`UPDATE rooms … owner_id='hotel-corali-test'`).
 - **Check-in (B3 step 1, C1): PASS.** TV 113 shows «Δοκιμή, καλώς ήρθατε στο Hotel Corali!», room 113, stay Sun 29 Nov → Sat 5 Dec, check-out by 11:00, and the guest privacy notice («Πριν από την αναχώρησή σας, αποσυνδεθείτε από τους προσωπικούς σας λογαριασμούς…»).
+- **B2 S1: PASS.** The copied link of test room 113, opened on a phone at 22:43 while the guest was checked in, showed **only the hotel logo**: no guest name, dates, messages or Wi-Fi.
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). There is no override: a maintenance unlock is possible only with the room empty.
 
 ## B3. Checkout cycle. Run it TWICE (cycle 1 and cycle 2), test accounts only.
