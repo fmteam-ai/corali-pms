@@ -717,6 +717,87 @@ try {
     } finally { client.release(); }
   });
 
+  await flow("F23", "Ασφάλεια σελίδων TV επισκέπτη (v206, πραγματικό HTTP): αντιγραμμένος σύνδεσμος · συνεδρία συσκευής · απομόνωση δωματίων · λήξη / ανάκληση · ανάγνωση μηνυμάτων · κατάσταση «online» · αιτήματα επισκέπτη · βοηθός", async () => {
+    const { createHash } = await import("node:crypto");
+    const { releaseBinding } = await import(path.join(pmsDir, "scripts/tv-identity.mjs"));
+    const B = booking.url, t0 = Date.now();
+    const iid = "3c9f6a2e-8b1d-4e7a-9c5f-0d2e4b6a8c1f", key = createHash("sha256").update(`qa23-key-${rnd(8)}`).digest("hex");
+    const otherIid = "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", otherKey = createHash("sha256").update(`qa23-other-${rnd(8)}`).digest("hex");
+    const mkRoom = async (code) => {
+      const rid = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,'qa-tv',2,1,10000,'clean') RETURNING id`, [owner, code])).rows[0].id);
+      const token = `qa23${code}${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, "");
+      const sid = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor) VALUES($1,$2,$3,$4,1,1,'tv_agent') RETURNING id`, [owner, rid, token, t0])).rows[0].id);
+      return { rid, sid, token };
+    };
+    const a = await mkRoom("QA23A"), b = await mkRoom("QA23B");
+    await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA23-STAY','Zoe Qatest',$2,$3,'checked_in',$4,1,0,$5,$5)`, [owner, addDays(today, -1), addDays(today, 2), a.rid, t0]);
+    const msg = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{"text":{"en":"QA23"}}',0,$2) RETURNING id`, [owner, t0])).rows[0].id);
+    await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [msg, owner, a.rid, t0 + 3_600_000]);
+    const dev = (id, k) => ({ "X-Corali-Install": id, "X-Corali-Device-Key": k, "Content-Type": "application/json" });
+    const tv = (token) => `${B}/api/public/tv/${token}`;
+    // Enrollment through the real set-up endpoint (a staff 6-digit code).
+    const code = String(100000 + Math.floor(Math.random() * 899999));
+    await q(`UPDATE tv_screens SET setup_code_hash=$2,setup_expires_at=$3 WHERE id=$1`, [a.sid, createHash("sha256").update(`corali-tv-setup:${code}`).digest("hex"), t0 + 600_000]);
+    const setup = await (await fetch(`${B}/api/public/tv/setup`, { method: "POST", headers: dev(iid, key), body: JSON.stringify({ code, installId: iid, version: 22 }) })).json();
+    must(setup.ok && setup.identity?.state === "VERIFIED" && setup.identity.bindingVersion === 1, `εγγραφή: ${JSON.stringify(setup)}`);
+    const sess = async (token, id, k) => fetch(`${tv(token)}/device-session`, { method: "POST", headers: dev(id, k), body: JSON.stringify({ bindingVersion: 1 }) });
+    const sr = await sess(a.token, iid, key);
+    const sj = await sr.json();
+    must(sr.status === 200 && /^[0-9a-f]{64}$/.test(sj.session ?? ""), `συνεδρία: ${sr.status} ${JSON.stringify(sj).slice(0, 80)}`);
+    const cookie = `corali_tv_device=${sj.session}`;
+    const get = (u, c) => fetch(u, { headers: c ? { Cookie: c } : {} });
+    const post = (u, body, c) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json", ...(c ? { Cookie: c } : {}) }, body: JSON.stringify(body) });
+    const seenAt = async () => (await q(`SELECT last_seen_at FROM tv_screens WHERE id=$1`, [a.sid])).rows[0].last_seen_at;
+    // 1. Copied link: no room data, no «online».
+    await q(`UPDATE tv_screens SET last_seen_at=NULL WHERE id=$1`, [a.sid]);
+    const copied = await get(tv(a.token));
+    const copiedText = await copied.text();
+    must(copied.status === 401 && !copiedText.includes("Zoe") && !copiedText.toLowerCase().includes("wifi"), `αντιγραμμένος σύνδεσμος: ${copied.status} ${copiedText.slice(0, 120)}`);
+    must((await seenAt()) === null, "ο αντιγραμμένος σύνδεσμος δεν πρέπει να κρατά την TV «online»");
+    for (const fake of ["corali_tv_device=" + "0".repeat(64), "corali_tv_device=abc"]) must((await get(tv(a.token), fake)).status === 401, `πλαστό cookie ${fake.slice(-6)}`);
+    const urgentCopied = await (await get(`${tv(a.token)}/urgent?s=1&v=22`)).json();
+    must(urgentCopied.command === null && urgentCopied.identity?.state === "MISMATCH" && (await q(`SELECT screen_seen_at FROM tv_screens WHERE id=$1`, [a.sid])).rows[0].screen_seen_at === null, `έλεγχος TV χωρίς κλειδί: ${JSON.stringify(urgentCopied).slice(0, 160)}`);
+    // The real TV: page data (guest first name) and «online».
+    const real = await get(tv(a.token), cookie);
+    const realJson = await real.json();
+    must(real.status === 200 && realJson.guest?.firstName === "Zoe" && (await seenAt()) !== null, `TV: ${real.status} ${JSON.stringify(realJson.guest)}`);
+    const urgentReal = await (await fetch(`${tv(a.token)}/urgent?s=1&v=22&bv=1`, { headers: dev(iid, key) })).json();
+    must(urgentReal.identity?.state === "VERIFIED", `έλεγχος TV με κλειδί: ${JSON.stringify(urgentReal.identity)}`);
+    // 2. Message acknowledgements.
+    must((await post(`${tv(a.token)}/seen`, { id: msg })).status === 401, "ανάγνωση μηνύματος χωρίς συνεδρία");
+    must((await q(`SELECT seen_at FROM tv_message_rooms WHERE message_id=$1`, [msg])).rows[0].seen_at === null, "το μήνυμα σημειώθηκε ως διαβασμένο από τρίτο");
+    const ack = await (await post(`${tv(a.token)}/seen`, { id: msg }, cookie)).json();
+    must(ack.ok === true && (await q(`SELECT seen_at FROM tv_message_rooms WHERE message_id=$1`, [msg])).rows[0].seen_at !== null, `ανάγνωση από την TV: ${JSON.stringify(ack)}`);
+    // 3. Guest requests, attributed to the installation.
+    must((await post(`${tv(a.token)}/request`, { kind: "towels" })).status === 401 && Number((await q(`SELECT count(*)::int AS n FROM tv_requests WHERE room_id=$1`, [a.rid])).rows[0].n) === 0, "αίτημα χωρίς συνεδρία");
+    const req = await (await post(`${tv(a.token)}/request`, { kind: "towels" }, cookie)).json();
+    const reqRow = (await q(`SELECT kind,install_id FROM tv_requests WHERE room_id=$1`, [a.rid])).rows[0];
+    must(req.ok && req.recorded && reqRow?.kind === "towels" && reqRow.install_id === iid, `αίτημα TV: ${JSON.stringify(req)} ${JSON.stringify(reqRow)}`);
+    // 4. Assistant.
+    must((await get(`${tv(a.token)}/assistant`)).status === 401 && (await post(`${tv(a.token)}/assistant`, { action: "clear" })).status === 401, "βοηθός χωρίς συνεδρία");
+    must((await get(`${tv(a.token)}/assistant`, cookie)).status !== 401, "βοηθός για την TV");
+    // 5. Room isolation: A's session on B's link, A's key for B.
+    await q(`UPDATE tv_screens SET install_id=$2,binding_version=1 WHERE id=$1`, [b.sid, otherIid]);
+    await q(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at,device_key_hash) VALUES($1,$2,$3,$4,'APPROVED',1,$5,$5,$6)`, [owner, otherIid, b.sid, b.rid, t0, createHash("sha256").update(`corali-tv-device:${otherKey}`).digest("hex")]);
+    must((await get(tv(b.token), cookie)).status === 401, "η συνεδρία του Α στο δωμάτιο Β");
+    must((await post(`${tv(b.token)}/seen`, { id: msg }, cookie)).status === 401, "ανάγνωση στο Β με τη συνεδρία του Α");
+    must((await sess(b.token, iid, key)).status === 403, "το κλειδί του Α για συνεδρία στο Β");
+    // 6. Expired and revoked sessions.
+    await q(`UPDATE tv_device_sessions SET expires_at=$2 WHERE tv_screen_id=$1`, [a.sid, Date.now() - 1]);
+    must((await get(tv(a.token), cookie)).status === 401, "ληγμένη συνεδρία");
+    const fresh = `corali_tv_device=${(await (await sess(a.token, iid, key)).json()).session}`;
+    must((await get(tv(a.token), fresh)).status === 200, "νέα συνεδρία μετά από επανεκκίνηση της TV");
+    const c = await db.connect();
+    try { await c.query("BEGIN"); await releaseBinding(c, { owner, screenId: a.sid, staffId: "qa" }); await c.query("COMMIT"); } finally { c.release(); }
+    must((await get(tv(a.token), fresh)).status === 401 && (await get(tv(a.token))).status === 401, "μετά την αποδέσμευση: καμία πρόσβαση (ούτε επιστροφή σε κανόνες v205)");
+    must((await sess(a.token, iid, key)).status === 403, "η αποδεσμευμένη εγκατάσταση δεν παίρνει νέα συνεδρία");
+    // A room that never had a verified TV keeps the v205 behaviour (Corali TV 1.20).
+    const legacy = await mkRoom("QA23L");
+    must((await get(tv(legacy.token))).status === 200, "δωμάτιο χωρίς επιβεβαιωμένη TV (1.20): όπως πριν");
+    await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE reference='QA23-STAY' AND owner_id=$1`, [owner, Date.now()]);
+    return `αντιγραμμένος σύνδεσμος → 401 (χωρίς δεδομένα, χωρίς «online») · TV με συνεδρία → 200 · ανάγνωση μηνύματος / αίτημα / βοηθός μόνο με συνεδρία (αίτημα με install_id) · δωμάτιο Β απομονωμένο · ληγμένη / αποδεσμευμένη → 401 / 403 · 1.20 χωρίς εγγραφή → όπως πριν`;
+  });
+
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {
     const runSentinelCron = () => spawnSync(process.execPath, [`--env-file=${path.join(pmsDir, "runtime.env")}`, "scripts/run-sentinel.mjs"], { cwd: pmsDir, encoding: "utf8", timeout: 150_000 });
     // A real fault: an availability change that failed to reach the OTAs 45′ ago.

@@ -30,7 +30,13 @@ mkdir -p "$WORK/gen" "$WORK/classes" "$(dirname "$OUT")"
 
 find "$APP/src" "$WORK/gen" -name '*.java' > "$WORK/sources.txt"
 javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$WORK/classes" @"$WORK/sources.txt"
-"$BT/dx" --dex --min-sdk-version=24 --output="$WORK/classes.dex" "$WORK/classes"
+# d8 (SDK build-tools 30+; dx was removed in 31) or the Debian dx.
+if [[ -x "$BT/d8" ]]; then
+  find "$WORK/classes" -name '*.class' > "$WORK/classes.txt"
+  "$BT/d8" --min-api 24 --release --lib "$ANDROID_JAR" --output "$WORK" @"$WORK/classes.txt"
+else
+  "$BT/dx" --dex --min-sdk-version=24 --output="$WORK/classes.dex" "$WORK/classes"
+fi
 (cd "$WORK" && zip -q -j unsigned.apk classes.dex)
 
 "$BT/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
