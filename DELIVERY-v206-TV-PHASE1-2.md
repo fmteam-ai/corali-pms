@@ -1,178 +1,163 @@
-# Corali TV — Phase 1 + Phase 2 delivery (PMS v206 / Corali TV 1.21)
+# Corali TV v206 — final acceptance report (PMS v206 / Corali TV 1.21)
 
-**Verdict: NOT VERIFIED**
+## Production-readiness decision: **NOT VERIFIED — do not deploy, do not enable automatic TV updates**
 
-- The automated checks pass: release QA 22/22 flows, 569/569 tests, typecheck and lint clean, Android compile and JVM tests OK.
-- Two mandatory items are still open:
-  - the real-device acceptance on TV 113, which only you can run;
-  - the signed 1.21 APK, which needs the hotel's signing key (not in this environment).
-- Not deployed. Do not deploy to production before both are resolved and you approve.
+The code, security fix and automated QA are complete. Three mandatory acceptance items cannot be produced in this environment and are still open (§1, §3):
 
-## 1. Files changed (vs v205, commit 9b85b46 → 2ff873d)
+1. **Signed 1.21 APK.**
+   - It needs the hotel's signing key, which isn't available here.
+   - The Android build tools are also unreachable from this session: `dl.google.com` is blocked and the Ubuntu mirrors answered 503 / 504.
+2. **The 1.20 → 1.21 upgrade test.**
+3. **Two TV 113 checkout cycles.**
 
-**New**
-- `scripts/tv-identity-core.mjs`: pure identity rules.
-- `scripts/tv-identity.mjs`: registry, enrollment, approve / reject / release, alerts.
-- `scripts/tv-agent-privacy.mjs`: claim / authorize / report with identity checks (moved from `lib/tv-privacy.ts`; the existing rules are unchanged).
-- `.d.mts` declarations for the three files above.
-- `tests/tv-identity.test.ts`: 22 tests (instructions 1–18 plus review fixes).
+Items 2 and 3 need the physical TV and the signed APK.
 
-**PMS**
-- `server/postgres-schema.sql`: additive migration.
-- `lib/tv-privacy.ts`, `lib/tv.ts` (setup = enrollment), `lib/tv-messages.ts` (`screenRoom` also returns `screenId`).
-- `lib/tv-commands.ts`: an unlock queued before a check-in is not delivered.
-- TV routes: `app/api/public/tv/{setup, [token]/urgent, [token]/privacy, [token]/command}`.
-- PMS routes: `app/api/pms/tv-privacy` (approve / reject / release / ack) and `app/api/pms/tv/sound` (unlock refused while occupied).
-- `app/pms/tv/privacy-manager.tsx`: «Ταυτότητα TV» panel; «ready» shown only when the verdict confirms it.
-- `app/pms/tv/sound-manager.tsx`.
-- `app/tv/[token]/tv-screen.tsx` + `tv.css`: guest privacy notice.
-- `scripts/reliability-core.mjs`: `DEVICE_IDENTITY_MISMATCH`, pending enrollment, rooms that cannot clear, unlocked TV in an occupied room.
-- `scripts/tv-privacy-core.mjs` (+ identical gateway copy): unified protected list, evidence v2, JSON-null count fix.
-- `scripts/tv-privacy-verdict-core.mjs`: v2 gaps.
-- `scripts/release-qa.mjs`: new flow F22.
-- Version files moved to v206.
+`TV_APP_LATEST` stays 1.20, so no TV is told to update. Nothing is deployed. `corali-web-installer-v206-access.txt` is never uploaded or committed.
 
-**Android**
-- `AndroidManifest.xml`: 1.21 / versionCode 22.
-- `Prefs.java`: installation id, binding.
-- `SetupActivity.java`: enrollment; shows the installation id.
-- `WakeService.java`: `iid` / `bv` / `bb`, identity answer, command results carry the id.
-- `PrivacyAgent.java`: run cross-check, baseline binding, authorize, tri-state reads, protected state, no profile removal.
-- `SelfAdbProbe.java`: protected list, `pm remove-user` removed.
-- `test/ParseTest.java`, `README.md`.
+## 1. Android 1.21 delivery
 
-**Tests**
-- `tests/tv-privacy-phase0.test.ts`: two v205 assertions follow moved code or the intended app version (no check weakened, see §5).
+**Source**
+- Corali TV **1.21, versionCode 22**, package `gr.hotelcorali.tv`.
+- Compile-checked against the Android 11 framework (javac exit 0). The JVM tests (`ParseTest`) pass.
 
-## 2. Migration and rollback
+**Build and sign on your machine**, where the hotel keystore is. The script refuses any APK that is not signed with the hotel certificate or not versionCode 22, and prints the SHA-256.
 
-**Migration: additive only, re-run safe.**
-- New table `tv_installations`.
-- New columns:
-  - `tv_screens`: `install_id`, `binding_version`, `bound_at`, `identity_mismatch_*`, `privacy_baseline_binding`;
-  - `tv_privacy_jobs`: `install_id`, `binding_version`, `authorized_at_ms`;
-  - `tv_installations`: `requested_screen_id`.
-- New partial unique index `tv_screens(owner_id, install_id)`.
-- No existing data is changed or deleted.
+```bash
+ANDROID_JAR=/path/android-30.jar CORALI_TV_KEYSTORE=/path/corali-tv.jks CORALI_TV_KEYSTORE_PASS=… bash scripts/build-tv-app.sh
+```
 
-**Rollback**
-- PMS: reinstall the v205 package (the installer backs up PostgreSQL first). v205 ignores the new table and columns; no down-migration is needed.
-- TVs: nothing to roll back while `TV_APP_LATEST` stays 1.20, because no TV is updated.
-- Once 1.21 is on a TV, rollback is a roll-forward APK, as in the earlier rollback plan. A downgrade with `-d` is not assumed to work.
+**Expected values**
+- Output: `public/downloads/corali-tv-1.21.apk` plus `.sha256`.
+- Signing certificate SHA-256 (CN=Corali TV, O=Hotel Corali): `CE:E3:7A:B0:0D:56:3E:52:1B:86:B2:F1:A6:7E:E5:DA:41:3E:4E:91:69:A9:19:06:CF:34:9B:B3:53:9B:DB:81`.
+- `/tvapp` still serves the 1.20 file. Publish 1.21 only after approval.
+- Never send the keystore or its password in chat.
 
-## 3. APK
+**Install (pilot, TV 113 only)**
+```bash
+adb install -r public/downloads/corali-tv-1.21.apk
+```
+- `-r` keeps the app's data. Never uninstall first: that deletes the room link, baseline, Device Admin and Self-ADB key.
+- Android refuses an APK with a different signature. That is the expected safe failure.
 
-**Source:** Corali TV **1.21, versionCode 22** (package `gr.hotelcorali.tv`).
+**Upgrade evidence (1.20 → 1.21) — NOT RUN.** Record each before / after:
+- `dumpsys package gr.hotelcorali.tv | grep -E "versionCode|signatures"`
+- Corali TV set-up screen: room, server and Self-ADB PASS.
+- Device Admin still active.
+- The hotel Google account is still present.
+- Wi-Fi, volume policy and settings lock unchanged.
+- Corali TV is still a 1.20-style legacy TV until enrolled: welcome page, messages, sound and commands work.
 
-**Compile-checked** against the Android 11 framework jar; the JVM tests pass.
+## 2. Rollout compatibility (verified in code and tests)
 
-**Not built or signed here.** The hotel keystore (CN=Corali TV, O=Hotel Corali, SHA-256 CE:E3:7A:…:DB:81) is not available, and Google's Android build tools are blocked here.
-- Android accepts an update only with the same signature.
-- To build it, provide the keystore through a secure form, never in chat, or build it on your machine with the same key.
+**Corali TV 1.20 TVs (today: all rooms, including HORIZON 112)**
+- They keep the welcome page, messages, sound policy, screen commands and Lock / Unlock.
+- This is the v205 behaviour, kept while a room has never had a verified TV.
 
-**No TV is told to update:** `TV_APP_LATEST` is still 1.20.
+**Automatic check-out cleanup is NOT available until a room's TV runs 1.21 and is enrolled.**
+- Staff see three grouped warnings:
+  - «η αυτόματη εκκαθάριση ΔΕΝ είναι διαθέσιμη μέχρι … Corali TV 1.21»;
+  - «… εκκαθάριση σε αναμονή που ΔΕΝ μπορεί να εκτελεστεί»;
+  - for any TV in use that is still unenrolled: «… η οθόνη καλωσορίσματος δίνεται ακόμη σε όποιον έχει τον σύνδεσμο».
+- PMS → Corali TV marks each such room.
 
-## 4. PMS package (cPanel)
+**READY and STAFF_CHECK**
+- An unverified room is never shown as automatically READY. READY needs complete v2 evidence from the verified installation.
+- A manual staff check shows as «ελέγχθηκε χειροκίνητα», never as automatic READY.
+- Manual STAFF_CHECK («Ελέγχθηκε») is preserved for every unsuccessful, stuck or legacy departure.
 
-Upload: `corali-pms-cpanel-v206-root.tar.gz` + `.sha256` + `corali-web-installer-v206.php`.
+## 3. TV 113 pilot — NOT RUN (two complete cycles, test accounts only)
 
-**Do NOT upload `corali-web-installer-v206-access.txt`.** Open it locally only.
+**Prerequisites**
+- The signed 1.21 APK.
+- PMS v206 on a test instance, or production only with your approval.
+- TV 113 in an empty room.
+- Test Google, YouTube and Netflix accounts only.
 
-- Release hash: `66902842ef40805fa43302e97ea473a763904c1b6d5084a5daa70239efa253c8`. The archive, `.sha256`, QA report and installer all name the same hash.
-- Also delivered: QA evidence, diagnostics, watchdog (unchanged: no `fly deploy` needed) and the source archive `corali-pms-source-v206.tar.gz`.
+**Run each step in both cycles and note PASS / FAIL**
+
+1. **Install and identity.** Upgrade 1.20 → 1.21 (§1), then reboot.
+   - The set-up screen shows the installation id (8 characters), and Self-ADB PASS.
+2. **Enrollment and binding.** Create a 6-digit code in PMS and enter it on the TV.
+   - PMS → Corali TV → «Ταυτότητα TV» shows the same 8 characters and «σύνδεση 1», with no mismatch.
+3. **Guest-page protection.** Open the room's TV link in a phone or computer browser.
+   - Only the hotel logo shows: no guest name, Wi-Fi, messages or requests.
+   - The TV itself shows everything.
+   - Send a reception message: only the TV can mark it read.
+4. **Baseline.** Turn Bluetooth on and lock the settings (Lock in PMS), then save the baseline on the TV.
+   - PMS shows «✓ για αυτή τη σύνδεση».
+5. **Guest use.** Check in a test guest.
+   - Sign in to YouTube and Netflix with the test accounts.
+   - Pair a test Bluetooth device.
+   - Optionally add a test Google account and install a test store app.
+   - Check out.
+6. **Cleanup.**
+   - Streaming apps are cleared locally, and the welcome screen is back.
+   - A remaining test Bluetooth pairing, test Google account or protected-name store app gives `NEEDS_STAFF` with the reason. Remove it by hand: READY within 5 minutes.
+   - With Bluetooth switched off: `BLUETOOTH_UNKNOWN`, never READY.
+7. **Hotel account and settings.** The hotel Google account is still there. Wi-Fi, volume policy, room link and the settings lock are unchanged.
+8. **Turnover status.** The Room Turnover TV step shows done only after READY or «Ελέγχθηκε».
+9. **Duplicate installation.** On a second device, or after clearing Corali TV's data on 113, enter the same room's code.
+   - It shows PENDING with a `DEVICE_IDENTITY_MISMATCH` alert, and no cleanup runs.
+   - Reject it, or approve it, then save a new baseline.
+10. **Incorrect room code.** Enter another, occupied room's code on 113.
+    - A move request (PENDING). 113 stays bound until staff decide.
+11. **Stale binding.** Approve or release in PMS, then check:
+    - The TV gets the new binding.
+    - The old baseline shows «παλιά».
+    - The next cleanup is `BASELINE_OUTDATED` until a new baseline is saved.
+12. **Occupied-room protection.**
+    - With a guest checked in, Unlock from PMS is refused (`ROOM_OCCUPIED`).
+    - Checking a new guest in while a cleanup is pending gives `BLOCKED_NEW_GUEST`, and nothing is cleared.
+13. **Manual staff recovery.** On a `NEEDS_STAFF` job, «Ελέγχθηκε» settles it and closes the alert. «Αποδέσμευση» (release binding) makes the room device-only until a TV is enrolled again.
+14. **Restart and reboot.** Restart the app and reboot the TV. The welcome page comes back by itself (the device session renews), and cleanup still works.
+15. **Check-in rule.** `warn` gives a warning plus a high-priority alert, `block` gives 409, and `off` behaves as before.
+
+**Excluded:** power outage, LPS / standby and Device Owner.
+
+## 4. Browser and protected packages
+
+**Protected packages: identical lists in the app and the PMS**
+- Exact entries: `gr.hotelcorali.tv`, `com.netflix.tokenmanager`, Google Mobile Services, Google Services Framework, the Play Store, TV Settings and the Google TV launcher.
+- Prefixes: `gr.hotelcorali.`, `com.google.`, `com.android.`, `android`, `com.realtek.`, `com.expressluck.`, `com.mediatek.`, `com.amlogic.`, `com.xiaomi.`, `com.mitv.`.
+- The comparison is enforced by a test.
+
+**Allowlist**
+- Cleared: YouTube, YouTube Music, Netflix, Prime Video and Disney+, only if installed.
+- Never cleared: `com.netflix.tokenmanager` and `com.mediatek.browservice`.
+
+**Browser: NOT identified yet. Browser cleanup is NOT added.**
+- To identify the user-accessible browser on the Xiaomi, staff run this read-only command and report the output:
+  ```bash
+  adb shell cmd package query-activities -a android.intent.action.VIEW -d https://example.com
+  ```
+- Browser cleanup will be added only after a safe, reproducible pilot on TV 113 with a test account.
 
 ## 5. Automated results
 
-**Release QA:** 22/22 flows PASS on the packaged release with a real PostgreSQL.
-- New flow F22: enrollment, a verified-only claim → authorize → report → READY (v2), and a second installation → high-priority `DEVICE_IDENTITY_MISMATCH` with no clearing.
+- **Release QA:** see `docs/qa/QA-REPORT-v206.md` (flows F01–F22 on the packaged release with a real PostgreSQL).
+- **Tests:** the full suite, including the v205 suite, 31 identity tests and 10 device-security tests (counts are in the QA report).
+- **Mandatory security tests** (`tests/tv-device-auth.test.ts`): copied link cannot impersonate the TV; unauthorized message read, requests, assistant and photos refused; no false online status; room A's credentials don't work in room B; revoked, released, superseded, reassigned and expired installations lose access; requests and assistant actions attributed to the installation; the TV keeps working after restart or reboot; checkout-cleanup protections intact. Several route checks verify the wiring in the source rather than over HTTP.
+- **Other checks:** typecheck clean, lint 0 errors, Android compile OK.
 
-**Tests:** 569/569. That is 547 from v205 plus the 22 identity tests:
+## 6. Outstanding findings
 
-| # | Scenario | Tested in |
+| Severity | Finding | Status |
 |---|---|---|
-| 1 | Enrollment | 1 |
-| 2 | Duplicate installation / same token | 2 |
-| 3 | Wrong identity | 3 |
-| 4 | Wrong room | 4 |
-| 5 | Reassignment | 5 |
-| 6 | Reinstall needs enrollment | 6 |
-| 7 | Protected exclusions, plus the Java ↔ JS list comparison | 7 |
-| 8 | Hotel account | 8 |
-| 9 | Unknown Bluetooth | 9 |
-| 10 | Unknown accounts / profiles | 10 |
-| 11 | Success evidence | 11 |
-| 12 | Incomplete / contradictory evidence | 12 |
-| 13 | New check-in while the clearing is pending | 13 |
-| 14 | Manual staff verification | 14 |
-| 15 | Legacy compatibility | 15 |
-| 16 | Concurrent / repeated jobs | 16 |
-| 17 | Invalid / expired / foreign claims | 17 |
-| 18 | v205 check-in rule, alerts and unlock rule unchanged | 18 |
-| — | Review fixes | 19–22 |
+| Blocker (acceptance) | Signed 1.21 APK, upgrade evidence, two TV 113 cycles | Open: needs the hotel key and the TV |
+| Blocker (acceptance) | Browser identification on the Xiaomi | Open: needs the command output above |
+| Medium | Rooms never enrolled (all, until rollout) still serve their welcome page to anyone with the link, as in v205 | Documented. Staff warning shown. Closes per room at enrollment |
+| Medium | HORIZON 112 and every 1.20 TV: no automatic cleanup until 1.21 plus enrollment | Documented. Manual «Ελέγχθηκε» |
+| Low | Network check is network kind plus IPv4 gateway (Android hides the Wi-Fi name); saved guest Wi-Fi networks are not detected | Documented |
+| Low | The TV link must not redirect to another host (the device cookie is set for the link's origin) | Check in the pilot (step 3) |
+| Low | A database deadlock is possible on a concurrent approve / reassign of the same two rooms (PostgreSQL aborts one side) | Documented |
 
-**Other checks:** typecheck and lint clean (0 errors); Android `javac` OK; `ParseTest` ALL OK.
+Four independent code reviews found no remaining P1. All P2 findings are fixed and tested. See `QA-v206.md`.
 
-**Two v205 assertions were updated, not weakened:**
-- "1.20 untouched in Phase 0" now asserts the source is 1.21 while `TV_APP_LATEST` stays 1.20.
-- Two source checks now read the file the TV-agent code moved to (the same SQL is asserted).
-- Every other v205 test is unchanged.
+## 7. v205 compatibility
 
-## 6. TV 113 acceptance — NOT RUN (to be done by you, at least 2 repetitions)
-
-Prerequisites:
-- the signed 1.21 APK;
-- a test guest account (never a real guest's);
-- TV 113 in an empty room;
-- PMS v206 installed on a test or production instance, with your approval.
-
-Run each step twice and note PASS / FAIL:
-
-1. **Install and Self-ADB.** Install 1.21 over 1.20 (same signature). Reboot. On the set-up screen, Self-ADB shows PASS. Note the installation id (first 8 characters).
-2. **Enrollment.** In PMS, create a 6-digit code for 113 and enter it on the TV. In PMS → Corali TV → «Ταυτότητα TV», 113 shows the same 8 characters, «σύνδεση 1», with no mismatch.
-3. **Baseline.** Turn Bluetooth on and lock the settings. Press «Αποθήκευση αρχικής κατάστασης». PMS shows «✓ για αυτή τη σύνδεση».
-4. **Guest use.** Check a test guest in. Sign in to YouTube and Netflix with the test accounts. Pair a test Bluetooth device. Optionally add a test Google account. Check out.
-5. **Cleanup.** The job runs in about 20 s. The streaming apps show signed out locally. The welcome screen is back. Then:
-   - With a Bluetooth pairing or Google account left: the job shows `NEEDS_STAFF` (GUEST_BLUETOOTH / GUEST_GOOGLE_ACCOUNT). Remove them by hand; within 5 minutes it should become READY.
-   - With Bluetooth off during the run: `NEEDS_STAFF · BLUETOOTH_UNKNOWN`, never READY.
-6. **Hotel account and settings.** The hotel Google account is still present. Wi-Fi, volume policy, room link and settings lock are unchanged. Compare with the baseline and the PMS sound panel.
-7. **Inventories.** Every installed app of the hotel, Google and Xiaomi is still there. Only the guest's test-installed app was cleared, and none was removed without approval.
-8. **Staff verification.** On a NEEDS_STAFF job, «Ελέγχθηκε» settles it and the alert closes.
-9. **Check-in rule.**
-   - `warn`: a check-in before READY goes ahead, with a warning and a high-priority alert.
-   - `block`: the check-in is refused with 409 until READY or «Ελέγχθηκε».
-   - `off`: as before.
-10. **No stale job effect.** Check out, then check a new guest in before the TV runs the job (TV off or offline). Turn the TV on. The job becomes `BLOCKED_NEW_GUEST` and nothing is cleared for the new guest.
-11. **Unlock while occupied.** With a guest checked in, Unlock from PMS is refused (`ROOM_OCCUPIED`).
-12. **Mismatch (optional).** Clear Corali TV's app data on 113, or reinstall it. The new id appears as PENDING with a mismatch alert, and no clearing runs. Approve it, then save a new baseline.
-
-Excluded as instructed: power-outage tests, LPS / standby, Device Owner and factory reset. HORIZON 112 stays on 1.20 and is unchanged.
-
-## 7. Security and backward-compatibility review
-
-**Three independent review rounds by separate agents, code only, no P1.**
-- Round 1: six P2 findings, all fixed and tested. Mismatching command results; move requests; staff-code enrollment capped; staff release of a binding plus the TV showing its id; fragile protected-settings comparison; a rollout warning for rooms that cannot clear.
-- Round 2: no P2. Its P3 findings are fixed or documented in `QA-v206.md`.
-- Round 3 (full v205 → v206): six P2 findings; five fixed and tested (protected-prefix guest apps, READY requires LOCKED, no-Bluetooth-hardware TVs, server baseline check before clearing, behaviour tests), one documented as a limitation needing your decision (guest web pages, above). P3 findings fixed or documented.
-
-**Authentication** is still the screen token. The installation id is an identifier, not a secret, and is not stored as one.
-- Only the verified installation, holding the current binding, can claim a run. The claim is re-checked in SQL, `authorize` and the report re-read the binding inside the transaction, and READY requires an `authorize` on the same lease.
-- A mismatch gets no command, policy, heartbeat screen-state update or clearing, and its command results are refused (409).
-- **Limitation (not identity-checked, unchanged since v205):** the guest web pages of the TV link (`/tv/<token>` and its `seen`, `request`, `cancel`, `instay`, `assistant`, `message-image` calls). Whoever has the link sees the welcome page, including the room's Wi-Fi password as before. They can also mark a reception message as read and keep «last seen» fresh. These pages never clear anything, send commands or affect READY. Closing this needs the app to pass its id to the page (a future change, needs your decision).
-- Nothing is revoked or deleted automatically.
-- Account names and Bluetooth addresses never leave the TV (hashes and counts only).
-
-**Older apps (≤ 1.20)** keep the welcome screen, messages, sound, commands and lock (`LEGACY`) but **no automatic clearing**. On an enrolled TV an old client is a mismatch, so it cannot bypass the checks.
-
-**Gateway kit:** its shared core is byte-identical to the PMS copy. The gateway now protects the same broader list (more conservative).
-
-## 8. Remaining risks
-
-- **HORIZON 112 loses automatic clearing after deploy** until it runs 1.21, is enrolled and has a new baseline. Staff settle its departures with «Ελέγχθηκε». The PMS shows a warning: «… ΔΕΝ μπορεί να εκτελεστεί». Recommended order: install the 1.21 APK, enroll, save the baseline, then deploy v206 (or accept the manual period).
-- **Wi-Fi is checked by network kind plus IPv4 gateway**, not by Wi-Fi name: Android 10+ hides the name from the app. A TV with no IPv4 gateway can never be READY.
-- **Stricter rules mean more NEEDS_STAFF early on.** Bluetooth must be on (a TV without Bluetooth hardware is fine). The settings must be **locked** both to save the baseline and for READY. A guest-installed app with a protected name (e.g. a store `com.google.*` app) is never cleared automatically → NEEDS_STAFF until staff remove it.
-- **Local clearing is not a provider-side sign-out.** The guest notice asks guests to sign out themselves. Removing Google accounts, Android profiles and Bluetooth pairings is left to staff (not automated, as instructed).
-- **Still unverified on real devices:**
-  - whether `pm clear` really signs the guest out locally in each app on Xiaomi;
-  - Disney+ and YouTube Music;
-  - `com.mediatek.browservice` (protected, not cleared, not tested as a browser).
-- **Documented minor items:** a possible database deadlock on concurrent approve / reassign of the same two rooms (PostgreSQL aborts one side); an acknowledged mismatch alert reappears while the other installation keeps checking in.
+- **Database:** additive migration only, safe to re-run. Rolling back means reinstalling v205, which ignores the new tables and columns.
+- **API:** v205 and Android 1.20 API contracts are unchanged for rooms that were never enrolled.
+- **PMS and staff workflows:**
+  - The check-in rule warn (default) / block / off, STAFF_CHECK, the v205 alerts, housekeeping, room settings and TV controls are unchanged.
+  - The only intended additions: identity-mismatch and rollout warnings, unlock refused in occupied rooms, and READY needing locked settings plus verified identity.
+- **Gateway kit:** its shared privacy core stays byte-identical.
