@@ -2,19 +2,27 @@
 
 **Test device:** room 113, Xiaomi TV A Pro 43" (ELA5956EU), Google TV.
 
-**Rules for the pilot**
-- Use test accounts only: a test Google account, test YouTube / Netflix accounts and a test Bluetooth device. Never use a real guest's account.
-- No production deployment. The pilot runs against a PMS v206 test instance, or production only with your separate approval.
-- No automatic TV updates: `TV_APP_LATEST` stays 1.20, and only TV 113 is updated, by hand.
+**The pilot has two separate parts.** Run them in this order:
+
+| | Part A: upgrade test | Part B: full acceptance |
+|---|---|---|
+| Server | **Production PMS v205** (unchanged) | **Isolated test PMS v206** (`TV-PILOT-TEST-ENV-v206.md`, after approval) |
+| Proves | The 1.20 → 1.21 upgrade keeps hotel account, room link, Wi-Fi, sound policy, settings lock, Device Admin and Self-ADB; 1.21 keeps working as a legacy TV against v205 | Enrollment, room binding, guest-page security, two checkout cleanup cycles, staff recovery, all security scenarios |
+| Does NOT prove | Anything of Phase 1 / 2 or the security fix: v205 has no enrollment, identity, device session or cleanup evidence. 1.21 runs **no automatic cleanup** against v205 | — |
+| Room 113 | May stay in normal use | **Out of service in production** for the whole of Part B |
+
+**Rules for both parts**
+- Use test accounts only. Never use a real guest's account.
+- Do not deploy or change production. `TV_APP_LATEST` stays 1.20, and only TV 113 is updated, by hand.
 - Browser cleanup stays disabled.
 - Power-outage, LPS / standby and Device Owner tests are excluded.
-- The keystore and its password stay on your machine. Never paste them in chat.
+- The keystore and its password stay on the build machine. Never paste them in chat.
 
 ## 0. Build and sign (on the machine with the hotel keystore and Android build tools)
 
 You need:
 - JDK 17 or newer;
-- Android build tools with `aapt2`, `d8` or `dx`, `zipalign` and `apksigner` (Android SDK build-tools 30+ or the Debian packages `aapt dalvik-exchange zipalign apksigner`);
+- Android build tools with `aapt2`, `d8` or `dx`, `zipalign` and `apksigner` (SDK build-tools 30+ or the Debian packages `aapt dalvik-exchange zipalign apksigner`);
 - an API 30 `android.jar`;
 - the hotel keystore.
 
@@ -36,7 +44,7 @@ The script **refuses** to produce an APK unless both checks pass:
 - the signing certificate SHA-256 is `CE:E3:7A:B0:0D:56:3E:52:1B:86:B2:F1:A6:7E:E5:DA:41:3E:4E:91:69:A9:19:06:CF:34:9B:B3:53:9B:DB:81` (CN=Corali TV, O=Hotel Corali), the same as 1.20;
 - the APK's versionCode is 22.
 
-It writes `public/downloads/corali-tv-1.21.apk` and `corali-tv-1.21.apk.sha256`. Record:
+It writes `public/downloads/corali-tv-1.21.apk` and `.sha256`. Record:
 
 | Item | Value |
 |---|---|
@@ -46,9 +54,13 @@ It writes `public/downloads/corali-tv-1.21.apk` and `corali-tv-1.21.apk.sha256`.
 
 Do not copy the APK to the server's `/tvapp` link, and do not change `TV_APP_LATEST`.
 
-## 1. Before the upgrade (TV 113 on Corali TV 1.20)
+---
 
-Connect from a computer on the hotel network. `TV113_IP` is the TV's address shown in Omada or under Settings → Network.
+# PART A: upgrade test against production PMS v205
+
+## A1. Record the original configuration (TV 113 on Corali TV 1.20)
+
+`TV113_IP` is the TV's address shown in Omada or under Settings → Network.
 
 ```bash
 export TV113_IP=192.168.10.x
@@ -68,15 +80,17 @@ adb -s "$TV113_IP:5555" shell dumpsys device_policy | grep -A2 "gr.hotelcorali.t
 ```bash
 adb -s "$TV113_IP:5555" shell settings get global low_power_standby_enabled
 ```
+```bash
+adb -s "$TV113_IP:5555" shell dumpsys wifi | grep -m1 "mWifiInfo"
+```
 
-Record:
-- versionCode 21;
-- the number of accounts;
-- whether Device Admin is active;
-- in PMS → Corali TV for room 113: link, Self-ADB, sound policy and lock state;
-- that the welcome page works.
+Also record:
+- a photo of the Corali TV set-up screen (room, server, Self-ADB);
+- production PMS → Corali TV for room 113: sound policy, lock state, last check.
 
-## 2. Upgrade to 1.21 (keeps all app data)
+**Keep these records: they are the restoration reference.**
+
+## A2. Upgrade to 1.21 (keeps all app data)
 
 ```bash
 adb -s "$TV113_IP:5555" install -r public/downloads/corali-tv-1.21.apk
@@ -91,62 +105,81 @@ adb -s "$TV113_IP:5555" shell dumpsys package gr.hotelcorali.tv | grep -E "versi
 Expect versionCode 22.
 
 ```bash
-adb -s "$TV113_IP:5555" shell am start -n gr.hotelcorali.tv/.MainActivity
-```
-```bash
 adb -s "$TV113_IP:5555" reboot
 ```
 
-**Upgrade evidence**, after the reboot:
+## A3. Upgrade evidence (against production v205; the server stays `https://booking.hotelcorali.gr`)
 
-| Check | Result |
-|---|---|
-| Same number of accounts as before (hotel account kept) | |
-| Device Admin still active | |
-| Room link, server and Self-ADB PASS on the set-up screen | |
-| Wi-Fi, volume policy and lock unchanged | |
-| Welcome page works. Before enrollment the room is still a «legacy, unverified» room: PMS → Corali TV shows «χωρίς επιβεβαιωμένη TV» | |
-| No automatic cleanup before enrollment | |
+| Check | Expected | Result |
+|---|---|---|
+| Accounts count | same as A1 (hotel account kept) | |
+| Device Admin | still active | |
+| Set-up screen | same room and server, Self-ADB PASS; new line «Εγκατάσταση: xxxxxxxx…» | |
+| Wi-Fi, low_power_standby_enabled | same as A1 | |
+| Production PMS → Corali TV, room 113 | online, app version 22, same sound policy and lock state | |
+| Welcome page, reception message, volume / mute command, Lock / Unlock state shown | work as with 1.20 | |
+| After a reboot | Corali TV comes back, welcome page shows | |
+| Automatic cleanup | **none** against v205 (expected). If a departure happens in 113, staff check the TV and press «Ελέγχθηκε» | |
 
-## 3. Enrollment
+**Part A passes only if every row matches.** If any row fails, stop. Report the row, and do not connect TV 113 to the test PMS.
 
-1. In PMS → Corali TV, create the 6-digit code for 113 and enter it on the TV set-up screen.
-2. Check the set-up screen: «Εγκατάσταση: xxxxxxxx… · VERIFIED · σύνδεση 1».
-3. Check PMS → Corali TV → «Ταυτότητα TV»: room 113 shows the same 8 characters, binding 1, no mismatch.
-4. Lock the settings (PMS → Corali TV → Lock) and turn Bluetooth on.
-5. Press «Αποθήκευση αρχικής κατάστασης» on the set-up screen. PMS shows «✓ για αυτή τη σύνδεση».
-6. Guest-page protection: open the 113 TV link on a phone. Expect the hotel logo only, with no name, Wi-Fi or messages. The TV shows everything.
+---
 
-## 4. Checkout cycle. Run it TWICE (cycle A and cycle B), test accounts only.
+# PART B: full acceptance against the isolated test PMS v206
 
-| # | Step | Expected | A | B |
+**Preconditions**
+- Part A passed.
+- The test environment was approved, installed and isolation-checked (`TV-PILOT-TEST-ENV-v206.md` §4.9).
+- Room 113 is out of service in production.
+
+## B1. Switch TV 113 to the test PMS
+
+1. On TV 113's Corali TV set-up screen, set the server to `https://booking-test.hotelcorali.gr`.
+2. Enter the 6-digit code made in the **test** PMS for room 113.
+3. Check the set-up screen: «Εγκατάσταση: xxxxxxxx… · VERIFIED · σύνδεση 1».
+4. Check test PMS → Corali TV → «Ταυτότητα TV»: room 113 shows the same 8 characters, binding 1, no mismatch.
+5. Lock the settings (test PMS → Corali TV → Lock) and turn Bluetooth on.
+6. Press «Αποθήκευση αρχικής κατάστασης» on the set-up screen. The test PMS shows «✓ για αυτή τη σύνδεση».
+
+## B2. Guest-page security on the real devices
+
+| # | Test | Expected | Result |
+|---|---|---|---|
+| S1 | Open 113's test TV link on a phone / computer | hotel logo only: no guest name, Wi-Fi or messages | |
+| S2 | Send a reception message; try to mark it read from the copied link (phone) | refused; only the TV marks it read | |
+| S3 | Close Corali TV on the TV for 5 minutes, keep the copied link open on a phone | 113 is not shown «online» because of the phone | |
+| S4 | Guest request / assistant from the phone | refused; from the TV it works and the request shows in the test PMS | |
+| S5 | Room T999's link with 113's TV, and vice versa | no access to the other room | |
+| S6 | «Αποδέσμευση» of 113 in the test PMS | TV and phone both lose the room page; a new code re-enrolls the TV | |
+| S7 | Force-stop Corali TV; reboot the TV | welcome page comes back by itself; identity VERIFIED | |
+
+## B3. Checkout cycle. Run it TWICE (cycle 1 and cycle 2), test accounts only.
+
+| # | Step | Expected | C1 | C2 |
 |---|---|---|---|---|
-| 1 | Check in the test guest in room 113 | TV shows welcome and guest notice | | |
+| 1 | Check in the test guest in room 113 (test PMS) | TV shows welcome and guest notice | | |
 | 2 | Sign in to YouTube and Netflix (test accounts); pair the test Bluetooth device; optionally add the test Google account and install a test store app | — | | |
-| 3 | Send a reception message to 113; read it on the TV | only the TV can mark it read | | |
-| 4 | Guest request from the TV (e.g. towels) | appears in PMS with the installation recorded | | |
-| 5 | Try Unlock from PMS while the guest is checked in | refused: `ROOM_OCCUPIED` | | |
-| 6 | Check out | the cleanup job starts within about 20 s | | |
-| 7 | Streaming apps | cleared locally (signed out on the TV); welcome screen back | | |
-| 8 | Test Bluetooth or Google account still present | `NEEDS_STAFF` with the reason (never READY) | | |
-| 9 | Remove them by hand on the TV | READY within 5 minutes (or staff «Ελέγχθηκε») | | |
-| 10 | With Bluetooth switched off during a run | `BLUETOOTH_UNKNOWN`, never READY | | |
-| 11 | Hotel Google account, Wi-Fi, volume policy, room link, lock | unchanged | | |
-| 12 | Room Turnover: TV step | done only after READY or «Ελέγχθηκε» | | |
-| 13 | Check-in rule `warn` / `block` / `off` (Housekeeping → Ρυθμίσεις) | warning plus high alert / 409 / as before | | |
-| 14 | New check-in before a pending cleanup runs (TV switched off, check in, TV on) | `BLOCKED_NEW_GUEST`, nothing cleared | | |
+| 3 | Try Unlock from the test PMS while the guest is checked in | refused: `ROOM_OCCUPIED` | | |
+| 4 | Check out | the cleanup job starts within about 20 s | | |
+| 5 | Streaming apps | cleared locally (signed out on the TV); welcome screen back | | |
+| 6 | Test Bluetooth or Google account or protected-name app still present | `NEEDS_STAFF` with the reason (never READY) | | |
+| 7 | Remove them by hand on the TV | READY within 5 minutes | | |
+| 8 | Bluetooth switched off during a run | `BLUETOOTH_UNKNOWN`, never READY | | |
+| 9 | Hotel Google account, Wi-Fi, volume policy, room link, settings lock, Device Admin | unchanged (compare with A1) | | |
+| 10 | Room Turnover: TV step | done only after READY or «Ελέγχθηκε» | | |
+| 11 | Check-in rule `warn` / `block` / `off` (Housekeeping → Ρυθμίσεις) | warning plus high alert / 409 / as before | | |
+| 12 | New check-in before a pending cleanup runs (TV off, check in, TV on) | `BLOCKED_NEW_GUEST`, nothing cleared | | |
 
-## 5. Identity scenarios (once, after cycle A)
+## B4. Identity scenarios and staff recovery (once, after cycle 1)
 
 | Scenario | How | Expected |
 |---|---|---|
-| Duplicate installation | On a second test device (or after «Clear data» of Corali TV on 113), enter 113's code | PENDING plus `DEVICE_IDENTITY_MISMATCH`; no cleanup; the old installation keeps working. Reject or approve; after approval, save a new baseline |
-| Incorrect room code | Enter an occupied room's code on 113 | move request (PENDING); 113 stays bound until staff decide |
-| Stale binding | Approve or release in PMS | TV gets the new binding; baseline shows «παλιά»; next cleanup `BASELINE_OUTDATED` until a new baseline |
-| Manual staff recovery | «Ελέγχθηκε» on a `NEEDS_STAFF` job; «Αποδέσμευση» then re-enroll with a new code | job settled and alert closed; after release the room is device-only (link shows only the logo) until re-enrollment |
-| Restart / reboot | Force-stop the app; reboot the TV | welcome page back by itself (device session renews); identity VERIFIED |
+| Duplicate installation | On a second test device (or after «Clear data» of Corali TV on 113), enter 113's test code | PENDING plus `DEVICE_IDENTITY_MISMATCH`; no cleanup; the verified installation keeps working. Reject or approve; after approval, save a new baseline |
+| Incorrect room code | Enter T999's code on 113 while T999 has a checked-in test guest | move request (PENDING); 113 stays bound until staff decide |
+| Stale binding | Approve or release in the test PMS | TV gets the new binding; baseline shows «παλιά»; next cleanup `BASELINE_OUTDATED` until a new baseline |
+| Manual staff recovery | «Ελέγχθηκε» on a `NEEDS_STAFF` job; «Αποδέσμευση» then re-enroll with a new code | job settled and alert closed; after release the room is device-only until re-enrollment |
 
-## 6. Browser identification (read-only, no cleanup)
+## B5. Browser identification (read-only, no cleanup)
 
 ```bash
 adb -s "$TV113_IP:5555" shell cmd package query-activities -a android.intent.action.VIEW -d https://example.com
@@ -155,16 +188,25 @@ adb -s "$TV113_IP:5555" shell cmd package query-activities -a android.intent.act
 adb -s "$TV113_IP:5555" shell pm list packages | grep -iE "browser|chrome|webview|mediatek.browservice|xiaomi"
 ```
 
-Send both outputs. Browser cleanup is added only after a safe, reproducible pilot with a test account. `com.mediatek.browservice` stays protected until then.
+Browser cleanup is added only after a safe, reproducible pilot with a test account. `com.mediatek.browservice` stays protected.
 
-## 7. Evidence to send back
+## B6. Restore TV 113 to production (end of the pilot, or any time)
+
+1. On TV 113's set-up screen, set the server back to `https://booking.hotelcorali.gr`.
+2. Enter a new 6-digit code from the **production** PMS for room 113.
+3. Compare with A1: same accounts count, Device Admin, Wi-Fi, sound policy and lock state in production PMS → Corali TV.
+4. Reception puts room 113 back into service.
+
+The TV stays on 1.21. Against v205 it behaves as verified in Part A.
+
+## Evidence to send back
 
 Strip any account names or e-mails from the evidence before sending it.
 
-- §0 table: APK SHA-256 and certificate.
-- §1 and §2 outputs before and after the upgrade.
-- §4 tables for cycles A and B.
-- §5 results.
-- §6 outputs.
-- Screenshots of PMS → Corali TV (identity panel, job history) after each cycle.
+- §0 table.
+- A1 / A3 outputs and tables.
+- B2, B3 (cycles 1 and 2) and B4 tables.
+- B5 outputs.
+- Screenshots of the test PMS → Corali TV (identity panel, job history) after each cycle.
 - The TV's start-up log: set-up screen → «Καταγραφή εκκίνησης».
+- B6 restore confirmation.
