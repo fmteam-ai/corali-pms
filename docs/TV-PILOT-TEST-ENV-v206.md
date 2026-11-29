@@ -20,8 +20,8 @@
 
 | # | Resource | Name / value | Where |
 |---|---|---|---|
-| R1 | Subdomain | `pms-test.hotelcorali.gr` → `/home/corali/apps-test/corali-pms/public` | cPanel → Domains |
-| R2 | Subdomain | `booking-test.hotelcorali.gr` → `/home/corali/apps-test/corali-booking/public` | cPanel → Domains |
+| R1 | Subdomain | `pms-test.hotelcorali.gr`, document root cPanel's default `/home/corali/pms-test.hotelcorali.gr`, **outside** the app root, so the app root stays empty for the first install (the installer refuses a non-empty root). The Node.js app (R7) serves it. | cPanel → Domains |
+| R2 | Subdomain | `booking-test.hotelcorali.gr`, document root `/home/corali/booking-test.hotelcorali.gr` (default, outside the app root) | cPanel → Domains |
 | R3 | TLS certificates | AutoSSL for R1 and R2 (the TV requires `https://`) | cPanel → SSL/TLS Status |
 | R4 | PostgreSQL database | `corali_pmstest` | cPanel → PostgreSQL Databases |
 | R5 | PostgreSQL user | `corali_pmstest`, new password, privileges **only** on `corali_pmstest` | cPanel → PostgreSQL Databases |
