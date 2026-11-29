@@ -1,6 +1,22 @@
 # Corali TV: automatic model detection and per-model capabilities (design, for approval)
 
-**Status: design only.** Nothing is implemented, deployed or changed on any TV or production system.
+**Status: architecture APPROVED by the owner (29/11/2026), with the conditions below.** Nothing is implemented yet. Nothing is deployed or changed on any TV or production system.
+
+### Approval conditions (binding)
+1. Complete the PMS v206 / Corali TV 1.21 acceptance (TV 113 Part B) **before** integrating the model-profile system.
+2. Implement in **PMS v207 / Corali TV 1.22**.
+3. One Android app and one PMS interface for both models.
+4. Read-only detection first. Then validate the real model and firmware values on both TVs.
+5. Hotel-wide policies, model capabilities and room overrides are kept **separate** (§1.6).
+6. **Desired** settings are stored separately from **verified applied** settings (§1.6).
+7. The v206 identity, enrollment, privacy cleanup and guest-page security are preserved.
+8. Manufacturer-specific commands need VERIFIED identity **and** staff authorization.
+9. Factory and Design Menu never change settings automatically.
+10. Confirm the actual production PMS version before preparing migrations. *Last observed: **v204** (booking `/api/health`, 29/11/2026). Re-check immediately before writing the v207 migrations, since migrations must be additive from that version.*
+11. All existing regression tests re-run, plus the new acceptance flow F24.
+12. No production deployment or TV configuration change without the owner's approval.
+
+**Still excluded:** power outage, LPS / standby, Device Owner. **Goal:** every hotel TV is recognized and configured automatically; reception staff never pick a model by hand.
 
 **Scope:** two models, one Android app, one PMS panel.
 - **XIAOMI_ELA5956EU:** Xiaomi TV A Pro 43", MediaTek. Pilot room **113**.
@@ -108,7 +124,7 @@ Recommended order:
   | `detail`, `at` | what happened and when |
 
   Append-only; the current state is the latest row per (installation, capability, firmware_hash).
-- `tv_model_policies (owner_id, profile, policy_json, rev)`: hotel-wide default per model. The existing room sound policy stays the room override.
+- Policy and applied-settings tables: §1.6.
 
 ### 1.3 Profiles (`tv-model-core.mjs`)
 
@@ -159,6 +175,23 @@ profile = {
 - shows a warning.
 
 **It never changes a room setting by itself.** Policies are re-sent as they are. If a capability is lost (for example Self-ADB), the related button is disabled with the reason.
+
+### 1.6 Policy layers and desired vs applied settings (approval conditions 5–6)
+
+Four separate things, each in its own place.
+
+**1. Hotel-wide policy:** `tv_hotel_policy (owner_id, policy_json, rev)`. What the hotel wants on every TV: default and maximum volume, Settings locked, welcome page.
+
+**2. Model capabilities:** `PROFILES` in code, plus `tv_capability_evidence`. What each model *can* do, and how. This holds no settings.
+
+**3. Room override:** `tv_room_overrides (owner_id, room_id, policy_json, rev)`. Only the keys a room changes, for example a maximum of 30% in room 113. The existing room sound policy becomes this row; migration copies it unchanged.
+
+**4. Desired vs applied:**
+- **Desired** is computed, never typed by reception: `desired = hotel ⊕ room override`, then filtered by the capability matrix. A setting the model cannot do is shown as «δεν υποστηρίζεται σε αυτό το μοντέλο», not sent.
+- **Applied** is stored in `tv_applied_settings (owner_id, room_id, install_id, key, value, verified_at, source_command_id, firmware_hash)`. It is written **only** from a TV read-back: volume and cap from the sound report, lock state from `menuLockVerdict`. It is never written from what was sent.
+- **Drift:** `desired ≠ applied` shows «σε αναμονή» while a command is in flight. After that it shows «απόκλιση» and raises a warning. A change to desired settings is applied only when staff press «Εφαρμογή», never by itself, so existing rooms are never changed silently.
+
+Reception never chooses a model. The profile comes from the device report, and the desired settings follow from it automatically.
 
 ---
 
