@@ -134,8 +134,8 @@ adb install -r public/downloads/corali-tv-1.21.apk
 
 ## 5. Automated results
 
-- **Release QA:** see `docs/qa/QA-REPORT-v206.md` (flows F01–F22 on the packaged release with a real PostgreSQL).
-- **Tests:** the full suite, including the v205 suite, 31 identity tests and 10 device-security tests (counts are in the QA report).
+- **Release QA:** 22/22 flows PASS on the packaged release with a real PostgreSQL. Release hash `e855ecb7d6c5b061d655faba81953ede2d744902ab46d82539dade37719321fc`; the archive, `.sha256`, QA report and installer all name it.
+- **Tests:** 580/580, including the full v205 suite, 31 identity tests and 10 device-security tests.
 - **Mandatory security tests** (`tests/tv-device-auth.test.ts`): copied link cannot impersonate the TV; unauthorized message read, requests, assistant and photos refused; no false online status; room A's credentials don't work in room B; revoked, released, superseded, reassigned and expired installations lose access; requests and assistant actions attributed to the installation; the TV keeps working after restart or reboot; checkout-cleanup protections intact. Several route checks verify the wiring in the source rather than over HTTP.
 - **Other checks:** typecheck clean, lint 0 errors, Android compile OK.
 

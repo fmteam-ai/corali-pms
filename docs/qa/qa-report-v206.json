@@ -1,19 +1,39 @@
 {
   "version": "v206",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "acceptance": {
     "status": "NOT_ACCEPTED",
     "reasons": [
-      "εσωτερικές ροές QA με FAIL"
+      "Stripe test: card payment succeeds and the amount matches: NOT RUN",
+      "Stripe test: the same request twice (idempotency key) creates one payment: NOT RUN",
+      "Stripe test: refund and reconciliation of the balance: NOT RUN",
+      "Stripe test: declined card is reported, not booked: NOT RUN",
+      "Viva demo: OAuth token: NOT RUN",
+      "Channex staging: properties and room types readable: NOT RUN",
+      "WhatsApp Cloud API: test phone number reachable: NOT RUN"
     ]
   },
-  "at": "2026-11-29T08:01:40.643Z",
-  "durationMs": 226840,
+  "at": "2026-11-29T08:42:26.117Z",
+  "durationMs": 221722,
   "package": {
     "file": "corali-pms-cpanel-v206-root.tar.gz",
-    "sha256": "a5999fce682941dc182bc8e142ac90578545146956a6dbf523261839acd6c8ec"
+    "sha256": "2a7e1d4baa91b8a1b3fc94e4e30b090d1765f8e10dc32fcee64dd8e38af6e8af",
+    "tested": {
+      "file": "corali-pms-cpanel-v206-root.tar.gz",
+      "sha256": "2a7e1d4baa91b8a1b3fc94e4e30b090d1765f8e10dc32fcee64dd8e38af6e8af"
+    },
+    "final": {
+      "file": "corali-pms-cpanel-v206-root.tar.gz",
+      "sha256": "e855ecb7d6c5b061d655faba81953ede2d744902ab46d82539dade37719321fc",
+      "contentHash": "e3238f2b19014e5371aa6b9dfcefa34afb21f4fc46f1a0def9684c95853fc92e",
+      "files": 6155,
+      "addedAfterQa": [
+        "RELEASE-EVIDENCE.json"
+      ],
+      "finalizedAt": "2026-11-29T08:42:33.580Z"
+    }
   },
-  "commit": "ebc9c47",
+  "commit": "d717e86",
   "node": "v22.23.5",
   "database": "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)",
   "flows": [
@@ -21,9 +41,9 @@
       "id": "F01",
       "name": "Βάση δεδομένων: εγκατάσταση σχήματος και επανάληψη μεταναστεύσεων (idempotent)",
       "status": "PASS",
-      "detail": "183 πίνακες, δύο εφαρμογές του σχήματος χωρίς σφάλμα · PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)",
+      "detail": "184 πίνακες, δύο εφαρμογές του σχήματος χωρίς σφάλμα · PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)",
       "evidence": null,
-      "ms": 6070
+      "ms": 3944
     },
     {
       "id": "F02",
@@ -31,7 +51,7 @@
       "status": "PASS",
       "detail": "PMS και Booking v206: υγιείς",
       "evidence": null,
-      "ms": 1665
+      "ms": 1877
     },
     {
       "id": "F03",
@@ -39,7 +59,7 @@
       "status": "PASS",
       "detail": "σήμερα: 101 (έτοιμο), 104 (έτοιμο σε 30′) · αύριο: +102 · 103 εκτός λειτουργίας ποτέ",
       "evidence": null,
-      "ms": 91
+      "ms": 77
     },
     {
       "id": "F04",
@@ -47,7 +67,7 @@
       "status": "PASS",
       "detail": "σήμερα 101:1 102:0 103:0 104:1 · αύριο 102:1 103:0",
       "evidence": null,
-      "ms": 1943
+      "ms": 254
     },
     {
       "id": "F05",
@@ -55,7 +75,7 @@
       "status": "PASS",
       "detail": "€19.00 στο folio μία φορά · επανάληψη = duplicate · λάθος κλειδί 401 · ακύρωση → 0",
       "evidence": null,
-      "ms": 153
+      "ms": 193
     },
     {
       "id": "F06",
@@ -63,7 +83,7 @@
       "status": "PASS",
       "detail": "2 παραδόσεις → 1 κράτηση, 1 συναλλαγή, 1 πληρωμή €300 στο folio · λάθος υπογραφή απορρίφθηκε",
       "evidence": null,
-      "ms": 111
+      "ms": 91
     },
     {
       "id": "F07",
@@ -71,7 +91,7 @@
       "status": "PASS",
       "detail": "σύνολα: πάροχοι €300.00 = folio online €300.00 · ορφανή πληρωμή €42 εντοπίστηκε",
       "evidence": null,
-      "ms": 27
+      "ms": 25
     },
     {
       "id": "F08",
@@ -79,19 +99,19 @@
       "status": "PASS",
       "detail": "δωμάτιο μη έτοιμο → αποτυχία + 1 ειδοποίηση → έγκριση → επιτυχία · αποτυχημένο email → αυτόματη επανάληψη",
       "evidence": null,
-      "ms": 63
+      "ms": 66
     },
     {
       "id": "F09",
       "name": "Cron πακέτου: ολοκληρώνεται, υπενθύμιση υπολοίπου 1 μέρα πριν την αναχώρηση, καταγραφή κάθε βήματος · χωρίς SMTP η υπενθύμιση ΔΕΝ μετριέται ως παραδομένη",
       "status": "PASS",
-      "detail": "υπενθύμιση υπολοίπου: failed (SMTP_NOT_CONFIGURED — χωρίς SMTP στη δοκιμή) · 11 βήματα cron καταγράφηκαν · heartbeat: έναρξη + ολοκλήρωση σε 116 ms, 11 βήματα OK",
+      "detail": "υπενθύμιση υπολοίπου: failed (SMTP_NOT_CONFIGURED — χωρίς SMTP στη δοκιμή) · 11 βήματα cron καταγράφηκαν · heartbeat: έναρξη + ολοκλήρωση σε 110 ms, 11 βήματα OK",
       "evidence": {
         "JOB_EXECUTION": "PASS",
         "FAILURE_HANDLING": "PASS",
         "DELIVERY": "NOT_TESTED"
       },
-      "ms": 281
+      "ms": 265
     },
     {
       "id": "F10",
@@ -99,7 +119,7 @@
       "status": "PASS",
       "detail": "χωρίς κλειδί 403 · λάθος κλειδί 403 · σωστό κλειδί 200/401 · open_all: άνοιγμα μετά από 30′ + άμεση ειδοποίηση · protect_admin: πελάτες ανοιχτά, διαχείριση 403 · ανάκτηση με scripts/edge-lock.mjs off (καταγράφηκε)",
       "evidence": null,
-      "ms": 59863
+      "ms": 59787
     },
     {
       "id": "F12",
@@ -107,7 +127,7 @@
       "status": "PASS",
       "detail": "μη ρυθμισμένος: μία πληροφορία, 0 email, η εγγραφή διατηρήθηκε · ενεργοποιημένος με αποτυχία: ένα κρίσιμο συμβάν sync:ota, 1 email · «Μεταβολή διαθεσιμότητας 2026-12-09 → 2026-12-11 (qa) δεν έχε…» μπήκε ξανά σε συγχρονισμό",
       "evidence": null,
-      "ms": 753
+      "ms": 765
     },
     {
       "id": "F13",
@@ -119,23 +139,23 @@
         "FAILURE_HANDLING": "PASS",
         "DELIVERY": "NOT_TESTED"
       },
-      "ms": 251
+      "ms": 274
     },
     {
       "id": "F14",
       "name": "Αντίγραφο ασφαλείας: κρυπτογραφημένο backup, δοκιμαστική επαναφορά σε ξεχωριστή βάση, μέτρηση εγγραφών, αλλοιωμένο αρχείο απορρίπτεται",
       "status": "PASS",
-      "detail": "backup corali-db-2026-11-29-07-59-05.dump.enc · επαναφορά σε corali_rehearsal: bookings 4, rooms 4, folio_entries 3, payment_transactions 1, pms_staff_users 0, fiscal_documents 0, guest_checkins 0 = ζωντανή βάση · 10 έλεγχοι OK · βάση δοκιμής άδειασε · αλλοιωμένο αρχείο → failed",
+      "detail": "backup corali-db-2026-11-29-08-39-52.dump.enc · επαναφορά σε corali_rehearsal: bookings 4, rooms 4, folio_entries 3, payment_transactions 1, pms_staff_users 0, fiscal_documents 0, guest_checkins 0 = ζωντανή βάση · 10 έλεγχοι OK · βάση δοκιμής άδειασε · αλλοιωμένο αρχείο → failed",
       "evidence": null,
-      "ms": 2103
+      "ms": 2140
     },
     {
       "id": "F15",
       "name": "Έλεγχος μετά την εγκατάσταση: κάθε ON CONFLICT στη βάση, πίνακες σχήματος, αποτυχία όταν λείπει μοναδικό index",
       "status": "PASS",
-      "detail": "! Αποδεικτικό QA πακέτου: το πακέτο δεν έχει RELEASE-EVIDENCE.json · ✓ ON CONFLICT στη βάση παραγωγής: 74 εντολές με κατάλληλο μοναδικό index · ✓ Πίνακες σχήματος: 183 πίνακες · χωρίς το index → η εγκατάσταση σταματά",
+      "detail": "! Αποδεικτικό QA πακέτου: το πακέτο δεν έχει RELEASE-EVIDENCE.json · ✓ ON CONFLICT στη βάση παραγωγής: 74 εντολές με κατάλληλο μοναδικό index · ✓ Πίνακες σχήματος: 184 πίνακες · χωρίς το index → η εγκατάσταση σταματά",
       "evidence": null,
-      "ms": 229
+      "ms": 273
     },
     {
       "id": "F16",
@@ -143,7 +163,7 @@
       "status": "PASS",
       "detail": "124 ημέρες×τύποι · qa-101 2026-12-19: στάλθηκε 3, PMS 0 → μπήκε σε αποστολή",
       "evidence": null,
-      "ms": 156
+      "ms": 188
     },
     {
       "id": "F17",
@@ -151,7 +171,7 @@
       "status": "PASS",
       "detail": "άλλο όνομα της παραγωγής → άρνηση (η παραγωγή ανέγγιχτη, 4 κρατήσεις) · ξένη βάση (invoices) → άρνηση · αποτυχία μετά την επαναφορά → η βάση δοκιμής άδειασε (μόνο ο δείκτης «corali_rehearsal_target»)",
       "evidence": null,
-      "ms": 2431
+      "ms": 2434
     },
     {
       "id": "F18",
@@ -159,7 +179,7 @@
       "status": "PASS",
       "detail": "μόνο μακρινή ημερομηνία → καμία αποστολή, out_of_range · κανονική → sent · παρελθόν → skipped · διάστημα στο όριο → sent έως +500 και το υπόλοιπο out_of_range · warnings → failed · ανάγνωση: 1 ίδιες, 243 δεν επιστράφηκαν → όχι συμφωνία · κανάλι «Booking.com (QA)» CHANNEL_NOT_VERIFIED",
       "evidence": null,
-      "ms": 1472
+      "ms": 1727
     },
     {
       "id": "F19",
@@ -175,7 +195,7 @@
       "status": "PASS",
       "detail": "χωρίς απόδειξη → «STAFF_VERIFIED» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: warn (κίνδυνος RETRY_PENDING) · νέος επισκέπτης → ειδοποίηση high, έκλεισε μετά τον χειροκίνητο έλεγχο της TV (ίδια κρίση σε παράδοση και check-in: STAFF_VERIFIED)",
       "evidence": null,
-      "ms": 360
+      "ms": 312
     },
     {
       "id": "F22",
@@ -183,7 +203,7 @@
       "status": "PASS",
       "detail": "εγγραφή → VERIFIED (σύνδεση 1) · δεύτερη εγκατάσταση → OTHER_INSTALLATION, καμία εκκαθάριση · επιβεβαιωμένη: claim → authorize → report → READY (απόδειξη v2) · ειδοποίηση high · καμία διαγραφή (2 εγκαταστάσεις καταγεγραμμένες)",
       "evidence": null,
-      "ms": 298
+      "ms": 401
     },
     {
       "id": "F20",
@@ -196,14 +216,15 @@
         "RECOVERY_VERIFIED": "PASS",
         "WATCHDOG_ALERT": "PASS"
       },
-      "ms": 888
+      "ms": 998
     },
     {
       "id": "F11",
       "name": "Αυτόματα tests του κώδικα (unit / integration)",
-      "status": "FAIL",
-      "detail": "pass 551, fail 20: not ok 256 - every relative import of a packaged script is packaged too (scripts/package-cpanel.sh) | not ok 257 - every relative import of a packaged script is packaged too (scripts/verify-package.sh) | not ok 452 - 1. enrollment: a staff setup code enrolls the installation (binding 1), the TV is VERIFIED and may clear | not ok 453 - 2. duplicate installation / shared token: a second installation with the same token is a MISMATCH — gets nothing, raises DEVICE_IDENTITY_MISMATCH; the verified TV keeps working | not ok 454 - 3. wrong identity: an app ≥ 1.21 without an installation id, or an old client on an enrolled TV, is a MISMATCH",
-      "ms": 146985
+      "status": "PASS",
+      "detail": "580/580 PASS",
+      "evidence": null,
+      "ms": 144987
     }
   ],
   "sandbox": [
