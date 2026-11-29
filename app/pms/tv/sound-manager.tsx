@@ -9,7 +9,7 @@ import { agentState, FINAL_STATUSES, type SoundPolicy } from "../../../scripts/t
 import { Fold } from "./fold";
 
 type Policy = SoundPolicy & { rev?: number };
-type Data = { screens: TvScreenRow[]; policies: Record<number, Policy>; commands: Record<number, CommandRow>; soundApp: number; preset: SoundPolicy; factoryMenuApp?: number; menuLockApp?: number; isOwner?: boolean; canMenuLock?: boolean };
+type Data = { screens: TvScreenRow[]; policies: Record<number, Policy>; commands: Record<number, CommandRow>; soundApp: number; preset: SoundPolicy; factoryMenuApp?: number; menuLockApp?: number; isOwner?: boolean; canMenuLock?: boolean; relocks?: Record<number, number>; maintenanceMinutes?: number };
 type ResetResult = { roomId: number; roomCode: string; policySaved: boolean; commandIds: number[]; status: string };
 const FINAL_RESET = ["EXECUTED", "FAILED", "UNVERIFIED", "APP_TOO_OLD", "SUPERSEDED"];
 
@@ -35,7 +35,7 @@ const EL = {
   lockHelp: "Διαβάζεται από την ίδια την TV. 🔒 LOCKED = απενεργοποιημένα η εφαρμογή Ρυθμίσεις και το Google Play Store: ο επισκέπτης δεν ανοίγει Wi-Fi, εφαρμογές, επαναφορά ή άλλη ρύθμιση και δεν εγκαθιστά εφαρμογές (ούτε από το Play Store ούτε αρχεία APK, που θέλουν άδεια από τις Ρυθμίσεις). Το πλαϊνό πάνελ του Google TV (εικόνα, ήχος, πηγές) μένει. Lock / Unlock από το PMS με Corali TV 1.18: η TV απενεργοποιεί / ενεργοποιεί τις δύο εφαρμογές μέσω του δικού της ADB (Self-ADB), χωρίς να εμφανίσει τίποτα στην οθόνη, ακόμα και σε αναμονή· «✓» μόνο όταν το Android δείξει μετά την αλλαγή ότι ισχύει και το Hotel Status είναι OFF. Όσο είναι κλειδωμένο, οι εφαρμογές (YouTube, Netflix κ.λπ.) δεν ενημερώνονται από το Play Store: ξεκλειδώστε περιστασιακά για ενημερώσεις. Το εργοστασιακό «Lock Menu Key» δεν χρησιμοποιείται: αλλάζει μόνο με εργοστασιακό Hotel Mode ON, που σε κάθε εκκίνηση απεγκαθιστά εφαρμογές.",
   lockOn: "🔒 Κλείδωμα", lockOff: "🔓 Ξεκλείδωμα", lockSelected: "🔒 Κλείδωμα (ρυθμίσεις & εγκατάσταση) στα επιλεγμένα", unlockSelected: "🔓 Ξεκλείδωμα στα επιλεγμένα",
   lockConfirm: "{a} στις τηλεοράσεις: {r};\n\nΗ TV {v} τις Ρυθμίσεις και το Google Play Store μέσω του Self-ADB. Δεν εμφανίζεται τίποτα στην οθόνη και δεν αλλάζει καμία εργοστασιακή ρύθμιση· το Hotel Status / Hotel Mode δεν αγγίζεται.",
-  lockNeedsApp: "Lock / Unlock: χρειάζεται Corali TV 1.18 (η TV έχει {v})", lockRole: "Lock / Unlock: μόνο Owner / Admin", LOCK_APP_TOO_OLD: "χρειάζεται Corali TV 1.18", ROOM_OCCUPIED: "υπάρχει επισκέπτης στο δωμάτιο — ξεκλείδωμα μόνο σε άδειο δωμάτιο", OWNER_ADMIN_ONLY: "μόνο Owner / Admin",
+  lockNeedsApp: "Lock / Unlock: χρειάζεται Corali TV 1.18 (η TV έχει {v})", lockRole: "Lock / Unlock: μόνο Owner / Admin", LOCK_APP_TOO_OLD: "χρειάζεται Corali TV 1.18", ROOM_OCCUPIED: "υπάρχει επισκέπτης στο δωμάτιο — δεν ξεκλειδώθηκε", maintPrompt: "Υπάρχει επισκέπτης στο {r}. Ξεκλείδωμα συντήρησης: οι Ρυθμίσεις ανοίγουν και κλειδώνουν ξανά αυτόματα σε {m} λεπτά. Μείνετε στην TV όσο είναι ξεκλείδωτη. Γράψτε τον λόγο (καταγράφεται):", relockAt: "ξεκλείδωμα συντήρησης · αυτόματο κλείδωμα στις {t}", REASON_REQUIRED: "χρειάζεται λόγος (3–200 χαρακτήρες)", ONE_ROOM_ONLY: "ξεκλείδωμα συντήρησης μόνο για ένα δωμάτιο τη φορά", OWNER_ADMIN_ONLY: "μόνο Owner / Admin",
   err_GUEST_APP_IN_FRONT: "εφαρμογή επισκέπτη σε χρήση — δεν διακόπηκε", err_SCREEN_IS_OFF: "οθόνη σβηστή — ανάψτε την πρώτα", err_HOTEL_MODE_ON: "το Hotel Status είναι ON — δεν έγινε τίποτα", err_ROOM_OCCUPIED: "επισκέπτης στο δωμάτιο — δεν ξεκλειδώθηκε", err_HOTEL_MODE_CHANGED: "⚠ άλλαξε το Hotel Status — ελέγξτε αμέσως την TV",
   err_ACCESSIBILITY_OFF: "η υπηρεσία προσβασιμότητας «Corali TV — κλείδωμα μενού» δεν είναι ενεργή", err_ACCESSIBILITY_NOT_CONNECTED: "η υπηρεσία προσβασιμότητας δεν συνδέθηκε", err_FACTORY_MENU_NOT_AVAILABLE: "το Factory Menu δεν άνοιξε",
   err_ENGINEER_PAGE_NOT_SHOWN: "η σελίδα Engineer Mode Option δεν εμφανίστηκε", err_LOCK_ROW_NOT_FOUND: "δεν βρέθηκε η γραμμή «Lock Menu Key»", err_LOCK_ROW_AMBIGUOUS: "βρέθηκαν πολλές γραμμές «Lock Menu Key» — δεν πατήθηκε τίποτα", err_LOCK_ROW_LABEL_MISMATCH: "η γραμμή δεν έχει την ετικέτα «Lock Menu Key» — δεν πατήθηκε τίποτα",
@@ -84,7 +84,7 @@ const EN: typeof EL = {
   lockHelp: "Read on the TV itself. 🔒 LOCKED = the Settings app and the Google Play Store are disabled: a guest cannot open Wi-Fi, apps, reset or any setting, and cannot install apps (neither from the Play Store nor APK files, which need a permission from Settings). The Google TV side panel (picture, sound, inputs) stays. Lock / Unlock from the PMS with Corali TV 1.18: the TV disables / enables both apps through its own ADB (Self-ADB), showing nothing on screen, even in standby; “✓” only when Android shows afterwards that it holds and Hotel Status is OFF. While locked, apps (YouTube, Netflix, …) are not updated by the Play Store: unlock now and then for updates. The factory “Lock Menu Key” is not used: it can only be changed with the factory Hotel Mode ON, which uninstalls apps at every start.",
   lockOn: "🔒 Lock", lockOff: "🔓 Unlock", lockSelected: "🔒 Lock (settings & installs) on selected", unlockSelected: "🔓 Unlock on selected",
   lockConfirm: "{a} on the TVs: {r}?\n\nThe TV {v} Settings and the Google Play Store through Self-ADB. Nothing is shown on screen and no factory setting changes; Hotel Status / Hotel Mode is not touched.",
-  lockNeedsApp: "Lock / Unlock: needs Corali TV 1.18 (the TV has {v})", lockRole: "Lock / Unlock: Owner / Admin only", LOCK_APP_TOO_OLD: "needs Corali TV 1.18", ROOM_OCCUPIED: "a guest is in the room — unlock only in an empty room", OWNER_ADMIN_ONLY: "Owner / Admin only",
+  lockNeedsApp: "Lock / Unlock: needs Corali TV 1.18 (the TV has {v})", lockRole: "Lock / Unlock: Owner / Admin only", LOCK_APP_TOO_OLD: "needs Corali TV 1.18", ROOM_OCCUPIED: "a guest is in the room — not unlocked", maintPrompt: "A guest is in {r}. Maintenance unlock: Settings open and lock again automatically in {m} minutes. Stay at the TV while it is unlocked. Type the reason (it is recorded):", relockAt: "maintenance unlock · automatic re-lock at {t}", REASON_REQUIRED: "a reason is needed (3–200 characters)", ONE_ROOM_ONLY: "maintenance unlock: one room at a time", OWNER_ADMIN_ONLY: "Owner / Admin only",
   err_GUEST_APP_IN_FRONT: "guest app in use — not interrupted", err_SCREEN_IS_OFF: "screen off — turn it on first", err_HOTEL_MODE_ON: "Hotel Status is ON — nothing done", err_ROOM_OCCUPIED: "guest in the room — not unlocked", err_HOTEL_MODE_CHANGED: "⚠ Hotel Status changed — check the TV now",
   err_ACCESSIBILITY_OFF: "the accessibility service “Corali TV — κλείδωμα μενού” is off", err_ACCESSIBILITY_NOT_CONNECTED: "the accessibility service did not connect", err_FACTORY_MENU_NOT_AVAILABLE: "the Factory Menu did not open",
   err_ENGINEER_PAGE_NOT_SHOWN: "the Engineer Mode Option page did not appear", err_LOCK_ROW_NOT_FOUND: "“Lock Menu Key” row not found", err_LOCK_ROW_AMBIGUOUS: "several “Lock Menu Key” rows — nothing pressed", err_LOCK_ROW_LABEL_MISMATCH: "the row is not labelled “Lock Menu Key” — nothing pressed",
@@ -178,13 +178,20 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
     const codes = data.screens.filter((s) => roomIds.includes(s.room_id)).map((s) => s.room_code).join(", ");
     if (!window.confirm(T.lockConfirm.replace("{a}", lock ? T.lockOn : T.lockOff).replace("{v}", lock ? (lang === "en" ? "disables" : "απενεργοποιεί") : (lang === "en" ? "enables" : "ενεργοποιεί")).replace("{r}", codes))) return;
     if (roomIds.length > 1 && window.prompt(T.typeCount.replace("{n}", String(roomIds.length)))?.trim() !== String(roomIds.length)) { setMsg(T.countMismatch); return; }
-    const d = await post({ action: "menu_lock", roomIds, lock, confirm: true });
+    let d = await post({ action: "menu_lock", roomIds, lock, confirm: true });
     if (!d) return;
+    // v206: a guest is in the room → offer the MAINTENANCE unlock (owner / admin, one room, reason, automatic re-lock).
+    if (!lock && roomIds.length === 1 && (d.results as Record<string, { error?: string }>)[String(roomIds[0])]?.error === "ROOM_OCCUPIED") {
+      const reason = window.prompt(T.maintPrompt.replace("{r}", codes).replace("{m}", String(data.maintenanceMinutes ?? 15)));
+      if (reason === null) { setMsg(tx("ROOM_OCCUPIED")); return; }
+      d = await post({ action: "menu_lock", roomIds, lock: false, confirm: true, maintenance: true, reason });
+      if (!d) return;
+    }
     const res = Object.entries(d.results as Record<string, { queued: boolean; error?: string }>);
     const ok = res.filter(([, r]) => r.queued).length;
     const bad = res.filter(([, r]) => !r.queued).map(([room, r]) => `${data.screens.find((s) => s.room_id === Number(room))?.room_code ?? room}: ${tx(r.error ?? "")}`);
     setMsg(`${T.queued.replace("{n}", String(ok))}${bad.length ? ` ${T.notQueued}${bad.join(", ")}` : ""}`);
-    setData((x) => (x ? { ...x, commands: d.commands } : x));
+    setData((x) => (x ? { ...x, commands: d.commands, relocks: d.relocks ?? x.relocks } : x));
   }
   async function savePolicy(roomIds: number[], p: Policy) {
     const d = await post({ action: "policy", roomIds, policy: { defaultVolume: p.defaultVolume, maxVolume: p.maxVolume, enforceMax: p.enforceMax } });
@@ -317,6 +324,7 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
               </td>
               <td>
                 {s.menu_lock_state ? <><b className={s.menu_lock_state === "LOCKED" ? "credit" : s.menu_lock_state === "UNKNOWN" ? "muted" : "debit"}>{tx(`lk_${s.menu_lock_state}`)}</b>{s.menu_lock_seen_at ? <small className="muted"> · {at(s.menu_lock_seen_at)}</small> : null}</> : <small className="muted">{T.lk_none}</small>}
+                {data.relocks?.[s.room_id] ? <><br /><small className="debit">{T.relockAt.replace("{t}", at(data.relocks[s.room_id]))}</small></> : null}
                 {(!data.isOwner || s.app_version === null || s.app_version < (data.factoryMenuApp ?? 15)) && <><br /><small className="muted">{!data.isOwner ? T.fmOwnerOnly : s.app_version === null ? T.fmNoApp : T.fmNeedsApp.replace("{v}", appName(s.app_version))}</small></>}
                 {data.canMenuLock && s.app_version !== null && s.app_version >= (data.menuLockApp ?? 19) && <div className="apRow">
                   <button type="button" className={s.menu_lock_state === "LOCKED" ? "secondaryButton" : ""} disabled={busy} onClick={() => void menuLock([s.room_id], true)}>{T.lockOn}</button>

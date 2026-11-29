@@ -18,6 +18,20 @@ export const MENU_LOCK_COMMANDS = ["MENU_LOCK", "MENU_UNLOCK"];
  * row; it can only be changed with the factory Hotel Mode ON, which uninstalls apps at start-up — no longer used.)
  */
 export const MENU_LOCK_APP = 19;
+/**
+ * v206 (pilot amendment, owner decision 29/11/2026): a MAINTENANCE unlock while a guest is in the room. Owner / admin
+ * only, one room at a time, with a written reason (audited). The settings lock comes back by itself: a MENU_LOCK is
+ * queued for MAINTENANCE_UNLOCK_MS later (source «relock»), kept for RELOCK_TTL_MS so a TV that is off meanwhile still
+ * gets it, and never cancelled by other commands of the room.
+ */
+export const MAINTENANCE_UNLOCK_MS = 15 * 60_000;
+export const RELOCK_TTL_MS = 24 * 60 * 60_000;
+/** The reason staff give for a maintenance unlock: trimmed, one line, 3–200 characters; anything else → null. */
+export function maintenanceReason(raw) {
+  if (typeof raw !== "string") return null;
+  const v = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return v.length >= 3 && v.length <= 200 ? v : null;
+}
 /** v164: the app reports its power / network diagnostics (Corali TV ≥ 1.15). */
 export const DIAG_COMMANDS = ["NETWORK_DIAGNOSTICS"];
 /**

@@ -205,7 +205,8 @@ adb -s "$TV113_IP:5555" reboot
 - **B2 S2: PASS (phone side).** A reception message sent at 22:45 appeared on TV 113. The phone, refreshed while the message was on screen, still showed **only the logo**. «Read» marked by the TV: pending confirmation in the test PMS.
 - **B2 S4: PASS (TV side).** A guest request sent from TV 113 («Επιπλέον πετσέτες», 22:47) appeared in the test PMS «Αιτήματα από TV», attributed to room 113 / Δοκιμή Επισκέπτης. The phone has no request UI: it sees only the logo, and the API refusals (401) are covered by `tests/tv-device-auth.test.ts`.
 - **B2 S5: PASS.** The copied link of test room T999, opened on the phone, showed only the logo, with nothing from 113.
-- **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). There is no override: a maintenance unlock is possible only with the room empty.
+- **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
+- **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
 ## B3. Checkout cycle. Run it TWICE (cycle 1 and cycle 2), test accounts only.
 
@@ -213,7 +214,8 @@ adb -s "$TV113_IP:5555" reboot
 |---|---|---|---|---|
 | 1 | Check in the test guest in room 113 (test PMS) | TV shows welcome and guest notice | | |
 | 2 | Sign in to YouTube and Netflix (test accounts); pair the test Bluetooth device; optionally add the test Google account and install a test store app | — | | |
-| 3 | Try Unlock from the test PMS while the guest is checked in | refused: `ROOM_OCCUPIED` | | |
+| 3 | Try Unlock from the test PMS while the guest is checked in, and cancel the reason prompt | refused: `ROOM_OCCUPIED` | | |
+| 3a | Unlock again and give a reason (maintenance unlock) | executed; Settings open; PMS shows «αυτόματο κλείδωμα στις …»; after 15 min LOCKED by itself; the audit history has the reason | | |
 | 4 | Check out | the cleanup job starts within about 20 s | | |
 | 5 | Streaming apps | cleared locally (signed out on the TV); welcome screen back | | |
 | 6 | Test Bluetooth or Google account or protected-name app still present | `NEEDS_STAFF` with the reason (never READY) | | |

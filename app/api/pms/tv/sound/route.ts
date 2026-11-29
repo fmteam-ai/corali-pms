@@ -4,9 +4,9 @@ import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
-import { latestCommands, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
+import { latestCommands, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
-import { MENU_LOCK_APP } from "../../../../../scripts/tv-command-core.mjs";
+import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
 
 const rooms = z.array(z.number().int().positive()).min(1).max(200);
@@ -25,7 +25,7 @@ const input = z.discriminatedUnion("action", [
   // v163: open the Factory Menu on ONE room's TV for a technician there (owner only, confirmed in the browser).
   z.object({ action: z.literal("factory_menu"), roomId: z.number().int().positive(), confirm: z.literal(true) }),
   // v167: «Lock Menu Key» on / off through Corali TV 1.16, one room or several (owner / admin, confirmed in the browser).
-  z.object({ action: z.literal("menu_lock"), roomIds: rooms, lock: z.boolean(), confirm: z.literal(true) }),
+  z.object({ action: z.literal("menu_lock"), roomIds: rooms, lock: z.boolean(), confirm: z.literal(true), maintenance: z.boolean().optional(), reason: z.string().max(400).optional() }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
   z.object({ action: z.literal("preset"), preset: z.object({ defaultVolume: z.number().int().min(0).max(100), maxVolume: z.number().int().min(0).max(100), enforceMax: z.boolean() }) }),
 ]);
@@ -35,7 +35,7 @@ export async function GET() {
   const u = await requireApiUser("reservations.read");
   if (u instanceof Response) return u;
   const { settings } = await loadPowerSettings(u.ownerId);
-  return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
 }
 
 async function handlePOST(request: Request) {
@@ -62,19 +62,31 @@ async function handlePOST(request: Request) {
     if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "OWNER_ADMIN_ONLY" }, { status: 403 });
     if (!(await allowAttempt(`tv-menu-lock:${u.ownerId}:${u.id}`, 30, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
     const apps = new Map((await db().query(`SELECT room_id,app_version FROM tv_screens WHERE owner_id=$1 AND active=1`, [u.ownerId])).rows.map((r) => [Number(r.room_id), r.app_version === null ? null : Number(r.app_version)]));
-    const results: Record<number, { queued: boolean; id?: number; error?: string }> = {};
+    const results: Record<number, { queued: boolean; id?: number; error?: string; relockAt?: number }> = {};
     const occupied = new Set(x.lock ? [] : (await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND status='checked_in' AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => Number(r.room_id)));
     for (const roomId of x.roomIds) {
       const version = apps.get(roomId);
       if (version === undefined) { results[roomId] = { queued: false, error: "NO_SCREEN" }; continue; }
       if (version === null || version < MENU_LOCK_APP) { results[roomId] = { queued: false, error: "LOCK_APP_TOO_OLD" }; continue; }
-      // v206 (Phase 2): the settings lock stays on while a guest is in the room — a (maintenance) unlock only in an
-      // empty room. Locking is always allowed.
-      if (!x.lock && occupied.has(roomId)) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
+      // v206 (Phase 2): the settings lock stays on while a guest is in the room. Locking is always allowed. With a
+      // guest in, only a MAINTENANCE unlock (owner decision 29/11/2026): owner / admin, one room, a written reason
+      // (kept in the audit history with the request), and an automatic re-lock MAINTENANCE_UNLOCK_MS later.
+      if (!x.lock && occupied.has(roomId)) {
+        if (!x.maintenance) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
+        if (x.roomIds.length !== 1) { results[roomId] = { queued: false, error: "ONE_ROOM_ONLY" }; continue; }
+        if (!maintenanceReason(x.reason)) { results[roomId] = { queued: false, error: "REASON_REQUIRED" }; continue; }
+        const now = Date.now();
+        await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source='relock'`, [u.ownerId, roomId, now]);
+        const cmd = await queueCommand(u.ownerId, roomId, "MENU_UNLOCK", "maintenance", u.id, null, { ttlMs: 5 * 60_000 });
+        if (!cmd) { results[roomId] = { queued: false, error: "NO_SCREEN" }; continue; }
+        const relock = await queueCommand(u.ownerId, roomId, "MENU_LOCK", "relock", u.id, null, { supersede: false, notBefore: now + MAINTENANCE_UNLOCK_MS, ttlMs: RELOCK_TTL_MS });
+        results[roomId] = { queued: true, id: cmd.id, relockAt: relock ? now + MAINTENANCE_UNLOCK_MS : undefined };
+        continue;
+      }
       const cmd = await queueCommand(u.ownerId, roomId, x.lock ? "MENU_LOCK" : "MENU_UNLOCK", "manual", u.id, null, { ttlMs: 5 * 60_000 });
       results[roomId] = cmd ? { queued: true, id: cmd.id } : { queued: false, error: "NO_SCREEN" };
     }
-    return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId) });
+    return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId), relocks: await pendingRelocks(u.ownerId) });
   }
   if (x.action === "reset_status") {
     const r = await resetResults(u.ownerId, x.requestId);

@@ -25,13 +25,14 @@ async function expire(ownerId: string, roomId: number | null, now: number) {
 }
 
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */
-export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
+export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
   const now = Date.now();
   const room = (await db().query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   if (!room) return null;
   // Only one command waits per room: a newer one replaces it (a quick double press never runs twice). A reset queues
   // its steps together (supersede only before the first), delivered oldest first, one per check.
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING'`, [ownerId, roomId, now]);
+  // v206: a scheduled re-lock after a maintenance unlock is never replaced by other commands of the room.
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock'`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(
@@ -102,9 +103,10 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
 /** Hand over the newest waiting command once (atomic). soundOnly: rooms not run by the app keep screen commands back. */
 async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean) {
   // v206 (Phase 2): an unlock queued before a guest checked in is not handed out any more (settings stay locked
-  // while the room is occupied) — it ends FAILED · ROOM_OCCUPIED instead.
+  // while the room is occupied) — it ends FAILED · ROOM_OCCUPIED instead. A MAINTENANCE unlock (owner / admin, with a
+  // reason and a scheduled re-lock) is meant for an occupied room and is handed out.
   await db().query(
-    `UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='MENU_UNLOCK'
+    `UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='MENU_UNLOCK' AND source<>'maintenance'
        AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_in')`,
     [ownerId, roomId, now],
   );
@@ -187,8 +189,15 @@ export async function agentReport(ownerId: string, roomId: number, id: number, r
 /** The newest command per room, after expiry, for the PMS screen. */
 export async function latestCommands(ownerId: string): Promise<Record<number, CommandRow>> {
   await expire(ownerId, null, Date.now());
-  const rows = (await db().query(`SELECT DISTINCT ON (room_id) * FROM tv_screen_commands WHERE owner_id=$1 ORDER BY room_id, id DESC`, [ownerId])).rows;
+  // A command scheduled for later (the re-lock after a maintenance unlock) is not «the last command» yet.
+  const rows = (await db().query(`SELECT DISTINCT ON (room_id) * FROM tv_screen_commands WHERE owner_id=$1 AND NOT (status='PENDING' AND COALESCE(not_before,0)>$2) ORDER BY room_id, id DESC`, [ownerId, Date.now()])).rows;
   return Object.fromEntries(rows.map((x) => [Number(x.room_id), toRow(x)]));
+}
+
+/** v206: rooms with a re-lock waiting after a maintenance unlock → when it is due (for the PMS screen). */
+export async function pendingRelocks(ownerId: string): Promise<Record<number, number>> {
+  const rows = (await db().query(`SELECT room_id,min(not_before) AS due FROM tv_screen_commands WHERE owner_id=$1 AND source='relock' AND status='PENDING' GROUP BY room_id`, [ownerId])).rows;
+  return Object.fromEntries(rows.map((x) => [Number(x.room_id), Number(x.due)]));
 }
 
 /** Corali TV app versions: sound commands (1.9) and the applied-policy report (1.10). */

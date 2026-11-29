@@ -108,7 +108,8 @@ The current checklist is `docs/TV-113-PILOT-v206.md`. Part A is the upgrade test
     - The old baseline shows «παλιά».
     - The next cleanup is `BASELINE_OUTDATED` until a new baseline is saved.
 12. **Occupied-room protection.**
-    - With a guest checked in, Unlock from PMS is refused (`ROOM_OCCUPIED`).
+    - With a guest checked in, a plain Unlock from PMS is refused (`ROOM_OCCUPIED`).
+    - **Pilot amendment (owner, 29/11/2026): maintenance unlock.** Owner / admin can still unlock **one** occupied room with a written reason. The reason is kept with the request in the audit history. A MENU_LOCK is queued **15 minutes later** by itself (source `relock`, kept 24 h so a TV that is off still gets it); no other command cancels it, and the PMS shows «αυτόματο κλείδωμα στις …». The occupied-room warning and the checkout lock check stay as they are.
     - Checking a new guest in while a cleanup is pending gives `BLOCKED_NEW_GUEST`, and nothing is cleared.
 13. **Manual staff recovery.** On a `NEEDS_STAFF` job, «Ελέγχθηκε» settles it and closes the alert. «Αποδέσμευση» (release binding) makes the room device-only until a TV is enrolled again.
 14. **Restart and reboot.** Restart the app and reboot the TV. The welcome page comes back by itself (the device session renews), and cleanup still works.

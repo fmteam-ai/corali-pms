@@ -486,7 +486,7 @@ test("18. v205 check-in rule and alerts unchanged: warn (default) / block / off;
   assert.equal(item?.level, "fail", "the v205 high-priority alert");
   // Settings lock: unlock only in an empty room (owner / admin); the TV-side lock check reports changes as evidence.
   const sound = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
-  assert.match(sound, /if \(!x\.lock && occupied\.has\(roomId\)\) \{ results\[roomId\] = \{ queued: false, error: "ROOM_OCCUPIED" \}; continue; \}/);
+  assert.match(sound, /if \(!x\.lock && occupied\.has\(roomId\)\) \{\s*if \(!x\.maintenance\) \{ results\[roomId\] = \{ queued: false, error: "ROOM_OCCUPIED" \}; continue; \}/);
   assert.match(sound, /u\.role !== "owner" && u\.role !== "admin"/);
   await query(`UPDATE tv_screens SET menu_lock_state='UNLOCKED' WHERE id=$1`, [r.screen]);
   const rel2 = await checkReliability({ pool, owner: o, now: Date.now() });
@@ -659,6 +659,44 @@ test("full review: protected-prefix guest apps, unlocked settings, no Bluetooth 
   await query(sql, [o, r.id, now]);
   const rows = (await query(`SELECT id,status,error FROM tv_screen_commands WHERE id IN ($1,$2) ORDER BY id`, [u1, l1])).rows;
   assert.deepEqual(rows.map((x) => [x.status, x.error]), [["FAILED", "ROOM_OCCUPIED"], ["PENDING", ""]], "only the unlock, only with a guest in");
+  // v206 amendment: a MAINTENANCE unlock (owner / admin, reason, scheduled re-lock) is handed out with the guest in.
+  const m1 = Number((await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at) VALUES($1,$2,'MENU_UNLOCK','maintenance','PENDING',$3,$4) RETURNING id`, [o, r.id, now, now + 300_000])).rows[0].id);
+  await query(sql, [o, r.id, now]);
+  assert.equal((await query(`SELECT status FROM tv_screen_commands WHERE id=$1`, [m1])).rows[0].status, "PENDING", "maintenance unlock not failed");
+});
+
+test("v206 amendment: maintenance unlock with a guest in — owner / admin, one room, reason, automatic re-lock that other commands never cancel", async () => {
+  const core = await import("../scripts/tv-command-core.mjs");
+  assert.equal(core.MAINTENANCE_UNLOCK_MS, 15 * 60_000);
+  assert.equal(core.maintenanceReason("  ακουστικά\n επισκέπτη "), "ακουστικά επισκέπτη");
+  for (const bad of ["", "ab", " \n ", 42, null, undefined, "x".repeat(201)]) assert.equal(core.maintenanceReason(bad as never), null);
+  const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
+  assert.match(route, /u\.role !== "owner" && u\.role !== "admin"/, "owner / admin only (the whole menu_lock action)");
+  assert.match(route, /x\.roomIds\.length !== 1[\s\S]*ONE_ROOM_ONLY/);
+  assert.match(route, /!maintenanceReason\(x\.reason\)[\s\S]*REASON_REQUIRED/);
+  assert.match(route, /queueCommand\(u\.ownerId, roomId, "MENU_UNLOCK", "maintenance"[\s\S]*queueCommand\(u\.ownerId, roomId, "MENU_LOCK", "relock", u\.id, null, \{ supersede: false, notBefore: now \+ MAINTENANCE_UNLOCK_MS, ttlMs: RELOCK_TTL_MS \}\)/);
+  assert.match(route, /export const POST = audited\("tv_sound", handlePOST\)/, "the request (with the reason) is in the audit history");
+  // On the real schema: the supersede rule of queueCommand keeps the scheduled re-lock; the delivery picks it up only
+  // when due; the «last command» list ignores it until then.
+  const lib = readFileSync("lib/tv-commands.ts", "utf8");
+  const supersede = /`(UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*source<>'relock')`/.exec(lib)![1];
+  const pick = /SELECT id FROM tv_screen_commands WHERE owner_id=\$1 AND room_id=\$2 AND status='PENDING' AND COALESCE\(not_before,0\)<=\$3 /.test(lib);
+  assert.ok(pick, "delivery waits for not_before");
+  const latest = /`(SELECT DISTINCT ON \(room_id\) \* FROM tv_screen_commands WHERE owner_id=\$1 AND NOT \(status='PENDING' AND COALESCE\(not_before,0\)>\$2\) ORDER BY room_id, id DESC)`/.exec(lib)![1];
+  const { query } = await fresh();
+  const r = await room(query);
+  const now = Date.now();
+  const ins = async (command: string, source: string, notBefore: number | null) => Number((await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,not_before) VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7) RETURNING id`, [o, r.id, command, source, now, now + 86_400_000, notBefore])).rows[0].id);
+  const unlock = await ins("MENU_UNLOCK", "maintenance", null), relock = await ins("MENU_LOCK", "relock", now + core.MAINTENANCE_UNLOCK_MS);
+  const latestRows = (await query(latest, [o, now])).rows;
+  assert.equal(Number(latestRows[0].id), unlock, "the scheduled re-lock is not shown as the last command");
+  await query(supersede, [o, r.id, now]);
+  const st = Object.fromEntries((await query(`SELECT id,status FROM tv_screen_commands WHERE id IN ($1,$2)`, [unlock, relock])).rows.map((x) => [Number(x.id), x.status]));
+  assert.deepEqual([st[unlock], st[relock]], ["CANCELLED", "PENDING"], "a new command (e.g. volume) never cancels the re-lock");
+  // UI: the refusal offers the maintenance unlock with a reason prompt and shows the re-lock time.
+  const ui = readFileSync("app/pms/tv/sound-manager.tsx", "utf8");
+  assert.match(ui, /error === "ROOM_OCCUPIED"[\s\S]*window\.prompt\(T\.maintPrompt[\s\S]*maintenance: true, reason/);
+  assert.match(ui, /T\.relockAt\.replace/);
 });
 
 test("full review: reassignment from a room with a guest or a waiting clearing is a move request; approve / reject keep an unrelated clearing alert", async () => {
