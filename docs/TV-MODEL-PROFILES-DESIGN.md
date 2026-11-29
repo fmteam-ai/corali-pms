@@ -7,7 +7,9 @@
 2. Implement in **PMS v207 / Corali TV 1.22**.
 3. One Android app and one PMS interface for both models.
 4. Read-only detection first. Then validate the real model and firmware values on both TVs.
-5. Hotel-wide policies, model capabilities and room overrides are kept **separate** (§1.6).
+5. Hotel-wide policies, room overrides, model capabilities, desired settings and verified applied settings are kept **separate** (§1.6).
+5a. Pilot: staff-approved application. Final system: controlled automatic application of approved policies after verified enrollment, with drift detection and safe rollback (§1.6).
+5b. Xiaomi Factory / Design Menu become SUPPORTED only after confirmation on the actual TV firmware. HORIZON Hotel Mode stays forbidden.
 6. **Desired** settings are stored separately from **verified applied** settings (§1.6).
 7. The v206 identity, enrollment, privacy cleanup and guest-page security are preserved.
 8. Manufacturer-specific commands need VERIFIED identity **and** staff authorization.
@@ -190,6 +192,13 @@ Four separate things, each in its own place.
 - **Desired** is computed, never typed by reception: `desired = hotel ⊕ room override`, then filtered by the capability matrix. A setting the model cannot do is shown as «δεν υποστηρίζεται σε αυτό το μοντέλο», not sent.
 - **Applied** is stored in `tv_applied_settings (owner_id, room_id, install_id, key, value, verified_at, source_command_id, firmware_hash)`. It is written **only** from a TV read-back: volume and cap from the sound report, lock state from `menuLockVerdict`. It is never written from what was sent.
 - **Drift:** `desired ≠ applied` shows «σε αναμονή» while a command is in flight. After that it shows «απόκλιση» and raises a warning. A change to desired settings is applied only when staff press «Εφαρμογή», never by itself, so existing rooms are never changed silently.
+
+**Pilot vs final system (owner clarification, 29/11):**
+- **During the pilot:** every policy application is staff-approved («Εφαρμογή»).
+- **Final system:** a policy version that staff have **approved once** is applied **automatically** to a TV, but only after **verified enrollment** (identity VERIFIED, current binding, profile detected, firmware verified for the affected capabilities). This covers a new TV, a reassigned TV, an updated app or a changed firmware. It works like this:
+  - **Gate:** only keys the capability matrix marks SUPPORTED; never factory or vendor settings; never while a command for the same key is in flight.
+  - **Drift detection:** applied ≠ desired for longer than a grace period → one automatic re-apply. If that fails, a warning and no retry loop.
+  - **Safe rollback:** each application records the previous verified applied values. If the read-back fails, or the TV leaves VERIFIED, it reverts to those values and raises an alert. Staff can roll a room or a model back to the previous approved policy version with one action. Every automatic step is audited.
 
 Reception never chooses a model. The profile comes from the device report, and the desired settings follow from it automatically.
 
