@@ -62,61 +62,88 @@
 
 ## 4. Deployment steps (after approval)
 
-1. **Build.** Build the v206 package from commit `dcde79b` or later. Release QA must pass, including F22 (identity) and F23 (HTTP device security). Check the archive's `.sha256`.
-2. **Create resources.** Create R1–R6 in cPanel. Wait for AutoSSL to issue R3.
-3. **Unpack.** Extract the archive into a staging directory under `/home/corali/apps-test/`, never under `/home/corali/apps/`.
-4. **Configure.** Write R9 for both roles with the values in §3 (mode 600, owner `corali`). Never copy the production `runtime.env`.
-5. **Install.** Run the shell installer with explicit test roots:
+The production installer `INSTALL-CPANEL.sh` is **not** used. It upgrades existing roots and needs their `app.js` / `runtime.env`, and its safeguards stay unchanged. The first installation into the empty test roots uses the separate **`INSTALL-TEST-ENV.sh`** from the same release archive. Clean-install test report: `docs/qa/TEST-ENV-INSTALL-REPORT-v206.md`.
+
+**What `INSTALL-TEST-ENV.sh` refuses (fail closed, before writing anything)**
+- Paths:
+  - a test root or backup directory inside, or containing, the production application directory, the production backups or `public_html`;
+  - a path name without «test»;
+  - a test root that already exists and is not empty (first installs only).
+- Database:
+  - a database URL that is not in the environment variable `CORALI_TEST_DATABASE_URL` (never on the command line);
+  - a database name without «test»;
+  - the **production** database (same host, port and name);
+  - the **production database user**;
+  - a non-empty test database that is not marked as a Corali TEST environment of this owner.
+- Origins and owner:
+  - an origin that is not `https://`, has no «test» in its host, or equals a production origin;
+  - an owner id without «test» or equal to production's.
+- Production `runtime.env`: it is only **read** to compare these values; it is never copied.
+
+**What it does**
+1. Stages the release under the test parent.
+2. Writes both `runtime.env` files (mode 600) with **fresh** secrets, the test database, owner and origins, and **no** integration keys. It checks they contain no integration key and no production secret.
+3. Verifies the package.
+4. Validates the test database, then backs it up into the test backup directory.
+5. Applies the schema and records a `corali_test_environment` marker in the **test database only**.
+6. Runs the post-install checks and loopback health tests.
+7. Activates the roots and touches their `tmp/restart.txt`.
+
+At the end it compares checksums of the production files, roots, backups and the cPanel user's crontab before and after. **If anything changed, it stops with an error.** It never creates a cron job.
+
+**Steps**
+1. **Build.** Build the v206 package from this branch. Release QA must pass, including F22 and F23. Check the archive's `.sha256`.
+2. **Create resources.** Create R1–R6 in cPanel. The database user R5 owns only `corali_pmstest`. Wait for AutoSSL to issue R3.
+3. **Unpack.** Extract the archive into a new directory outside `/home/corali/apps`, e.g. `/home/corali/release-v206-test`.
+4. **Install.** Run as `corali`. The database URL is typed at a hidden prompt, so it stays out of shell history:
    ```bash
-   bash INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+   cd /home/corali/release-v206-test && read -rsp "TEST database URL: " CORALI_TEST_DATABASE_URL && export CORALI_TEST_DATABASE_URL && echo && bash INSTALL-TEST-ENV.sh --test-root /home/corali/apps-test --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr
    ```
-   - `--accept-uncertified-providers` is needed because the sandbox provider tests (Stripe, Viva, Channex, WhatsApp) are NOT RUN. That is acceptable only here, since this environment has no providers at all.
-   - Never use it for production.
-   - **Before running it, compare the printed paths with the table above.** Answer «no» at the confirmation if any production path appears.
-6. **Register the apps.** Register R7 and R8 in Setup Node.js App and start them.
-7. **Health checks.** Expect `version: "v206"` and `ok: true`:
+   Compare the printed paths with §2 and type `INSTALL TEST` only if they match. It prints `[1/8] … [8/8]`, ends with «production files, roots, backups and crontab: unchanged», and writes a manifest in `/home/corali/backups-test`.
+5. **Register the apps.** Register R7 and R8 in Setup Node.js App, using the roots the script printed and the test URLs. Start them.
+6. **Health checks.** Expect `version: "v206"` and `ok: true`:
    ```bash
    curl -s https://pms-test.hotelcorali.gr/api/health
    ```
    ```bash
    curl -s https://booking-test.hotelcorali.gr/api/health
    ```
-8. **Owner account.** Create the owner account (new password and 2FA) and rooms 113 and T999, then a test booking.
-9. **Isolation check before any TV connects:**
-   - `crontab -l` shows no test entries;
-   - the production health check is still `v205`;
-   - the production database shows no new rows from the test (only R4 receives data).
+7. **Owner account.** Create the owner account (new password and 2FA) and rooms 113 and T999, then a test booking.
+8. **Isolation check before any TV connects:**
+   - `crontab -l` shows no entry with `apps-test`;
+   - `curl -s https://booking.hotelcorali.gr/api/health` still reports `v205`;
+   - `/home/corali/apps` and its `runtime.env` files are unchanged.
+9. **Later upgrades of the test environment** use `INSTALL-CPANEL.sh` with explicit test roots and URLs (`--pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url … --booking-url … --backup-dir /home/corali/backups-test --accept-uncertified-providers`).
 
-## 5. TV 113: record, switch, restore
+## 5. TV 113: record, switch, restore (v205-compatible, no change on production)
 
-**Record (before switching)**
-- Photograph the Corali TV set-up screen (room, server, Self-ADB, installation id, binding).
-- Save the `adb` outputs listed in `TV-113-PILOT-v206.md` Part A §A1:
-  - version;
-  - number of accounts;
-  - Device Admin;
-  - `low_power_standby_enabled`;
-  - Wi-Fi network;
-  - sound policy and lock state as shown in production PMS → Corali TV.
+**How the restore works.** Corali TV 1.21 keeps the link it used before a switch: room, server and screen token, in its private storage. After a switch, its set-up screen shows «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα xxxxxxxx». One press reconnects the TV with **exactly the original link** (the same token), with no new code and no action in production PMS v205. Pressing it again switches back. The set-up screen shows the link's fingerprint, the first 8 characters of a hash and never the token, so you can compare before and after.
 
-**Switch**
-1. On TV 113's set-up screen, set the server to `https://booking-test.hotelcorali.gr`.
-2. Enter the 6-digit code from the **test** PMS for room 113.
+- JVM test: `android-tv/test/LinkHistoryTest.java`.
+- **Fallback, also v205-compatible:** production v205 does support the 6-digit TV code (PMS → Corali TV → «Κωδικός εφαρμογής»). Redeeming it returns the room's **existing** token unchanged (v205 `lib/tv.ts` `redeemSetupCode`: it clears only the code; the token is never rotated). The fingerprint after such a restore is therefore also identical.
 
-The TV's Wi-Fi, accounts, Device Admin and Self-ADB key are not touched.
+**Record (Part A §A1)**
+- Photograph the set-up screen: room, server, link fingerprint, Self-ADB, installation id.
+- Save the `adb` outputs: version, number of accounts, Device Admin, `low_power_standby_enabled`, Wi-Fi.
+- Note the sound policy and lock state shown in production PMS → Corali TV.
 
-**Restore (any time, including mid-pilot)**
-1. On TV 113's set-up screen, set the server back to `https://booking.hotelcorali.gr`.
-2. Enter a new 6-digit code from the **production** PMS for room 113.
+**Restoration drill, before the pilot starts (Part B §B1, steps 1–4)**
+1. Switch TV 113 to the test PMS with a test code.
+2. Press «Επαναφορά προηγούμενης σύνδεσης» at once and check:
+   - the link fingerprint equals the one recorded in A1;
+   - production PMS → Corali TV shows 113 online again within about a minute, with the same room;
+   - the welcome page works.
+3. Press it once more to switch back to the test PMS. The test link and its binding come back.
+4. Only if the drill passes does the pilot continue.
 
-The TV then runs 1.21 against production v205. That combination was verified in Part A: the welcome page, messages, sound and commands work, and there is no automatic cleanup, as before.
-
-Lock state and sound policy follow the production PMS again. Compare them with the recorded values and send Lock / sound settings from production only if they differ.
+**Restore at the end (or any time)**
+1. Press «Επαναφορά προηγούμενης σύνδεσης» on TV 113 (fallback: a production 6-digit code).
+2. Compare with A1: fingerprint, accounts, Device Admin, Wi-Fi, sound policy and lock state.
+3. Reception puts room 113 back into service.
 
 **If the TV misbehaves**
-- Corali TV can be reached by `adb` on the hotel network. Stop the app with `adb shell am force-stop gr.hotelcorali.tv`.
-- The TV's own settings and HDMI inputs keep working.
-- The 1.20 APK is not reinstalled over 1.21: Android refuses downgrades. Roll forward with a corrected 1.22 only after approval.
+- Stop the app with `adb shell am force-stop gr.hotelcorali.tv`. The TV's own settings and HDMI inputs keep working.
+- The 1.20 APK is not reinstalled over 1.21 (Android refuses downgrades); any fix is a roll-forward after approval.
 
 ## 6. Backup and rollback of the test environment
 
@@ -147,3 +174,8 @@ The evidence goes into the final QA report, with the production-readiness verdic
 1. Approve R1–R10 (names can change: tell me which).
 2. Approve putting room 113 out of service in production for the pilot.
 3. Confirm who runs the cPanel steps and the APK build. I have no access to the hotel cPanel, TV or keystore; I prepare commands and checks and review the evidence.
+
+## 9. Verified before requesting approval
+
+- **Clean installation of the test environment:** `tests/install-test-env.integration.sh`, using the real release archive and a real PostgreSQL with separate «production» and «test» databases and users. Report: `docs/qa/TEST-ENV-INSTALL-REPORT-v206.md`.
+- **Restore logic:** `LinkHistoryTest` (JVM). The on-device restoration drill is the first step of Part B.

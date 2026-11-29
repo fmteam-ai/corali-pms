@@ -85,7 +85,7 @@ adb -s "$TV113_IP:5555" shell dumpsys wifi | grep -m1 "mWifiInfo"
 ```
 
 Also record:
-- a photo of the Corali TV set-up screen (room, server, Self-ADB);
+- a photo of the Corali TV set-up screen (room, server, Self-ADB). After the upgrade (A3) it also shows «Σύνδεσμος: … · αποτύπωμα xxxxxxxx»: **write that fingerprint down**, it is the restoration reference;
 - production PMS → Corali TV for room 113: sound policy, lock state, last check.
 
 **Keep these records: they are the restoration reference.**
@@ -114,7 +114,7 @@ adb -s "$TV113_IP:5555" reboot
 |---|---|---|
 | Accounts count | same as A1 (hotel account kept) | |
 | Device Admin | still active | |
-| Set-up screen | same room and server, Self-ADB PASS; new line «Εγκατάσταση: xxxxxxxx…» | |
+| Set-up screen | same room and server, Self-ADB PASS; new lines «Σύνδεσμος: https://booking.hotelcorali.gr · αποτύπωμα xxxxxxxx» (record it) and «Εγκατάσταση: xxxxxxxx…» | |
 | Wi-Fi, low_power_standby_enabled | same as A1 | |
 | Production PMS → Corali TV, room 113 | online, app version 22, same sound policy and lock state | |
 | Welcome page, reception message, volume / mute command, Lock / Unlock state shown | work as with 1.20 | |
@@ -132,14 +132,21 @@ adb -s "$TV113_IP:5555" reboot
 - The test environment was approved, installed and isolation-checked (`TV-PILOT-TEST-ENV-v206.md` §4.9).
 - Room 113 is out of service in production.
 
-## B1. Switch TV 113 to the test PMS
+## B1. Switch TV 113 to the test PMS, with a restoration drill first
 
 1. On TV 113's Corali TV set-up screen, set the server to `https://booking-test.hotelcorali.gr`.
 2. Enter the 6-digit code made in the **test** PMS for room 113.
-3. Check the set-up screen: «Εγκατάσταση: xxxxxxxx… · VERIFIED · σύνδεση 1».
-4. Check test PMS → Corali TV → «Ταυτότητα TV»: room 113 shows the same 8 characters, binding 1, no mismatch.
-5. Lock the settings (test PMS → Corali TV → Lock) and turn Bluetooth on.
-6. Press «Αποθήκευση αρχικής κατάστασης» on the set-up screen. The test PMS shows «✓ για αυτή τη σύνδεση».
+3. **Restoration drill.** Open the set-up screen again and press «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr». Check:
+   - the set-up screen shows the server `https://booking.hotelcorali.gr` and **the same link fingerprint as recorded in A3**;
+   - production PMS → Corali TV shows 113 online again within about a minute;
+   - the welcome page shows production content.
+4. Press the button again («… · https://booking-test.hotelcorali.gr»): the TV is back on the test PMS.
+
+   **If step 3 fails, stop the pilot.** Restore with a production 6-digit code (v205 returns the same token) and report.
+5. Check the set-up screen: «Εγκατάσταση: xxxxxxxx… · VERIFIED · σύνδεση 1».
+6. Check test PMS → Corali TV → «Ταυτότητα TV»: room 113 shows the same 8 characters, binding 1, no mismatch.
+7. Lock the settings (test PMS → Corali TV → Lock) and turn Bluetooth on.
+8. Press «Αποθήκευση αρχικής κατάστασης» on the set-up screen. The test PMS shows «✓ για αυτή τη σύνδεση».
 
 ## B2. Guest-page security on the real devices
 
@@ -192,10 +199,13 @@ Browser cleanup is added only after a safe, reproducible pilot with a test accou
 
 ## B6. Restore TV 113 to production (end of the pilot, or any time)
 
-1. On TV 113's set-up screen, set the server back to `https://booking.hotelcorali.gr`.
-2. Enter a new 6-digit code from the **production** PMS for room 113.
-3. Compare with A1: same accounts count, Device Admin, Wi-Fi, sound policy and lock state in production PMS → Corali TV.
-4. Reception puts room 113 back into service.
+1. On TV 113's set-up screen, press «Επαναφορά προηγούμενης σύνδεσης: δωμάτιο 113 · https://booking.hotelcorali.gr». The original room, server and token come back exactly; no code is needed and nothing changes in production.
+   - Fallback: a 6-digit code from production PMS v205 → Corali TV («Κωδικός εφαρμογής»). v205 returns the room's existing token, so the fingerprint is the same.
+2. Compare with A1 / A3:
+   - the same **link fingerprint**;
+   - the same accounts count, Device Admin and Wi-Fi;
+   - production PMS → Corali TV shows 113 online, with the same sound policy and lock state.
+3. Reception puts room 113 back into service.
 
 The TV stays on 1.21. Against v205 it behaves as verified in Part A.
 
@@ -209,4 +219,4 @@ Strip any account names or e-mails from the evidence before sending it.
 - B5 outputs.
 - Screenshots of the test PMS → Corali TV (identity panel, job history) after each cycle.
 - The TV's start-up log: set-up screen → «Καταγραφή εκκίνησης».
-- B6 restore confirmation.
+- B1 restoration-drill result and B6 restore confirmation (fingerprints before and after).
