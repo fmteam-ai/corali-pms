@@ -13,6 +13,8 @@
   ```
   The installer keeps each root's `runtime.env` and backs up the test DB and the old roots under `apps-test` / `backups-test`. Production paths are never named.
 
+- **Installed on the test environment on 29/11/2026 at 21:26 UTC.** All 9 steps passed: package and post-install OK, 6157 files identical to the tested package, test DB backup, idempotent migrations, smoke tests v206, atomic swap. The backups and the rollback manifest are under `apps-test` / `backups-test`. The new archives had first been uploaded by mistake into the old `release-v206-test` folder; they were moved and extracted cleanly into `release-v206h-test`. The old folder is no longer used.
+
 ### Progress log
 - **29/11/2026, R4–R6 and the installation done.**
   - cPanel created `corali_pmstest` as a NOLOGIN owner group. The login user is **`corali_ustest`**, a member of `corali_pmstest` only, with no access to production `corali_pms`. Its password was set by root with `\password`.
