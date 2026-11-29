@@ -129,6 +129,7 @@ adb -s "$TV113_IP:5555" reboot
 - **Set-up screen (photo):** «Συνδεδεμένη με το δωμάτιο 113»; server `https://booking.hotelcorali.gr`; **link fingerprint `f712573e`** (the restoration reference for B1/B6); «Εγκατάσταση: b617ab6a… · δεν έχει επικοινωνήσει ακόμα». The last part is expected against production v204: that server does not return an identity state. The baseline is kept (saved 28/11/2026 14:28). Automatic start and screen-off permission are still granted.
 - **Lock state:** the start-up log shows command 121 (28/11 22:05) unlocked settings, `s3a0h0p3g0e0 → s1a0h0p1g0e0`, with ADB PASS. Settings and Play Store are enabled, which is the unlock used for the install. **TV 113 must be locked again from the PMS** before the row «same lock state» can pass.
 - **Re-locked** from production PMS on 29/11 at 13:09: the row shows **LOCKED** (13:09:38) and screen on, so the TV communicates with v204. The v204 PMS page has no version column. 1.21 is proven by the set-up screen, whose «Εγκατάσταση» line exists only in 1.21, and by the lock control, which needs app ≥ 19.
+- **Volume commands** work on 1.21 against v204. «−» at 13:14:44 executed, read back 9%. «Ορισμός» at 13:22 executed, read back 36%. One «+»/«−» step is 1 %, too small to hear, which first looked like a failure.
 - **Still open:** welcome/message/volume; reboot; Downloader removed; `public_html/tv113` deleted.
 
 **Part A passes only if every row matches.** If any row fails, stop. Report the row, and do not connect TV 113 to the test PMS.
