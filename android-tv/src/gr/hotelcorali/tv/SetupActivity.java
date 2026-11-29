@@ -57,6 +57,35 @@ public class SetupActivity extends Activity {
         box.addView(text(prefs.configured()
                 ? Prefs.t("Συνδεδεμένη με το δωμάτιο ", "Connected to room ") + prefs.room()
                 : Prefs.t("Η τηλεόραση δεν έχει συνδεθεί ακόμα με δωμάτιο.", "This TV is not connected to a room yet."), 22, false));
+        // 1.21: the current link (server and a fingerprint — never the token) and, after a switch, a one-press
+        // restore of the previous link exactly as it was (same room, server and token; no new code needed).
+        if (prefs.configured()) {
+            box.addView(text(Prefs.t("Σύνδεσμος: ", "Link: ") + prefs.server() + Prefs.t(" · αποτύπωμα ", " · fingerprint ") + LinkHistory.fingerprint(prefs.screenUrl()), 16, false));
+        }
+        if (prefs.hasPreviousScreen()) {
+            final Button restore = button(Prefs.t("Επαναφορά προηγούμενης σύνδεσης: δωμάτιο ", "Restore previous link: room ") + prefs.previousRoom()
+                    + " · " + prefs.previousServer() + Prefs.t(" · αποτύπωμα ", " · fingerprint ") + LinkHistory.fingerprint(prefs.previousScreenUrl()));
+            restore.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    new android.app.AlertDialog.Builder(SetupActivity.this)
+                            .setMessage(Prefs.t("Η TV θα συνδεθεί ξανά με τον προηγούμενο σύνδεσμο (ίδιο δωμάτιο, server και σύνδεσμο), χωρίς νέο κωδικό. Συνέχεια;",
+                                    "The TV will connect again with its previous link (same room, server and link), without a new code. Continue?"))
+                            .setPositiveButton(Prefs.t("Επαναφορά", "Restore"), new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface d, int w) {
+                                    if (!prefs.restorePreviousScreen()) return;
+                                    BootLog.add(SetupActivity.this, "link restored: room " + prefs.room() + " · " + prefs.server() + " · " + LinkHistory.fingerprint(prefs.screenUrl()));
+                                    WakeService.start(SetupActivity.this);
+                                    startActivity(new Intent(SetupActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                                    finish();
+                                }
+                            })
+                            .setNegativeButton(Prefs.t("Άκυρο", "Cancel"), null).show();
+                }
+            });
+            box.addView(restore);
+        }
 
         box.addView(text(Prefs.t("Κωδικός από το PMS → Corali TV → «Κωδικός εφαρμογής»", "Code from PMS → Corali TV → “App code”"), 20, false));
         code = new EditText(this);

@@ -100,7 +100,44 @@ final class Prefs {
     }
 
     void saveScreen(String url, String room, String server) {
-        p.edit().putString("screen_url", url).putString("room", room).putString("server", server).apply();
+        // 1.21: the previous link is kept (LinkHistory) so the original connection can be restored exactly.
+        java.util.Map<String, String> m = links();
+        LinkHistory.save(m, url, room, server);
+        storeLinks(m);
+    }
+
+    boolean hasPreviousScreen() { return LinkHistory.hasPrevious(links()); }
+    String previousRoom() { return p.getString(LinkHistory.PREV_ROOM, ""); }
+    String previousServer() { return p.getString(LinkHistory.PREV_SERVER, ""); }
+    String previousScreenUrl() { return p.getString(LinkHistory.PREV_URL, ""); }
+
+    /**
+     * 1.21: back to the previous link (room, server and screen token exactly as before). The identity of this
+     * installation on the other server (binding, device session) is not carried over: the PMS of the restored link
+     * answers it again on the next check.
+     */
+    boolean restorePreviousScreen() {
+        java.util.Map<String, String> m = links();
+        if (!LinkHistory.restore(m)) return false;
+        storeLinks(m);
+        setBinding(-1, 0, "");
+        setSessionUntil(0);
+        return true;
+    }
+
+    private java.util.Map<String, String> links() {
+        java.util.Map<String, String> m = new java.util.HashMap<String, String>();
+        for (String k : new String[]{LinkHistory.URL, LinkHistory.ROOM, LinkHistory.SERVER, LinkHistory.PREV_URL, LinkHistory.PREV_ROOM, LinkHistory.PREV_SERVER}) {
+            String v = p.getString(k, null);
+            if (v != null) m.put(k, v);
+        }
+        return m;
+    }
+
+    private void storeLinks(java.util.Map<String, String> m) {
+        SharedPreferences.Editor e = p.edit();
+        for (java.util.Map.Entry<String, String> x : m.entrySet()) e.putString(x.getKey(), x.getValue());
+        e.commit();
     }
     void setOpenOnWake(boolean on) { p.edit().putBoolean("open_on_wake", on).apply(); }
 
