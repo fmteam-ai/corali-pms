@@ -15,7 +15,10 @@ BT="${ANDROID_BUILD_TOOLS:-/usr/lib/android-sdk/build-tools/debian}"
 : "${ANDROID_JAR:?set ANDROID_JAR to an API 30 android.jar}"
 : "${CORALI_TV_KEYSTORE:?set CORALI_TV_KEYSTORE to the signing keystore}"
 : "${CORALI_TV_KEYSTORE_PASS:?set CORALI_TV_KEYSTORE_PASS}"
-OUT="$ROOT/public/downloads/corali-tv.apk"
+OUT="${CORALI_TV_OUT:-$ROOT/public/downloads/corali-tv-1.21.apk}"
+# v206: the hotel's approved signing certificate (CN=Corali TV, O=Hotel Corali). An APK signed with any other key
+# cannot update the installed app (Android refuses it), so the build stops instead of producing one.
+EXPECTED_CERT="cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -32,5 +35,14 @@ javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$WORK/cl
 
 "$BT/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
 "$BT/apksigner" sign --v4-signing-enabled false --ks "$CORALI_TV_KEYSTORE" --ks-pass env:CORALI_TV_KEYSTORE_PASS --out "$OUT" "$WORK/aligned.apk"
-"$BT/apksigner" verify --print-certs "$OUT" | head -3
-echo "Built $OUT ($(du -h "$OUT" | cut -f1))"
+certs="$("$BT/apksigner" verify --verbose --print-certs "$OUT")"
+echo "$certs" | grep -E "Verified using|certificate SHA-256" || true
+cert="$(echo "$certs" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ': ' | tr 'A-F' 'a-f')"
+if [[ "$cert" != "$EXPECTED_CERT" ]]; then rm -f "$OUT"; echo "REFUSED: signed with certificate $cert, not the hotel's $EXPECTED_CERT" >&2; exit 1; fi
+badging="$("$BT/aapt" dump badging "$OUT" 2>/dev/null | head -1 || true)"
+echo "$badging"
+want_code="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
+want_name="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
+[[ -z "$badging" || "$badging" == *"versionCode='$want_code'"* ]] || { echo "REFUSED: versionCode in the APK is not $want_code" >&2; exit 1; }
+(cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" | tee "$(basename "$OUT").sha256")
+echo "Built $OUT ($(du -h "$OUT" | cut -f1)) · gr.hotelcorali.tv $want_name (versionCode $want_code) · certificate SHA-256 $cert"
