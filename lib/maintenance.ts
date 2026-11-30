@@ -33,6 +33,14 @@ export function needsSecondPerson(notice: { severity: string; reported_by: numbe
   return severityBlocksRoom(notice.severity) && notice.reported_by !== null && Number(notice.reported_by) === resolverId;
 }
 
+/** v206: only an owner / admin may override the dual sign-off, and only with a written reason (5–500 characters). */
+export const mayOverrideSecondPerson = (role: string) => role === "owner" || role === "admin";
+export function overrideReason(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const v = raw.replace(/\s+/g, " ").trim();
+  return v.length >= 5 && v.length <= 500 ? v : null;
+}
+
 export const photoTypes = ["image/jpeg", "image/png", "image/webp"] as const;
 export const maxPhotoBytes = 2_500_000;
 export const maxPhotosPerNotice = 6;

@@ -46,16 +46,18 @@ export async function createNotice(c: PoolClient, ownerId: string, input: { room
  * Resolve a notice (never deleted). Mandatory notes; optional labour/cost/vendor; the staff choice sets the room to
  * clean (inspected) or dirty with a touch-up clean, unless another blocking notice keeps it out of order.
  */
-export async function resolveNotice(c: PoolClient, ownerId: string, input: { id: number; resolverId: number; notes: string; laborHours?: number | null; costCents?: number | null; vendorReference?: string | null; override: PostRepairState }) {
+export async function resolveNotice(c: PoolClient, ownerId: string, input: { id: number; resolverId: number; notes: string; laborHours?: number | null; costCents?: number | null; vendorReference?: string | null; override: PostRepairState; secondReviewOverride?: string | null }) {
   const n = (await c.query(`SELECT * FROM maintenance_notices WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, input.id])).rows[0];
   if (!n) throw Error("NOT_FOUND");
   if (n.status !== "open") throw Error("ALREADY_RESOLVED");
-  if (needsSecondPerson(n, input.resolverId)) throw Error("SECOND_REVIEW_REQUIRED");
+  // v206: an owner / admin may sign off alone with a written reason (checked by the route); it is recorded on the notice.
+  const selfSignOff = needsSecondPerson(n, input.resolverId);
+  if (selfSignOff && !input.secondReviewOverride) throw Error("SECOND_REVIEW_REQUIRED");
   await c.query(`SELECT id FROM rooms WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, n.room_id]);
   const now = Date.now();
   const updated = (await c.query(
-    `UPDATE maintenance_notices SET status='resolved',resolved_by=$3,resolved_at=$4,resolution_notes=$5,labor_hours=$6,cost_cents=$7,vendor_reference=$8,post_repair_state=$9 WHERE owner_id=$1 AND id=$2 RETURNING *`,
-    [ownerId, input.id, input.resolverId, now, input.notes, input.laborHours ?? null, input.costCents ?? null, input.vendorReference || null, input.override],
+    `UPDATE maintenance_notices SET status='resolved',resolved_by=$3,resolved_at=$4,resolution_notes=$5,labor_hours=$6,cost_cents=$7,vendor_reference=$8,post_repair_state=$9,second_review_override_reason=$10 WHERE owner_id=$1 AND id=$2 RETURNING *`,
+    [ownerId, input.id, input.resolverId, now, input.notes, input.laborHours ?? null, input.costCents ?? null, input.vendorReference || null, input.override, selfSignOff ? input.secondReviewOverride : null],
   )).rows[0];
   const others = await c.query(`SELECT severity FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND status='open'`, [ownerId, n.room_id]);
   const otherBlockingOpen = others.rows.some((r) => severityBlocksRoom(r.severity));
@@ -97,7 +99,7 @@ export const roomNoticeSql = `(SELECT count(*)::int FROM maintenance_notices n W
     ORDER BY CASE n.severity WHEN 'out_of_order' THEN 3 WHEN 'major' THEN 2 ELSE 1 END DESC, n.reported_at DESC LIMIT 1) AS top_notice`;
 
 const noticeColumns = `n.id,n.room_id,r.code room_code,r.room_type,r.operational_status,n.housekeeping_task_id,n.severity,n.description,n.reported_by,rep.display_name reporter_name,n.reported_at,n.status,
-  n.resolved_by,res.display_name resolver_name,n.assigned_to,asg.display_name assignee_name,n.resolved_at,n.resolution_notes,n.labor_hours,n.cost_cents,n.vendor_reference,n.post_repair_state,
+  n.resolved_by,res.display_name resolver_name,n.assigned_to,asg.display_name assignee_name,n.resolved_at,n.resolution_notes,n.labor_hours,n.cost_cents,n.vendor_reference,n.post_repair_state,n.second_review_override_reason,
   COALESCE((SELECT json_agg(p.id ORDER BY p.id) FROM maintenance_notice_photos p WHERE p.owner_id=n.owner_id AND p.notice_id=n.id),'[]'::json) photo_ids`;
 const noticeJoins = `FROM maintenance_notices n JOIN rooms r ON r.owner_id=n.owner_id AND r.id=n.room_id
   LEFT JOIN pms_staff_users rep ON rep.owner_id=n.owner_id AND rep.id=n.reported_by LEFT JOIN pms_staff_users res ON res.owner_id=n.owner_id AND res.id=n.resolved_by

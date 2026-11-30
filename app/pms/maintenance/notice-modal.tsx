@@ -6,7 +6,7 @@ import { DefectForm } from "./defect-form";
 export type Notice = {
   id: number; room_id: number; room_code: string; room_type: string; severity: string; description: string; reporter_name: string | null; reported_at: number;
   status: string; resolver_name: string | null; resolved_at: number | null; resolution_notes: string | null; labor_hours: number | null; cost_cents: number | null;
-  vendor_reference: string | null; post_repair_state: string | null; photo_ids: number[];
+  vendor_reference: string | null; post_repair_state: string | null; photo_ids: number[]; second_review_override_reason?: string | null;
 };
 
 function Lightbox({ lang, ids, index, onClose }: { lang: PmsLang; ids: number[]; index: number; onClose: () => void }) {
@@ -41,14 +41,18 @@ function ResolveForm({ lang, notice, onResolved }: { lang: PmsLang; notice: Noti
   const [after, setAfter] = useState<"clean" | "dirty">("dirty");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  // v206: owner / admin may sign off alone, with a reason that is recorded.
+  const [canOverride, setCanOverride] = useState(false);
+  const [useOverride, setUseOverride] = useState(false);
+  const [reason, setReason] = useState("");
   async function submit() {
     setBusy(true);
     setMsg("");
     try {
-      const body = { resolutionNotes: notes.trim(), laborHours: hours ? Number(hours) : null, costCents: cost ? Math.round(Number(cost.replace(",", ".")) * 100) : null, vendorReference: vendor.trim() || null, postRepairState: after };
+      const body = { resolutionNotes: notes.trim(), laborHours: hours ? Number(hours) : null, costCents: cost ? Math.round(Number(cost.replace(",", ".")) * 100) : null, vendorReference: vendor.trim() || null, postRepairState: after, ...(useOverride ? { adminOverride: true, overrideReason: reason.trim() } : {}) };
       const r = await fetch(`/api/pms/maintenance/${notice.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { const k = `err.${d.error}` as PmsKey; setMsg(t(k) !== k ? t(k) : t("mnt.failed")); return; }
+      if (!r.ok) { if (d.canOverride) setCanOverride(true); const k = `err.${d.error}` as PmsKey; setMsg(t(k) !== k ? t(k) : t("mnt.failed")); return; }
       onResolved(d.roomStatus === "out_of_order" ? t("mnt.stillOoo") : t("mnt.resolvedOk"));
     } finally {
       setBusy(false);
@@ -73,7 +77,12 @@ function ResolveForm({ lang, notice, onResolved }: { lang: PmsLang; notice: Noti
         <label className={after === "dirty" ? "on" : undefined}><input type="radio" name={`after-${notice.id}`} checked={after === "dirty"} onChange={() => setAfter("dirty")} /><b>{t("mnt.dirty")}</b><small>{t("mnt.dirtyHint")}</small></label>
       </fieldset>
       <p className="error" role="status">{msg}</p>
-      <button disabled={busy || notes.trim().length < 5}>{t("mnt.resolve")}</button>
+      {canOverride && <fieldset className="overrideBox">
+        <legend>{t("mnt.overrideTitle")}</legend>
+        <label className="inline"><input type="checkbox" checked={useOverride} onChange={(e) => setUseOverride(e.target.checked)} /> {t("mnt.overrideCheck")}</label>
+        {useOverride && <label>{t("mnt.overrideReason")}<textarea required minLength={5} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} /></label>}
+      </fieldset>}
+      <button disabled={busy || notes.trim().length < 5 || (useOverride && reason.trim().length < 5)}>{t("mnt.resolve")}</button>
     </form>
   );
 }
@@ -105,6 +114,7 @@ export function NoticeCard({ lang, notice, canResolve, onResolved }: { lang: Pms
         <div className="resolutionInfo">
           <small>{t("mnt.resolvedBy", { name: notice.resolver_name ?? "—", time: time(notice.resolved_at) })}</small>
           <p>{notice.resolution_notes}</p>
+          {notice.second_review_override_reason && <small className="debit">{t("mnt.overrideShown", { reason: notice.second_review_override_reason })}</small>}
           <small>
             {[notice.labor_hours !== null && notice.labor_hours !== undefined ? t("mnt.labor", { h: notice.labor_hours }) : "", notice.cost_cents !== null && notice.cost_cents !== undefined ? t("mnt.costLine", { amount: money(Number(notice.cost_cents)) }) : "", notice.vendor_reference ? t("mnt.vendorRef", { v: notice.vendor_reference }) : "", notice.post_repair_state ? t(`mnt.after${notice.post_repair_state}` as PmsKey) : ""].filter(Boolean).join(" · ")}
           </small>

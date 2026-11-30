@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { needsSecondPerson, parsePhoto, roomStatusAfterResolution, severityBlocksRoom, severityFrom, severityRank } from "../lib/maintenance.ts";
+import { mayOverrideSecondPerson, needsSecondPerson, overrideReason, parsePhoto, roomStatusAfterResolution, severityBlocksRoom, severityFrom, severityRank } from "../lib/maintenance.ts";
 
 const jpeg = `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60, 7)]).toString("base64")}`;
 const png = `data:image/png;base64,${Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(60, 1)]).toString("base64")}`;
@@ -61,3 +61,20 @@ test("maintenance history is append-only and resolved notices need notes", async
     await db.close();
   }
 });
+
+test("v206: owner / admin may sign off a blocking defect alone, only with a written reason, and it is recorded", async () => {
+  assert.equal(mayOverrideSecondPerson("owner"), true);
+  assert.equal(mayOverrideSecondPerson("admin"), true);
+  for (const r of ["manager", "reception", "housekeeping", "maintenance", ""]) assert.equal(mayOverrideSecondPerson(r), false);
+  assert.equal(overrideReason("  Τέλος   πιλότου "), "Τέλος πιλότου");
+  for (const bad of [undefined, null, 3, "abc", "    ", "x".repeat(501)]) assert.equal(overrideReason(bad as never), null);
+  const route = await readFile("app/api/pms/maintenance/[id]/route.ts", "utf8");
+  assert.match(route, /if \(x\.adminOverride\) \{\s*if \(!mayOverrideSecondPerson\(u\.role\)\) return [^\n]*OVERRIDE_NOT_ALLOWED[\s\S]*overrideReason\(x\.overrideReason\)[\s\S]*OVERRIDE_REASON_REQUIRED/);
+  assert.match(route, /export const PATCH = audited\("maintenance_notice", handlePATCH\)/, "the request with its reason is in the audit history");
+  const db = await readFile("lib/maintenance-db.ts", "utf8");
+  assert.match(db, /if \(selfSignOff && !input\.secondReviewOverride\) throw Error\("SECOND_REVIEW_REQUIRED"\)/);
+  assert.match(db, /second_review_override_reason=\$10[\s\S]*selfSignOff \? input\.secondReviewOverride : null/, "recorded only when it was actually used");
+  const schema = await readFile("server/postgres-schema.sql", "utf8");
+  assert.match(schema, /ALTER TABLE maintenance_notices ADD COLUMN IF NOT EXISTS second_review_override_reason TEXT;/);
+});
+

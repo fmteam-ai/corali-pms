@@ -1596,6 +1596,9 @@ CREATE INDEX IF NOT EXISTS "idx_guest_orders_owner_status" ON "guest_orders" ("o
 CREATE INDEX IF NOT EXISTS "idx_guest_orders_booking" ON "guest_orders" ("owner_id", "booking_id");
 -- v98: a new defect goes to the maintenance person on shift (Corali Staff alert to them).
 ALTER TABLE maintenance_notices ADD COLUMN IF NOT EXISTS assigned_to BIGINT;
+-- v206 (owner decision 30/11/2026): an owner / admin may sign off a blocking defect they reported themselves, with a
+-- written reason; the override is kept on the notice (and in the audit history with the request).
+ALTER TABLE maintenance_notices ADD COLUMN IF NOT EXISTS second_review_override_reason TEXT;
 ALTER TABLE "guest_orders" ADD COLUMN IF NOT EXISTS "lang" TEXT NOT NULL DEFAULT 'en';
 
 -- v101: guest portal. Hotel departments (bar, restaurant, spa…) with their services/products and prices; guests order
