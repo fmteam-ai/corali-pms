@@ -1,5 +1,7 @@
 # Hotel Corali PMS — web installer cPanel
 
+> **ΔΕΝ ΙΣΧΥΕΙ ΓΙΑ ΤΗ v206.** Ο web installer αποσύρθηκε: η εγκατάσταση της v206 γίνεται μόνο ως root από το WHM Terminal, με τη διαδικασία του `docs/GO-NO-GO-v206.md` §3. Μην ανεβάσετε κανένα αρχείο `corali-web-installer-*` στον server. Το παρακάτω κείμενο μένει μόνο ως ιστορικό.
+
 Ο web installer λειτουργεί σαν τον οδηγό εγκατάστασης του WordPress. Δεν χρειάζεται το **Setup Node.js App** και δεν ζητά κωδικούς βάσης ή API keys: χρησιμοποιεί με ασφάλεια τα υπάρχοντα `runtime.env` των δύο εφαρμογών.
 
 > Απαραίτητη προϋπόθεση: η PHP `exec` πρέπει να είναι προσωρινά διαθέσιμη μόνο στο PHP-FPM pool του `hotelcorali.gr` και ο PHP χρήστης να έχει δικαίωμα εγγραφής στο `/home/corali/apps`. Μετά την επιτυχημένη εγκατάσταση, προσθέστε ξανά την `exec` στα disabled functions.
