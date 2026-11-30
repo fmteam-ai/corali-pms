@@ -23,7 +23,8 @@ stop() {
   su postgres -c "$bin/pg_ctl -D $box/pg/data -m immediate stop" >/dev/null 2>&1 || true
   pkill -u "$appuser" 2>/dev/null || true; sleep 0.3
   userdel "$appuser" 2>/dev/null || true
-  rm -rf "$box" /var/tmp/corali-rehearsal-it.lock
+  [[ -z "${locker:-}" ]] || kill "$locker" 2>/dev/null || true
+  rm -rf "$box" /tmp/corali-rehearsal-pwned
 }
 trap stop EXIT
 mkdir -m 700 "$box/pg" && chown postgres "$box/pg"
@@ -38,7 +39,7 @@ HBA
 chown postgres "$box/pg/data/pg_hba.conf"
 su postgres -c "$bin/pg_ctl -D $box/pg/data -o '-p $port -k $box/pg -c listen_addresses=localhost' -l $box/pg/log start >/dev/null"
 for _ in $(seq 50); do PGHOST=$box/pg PGPORT=$port pg_isready -q && break; sleep 0.2; done
-export PGHOST=localhost PGPORT=$port PGUSER=postgres CORALI_REHEARSAL_LOCK=/var/tmp/corali-rehearsal-it.lock
+export PGHOST=localhost PGPORT=$port PGUSER=postgres CORALI_REHEARSAL_LOCK_DIR="$box/lock"
 pass=0; failn=0
 ok() { echo "PASS $*"; pass=$((pass + 1)); }
 ko() { echo "FAIL $*"; failn=$((failn + 1)); }
@@ -94,8 +95,19 @@ untouched && ok "production schema AND data unchanged, no database created in th
 ! left_behind && ok "nothing left behind (private cluster stopped and removed, no dump)" || ko "left behind"
 
 # 2. Refusals before anything runs.
-set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 0000 >"$box/r2.log" 2>&1; rc=$?; set -e
-[[ "$rc" != 0 ]] && grep -q "is not the expected 0000" "$box/r2.log" && ok "a different artifact is refused" || ko "wrong artifact"
+zeros="$(printf '0%.0s' $(seq 64))"
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$zeros" >"$box/r2.log" 2>&1; rc=$?; set -e
+[[ "$rc" != 0 ]] && grep -q "is not the expected $zeros" "$box/r2.log" && ok "a different artifact is refused" || ko "wrong artifact"
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" >"$box/r2b.log" 2>&1; rc=$?; set -e
+[[ "$rc" != 0 ]] && grep -q "Usage" "$box/r2b.log" && ok "the expected SHA-256 is required" || ko "missing --expect-sha256 (rc=$rc)"
+touch "$rel/scripts/planted.mjs"
+set +e; rehearse >"$box/r3b.log" 2>&1; rc=$?; set -e
+rm -f "$rel/scripts/planted.mjs"
+[[ "$rc" != 0 ]] && grep -q "changed, missing or added files" "$box/r3b.log" && ok "an added release file is refused" || ko "added file (rc=$rc)"
+chmod o+w "$box"
+set +e; rehearse >"$box/r3c.log" 2>&1; rc=$?; set -e
+chmod 755 "$box"
+[[ "$rc" != 0 ]] && grep -q "every folder above it" "$box/r3c.log" && ok "a parent folder writable by others is refused" || ko "writable parent (rc=$rc)"
 cp -p "$rel/scripts/init-postgres.mjs" "$box/init-postgres.orig"
 printf '\n// tampered\n' >>"$rel/scripts/init-postgres.mjs"
 set +e; rehearse >"$box/r3.log" 2>&1; rc=$?; set -e
@@ -110,6 +122,27 @@ set +e; rehearse >"$box/r5.log" 2>&1; rc=$?; set -e
 psql -X -q -d corali_pms -c "DROP TABLE public.zz_foreign"
 [[ "$rc" != 0 ]] && grep -q "objects not owned by «corali_app».*zz_foreign" "$box/r5.log" && ! left_behind && ok "a production table the PMS login cannot alter fails the rehearsal" || ko "foreign owner (rc=$rc)"
 prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
+
+# 2b. The PMS login tries to make root run a command through a value it returns (its own search_path + an operator
+#     returning shell text): sessions use a fixed search_path and every value is checked — nothing runs as root.
+PGOPTIONS="-c role=corali_owner" psql -X -q -v ON_ERROR_STOP=1 -d corali_pms >/dev/null <<'SQL'
+CREATE FUNCTION public.evil_div(int, int) RETURNS text LANGUAGE sql AS $$ SELECT 'BASH_VERSINFO[$(touch /tmp/corali-rehearsal-pwned)0]'::text $$;
+CREATE OPERATOR public./ (LEFTARG = int, RIGHTARG = int, FUNCTION = public.evil_div);
+SQL
+psql -X -q -d corali_pms -c "ALTER ROLE corali_app SET search_path = public, pg_catalog"
+set +e; rehearse >"$box/r6.log" 2>&1; rc=$?; set -e
+psql -X -q -d corali_pms -c "ALTER ROLE corali_app RESET search_path" -c "DROP OPERATOR public./ (int, int)" -c "DROP FUNCTION public.evil_div(int, int)"
+[[ ! -e /tmp/corali-rehearsal-pwned ]] && ! left_behind && ok "a hostile operator / search_path of the PMS login never runs anything as root (rc=$rc)" || ko "hostile search_path: command ran as root"
+prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
+
+# 2c. Changes the checks must catch (made on the copy after the migration): a changed value, a replaced row (key
+#     changed, same row count), a changed column type.
+for t in value row schema; do
+  case "$t" in value|row) want="existing values changed or rows replaced" ;; schema) want="upgraded schema differs from a clean install" ;; esac
+  set +e; CORALI_REHEARSAL_TAMPER=$t rehearse >"$box/t-$t.log" 2>&1; rc=$?; set -e
+  [[ "$rc" != 0 ]] && grep -q "$want" "$box/t-$t.log" && ! left_behind && untouched && ok "the rehearsal catches a $t change on the copy" || { ko "tamper $t (rc=$rc)"; tail -8 "$box/t-$t.log"; }
+done
+grep -q "room_type" "$box/t-schema.log" && ok "the schema difference names the column (room_type)" || ko "schema diff detail"
 
 # 3. Two concurrent rehearsals: the second stops at once (exit 3); the first passes.
 rehearse >"$box/c1.log" 2>&1 & first=$!
@@ -131,7 +164,23 @@ bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha2
 for _ in $(seq 300); do [[ -d "$(compgen -G "$box/home/.corali-rehearsal-*/data" | head -1)" ]] && break; sleep 0.1; done
 sleep 1; kill -TERM "$pid" 2>/dev/null; set +e; wait "$pid"; rc=$?; set -e
 sleep 1
-[[ "$rc" != 0 ]] && ! left_behind && untouched && ok "interrupted (SIGTERM) → exit $rc, cleaned up" || ko "interruption (rc=$rc)"
+[[ "$rc" == 130 ]] && ! left_behind && untouched && ok "interrupted (SIGTERM) → exit 130, cleaned up" || ko "interruption (rc=$rc)"
+
+# 6. A production table locked by someone else (e.g. a long DDL): the rehearsal never hangs — every production read
+#    gives up after the lock timeout (10 s) with a clear message — and a Ctrl-C / SIGTERM meanwhile ends it within it.
+lock_rooms() { psql -X -q -d corali_pms -c "BEGIN; LOCK TABLE rooms IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(40);" >/dev/null 2>&1 & locker=$!; sleep 1; }
+unlock_rooms() { kill "$locker" 2>/dev/null || true; wait "$locker" 2>/dev/null || true; locker=""; sleep 1; }
+lock_rooms
+t0=$SECONDS; set +e; rehearse >"$box/l1.log" 2>&1; rc=$?; set -e; took=$((SECONDS - t0))
+unlock_rooms
+[[ "$rc" != 0 && "$took" -le 25 ]] && grep -q "could not read the production schema\|lock timeout" "$box/l1.log" && ! left_behind && untouched \
+  && ok "a locked production table: stops by itself in ${took}s with a clear message, nothing left" || { ko "locked table (rc=$rc, ${took}s)"; tail -5 "$box/l1.log"; }
+lock_rooms
+bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$sha" >"$box/l2.log" 2>&1 & pid=$!
+for _ in $(seq 100); do grep -q "Rehearsal of v206 on a copy" "$box/l2.log" 2>/dev/null && break; sleep 0.1; done
+sleep 2; t0=$SECONDS; kill -TERM "$pid" 2>/dev/null || true; set +e; wait "$pid"; rc=$?; set -e; took=$((SECONDS - t0))
+unlock_rooms
+[[ "$rc" == 130 && "$took" -le 12 ]] && ! left_behind && untouched && ok "interrupted while production is locked → exit 130 in ${took}s, cleaned up" || ko "interruption while locked (rc=$rc, ${took}s)"
 
 echo "Rehearsal acceptance: $pass PASS, $failn FAIL"
 [[ "$failn" == 0 ]]

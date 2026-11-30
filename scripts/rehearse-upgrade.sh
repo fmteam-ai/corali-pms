@@ -3,178 +3,248 @@
 #
 #   bash scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 HEX
 #
-# Run as root from a ROOT-OWNED folder holding the extracted release and its archive (e.g. /opt/corali-release/…).
+# Run as root from the folder root extracted the release into (every parent root's, e.g. /opt/corali-release/…), with
+# the release archive and its .sha256 beside the extracted files.
 #
-# Safety (Red Team RT-01 + full review):
+# Safety (Red Team RT-01, full review, review round 3):
 #   • Production is only READ: one pg_dump (data) plus catalogue reads, with the application's own login from
-#     runtime.env, in sessions forced read-only (default_transaction_read_only=on, checked). At the end the script proves
-#     the production schema and runtime.env did not change. Nothing is ever created in the production cluster.
+#     runtime.env, in sessions forced read-only (default_transaction_read_only=on, checked) and with a fixed
+#     search_path (pg_catalog first: nothing the login defines can stand in for a built-in function or operator).
+#     Every value read from production is checked before use (numbers are numbers) and never evaluated by the shell.
+#     At the end the script proves the production schema and runtime.env did not change. Nothing is created there.
 #   • The copy lives in a PRIVATE, throw-away PostgreSQL cluster of the SAME major version as production, started for
-#     this run only, owned by the application's OS user (corali, never root), listening on a socket in its own folder
-#     (no TCP). Code restored from production (functions, triggers) or run by the migration can at most act as that OS
-#     user — never as root, never on the production cluster. root never connects to it.
-#   • Before anything runs: the release folder must be root-owned and not writable by others, and every file must be
-#     the one the release QA tested (RELEASE-EVIDENCE.json, --require-evidence); the archive must be the expected one.
-#   • One rehearsal at a time (flock). Free disk space is checked first. Cleanup on success, failure and interruption.
+#     this run only, owned by the application's OS user (never root), on a socket in its own folder (no TCP), as in
+#     production: the data owned by a NOLOGIN owner role, the migration run by a login that is a member of it (not a
+#     superuser). Everything of the application user runs without a terminal (setsid) and a clean environment; files
+#     in its folders are written BY that user. root never connects to the copy.
+#   • Before anything runs: the release folder and every parent are root's and not writable by others; every file is
+#     the QA-tested one and nothing is added (RELEASE-EVIDENCE.json, --strict-release); the evidence is the one inside
+#     the archive; the archive is the expected one (--expect-sha256, required).
+#   • One rehearsal at a time (root-only lock). Free disk space is checked first. Leftovers of a killed earlier run are
+#     removed first. Cleanup on success, failure and interruption (long steps are interrupted, not waited for).
 #
 # Steps: 1. pg_dump of production → pg_restore into the private cluster (also a restore drill).
 #        2. The release's own migration (init-postgres.mjs), twice (timed), then its post-install check.
-#        3. No row lost, no existing value changed (only empty values filled), schema = clean install (object by
-#           object), 0 repeated CHECKs, every production object owned by (a role of) the application login.
+#        3. No row lost, no existing value changed or row replaced (only empty values filled), schema = clean install
+#           (object by object), 0 repeated CHECKs, every production object owned by (a role of) the application login.
 #        4. The room TVs as this release will see them and what the PMS will flag for them.
 #        5. Production schema and runtime.env unchanged.
-# Options: --as-user USER (OS user of the private cluster; default: owner of runtime.env), --work-parent DIR (default:
-# that user's home), --pg-bin DIR (server binaries of production's major version; found automatically otherwise).
-# Test-only failure injection: CORALI_REHEARSAL_FAIL_AT=after-restore|after-migrate|before-compare.
-set -Eeuo pipefail
+# Options: --pg-bin DIR (server binaries of production's major version; found automatically otherwise).
+# The private cluster runs as the owner of runtime.env, in that user's home.
+# Test-only: CORALI_REHEARSAL_FAIL_AT=after-restore|after-migrate|before-compare,
+#            CORALI_REHEARSAL_TAMPER=value|row|schema (a change on the copy that the checks must catch).
+set -euo pipefail
 
 release="$(cd "$(dirname "$0")/.." && pwd -P)"
-prod_env="" expect_sha="" run_user="" work_parent="" pg_bin=""
+prod_env="" expect_sha="" pg_bin=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prod-env) prod_env="${2:-}"; shift 2 ;;
     --expect-sha256) expect_sha="${2:-}"; shift 2 ;;
-    --as-user) run_user="${2:-}"; shift 2 ;;
-    --work-parent) work_parent="${2:-}"; shift 2 ;;
     --pg-bin) pg_bin="${2:-}"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$prod_env" && -f "$prod_env" ]] || { echo "Usage: bash scripts/rehearse-upgrade.sh --prod-env /home/USER/apps/corali-pms/runtime.env --expect-sha256 HEX" >&2; exit 2; }
+[[ -n "$prod_env" && -n "$expect_sha" ]] || { echo "Usage: bash scripts/rehearse-upgrade.sh --prod-env /home/USER/apps/corali-pms/runtime.env --expect-sha256 HEX" >&2; exit 2; }
 [[ "$(id -u)" == 0 ]] || { echo "Run as root" >&2; exit 2; }
-version="$(cat "$release/DEPLOY_VERSION.txt" 2>/dev/null || echo unknown)"
-NODE="${NODE:-$(command -v node)}"
+[[ "$expect_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "--expect-sha256 must be the 64-character SHA-256 of the archive" >&2; exit 2; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
+num() { [[ "$2" =~ ^[0-9]+$ ]] || fail "unexpected value for $1 from the database"; }
+clean() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }   # no terminal control characters from database text
+command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
+NODE="$(readlink -f "$(command -v node)")" || fail "node not found (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
 
 # ── The exact, untouched release ──────────────────────────────────────────────────────────────────────────────────
-[[ -z "$(find "$release" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)" ]] || fail "release folder $release must be owned by root and not writable by others (extract it as root into a root folder, e.g. /opt/corali-release)"
+root_chain() {
+  local p="$1"
+  while :; do
+    [[ -d "$p" && ! -L "$p" && -n "$(find "$p" -maxdepth 0 -user root \( ! -perm /022 -o -perm -1000 \) -print)" ]] || return 1
+    [[ "$p" == / ]] && return 0
+    p="$(dirname "$p")"
+  done
+}
+root_chain "$release" || fail "the release folder and every folder above it must be root's and not writable by others (extract it as root into e.g. /opt/corali-release)"
+[[ -z "$(find "$release" -maxdepth 0 -perm /022 -print)" ]] || fail "the release folder must not be writable by others"
 bad="$(find "$release" \( ! -user root -o -perm /022 \) -not -type l -print -quit)"
 [[ -z "$bad" ]] || fail "release file not owned by root or writable by others: $bad"
-archive="$(ls "$release"/corali-pms-cpanel-*-root.tar.gz 2>/dev/null | head -1 || true)"
-[[ -n "$archive" ]] || fail "the release archive must sit in $release next to the extracted files"
+version="$(tr -d '\r\n' <"$release/DEPLOY_VERSION.txt" 2>/dev/null || true)"
+[[ "$version" =~ ^v[0-9]+$ ]] || fail "no DEPLOY_VERSION.txt in $release"
+archive="$release/corali-pms-cpanel-$version-root.tar.gz"
+[[ -f "$archive" && ! -L "$archive" ]] || fail "the release archive must sit in $release next to the extracted files: $(basename "$archive")"
+[[ "$(find "$release" -maxdepth 1 -name 'corali-pms-cpanel-*-root.tar.gz' | wc -l)" == 1 ]] || fail "more than one release archive in $release"
 artifact_sha="$(sha256sum "$archive" | cut -d' ' -f1)"
+[[ "$artifact_sha" == "$expect_sha" ]] || fail "artifact $artifact_sha is not the expected $expect_sha"
 [[ ! -f "$archive.sha256" || "$(cut -d' ' -f1 "$archive.sha256")" == "$artifact_sha" ]] || fail "archive does not match its .sha256"
-[[ -z "$expect_sha" || "$artifact_sha" == "$expect_sha" ]] || fail "artifact $artifact_sha is not the expected $expect_sha"
-echo "Artifact SHA-256: $artifact_sha${expect_sha:+ (= expected)}"
-"$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --require-evidence --no-db --skip-acceptance >/dev/null \
-  || fail "the extracted files are not exactly the ones the release QA tested (post-install-check --require-evidence)"
-echo "Release files: identical to the QA-tested package ($(cut -c1-80 <<<"$("$NODE" -e 'const e=require(process.argv[1]);console.log(`${e.qa.verdict} ${e.qa.passed}/${e.qa.total}, commit ${e.qa.commit}`)' "$release/RELEASE-EVIDENCE.json")"))"
+echo "Artifact SHA-256: $artifact_sha (= expected)"
+tar -xzOf "$archive" ./RELEASE-EVIDENCE.json | cmp -s - "$release/RELEASE-EVIDENCE.json" || fail "the extracted RELEASE-EVIDENCE.json is not the one inside the archive"
+"$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --require-evidence --strict-release --no-db --skip-acceptance >/dev/null \
+  || fail "the extracted files are not exactly the ones the release QA tested (changed, missing or added files)"
+echo "Release files: identical to the QA-tested package ($("$NODE" -e 'const e=require(process.argv[1]);console.log(`${e.qa.verdict} ${e.qa.passed}/${e.qa.total}, commit ${e.qa.commit}`)' "$release/RELEASE-EVIDENCE.json" | clean | cut -c1-80))"
 
-# ── One rehearsal at a time ───────────────────────────────────────────────────────────────────────────────────────
-lockfile="${CORALI_REHEARSAL_LOCK:-}"
-if [[ -z "$lockfile" ]]; then for d in /run/lock /var/lock; do [[ -d "$d" && ! -L "$d" ]] && { lockfile="$d/corali-rehearsal.lock"; break; }; done; fi
-[[ -n "$lockfile" ]] || fail "no root lock folder (/run/lock or /var/lock)"
-[[ ! -L "$lockfile" ]] || fail "lock file is a symbolic link: $lockfile"
-exec 9>"$lockfile"
-flock -n 9 || { echo "FAIL another upgrade rehearsal is running (lock $lockfile) — nothing was touched" >&2; exit 3; }
+# ── The application user (owner of runtime.env) ───────────────────────────────────────────────────────────────────
+[[ "$prod_env" == /* && -f "$prod_env" && ! -L "$prod_env" ]] || fail "--prod-env must be the absolute path of the PMS runtime.env (not a link)"
+run_user="$(stat -c %U "$prod_env")"
+[[ "$run_user" != root && "$run_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && id "$run_user" >/dev/null 2>&1 || fail "runtime.env must belong to the application OS user, not «$run_user»"
+work_parent="$(getent passwd "$run_user" | cut -d: -f6)"
+[[ -d "$work_parent" && ! -L "$work_parent" && "$(stat -c %U "$work_parent")" == "$run_user" ]] || fail "no home folder of $run_user for the private cluster"
 
-# ── Production: the application's own login, read-only sessions (root work folder: password file, dump) ──────────
+# ── One rehearsal at a time: a root-only lock ─────────────────────────────────────────────────────────────────────
+lock_dir="${CORALI_REHEARSAL_LOCK_DIR:-/run/corali-rehearsal}"
+mkdir -p -m 700 -- "$lock_dir"
+[[ ! -L "$lock_dir" && -z "$(find "$lock_dir" -maxdepth 0 \( ! -user root -o -perm /077 \) -print)" ]] || fail "lock folder $lock_dir must be root's (mode 700)"
+exec 9>>"$lock_dir/rehearsal.lock"
+flock -n 9 || { echo "FAIL another upgrade rehearsal is running — nothing was touched" >&2; exit 3; }
+
+# As the application user: no terminal (setsid), clean environment, never root's lock.
+scratch="" port="" child=""
+as_user() { setsid runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):$PATH" "HOME=${scratch:-$work_parent}" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=rehearsal PGDATABASE=postgres "$@" </dev/null 9>&-; }
+as_user_in() { setsid runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$work_parent" LANG=C.UTF-8 "$@" 9>&-; }
+user_write() { as_user_in sh -c 'umask 077; cat >"$1"' _ "$1"; }   # PATH < FILE: written by the user, in its folder
+# Long steps run in the background and are waited for, so Ctrl-C / SIGTERM interrupts them at once.
+run() { "$@" & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
+stop_child() { [[ -z "$child" ]] || { pkill -TERM -P "$child" 2>/dev/null; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || true; child=""; }; }
+
+# Leftovers of an earlier run that was killed (SIGKILL, power loss): stopped and removed first.
+for old in "$work_parent"/.corali-rehearsal-*; do
+  [[ -e "$old" || -L "$old" ]] || continue
+  [[ -d "$old" && ! -L "$old" && "$(stat -c %U "$old")" == "$run_user" ]] || fail "unexpected leftover $old — remove it by hand"
+  echo "Removing the leftover of an earlier rehearsal: $old"
+  if [[ -n "$pg_bin" && -x "$pg_bin/pg_ctl" ]]; then as_user "$pg_bin/pg_ctl" -D "$old/data" -m immediate -w stop >/dev/null 2>&1 || true
+  else as_user sh -c 'p="$1/data/postmaster.pid"; [ -f "$p" ] && kill -QUIT "$(head -1 "$p")" 2>/dev/null; sleep 2' _ "$old" || true; fi
+  as_user rm -rf -- "$old" || fail "could not remove $old"
+done
+for old in /root/corali-rehearsal.*; do [[ -d "$old" && ! -L "$old" ]] && rm -rf -- "$old"; done
+
 run_id="$(date -u +%Y%m%d%H%M%S)_$$_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
-work="$(mktemp -d /root/corali-rehearsal.XXXXXX 2>/dev/null || mktemp -d)"
+work="$(mktemp -d /root/corali-rehearsal.XXXXXX)"
 chmod 700 "$work"
-scratch="" cluster_started=0
-as_user() { runuser -u "$run_user" -- env -i PATH="$PATH" HOME="$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=rehearsal PGDATABASE=postgres "$@"; }
+cluster_started=0
 cleanup() {
+  stop_child
   if [[ "$cluster_started" == 1 ]]; then as_user "$pg_bin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1 || true; fi
-  # The private cluster's folder belongs to the application user: removed AS that user (root never deletes in a folder
-  # that user controls).
-  if [[ -n "$scratch" ]]; then runuser -u "$run_user" -- rm -rf -- "$scratch" 2>/dev/null || echo "WARN could not remove $scratch" >&2; fi
+  # The private cluster's folder belongs to the application user: removed AS that user.
+  if [[ -n "$scratch" ]]; then as_user rm -rf -- "$scratch" 2>/dev/null || echo "WARN could not remove $scratch" >&2; fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
 trap 'echo "Interrupted — cleaning up" >&2; exit 130' INT TERM HUP
 
-"$NODE" -e '
+# runtime.env is the user's file: read BY the user, parsed by root as data only.
+as_user_in cat -- "$prod_env" </dev/null | "$NODE" -e '
   const fs = require("fs"); const env = {};
-  for (const l of fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/)) { const i = l.indexOf("="); if (i > 0 && !l.trim().startsWith("#")) env[l.slice(0, i).trim()] = l.slice(i + 1).trim(); }
+  for (const l of fs.readFileSync(0, "utf8").split(/\r?\n/)) { const i = l.indexOf("="); if (i > 0 && !l.trim().startsWith("#")) env[l.slice(0, i).trim()] = l.slice(i + 1).trim(); }
+  if (!env.DATABASE_URL) { console.error("runtime.env has no DATABASE_URL"); process.exit(1); }
   const u = new URL(env.DATABASE_URL);
   const dec = (s) => decodeURIComponent(s);
   const host = dec(u.hostname || "localhost"), port = u.port || "5432", db = dec(u.pathname.slice(1)), user = dec(u.username);
+  const owner = env.PMS_OWNER_ID || "hotel-corali";
+  for (const [k, v] of Object.entries({ host, port, db, user, owner })) if (!/^[A-Za-z0-9_.@:-]{1,128}$/.test(v)) { console.error(`unexpected ${k} in DATABASE_URL`); process.exit(1); }
   const esc = (s) => s.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
-  fs.writeFileSync(process.argv[2] + "/pgpass", `${esc(host)}:${port}:${esc(db)}:${esc(user)}:${esc(dec(u.password))}\n`, { mode: 0o600 });
-  fs.writeFileSync(process.argv[2] + "/prod", [host, port, db, user, env.PMS_OWNER_ID || "hotel-corali"].join("\n") + "\n", { mode: 0o600 });
-' "$prod_env" "$work"
+  fs.writeFileSync(process.argv[1] + "/pgpass", `${esc(host)}:${port}:${esc(db)}:${esc(user)}:${esc(dec(u.password))}\n`, { mode: 0o600 });
+  fs.writeFileSync(process.argv[1] + "/prod", [host, port, db, user, owner].join("\n") + "\n", { mode: 0o600 });
+' "$work" || fail "could not read DATABASE_URL from $prod_env"
 { read -r prod_host; read -r prod_port; read -r prod_db; read -r prod_user; read -r owner; } <"$work/prod"
-prod() { PGPASSFILE="$work/pgpass" PGOPTIONS="-c default_transaction_read_only=on" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db"; }
-prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@"; }
+prod() { PGPASSFILE="$work/pgpass" PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,pg_temp -c lock_timeout=10s" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db"; }
+prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@" </dev/null; }
 [[ "$(prod_psql -At -c 'SHOW default_transaction_read_only')" == on ]] || fail "production session is not read-only"
-prod_major="$(prod_psql -At -c "SELECT current_setting('server_version_num')::int / 10000")"
-[[ "$prod_major" -ge 10 ]] || fail "unexpected production server version"
-prod_version="$(prod_psql -At -c 'SHOW server_version')"
+[[ "$(prod_psql -At -c 'SHOW search_path' | tr -d ' ')" == "pg_catalog,pg_temp" ]] || fail "production session search_path could not be fixed"
+prod_major="$(prod_psql -At -c "SELECT pg_catalog.current_setting('server_version_num')::int / 10000")"
+num "server version" "$prod_major"
+(( prod_major >= 10 )) || fail "unexpected production server version"
+prod_version="$(prod_psql -At -c 'SHOW server_version' | clean | cut -c1-40)"
+locale_line="$(prod_psql -At -F' ' -c "SELECT pg_catalog.pg_encoding_to_char(encoding), datcollate, datctype FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()")"
+read -r db_encoding db_collate db_ctype <<<"$locale_line"
+[[ "$db_encoding" =~ ^[A-Z0-9_]+$ && "$db_collate" =~ ^[A-Za-z0-9_.@-]+$ && "$db_ctype" =~ ^[A-Za-z0-9_.@-]+$ ]] || fail "unexpected database encoding / locale"
 
-# ── Server binaries of production's major version, OS user of the private cluster ─────────────────────────────────
+# ── Server binaries of production's major version ────────────────────────────────────────────────────────────────
 if [[ -z "$pg_bin" ]]; then
   for d in "$(dirname "$(readlink -f "$(command -v pg_ctl 2>/dev/null || command -v pg_dump)")")" /usr/pgsql-"$prod_major"/bin /usr/lib/postgresql/"$prod_major"/bin /usr/local/pgsql/bin /usr/bin; do
-    if [[ -x "$d/initdb" && -x "$d/pg_ctl" && -x "$d/postgres" ]] && [[ "$("$d/initdb" --version | grep -oE '[0-9]+' | head -1)" == "$prod_major" ]]; then pg_bin="$d"; break; fi
+    if [[ -x "$d/initdb" && -x "$d/pg_ctl" && -x "$d/postgres" && -x "$d/pg_dump" && -x "$d/pg_restore" ]] && [[ "$("$d/initdb" --version | grep -oE '[0-9]+' | head -1)" == "$prod_major" ]]; then pg_bin="$d"; break; fi
   done
 fi
-[[ -n "$pg_bin" && -x "$pg_bin/initdb" ]] || fail "no PostgreSQL $prod_major server binaries (initdb, pg_ctl) found — pass --pg-bin DIR"
+[[ -n "$pg_bin" && -x "$pg_bin/initdb" && -x "$pg_bin/pg_dump" && -x "$pg_bin/pg_restore" ]] || fail "no PostgreSQL $prod_major server binaries (initdb, pg_ctl, pg_dump, pg_restore) found — pass --pg-bin DIR"
 [[ "$("$pg_bin/initdb" --version | grep -oE '[0-9]+' | head -1)" == "$prod_major" ]] || fail "$pg_bin is not PostgreSQL $prod_major"
-run_user="${run_user:-$(stat -c %U "$prod_env")}"
-[[ "$run_user" != root ]] && id "$run_user" >/dev/null 2>&1 || fail "the private cluster must run as the application OS user (--as-user), not «$run_user»"
-work_parent="${work_parent:-$(getent passwd "$run_user" | cut -d: -f6)}"
-[[ -d "$work_parent" ]] || fail "no folder for the private cluster: $work_parent"
 
 prod_env_sha="$(sha256sum "$prod_env" | cut -d' ' -f1)"
 echo "Rehearsal of $version on a copy of «$prod_db» (owner $owner) — production PostgreSQL $prod_version read as «$prod_user», read-only sessions."
 
 # Every table, sequence, view and function must belong to (a role of) the application login: the real install runs
 # the migration as that login, which must own what it alters.
-foreign="$(prod_psql -At -c "SELECT string_agg(x, ', ') FROM (
-  SELECT c.relname AS x FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','S','v','m','f','p') AND NOT pg_has_role(current_user, c.relowner, 'USAGE')
-  UNION ALL SELECT p.proname||'()' FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND NOT pg_has_role(current_user, p.proowner, 'USAGE')
-  LIMIT 10) f")"
+foreign="$(prod_psql -At -c "SELECT pg_catalog.string_agg(x, ', ') FROM (
+  SELECT c.relname::text AS x FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','S','v','m','f','p') AND NOT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+  UNION ALL SELECT p.proname||'()' FROM pg_catalog.pg_proc p WHERE p.pronamespace='public'::regnamespace AND NOT pg_catalog.pg_has_role(current_user, p.proowner, 'USAGE')
+  LIMIT 10) f" | clean | cut -c1-300)"
 [[ -z "$foreign" ]] || fail "objects not owned by «$prod_user» (the migration could not alter them): $foreign"
 echo "      Ownership: every production object belongs to (a role of) «$prod_user»."
 
-db_bytes="$(prod_psql -At -c "SELECT pg_database_size(current_database())")"
-need_kb=$(( db_bytes * 4 / 1024 + 1024 * 1024 ))
+db_bytes="$(prod_psql -At -c "SELECT pg_catalog.pg_database_size(pg_catalog.current_database())")"
+num "database size" "$db_bytes"
+need_kb=$(( db_bytes * 5 / 1024 + 1024 * 1024 ))
 free_kb="$(df -Pk "$work_parent" | awk 'NR==2 {print $4}')"; free_root_kb="$(df -Pk "$work" | awk 'NR==2 {print $4}')"
+num "free space" "$free_kb"; num "free space" "$free_root_kb"
 (( free_kb >= need_kb && free_root_kb >= db_bytes / 1024 + 262144 )) || fail "not enough free disk: need about $((need_kb / 1024)) MB in $work_parent (have $((free_kb / 1024)) MB)"
 
-prod_counts_before="$(prod_psql -At -c "SELECT count(*) FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")"
-echo "Repeated CHECK constraints in production today (PostgreSQL 10 re-adds inline checks on every install): $(prod_psql -At -c "SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'")"
+prod_counts_before="$(prod_psql -At -c "SELECT count(*) FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")"
+num "table count" "$prod_counts_before"
+DUP_SQL="SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_catalog.pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_catalog.pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'"
+dups_prod="$(prod_psql -At -c "$DUP_SQL")"; num "CHECK count" "$dups_prod"
+echo "Repeated CHECK constraints in production today (PostgreSQL 10 re-adds inline checks on every install): $dups_prod"
 
-# Object-by-object description of a schema (columns, constraints, indexes, triggers, functions, sequences), for
-# comparing an upgraded copy with a clean install and production before / after.
-SHAPE_SQL="SELECT 'col '||table_name||'.'||column_name||' '||data_type||' '||is_nullable||' '||COALESCE(column_default,'') FROM information_schema.columns WHERE table_schema='public' AND table_name<>'migration_runs'
- UNION ALL SELECT 'con '||conrelid::regclass::text||' '||conname||' '||pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace='public'::regnamespace AND conrelid<>0 AND conrelid::regclass::text<>'migration_runs'
- UNION ALL SELECT 'idx '||tablename||' '||indexdef FROM pg_indexes WHERE schemaname='public' AND tablename<>'migration_runs'
- UNION ALL SELECT 'trg '||pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
- UNION ALL SELECT 'fn '||p.proname||'('||pg_get_function_identity_arguments(p.oid)||') '||md5(p.prosrc) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
- UNION ALL SELECT 'seq '||sequence_name FROM information_schema.sequences WHERE sequence_schema='public' AND sequence_name NOT LIKE 'migration_runs%'
+# Object-by-object description of a schema, for comparing an upgraded copy with a clean install and production
+# before / after: relations, columns (with type modifiers, nullability, defaults), constraints, indexes (+ validity),
+# triggers (+ enabled), functions (arguments, result, volatility, security definer, body), views, enums, domains,
+# sequences. Only pg_catalog functions (the search_path is fixed to pg_catalog on production).
+SHAPE_SQL="SELECT 'rel '||c.relname||' '||c.relkind::text FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m','f','S') AND c.relname !~ '^migration_runs'
+ UNION ALL SELECT 'col '||c.relname||'.'||a.attname||' '||pg_catalog.format_type(a.atttypid, a.atttypmod)||CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE ' NULL' END||' '||COALESCE(pg_catalog.pg_get_expr(d.adbin, d.adrelid),'')
+   FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+   WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m','f') AND a.attnum>0 AND NOT a.attisdropped AND c.relname<>'migration_runs'
+ UNION ALL SELECT 'view '||c.relname||' '||pg_catalog.md5(pg_catalog.pg_get_viewdef(c.oid)) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('v','m')
+ UNION ALL SELECT 'con '||t.relname||' '||k.conname||' '||pg_catalog.pg_get_constraintdef(k.oid) FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class t ON t.oid=k.conrelid WHERE k.connamespace='public'::regnamespace AND t.relname<>'migration_runs'
+ UNION ALL SELECT 'idx '||t.relname||' '||pg_catalog.pg_get_indexdef(i.indexrelid)||' valid='||i.indisvalid::text FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class t ON t.oid=i.indrelid WHERE t.relnamespace='public'::regnamespace AND t.relname<>'migration_runs'
+ UNION ALL SELECT 'trg '||pg_catalog.pg_get_triggerdef(g.oid)||' enabled='||g.tgenabled::text FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class t ON t.oid=g.tgrelid WHERE NOT g.tgisinternal AND t.relnamespace='public'::regnamespace
+ UNION ALL SELECT 'fn '||p.proname||'('||pg_catalog.pg_get_function_identity_arguments(p.oid)||') '||pg_catalog.pg_get_function_result(p.oid)||' '||p.provolatile::text||' secdef='||p.prosecdef::text||' '||pg_catalog.md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.pronamespace='public'::regnamespace
+ UNION ALL SELECT 'type '||y.typname||' '||y.typtype::text||' '||COALESCE((SELECT pg_catalog.string_agg(e.enumlabel::text, ',' ORDER BY e.enumsortorder) FROM pg_catalog.pg_enum e WHERE e.enumtypid=y.oid),'')||' '||CASE WHEN y.typtype='d' THEN pg_catalog.format_type(y.typbasetype, y.typtypmod) ELSE '' END FROM pg_catalog.pg_type y WHERE y.typnamespace='public'::regnamespace AND y.typtype IN ('e','d')
  ORDER BY 1"
 prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-before.txt" || fail "could not read the production schema"
 [[ -s "$work/prod-shape-before.txt" ]] || fail "empty production schema description"
 
 echo "[1/5] Copy of production (pg_dump → private PostgreSQL $prod_major cluster)..."
-prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges -f "$work/prod.dump" 2>/dev/null || prod pg_dump -Fc --no-owner --no-privileges -f "$work/prod.dump"
+run prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges --lock-wait-timeout=30s -f "$work/prod.dump" </dev/null || fail "pg_dump of production failed (see above)"
 scratch="$work_parent/.corali-rehearsal-$run_id"
-runuser -u "$run_user" -- mkdir -m 700 -- "$scratch"
-install -o "$run_user" -m 600 "$work/prod.dump" "$scratch/prod.dump"
+as_user mkdir -m 700 -- "$scratch"
+user_write "$scratch/prod.dump" <"$work/prod.dump"
 port=$(( 47000 + RANDOM % 2000 ))
 # The release stays root's (its scripts are 750): the application user works on its own copy, read by root and
 # written by the user, and checked again against the QA evidence before anything of it runs.
-runuser -u "$run_user" -- mkdir -m 700 -- "$scratch/release"
-tar -C "$release" --exclude='./*.tar.gz' --exclude='./*.tar.gz.sha256' -cf - . | runuser -u "$run_user" -- tar -C "$scratch/release" --no-same-owner -xf -
-as_user "$NODE" "$scratch/release/scripts/post-install-check.mjs" "$scratch/release" "$version" --require-evidence --no-db --skip-acceptance >/dev/null \
+as_user mkdir -m 700 -- "$scratch/release"
+tar -C "$release" --anchored --no-wildcards-match-slash --exclude='./*.tar.gz' --exclude='./*.tar.gz.sha256' -cf - . | as_user_in tar -C "$scratch/release" --no-same-owner -xf -
+as_user "$NODE" "$scratch/release/scripts/post-install-check.mjs" "$scratch/release" "$version" --require-evidence --strict-release --no-db --skip-acceptance >/dev/null \
   || fail "the application user's copy of the release differs from the QA evidence"
 app_release="$scratch/release"
 as_user "$pg_bin/initdb" -D "$scratch/data" -U rehearsal -A trust -E UTF8 --locale=C >/dev/null
 cluster_started=1
 as_user "$pg_bin/pg_ctl" -D "$scratch/data" -l "$scratch/server.log" -w -o "-p $port -k $scratch -c listen_addresses='' -c fsync=off -c full_page_writes=off" start >/dev/null
 REHEARSAL=rehearsal FRESH=fresh
-as_user psql -X -q -v ON_ERROR_STOP=1 -c "CREATE DATABASE $REHEARSAL" -c "CREATE DATABASE $FRESH"
-sq() { as_user psql -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }   # SQL on the private cluster, as the application OS user
-as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges -d "$REHEARSAL" "$scratch/prod.dump"
-copy_counts="$(sq "$REHEARSAL" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs') x")"
+PSQL="$pg_bin/psql"; [[ -x "$PSQL" ]] || PSQL=psql
+sq() { as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }
+sq_in() { setsid runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=rehearsal PGDATABASE=postgres "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}" 9>&-; }   # SQL from stdin   # SQL on the private cluster, as the application OS user
+# As in production: the data belongs to a NOLOGIN owner role; the migration runs as a login that is a member of it.
+sq postgres -q -c "CREATE ROLE app_owner NOLOGIN" -c "CREATE ROLE app LOGIN IN ROLE app_owner"
+for d in "$REHEARSAL" "$FRESH"; do
+  sq postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE '$db_collate' LC_CTYPE '$db_ctype'" 2>/dev/null \
+    || { echo "      (locale $db_collate is not installed on this server: the copy uses C — sorting may differ, data does not)"; sq postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE 'C' LC_CTYPE 'C'"; }
+  sq "$d" -q -c "ALTER SCHEMA public OWNER TO app_owner"
+done
+run as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges --role=app_owner -d "$REHEARSAL" "$scratch/prod.dump" || fail "pg_restore into the private cluster failed"
+COUNT_SQL="SELECT pg_catalog.string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs') x"
+copy_counts="$(sq "$REHEARSAL" -At -c "$COUNT_SQL")"
 echo "      OK — restored without error into a private cluster run by «$run_user» (not root): $(wc -w <<<"$copy_counts") tables (restore drill)."
 inject after-restore
 
-# A frozen copy of every table before the migration, to prove afterwards that no existing value changed. Values are
-# never printed — only table, column and row counts.
-sq "$REHEARSAL" -q >/dev/null <<'SQL'
+# A frozen copy of every table before the migration, to prove afterwards that no existing value changed and no row
+# was replaced. Values are never printed — only table, column and row counts.
+sq_in "$REHEARSAL" -q >/dev/null <<'SQL'
 CREATE SCHEMA rehearsal_before;
 DO $$ DECLARE t record; BEGIN
   FOR t IN SELECT relname FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace LOOP
@@ -195,6 +265,9 @@ BEGIN
       EXECUTE format('SELECT count(*) FROM (SELECT md5(b::text) FROM rehearsal_before.%1$I b EXCEPT ALL SELECT md5(ROW(%2$s)::text) FROM public.%1$I) x', t.relname, cols) INTO n2;
       IF n2 > 0 THEN tbl := t.relname; col := '(row)'; from_empty := 0; changed := n2; RETURN NEXT; END IF;
     ELSE
+      -- A row whose key is gone (deleted, or its key changed): never allowed.
+      EXECUTE format('SELECT count(*) FROM rehearsal_before.%1$I b WHERE NOT EXISTS (SELECT 1 FROM public.%1$I a WHERE %2$s)', t.relname, pk) INTO n2;
+      IF n2 > 0 THEN tbl := t.relname; col := '(row gone or key changed)'; from_empty := 0; changed := n2; RETURN NEXT; END IF;
       FOR c IN SELECT attname FROM pg_attribute WHERE attrelid=format('rehearsal_before.%I', t.relname)::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum LOOP
         EXECUTE format('SELECT count(*) FILTER (WHERE b.%1$I IS NULL OR b.%1$I::text = ''''), count(*) FROM rehearsal_before.%2$I b JOIN public.%2$I a ON %3$s WHERE a.%1$I::text IS DISTINCT FROM b.%1$I::text', c.attname, t.relname, pk) INTO n1, n2;
         IF n2 > 0 THEN tbl := t.relname; col := c.attname; from_empty := n1; changed := n2; RETURN NEXT; END IF;
@@ -203,26 +276,35 @@ BEGIN
   END LOOP;
 END $f$;
 SQL
+# Baselines: migration runs already in production, READY TV clearings already there.
+runs_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.migration_runs') IS NULL THEN 0 ELSE (xpath('/row/m/text()', query_to_xml('SELECT COALESCE(max(id),0) AS m FROM public.migration_runs', false, true, '')))[1]::text::bigint END")"
+ready_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.tv_privacy_jobs') IS NULL THEN 0 ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.tv_privacy_jobs WHERE status=''READY''', false, true, '')))[1]::text::bigint END")"
+num "migration runs" "$runs_before"; num "READY clearings" "$ready_before"
 
-url() { echo "postgresql://rehearsal@/$1?host=$scratch&port=$port"; }
-echo "[2/5] Migration of $version on the copy (twice)..."
+url() { echo "postgresql://app@/$1?host=$scratch&port=$port"; }
+echo "[2/5] Migration of $version on the copy (twice, as a non-superuser login, as in production)..."
 t0="$(date +%s%N)"
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs"
+run as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" || fail "the migration failed on the copy"
 t1="$(date +%s%N)"
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null
+run as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null || fail "the second migration failed on the copy"
 migration_ms=$(( (t1 - t0) / 1000000 ))
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/post-install-check.mjs" "$app_release" "$version" --require-evidence --skip-acceptance
-runs="$(sq "$REHEARSAL" -At -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs")"
-echo "      Migration runs recorded on the copy: $runs"
+run as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/post-install-check.mjs" "$app_release" "$version" --require-evidence --skip-acceptance || fail "post-install check on the copy"
+runs="$(sq "$REHEARSAL" -At -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs WHERE id > $runs_before")"
+echo "      Migration runs of this rehearsal on the copy: $runs"
 [[ "$runs" == "PASS, PASS" ]] || fail "the migration did not pass twice"
 echo "      Migration time on the copy: $(awk -v ms="$migration_ms" 'BEGIN{printf "%.1f", ms/1000}') s — during the real install PMS and Booking wait about this long (more under load): install at a quiet hour."
 inject after-migrate
-left="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'")"
+case "${CORALI_REHEARSAL_TAMPER:-}" in
+  value) sq "$REHEARSAL" -q -c "UPDATE rooms SET room_type = room_type || '-changed' WHERE id = (SELECT min(id) FROM rooms)" ;;
+  row) sq "$REHEARSAL" -q -c "SET session_replication_role = replica" -c "UPDATE rooms SET id = id + 1000000 WHERE id = (SELECT min(id) FROM rooms)" ;;
+  schema) sq "$REHEARSAL" -q -c "ALTER TABLE rooms ALTER COLUMN room_type TYPE varchar(40)" ;;
+esac
+left="$(sq "$REHEARSAL" -At -c "$DUP_SQL")"
 echo "      Repeated CHECK constraints left on the copy: $left"
 [[ "$left" == 0 ]] || fail "repeated CHECK constraints remain after the migration"
 
 echo "[3/5] Data and schema after the migration..."
-after="$(sq "$REHEARSAL" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs') x")"
+after="$(sq "$REHEARSAL" -At -c "$COUNT_SQL")"
 "$NODE" -e '
   const parse = (s) => Object.fromEntries(s.split(" ").filter(Boolean).map((x) => x.split("=")));
   const [b, a] = [parse(process.argv[1]), parse(process.argv[2])];
@@ -231,29 +313,33 @@ after="$(sq "$REHEARSAL" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FR
   const added = Object.keys(a).filter((t) => !(t in b));
   console.log(`      OK — ${Object.keys(b).length} tables, no row lost; ${added.length} new tables: ${added.join(", ") || "—"}`);' "$copy_counts" "$after"
 # Allowed: filling a value that was empty (NULL or '') — e.g. the v158 TV power-method backfill, missing translations.
-changes="$(sq "$REHEARSAL" -At -F' ' -c "SELECT tbl, col, from_empty, changed FROM rehearsal_before.changes()")"
+changes="$(sq "$REHEARSAL" -At -F' ' -c "SELECT replace(tbl,' ','_'), replace(col,' ','_'), from_empty, changed FROM rehearsal_before.changes()" | clean)"
 unexpected="$(awk 'NF && $3!=$4' <<<"$changes")"
 if [[ -n "$changes" ]]; then echo "      Values changed by the migration (table · column · were empty · changed):"; sed 's/^/        /' <<<"$changes"; fi
-[[ -z "$unexpected" ]] || fail "existing values changed by the migration (see above; values are not shown)"
+[[ -z "$unexpected" ]] || fail "existing values changed or rows replaced by the migration (see above; values are not shown)"
 sq "$REHEARSAL" -q -c "SET client_min_messages=warning; DROP SCHEMA rehearsal_before CASCADE"
-echo "      OK — no existing value replaced${changes:+ (only empty values filled)}: configuration, bookings, folio, users, settings …"
+echo "      OK — no existing value replaced, no row replaced${changes:+ (only empty values filled)}: configuration, bookings, folio, users, settings …"
 inject before-compare
-as_user env DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null
+run as_user env DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null || fail "clean install on the copy cluster failed"
 sq "$REHEARSAL" -At -c "$SHAPE_SQL" >"$work/upgraded.txt" || fail "could not describe the upgraded schema"
 sq "$FRESH" -At -c "$SHAPE_SQL" >"$work/fresh.txt" || fail "could not describe the clean schema"
 [[ -s "$work/upgraded.txt" && -s "$work/fresh.txt" ]] || fail "empty schema description"
 if diff "$work/upgraded.txt" "$work/fresh.txt" >"$work/schema.diff"; then
   echo "      OK — upgraded schema = clean $version schema ($(wc -l <"$work/fresh.txt") objects compared one by one)."
 else
-  echo "      $(grep -c '^[<>]' "$work/schema.diff") differing objects; the first ones:" >&2; head -40 "$work/schema.diff" >&2; fail "upgraded schema differs from a clean install"
+  echo "      $(grep -c '^[<>]' "$work/schema.diff") differing objects; the first ones:" >&2; head -40 "$work/schema.diff" | clean >&2; fail "upgraded schema differs from a clean install"
 fi
 
 echo "[4/5] Room TVs as $version will see them..."
 sq "$REHEARSAL" -c "SELECT r.code AS room, s.app_version AS app, CASE WHEN s.install_id IS NULL THEN 'LEGACY (not enrolled)' ELSE 'enrolled' END AS identity,
     CASE WHEN COALESCE(s.privacy_clear,0)=1 THEN COALESCE(s.privacy_executor,'gateway') ELSE 'off' END AS clearing, s.menu_lock_state AS lock
-  FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.active=1 ORDER BY r.code"
+  FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.active=1 ORDER BY r.code" | clean
 enrolled="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM tv_screens WHERE install_id IS NOT NULL")"
+num "enrolled TVs" "$enrolled"
 [[ "$enrolled" == 0 ]] || fail "$enrolled TVs look enrolled right after the migration"
+ready_after="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM tv_privacy_jobs WHERE status='READY'")"
+num "READY clearings" "$ready_after"
+(( ready_after <= ready_before )) || fail "$((ready_after - ready_before)) new READY clearings after the migration (no TV is enrolled)"
 echo "      OK — every TV starts LEGACY (not enrolled): no clearing is handed out and none becomes READY until 1.21 + enrollment."
 cat >"$work/tv-items.mjs" <<'NODE'
 import { createRequire } from "node:module";
@@ -272,19 +358,18 @@ const keys = new Set(items.map((i) => i.key));
 const miss = rows.filter((r) => (r.install_id === null && Number(r.privacy_clear) === 1 && r.privacy_executor === "tv_agent" && !keys.has(`tv-legacy:${r.code}`))
   || (["UNLOCKED", "PARTIAL"].includes(r.menu_lock_state) && !keys.has(`tv-lock:${r.code}`)));
 if (miss.length) { console.error(`FAIL not flagged: ${miss.map((r) => r.code).join(", ")}`); process.exitCode = 1; }
-const ready = (await pool.query(`SELECT count(*)::int AS n FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id WHERE j.owner_id=$1 AND j.status='READY' AND s.install_id IS NULL AND j.created_at_ms > $2`, [owner, Date.now() - 600_000])).rows[0].n;
-if (ready) { console.error(`FAIL ${ready} new READY clearings on a non-enrolled TV`); process.exitCode = 1; }
 await pool.end();
 NODE
-install -o "$run_user" -m 600 "$work/tv-items.mjs" "$scratch/tv-items.mjs"
+user_write "$scratch/tv-items.mjs" <"$work/tv-items.mjs"
 echo "      What the PMS home page and bell will flag for the TVs right after the upgrade:"
-as_user "$NODE" "$scratch/tv-items.mjs" "$app_release" "$(url "$REHEARSAL")" "$owner" || fail "TV flags"
+run as_user "$NODE" "$scratch/tv-items.mjs" "$app_release" "$(url "$REHEARSAL")" "$owner" >"$work/tv-items.out" 2>&1 || { clean <"$work/tv-items.out"; fail "TV flags"; }
+clean <"$work/tv-items.out"
 echo "      OK — every self-clearing TV without enrollment and every unlocked TV is flagged; no new READY."
 
 echo "[5/5] Production unchanged..."
 prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-after.txt" || fail "could not read the production schema"
 cmp -s "$work/prod-shape-before.txt" "$work/prod-shape-after.txt" || fail "production schema changed during the rehearsal"
-[[ "$(prod_psql -At -c "SELECT count(*) FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")" == "$prod_counts_before" ]] || fail "production tables changed during the rehearsal"
+[[ "$(prod_psql -At -c "SELECT count(*) FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")" == "$prod_counts_before" ]] || fail "production tables changed during the rehearsal"
 [[ "$(sha256sum "$prod_env" | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
 echo "      OK — production schema identical ($(wc -l <"$work/prod-shape-after.txt") objects), runtime.env identical; the private cluster and the dump are removed now."
 echo
