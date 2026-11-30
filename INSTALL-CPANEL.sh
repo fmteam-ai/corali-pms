@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+# Hotel Corali v206 — cPanel installer (PMS + Booking as one pair). Run as root from the release folder that root
+# extracted (e.g. /opt/corali-release/v206-<sha8>); see DEPLOY-CPANEL.md.
+#
+# Trust model (v206 review round 3):
+# • Root runs ONLY this release's own code, from a folder whose every parent up to / is root's and not writable by
+#   others, and whose files are exactly the QA-tested ones (RELEASE-EVIDENCE.json, nothing added).
+# • Everything that touches the cPanel user's folders, files or settings (runtime.env, the database, the stages, the
+#   swap, restart.txt, backups) runs AS that user, without a terminal (setsid) and with a clean environment: the
+#   user's own files can never make root run code, follow a link or write somewhere.
+# • The stages are prepared next to the applications (same filesystem → every switch is a rename, never a copy).
+# • Every switch is written to a journal kept by root before it happens; any failure, Ctrl-C or kill undoes them in
+#   reverse order, so PMS and Booking always end on the same release. After a crash, ROLLBACK-CPANEL-v206.sh (kept
+#   by root in /var/lib/corali-rollback) finishes the undo from the same journal.
+# Test-only: CORALI_INSTALL_FAIL_AT / CORALI_INSTALL_KILL_AT = after-first-switch | after-second-switch | verify.
+set -euo pipefail
 
 VERSION="v206"
-release_dir="$(cd "$(dirname "$0")" && pwd)"
 pms_root="/home/corali/apps/corali-pms"
 booking_root="/home/corali/apps/corali-booking"
 app_user="corali"
@@ -15,10 +28,10 @@ accept_uncertified=0
 
 usage() {
   cat <<'EOF'
-Hotel Corali v206 — automatic cPanel installer
+Hotel Corali v206 — automatic cPanel installer (run as root)
 
 Usage:
-  bash INSTALL-CPANEL.sh [options]
+  bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh [options]
 
 Options:
   --pms-root PATH       Active PMS root (default /home/corali/apps/corali-pms)
@@ -26,7 +39,7 @@ Options:
   --user USER           cPanel Unix user (default corali)
   --pms-url URL         PMS public origin
   --booking-url URL     Booking public origin
-  --backup-dir PATH     Backup directory (default /home/USER/backups)
+  --backup-dir PATH     Database backup folder, written by the cPanel user (default /home/USER/backups)
   --yes                 Non-interactive confirmation
   --skip-db-backup      Skip pg_dump only when an external DB backup already exists
   --accept-uncertified-providers  Install although the package's external providers were not certified in sandbox
@@ -51,50 +64,90 @@ while [[ $# -gt 0 ]]; do
 done
 
 fail() { echo "INSTALLATION STOPPED: $*" >&2; exit 1; }
-require_absolute() { [[ "$2" == /* ]] || fail "$1 must be an absolute path"; }
-require_absolute "PMS root" "$pms_root"
-require_absolute "Booking root" "$booking_root"
-if [[ -n "$backup_dir" ]]; then require_absolute "Backup directory" "$backup_dir"; fi
-[[ "$pms_root" != "$booking_root" ]] || fail "PMS and booking roots must be different"
-[[ -f "$release_dir/DEPLOY_VERSION.txt" ]] || fail "Run the installer from the extracted v206 directory"
-[[ "$(tr -d '\r\n' < "$release_dir/DEPLOY_VERSION.txt")" == "$VERSION" ]] || fail "This installer requires $VERSION"
-[[ "$release_dir" != "$pms_root" && "$release_dir" != "$booking_root" ]] || fail "Extract the release outside the active application directories"
 [[ "$(id -u)" == 0 ]] || fail "Run as root"
-# v206 full review: root runs this release's code, so the release must be root's own — extracted by root into a
-# root-owned folder (e.g. /opt/corali-release/…), nothing in it writable by others, every file the QA-tested one.
-[[ -z "$(find "$release_dir" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)" ]] || fail "The release folder must be owned by root and not writable by others: extract it as root into e.g. /opt/corali-release"
+command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
+command -v node >/dev/null 2>&1 || fail "Node.js is not available (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
+command -v tar >/dev/null 2>&1 || fail "tar is not available"
+
+# ── The release: root's own, every parent too, exactly the QA-tested files ───────────────────────────────────────
+release_dir="$(cd "$(dirname "$0")" && pwd -P)"
+root_chain() {  # DIR → every folder from DIR up to / is root's and not writable by others (sticky root folders ok)
+  local p="$1"
+  while :; do
+    [[ -d "$p" && ! -L "$p" ]] || return 1
+    [[ -n "$(find "$p" -maxdepth 0 -user root \( ! -perm /022 -o -perm -1000 \) -print)" ]] || { echo "$p" >&2; return 1; }
+    [[ "$p" == / ]] && return 0
+    p="$(dirname "$p")"
+  done
+}
+root_chain "$release_dir" 2>/dev/null || fail "The release folder and every folder above it must be owned by root and not writable by others: extract it as root into e.g. /opt/corali-release/$VERSION-<sha8>"
+[[ -z "$(find "$release_dir" -maxdepth 0 -perm /022 -print)" ]] || fail "The release folder must not be writable by others"
 bad_file="$(find "$release_dir" \( ! -user root -o -perm /022 \) -not -type l -print -quit)"
 [[ -z "$bad_file" ]] || fail "Release file not owned by root or writable by others: $bad_file"
+[[ -f "$release_dir/DEPLOY_VERSION.txt" && "$(tr -d '\r\n' < "$release_dir/DEPLOY_VERSION.txt")" == "$VERSION" ]] || fail "This installer requires the extracted $VERSION release"
+node_bin="$(readlink -f "$(command -v node)")"
+node_dir="$(dirname "$node_bin")"
+node_major="$("$node_bin" -p 'Number(process.versions.node.split(".")[0])')"
+[[ "$node_major" =~ ^[0-9]+$ ]] && (( node_major >= 22 )) || fail "Node.js 22 or newer is required"
+"$node_bin" "$release_dir/scripts/post-install-check.mjs" "$release_dir" "$VERSION" --require-evidence --strict-release --no-db --skip-acceptance >/dev/null \
+  || fail "The release files are not exactly the ones the release QA tested (RELEASE-EVIDENCE.json): changed, missing or added files"
 
-command -v node >/dev/null 2>&1 || fail "Node.js is not available"
-command -v tar >/dev/null 2>&1 || fail "tar is not available"
-id "$app_user" >/dev/null 2>&1 || fail "Unknown cPanel user: $app_user"
-[[ -d "$pms_root" && -f "$pms_root/app.js" ]] || fail "Active PMS application not found: $pms_root"
-[[ -d "$booking_root" && -f "$booking_root/app.js" ]] || fail "Active booking application not found: $booking_root"
-[[ -s "$pms_root/runtime.env" ]] || fail "PMS runtime.env is missing or empty"
-[[ -s "$booking_root/runtime.env" ]] || fail "Booking runtime.env is missing or empty"
+# ── The cPanel user and its applications ──────────────────────────────────────────────────────────────────────────
+[[ "$app_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$app_user" != root ]] && id "$app_user" >/dev/null 2>&1 || fail "Unknown or invalid cPanel user: $app_user"
+app_group="$(id -gn "$app_user")"
+app_home="$(getent passwd "$app_user" | cut -d: -f6)"
+[[ -n "$app_home" && -d "$app_home" ]] || fail "No home folder for $app_user"
+for p in "$pms_root" "$booking_root"; do
+  [[ "$p" == /* && "$p" != *$'\n'* && "$p" != *$'\t'* ]] || fail "Application roots must be absolute paths"
+  [[ -d "$p" && ! -L "$p" && "$(realpath -e -- "$p")" == "$p" ]] || fail "Application root missing, a link, or not canonical: $p"
+  [[ "$(stat -c %U "$p")" == "$app_user" ]] || fail "Application root not owned by $app_user: $p"
+done
+[[ "$pms_root" != "$booking_root" ]] || fail "PMS and booking roots must be different"
+apps_dir="$(dirname "$pms_root")"
+[[ "$(dirname "$booking_root")" == "$apps_dir" ]] || fail "Both application roots must have the same parent directory"
+[[ "$(stat -c %U "$apps_dir")" == "$app_user" ]] || fail "The applications folder must belong to $app_user: $apps_dir"
+case "$release_dir/" in "$apps_dir"/*|"$app_home"/*) fail "Extract the release outside the cPanel user's home (e.g. /opt/corali-release)" ;; esac
+backup_dir="${backup_dir:-$app_home/backups}"
+[[ "$backup_dir" == /* ]] || fail "Backup directory must be an absolute path"
 
-env_value() {
-  local key="$1" file="$2"
-  awk -v wanted="$key" '
-    { sub(/\r$/, "") }
-    $0 ~ "^[[:space:]]*" wanted "=" {
-      sub("^[[:space:]]*" wanted "=", "")
-      print
-      exit
-    }
-  ' "$file"
-}
+# As the cPanel user: no terminal (setsid → nothing can type into root's), a clean environment, root's node first.
+APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
+# (9>&-: the user's processes never inherit root's lock.)
+as_app() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&-; }
+as_app_in() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&-; }   # keeps stdin (a pipe from root)
+version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 
-pms_key="$(env_value PMS_DOCUMENT_KEY "$pms_root/runtime.env")"
-booking_key="$(env_value PMS_DOCUMENT_KEY "$booking_root/runtime.env")"
-[[ -n "$pms_key" ]] || fail "PMS_DOCUMENT_KEY is missing from PMS runtime.env"
-[[ -n "$booking_key" ]] || fail "PMS_DOCUMENT_KEY is missing from booking runtime.env"
+as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pms_root"
+as_app test -s "$booking_root/app.js" || fail "Active booking application not found: $booking_root"
+as_app test -s "$pms_root/runtime.env" || fail "PMS runtime.env is missing or empty"
+as_app test -s "$booking_root/runtime.env" || fail "Booking runtime.env is missing or empty"
+# PMS_DOCUMENT_KEY must be the same in both (read as the user; only compared, never printed).
+key_of() { as_app awk '{ sub(/\r$/, "") } /^[[:space:]]*PMS_DOCUMENT_KEY=/ { sub(/^[[:space:]]*PMS_DOCUMENT_KEY=/, ""); print; exit }' "$1/runtime.env" | sha256sum | cut -c1-64; }
+empty_hash="$(printf '' | sha256sum | cut -c1-64)"
+pms_key="$(key_of "$pms_root")"; booking_key="$(key_of "$booking_root")"
+[[ "$pms_key" != "$empty_hash" ]] || fail "PMS_DOCUMENT_KEY is missing from PMS runtime.env"
+[[ "$booking_key" != "$empty_hash" ]] || fail "PMS_DOCUMENT_KEY is missing from booking runtime.env"
 [[ "$pms_key" == "$booking_key" ]] || fail "PMS and booking PMS_DOCUMENT_KEY values do not match"
 unset pms_key booking_key
 
-node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
-(( node_major >= 22 )) || fail "Node.js 22 or newer is required"
+# ── Root's state: lock, journals, manifests, the rollback script (never in the user's home) ──────────────────────
+state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
+mkdir -p -m 700 -- "$state_dir"
+root_chain "$state_dir" 2>/dev/null && [[ -z "$(find "$state_dir" -maxdepth 0 -perm /077 -print)" ]] || fail "$state_dir must be root's own folder (mode 700)"
+for j in "$state_dir"/install-*.journal; do
+  [[ -e "$j" ]] && fail "An earlier installation was interrupted and is not undone yet ($j): run bash $state_dir/ROLLBACK-CPANEL-$VERSION.sh with its manifest first"
+done
+
+timestamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+stage_dir="$apps_dir/.corali-stage-$VERSION-$timestamp"
+pms_stage="$stage_dir/corali-pms"
+booking_stage="$stage_dir/corali-booking"
+pms_backup="$apps_dir/corali-pms-backup-$timestamp"
+booking_backup="$apps_dir/corali-booking-backup-$timestamp"
+database_backup="$backup_dir/corali-postgres-$timestamp.dump"
+manifest="$state_dir/corali-deployment-$VERSION-$timestamp.manifest"
+journal="$state_dir/install-$VERSION-$timestamp.journal"
+rollback_script="$state_dir/ROLLBACK-CPANEL-$VERSION.sh"
 
 echo
 echo "Hotel Corali automatic cPanel installation — $VERSION"
@@ -104,7 +157,7 @@ echo "Booking root:  $booking_root"
 echo "cPanel user:   $app_user"
 echo "PMS URL:       $pms_url"
 echo "Booking URL:   $booking_url"
-echo "Backup path:   ${backup_dir:-/home/$app_user/backups}"
+echo "Backup path:   $backup_dir"
 echo "DB backup:     $([[ "$skip_db_backup" == 1 ]] && echo 'external backup confirmed' || echo 'automatic pg_dump')"
 echo
 
@@ -114,153 +167,168 @@ if [[ "$assume_yes" != 1 ]]; then
   [[ "$confirmation" == "INSTALL" ]] || fail "Installation cancelled"
 fi
 
-bash "$release_dir/scripts/verify-package.sh" "$release_dir" package
-node "$release_dir/scripts/post-install-check.mjs" "$release_dir" "$VERSION" --require-evidence --no-db --skip-acceptance >/dev/null \
-  || fail "The release files are not exactly the ones the release QA tested (RELEASE-EVIDENCE.json)"
-
-apps_dir="$(dirname "$pms_root")"
-[[ "$(dirname "$booking_root")" == "$apps_dir" ]] || fail "Both application roots must have the same parent directory"
-timestamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-backup_dir="${backup_dir:-/home/$app_user/backups}"
-mkdir -p "$backup_dir"
-chmod 700 "$backup_dir"
-
-# v206 full review: no other installation or rollback (of any version) may be running.
-for other in "$apps_dir"/.corali-*-install.lock; do [[ -e "$other" ]] && fail "Another installation or rollback is running (or left its lock): $other"; done
-lock_dir="$apps_dir/.corali-v206-install.lock"
-mkdir "$lock_dir" 2>/dev/null || fail "Another installation is running or a stale lock exists: $lock_dir"
-# Stages are prepared in a root-only folder, not in the user's applications folder (the user cannot swap them while
-# root runs their scripts); root-owned rollback state (manifest, rollback script) is kept out of the user's home.
-stage_root="${CORALI_STAGE_ROOT:-/var/lib/corali-stage}/$timestamp"
-state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
-mkdir -p -m 700 "$(dirname "$stage_root")" "$state_dir"
-mkdir -m 700 "$stage_root"
-pms_stage="$stage_root/corali-pms"
-booking_stage="$stage_root/corali-booking"
-pms_backup="$apps_dir/corali-pms-backup-$timestamp"
-booking_backup="$apps_dir/corali-booking-backup-$timestamp"
-database_backup="$backup_dir/corali-postgres-$timestamp.dump"
-manifest="$state_dir/corali-deployment-$VERSION-$timestamp.manifest"
-rollback_script="$state_dir/ROLLBACK-CPANEL-$VERSION.sh"
-
-pms_old_moved=0
-pms_new_active=0
-booking_old_moved=0
-booking_new_active=0
-finished=0
-
-cleanup_lock() { rmdir "$lock_dir" 2>/dev/null || true; rm -rf -- "$stage_root" 2>/dev/null || true; }
-automatic_rollback() {
-  local status=$?
-  trap - ERR INT TERM HUP EXIT
-  [[ "$status" != 0 || "$finished" == 1 ]] || status=1
-  if [[ "$finished" != 1 ]]; then
-    echo "Installation failed. Starting automatic application rollback..." >&2
-    if [[ "$booking_new_active" == 1 && -d "$booking_root" ]]; then
-      mv "$booking_root" "$booking_root.failed-$timestamp" || true
-    fi
-    if [[ "$booking_old_moved" == 1 && -d "$booking_backup" && ! -e "$booking_root" ]]; then
-      mv "$booking_backup" "$booking_root" || true
-      touch "$booking_root/tmp/restart.txt" 2>/dev/null || true
-    fi
-    if [[ "$pms_new_active" == 1 && -d "$pms_root" ]]; then
-      mv "$pms_root" "$pms_root.failed-$timestamp" || true
-    fi
-    if [[ "$pms_old_moved" == 1 && -d "$pms_backup" && ! -e "$pms_root" ]]; then
-      mv "$pms_backup" "$pms_root" || true
-      touch "$pms_root/tmp/restart.txt" 2>/dev/null || true
-    fi
-  fi
-  cleanup_lock
-  exit "$status"
+# ── Journal (root's) + undo; the moves themselves run as the user ─────────────────────────────────────────────────
+finished=0 lock_held=0 stage_made=0
+allowed_move() {
+  case "$1" in "$pms_root"|"$booking_root"|"$pms_backup"|"$booking_backup"|"$pms_stage"|"$booking_stage") return 0 ;; esac
+  return 1
 }
-trap automatic_rollback ERR INT TERM HUP
-# Any exit before the end (also a «fail» after the swap began) rolls the applications back.
-trap automatic_rollback EXIT
-
-[[ ! -e "$pms_stage" && ! -e "$booking_stage" ]] || fail "Staging directory already exists"
-[[ ! -e "$pms_backup" && ! -e "$booking_backup" ]] || fail "Backup directory already exists"
-
-echo "[1/9] Preparing isolated PMS and booking stages..."
-mkdir -m 755 "$pms_stage" "$booking_stage"
-cp -a "$release_dir/." "$pms_stage/"
-cp -a "$release_dir/." "$booking_stage/"
-install -m 600 "$pms_root/runtime.env" "$pms_stage/runtime.env"
-install -m 600 "$booking_root/runtime.env" "$booking_stage/runtime.env"
-node "$pms_stage/scripts/prepare-runtime-env.mjs" \
-  "$pms_stage/runtime.env" "$booking_stage/runtime.env" "$pms_url" "$booking_url"
-
-echo "[2/9] Verifying installed-file layout and protected settings..."
-bash "$pms_stage/scripts/verify-package.sh" "$pms_stage" installed
-bash "$booking_stage/scripts/verify-package.sh" "$booking_stage" installed
-
-if [[ "$skip_db_backup" != 1 ]]; then
-  echo "[3/9] Creating PostgreSQL backup..."
-  node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/backup-postgres.mjs" "$database_backup"
-else
-  echo "[3/9] PostgreSQL backup skipped by explicit operator choice."
-fi
-
-echo "[4/9] Applying additive, idempotent database migrations..."
-node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/init-postgres.mjs"
-# v206: the installed files are the ones of the package that passed QA, every ON CONFLICT of the code is planned on
-# this production database, every table exists. Any failure stops here (automatic rollback, nothing switched yet).
-echo "      Post-install check..."
-# v206: a package whose external providers were not certified in sandbox is NOT ACCEPTED; it installs only with the
-# operator's explicit --accept-uncertified-providers (recorded with the release check).
-accept_flag=()
-[[ "${accept_uncertified:-0}" == 1 ]] && accept_flag=(--accept-uncertified-providers)
-node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/post-install-check.mjs" "$pms_stage" "$VERSION" ${accept_flag[@]+"${accept_flag[@]}"}
-node "$booking_stage/scripts/post-install-check.mjs" "$booking_stage" "$VERSION" --no-db ${accept_flag[@]+"${accept_flag[@]}"}
-
-echo "[5/9] Running isolated runtime health tests..."
-bash "$pms_stage/scripts/smoke-runtime.sh" "$pms_stage" "$VERSION"
-bash "$booking_stage/scripts/smoke-runtime.sh" "$booking_stage" "$VERSION"
-
-echo "[6/9] Applying secure ownership and permissions..."
-bash "$pms_stage/scripts/fix-cpanel-permissions.sh" "$pms_stage" "$app_user"
-bash "$booking_stage/scripts/fix-cpanel-permissions.sh" "$booking_stage" "$app_user"
-
-echo "[7/9] Performing atomic application swap..."
-# Rename only (never into or over an existing folder), verified after each step.
-swap() { [[ -e "$1" && ! -e "$2" ]] || fail "cannot move $1 → $2"; mv -T -n -- "$1" "$2"; [[ -e "$2" && ! -e "$1" ]] || fail "move $1 → $2 did not complete"; }
-swap "$pms_root" "$pms_backup"
-pms_old_moved=1
-swap "$pms_stage" "$pms_root"
-pms_new_active=1
-swap "$booking_root" "$booking_backup"
-booking_old_moved=1
-swap "$booking_stage" "$booking_root"
-booking_new_active=1
-
-echo "[8/9] Restarting Passenger applications..."
-mkdir -p "$pms_root/tmp" "$booking_root/tmp"
-touch "$pms_root/tmp/restart.txt" "$booking_root/tmp/restart.txt"
-chown -R "$app_user:$(id -gn "$app_user")" "$pms_root/tmp" "$booking_root/tmp"
-
-echo "[9/9] Verifying active directories..."
-# With root's own copy of the verifier (the active folders now belong to the cPanel user).
-bash "$release_dir/scripts/verify-package.sh" "$pms_root" installed
-bash "$release_dir/scripts/verify-package.sh" "$booking_root" installed
-
-cat >"$manifest" <<EOF
+exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only (never reads or follows into the target)
+user_mv() {  # FROM TO — a rename by the user (never into, never over), verified
+  exists "$1" && ! exists "$2" || { echo "cannot move $1 → $2 (source missing or target exists)" >&2; return 1; }
+  as_app mv -T -n -- "$1" "$2"
+  exists "$2" && ! exists "$1" || { echo "move $1 → $2 did not complete" >&2; return 1; }
+}
+inject() {
+  [[ "${CORALI_INSTALL_KILL_AT:-}" != "$1" ]] || kill -9 $$
+  [[ "${CORALI_INSTALL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"
+}
+jmv() { printf 'start\t%s\t%s\n' "$1" "$2" >>"$journal"; sync "$journal" 2>/dev/null || true; user_mv "$1" "$2"; printf 'done\t%s\t%s\n' "$1" "$2" >>"$journal"; }
+undo_journal() {
+  local op from to failures=0
+  [[ -f "$journal" ]] || return 0
+  while IFS=$'\t' read -r op from to; do
+    if ! allowed_move "$from" || ! allowed_move "$to"; then echo "journal names a path outside this installation: $from → $to" >&2; failures=$((failures + 1)); continue; fi
+    if exists "$to" && ! exists "$from"; then
+      if user_mv "$to" "$from"; then echo "  undone: $(basename "$to") → $(basename "$from")" >&2; else failures=$((failures + 1)); fi
+    elif exists "$from" && ! exists "$to"; then :
+    else echo "  conflict: $(basename "$from") / $(basename "$to")" >&2; failures=$((failures + 1)); fi
+  done < <(tac "$journal")
+  if (( failures )); then echo "UNDO INCOMPLETE: $failures step(s) — journal kept at $journal" >&2; return 1; fi
+  rm -f -- "$journal"
+}
+restart_app() { as_app sh -c 'mkdir -p "$1/tmp" && { [ ! -L "$1/tmp/restart.txt" ] || rm -f "$1/tmp/restart.txt"; } && touch "$1/tmp/restart.txt"' _ "$1"; }
+write_manifest() {  # STATUS
+  local tmp="$manifest.tmp"
+  cat >"$tmp" <<EOF
 version=$VERSION
+status=$1
 installed_at_utc=$timestamp
 pms_root=$pms_root
 booking_root=$booking_root
 pms_backup=$pms_backup
 booking_backup=$booking_backup
+pms_stage=$pms_stage
+booking_stage=$booking_stage
+install_journal=$journal
 database_backup=$([[ "$skip_db_backup" == 1 ]] && echo external || echo "$database_backup")
 app_user=$app_user
 pms_url=$pms_url
 booking_url=$booking_url
 EOF
-chmod 600 "$manifest"
-install -m 700 "$release_dir/ROLLBACK-CPANEL.sh" "$rollback_script"
+  chmod 600 "$tmp"; mv -f -- "$tmp" "$manifest"
+}
+on_exit() {
+  local status=$?
+  trap - EXIT INT TERM HUP
+  if [[ "$finished" != 1 ]]; then
+    (( status != 0 )) || status=1
+    if [[ -f "$journal" ]]; then
+      echo "Installation failed. Undoing the switch (journal)..." >&2
+      if undo_journal; then
+        restart_app "$pms_root" || true; restart_app "$booking_root" || true
+        now_pms="$(version_of "$pms_root")"; now_booking="$(version_of "$booking_root")"
+        if [[ -n "$now_pms" && "$now_pms" == "$now_booking" ]]; then
+          write_manifest rolled-back-by-installer
+          status=1
+          echo "INSTALLATION FAILED — PMS and Booking are both on $now_pms again (nothing switched)." >&2
+        else
+          echo "INSTALLATION FAILED AND THE PAIR DIFFERS — PMS «$now_pms», Booking «$now_booking»: run bash $rollback_script $manifest" >&2
+          status=5
+        fi
+      else
+        echo "INSTALLATION FAILED AND THE UNDO IS INCOMPLETE — run: bash $rollback_script $manifest" >&2
+        status=5
+      fi
+    elif [[ "$lock_held" == 1 ]]; then
+      echo "INSTALLATION FAILED before anything was switched — the live applications were not touched." >&2
+      [[ ! -f "$manifest" ]] || write_manifest not-switched
+    fi
+  fi
+  if [[ "$stage_made" == 1 ]] && exists "$stage_dir"; then as_app rm -rf -- "$stage_dir" 2>/dev/null || echo "WARN could not remove $stage_dir" >&2; fi
+  exit "$status"
+}
+trap on_exit EXIT
+trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP
 
+# One installation or rollback (any version) at a time: the same root-only lock as ROLLBACK-CPANEL.sh.
+exec 9>>"$state_dir/corali.lock"
+flock -n 9 || fail "Another installation or rollback is running"
+lock_held=1
+
+# ── 1. Stages next to the applications, written by the user from root's release (root reads, the user writes) ────
+echo "[1/9] Preparing isolated PMS and booking stages..."
+as_app mkdir -m 700 -- "$stage_dir"
+stage_made=1
+[[ "$(stat -c %d "$stage_dir")" == "$(stat -c %d "$apps_dir")" && "$(stat -c %d "$stage_dir")" == "$(stat -c %d "$pms_root")" && "$(stat -c %d "$stage_dir")" == "$(stat -c %d "$booking_root")" ]] \
+  || fail "The stage and the applications are not on one filesystem (the switch must be a rename)"
+need_kb=$(( $(du -sk --apparent-size "$release_dir" | cut -f1) * 2 + 262144 ))
+free_kb="$(df -Pk "$apps_dir" | awk 'NR==2 {print $4}')"
+[[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb >= need_kb )) || fail "Not enough free space in $apps_dir: need about $((need_kb / 1024)) MB"
+for st in "$pms_stage" "$booking_stage"; do
+  as_app mkdir -m 755 -- "$st"
+  tar -C "$release_dir" --anchored --no-wildcards-match-slash --exclude='./*.tar.gz' --exclude='./*.tar.gz.sha256' -cf - . \
+    | as_app_in tar -C "$st" --no-same-owner -xf -
+done
+as_app sh -c 'cp -- "$1" "$2" && chmod 600 "$2"' _ "$pms_root/runtime.env" "$pms_stage/runtime.env"
+as_app sh -c 'cp -- "$1" "$2" && chmod 600 "$2"' _ "$booking_root/runtime.env" "$booking_stage/runtime.env"
+as_app node "$pms_stage/scripts/prepare-runtime-env.mjs" "$pms_stage/runtime.env" "$booking_stage/runtime.env" "$pms_url" "$booking_url"
+
+echo "[2/9] Verifying installed-file layout and protected settings..."
+as_app bash "$pms_stage/scripts/verify-package.sh" "$pms_stage" installed
+as_app bash "$booking_stage/scripts/verify-package.sh" "$booking_stage" installed
+
+if [[ "$skip_db_backup" != 1 ]]; then
+  echo "[3/9] Creating PostgreSQL backup (as $app_user)..."
+  as_app mkdir -p -m 700 -- "$backup_dir"
+  as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/backup-postgres.mjs" "$database_backup"
+else
+  echo "[3/9] PostgreSQL backup skipped by explicit operator choice."
+fi
+
+echo "[4/9] Applying additive, idempotent database migrations (as $app_user)..."
+as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/init-postgres.mjs"
+# The staged files are the QA-tested ones, every ON CONFLICT of the code is planned on this production database,
+# every table exists. Any failure stops here (nothing switched yet).
+echo "      Post-install check..."
+accept_flag=()
+[[ "$accept_uncertified" == 1 ]] && accept_flag=(--accept-uncertified-providers)
+as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/post-install-check.mjs" "$pms_stage" "$VERSION" --require-evidence ${accept_flag[@]+"${accept_flag[@]}"}
+as_app node "$booking_stage/scripts/post-install-check.mjs" "$booking_stage" "$VERSION" --require-evidence --no-db ${accept_flag[@]+"${accept_flag[@]}"}
+
+echo "[5/9] Running isolated runtime health tests (as $app_user)..."
+as_app bash "$pms_stage/scripts/smoke-runtime.sh" "$pms_stage" "$VERSION"
+as_app bash "$booking_stage/scripts/smoke-runtime.sh" "$booking_stage" "$VERSION"
+
+echo "[6/9] Applying ownership-preserving permissions (as $app_user)..."
+as_app bash "$pms_stage/scripts/fix-cpanel-permissions.sh" "$pms_stage" "$app_user"
+as_app bash "$booking_stage/scripts/fix-cpanel-permissions.sh" "$booking_stage" "$app_user"
+
+# ── 7. The switch: rollback script and pending manifest first, then journaled renames ─────────────────────────────
+echo "[7/9] Performing atomic application swap..."
+install -o root -g root -m 700 -- "$release_dir/ROLLBACK-CPANEL.sh" "$rollback_script"
+: >"$journal"; chmod 600 "$journal"
+write_manifest pending
+jmv "$pms_root" "$pms_backup"
+jmv "$pms_stage" "$pms_root"
+inject after-first-switch
+jmv "$booking_root" "$booking_backup"
+inject after-second-switch
+jmv "$booking_stage" "$booking_root"
+
+echo "[8/9] Restarting Passenger applications..."
+restart_app "$pms_root"
+restart_app "$booking_root"
+
+echo "[9/9] Verifying active directories..."
+inject verify
+as_app bash "$pms_root/scripts/verify-package.sh" "$pms_root" installed
+as_app bash "$booking_root/scripts/verify-package.sh" "$booking_root" installed
+[[ "$(version_of "$pms_root")" == "$VERSION" && "$(version_of "$booking_root")" == "$VERSION" ]] || fail "The active pair does not report $VERSION"
+
+write_manifest installed
+rm -f -- "$journal"
 finished=1
-trap - ERR INT TERM HUP
-cleanup_lock
 
 echo
 echo "INSTALLATION COMPLETE — $VERSION"

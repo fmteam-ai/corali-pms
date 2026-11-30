@@ -28,7 +28,9 @@ trap cleanup EXIT
 
 (
   cd "$app_dir"
-  CORALI_SMOKE_TOKEN="$smoke_token" PORT="$port" HOSTNAME="127.0.0.1" NODE_ENV="production" node app.js >"$log_file" 2>&1
+  # exec: $pid is the application itself, so the cleanup really stops it (v206 review 3: a subshell PID left the
+  # application running after the check).
+  exec env CORALI_SMOKE_TOKEN="$smoke_token" PORT="$port" HOSTNAME="127.0.0.1" NODE_ENV="production" node app.js >"$log_file" 2>&1
 ) &
 pid=$!
 

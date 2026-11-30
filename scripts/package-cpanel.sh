@@ -47,7 +47,6 @@ chmod 644 "$stage/server/conflict-targets.json"
 bash "$stage/scripts/verify-package.sh" "$stage" package
 tar -C "$stage" -czf "$output" .
 bash tests/package-http-smoke.sh "$output"
-bash tests/install-cpanel.integration.sh "$output"
 node tests/prepare-runtime-env.integration.mjs
 node tests/runtime-env-loader.integration.mjs
 # v188: end-to-end QA of this package (fresh PostgreSQL, both applications, real HTTP, the cron): a PASS / FAIL report
@@ -68,6 +67,9 @@ evidence_check="$(mktemp -d)"
 tar -C "$evidence_check" -xzf "$output"
 node "$evidence_check/scripts/post-install-check.mjs" "$evidence_check" v206 --require-evidence --no-db --skip-acceptance
 rm -rf "$evidence_check"
+# v206 review 3: installer + rollback acceptance on the archive WITH its evidence (the evidence gate is exercised; the
+# test re-seals the evidence for its stub application). Needs root (skipped, reported, otherwise).
+bash tests/install-cpanel.integration.sh "$output"
 # v206: the hash is computed once, from the final archive, and published in the QA report and the .sha256 file.
 node scripts/finalize-release.mjs finalize "$output" v206 "$project/docs/qa"
 # v206: the QA evidence with its logs (per flow, applications, full TAP of the tests, reproduction steps) as its own

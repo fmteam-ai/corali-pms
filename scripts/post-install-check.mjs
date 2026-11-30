@@ -8,11 +8,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { EVIDENCE_FILE, verifyManifest } from "./release-evidence-core.mjs";
+import { EVIDENCE_FILE, extraFiles, verifyManifest } from "./release-evidence-core.mjs";
 import { explainSql } from "./conflict-targets-core.mjs";
 
 const [dirArg, version] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const requireEvidence = process.argv.includes("--require-evidence"), noDb = process.argv.includes("--no-db");
+// v206 review 3: --strict-release — a pristine release folder: no file beyond the evidence (only the archive and its
+// .sha256 at the top may sit beside it).
+const strictRelease = process.argv.includes("--strict-release");
 const acceptUncertified = process.argv.includes("--accept-uncertified-providers"), skipAcceptance = process.argv.includes("--skip-acceptance");
 if (!dirArg || !version) throw Error("Usage: post-install-check.mjs DIR VERSION [--require-evidence] [--no-db]");
 const dir = path.resolve(dirArg);
@@ -36,6 +39,10 @@ else {
   }
   const v = verifyManifest(dir, ev.files ?? {});
   check("Αρχεία ίδια με το ελεγμένο πακέτο", v.ok ? "ok" : "fail", v.ok ? `${v.total} αρχεία` : `${v.changed.length} διαφορετικά, ${v.missing.length} λείπουν: ${[...v.changed, ...v.missing].slice(0, 5).join(", ")}`);
+  if (strictRelease) {
+    const extra = extraFiles(dir, ev.files ?? {}, [`corali-pms-cpanel-${version}-root.tar.gz`, `corali-pms-cpanel-${version}-root.tar.gz.sha256`]);
+    check("Κανένα επιπλέον αρχείο στο πακέτο", extra.length ? "fail" : "ok", extra.length ? `${extra.length}: ${extra.slice(0, 5).join(", ")}` : "");
+  }
 }
 
 if (!noDb) {

@@ -24,6 +24,13 @@ export function fileManifest(dir) {
   return out;
 }
 
+/** v206 review 3: files in dir that the evidence does not list (a pristine release must have none, apart from the
+ *  names in `allowTop`, e.g. the archive and its .sha256 beside it). */
+export function extraFiles(dir, manifest, allowTop = []) {
+  const allow = new Set(allowTop);
+  return Object.keys(fileManifest(dir)).filter((rel) => !(rel in manifest) && !allow.has(rel));
+}
+
 export function contentHash(manifest) {
   const h = createHash("sha256");
   for (const k of Object.keys(manifest).sort()) h.update(`${k}\0${manifest[k]}\n`);
