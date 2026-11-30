@@ -12,6 +12,8 @@ cleanup() {
 trap cleanup EXIT
 
 release="$sandbox/release"
+# Root-only folders of the installer / rollback (stages, manifest, rollback script) inside the sandbox.
+export CORALI_ROLLBACK_STATE_DIR="$sandbox/rollback-state" CORALI_STAGE_ROOT="$sandbox/stage"
 apps="$sandbox/apps"
 backups="$sandbox/backups"
 pms="$apps/corali-pms"
@@ -65,7 +67,7 @@ EOF
 mv "$release/scripts/post-install-check.mjs" "$release/scripts/post-install-check.real.mjs"
 cat >"$release/scripts/post-install-check.mjs" <<'EOF'
 import { spawnSync } from "node:child_process";
-const r = spawnSync(process.execPath, [new URL("./post-install-check.real.mjs", import.meta.url).pathname, ...process.argv.slice(2), "--no-db"], { stdio: "inherit" });
+const r = spawnSync(process.execPath, [new URL("./post-install-check.real.mjs", import.meta.url).pathname, ...process.argv.slice(2).filter((x) => x !== "--require-evidence"), "--no-db"], { stdio: "inherit" });
 process.exit(r.status ?? 1);
 EOF
 
@@ -120,7 +122,9 @@ grep -qx 'v206' "$pms/DEPLOY_VERSION.txt"
 grep -qx 'v206' "$booking/DEPLOY_VERSION.txt"
 grep -q '^PMS_DOCUMENT_KEY=integration-test-key-that-is-never-production$' "$pms/runtime.env"
 grep -q '^PMS_DOCUMENT_KEY=integration-test-key-that-is-never-production$' "$booking/runtime.env"
-manifest="$(find "$backups" -maxdepth 1 -name 'corali-deployment-v206-*.manifest' -print -quit)"
+manifest="$(find "$CORALI_ROLLBACK_STATE_DIR" -maxdepth 1 -name 'corali-deployment-v206-*.manifest' -print -quit)"
+[[ -x "$CORALI_ROLLBACK_STATE_DIR/ROLLBACK-CPANEL-v206.sh" ]] || { echo "no root-owned rollback script" >&2; exit 1; }
+[[ "$(stat -c %u "$manifest")" == 0 ]] || { echo "manifest not root's" >&2; exit 1; }
 [[ -n "$manifest" && -f "$manifest" ]]
 
 printf 'rollback-preservation-marker\n' >"$pms/rollback-marker"
@@ -155,9 +159,8 @@ grep -qx 'rollback-preservation-marker' "$booking/rollback-marker"
 # accepts /home/USER/apps… paths; this sandbox copy accepts the sandbox instead (nothing else in it changes). Its
 # root-owned state (journal, lock) goes to the sandbox too.
 rollback_copy="$sandbox/ROLLBACK-sandbox.sh"
-sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$pms/ROLLBACK-CPANEL.sh" >"$rollback_copy"
+sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$CORALI_ROLLBACK_STATE_DIR/ROLLBACK-CPANEL-v206.sh" >"$rollback_copy"
 grep -qx "APPS_RE='^$apps'" "$rollback_copy"
-export CORALI_ROLLBACK_STATE_DIR="$sandbox/rollback-state"
 journal_left() { compgen -G "$CORALI_ROLLBACK_STATE_DIR/*.journal" >/dev/null; }
 grep -q '^pms_url=https://pms.invalid$' "$manifest" && grep -q '^booking_url=https://booking.invalid$' "$manifest" || { echo "ASSERTION FAILED (line 162)" >&2; exit 1; }
 # /api/health of each live folder: answers with the DEPLOY_VERSION.txt found at that path at request time.
@@ -176,7 +179,7 @@ trap 'kill $hp1 $hp2 2>/dev/null; cleanup' EXIT
 for _ in $(seq 50); do [[ -s "$sandbox/pms.port" && -s "$sandbox/booking.port" ]] && break; sleep 0.1; done
 urls=(--pms-url "http://127.0.0.1:$(cat "$sandbox/pms.port")" --booking-url "http://127.0.0.1:$(cat "$sandbox/booking.port")" --health-timeout 4)
 rollback() { bash "$rollback_copy" "$manifest" --yes "${urls[@]}"; }
-pair_is() { [[ "$(cat "$pms/DEPLOY_VERSION.txt")" == "$1" && "$(cat "$booking/DEPLOY_VERSION.txt")" == "$1" ]]; } || { echo "ASSERTION FAILED (line 179)" >&2; exit 1; }
+pair_is() { [[ "$(cat "$pms/DEPLOY_VERSION.txt")" == "$1" && "$(cat "$booking/DEPLOY_VERSION.txt")" == "$1" ]]; }
 pb="$(grep '^pms_backup=' "$manifest" | cut -d= -f2-)"
 bb="$(grep '^booking_backup=' "$manifest" | cut -d= -f2-)"
 [[ -n "$pb" && -n "$bb" && -d "$pb" && -d "$bb" ]] || { echo "ASSERTION FAILED (line 182)" >&2; exit 1; }
@@ -184,7 +187,7 @@ backups_intact() { [[ -d "$pb" && -d "$bb" ]]; }
 
 # Confirmation: without «ROLLBACK» nothing happens.
 printf 'NOPE\n' | bash "$rollback_copy" "$manifest" "${urls[@]}" >/dev/null 2>&1 && { echo "rollback ran without confirmation" >&2; exit 1; }
-pair_is v206
+pair_is v206 || { echo "ASSERTION FAILED: pair changed without confirmation" >&2; exit 1; }
 # Prevalidation: an incompatible backup pair is refused before anything moves.
 printf 'old-0\n' >"$bb/DEPLOY_VERSION.txt"
 set +e; rollback >"$sandbox/rb.log" 2>&1; rc=$?; set -e
@@ -196,6 +199,10 @@ mkdir "$apps/.corali-v206-install.lock"
 set +e; rollback >"$sandbox/rb-lock.log" 2>&1; rc=$?; set -e
 rmdir "$apps/.corali-v206-install.lock"
 [[ "$rc" != 0 ]] && grep -q "an installation is running" "$sandbox/rb-lock.log" && pair_is v206 && backups_intact || { echo "ASSERTION FAILED (line 198)" >&2; exit 1; }
+# A manifest not written by root (the cPanel user could have) is refused.
+cp "$manifest" "$sandbox/user.manifest"; chown nobody "$sandbox/user.manifest" 2>/dev/null || chown 65534 "$sandbox/user.manifest"
+set +e; bash "$rollback_copy" "$sandbox/user.manifest" --yes "${urls[@]}" >"$sandbox/rb-user.log" 2>&1; rc=$?; set -e
+[[ "$rc" != 0 ]] && grep -q "the manifest must be root's own file" "$sandbox/rb-user.log" && pair_is v206 || { echo "ASSERTION FAILED: user manifest" >&2; exit 1; }
 # A manifest pointing outside the applications folder («..» / another folder): refused.
 sed "s#^pms_backup=.*#pms_backup=$apps/../etc#" "$manifest" >"$sandbox/evil.manifest"
 set +e; bash "$rollback_copy" "$sandbox/evil.manifest" --yes "${urls[@]}" >"$sandbox/rb-evil.log" 2>&1; rc=$?; set -e
@@ -209,9 +216,9 @@ for at in before after-first-switch during-second-switch restart verify; do
   set +e; CORALI_ROLLBACK_FAIL_AT=$at rollback >"$sandbox/rb-$at.log" 2>&1; rc=$?; set -e
   [[ "$rc" != 0 ]] || { echo "rollback with failure at $at reported success" >&2; exit 1; }
   grep -q "ROLLBACK FAILED — nothing changed: PMS and Booking are both on v206 again and healthy" "$sandbox/rb-$at.log" || { cat "$sandbox/rb-$at.log" >&2; exit 1; }
-  ! grep -q "ROLLBACK VERIFIED" "$sandbox/rb-$at.log"
+  if grep -q "ROLLBACK VERIFIED" "$sandbox/rb-$at.log"; then echo "ASSERTION FAILED: verified after failure at $at" >&2; exit 1; fi
   pair_is v206 && backups_intact && ! journal_left && [[ ! -e "$apps/.corali-v206-install.lock" ]] || { echo "ASSERTION FAILED (line 213)" >&2; exit 1; }
-  grep -qx 'rollback-preservation-marker' "$pms/rollback-marker"
+  grep -qx 'rollback-preservation-marker' "$pms/rollback-marker" || { echo "ASSERTION FAILED: marker" >&2; exit 1; }
   echo "Rollback failure injected at «$at»: pair restored to v206, verified healthy, reported FAILED: OK"
 done
 # The restored release does not answer (health broken) → undone, FAILED.

@@ -59,6 +59,12 @@ if [[ -n "$backup_dir" ]]; then require_absolute "Backup directory" "$backup_dir
 [[ -f "$release_dir/DEPLOY_VERSION.txt" ]] || fail "Run the installer from the extracted v206 directory"
 [[ "$(tr -d '\r\n' < "$release_dir/DEPLOY_VERSION.txt")" == "$VERSION" ]] || fail "This installer requires $VERSION"
 [[ "$release_dir" != "$pms_root" && "$release_dir" != "$booking_root" ]] || fail "Extract the release outside the active application directories"
+[[ "$(id -u)" == 0 ]] || fail "Run as root"
+# v206 full review: root runs this release's code, so the release must be root's own — extracted by root into a
+# root-owned folder (e.g. /opt/corali-release/…), nothing in it writable by others, every file the QA-tested one.
+[[ -z "$(find "$release_dir" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)" ]] || fail "The release folder must be owned by root and not writable by others: extract it as root into e.g. /opt/corali-release"
+bad_file="$(find "$release_dir" \( ! -user root -o -perm /022 \) -not -type l -print -quit)"
+[[ -z "$bad_file" ]] || fail "Release file not owned by root or writable by others: $bad_file"
 
 command -v node >/dev/null 2>&1 || fail "Node.js is not available"
 command -v tar >/dev/null 2>&1 || fail "tar is not available"
@@ -109,6 +115,8 @@ if [[ "$assume_yes" != 1 ]]; then
 fi
 
 bash "$release_dir/scripts/verify-package.sh" "$release_dir" package
+node "$release_dir/scripts/post-install-check.mjs" "$release_dir" "$VERSION" --require-evidence --no-db --skip-acceptance >/dev/null \
+  || fail "The release files are not exactly the ones the release QA tested (RELEASE-EVIDENCE.json)"
 
 apps_dir="$(dirname "$pms_root")"
 [[ "$(dirname "$booking_root")" == "$apps_dir" ]] || fail "Both application roots must have the same parent directory"
@@ -117,14 +125,23 @@ backup_dir="${backup_dir:-/home/$app_user/backups}"
 mkdir -p "$backup_dir"
 chmod 700 "$backup_dir"
 
+# v206 full review: no other installation or rollback (of any version) may be running.
+for other in "$apps_dir"/.corali-*-install.lock; do [[ -e "$other" ]] && fail "Another installation or rollback is running (or left its lock): $other"; done
 lock_dir="$apps_dir/.corali-v206-install.lock"
 mkdir "$lock_dir" 2>/dev/null || fail "Another installation is running or a stale lock exists: $lock_dir"
-pms_stage="$apps_dir/.corali-pms-$VERSION-stage-$timestamp"
-booking_stage="$apps_dir/.corali-booking-$VERSION-stage-$timestamp"
+# Stages are prepared in a root-only folder, not in the user's applications folder (the user cannot swap them while
+# root runs their scripts); root-owned rollback state (manifest, rollback script) is kept out of the user's home.
+stage_root="${CORALI_STAGE_ROOT:-/var/lib/corali-stage}/$timestamp"
+state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
+mkdir -p -m 700 "$(dirname "$stage_root")" "$state_dir"
+mkdir -m 700 "$stage_root"
+pms_stage="$stage_root/corali-pms"
+booking_stage="$stage_root/corali-booking"
 pms_backup="$apps_dir/corali-pms-backup-$timestamp"
 booking_backup="$apps_dir/corali-booking-backup-$timestamp"
 database_backup="$backup_dir/corali-postgres-$timestamp.dump"
-manifest="$backup_dir/corali-deployment-$VERSION-$timestamp.manifest"
+manifest="$state_dir/corali-deployment-$VERSION-$timestamp.manifest"
+rollback_script="$state_dir/ROLLBACK-CPANEL-$VERSION.sh"
 
 pms_old_moved=0
 pms_new_active=0
@@ -132,10 +149,11 @@ booking_old_moved=0
 booking_new_active=0
 finished=0
 
-cleanup_lock() { rmdir "$lock_dir" 2>/dev/null || true; }
+cleanup_lock() { rmdir "$lock_dir" 2>/dev/null || true; rm -rf -- "$stage_root" 2>/dev/null || true; }
 automatic_rollback() {
   local status=$?
-  trap - ERR INT TERM
+  trap - ERR INT TERM HUP EXIT
+  [[ "$status" != 0 || "$finished" == 1 ]] || status=1
   if [[ "$finished" != 1 ]]; then
     echo "Installation failed. Starting automatic application rollback..." >&2
     if [[ "$booking_new_active" == 1 && -d "$booking_root" ]]; then
@@ -156,14 +174,15 @@ automatic_rollback() {
   cleanup_lock
   exit "$status"
 }
-trap automatic_rollback ERR INT TERM
-trap cleanup_lock EXIT
+trap automatic_rollback ERR INT TERM HUP
+# Any exit before the end (also a «fail» after the swap began) rolls the applications back.
+trap automatic_rollback EXIT
 
 [[ ! -e "$pms_stage" && ! -e "$booking_stage" ]] || fail "Staging directory already exists"
 [[ ! -e "$pms_backup" && ! -e "$booking_backup" ]] || fail "Backup directory already exists"
 
 echo "[1/9] Preparing isolated PMS and booking stages..."
-mkdir -p "$pms_stage" "$booking_stage"
+mkdir -m 755 "$pms_stage" "$booking_stage"
 cp -a "$release_dir/." "$pms_stage/"
 cp -a "$release_dir/." "$booking_stage/"
 install -m 600 "$pms_root/runtime.env" "$pms_stage/runtime.env"
@@ -203,13 +222,15 @@ bash "$pms_stage/scripts/fix-cpanel-permissions.sh" "$pms_stage" "$app_user"
 bash "$booking_stage/scripts/fix-cpanel-permissions.sh" "$booking_stage" "$app_user"
 
 echo "[7/9] Performing atomic application swap..."
-mv "$pms_root" "$pms_backup"
+# Rename only (never into or over an existing folder), verified after each step.
+swap() { [[ -e "$1" && ! -e "$2" ]] || fail "cannot move $1 → $2"; mv -T -n -- "$1" "$2"; [[ -e "$2" && ! -e "$1" ]] || fail "move $1 → $2 did not complete"; }
+swap "$pms_root" "$pms_backup"
 pms_old_moved=1
-mv "$pms_stage" "$pms_root"
+swap "$pms_stage" "$pms_root"
 pms_new_active=1
-mv "$booking_root" "$booking_backup"
+swap "$booking_root" "$booking_backup"
 booking_old_moved=1
-mv "$booking_stage" "$booking_root"
+swap "$booking_stage" "$booking_root"
 booking_new_active=1
 
 echo "[8/9] Restarting Passenger applications..."
@@ -218,8 +239,9 @@ touch "$pms_root/tmp/restart.txt" "$booking_root/tmp/restart.txt"
 chown -R "$app_user:$(id -gn "$app_user")" "$pms_root/tmp" "$booking_root/tmp"
 
 echo "[9/9] Verifying active directories..."
-bash "$pms_root/scripts/verify-package.sh" "$pms_root" installed
-bash "$booking_root/scripts/verify-package.sh" "$booking_root" installed
+# With root's own copy of the verifier (the active folders now belong to the cPanel user).
+bash "$release_dir/scripts/verify-package.sh" "$pms_root" installed
+bash "$release_dir/scripts/verify-package.sh" "$booking_root" installed
 
 cat >"$manifest" <<EOF
 version=$VERSION
@@ -234,9 +256,10 @@ pms_url=$pms_url
 booking_url=$booking_url
 EOF
 chmod 600 "$manifest"
+install -m 700 "$release_dir/ROLLBACK-CPANEL.sh" "$rollback_script"
 
 finished=1
-trap - ERR INT TERM
+trap - ERR INT TERM HUP
 cleanup_lock
 
 echo
@@ -251,4 +274,4 @@ echo "  $pms_url/api/health"
 echo "  $booking_url/api/health"
 echo "Both must report version $VERSION."
 echo "Rollback command, only if required:"
-echo "  export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $pms_root/ROLLBACK-CPANEL.sh $manifest"
+echo "  export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $rollback_script $manifest"

@@ -37,6 +37,9 @@ done
 [[ -n "$manifest" && -f "$manifest" ]] || { echo "Usage: bash ROLLBACK-CPANEL.sh /absolute/deployment.manifest [--yes]" >&2; exit 2; }
 [[ "$manifest" == /* ]] || { echo "Manifest path must be absolute" >&2; exit 2; }
 fail() { echo "ROLLBACK REFUSED: $*" >&2; exit 1; }
+[[ "$(id -u)" == 0 ]] || fail "run as root"
+# v206 full review: only a manifest root wrote can be trusted (the installer keeps it in /var/lib/corali-rollback).
+[[ ! -L "$manifest" && "$(stat -c %u "$manifest")" == 0 && -z "$(find "$manifest" -perm /022)" ]] || fail "the manifest must be root's own file (not a link, not writable by others): $manifest"
 value() { awk -F= -v wanted="$1" '$1==wanted { sub("^[^=]*=", ""); print; exit }' "$manifest"; }
 version_of() { tr -d '\r\n' <"$1/DEPLOY_VERSION.txt" 2>/dev/null || true; }
 
@@ -45,8 +48,9 @@ pms_backup="$(value pms_backup)"; booking_backup="$(value booking_backup)"
 app_user="$(value app_user)"; installed_version="$(value version)"
 pms_url="${pms_url_arg:-$(value pms_url)}"; booking_url="${booking_url_arg:-$(value booking_url)}"
 
-# ── Paths: canonical, directly inside /home/USER/apps or /home/USER/apps-test, all four in the same folder ──────────
-APPS_RE='^/home/[A-Za-z0-9._-]+/apps(-test)?'
+[[ "$app_user" =~ ^[a-z_][a-z0-9_-]*$ ]] && id "$app_user" >/dev/null 2>&1 || fail "unknown cPanel user: $app_user"
+# ── Paths: canonical, directly inside THE APP USER'S /home/USER/apps or apps-test, all four in the same folder ─────
+APPS_RE="^/home/${app_user}/apps(-test)?"
 safe_path() {
   local p="$1"
   [[ "$p" != *$'\t'* && "$p" != *$'\n'* && "$p" != *"/../"* && "$p" != *"/./"* && "$p" != */.. ]] || return 1
@@ -59,7 +63,6 @@ done
 apps_dir="$(dirname "$pms_root")"
 for path_value in "$booking_root" "$pms_backup" "$booking_backup"; do [[ "$(dirname "$path_value")" == "$apps_dir" ]] || fail "paths are not in one applications folder: $path_value"; done
 [[ "$(realpath -e -- "$apps_dir")" == "$apps_dir" ]] || fail "applications folder is not canonical: $apps_dir"
-[[ "$app_user" =~ ^[a-z_][a-z0-9_-]*$ ]] && id "$app_user" >/dev/null 2>&1 || fail "unknown cPanel user: $app_user"
 
 # ── State kept by root, outside the user's home; one rollback at a time; no installer meanwhile ───────────────────
 state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
@@ -69,11 +72,12 @@ exec 8>"$state_dir/rollback.lock"
 flock -n 8 || fail "another rollback is running"
 install_lock="$apps_dir/.corali-v206-install.lock"
 held_install_lock=0
-release_install_lock() { [[ "$held_install_lock" != 1 ]] || { rm -f "$install_lock/rollback"; rmdir "$install_lock" 2>/dev/null || true; }; }
+release_install_lock() { [[ "$held_install_lock" != 1 ]] || rmdir "$install_lock" 2>/dev/null || true; }
+for other in "$apps_dir"/.corali-*-install.lock; do [[ -e "$other" && "$other" != "$install_lock" ]] && fail "an installation is running (or left its lock): $other"; done
 if mkdir "$install_lock" 2>/dev/null; then
-  held_install_lock=1; printf '%s\n' "$journal" >"$install_lock/rollback"
-elif [[ -f "$install_lock/rollback" && "$(cat "$install_lock/rollback")" == "$journal" && -f "$journal" ]]; then
-  held_install_lock=1   # left by this manifest's own interrupted rollback: taken over for the recovery
+  held_install_lock=1
+elif [[ -f "$journal" ]]; then
+  held_install_lock=1   # this manifest's own interrupted rollback (its journal is root's): taken over for the recovery
 else
   fail "an installation is running (or left its lock): $install_lock"
 fi
@@ -98,8 +102,8 @@ undo_journal() {  # in this shell; the journal is deleted only when every step w
   while IFS=$'\t' read -r op from to; do
     case "$op" in
       env)
-        if [[ "$from" == "$pms_root" || "$from" == "$booking_root" ]] && [[ -f "$from/runtime.env.at-backup" ]]; then
-          mv -f -- "$from/runtime.env.at-backup" "$from/runtime.env" || failures=$((failures + 1))
+        if [[ "$from" == "$pms_root" || "$from" == "$booking_root" ]] && [[ -f "$from/runtime.env.at-backup" && ! -L "$from/runtime.env.at-backup" ]]; then
+          as_app mv -f -- "$from/runtime.env.at-backup" "$from/runtime.env" || failures=$((failures + 1))
         fi ;;
       done|start)
         if ! allowed_move "$from" || ! allowed_move "$to"; then echo "journal names a path outside this manifest: $from → $to" >&2; failures=$((failures + 1)); continue; fi
@@ -116,18 +120,20 @@ undo_journal() {  # in this shell; the journal is deleted only when every step w
   if (( failures )); then echo "UNDO INCOMPLETE: $failures step(s) could not be undone — journal kept at $journal" >&2; return 1; fi
   rm -f "$journal"
 }
+# File work inside the application folders is done AS the cPanel user (who owns them): a link the user planted can
+# only ever reach what the user can already reach — root never chmods, copies or touches through it.
+as_app() { runuser -u "$app_user" -- "$@"; }
 fix_perms() {  # what scripts/fix-cpanel-permissions.sh does, without running code from the application folder
   local dir="$1" group
-  [[ -f "$dir/app.js" && -f "$dir/server.js" ]] || return 1
+  [[ ! -L "$dir" && -f "$dir/app.js" && -f "$dir/server.js" ]] || return 1
   group="$(id -gn "$app_user")"
-  chown -R -P "$app_user:$group" "$dir"
-  find "$dir" -type d -exec chmod 755 {} +
-  find "$dir" -type f -exec chmod 644 {} +
-  if [[ -d "$dir/scripts" ]]; then find "$dir/scripts" -type f \( -name '*.sh' -o -name '*.mjs' \) -exec chmod 750 {} +; fi
-  [[ ! -f "$dir/runtime.env" ]] || chmod 600 "$dir/runtime.env"
-  mkdir -p "$dir/tmp"; touch "$dir/tmp/restart.txt"; chown -R -P "$app_user:$group" "$dir/tmp"; chmod 755 "$dir/tmp"; chmod 644 "$dir/tmp/restart.txt"
+  chown -R -P "$app_user:$group" "$dir"   # -P: links themselves, never their targets
+  as_app find "$dir" -type d -exec chmod 755 {} +
+  as_app find "$dir" -type f -exec chmod 644 {} +
+  if [[ -d "$dir/scripts" ]]; then as_app find "$dir/scripts" -type f \( -name '*.sh' -o -name '*.mjs' \) -exec chmod 750 {} +; fi
+  as_app sh -c 'f="$1/runtime.env"; [ ! -f "$f" ] || [ -L "$f" ] || chmod 600 "$f"; mkdir -p "$1/tmp"; [ ! -L "$1/tmp/restart.txt" ] || rm -f "$1/tmp/restart.txt"; touch "$1/tmp/restart.txt"' _ "$dir"
 }
-restart_both() { for d in "$pms_root" "$booking_root"; do [[ -d "$d" ]] && mkdir -p "$d/tmp" && touch "$d/tmp/restart.txt"; done; }
+restart_both() { for d in "$pms_root" "$booking_root"; do [[ -d "$d" && ! -L "$d" ]] && as_app sh -c 'mkdir -p "$1/tmp" && { [ ! -L "$1/tmp/restart.txt" ] || rm -f "$1/tmp/restart.txt"; } && touch "$1/tmp/restart.txt"' _ "$d"; done; }
 healthy() {  # URL SERVICE VERSION → 0 when /api/health says ok with that service and version
   node -e '
     const [url, service, want] = process.argv.slice(1);
@@ -226,10 +232,11 @@ jmv "$booking_backup" "$booking_root"
 # Keep the secrets as they are now: the live runtime.env goes into the restored release.
 for pair in "$pms_out:$pms_root" "$booking_out:$booking_root"; do
   live="${pair%%:*}/runtime.env"; restored="${pair#*:}"
-  if ! cmp -s "$live" "$restored/runtime.env"; then
+  [[ ! -L "$live" && ! -L "$restored/runtime.env" ]] || { echo "runtime.env is a link — refused" >&2; false; }
+  if ! as_app cmp -s "$live" "$restored/runtime.env"; then
     printf 'env\t%s\t-\n' "$restored" >>"$journal"
-    cp -p -- "$restored/runtime.env" "$restored/runtime.env.at-backup"
-    install -m 600 -- "$live" "$restored/runtime.env"
+    as_app cp -p -- "$restored/runtime.env" "$restored/runtime.env.at-backup"
+    as_app sh -c 'cp -- "$1" "$2.tmp" && chmod 600 "$2.tmp" && mv -f -- "$2.tmp" "$2"' _ "$live" "$restored/runtime.env"
   fi
 done
 fix_perms "$pms_root"
@@ -242,7 +249,7 @@ verify_pair "$target" || { echo "Health check: PMS or Booking did not answer ok 
 
 trap - ERR INT TERM HUP
 rm -f "$journal"
-printf 'rolled_back_at_utc=%s\nrestored_version=%s\nreplaced_kept_at=%s %s\n' "$timestamp" "$target" "$pms_out" "$booking_out" >"$manifest.rollback-result"
+printf 'rolled_back_at_utc=%s\nrestored_version=%s\nreplaced_kept_at=%s %s\n' "$timestamp" "$target" "$pms_out" "$booking_out" >"$state_dir/$(basename "$manifest").rollback-result"
 echo
 echo "ROLLBACK VERIFIED — PMS and Booking both answer ok with $target."
 echo "The $installed_version release is kept at:"
