@@ -232,7 +232,7 @@ adb -s "$TV113_IP:5555" reboot
 - **S6 TV side: PASS.** The released TV showed **only the hotel logo**: it lost the room page.
 - **Re-enrolment with a new test code: PASS.** The set-up screen shows «b617ab6a… · VERIFIED · **σύνδεση 3**». The binding version went up, so the old baseline (binding 1) no longer counts. It was saved again while LOCKED: «Αρχική κατάσταση αποθηκευμένη: 30/11/2026 08:19» in TV clock time. Note: the TV's clock and time zone are off compared with Greek time, to be checked.
 
-- **B6 restore to production (30/11 ~09:22):** one press of the restore button. Production PMS v204 → Corali TV → 113 shows «Οθόνη αναμμένη · τελευταίος έλεγχος 09:22:38 · Corali TV 1.21 · Σελίδα ανοιχτή». Pending: the fingerprint `f712573e` on the set-up screen, and the lock state in production.
+- **B6 restore to production (30/11 ~09:22):** one press of the restore button. Production PMS v204 → Corali TV → 113 shows «Οθόνη αναμμένη · τελευταίος έλεγχος 09:22:38 · Corali TV 1.21 · Σελίδα ανοιχτή». The set-up screen shows «Συνδεδεμένη με το δωμάτιο 113 · https://booking.hotelcorali.gr · αποτύπωμα **f712573e**», **identical to the A3 reference**. **B6: PASS.** Pending: the lock state in production, and resolving the maintenance notice.
 
 ### Paused 30/11/2026 01:20, to resume the next day
 - TV 113 is on the **test PMS** (`1966a926`), VERIFIED binding 1, LOCKED. The baseline is valid. The restore button offers production 113 · `f712573e`.
