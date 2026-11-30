@@ -86,6 +86,8 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-7
 3. **Κρατήστε την εντολή rollback που τυπώνεται** (`/var/lib/corali-rollback/...`).
 
 **Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και μου στέλνετε το μήνυμα. Αν τυπωθούν πολλές γραμμές, ισχύει η **τελευταία**.
+
+Χώρος: η εγκατάσταση χρειάζεται στο `/home` περίπου 500 MB ελεύθερα + το backup της βάσης (ελέγχεται πριν από οτιδήποτε).
 - `INSTALLATION STOPPED: …` ή `INSTALLATION FAILED before anything was switched`: τίποτα δεν άγγιξε τις εφαρμογές.
 - `INSTALLATION FAILED — PMS and Booking are both on v204 again`: η αλλαγή αναιρέθηκε.
 - `… UNDO IS INCOMPLETE` ή `… PAIR DIFFERS` (κωδικός 5): **μη μετακινήσετε φακέλους με το χέρι**. Τρέξτε την εντολή rollback που εμφανίζεται, και αν δείξει ξανά 5, στείλτε μου το μήνυμα.
@@ -118,7 +120,8 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 ```
 Μετά πληκτρολογήστε `ROLLBACK`.
 - **Ποτέ** μην τρέχετε ως root script από το `/home/corali/apps/...`.
-- Με το `--confirm-in-browser` το script σας δείχνει τα δύο URL: τα ανοίγετε στον browser και πληκτρολογείτε `OK` **μόνο** αν και τα δύο δείχνουν `"ok":true` και την παλιά έκδοση (v204). Αλλιώς πληκτρολογείτε οτιδήποτε άλλο και το rollback αναιρείται.
+- Με το `--confirm-in-browser` το script σας δείχνει τα δύο URL και την έκδοση που περιμένει. **Περιμένετε 1–2 λεπτά** να ξεκινήσουν οι εφαρμογές, ανανεώστε τις σελίδες και πληκτρολογήστε `OK` **μόνο** αν και οι δύο δείχνουν `"ok":true` και **την έκδοση που γράφει το script**. Αλλιώς πληκτρολογείτε οτιδήποτε άλλο και το rollback αναιρείται. Αν μετά σας ρωτήσει ξανά (για την αναίρεση), κάνετε το ίδιο για την έκδοση που γράφει τότε.
+- Τον κωδικό εξόδου τον βλέπετε με την εντολή `echo $?` αμέσως μετά.
 
 **Πριν μετακινήσει οτιδήποτε, ελέγχει:**
 - ότι τα backups του PMS και του Booking είναι πλήρη, **ίδια έκδοση** (v204) και ανήκουν όλα στον `corali`·
@@ -131,6 +134,9 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 |---|---|
 | `ROLLBACK VERIFIED — … v204` (0) | Και οι δύο εφαρμογές απαντούν v204. Η v206 φυλάσσεται ως `*.rolledback-…`. |
 | `ROLLBACK FAILED — nothing changed …` (1) | Κάτι απέτυχε. Το PMS και το Booking ξαναγύρισαν **και οι δύο** στη v206 και απαντούν. |
+| `ROLLBACK FAILED — … /api/health did not confirm it` (1) | Ξαναγύρισαν και οι δύο στη v206, αλλά δεν επιβεβαιώθηκε: ελέγξτε τις σελίδες από browser και στείλτε μου το μήνυμα. |
+| `ROLLBACK REFUSED: …` (1) | Δεν έγινε τίποτα (λείπει κάτι ή δεν ταιριάζει). Στείλτε μου το μήνυμα. |
+| `… nothing of it is left to undo …` (0) | Το manifest είναι μιας εγκατάστασης που δεν ολοκληρώθηκε: δεν υπάρχει τίποτα να αναιρεθεί. |
 | 4 «RECOVERED» | Μια προηγούμενη επαναφορά ή εγκατάσταση είχε διακοπεί. Επανήλθε το αρχικό ζευγάρι και επιβεβαιώθηκε. |
 | 6 «RECOVERED ON DISK» | Όπως το 4, αλλά το `/api/health` δεν το επιβεβαίωσε: ελέγξτε τις σελίδες από browser. |
 | 5 «UNDO INCOMPLETE» | Κάποιος φάκελος εμποδίζει. Το journal κρατήθηκε στο `/var/lib/corali-rollback`. **Μη μετακινήσετε φακέλους με το χέρι**: στείλτε μου το μήνυμα. |
@@ -142,12 +148,12 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 ## 6. Προϋποθέσεις A και B (στον server, πριν από το GO)
 
 - **A. Πρόβα:** §3 βήματα 1–2. Η παραγωγή μόνο διαβάζεται και **τίποτα** δεν δημιουργείται στο cluster της παραγωγής. Το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster PostgreSQL 10 ενός προσωρινού χρήστη συστήματος (`corali_rh…`, φάκελος `/home/.corali-rehearsal-…`), που σβήνεται στο τέλος μαζί με όλες τις διεργασίες του. Χρειάζεται ελεύθερος χώρος περίπου 5× το μέγεθος της βάσης + 1,5 GB στο `/home` και 1× + 256 MB στο `/root`.
-- **B. Άσκηση στο περιβάλλον δοκιμών, με το ίδιο αρχείο** (από τον ίδιο φάκελο `/opt/corali-release/...`):
+- **B. Άσκηση στο περιβάλλον δοκιμών, με το ίδιο αρχείο** (από τον ίδιο φάκελο `/opt/corali-release/...`). Στο περιβάλλον δοκιμών τρέχει ήδη μια παλιότερη v206, άρα **πριν και μετά το rollback τα URL δείχνουν v206**. Αυτό είναι αναμενόμενο: στο `--confirm-in-browser` πληκτρολογείτε `OK` όταν δείχνουν την έκδοση που γράφει το script (v206). Η άσκηση αποδεικνύει ότι εναλλαγή, αναίρεση και επιβεβαίωση δουλεύουν, και το backup της βάσης δοκιμών μπαίνει στο `/home/corali/backups-test`.
   1. εγκατάσταση στο `apps-test`:
      ```bash
-     export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-743a2a6f/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --accept-uncertified-providers
+     export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-743a2a6f/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
      ```
-  2. η εντολή rollback που τύπωσε → `ROLLBACK VERIFIED`·
+  2. η εντολή rollback που τύπωσε (με `--confirm-in-browser`), `ROLLBACK`, και `OK` όταν τα `https://pms-test.hotelcorali.gr/api/health` και `https://booking-test.hotelcorali.gr/api/health` δείχνουν `"ok":true` → `ROLLBACK VERIFIED`·
   3. επανεγκατάσταση.
 
 ## 7. Κίνδυνοι που μένουν

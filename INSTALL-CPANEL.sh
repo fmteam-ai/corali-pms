@@ -126,7 +126,24 @@ APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
 # • never hold root's lock (9>&-);
 # • have a time limit (APP_T seconds, default 600; timeout kills them); root waits only for the step itself, in the
 #   background, so Ctrl-C / SIGTERM reach root at once; whatever remains of the step's session is killed afterwards.
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
+# Output of user processes / database text for root's terminal: valid UTF-8 only, no control characters (C0, C1, DEL),
+# no invisible direction/zero-width characters, streamed line by line, at most 4 KB per line and 4 MB in all.
+CLEAN_PL='use strict; use warnings; use Encode ();
+binmode STDIN; binmode STDOUT; $| = 1;
+my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
+sub out { my $l = shift; return if $cut;
+  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+  my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
+  print Encode::encode("UTF-8", $s); }
+while (sysread(STDIN, my $chunk, 65536)) {
+  $buf .= $chunk;
+  while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
+  if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
+}
+out("$buf\n") if length $buf;'
+clean() { perl -e "$CLEAN_PL"; }
+command -v perl >/dev/null 2>&1 || { echo "perl is required" >&2; exit 2; }
 find /run -maxdepth 1 -name 'corali-install.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
 run_tmp="$(mktemp -d /run/corali-install.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
 trap 'rm -rf -- "$run_tmp"' EXIT   # replaced by the full handler once the installation starts
@@ -137,8 +154,8 @@ _app_end() {  # stop what is left of the current step: its session (only the app
   [[ -z "$app_sid" ]] || rm -f -- "$app_sid"
   for r in "${app_readers[@]:-}"; do
     [[ -n "$r" ]] || continue
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$r" 2>/dev/null || break; sleep 0.1; done
-    pkill -KILL -P "$r" 2>/dev/null || true; kill -KILL "$r" 2>/dev/null || true; wait "$r" 2>/dev/null || true
+    for _ in $(seq 50); do kill -0 "$r" 2>/dev/null || break; sleep 0.1; done   # up to 5 s to print the last lines
+    kill -KILL "$r" 2>/dev/null || true; wait "$r" 2>/dev/null || true
   done
   app_readers=() app_pid="" app_sid=""
 }
@@ -146,8 +163,8 @@ _app() {  # KEEP_STDIN CMD... (as the cPanel user)
   local keep="$1" t="${APP_T:-600}" rc=0 fo fe; shift
   app_n=$((app_n + 1)); fo="$run_tmp/o.$app_n"; fe="$run_tmp/e.$app_n"; app_sid="$run_tmp/s.$app_n"
   mkfifo -m 600 "$fo" "$fe"
-  clean <"$fo" 9>&- & app_readers=($!)
-  clean <"$fe" >&2 9>&- & app_readers+=($!)
+  perl -e "$CLEAN_PL" <"$fo" 9>&- & app_readers=($!)
+  perl -e "$CLEAN_PL" <"$fe" >&2 9>&- & app_readers+=($!)
   if [[ "$keep" == 1 ]]; then
     timeout -k 5 "$t" setsid -w sh -c 'echo $$ >"$0"; shift; exec "$@"' "$app_sid" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" <&0 >"$fo" 2>"$fe" 9>&- &
   else
@@ -163,7 +180,17 @@ as_app() { _app 0 "$@"; }
 as_app_in() { _app 1 "$@"; }   # keeps stdin (a pipe from root)
 # A step still running when root stops (signal): stopped and waited for before anything else (e.g. an undo) looks at
 # the folders — a rename in flight has then either happened or not.
-stop_step() { [[ -z "$app_pid" ]] || { kill -TERM "$app_pid" 2>/dev/null; wait "$app_pid" 2>/dev/null; app_pid=""; }; _app_end; }
+stop_step() {
+  local f
+  [[ -z "$app_pid" ]] || { kill -TERM "$app_pid" 2>/dev/null; wait "$app_pid" 2>/dev/null; app_pid=""; }
+  _app_end
+  # Steps started from a subshell (a pipeline, «$(…)»), or in the instant before their PID was known: their sessions are
+  # recorded too — killed, then every remaining job of root is waited for (a rename in flight has then ended).
+  for f in "$run_tmp"/s.*; do [[ -s "$f" ]] && pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$f" | head -c 10)" 2>/dev/null; done
+  pkill -KILL -P $$ -x perl 2>/dev/null
+  wait 2>/dev/null
+  return 0
+}
 version_of() { APP_T=30 as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 
 as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pms_root"
@@ -296,11 +323,11 @@ on_exit() {
           status=1
           echo "INSTALLATION FAILED — PMS and Booking are both on $now_pms again (nothing switched)." >&2
         else
-          echo "INSTALLATION FAILED AND THE PAIR DIFFERS — PMS «$now_pms», Booking «$now_booking»: run bash $rollback_script $manifest" >&2
+          echo "INSTALLATION FAILED AND THE PAIR DIFFERS — PMS «$now_pms», Booking «$now_booking»: run: export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $rollback_script $manifest --confirm-in-browser" >&2
           status=5
         fi
       else
-        echo "INSTALLATION FAILED AND THE UNDO IS INCOMPLETE — do not move folders by hand; run: bash $rollback_script $manifest" >&2
+        echo "INSTALLATION FAILED AND THE UNDO IS INCOMPLETE — do not move folders by hand; run: export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $rollback_script $manifest --confirm-in-browser" >&2
         status=5; stage_made=0   # the stage may hold a half of the pair: kept for the recovery
       fi
     elif [[ "$lock_held" == 1 ]]; then

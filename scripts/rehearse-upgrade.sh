@@ -52,7 +52,24 @@ done
 fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
 num() { [[ "$2" =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "unexpected value for $1 from the database"; }
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }   # valid UTF-8 only, no terminal control characters (C0, C1) from database or user text
+# Database / user text for root's terminal: valid UTF-8 only, no control characters (C0, C1, DEL), no invisible
+# direction/zero-width characters, streamed line by line, at most 4 KB per line and 4 MB in all.
+CLEAN_PL='use strict; use warnings; use Encode ();
+binmode STDIN; binmode STDOUT; $| = 1;
+my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
+sub out { my $l = shift; return if $cut;
+  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+  my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
+  print Encode::encode("UTF-8", $s); }
+while (sysread(STDIN, my $chunk, 65536)) {
+  $buf .= $chunk;
+  while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
+  if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
+}
+out("$buf\n") if length $buf;'
+clean() { perl -e "$CLEAN_PL"; }
+command -v perl >/dev/null 2>&1 || { echo "perl is required" >&2; exit 2; }
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 NODE="$(readlink -f "$(command -v node)")" || fail "node not found (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
 

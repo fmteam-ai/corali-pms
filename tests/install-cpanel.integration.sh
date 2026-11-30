@@ -13,13 +13,14 @@ archive="$(realpath "${1:?Usage: bash install-cpanel.integration.sh PACKAGE.tar.
 [[ "$(id -u)" == 0 ]] || { echo "SKIP: needs root"; exit 0; }
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 sandbox="$(mktemp -d /tmp/corali-install-it.XXXXXX)"; chmod 755 "$sandbox"
+runs_before="$(mktemp)"; ls -d /run/corali-install.* /run/corali-rollback.* >"$runs_before" 2>/dev/null || true
 u="corali_in$RANDOM"
 hp1="" hp2="" lockholder=""
 cleanup() {
   [[ -z "$hp1$hp2$lockholder" ]] || kill $hp1 $hp2 $lockholder 2>/dev/null || true
   pkill -u "$u" 2>/dev/null || true
   userdel "$u" >/dev/null 2>&1 || true
-  find /run -maxdepth 1 -name 'corali-install.*' -type d -newer "$sandbox" -exec rm -rf -- {} + 2>/dev/null || true   # left by the kill -9 cases
+  for d in /run/corali-install.* /run/corali-rollback.*; do [[ -d "$d" ]] && ! grep -qxF "$d" "$runs_before" && rm -rf -- "$d"; done; rm -f "$runs_before"   # left by the kill -9 cases
   [[ -n "${KEEP_SANDBOX:-}" ]] || rm -rf -- "$sandbox"
 }
 trap cleanup EXIT

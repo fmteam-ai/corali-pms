@@ -59,12 +59,47 @@ pms_url="${pms_url_arg:-$(value pms_url)}"; booking_url="${booking_url_arg:-$(va
 status_value="$(value status)"
 [[ "$app_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$app_user" != root ]] && id "$app_user" >/dev/null 2>&1 || fail "unknown cPanel user: $app_user"
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
-# As the cPanel user, no terminal, clean environment (root's PATH for node).
-# Their output goes through pipes to root's cat: nothing the user leaves behind can read root's terminal.
-# No terminal, a time limit (10 min), output stripped of terminal control characters, never root's lock (8>&-, also in
-# root's helpers of the pipe).
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
-as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(exec 1>&2 8>&-; clean) | clean 8>&-; }
+# As the cPanel user: no terminal (setsid), a clean environment (root's PATH for node), a time limit (10 min), never
+# root's lock (8>&-). Output through FIFOs read by root's own filters (valid UTF-8 only, no control or invisible
+# characters, at most 4 KB per line and 4 MB in all), stopped after a short grace once the step has ended: nothing the
+# user leaves behind (even in a session of its own, even via ptrace) can read or write root's terminal or keep root
+# waiting. Root waits only for the step itself, in the background, so signals reach root at once.
+CLEAN_PL='use strict; use warnings; use Encode ();
+binmode STDIN; binmode STDOUT; $| = 1;
+my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
+sub out { my $l = shift; return if $cut;
+  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+  my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
+  print Encode::encode("UTF-8", $s); }
+while (sysread(STDIN, my $chunk, 65536)) {
+  $buf .= $chunk;
+  while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
+  if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
+}
+out("$buf\n") if length $buf;'
+clean() { perl -e "$CLEAN_PL"; }
+command -v perl >/dev/null 2>&1 || fail "perl is required"
+find /run -maxdepth 1 -name 'corali-rollback.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
+run_tmp="$(mktemp -d /run/corali-rollback.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
+trap 'rm -rf -- "$run_tmp"' EXIT
+app_n=0
+as_app() {
+  local rc=0 fo fe sid r rd=() p
+  app_n=$((app_n + 1)); fo="$run_tmp/o.$app_n.$BASHPID"; fe="$run_tmp/e.$app_n.$BASHPID"; sid="$run_tmp/s.$app_n.$BASHPID"
+  mkfifo -m 600 "$fo" "$fe"
+  perl -e "$CLEAN_PL" <"$fo" 8>&- & rd=($!)
+  perl -e "$CLEAN_PL" <"$fe" >&2 8>&- & rd+=($!)
+  timeout -k 5 600 setsid -w sh -c 'echo $$ >"$0"; shift; exec "$@"' "$sid" - runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null >"$fo" 2>"$fe" 8>&- &
+  p=$!; wait "$p" || rc=$?
+  [[ ! -s "$sid" ]] || pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$sid" | head -c 10)" 2>/dev/null || true
+  for r in "${rd[@]}"; do
+    for _ in $(seq 50); do kill -0 "$r" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$r" 2>/dev/null || true; wait "$r" 2>/dev/null || true
+  done
+  rm -f -- "$fo" "$fe" "$sid"
+  return "$rc"
+}
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only
 # ── Paths: canonical, directly inside THE APP USER'S /home/USER/apps or apps-test, all four in the same folder ─────
@@ -283,7 +318,7 @@ undo_and_report() {
   echo "Rollback step failed (exit $rc). Restoring the pair that was live before..." >&2
   if ! undo_journal >&2; then
     echo "ROLLBACK FAILED AND THE UNDO IS INCOMPLETE — run this script again with the same manifest; if it says UNDO INCOMPLETE again, do not move folders by hand: send the output." >&2
-    exit 5
+    rm -rf -- "$run_tmp"; exit 5
   fi
   fix_perms "$pms_root" >/dev/null 2>&1 || true
   fix_perms "$booking_root" >/dev/null 2>&1 || true
@@ -293,7 +328,7 @@ undo_and_report() {
   else
     echo "ROLLBACK FAILED — PMS and Booking are both on $(version_of "$pms_root")/$(version_of "$booking_root") again, but /api/health did not confirm it: check the sites now." >&2
   fi
-  exit 1
+  rm -rf -- "$run_tmp"; exit 1
 }
 trap undo_and_report EXIT
 trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP
@@ -327,6 +362,7 @@ verify_pair "$target" || { echo "Health check: PMS or Booking did not answer ok 
 trap '' INT TERM HUP   # the end: the rollback is verified; only bookkeeping is left
 rm -f "$journal"
 trap - EXIT
+rm -rf -- "$run_tmp"
 printf 'rolled_back_at_utc=%s\nrestored_version=%s\nreplaced_kept_at=%s %s\n' "$timestamp" "$target" "$pms_out" "$booking_out" >"$state_dir/$(basename "$manifest").rollback-result"
 echo
 echo "ROLLBACK VERIFIED — PMS and Booking both answer ok with $target."
