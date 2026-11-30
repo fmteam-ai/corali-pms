@@ -73,6 +73,7 @@ command -v tar >/dev/null 2>&1 || fail "tar is not available"
 
 # ── The release: root's own, every parent too, exactly the QA-tested files ───────────────────────────────────────
 release_dir="$(cd "$(dirname "$0")" && pwd -P)"
+cd /   # never depend on (or be blocked by) the folder the operator is in
 root_chain() {  # DIR → every folder from DIR up to / is root's and not writable by others (sticky root folders ok)
   local p="$1"
   while :; do
@@ -343,7 +344,7 @@ on_exit() {
   exit "$status"
 }
 trap on_exit EXIT
-trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP
+trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP QUIT
 
 # One installation or rollback (any version) at a time: the same root-only lock as ROLLBACK-CPANEL.sh.
 exec 9>>"$state_dir/corali.lock"

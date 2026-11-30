@@ -191,6 +191,19 @@ sleep 1; kill -TERM "$pid" 2>/dev/null; set +e; wait "$pid"; rc=$?; set -e
 sleep 1
 [[ "$rc" == 130 ]] && ! left_behind && untouched && ok "interrupted (SIGTERM) → exit 130, cleaned up" || ko "interruption (rc=$rc)"
 
+# 5b. Killed hard (SIGKILL) with the private cluster running: --cleanup removes everything (temporary user and its
+#     processes, the copy, the root work folder with the password file and the dump, shared memory); a new run passes.
+bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" >"$box/k.log" 2>&1 & pid=$!
+for _ in $(seq 600); do [[ -d "$(compgen -G "$box/.corali-rehearsal-*/data" | head -1)" ]] && pgrep -u "$(getent passwd | awk -F: '/^corali_rh/{print $3; exit}')" postgres >/dev/null 2>&1 && break; sleep 0.1; done
+sleep 1; pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+killed_user="$(getent passwd | awk -F: '/^corali_rh/{print $1; exit}')"
+[[ -n "$killed_user" ]] && compgen -G "/root/corali-rehearsal.*" >/dev/null && ok "killed with the cluster running: leftovers present (user $killed_user, root work folder)" || ko "SIGKILL setup"
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --cleanup >"$box/k2.log" 2>&1; rc=$?; set -e
+sleep 1
+[[ "$rc" == 0 ]] && grep -q "Leftovers of earlier rehearsals: removed" "$box/k2.log" && ! left_behind && ! getent passwd "$killed_user" >/dev/null \
+  && ! pgrep -f "$box/.corali-rehearsal" >/dev/null && ! ls /dev/shm 2>/dev/null | grep -q '^PostgreSQL' && untouched \
+  && ok "--cleanup after SIGKILL removes the user, its processes, the copy, the password file and shared memory" || { ko "--cleanup after SIGKILL (rc=$rc)"; tail -5 "$box/k2.log"; }
+
 # 6. A production table locked by someone else (e.g. a long DDL): the rehearsal never hangs — every production read
 #    gives up after the lock timeout (10 s) with a clear message — and a Ctrl-C / SIGTERM meanwhile ends it within it.
 lock_rooms() { psql -X -q -d corali_pms -c "BEGIN; LOCK TABLE rooms IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(40);" >/dev/null 2>&1 & locker=$!; sleep 1; }

@@ -36,6 +36,7 @@
 set -euo pipefail
 
 release="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd /   # a working folder every user can enter (PostgreSQL 10's tools return to it)
 prod_env="" expect_sha="" pg_bin="" cleanup_only=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -131,7 +132,8 @@ user_write() { as_user_in sh -c 'umask 077; cat >"$1"' _ "$1"; }   # PATH < FILE
 # Long steps run in the background and are waited for, so Ctrl-C / SIGTERM interrupts them at once.
 run() { "$@" <&0 & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
 stop_child() { [[ -z "$child" ]] || { pkill -TERM -P "$child" 2>/dev/null; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || true; child=""; }; }
-drop_user() {  # USER — kill every process of the throw-away user (atomically: kill -1 as that user), remove what it left
+drop_user() { ( set +e; _drop_user "$@" ); return 0; }   # never stops the script (also when nothing is left to kill)
+_drop_user() {  # USER — kill every process of the throw-away user (atomically: kill -1 as that user), remove what it left
   local u="$1" uid i            # in /tmp, /var/tmp, /dev/shm and System V IPC, then delete the user
   [[ "$u" =~ ^corali_rh[0-9a-f]{8}$ ]] && uid="$(id -u "$u" 2>/dev/null)" || return 0
   for i in 1 2 3 4 5; do
@@ -144,7 +146,8 @@ drop_user() {  # USER — kill every process of the throw-away user (atomically:
   ipcs -s 2>/dev/null | awk -v u="$u" -v n="$uid" '$3==u || $3==n {print $2}' | xargs -r -n1 ipcrm -s 2>/dev/null
   userdel "$u" >/dev/null 2>&1 || { sleep 1; pkill -KILL -u "$uid" 2>/dev/null; userdel "$u" >/dev/null 2>&1; } || echo "WARN could not delete the temporary user $u" >&2
 }
-remove_leftovers() {  # of an earlier run that was killed (SIGKILL, power loss)
+remove_leftovers() { ( set +e; _remove_leftovers ); return 0; }
+_remove_leftovers() {  # of an earlier run that was killed (SIGKILL, power loss)
   local old_user old
   while IFS=: read -r old_user _; do
     [[ "$old_user" =~ ^corali_rh[0-9a-f]{8}$ ]] || continue
@@ -180,10 +183,10 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-trap 'echo "Interrupted — cleaning up" >&2; exit 130' INT TERM HUP
+trap 'echo "Interrupted — cleaning up" >&2; exit 130' INT TERM HUP QUIT PIPE
 
 # runtime.env is the cPanel user's file: read ONCE, BY that user, into root's work folder; parsed by root as data.
-timeout -k 2 10 setsid -w runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 >"$work/runtime.env" || fail "could not read $prod_env as $app_user"
+timeout -k 2 10 setsid -w runuser -u "$app_user" -- env -i PATH=/usr/bin:/bin cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 >"$work/runtime.env" || fail "could not read $prod_env as $app_user"
 prod_env_sha="$(sha256sum "$work/runtime.env" | cut -d' ' -f1)"
 "$NODE" -e '
   const fs = require("fs"); const env = {};
@@ -469,7 +472,7 @@ echo "[5/5] Production unchanged..."
 prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-after.txt" || fail "could not read the production schema"
 cmp -s "$work/prod-shape-before.txt" "$work/prod-shape-after.txt" || fail "production schema changed during the rehearsal"
 [[ "$(prod_psql -At -c "SELECT count(*) FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")" == "$prod_counts_before" ]] || fail "production tables changed during the rehearsal"
-[[ "$(timeout -k 2 10 setsid -w runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 | sha256sum | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
+[[ "$(timeout -k 2 10 setsid -w runuser -u "$app_user" -- env -i PATH=/usr/bin:/bin cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 | sha256sum | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
 echo "      OK — production schema identical ($(wc -l <"$work/prod-shape-after.txt") objects), runtime.env identical; the private cluster and the dump are removed now."
 echo
 echo "UPGRADE REHEARSAL PASS — $version ($artifact_sha) over a copy of «$prod_db» (PostgreSQL $prod_version)"

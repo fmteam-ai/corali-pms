@@ -29,6 +29,7 @@
 # Test-only failure injection: CORALI_ROLLBACK_FAIL_AT=before|after-first-switch|during-second-switch|restart|verify,
 # CORALI_ROLLBACK_KILL_AT=<same> (simulates the machine dying: no cleanup runs).
 set -euo pipefail
+cd /   # never depend on (or be blocked by) the folder the operator is in
 
 manifest="" assume_yes=0 pms_url_arg="" booking_url_arg="" health_timeout=180 browser_confirm=0
 while [[ $# -gt 0 ]]; do
@@ -331,7 +332,7 @@ undo_and_report() {
   rm -rf -- "$run_tmp"; exit 1
 }
 trap undo_and_report EXIT
-trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP
+trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP QUIT
 : >"$journal"; chmod 600 "$journal"
 
 inject before

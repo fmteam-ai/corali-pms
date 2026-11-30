@@ -64,7 +64,7 @@
 mkdir -p -m 755 /opt/corali-release/v206-743a2a6f
 ```
 ```bash
-setsid -w runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-743a2a6f/corali-pms-cpanel-v206-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-743a2a6f/corali-pms-cpanel-v206-root.tar.gz
 ```
 ```bash
 cd /opt/corali-release/v206-743a2a6f && echo "743a2a6f7b8cd9c9b108080b5550c8755b89d0e40b3e5c127c979cca2397c5c6  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "743a2a6f7b8cd9c9b108080b5550c8755b89d0e40b3e5c127c979cca2397c5c6  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY

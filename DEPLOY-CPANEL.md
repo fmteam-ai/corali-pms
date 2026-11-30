@@ -33,7 +33,7 @@ mkdir -p -m 755 /opt/corali-release/v206-XXXXXXXX
 Το αρχείο αντιγράφεται **ως ο χρήστης corali**, χωρίς πρόσβαση στο terminal σας (ο root δεν ανοίγει αρχεία του χρήστη):
 
 ```bash
-setsid -w runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-XXXXXXXX/corali-pms-cpanel-v206-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-XXXXXXXX/corali-pms-cpanel-v206-root.tar.gz
 ```
 
 ```bash
