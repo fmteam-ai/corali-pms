@@ -59,12 +59,15 @@
 
 **Βήμα 1. Ανέβασμα, επαλήθευση και εξαγωγή από τον root σε φάκελο του root.**
 
-Ανεβάστε από τον File Manager στο `/home/corali/` το `corali-pms-cpanel-v206-root.tar.gz` και το `.sha256`. Μετά:
+Ανεβάστε από τον File Manager στο `/home/corali/` **μόνο** το `corali-pms-cpanel-v206-root.tar.gz`. Το SHA-256 είναι αυτό εδώ, όχι κάποιο αρχείο στον server. Μετά, ένα-ένα:
 ```bash
-mkdir -p -m 755 /opt/corali-release/v206-7ae138f4 && cp /home/corali/corali-pms-cpanel-v206-root.tar.gz /home/corali/corali-pms-cpanel-v206-root.tar.gz.sha256 /opt/corali-release/v206-7ae138f4/
+mkdir -p -m 755 /opt/corali-release/v206-7ae138f4
 ```
 ```bash
-cd /opt/corali-release/v206-7ae138f4 && echo "7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
+runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-7ae138f4/corali-pms-cpanel-v206-root.tar.gz
+```
+```bash
+cd /opt/corali-release/v206-7ae138f4 && echo "7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
 ```
 Πρέπει να δείτε `OK` και `READY`. Αν δείτε `FAILED`, **σταματάτε**: είναι άλλο αρχείο.
 

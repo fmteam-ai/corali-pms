@@ -68,7 +68,8 @@ prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
 untouched() { [[ "$(prod_fingerprint)" == "$prod_before" && "$(dbs)" == "$dbs_before" ]]; }
 # A stopped server may linger as a zombie (<defunct>) where nothing reaps orphans (containers without an init): only
 # live processes count.
-left_behind() { compgen -G "$box/home/.corali-rehearsal-*" >/dev/null || ps -u "$appuser" -o stat=,comm= 2>/dev/null | grep -v '^Z' | grep -q postgres || compgen -G "/root/corali-rehearsal.*" >/dev/null; }
+# The private cluster runs as a throw-away system user corali_rh…, deleted at the end with all its processes.
+left_behind() { compgen -G "$box/.corali-rehearsal-*" >/dev/null || getent passwd | grep -q '^corali_rh' || compgen -G "/root/corali-rehearsal.*" >/dev/null; }
 
 # The release, as the procedure prescribes: extracted by root into a root-owned folder, the archive next to it.
 rel="$box/release"; mkdir -m 755 "$rel"
@@ -77,15 +78,18 @@ sha="$(sha256sum "$archive" | cut -d' ' -f1)"
 printf '%s  corali-pms-cpanel-v206-root.tar.gz\n' "$sha" >"$rel/corali-pms-cpanel-v206-root.tar.gz.sha256"
 tar --no-same-owner -xzf "$archive" -C "$rel"
 chown -R root:root "$rel"; chmod -R go-w "$rel"
-printf 'DATABASE_URL=postgresql://corali_app:app-secret@localhost:%s/corali_pms\nPMS_OWNER_ID=hotel-corali\n' "$port" >"$box/prod.env"
-chown "$appuser:" "$box/prod.env"; chmod 600 "$box/prod.env"
-rehearse() { bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$sha" "$@"; }
+# The PMS runtime.env where cPanel keeps it: in the account's home, owned by the account.
+prod_env="$box/home/apps/corali-pms/runtime.env"
+mkdir -p "$box/home/apps/corali-pms"; chown -R "$appuser:" "$box/home/apps"
+printf 'DATABASE_URL=postgresql://corali_app:app-secret@localhost:%s/corali_pms\nPMS_OWNER_ID=hotel-corali\n' "$port" >"$prod_env"
+chown "$appuser:" "$prod_env"; chmod 600 "$prod_env"
+rehearse() { bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" "$@"; }
 
 # 1. A full run from the exact archive.
 if rehearse >"$box/r1.log" 2>&1 && grep -q "UPGRADE REHEARSAL PASS — v206 ($sha)" "$box/r1.log"; then ok "rehearsal PASS from the exact archive ($sha)"; else ko "rehearsal"; tail -30 "$box/r1.log"; fi
 grep -q "Release files: identical to the QA-tested package" "$box/r1.log" && ok "every release file checked against the QA evidence before anything ran" || ko "evidence check"
 grep -q "read as «corali_app», read-only sessions" "$box/r1.log" && ok "production read by the application login, read-only" || ko "production login"
-grep -q "private cluster run by «$appuser» (not root)" "$box/r1.log" && ok "copy restored and migrated in a private cluster of the application OS user (not root, not production)" || ko "private cluster"
+grep -q "private cluster run by the temporary user «corali_rh[0-9a-f]*» (not root, not $appuser)" "$box/r1.log" && ok "copy restored and migrated in a private cluster of a throw-away user (not root, not the cPanel account, not production)" || ko "private cluster"
 grep -q "Ownership: every production object belongs to (a role of) «corali_app»" "$box/r1.log" && ok "production ownership checked (owner role membership)" || ko "ownership line"
 grep -q "Repeated CHECK constraints left on the copy: 0" "$box/r1.log" && ok "no repeated CHECK constraints after the migration" || ko "repeated checks"
 grep -qE "Migration time on the copy: [0-9.]+ s" "$box/r1.log" && ok "migration time measured" || ko "migration time"
@@ -96,9 +100,9 @@ untouched && ok "production schema AND data unchanged, no database created in th
 
 # 2. Refusals before anything runs.
 zeros="$(printf '0%.0s' $(seq 64))"
-set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$zeros" >"$box/r2.log" 2>&1; rc=$?; set -e
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$zeros" >"$box/r2.log" 2>&1; rc=$?; set -e
 [[ "$rc" != 0 ]] && grep -q "is not the expected $zeros" "$box/r2.log" && ok "a different artifact is refused" || ko "wrong artifact"
-set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" >"$box/r2b.log" 2>&1; rc=$?; set -e
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" >"$box/r2b.log" 2>&1; rc=$?; set -e
 [[ "$rc" != 0 ]] && grep -q "Usage" "$box/r2b.log" && ok "the expected SHA-256 is required" || ko "missing --expect-sha256 (rc=$rc)"
 touch "$rel/scripts/planted.mjs"
 set +e; rehearse >"$box/r3b.log" 2>&1; rc=$?; set -e
@@ -146,7 +150,7 @@ grep -q "room_type" "$box/t-schema.log" && ok "the schema difference names the c
 
 # 3. Two concurrent rehearsals: the second stops at once (exit 3); the first passes.
 rehearse >"$box/c1.log" 2>&1 & first=$!
-for _ in $(seq 300); do compgen -G "$box/home/.corali-rehearsal-*" >/dev/null && break; sleep 0.1; done
+for _ in $(seq 300); do compgen -G "$box/.corali-rehearsal-*" >/dev/null && break; sleep 0.1; done
 set +e; rehearse >"$box/c2.log" 2>&1; second=$?; wait "$first"; first_rc=$?; set -e
 [[ "$second" == 3 ]] && grep -q "another upgrade rehearsal is running" "$box/c2.log" && ok "a concurrent second rehearsal is refused (exit 3)" || ko "concurrency: second rc=$second"
 [[ "$first_rc" == 0 ]] && ok "the first rehearsal is unaffected and passes" || { ko "concurrency: first rc=$first_rc"; tail -20 "$box/c1.log"; }
@@ -160,8 +164,8 @@ for at in after-restore after-migrate before-compare; do
 done
 
 # 5. Interruption (SIGTERM while working): cleaned up.
-bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$sha" >"$box/i.log" 2>&1 & pid=$!
-for _ in $(seq 300); do [[ -d "$(compgen -G "$box/home/.corali-rehearsal-*/data" | head -1)" ]] && break; sleep 0.1; done
+bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" >"$box/i.log" 2>&1 & pid=$!
+for _ in $(seq 300); do [[ -d "$(compgen -G "$box/.corali-rehearsal-*/data" | head -1)" ]] && break; sleep 0.1; done
 sleep 1; kill -TERM "$pid" 2>/dev/null; set +e; wait "$pid"; rc=$?; set -e
 sleep 1
 [[ "$rc" == 130 ]] && ! left_behind && untouched && ok "interrupted (SIGTERM) → exit 130, cleaned up" || ko "interruption (rc=$rc)"
@@ -176,7 +180,7 @@ unlock_rooms
 [[ "$rc" != 0 && "$took" -le 25 ]] && grep -q "could not read the production schema\|lock timeout" "$box/l1.log" && ! left_behind && untouched \
   && ok "a locked production table: stops by itself in ${took}s with a clear message, nothing left" || { ko "locked table (rc=$rc, ${took}s)"; tail -5 "$box/l1.log"; }
 lock_rooms
-bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$box/prod.env" --expect-sha256 "$sha" >"$box/l2.log" 2>&1 & pid=$!
+bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" >"$box/l2.log" 2>&1 & pid=$!
 for _ in $(seq 100); do grep -q "Rehearsal of v206 on a copy" "$box/l2.log" 2>/dev/null && break; sleep 0.1; done
 sleep 2; t0=$SECONDS; kill -TERM "$pid" 2>/dev/null || true; set +e; wait "$pid"; rc=$?; set -e; took=$((SECONDS - t0))
 unlock_rooms

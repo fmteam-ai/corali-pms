@@ -12,7 +12,8 @@
 # • Every switch is written to a journal kept by root before it happens; any failure, Ctrl-C or kill undoes them in
 #   reverse order, so PMS and Booking always end on the same release. After a crash, ROLLBACK-CPANEL-v206.sh (kept
 #   by root in /var/lib/corali-rollback) finishes the undo from the same journal.
-# Test-only: CORALI_INSTALL_FAIL_AT / CORALI_INSTALL_KILL_AT = after-first-switch | after-second-switch | verify.
+# Test-only: CORALI_INSTALL_FAIL_AT / CORALI_INSTALL_KILL_AT / CORALI_INSTALL_PAUSE_AT (waits 60 s, for a signal) =
+# after-first-switch | after-second-switch | verify.
 set -euo pipefail
 
 VERSION="v206"
@@ -48,6 +49,7 @@ EOF
 }
 
 while [[ $# -gt 0 ]]; do
+  case "$1" in --pms-root|--booking-root|--user|--pms-url|--booking-url|--backup-dir) [[ $# -ge 2 && -n "$2" ]] || { echo "Option $1 needs a value" >&2; usage >&2; exit 2; } ;; esac
   case "$1" in
     --pms-root) pms_root="${2:-}"; shift 2 ;;
     --booking-root) booking_root="${2:-}"; shift 2 ;;
@@ -87,6 +89,7 @@ bad_file="$(find "$release_dir" \( ! -user root -o -perm /022 \) -not -type l -p
 [[ -f "$release_dir/DEPLOY_VERSION.txt" && "$(tr -d '\r\n' < "$release_dir/DEPLOY_VERSION.txt")" == "$VERSION" ]] || fail "This installer requires the extracted $VERSION release"
 node_bin="$(readlink -f "$(command -v node)")"
 node_dir="$(dirname "$node_bin")"
+[[ -n "$(find "$node_bin" -maxdepth 0 -user root ! -perm /022 -print)" ]] && root_chain "$node_dir" 2>/dev/null || fail "node ($node_bin) and its folders must be root's and not writable by others"
 node_major="$("$node_bin" -p 'Number(process.versions.node.split(".")[0])')"
 [[ "$node_major" =~ ^[0-9]+$ ]] && (( node_major >= 22 )) || fail "Node.js 22 or newer is required"
 "$node_bin" "$release_dir/scripts/post-install-check.mjs" "$release_dir" "$VERSION" --require-evidence --strict-release --no-db --skip-acceptance >/dev/null \
@@ -105,6 +108,9 @@ done
 [[ "$pms_root" != "$booking_root" ]] || fail "PMS and booking roots must be different"
 apps_dir="$(dirname "$pms_root")"
 [[ "$(dirname "$booking_root")" == "$apps_dir" ]] || fail "Both application roots must have the same parent directory"
+# The same rule as ROLLBACK-CPANEL.sh, so every installation can be rolled back.
+APPS_RE="^/home[0-9]*/${app_user}/apps(-test)?"
+[[ "$apps_dir" =~ ${APPS_RE}$ ]] || fail "The applications folder must be /home/$app_user/apps or /home/$app_user/apps-test (canonical): $apps_dir"
 [[ "$(stat -c %U "$apps_dir")" == "$app_user" ]] || fail "The applications folder must belong to $app_user: $apps_dir"
 case "$release_dir/" in "$apps_dir"/*|"$app_home"/*) fail "Extract the release outside the cPanel user's home (e.g. /opt/corali-release)" ;; esac
 backup_dir="${backup_dir:-$app_home/backups}"
@@ -112,9 +118,10 @@ backup_dir="${backup_dir:-$app_home/backups}"
 
 # As the cPanel user: no terminal (setsid → nothing can type into root's), a clean environment, root's node first.
 APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
-# (9>&-: the user's processes never inherit root's lock.)
-as_app() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&-; }
-as_app_in() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&-; }   # keeps stdin (a pipe from root)
+# The user's processes never get root's terminal (their output goes through pipes to root's cat: nothing they leave
+# behind can read what root types later) nor root's lock (9>&-).
+as_app() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(cat >&2) | cat; }
+as_app_in() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(cat >&2) | cat; }   # keeps stdin (a pipe from root)
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 
 as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pms_root"
@@ -134,9 +141,6 @@ unset pms_key booking_key
 state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
 mkdir -p -m 700 -- "$state_dir"
 root_chain "$state_dir" 2>/dev/null && [[ -z "$(find "$state_dir" -maxdepth 0 -perm /077 -print)" ]] || fail "$state_dir must be root's own folder (mode 700)"
-for j in "$state_dir"/install-*.journal; do
-  [[ -e "$j" ]] && fail "An earlier installation was interrupted and is not undone yet ($j): run bash $state_dir/ROLLBACK-CPANEL-$VERSION.sh with its manifest first"
-done
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 stage_dir="$apps_dir/.corali-stage-$VERSION-$timestamp"
@@ -182,6 +186,7 @@ user_mv() {  # FROM TO — a rename by the user (never into, never over), verifi
 inject() {
   [[ "${CORALI_INSTALL_KILL_AT:-}" != "$1" ]] || kill -9 $$
   [[ "${CORALI_INSTALL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"
+  if [[ "${CORALI_INSTALL_PAUSE_AT:-}" == "$1" ]]; then echo "PAUSED $1"; sleep 60 9>&- & pause_pid=$!; wait "$pause_pid"; fi
 }
 jmv() { printf 'start\t%s\t%s\n' "$1" "$2" >>"$journal"; sync "$journal" 2>/dev/null || true; user_mv "$1" "$2"; printf 'done\t%s\t%s\n' "$1" "$2" >>"$journal"; }
 undo_journal() {
@@ -220,7 +225,10 @@ EOF
 }
 on_exit() {
   local status=$?
+  set +e   # the undo must run to the end even if the terminal is gone (writes then fail)
   trap - EXIT INT TERM HUP
+  trap '' HUP PIPE
+  [[ -z "${pause_pid:-}" ]] || kill "$pause_pid" 2>/dev/null
   if [[ "$finished" != 1 ]]; then
     (( status != 0 )) || status=1
     if [[ -f "$journal" ]]; then
@@ -246,6 +254,8 @@ on_exit() {
     fi
   fi
   if [[ "$stage_made" == 1 ]] && exists "$stage_dir"; then as_app rm -rf -- "$stage_dir" 2>/dev/null || echo "WARN could not remove $stage_dir" >&2; fi
+  # The outcome, also when nobody could read it (closed terminal): root's state folder.
+  [[ "$lock_held" != 1 ]] || printf 'exit=%s\nfinished=%s\npms=%s\nbooking=%s\n' "$status" "$finished" "$(version_of "$pms_root")" "$(version_of "$booking_root")" >"$state_dir/install-$VERSION-$timestamp.result" 2>/dev/null
   exit "$status"
 }
 trap on_exit EXIT
@@ -255,6 +265,14 @@ trap 'echo "Interrupted" >&2; exit 130' INT TERM HUP
 exec 9>>"$state_dir/corali.lock"
 flock -n 9 || fail "Another installation or rollback is running"
 lock_held=1
+# Nothing interrupted may be pending (an installation or a rollback), and the live pair must be one release.
+for j in "$state_dir"/*.journal; do
+  [[ -e "$j" ]] || continue
+  m="$(grep -l -F "install_journal=$j" "$state_dir"/*.manifest 2>/dev/null | head -1 || true)"
+  fail "An earlier installation or rollback was interrupted and is not undone yet ($j): run bash $state_dir/ROLLBACK-CPANEL-<version>.sh ${m:-<its manifest>} first"
+done
+live_pms="$(version_of "$pms_root")"; live_booking="$(version_of "$booking_root")"
+[[ -n "$live_pms" && "$live_pms" == "$live_booking" ]] || fail "PMS ($live_pms) and Booking ($live_booking) are not on the same release now — fix that first"
 
 # ── 1. Stages next to the applications, written by the user from root's release (root reads, the user writes) ────
 echo "[1/9] Preparing isolated PMS and booking stages..."
@@ -307,8 +325,8 @@ as_app bash "$booking_stage/scripts/fix-cpanel-permissions.sh" "$booking_stage" 
 # ── 7. The switch: rollback script and pending manifest first, then journaled renames ─────────────────────────────
 echo "[7/9] Performing atomic application swap..."
 install -o root -g root -m 700 -- "$release_dir/ROLLBACK-CPANEL.sh" "$rollback_script"
-: >"$journal"; chmod 600 "$journal"
 write_manifest pending
+: >"$journal"; chmod 600 "$journal"
 jmv "$pms_root" "$pms_backup"
 jmv "$pms_stage" "$pms_root"
 inject after-first-switch

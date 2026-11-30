@@ -38,3 +38,21 @@ Low: added files are ignored by the evidence check; "6162 files" counts files be
 | B10 | should-fix | Shape compare misses typmod, views/enums/domains, tgenabled/indisvalid, function return/volatility/secdef. |
 | B11 | nits | Added files, `--as-user` any user, pg_dump fallback hides error, READY window, locale, SIGKILL leftovers, raw DB text on terminal, large-DB cost. |
 PostgreSQL 10: script SQL judged PG10-compatible (high confidence, by reading); PG10 round trip itself is only proven by the server rehearsal.
+
+# Round 4 — package 7ae138f4 (WITHDRAWN): findings and fixes
+
+| # | Finding | Fix |
+|---|---|---|
+| A-B1 | Procedure checked the archive against the cPanel user's own `.sha256` | Archive copied as the user (`runuser … cat`), checked against the full SHA given out of band |
+| A-B2 / B-B1 | User processes inherited root's terminal (could read later keystrokes) | All user-process output goes through pipes to root (`2> >(cat)`, `| cat` / `clean`) |
+| A-S1 | Closed terminal (HUP) aborted the undo (set -e in the trap) | `set +e` in the exit handlers, HUP/PIPE ignored there, outcome written to `/var/lib/corali-rollback/*.result`; real HUP/TERM tested |
+| A-S2 | An interrupted rollback's journal did not block a new install | Any journal blocks install and other rollbacks; install refuses a split live pair |
+| A-S3 | Install accepted roots the rollback refuses | Same `/home*/USER/apps(-test)` rule in both |
+| A-S4 | "Nothing left to undo" with a split pair returned 0 | Exit 5 |
+| A-nits | Manifest/journal order, stale install journal, `.env`/`tmp` in a release, manifest location, node ownership, option parsing | Fixed |
+| B-S1 | `--prod-env` path with linked components; root re-read it | Canonical path inside the owner's home; read once as the owner |
+| B-S2 | DB / client text unfiltered | Validated before printing; all client output through `clean` |
+| B-S3 | Some long steps not interruptible | All long steps via `run` (files instead of `$(…)`) |
+| B-S4 | The copy ran as the cPanel user (could tamper with it) | Throw-away system user per rehearsal, all its processes killed and the user deleted at the end; pinned search_path for the comparison sessions |
+| B-S5 | Shape compare missed objects | + identity, collation, persistence, RLS/policies, inheritance/partitions, sequence parameters, operators, casts, function language/strict/config/defaults, other schemas |
+| B-nits | Number format, field separator, migration-time wording, locale error text | Fixed |

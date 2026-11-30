@@ -41,6 +41,8 @@ else {
   check("Αρχεία ίδια με το ελεγμένο πακέτο", v.ok ? "ok" : "fail", v.ok ? `${v.total} αρχεία` : `${v.changed.length} διαφορετικά, ${v.missing.length} λείπουν: ${[...v.changed, ...v.missing].slice(0, 5).join(", ")}`);
   if (strictRelease) {
     const extra = extraFiles(dir, ev.files ?? {}, [`corali-pms-cpanel-${version}-root.tar.gz`, `corali-pms-cpanel-${version}-root.tar.gz.sha256`]);
+    // Names the evidence never lists (runtime files of an installed app) must not be in a pristine release either.
+    for (const n of [".env", "runtime.env", "tmp", "logs", "uploads"]) if (existsSync(path.join(dir, n))) extra.push(n);
     check("Κανένα επιπλέον αρχείο στο πακέτο", extra.length ? "fail" : "ok", extra.length ? `${extra.length}: ${extra.slice(0, 5).join(", ")}` : "");
   }
 }

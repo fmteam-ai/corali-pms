@@ -60,7 +60,8 @@ status_value="$(value status)"
 [[ "$app_user" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$app_user" != root ]] && id "$app_user" >/dev/null 2>&1 || fail "unknown cPanel user: $app_user"
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 # As the cPanel user, no terminal, clean environment (root's PATH for node).
-as_app() { setsid runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&-; }
+# Their output goes through pipes to root's cat: nothing the user leaves behind can read root's terminal.
+as_app() { setsid runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(cat >&2) | cat; }
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only
 # ── Paths: canonical, directly inside THE APP USER'S /home/USER/apps or apps-test, all four in the same folder ─────
@@ -86,10 +87,21 @@ for path_value in "$booking_root" "$pms_backup" "$booking_backup"; do [[ "$(dirn
 # ── State kept by root, outside the user's home; one rollback at a time; no installer meanwhile ───────────────────
 state_dir="${CORALI_ROLLBACK_STATE_DIR:-/var/lib/corali-rollback}"
 mkdir -p -m 700 "$state_dir"
-[[ -z "$(find "$state_dir" -maxdepth 0 \( ! -user root -o -perm /077 \) -print)" && ! -L "$state_dir" ]] || fail "$state_dir must be root's own folder (mode 700)"
+root_chain() { local p="$1"; while :; do [[ -d "$p" && ! -L "$p" && -n "$(find "$p" -maxdepth 0 -user root \( ! -perm /022 -o -perm -1000 \) -print)" ]] || return 1; [[ "$p" == / ]] && return 0; p="$(dirname "$p")"; done; }
+[[ -z "$(find "$state_dir" -maxdepth 0 \( ! -user root -o -perm /077 \) -print)" ]] && root_chain "$state_dir" || fail "$state_dir must be root's own folder (mode 700, every parent root's)"
+[[ "$(dirname "$(realpath -e -- "$manifest")")" == "$(realpath -e -- "$state_dir")" ]] || fail "the manifest must be one the installer wrote in $state_dir"
 journal="$state_dir/$(realpath -e -- "$manifest" | sha256sum | cut -c1-32).journal"
 exec 8>>"$state_dir/corali.lock"
 flock -n 8 || fail "an installation or rollback is running"
+# An installation that completed but was cut off before deleting its journal: the journal is stale.
+if [[ "$status_value" == installed && -n "$install_journal" && "$install_journal" == "$state_dir"/install-*.journal && -f "$install_journal" && ! -L "$install_journal" ]]; then
+  rm -f -- "$install_journal"
+fi
+# No OTHER interrupted run (another manifest's rollback, another installation) may be pending.
+for j in "$state_dir"/*.journal; do
+  [[ -e "$j" && "$j" != "$journal" && "$j" != "$install_journal" ]] || continue
+  fail "another interrupted installation or rollback is pending ($j): finish that one first (its manifest)"
+done
 
 # Only these paths may ever be moved by this manifest's journal.
 allowed_move() {
@@ -196,8 +208,13 @@ case "$status_value" in
       [[ "$install_journal" == "$state_dir"/install-*.journal && ! -L "$install_journal" ]] || fail "unexpected installer journal: $install_journal"
       [[ ! -f "$install_journal" ]] || recover "$install_journal" installation
     fi
-    echo "This installation did not complete ($status_value) and nothing of it is left to undo: PMS $(version_of "$pms_root"), Booking $(version_of "$booking_root")."
-    exit 0 ;;
+    now_pms="$(version_of "$pms_root")"; now_booking="$(version_of "$booking_root")"
+    if [[ -n "$now_pms" && "$now_pms" == "$now_booking" ]]; then
+      echo "This installation did not complete ($status_value) and nothing of it is left to undo: PMS and Booking are both on $now_pms."
+      exit 0
+    fi
+    echo "This installation did not complete ($status_value), but PMS «$now_pms» and Booking «$now_booking» differ — fix by hand (see the folders in $(dirname "$pms_root"))." >&2
+    exit 5 ;;
   ""|installed) ;;
   *) fail "unknown manifest status: $status_value" ;;
 esac
@@ -205,6 +222,8 @@ esac
 # ── Prevalidation: nothing moves until all of this holds ──────────────────────────────────────────────────────────
 [[ -n "$pms_url" && -n "$booking_url" ]] || fail "health URLs unknown (old manifest): pass --pms-url and --booking-url"
 command -v node >/dev/null 2>&1 || fail "node is needed for the health check (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
+node_bin="$(readlink -f "$(command -v node)")"
+[[ -n "$(find "$node_bin" -maxdepth 0 -user root ! -perm /022 -print)" ]] && root_chain "$(dirname "$node_bin")" || fail "node ($node_bin) and its folders must be root's"
 for d in "$pms_root" "$booking_root"; do [[ -d "$d" ]] || fail "current application missing: $d"; done
 for d in "$pms_backup" "$booking_backup"; do
   [[ -d "$d" ]] || fail "backup missing: $d"
@@ -239,7 +258,9 @@ inject() {
 jmv() { printf 'start\t%s\t%s\n' "$1" "$2" >>"$journal"; sync "$journal" 2>/dev/null || true; safe_mv "$1" "$2"; printf 'done\t%s\t%s\n' "$1" "$2" >>"$journal"; }
 undo_and_report() {
   local rc=$?
+  set +e   # the undo must run to the end even if the terminal is gone
   trap - EXIT INT TERM HUP
+  trap '' HUP PIPE
   (( rc != 0 )) || rc=1
   echo >&2
   echo "Rollback step failed (exit $rc). Restoring the pair that was live before..." >&2

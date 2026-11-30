@@ -22,26 +22,25 @@
 
 ## 1. Ανέβασμα στο home και εξαγωγή από τον root σε φάκελο του root
 
-Ανεβάστε στο `/home/corali/` τα:
+Ανεβάστε στο `/home/corali/` το `corali-pms-cpanel-v206-root.tar.gz`. Το SHA-256 το έχετε από μένα, όχι από αρχείο στον server.
 
-- `corali-pms-cpanel-v206-root.tar.gz`
-- `corali-pms-cpanel-v206-root.tar.gz.sha256`
-
-Στο **WHM → Terminal** (root), αντικαθιστώντας το `XXXXXXXX` με τους 8 πρώτους χαρακτήρες του SHA-256:
+Στο **WHM → Terminal** (root). Αντικαταστήστε το `XXXXXXXX` με τους 8 πρώτους χαρακτήρες και το `<SHA256>` με **ολόκληρο** το SHA-256 που σας δόθηκε, όχι με αυτό του αρχείου `.sha256` στον server:
 
 ```bash
 mkdir -p -m 755 /opt/corali-release/v206-XXXXXXXX
 ```
 
+Το αρχείο αντιγράφεται **ως ο χρήστης corali** (ο root δεν ανοίγει αρχεία του χρήστη):
+
 ```bash
-cp /home/corali/corali-pms-cpanel-v206-root.tar.gz /home/corali/corali-pms-cpanel-v206-root.tar.gz.sha256 /opt/corali-release/v206-XXXXXXXX/
+runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-XXXXXXXX/corali-pms-cpanel-v206-root.tar.gz
 ```
 
 ```bash
-cd /opt/corali-release/v206-XXXXXXXX && sha256sum -c corali-pms-cpanel-v206-root.tar.gz.sha256
+cd /opt/corali-release/v206-XXXXXXXX && echo "<SHA256>  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "<SHA256>  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256
 ```
 
-Πρέπει να εμφανιστεί `OK` και ο αριθμός να είναι **ακριβώς** αυτός που σας δόθηκε. Αλλιώς σταματήστε.
+Πρέπει να εμφανιστεί `OK`. Αλλιώς σταματήστε: είναι άλλο αρχείο.
 
 ```bash
 tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz -C /opt/corali-release/v206-XXXXXXXX && chown -R root:root /opt/corali-release/v206-XXXXXXXX && chmod -R go-w /opt/corali-release/v206-XXXXXXXX

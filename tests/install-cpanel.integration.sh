@@ -98,6 +98,9 @@ root="$1"; mode="${2:-package}"
 bash "$(dirname "$0")/verify-package-original.sh" "$root" "$mode"
 if [[ "$mode" == "installed" && -f "$root/../POST_SWAP_FAIL" ]]; then echo "Simulated post-swap verification failure" >&2; exit 91; fi
 EOF
+# The installer (like the rollback) only accepts /home*/USER/apps(-test): this sandbox copy accepts the sandbox.
+sed -i "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$release/INSTALL-CPANEL.sh"
+grep -qx "APPS_RE='^$apps'" "$release/INSTALL-CPANEL.sh"
 reseal() {
   (cd "$repo" && node --input-type=module -e '
 import {readFileSync,writeFileSync} from "node:fs";
@@ -204,6 +207,18 @@ for a in "$@"; do case "$a" in --file=*) printf 'PGDMP stand-in\n' >"${a#--file=
 EOF
 chmod 755 "$sandbox/fake-pg-dump.sh"
 printf 'PG_DUMP_BIN=%s\n' "$sandbox/fake-pg-dump.sh" >>"$pms/runtime.env"
+# Real signals in the middle of the switch (terminal closed = HUP, kill = TERM): undone, pair old-1, outcome recorded.
+for sig in HUP TERM; do
+  HTTP_PROXY="http://127.0.0.1:9" CORALI_INSTALL_PAUSE_AT=after-first-switch bash "$release/INSTALL-CPANEL.sh" --yes --user "$u" --backup-dir "$backups" \
+    --pms-root "$pms" --booking-root "$booking" --pms-url "https://pms.invalid" --booking-url "https://booking.invalid" \
+    --accept-uncertified-providers --skip-db-backup >"$sandbox/i-$sig.log" 2>&1 & ipid=$!
+  for _ in $(seq 600); do grep -q "PAUSED after-first-switch" "$sandbox/i-$sig.log" 2>/dev/null && break; sleep 0.1; done
+  kill -"$sig" "$ipid"; set +e; wait "$ipid"; rc=$?; set -e
+  if [[ "$rc" == 1 ]] && grep -q "both on old-1 again" "$sandbox/i-$sig.log" && untouched_old && no_leftovers \
+     && grep -qx 'exit=1' "$(ls -t "$state"/install-v206-*.result | head -1)"; then echo "PASS SIG$sig during the switch: undone, pair old-1, outcome recorded"
+  else echo "ASSERTION FAILED: SIG$sig during the switch (rc=$rc)" >&2; tail -15 "$sandbox/i-$sig.log" >&2; exit 1; fi
+done
+
 # ── Success ────────────────────────────────────────────────────────────────────────────────────────────────────────
 install_ >"$sandbox/i-ok.log" 2>&1 || { tail -40 "$sandbox/i-ok.log" >&2; echo "ASSERTION FAILED: install" >&2; exit 1; }
 check "installation: both v206" pair_is v206
@@ -263,8 +278,12 @@ rb_expect "rollback: refused while an installation/rollback holds the lock" "!= 
 kill "$lockholder"; wait "$lockholder" 2>/dev/null || true; lockholder=""
 cp "$manifest" "$sandbox/user.manifest"; chown "$u" "$sandbox/user.manifest"
 rb_expect "rollback: a manifest not written by root is refused" "!= 0" "the manifest must be root's own file" bash "$rollback_copy" "$sandbox/user.manifest" --yes "${urls[@]}"
-sed "s#^pms_backup=.*#pms_backup=$apps/../etc#" "$manifest" >"$sandbox/evil.manifest"
-rb_expect "rollback: a path outside the applications folder is refused" "!= 0" "unsafe path in manifest" bash "$rollback_copy" "$sandbox/evil.manifest" --yes "${urls[@]}"
+cp "$manifest" "$sandbox/elsewhere.manifest"
+rb_expect "rollback: a manifest outside root's state folder is refused" "!= 0" "the manifest must be one the installer wrote" bash "$rollback_copy" "$sandbox/elsewhere.manifest" --yes "${urls[@]}"
+rm -f "$sandbox/elsewhere.manifest"
+sed "s#^pms_backup=.*#pms_backup=$apps/../etc#" "$manifest" >"$state/evil.manifest"
+rb_expect "rollback: a path outside the applications folder is refused" "!= 0" "unsafe path in manifest" bash "$rollback_copy" "$state/evil.manifest" --yes "${urls[@]}"
+rm -f "$state/evil.manifest"
 touch "$bb/root-owned-file"
 rb_expect "rollback: a backup with a root-owned file is refused" "!= 0" "not owned by $u"
 rm -f "$bb/root-owned-file"
@@ -284,6 +303,8 @@ rm -f "$bb/HEALTH_BROKEN"
 check "rollback: health failure → pair v206" eval 'pair_is v206 && backups_intact'
 set +e; CORALI_ROLLBACK_KILL_AT=after-first-switch rollback >/dev/null 2>&1; set -e
 check "rollback killed after the first switch: split pair + journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v206 ]] && journal_left'
+refused_while_pending() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation or rollback was interrupted" "$sandbox/i.log" && [[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v206 ]]; }
+check "an interrupted rollback blocks a new installation (nothing moved)" refused_while_pending
 rb_expect "rollback: the next run restores the v206 pair (exit 4, verified)" "== 4" "RECOVERED — PMS and Booking are both on v206 again and healthy"
 check "rollback: recovered pair v206, no journal" eval 'pair_is v206 && backups_intact && ! journal_left'
 set +e; CORALI_ROLLBACK_KILL_AT=after-first-switch rollback >/dev/null 2>&1; set -e
@@ -305,11 +326,16 @@ check "rollback: old-1 pair, live secrets kept, runtime.env 600, v206 kept aside
 # ── kill -9 in the middle of an installation's switch: the next install refuses, ROLLBACK finishes the undo ──────────
 set +e; CORALI_INSTALL_KILL_AT=after-first-switch install_ --skip-db-backup >"$sandbox/i-kill.log" 2>&1; set -e
 check "installer killed mid-switch: split pair + installer journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == v206 && "$(cat "$booking/DEPLOY_VERSION.txt")" == old-1 ]] && compgen -G "$state/install-*.journal" >/dev/null'
-expect_killed_refusal() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation was interrupted" "$sandbox/i.log"; }
+expect_killed_refusal() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation or rollback was interrupted" "$sandbox/i.log"; }
 check "after the kill, a new installation is refused until it is undone" expect_killed_refusal
 pending="$(grep -l '^status=pending$' "$state"/corali-deployment-v206-*.manifest | head -1)"
 rb_expect "ROLLBACK with the interrupted installation's manifest restores the old pair (exit 4)" "== 4" "RECOVERED — PMS and Booking are both on old-1 again and healthy" bash "$rollback_copy" "$pending" --yes "${urls[@]}"
 check "interrupted installation undone: old-1 pair, no stage/journal" eval 'pair_is old-1 && grep -qx "old application" "$pms/app.js" && no_leftovers'
 rb_expect "the same manifest again: nothing left to undo (exit 0)" "== 0" "nothing of it is left to undo" bash "$rollback_copy" "$pending" --yes "${urls[@]}"
 
+# A pair already split by hand (no journal): the installer refuses to start.
+printf 'old-0\n' >"$booking/DEPLOY_VERSION.txt"
+expect_split() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "are not on the same release" "$sandbox/i.log" && no_leftovers; }
+check "a split live pair is refused before anything is touched" expect_split
+printf 'old-1\n' >"$booking/DEPLOY_VERSION.txt"
 echo "Installer success path, automatic rollback path and manual rollback: OK"
