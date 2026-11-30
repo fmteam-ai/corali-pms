@@ -227,6 +227,9 @@ adb -s "$TV113_IP:5555" reboot
 - **Unlock while the guest is checked in: refused** (`ROOM_OCCUPIED`), as designed. This is B3 step 3 in cycle 1, PASS (owner observation). At the time there was no override.
 - **Owner decision (29/11/2026):** the administrator must be able to unlock with the guest in, from the PMS only. This was implemented as a **maintenance unlock**: owner / admin, one room, a written reason, automatic re-lock after 15 minutes. It is to be tested on TV 113 after the test PMS is upgraded (B3 step 3a).
 
+### B4 / S6 log (30/11/2026)
+- **«Αποδέσμευση» of 113 (test PMS):** the room then had no verified installation. The released TV kept checking in with its old installation, and the PMS raised **`DEVICE_IDENTITY_MISMATCH · INSTALLATION_REVOKED` (09:12)** with an «Ελέγχθηκε η TV» action. As designed, a released installation is treated as revoked, never silently re-accepted.
+
 ### Paused 30/11/2026 01:20, to resume the next day
 - TV 113 is on the **test PMS** (`1966a926`), VERIFIED binding 1, LOCKED. The baseline is valid. The restore button offers production 113 · `f712573e`.
 - Production room 113 is **out of order** (maintenance notice by George, 29/11 20:22), so it is not sellable.
