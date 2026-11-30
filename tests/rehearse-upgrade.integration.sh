@@ -202,7 +202,8 @@ set +e; bash "$rel/scripts/rehearse-upgrade.sh" --cleanup >"$box/k2.log" 2>&1; r
 sleep 1
 [[ "$rc" == 0 ]] && grep -q "Leftovers of earlier rehearsals: removed" "$box/k2.log" && ! left_behind && ! getent passwd "$killed_user" >/dev/null \
   && ! pgrep -f "$box/.corali-rehearsal" >/dev/null && ! ls /dev/shm 2>/dev/null | grep -q '^PostgreSQL' && untouched \
-  && ok "--cleanup after SIGKILL removes the user, its processes, the copy, the password file and shared memory" || { ko "--cleanup after SIGKILL (rc=$rc)"; tail -5 "$box/k2.log"; }
+  && ok "--cleanup after SIGKILL removes the user, its processes, the copy, the password file and shared memory" \
+  || { ko "--cleanup after SIGKILL (rc=$rc)"; tail -5 "$box/k2.log"; left_behind && echo "  left_behind: $(ls -d "$box"/.corali-rehearsal-* /root/corali-rehearsal.* 2>/dev/null) $(getent passwd | grep '^corali_rh')"; getent passwd "$killed_user" || true; pgrep -af "$box/.corali-rehearsal" || true; ls /dev/shm || true; untouched || echo "  production changed"; }
 
 # 6. A production table locked by someone else (e.g. a long DDL): the rehearsal never hangs — every production read
 #    gives up after the lock timeout (10 s) with a clear message — and a Ctrl-C / SIGTERM meanwhile ends it within it.
