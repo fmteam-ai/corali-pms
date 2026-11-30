@@ -56,3 +56,17 @@ PostgreSQL 10: script SQL judged PG10-compatible (high confidence, by reading); 
 | B-S4 | The copy ran as the cPanel user (could tamper with it) | Throw-away system user per rehearsal, all its processes killed and the user deleted at the end; pinned search_path for the comparison sessions |
 | B-S5 | Shape compare missed objects | + identity, collation, persistence, RLS/policies, inheritance/partitions, sequence parameters, operators, casts, function language/strict/config/defaults, other schemas |
 | B-nits | Number format, field separator, migration-time wording, locale error text | Fixed |
+
+# Round 5 — package e4a0d210 (WITHDRAWN): findings and fixes
+
+| Finding | Fix |
+|---|---|
+| Doc copy command (`runuser … cat`) gave the user root's terminal | `setsid -w runuser … </dev/null 2>/dev/null \| head -c 300000000 >` |
+| Undo not idempotent; manual fix could take Booking offline; stage removed after an incomplete undo | «undone» journal records, signals ignored during the undo, stage kept, "do not move folders by hand" |
+| User step could hang root; lock held by root's helper | time limits (timeout), background + wait, session kill, `9>&-`/`8>&-` on root's helpers; stderr filter no longer holds the output pipe |
+| Final-window races; stale journal led to a real rollback | signals ignored at the end; stale journal removed and the run stops |
+| C1 control characters | filtered (UTF-8 C1 too) |
+| Rehearsal: PG10 dump has plpgsql extension entries a non-superuser cannot restore | restore list filtered (as in the earlier server run); tested with a dump that contains them |
+| Rehearsal: casts/operators of production evaluated by the cluster superuser | comparisons as the non-superuser «app»; own casts/operators/base types refused |
+| Rehearsal: kill / leftovers / disk | atomic kill -1 as the user, /tmp /var/tmp /dev/shm and IPC cleanup, `--cleanup`, local PostgreSQL :5432 only, dump size limit |
+| Docs: rehearsal user, exit codes, failure messages, test-env command, TV 113 note, Greek punctuation | rewritten |
