@@ -18,7 +18,18 @@ port=$((56000 + RANDOM % 1000))
 stop() { su postgres -c "$bin/pg_ctl -D $box/data -m immediate stop" >/dev/null 2>&1 || true; rm -rf "$box" /var/tmp/corali-rehearsal-it.lock; }
 trap stop EXIT
 chown postgres "$box"
-su postgres -c "$bin/initdb -D $box/data -A trust -U postgres >/dev/null && $bin/pg_ctl -D $box/data -o '-p $port -k $box -c listen_addresses=localhost' -l $box/log start >/dev/null"
+su postgres -c "$bin/initdb -D $box/data -A trust -U postgres >/dev/null"
+# Like cPanel: pg_hba.conf admits only the users it lists (the superuser, and the PMS user for its own database) —
+# any other role cannot connect, whatever its privileges.
+cat >"$box/data/pg_hba.conf" <<'HBA'
+local all postgres trust
+host all postgres 127.0.0.1/32 trust
+host all postgres ::1/128 trust
+host corali_pms corali_app 127.0.0.1/32 md5
+host corali_pms corali_app ::1/128 md5
+HBA
+chown postgres "$box/data/pg_hba.conf"
+su postgres -c "$bin/pg_ctl -D $box/data -o '-p $port -k $box -c listen_addresses=localhost' -l $box/log start >/dev/null"
 for _ in $(seq 50); do PGHOST=$box PGPORT=$port pg_isready -q && break; sleep 0.2; done
 export PGHOST=localhost PGPORT=$port PGUSER=postgres CORALI_REHEARSAL_LOCK=/var/tmp/corali-rehearsal-it.lock
 pass=0; failn=0
@@ -68,7 +79,7 @@ grep -q "Repeated CHECK constraints left on the copy: 0" "$box/r1.log" && ok "no
 grep -q "TV 112: οι ρυθμίσεις είναι ξεκλείδωτες" "$box/r1.log" && grep -q "TV 112: παλιά Corali TV" "$box/r1.log" && ok "HORIZON 112 flagged LEGACY + UNLOCKED" || ko "112 flags"
 others_ok && ok "unrelated databases (incl. the old fixed name and a look-alike) survive" || ko "unrelated databases"
 [[ "$(scratch_left)" == 0 ]] && ok "no scratch database or run role left" || ko "scratch left: $(scratch_left)"
-grep -q "Scratch work as «corali_rhr_.*»: superuser=no, createdb=no, createrole=no" "$box/r1.log" && ! grep -q "read as «postgres»" "$box/r1.log" && ok "copy restored and migrated by the run's own role (no superuser)" || ko "run role"
+grep -q "Scratch work as «corali_rhr_.*»: superuser=no, createdb=no, createrole=no, login=no (checked in psql and node)" "$box/r1.log" && ! grep -q "read as «postgres»" "$box/r1.log" && ok "copy restored and migrated by the run's own role (no superuser)" || ko "run role"
 [[ "$(prod_fingerprint)" == "$prod_before" ]] && ok "production schema AND data unchanged (full pg_dump identical)" || ko "production changed"
 
 # 2. Wrong artifact: refused before touching anything.

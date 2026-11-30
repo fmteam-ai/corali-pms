@@ -14,9 +14,11 @@
 #     marker matches. A database this run did not create is never dropped, whatever its name.
 #   • One rehearsal at a time (flock); a second one stops before touching anything.
 #   • Cleanup (scratch databases, dump, work folder) on success, on failure and on interruption (INT / TERM / HUP).
-#   • The copy is restored, migrated and checked by a role that exists only for this run (corali_rhr_<run>: LOGIN,
-#     no superuser, no CREATEDB, no CREATEROLE), owner of the scratch databases. The superuser (PGUSER, default
-#     postgres via ~/.pgpass) only creates and drops that role and the scratch databases.
+#   • The copy is restored, migrated and checked with the privileges of a role that exists only for this run
+#     (corali_rhr_<run>: NOLOGIN, no superuser, no CREATEDB, no CREATEROLE), owner of the scratch databases. cPanel's
+#     pg_hba.conf admits only users it knows, so the connection is made as the superuser (PGUSER, default postgres via
+#     ~/.pgpass) and switched to that role at connection start (PGOPTIONS «-c role=…», checked on every tool); the
+#     superuser itself only creates and drops that role and the scratch databases.
 #
 # Steps: 1. pg_dump of production → pg_restore into the scratch database (also a restore drill).
 #        2. The release's own migration (init-postgres.mjs), twice, then its post-install check.
@@ -56,7 +58,6 @@ run_id="$(date -u +%Y%m%d%H%M%S)_$$_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
 REHEARSAL="corali_rh_${run_id}" FRESH="corali_rhf_${run_id}"
 marker="corali-rehearsal run=${run_id}"
 run_role="corali_rhr_${run_id}"
-role_pw="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 role_created=0
 created=()
 work="$(mktemp -d /root/corali-rehearsal.XXXXXX 2>/dev/null || mktemp -d)"
@@ -64,7 +65,7 @@ chmod 700 "$work"
 su_psql() { psql -X -v ON_ERROR_STOP=1 "$@"; }
 create_role() {
   role_created=1    # registered first: an interrupt right after CREATE ROLE still cleans it up
-  su_psql -q -d postgres -c "CREATE ROLE \"$run_role\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '$role_pw'"
+  su_psql -q -d postgres -c "CREATE ROLE \"$run_role\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
   su_psql -q -d postgres -c "COMMENT ON ROLE \"$run_role\" IS '$marker'"
 }
 create_owned() {
@@ -117,9 +118,10 @@ else
 fi
 prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@"; }
 
-# The run's own role (password in the private pgpass file; the URL is passed to node only through its environment).
-url() { echo "postgresql://$run_role:$role_pw@/$1?host=$PGHOST&port=$PGPORT"; }
-role() { PGPASSFILE="$work/pgpass" PGUSER="$run_role" "$@"; }
+# Every scratch-database tool (psql, pg_dump, pg_restore, node / pg) runs with the run role's privileges: the session
+# starts as «role=$run_role» (libpq and node-postgres both read PGOPTIONS).
+url() { echo "postgresql://$PGUSER@/$1?host=$PGHOST&port=$PGPORT"; }
+role() { PGOPTIONS="-c role=$run_role" "$@"; }
 role_psql() { role psql -X -v ON_ERROR_STOP=1 "$@"; }
 counts() { "$@" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname NOT IN ('migration_runs')) x"; }
 schema() { "$@" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog)' | sed -e '/^$/d' -e 's/,$//' | sort; }  # columns compared by name (order may differ)
@@ -150,10 +152,12 @@ prod_schema_before="$(schema cat "$work/prod-schema-before.sql" | sha256sum | cu
 echo "[1/5] Copy of production (pg_dump → pg_restore)..."
 prod pg_dump -Fc --no-owner --no-privileges -f "$work/prod.dump"
 create_role
-printf '*:%s:*:%s:%s\n' "$PGPORT" "$run_role" "$role_pw" >>"$work/pgpass"
-[[ "$(su_psql -At -d postgres -c "SELECT rolsuper::text||','||rolcreatedb::text||','||rolcreaterole::text FROM pg_roles WHERE rolname='$run_role'")" == "false,false,false" ]] || fail "run role has more than LOGIN"
-echo "      Scratch work as «$run_role»: superuser=no, createdb=no, createrole=no"
+[[ "$(su_psql -At -d postgres -c "SELECT rolsuper::text||','||rolcreatedb::text||','||rolcreaterole::text||','||rolcanlogin::text FROM pg_roles WHERE rolname='$run_role'")" == "false,false,false,false" ]] || fail "run role has privileges it must not have"
 create_owned "$REHEARSAL"
+# Proof that the tools really work as that role (not as the superuser they connect with).
+[[ "$(role_psql -At -d "$REHEARSAL" -c "SELECT current_user||','||(SELECT rolsuper::text FROM pg_roles WHERE rolname=current_user)")" == "$run_role,false" ]] || fail "scratch sessions are not running as $run_role"
+[[ "$(role "$NODE" -e 'const pg=require(process.argv[1]);const c=new pg.Client({connectionString:process.argv[2]});c.connect().then(()=>c.query("SELECT current_user AS u")).then(r=>{console.log(r.rows[0].u);return c.end()}).catch(e=>{console.error(e.message);process.exit(1)})' "$(cd "$release" && "$NODE" -p 'require.resolve("pg")')" "$(url "$REHEARSAL")")" == "$run_role" ]] || fail "the migration would not run as $run_role"
+echo "      Scratch work as «$run_role»: superuser=no, createdb=no, createrole=no, login=no (checked in psql and node)"
 # Restored by the run's role: extension entries (owned by the superuser, already in every new database) are skipped.
 pg_restore -l "$work/prod.dump" | grep -v -E '( EXTENSION |COMMENT - EXTENSION |COMMENT - SCHEMA public)' >"$work/restore.list"
 role pg_restore --exit-on-error --no-owner --no-privileges -L "$work/restore.list" -d "$REHEARSAL" "$work/prod.dump"
@@ -194,9 +198,9 @@ END $f$;
 SQL
 
 echo "[2/5] Migration of $version on the copy (twice)..."
-DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs"
-DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
-DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --skip-acceptance
+DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" role "$NODE" "$release/scripts/init-postgres.mjs"
+DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" role "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
+DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" role "$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --skip-acceptance
 echo "      Migration runs recorded on the copy: $(role_psql -At -d "$REHEARSAL" -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs")"
 inject after-migrate
 left="$(dup_checks role_psql -d "$REHEARSAL")"
@@ -221,7 +225,7 @@ role_psql -q -d "$REHEARSAL" -c "SET client_min_messages=warning; DROP SCHEMA re
 echo "      OK — no existing value replaced${changes:+ (only empty values filled)}: configuration, bookings, folio, users, settings …"
 inject before-compare
 create_owned "$FRESH"
-DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
+DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" role "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
 # Dumped to files first: a failed pg_dump fails the run (never two empty inputs that «match»).
 for db in "$REHEARSAL" "$FRESH"; do
   role pg_dump -s --no-owner --no-privileges -d "$db" -T 'migration_runs*' -f "$work/$db.sql" || fail "pg_dump of $db failed"
@@ -262,7 +266,7 @@ if (ready) { console.error(`FAIL ${ready} new READY clearings on a non-enrolled 
 await pool.end();
 NODE
 echo "      What the PMS home page and bell will flag for the TVs right after the upgrade:"
-"$NODE" "$work/tv-items.mjs" "$release" "$(url "$REHEARSAL")" "$owner" || fail "TV flags"
+role "$NODE" "$work/tv-items.mjs" "$release" "$(url "$REHEARSAL")" "$owner" || fail "TV flags"
 echo "      OK — every self-clearing TV without enrollment and every unlocked TV is flagged; no new READY."
 
 echo "[5/5] Production unchanged..."
