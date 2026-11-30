@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { acknowledgeMismatch, approveInstallation, checkIdentity, enrollOnSetup, identityOverview, identityRisks, rejectInstallation, releaseBinding, MAX_PENDING_PER_SCREEN } from "../scripts/tv-identity.mjs";
 import { baselineState, enrollmentAction, identityState, IDENTITY_MIN_APP, mayClear, mayUseScreen, normalizeBinding, normalizeInstallId } from "../scripts/tv-identity-core.mjs";
-import { authorizeAgentJob, claimAgentJob, lockComparison, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
+import { authorizeAgentJob, claimAgentJob, holdsLease, lockComparison, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 import { agentOutcome, APPROVED_PACKAGES, isProtectedPackage, isRemovableGuestPackage, PROTECTED_PACKAGES, PROTECTED_PREFIXES } from "../scripts/tv-privacy-core.mjs";
 import { checkinPrivacyRisk, normalizeCheckinRule, privacyJobVerdict, readyEvidenceGaps } from "../scripts/tv-privacy-verdict-core.mjs";
 import { checkinPrivacy } from "../scripts/tv-privacy-checkin.mjs";
@@ -178,7 +178,9 @@ test("6. reinstall needs enrollment: a new installation for an enrolled room wai
   await enroll(pool, r.screen, A);
   const e = await enroll(pool, r.screen, B); // the app was reinstalled / its data cleared → new id, same room code
   assert.deepEqual([e.state, e.action, e.bindingVersion], ["PENDING", "PENDING", null]);
-  assert.equal((await identityRisks(pool, o)).mismatch[0]?.code, "ENROLLMENT_NEEDS_APPROVAL", "staff see it at once");
+  // v206 review: a staff enrollment waiting for approval is «pending» (not a 🔴 device-identity mismatch alert).
+  const risks = await identityRisks(pool, o);
+  assert.deepEqual([risks.mismatch.length, risks.pending], [0, ["Q1"]], "staff see it at once, as waiting for approval");
   assert.equal((await ident(pool, r.screen, B, 1)).state, "MISMATCH", "not verified before approval");
   assert.equal((await ident(pool, r.screen, A, 1)).state, "VERIFIED", "the old one is untouched");
   const pending = Number((await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [B])).rows[0].id);
@@ -714,4 +716,33 @@ test("full review: reassignment from a room with a guest or a waiting clearing i
   const cid = Number((await query(`SELECT id FROM tv_installations WHERE install_id=$1`, [C])).rows[0].id);
   assert.equal((await rejectInstallation(pool, { owner: o, installationId: cid, staffId: "1" })).ok, true);
   assert.equal((await query(`SELECT identity_mismatch_code FROM tv_screens WHERE id=$1`, [a.screen])).rows[0].identity_mismatch_code, "CLEARING_IDENTITY_CHANGED");
+});
+
+test("full review: a clearing reception settled by hand is not re-run (the staff check is not wiped, the room is not blocked again); no lease → nothing evaluated", async () => {
+  const { pool, query } = await fresh();
+  const r = await room(query);
+  await enroll(pool, r.screen, A);
+  await baselineSeen(query, r.screen);
+  const { job } = await checkout(query, r);
+  await query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='HOTEL_ACCOUNT_UNKNOWN',next_retry_ms=0 WHERE id=$1`, [job]);
+  await query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$2,staff_checked_by=1 WHERE id=$1`, [job, Date.now()]);
+  const id = await ident(pool, r.screen, A, 1);
+  const c = await pool.connect();
+  try {
+    assert.equal(await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id, now: Date.now() + 3600_000 }), null, "a staff-settled job is not handed out again");
+    assert.equal(await holdsLease(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: "x".repeat(64) } }), false, "a copied link without the run's lease");
+  } finally { c.release(); }
+  const j = (await query(`SELECT status,staff_checked_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
+  assert.equal(j.status, "NEEDS_STAFF");
+  assert.ok(Number(j.staff_checked_at_ms) > 0, "the staff check stays");
+  assert.equal(await checkinPrivacy({ query }, o, r.id).then((x) => x.risk), null, "the room is not blocked again");
+  // Re-queued by an admin («Επανάληψη» clears the staff check): handed out again, with a lease that holdsLease accepts.
+  await query(`UPDATE tv_privacy_jobs SET status='QUEUED',staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE id=$1`, [job]);
+  const c2 = await pool.connect();
+  try {
+    const task = (await claimAgentJob(c2, { owner: o, roomId: r.id, version: 22, identity: id }))!;
+    assert.ok(task);
+    assert.equal(await holdsLease(c2, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: task.leaseToken } }), true);
+  } finally { c2.release(); }
+  assert.match(readFileSync("app/api/public/tv/[token]/privacy/route.ts", "utf8"), /agentPrivacyLeaseHeld\(room\.ownerId, room\.roomId, data\)\)\) return [\s\S]*tvIdentity\(/, "the lease is checked before the identity");
 });

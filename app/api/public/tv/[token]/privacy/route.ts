@@ -1,5 +1,5 @@
 import { screenRoom } from "@/lib/tv-messages";
-import { agentPrivacyAuthorize, agentPrivacyReport, deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
+import { agentPrivacyAuthorize, agentPrivacyLeaseHeld, agentPrivacyReport, deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
 
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
 
@@ -18,6 +18,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   const data = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!data || typeof data !== "object") return Response.json({ ok: false, error: "BAD_REQUEST" }, { status: 400, headers: noStore });
   try {
+    // v206 review: no lease of a running clearing of this room → refused before the identity is even evaluated (a copied
+    // link cannot raise identity alerts or pending installations through this endpoint).
+    if (!(await agentPrivacyLeaseHeld(room.ownerId, room.roomId, data))) return Response.json({ ok: false, error: "NO_LEASE" }, { status: 409, headers: noStore });
     const dh = deviceHeaders(request);
     const identity = await tvIdentity(room.ownerId, room.screenId, dh.installId ?? data.installId, data.bindingVersion, null, dh.deviceKey);
     if (data.op === "authorize") {

@@ -46,23 +46,26 @@ export async function loadActionRows(query, ownerId, now = Date.now()) {
     q("tv_clearing", `SELECT r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
         WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.install_id IS NOT NULL AND (COALESCE(s.privacy_clear,0)<>1 OR COALESCE(s.privacy_executor,'gateway')<>'tv_agent') ORDER BY r.code`, [ownerId],
       (r) => ({ room: s(r.code) })),
-    q("tv_identity", `SELECT r.code,CASE WHEN s.identity_mismatch_at IS NOT NULL THEN 'mismatch'
-            WHEN EXISTS(SELECT 1 FROM tv_installations i WHERE i.owner_id=s.owner_id AND (i.tv_screen_id=s.id OR i.requested_screen_id=s.id) AND i.status='PENDING') THEN 'pending'
+    q("tv_identity", `SELECT r.code,CASE WHEN s.identity_mismatch_at IS NOT NULL AND s.identity_mismatch_code<>'ENROLLMENT_NEEDS_APPROVAL' THEN 'mismatch'
+            WHEN s.identity_mismatch_code='ENROLLMENT_NEEDS_APPROVAL'
+              OR EXISTS(SELECT 1 FROM tv_installations i WHERE i.owner_id=s.owner_id AND ((i.tv_screen_id=s.id AND i.status='PENDING') OR (i.requested_screen_id=s.id AND i.status_code='MOVE_REQUESTED'))) THEN 'pending'
             WHEN s.install_id IS NOT NULL AND COALESCE(s.privacy_clear,0)=1 AND (s.privacy_baseline_binding IS NULL OR s.privacy_baseline_binding<>s.binding_version) THEN 'baseline'
             WHEN s.install_id IS NULL AND COALESCE(s.privacy_clear,0)=1 AND COALESCE(s.privacy_executor,'gateway')='tv_agent' THEN 'legacy' END AS kind
         FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 ORDER BY r.code`, [ownerId],
       (r) => ({ room: s(r.code), kind: s(r.kind) })),
     // Every active TV's last contact (Corali TV heartbeat, or the room page for a browser TV) and whether its last
     // report said the screen was on: the core decides what counts as «disconnected» (a TV in standby is not).
-    q("tv_contact", `SELECT r.code,s.app_version,COALESCE(s.screen_seen_at,s.last_seen_at) AS seen_at,s.screen_interactive,s.created_at,
+    q("tv_contact", `SELECT r.code,s.app_version,s.power_method,COALESCE(s.screen_seen_at,s.last_seen_at) AS seen_at,s.screen_interactive,s.created_at,
           EXISTS(SELECT 1 FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in') AS occupied,
           EXISTS(SELECT 1 FROM room_ir i WHERE i.owner_id=s.owner_id AND i.room_id=s.room_id AND i.hub_id<>'' AND i.tv_remote_id<>'') AS ir
         FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 ORDER BY r.code`, [ownerId],
       (r) => ({ room: s(r.code), seenAt: r.seen_at === null || r.seen_at === undefined ? null : Number(r.seen_at), screenOn: r.screen_interactive === null || r.screen_interactive === undefined ? null : Number(r.screen_interactive) === 1,
-        occupied: r.occupied === true, createdAt: Number(r.created_at ?? 0), app: r.app_version !== null && r.app_version !== undefined, ir: r.ir === true })),
+        occupied: r.occupied === true, createdAt: Number(r.created_at ?? 0), app: r.app_version !== null && r.app_version !== undefined, ir: r.ir === true, power: r.power_method === null || r.power_method === undefined ? null : s(r.power_method) })),
     q("defects", `SELECT n.id,r.code,n.severity FROM maintenance_notices n JOIN rooms r ON r.owner_id=n.owner_id AND r.id=n.room_id
         WHERE n.owner_id=$1 AND n.status='open' ORDER BY n.reported_at DESC LIMIT 30`, [ownerId],
       (r) => ({ id: Number(r.id), room: s(r.code), severity: s(r.severity) })),
   ]);
-  return { input: { arrivalsNotReady, arrivalsNoRoom, overdueDepartures, privacyPending, uncovered, unlocked, clearingOff, identity: identity.filter((i) => i.kind), tvContact: tvOffline, defects }, failed: [...new Set(failed)] };
+  // Lists read with LIMIT 30: when full, an item may drop out without being resolved — never «resolved» then.
+  const capped = [[overdueDepartures, "dep-overdue"], [privacyPending, "tv-privacy"], [defects, "defect"]].filter(([l]) => l.length >= 30).map(([, k]) => k);
+  return { capped, input: { arrivalsNotReady, arrivalsNoRoom, overdueDepartures, privacyPending, uncovered, unlocked, clearingOff, identity: identity.filter((i) => i.kind), tvContact: tvOffline, defects }, failed: [...new Set(failed)] };
 }

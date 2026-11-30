@@ -278,12 +278,13 @@ export async function identityOverview(client, owner) {
 export async function identityRisks(pool, owner) {
   const mismatch = (await pool.query(
     `SELECT s.id,r.code,s.identity_mismatch_at,s.identity_mismatch_code,s.identity_mismatch_count FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
-      WHERE s.owner_id=$1 AND s.active=1 AND s.identity_mismatch_at IS NOT NULL ORDER BY r.code`,
+      WHERE s.owner_id=$1 AND s.active=1 AND s.identity_mismatch_at IS NOT NULL AND s.identity_mismatch_code<>'ENROLLMENT_NEEDS_APPROVAL' ORDER BY r.code`,
     [owner],
   )).rows.map((x) => ({ screenId: Number(x.id), roomCode: String(x.code), at: Number(x.identity_mismatch_at), code: String(x.identity_mismatch_code), count: Number(x.identity_mismatch_count) }));
   const pending = (await pool.query(
-    `SELECT DISTINCT r.code FROM tv_installations i JOIN tv_screens s ON s.id=i.tv_screen_id AND s.owner_id=i.owner_id AND s.active=1 JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
-      WHERE i.owner_id=$1 AND i.status='PENDING' AND s.identity_mismatch_at IS NULL ORDER BY r.code`,
+    `SELECT DISTINCT r.code FROM tv_installations i JOIN tv_screens s ON s.id=COALESCE(i.requested_screen_id,i.tv_screen_id) AND s.owner_id=i.owner_id AND s.active=1 JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
+      WHERE i.owner_id=$1 AND (i.status='PENDING' OR (i.status_code='MOVE_REQUESTED' AND i.requested_screen_id IS NOT NULL))
+        AND (s.identity_mismatch_at IS NULL OR s.identity_mismatch_code='ENROLLMENT_NEEDS_APPROVAL') ORDER BY r.code`,
     [owner],
   )).rows.map((x) => String(x.code));
   // v206 review: rooms whose TV clears itself but has no verified installation, with a clearing waiting — it cannot

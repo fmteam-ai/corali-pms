@@ -138,7 +138,7 @@ test("bell notifications: one per new item, nothing repeated, again only after i
   const r = await room(q, "113");
   await screen(q, r, { lock: "UNLOCKED", clear: 0 });
   const bell = async () => (await q(`SELECT title_el,title_en,link,kind FROM pms_notifications WHERE owner_id=$1 ORDER BY id`, [o])).rows;
-  assert.deepEqual(await runActionNotifications({ pool, owner: o, now }), { told: 1, resolved: 0, failed: [] });
+  assert.deepEqual(await runActionNotifications({ pool, owner: o, now }), { told: 1, resolved: 0, failed: [], capped: [] });
   const [n] = await bell();
   assert.equal(n.kind, "system");
   assert.equal(n.link, "/pms/tv#tv-sound");
@@ -160,4 +160,23 @@ test("bell notifications: one per new item, nothing repeated, again only after i
   await q(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,not_before) VALUES($1,$2,'MENU_LOCK','relock','PENDING',$3,$4,$5)`, [o, r2, now, now + 86_400_000, now + 2_000_000]);
   assert.equal((await runActionNotifications({ pool, owner: o, now: now + 1_500_000 })).told, 0);
   assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /getMinutes\(\)%5===2\)await limit\("Action notifications"/);
+});
+
+test("full review: no «disconnected» for a browser TV or a TV on a Shelly plug; one channel per event; a full list never «resolves» its items", async () => {
+  const now = Date.now(), quiet = now - SILENT_MS - 60_000;
+  const items = buildActionItems({ tvContact: [
+    { room: "B", seenAt: quiet, screenOn: false, occupied: true, createdAt: 0, app: false },
+    { room: "S", seenAt: quiet, screenOn: false, occupied: true, createdAt: 0, app: true, power: "shelly" },
+    { room: "A", seenAt: quiet, screenOn: false, occupied: true, createdAt: 0, app: true, power: "android_agent" },
+  ] }, "el", now);
+  assert.deepEqual(items.map((i) => i.key), ["tv-offline:A"]);
+  const { announcedElsewhere } = await import("../scripts/action-notify.mjs");
+  assert.equal(announcedElsewhere({ key: "tv-privacy:5", level: "fail" }), true);
+  assert.equal(announcedElsewhere({ key: "tv-id:113", level: "fail" }), true);
+  assert.equal(announcedElsewhere({ key: "tv-lock:113", level: "fail" }), true, "with a guest in: the Reliability alert");
+  assert.equal(announcedElsewhere({ key: "tv-lock:113", level: "warn" }), false, "empty room: only the action list");
+  assert.equal(announcedElsewhere({ key: "tv-offline:113", level: "fail" }), false);
+  const src = readFileSync("scripts/action-notify.mjs", "utf8");
+  assert.match(src, /if \(capped\.includes\(key\.split\(":"\)\[0\]\)\) continue;/);
+  assert.match(readFileSync("scripts/action-center-load.mjs", "utf8"), /\[overdueDepartures, "dep-overdue"\], \[privacyPending, "tv-privacy"\], \[defects, "defect"\]\]\.filter\(\(\[l\]\) => l\.length >= 30\)/);
 });

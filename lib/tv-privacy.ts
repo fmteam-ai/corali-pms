@@ -7,7 +7,7 @@ import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult } from "../scripts/tv-privacy-core.mjs";
-import { authorizeAgentJob, blockJob, claimAgentJob, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
+import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
@@ -164,6 +164,11 @@ export async function agentPrivacyClaim(ownerId: string, roomId: number, version
 }
 
 /** v206: the TV asks once more immediately before it clears anything (lease, booking, room, installation, binding). */
+/** The request carries the lease of a running clearing of this room (checked before identity — see holdsLease). */
+export async function agentPrivacyLeaseHeld(ownerId: string, roomId: number, data: Record<string, unknown>): Promise<boolean> {
+  return holdsLease(db(), { owner: ownerId, roomId, data });
+}
+
 export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string }> {
   const client = await db().connect();
   try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }

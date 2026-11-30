@@ -4,10 +4,17 @@
 import { buildActionItems } from "./action-center-core.mjs";
 import { loadActionRows } from "./action-center-load.mjs";
 
-/** @returns {Promise<{told:number, resolved:number, failed:string[]}>} */
+/**
+ * v206 review: one channel per event. These are already announced on the bell (and by e-mail / push) by the
+ * Reliability Center's alerts, so the action list does not announce them a second time — they stay on the home page.
+ *   tv-privacy:*  → rel tv-privacy-risk · tv-id:* → rel tv-identity · tv-lock:* with a guest in → tv-settings-unlocked-occupied
+ */
+export const announcedElsewhere = (i) => i.key.startsWith("tv-privacy:") || i.key.startsWith("tv-id:") || (i.key.startsWith("tv-lock:") && i.level === "fail");
+
+/** @returns {Promise<{told:number, resolved:number, failed:string[], capped:string[]}>} */
 export async function runActionNotifications({ pool, owner, now = Date.now() }) {
-  const { input, failed } = await loadActionRows((sql, values) => pool.query(sql, values), owner, now);
-  const el = buildActionItems(input, "el", now).filter((i) => i.level !== "info");
+  const { input, failed, capped = [] } = await loadActionRows((sql, values) => pool.query(sql, values), owner, now);
+  const el = buildActionItems(input, "el", now).filter((i) => i.level !== "info" && !announcedElsewhere(i));
   const en = new Map(buildActionItems(input, "en", now).map((i) => [i.key, i.text]));
   const open = new Map((await pool.query(`SELECT key FROM pms_action_alerts WHERE owner_id=$1 AND resolved_at IS NULL`, [owner])).rows.map((r) => [String(r.key), true]));
   let told = 0, resolved = 0;
@@ -27,8 +34,9 @@ export async function runActionNotifications({ pool, owner, now = Date.now() }) 
   // Areas that could not be read are not marked resolved (no false «all clear»).
   for (const key of open.keys()) {
     if (failed.length) break;
+    if (capped.includes(key.split(":")[0])) continue;   // a full list: absent ≠ resolved
     await pool.query(`UPDATE pms_action_alerts SET resolved_at=$3 WHERE owner_id=$1 AND key=$2 AND resolved_at IS NULL`, [owner, key, now]);
     resolved++;
   }
-  return { told, resolved, failed };
+  return { told, resolved, failed, capped };
 }

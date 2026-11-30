@@ -9,7 +9,7 @@ export type ActionInput = {
   unlocked?: { room: string; occupied: boolean; relockAt: number | null }[];
   clearingOff?: { room: string }[];
   identity?: { room: string; kind: "mismatch" | "pending" | "baseline" | "legacy" }[];
-  tvContact?: { room: string; seenAt: number | null; screenOn: boolean | null; occupied: boolean; createdAt: number; app?: boolean; ir?: boolean }[];
+  tvContact?: { room: string; seenAt: number | null; screenOn: boolean | null; occupied: boolean; createdAt: number; app?: boolean; ir?: boolean; power?: string | null }[];
   defects?: { id: number; room: string; severity: string }[];
 };
 export declare const ACTION_LINKS: { housekeeping: string; privacy: string; uncovered: string; lock: string; rooms: string; identity: string; screens: string; ir: string; defect: string; booking: (ref: string) => string };

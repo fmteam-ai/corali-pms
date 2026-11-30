@@ -12,6 +12,17 @@ import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
 
 const sha = (v) => createHash("sha256").update(v).digest("hex");
+
+/**
+ * v206 review: a clearing report / authorize must carry the lease of a run this room's TV holds — checked BEFORE the
+ * identity is evaluated, so someone with a copied room link cannot raise identity alerts or pending installations.
+ */
+export async function holdsLease(client, { owner, roomId, data, now = Date.now() }) {
+  const jobId = Number(data?.jobId), token = typeof data?.leaseToken === "string" ? data.leaseToken : "";
+  if (!Number.isSafeInteger(jobId) || jobId <= 0 || token.length < 32 || token.length > 128) return false;
+  const r = await client.query(`SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND id=$3 AND status='RUNNING' AND claim_hash=$4 AND lease_until_ms>=$5`, [owner, roomId, jobId, sha(token), now]);
+  return r.rows.length > 0;
+}
 const positive = (x) => (Number.isSafeInteger(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const validLease = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 
@@ -82,6 +93,9 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
         WHERE j.owner_id=$1 AND j.room_id=$2 AND j.executor='tv_agent' AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent'
           AND s.id=$4 AND s.install_id=$5 AND s.binding_version=$6
           AND (j.status='QUEUED' OR (j.status IN ('RETRY_PENDING','NEEDS_STAFF') AND COALESCE(j.next_retry_ms,0)<=$3) OR (j.status='RUNNING' AND j.lease_until_ms<$3))
+          -- v206 review: a clearing reception settled by hand («Ελέγχθηκε») is not run again (its re-run would wipe the
+          -- staff check and block the room again); «Επανάληψη» clears the staff check and re-queues it.
+          AND j.staff_checked_at_ms IS NULL
         ORDER BY j.id ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`,
       [owner, roomId, now, identity.screenId, identity.installId, identity.binding],
     )).rows[0];
@@ -156,6 +170,8 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_NEW_GUEST" }; }
     // Evidence only from the installation / binding the run was handed to, and still the room's verified TV.
     if (!(await sameRun(client, j, identity))) { await identityHold(client, j, now, ...holdFor(j)); await client.query("COMMIT"); return { ok: false, error: "DEVICE_IDENTITY_MISMATCH", status: "NEEDS_STAFF" }; }
+    // v206 review: clearing switched off / screen deactivated / departure undone between authorize and report → no READY.
+    if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return { ok: true, status: "BLOCKED_UNREGISTERED" }; }
     const screen = (await client.query(`SELECT s.id,s.install_id,s.binding_version,s.privacy_baseline_binding,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.id=$2`, [owner, j.tv_screen_id])).rows[0];
     // The baseline must be this room's, this installation's and this binding's — computed here, never taken from the TV.
     // The TV's own baseline description is also cross-checked with the binding it reported in its checks (bb=).

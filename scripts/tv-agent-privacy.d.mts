@@ -4,6 +4,7 @@ type JobRow = Record<string, unknown>;
 export type AgentPrivacyTask = { id: number; leaseToken: string; packages: string[]; uninstall: { id: number; package: string }[]; installId: string | null; bindingVersion: number | null; screenId: number | null; roomCode: string | null };
 export declare function newGuestInRoom(client: Q, j: JobRow): Promise<boolean>;
 export declare function stillRegistered(client: Q, j: JobRow): Promise<boolean>;
+export declare function holdsLease(client: Q, o: { owner: string; roomId: number; data: Record<string, unknown> | null | undefined; now?: number }): Promise<boolean>;
 export declare function blockJob(client: Q, j: JobRow, code: "NEW_GUEST" | "TV_OR_CHECKOUT_NOT_VALID"): Promise<void>;
 export declare function claimAgentJob(client: Q, x: { owner: string; roomId: number; version: number | null; identity: TvIdentity | null; now?: number }): Promise<AgentPrivacyTask | null>;
 export declare function authorizeAgentJob(client: Q, x: { owner: string; roomId: number; data: Record<string, unknown>; identity: TvIdentity | null; now?: number }): Promise<{ allowed: boolean; error?: string }>;

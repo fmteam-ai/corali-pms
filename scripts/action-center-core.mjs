@@ -99,6 +99,9 @@ export function buildActionItems(x, lang = "el", now = Date.now()) {
     else if (i.kind === "baseline") add(`tv-baseline:${i.room}`, "warn", "tv", t.baseline(i.room), ACTION_LINKS.identity, "identity");
   }
   for (const c of x.tvContact ?? []) {
+    // v206 review: only a TV running Corali TV reports itself (every ~20 s, in standby too). A browser TV is seen only
+    // while its page is open, and a TV switched off at the plug (Shelly) sends nothing — neither is «disconnected».
+    if (c.app === false || c.power === "shelly") continue;
     if (c.seenAt === null) { if (now - c.createdAt > SETUP_GRACE_MS) add(`tv-offline:${c.room}`, "warn", "tv", t.never(c.room), ACTION_LINKS.screens, "screens"); continue; }
     const quiet = now - c.seenAt, ir = c.ir === true;
     const offline = (text) => add(`tv-offline:${c.room}`, c.occupied ? "fail" : "warn", "tv", ir ? text + t.irHint : text, ir ? ACTION_LINKS.ir : ACTION_LINKS.screens, ir ? "ir" : "screens");
