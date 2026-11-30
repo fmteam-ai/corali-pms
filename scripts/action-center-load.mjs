@@ -5,6 +5,8 @@ import { ROOM_READY_SQL } from "./room-ready-core.mjs";
 
 const today = `((now() AT TIME ZONE 'Europe/Athens')::date)::text`;
 const RECENT_MS = 3 * 24 * 3600_000;
+// A clearing still waiting to start after this long has no executor that can run it (e.g. a TV on Corali TV ≤ 1.20).
+const NOT_STARTED_MS = 30 * 60_000;
 
 /** @returns {Promise<{input: import("./action-center-core.mjs").ActionInput, failed: string[]}>} */
 export async function loadActionRows(query, ownerId, now = Date.now()) {
@@ -24,8 +26,9 @@ export async function loadActionRows(query, ownerId, now = Date.now()) {
       (r) => ({ bookingId: Number(r.id), room: r.code === null ? null : s(r.code), ref: s(r.ref) })),
     q("tv_privacy", `SELECT j.id,r.code,COALESCE(b.reference,b.id::text) AS ref,j.status FROM tv_privacy_jobs j JOIN rooms r ON r.owner_id=j.owner_id AND r.id=j.room_id
         LEFT JOIN bookings b ON b.owner_id=j.owner_id AND b.id=j.booking_id
-        WHERE j.owner_id=$1 AND j.status IN ('NEEDS_STAFF','RETRY_PENDING','FAILED','PARTIAL','UNVERIFIED','BLOCKED_SECURITY','BLOCKED_NEW_GUEST')
-          AND j.staff_checked_at_ms IS NULL AND j.created_at_ms>$2 ORDER BY j.id DESC LIMIT 30`, [ownerId, now - 7 * 24 * 3600_000],
+        WHERE j.owner_id=$1 AND (j.status IN ('NEEDS_STAFF','RETRY_PENDING','FAILED','PARTIAL','UNVERIFIED','BLOCKED_SECURITY','BLOCKED_NEW_GUEST')
+               OR (j.status IN ('QUEUED','RUNNING') AND j.created_at_ms<$3))
+          AND j.staff_checked_at_ms IS NULL AND j.created_at_ms>$2 ORDER BY j.id DESC LIMIT 30`, [ownerId, now - 7 * 24 * 3600_000, now - NOT_STARTED_MS],
       (r) => ({ jobId: Number(r.id), room: s(r.code), ref: s(r.ref), status: s(r.status) })),
     // The last departure of an active TV room, recent, with no clearing record at all (clearing off, or switched on later).
     q("tv_uncovered", `SELECT d.id,r.code,COALESCE(d.reference,d.id::text) AS ref FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
@@ -45,7 +48,8 @@ export async function loadActionRows(query, ownerId, now = Date.now()) {
       (r) => ({ room: s(r.code) })),
     q("tv_identity", `SELECT r.code,CASE WHEN s.identity_mismatch_at IS NOT NULL THEN 'mismatch'
             WHEN EXISTS(SELECT 1 FROM tv_installations i WHERE i.owner_id=s.owner_id AND (i.tv_screen_id=s.id OR i.requested_screen_id=s.id) AND i.status='PENDING') THEN 'pending'
-            WHEN s.install_id IS NOT NULL AND COALESCE(s.privacy_clear,0)=1 AND (s.privacy_baseline_binding IS NULL OR s.privacy_baseline_binding<>s.binding_version) THEN 'baseline' END kind
+            WHEN s.install_id IS NOT NULL AND COALESCE(s.privacy_clear,0)=1 AND (s.privacy_baseline_binding IS NULL OR s.privacy_baseline_binding<>s.binding_version) THEN 'baseline'
+            WHEN s.install_id IS NULL AND COALESCE(s.privacy_clear,0)=1 AND COALESCE(s.privacy_executor,'gateway')='tv_agent' THEN 'legacy' END AS kind
         FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 ORDER BY r.code`, [ownerId],
       (r) => ({ room: s(r.code), kind: s(r.kind) })),
     // Every active TV's last contact (Corali TV heartbeat, or the room page for a browser TV) and whether its last

@@ -8,7 +8,7 @@ export type ActionInput = {
   uncovered?: { bookingId: number; room: string; ref: string }[];
   unlocked?: { room: string; occupied: boolean; relockAt: number | null }[];
   clearingOff?: { room: string }[];
-  identity?: { room: string; kind: "mismatch" | "pending" | "baseline" }[];
+  identity?: { room: string; kind: "mismatch" | "pending" | "baseline" | "legacy" }[];
   tvContact?: { room: string; seenAt: number | null; screenOn: boolean | null; occupied: boolean; createdAt: number; app?: boolean; ir?: boolean }[];
   defects?: { id: number; room: string; severity: string }[];
 };

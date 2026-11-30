@@ -7,7 +7,7 @@ const T = {
     notReady: (r, g) => `Άφιξη σήμερα · δωμάτιο ${r} δεν είναι έτοιμο (καθαρισμός ή έγκριση)${g ? ` · ${g}` : ""}`,
     noRoom: (ref, g) => `Άφιξη σήμερα χωρίς δωμάτιο · ${ref}${g ? ` · ${g}` : ""}`,
     overdue: (r, ref) => `Αναχώρηση που έπρεπε να έχει γίνει · δωμάτιο ${r ?? "—"} · ${ref}`,
-    privacy: (r, ref, s) => `TV ${r}: ${s === "NEEDS_STAFF" ? "η εκκαθάριση μετά το check-out χρειάζεται ενέργεια" : s === "RETRY_PENDING" ? "η εκκαθάριση μετά το check-out δεν ολοκληρώθηκε ακόμα" : "η εκκαθάριση μετά το check-out απέτυχε"} · ${ref}`,
+    privacy: (r, ref, s) => `TV ${r}: ${s === "NEEDS_STAFF" ? "η εκκαθάριση μετά το check-out χρειάζεται ενέργεια" : s === "RETRY_PENDING" ? "η εκκαθάριση μετά το check-out δεν ολοκληρώθηκε ακόμα" : s === "QUEUED" || s === "RUNNING" ? "η εκκαθάριση μετά το check-out δεν ξεκίνησε" : "η εκκαθάριση μετά το check-out απέτυχε"} · ${ref}`,
     uncovered: (r, ref) => `TV ${r}: αναχώρηση χωρίς εκκαθάριση της TV · ${ref}`,
     unlockedOcc: (r) => `TV ${r}: οι ρυθμίσεις είναι ξεκλείδωτες με πελάτη στο δωμάτιο`,
     unlockedRelock: (r, t) => `TV ${r}: ξεκλείδωμα συντήρησης · κλειδώνει αυτόματα στις ${t}`,
@@ -15,6 +15,7 @@ const T = {
     clearingOff: (r) => `TV ${r}: ο αυτόματος καθαρισμός στο check-out είναι απενεργοποιημένος`,
     mismatch: (r) => `TV ${r}: άγνωστη ή ανακληθείσα συσκευή χρησιμοποιεί τον σύνδεσμο του δωματίου`,
     pending: (r) => `TV ${r}: νέα εγκατάσταση Corali TV περιμένει έγκριση`,
+    legacy: (r) => `TV ${r}: παλιά Corali TV (πριν την 1.21) — δεν μπορεί να καθαριστεί αυτόματα· χρειάζεται αναβάθμιση και εγγραφή`,
     baseline: (r) => `TV ${r}: λείπει η αρχική κατάσταση (TV χωρίς επισκέπτη) — αποθηκεύστε την στην TV`,
     lost: (r, t, g) => `TV ${r}${g ? " (με πελάτη)" : ""}: αποσυνδέθηκε από το PMS · τελευταία επαφή ${t}`,
     silent: (r, t, g) => `TV ${r}${g ? " (με πελάτη)" : ""}: καμία επαφή με το PMS από ${t}`,
@@ -27,7 +28,7 @@ const T = {
     notReady: (r, g) => `Arrival today · room ${r} is not ready (cleaning or approval)${g ? ` · ${g}` : ""}`,
     noRoom: (ref, g) => `Arrival today without a room · ${ref}${g ? ` · ${g}` : ""}`,
     overdue: (r, ref) => `Overdue departure · room ${r ?? "—"} · ${ref}`,
-    privacy: (r, ref, s) => `TV ${r}: ${s === "NEEDS_STAFF" ? "check-out clearing needs action" : s === "RETRY_PENDING" ? "check-out clearing not finished yet" : "check-out clearing failed"} · ${ref}`,
+    privacy: (r, ref, s) => `TV ${r}: ${s === "NEEDS_STAFF" ? "check-out clearing needs action" : s === "RETRY_PENDING" ? "check-out clearing not finished yet" : s === "QUEUED" || s === "RUNNING" ? "check-out clearing has not started" : "check-out clearing failed"} · ${ref}`,
     uncovered: (r, ref) => `TV ${r}: departure without TV clearing · ${ref}`,
     unlockedOcc: (r) => `TV ${r}: settings unlocked with a guest in the room`,
     unlockedRelock: (r, t) => `TV ${r}: maintenance unlock · locks again automatically at ${t}`,
@@ -35,6 +36,7 @@ const T = {
     clearingOff: (r) => `TV ${r}: automatic check-out clearing is switched off`,
     mismatch: (r) => `TV ${r}: an unknown or revoked device uses the room link`,
     pending: (r) => `TV ${r}: a new Corali TV installation waits for approval`,
+    legacy: (r) => `TV ${r}: old Corali TV (before 1.21) — it cannot clear itself; needs the update and enrollment`,
     baseline: (r) => `TV ${r}: the baseline (TV without a guest) is missing — save it on the TV`,
     lost: (r, t, g) => `TV ${r}${g ? " (guest in)" : ""}: disconnected from the PMS · last contact ${t}`,
     silent: (r, t, g) => `TV ${r}${g ? " (guest in)" : ""}: no contact with the PMS since ${t}`,
@@ -82,7 +84,7 @@ export function buildActionItems(x, lang = "el", now = Date.now()) {
   for (const a of x.arrivalsNotReady ?? []) add(`arr-ready:${a.bookingId}`, "fail", "arrivals", t.notReady(a.room, a.guest), ACTION_LINKS.housekeeping, "housekeeping");
   for (const a of x.arrivalsNoRoom ?? []) add(`arr-room:${a.bookingId}`, "fail", "arrivals", t.noRoom(a.ref, a.guest), ACTION_LINKS.booking(a.ref), "booking");
   for (const d of x.overdueDepartures ?? []) add(`dep-overdue:${d.bookingId}`, "warn", "departures", t.overdue(d.room, d.ref), ACTION_LINKS.booking(d.ref), "booking");
-  for (const j of x.privacyPending ?? []) add(`tv-privacy:${j.jobId}`, j.status === "RETRY_PENDING" ? "warn" : "fail", "tv", t.privacy(j.room, j.ref, j.status), ACTION_LINKS.privacy, "privacy");
+  for (const j of x.privacyPending ?? []) add(`tv-privacy:${j.jobId}`, j.status === "RETRY_PENDING" || j.status === "QUEUED" || j.status === "RUNNING" ? "warn" : "fail", "tv", t.privacy(j.room, j.ref, j.status), ACTION_LINKS.privacy, "privacy");
   for (const u of x.uncovered ?? []) add(`tv-uncovered:${u.bookingId}`, "warn", "tv", t.uncovered(u.room, u.ref), ACTION_LINKS.uncovered, "privacy");
   for (const l of x.unlocked ?? []) {
     if (l.relockAt) add(`tv-lock:${l.room}`, "info", "tv", t.unlockedRelock(l.room, hhmm(l.relockAt)), ACTION_LINKS.lock, "lock");
@@ -93,6 +95,7 @@ export function buildActionItems(x, lang = "el", now = Date.now()) {
   for (const i of x.identity ?? []) {
     if (i.kind === "mismatch") add(`tv-id:${i.room}`, "fail", "tv", t.mismatch(i.room), ACTION_LINKS.identity, "identity");
     else if (i.kind === "pending") add(`tv-id-pending:${i.room}`, "warn", "tv", t.pending(i.room), ACTION_LINKS.identity, "identity");
+    else if (i.kind === "legacy") add(`tv-legacy:${i.room}`, "warn", "tv", t.legacy(i.room), ACTION_LINKS.identity, "identity");
     else if (i.kind === "baseline") add(`tv-baseline:${i.room}`, "warn", "tv", t.baseline(i.room), ACTION_LINKS.identity, "identity");
   }
   for (const c of x.tvContact ?? []) {

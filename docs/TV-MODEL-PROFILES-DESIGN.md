@@ -18,6 +18,8 @@
 11. All existing regression tests re-run, plus the new acceptance flow F24.
 12. No production deployment or TV configuration change without the owner's approval.
 
+13. *(Owner, 30/11/2026, after PILOT PASS — PRODUCTION HOLD of v206)* **No new automation may delete data or change factory settings without proven safety and a manual override.** Every automatic step of the v207 cleanup (Bluetooth unpair, guest-app removal, profile removal) and every Factory / Design Menu action needs: a test that proves it touches only guest data / the guest's device, a dry-run or staff-approved mode first, a recorded result, and a staff control that can stop or undo it.
+
 **Still excluded:** power outage, LPS / standby, Device Owner. **Goal:** every hotel TV is recognized and configured automatically; reception staff never pick a model by hand.
 
 **Scope:** two models, one Android app, one PMS panel.

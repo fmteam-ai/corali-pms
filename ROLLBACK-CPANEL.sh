@@ -19,7 +19,8 @@ booking_backup="$(value booking_backup)"
 app_user="$(value app_user)"
 
 for path_value in "$pms_root" "$booking_root" "$pms_backup" "$booking_backup"; do
-  [[ "$path_value" == /home/*/apps/* ]] || { echo "Unsafe path in manifest: $path_value" >&2; exit 1; }
+  # v206: the isolated test environment (/home/USER/apps-test/…) can be rolled back too, for a rollback drill.
+  [[ "$path_value" == /home/*/apps/* || "$path_value" == /home/*/apps-test/* ]] || { echo "Unsafe path in manifest: $path_value" >&2; exit 1; }
 done
 id "$app_user" >/dev/null 2>&1 || { echo "Unknown cPanel user: $app_user" >&2; exit 1; }
 [[ -d "$pms_root" && -d "$booking_root" ]] || { echo "Current applications are missing" >&2; exit 1; }

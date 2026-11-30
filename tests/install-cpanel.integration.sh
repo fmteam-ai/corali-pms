@@ -71,6 +71,7 @@ EOF
 
 for app in "$pms" "$booking"; do
   printf 'old application\n' >"$app/app.js"
+  printf 'old server\n' >"$app/server.js"
   cat >"$app/runtime.env" <<'EOF'
 NODE_ENV=production
 DATABASE_URL=postgresql://test:test@127.0.0.1:5432/test
@@ -147,4 +148,22 @@ set -e
 [[ "$failure_status" -ne 0 ]]
 grep -qx 'rollback-preservation-marker' "$pms/rollback-marker"
 grep -qx 'rollback-preservation-marker' "$booking/rollback-marker"
-echo "Installer success path and automatic rollback path: OK"
+
+# v206 (owner review 30/11/2026): the MANUAL rollback (ROLLBACK-CPANEL.sh) with the first deployment's manifest brings
+# the previous release back, keeps the failed one aside and leaves runtime.env intact. The script only accepts
+# /home/USER/apps… paths; this sandbox copy accepts the sandbox instead (nothing else in it changes).
+rollback_copy="$sandbox/ROLLBACK-sandbox.sh"
+sed "s#/home/\*/apps/\*#$apps/*#" "$pms/ROLLBACK-CPANEL.sh" >"$rollback_copy"
+! grep -q '/home/\*/apps/\*' "$rollback_copy"
+printf 'NOPE\n' | bash "$rollback_copy" "$manifest" >/dev/null 2>&1 && { echo "rollback ran without confirmation" >&2; exit 1; }
+grep -qx 'v206' "$pms/DEPLOY_VERSION.txt"
+printf 'ROLLBACK\n' | bash "$rollback_copy" "$manifest" >/dev/null
+grep -qx 'old application' "$pms/app.js"
+grep -qx 'old application' "$booking/app.js"
+[[ ! -e "$pms/DEPLOY_VERSION.txt" ]]
+grep -q '^PMS_DOCUMENT_KEY=integration-test-key-that-is-never-production$' "$pms/runtime.env"
+[[ "$(stat -c %a "$pms/runtime.env")" == 600 ]]
+[[ -f "$pms/tmp/restart.txt" && -f "$booking/tmp/restart.txt" ]]
+ls -d "$pms".failed-* >/dev/null
+grep -qx 'v206' "$(ls -d "$pms".failed-* | head -1)/DEPLOY_VERSION.txt"
+echo "Installer success path, automatic rollback path and manual rollback: OK"
