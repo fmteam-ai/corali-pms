@@ -1,7 +1,9 @@
 # Corali PMS v206: Τελική αναφορά GO / NO-GO για την παραγωγή
 
 Ημερομηνία: 30/11/2026 · Τελικό πακέτο: `corali-pms-cpanel-v206-root.tar.gz`
-**SHA-256: `f0ea6a6eb1e38dd0a8facf429567bd42177aca851a404c4e1662e5db729ceeff`** (commit `2b4291a`)
+**SHA-256: `139ed7df4f6f806717ebe7f2fa137b57ea4230cdff0abbf05743777fe3677a1e`** (commit `7e37f44`)
+
+> **Ιστορικό πακέτου:** το προηγούμενο  αποσύρθηκε. Η πρόβα στον server (30/11, 14:35) σταμάτησε **πριν από οποιαδήποτε αλλαγή**: το  του cPanel δέχεται μόνο τους χρήστες που ξέρει, οπότε ο προσωρινός ρόλος δεν μπορούσε να συνδεθεί. Επιβεβαιώθηκε ότι καθάρισε όλα τα προσωρινά. Στο  η εργασία στο αντίγραφο γίνεται μέσω σύνδεσης , που περνά αμέσως σε ρόλο NOLOGIN χωρίς δικαιώματα (ελέγχεται σε psql και Node). Το test χρησιμοποιεί πλέον  όπως του cPanel.
 
 ## Απόφαση: **NO-GO (PRODUCTION HOLD)**, προς το παρόν
 
@@ -19,8 +21,8 @@
 
 | # | Σημείο | Κατάσταση | Τεκμήριο |
 |---|---|---|---|
-| 1 | Η διόρθωση για την PostgreSQL 10 μέσα στο τελικό πακέτο | **PASS** | στο `f0ea6a6e…`: σχήμα χωρίς inline CHECK, καθαρισμός διπλότυπων, σύγκριση στηλών με το όνομα |
-| 2 | Νέο build και πρόβα με το **ακριβές** πακέτο, χωρίς εξωτερικές αλλαγές | **PASS** τοπικά (PG16, 16/16, μέσα στο build) · **ΕΚΚΡΕΜΕΙ** στον server (PG 10.23) → A | `rehearse-upgrade.sh --expect-sha256 f0ea6a6e…` από το ίδιο το πακέτο |
+| 1 | Η διόρθωση για την PostgreSQL 10 μέσα στο τελικό πακέτο | **PASS** | στο `139ed7df…`: σχήμα χωρίς inline CHECK, καθαρισμός διπλότυπων, σύγκριση στηλών με το όνομα |
+| 2 | Νέο build και πρόβα με το **ακριβές** πακέτο, χωρίς εξωτερικές αλλαγές | **PASS** τοπικά (PG16, 16/16, μέσα στο build) · **ΕΚΚΡΕΜΕΙ** στον server (PG 10.23) → A | `rehearse-upgrade.sh --expect-sha256 139ed7df…` από το ίδιο το πακέτο |
 | 3 | Καταγραφή του SHA-256 και επαλήθευση ότι εγκαθίσταται το ίδιο αρχείο | **PASS** | αρχείο = .sha256 = αναφορά QA = web installer (`RELEASE HASH OK`) · η πρόβα αρνείται άλλο αρχείο · §3 βήμα 1 |
 | 4 | Χωρίς απώλεια δεδομένων · σωστό σχήμα · 0 διπλότυπα CHECK · ρυθμίσεις ίδιες | **PASS** τοπικά · **ΕΚΚΡΕΜΕΙ** στον server → A | η πρόβα συγκρίνει **κάθε τιμή** (επιτρέπει μόνο γέμισμα κενών) · σχήμα = καθαρή v206 · CHECK = 0 · runtime.env ίδιο |
 | 5 | Η επαναφορά ισχύει για το ακριβές πακέτο | **PASS** στο sandbox (μέσα στο build) · **ΕΚΚΡΕΜΕΙ** στον server → B | σενάρια αποτυχίας, kill -9, μπλοκαρισμένη αναίρεση, επιβεβαίωση health |
@@ -50,15 +52,15 @@
 
 Στον φάκελο `/home/corali/release-v206-final`, ανεβάστε το `corali-pms-cpanel-v206-root.tar.gz`. Μετά, στο WHM → Terminal:
 ```bash
-cd /home/corali/release-v206-final && echo "f0ea6a6eb1e38dd0a8facf429567bd42177aca851a404c4e1662e5db729ceeff  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c && tar -xzf corali-pms-cpanel-v206-root.tar.gz && echo READY
+cd /home/corali/release-v206-final && echo "139ed7df4f6f806717ebe7f2fa137b57ea4230cdff0abbf05743777fe3677a1e  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c && tar -xzf corali-pms-cpanel-v206-root.tar.gz && echo READY
 ```
 Πρέπει να δείτε `OK` και `READY`. Αν δείτε `FAILED`, **σταματάτε**: είναι άλλο αρχείο.
 
 **Βήμα 2. Πρόβα αμέσως πριν.** Η παραγωγή μόνο διαβάζεται.
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && cd /home/corali/release-v206-final && bash scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 f0ea6a6eb1e38dd0a8facf429567bd42177aca851a404c4e1662e5db729ceeff
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && cd /home/corali/release-v206-final && bash scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 139ed7df4f6f806717ebe7f2fa137b57ea4230cdff0abbf05743777fe3677a1e
 ```
-Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (f0ea6a6e…)`. Οτιδήποτε άλλο: **σταματάτε**.
+Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (139ed7df…)`. Οτιδήποτε άλλο: **σταματάτε**.
 
 **Βήμα 3. Εγκατάσταση.** Ο installer παίρνει μόνος του backup της βάσης και των δύο εφαρμογών.
 ```bash
