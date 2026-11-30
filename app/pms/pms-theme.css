@@ -762,3 +762,12 @@ body:has(.pms){background:#f2f4f6}
 .pms .rcAlerts{margin-top:16px;display:grid;gap:10px}
 .pms .rcAlerts h2{margin:0;font-size:17px}
 .pms .navRcBadge{display:inline-block;min-width:18px;padding:0 5px;border-radius:999px;background:#d03b3b;color:#fff;font-size:11px;font-weight:800;text-align:center;margin-left:4px}
+/* v206: home-page action list (arrivals, departures, room TVs, defects) */
+.actionList{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.actionList li{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:#f6f8fa;border-left:4px solid #c5ced6}
+.actionList li.action-fail{border-left-color:#c0392b;background:#fdf1ef}
+.actionList li.action-warn{border-left-color:#e08a1e;background:#fff7ec}
+.actionList li.action-info{border-left-color:#2f7fd1}
+.actionList .actionText{flex:1;min-width:0}
+.actionList .actionGo{white-space:nowrap;flex:none}
+@media (max-width:640px){.actionList li{flex-wrap:wrap}.actionList .actionGo{margin-left:auto}}

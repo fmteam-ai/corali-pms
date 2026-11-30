@@ -1,11 +1,13 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { IconType } from "react-icons";
-import { LuBedDouble, LuBell, LuBot, LuCalendarDays, LuCalendarSearch, LuCloudSun, LuIdCard, LuPlaneLanding, LuPlaneTakeoff, LuSparkles, LuSprayCan, LuListChecks, LuStickyNote, LuTv, LuWallet } from "react-icons/lu";
+import { LuBedDouble, LuBell, LuClipboardCheck, LuBot, LuCalendarDays, LuCalendarSearch, LuCloudSun, LuIdCard, LuPlaneLanding, LuPlaneTakeoff, LuSparkles, LuSprayCan, LuListChecks, LuStickyNote, LuTv, LuWallet } from "react-icons/lu";
 import { moveWidget, type WidgetId, type WidgetPlacement, type WidgetSize } from "@/lib/dashboard-widgets";
 import { pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { TvRequestsWidget } from "./tv-requests-widget";
 import { DailyTasksWidget } from "./daily-tasks-widget";
+import type { ActionItem } from "../../../scripts/action-center-core.mjs";
+import { ActionCenter } from "./action-center-widget";
 import { AiAssistant, BookingSearch, BookingsCalendar, CheckAvailability, Finance, Forecast, Housekeeping, LatestBookings, Notifications, RoomsToday, StayList, StickyNotes, type Balance, type Feed, type Note, type Recent, type RoomToday, type Stay } from "./widgets";
 
 export type DashboardData = {
@@ -21,11 +23,12 @@ export type DashboardData = {
   paymentsToday: number;
   housekeeping: { todo: number; inProgress: number; review: number; ooo: number; openDefects: number };
   notifications: Feed[];
+  actions: { items: ActionItem[]; failed: string[] };
 };
 export type DashboardPermissions = { editNotes: boolean; editStays: boolean; createReservation: boolean; financial: boolean; housekeeping: boolean; housekeepingWrite: boolean };
 
 // Line icons for the widget headers.
-const icons: Record<WidgetId, IconType> = { sticky_notes: LuStickyNote, booking_search: LuIdCard, ai_assistant: LuBot, forecast: LuCloudSun, arriving: LuPlaneLanding, departing: LuPlaneTakeoff, check_availability: LuCalendarSearch, bookings_calendar: LuCalendarDays, latest_bookings: LuSparkles, rooms_today: LuBedDouble, finance: LuWallet, housekeeping: LuSprayCan, notifications: LuBell, tv_requests: LuTv, daily_tasks: LuListChecks };
+const icons: Record<WidgetId, IconType> = { action_center: LuClipboardCheck, sticky_notes: LuStickyNote, booking_search: LuIdCard, ai_assistant: LuBot, forecast: LuCloudSun, arriving: LuPlaneLanding, departing: LuPlaneTakeoff, check_availability: LuCalendarSearch, bookings_calendar: LuCalendarDays, latest_bookings: LuSparkles, rooms_today: LuBedDouble, finance: LuWallet, housekeeping: LuSprayCan, notifications: LuBell, tv_requests: LuTv, daily_tasks: LuListChecks };
 const WidgetIcon = ({ id }: { id: WidgetId }) => { const I = icons[id]; return <I className="wIcon" aria-hidden />; };
 
 export function WidgetDashboard({ lang, data, can, initialLayout }: { lang: PmsLang; data: DashboardData; can: DashboardPermissions; initialLayout: WidgetPlacement[] }) {
@@ -49,6 +52,7 @@ export function WidgetDashboard({ lang, data, can, initialLayout }: { lang: PmsL
 
   function body(id: WidgetId) {
     switch (id) {
+      case "action_center": return <ActionCenter lang={lang} items={data.actions.items} failed={data.actions.failed} />;
       case "sticky_notes": return <StickyNotes t={t} initial={data.notes} canEdit={can.editNotes} />;
       case "booking_search": return <BookingSearch t={t} lang={lang} />;
       case "ai_assistant": return <AiAssistant t={t} lang={lang} />;

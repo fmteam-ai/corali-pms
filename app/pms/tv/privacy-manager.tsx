@@ -100,14 +100,14 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
   };
 
   return (
-    <Fold card title={T.title}>
+    <Fold card title={T.title} anchor="tv-privacy">
       <small>{T.help}</small>
       <small> {T.help2}</small>
       {!data.bridgeConfigured && data.rooms.some((r) => r.enabled && r.executor === "gateway") && <p className="notice">{T.notConfigured}</p>}
       {data.rooms.some((r) => r.executor === "gateway" && r.enabled) && <p><b>{T.gateway}:</b> {!data.gateway ? <span className="debit">{T.gwNever}</span> : gwOnline ? <span className="credit">● {T.gwOnline}</span> : <span className="debit">{T.gwOffline} {at(data.gateway.lastSeenAt)}</span>}
         {data.gateway?.dryRun !== null && data.gateway?.dryRun !== undefined && <small className="muted"> · {data.gateway.dryRun ? T.dry : T.live}</small>}</p>}
 
-      <Fold title={T.rooms} count={data.rooms.filter((r) => r.enabled).length}>
+      <Fold title={T.rooms} anchor="tv-privacy-rooms" count={data.rooms.filter((r) => r.enabled).length}>
       <small className="muted">{T.roomsHelp}</small>
       {canAdmin && data.rooms.length > 0 && <div className="tvAdminChecks">
         <b>{T.allRooms} ({data.rooms.length}):</b>
@@ -137,7 +137,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
       </table></div>
       </Fold>
 
-      {data.identity && <Fold title={T.idTitle} count={data.identity.screens.filter((x) => x.mismatchAt).length || undefined}>
+      {data.identity && <Fold title={T.idTitle} anchor="tv-identity" count={data.identity.screens.filter((x) => x.mismatchAt).length || undefined}>
         <small className="muted">{T.idHelp}</small>
         <div className="tableWrap"><table>
           <thead><tr><th>{T.room}</th><th>{T.idInstall}</th><th>{T.idBinding}</th><th>{T.idBaseline}</th><th>{T.status}</th></tr></thead>
@@ -172,7 +172,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
         </Fold>}
       </Fold>}
 
-      {(data.uncovered?.length ?? 0) > 0 && <Fold title={T.uncovered} count={data.uncovered!.length}>
+      {(data.uncovered?.length ?? 0) > 0 && <Fold title={T.uncovered} anchor="tv-uncovered" count={data.uncovered!.length}>
         <p className="muted">{T.uncoveredHelp}</p>
         <div className="tableWrap"><table>
           <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.review}</th></tr></thead>
@@ -183,7 +183,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
         </table></div>
       </Fold>}
 
-      <Fold title={T.history} count={data.jobs.length}>
+      <Fold title={T.history} anchor="tv-privacy-history" count={data.jobs.length}>
       {!data.jobs.length ? <p className="muted">{T.noJobs}</p> : (
         <div className="tableWrap"><table>
           <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.status}</th><th>{T.apps}</th><th>{T.guestApps}</th><th>{T.review}</th></tr></thead>

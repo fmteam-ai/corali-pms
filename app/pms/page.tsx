@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { normalizeLayout } from "@/lib/dashboard-widgets";
 import { getPmsT } from "@/lib/pms-lang";
 import { loadNotifications, type FeedItem } from "@/lib/pms-notification-feed";
+import { loadActionItems } from "@/lib/action-center";
 import { can } from "@/lib/security/permissions";
 import { hotelToday } from "@/lib/tape-chart";
 import Image from "next/image";
@@ -23,7 +24,7 @@ export default async function PmsPage() {
   const financial = can(user.role, "folios.read", user.permissions);
   const stays = (column: "check_in" | "check_out", offset: number, statuses: string) => query(`SELECT ${stayColumns} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.owner_id=$1 AND b.${column}=${hotelDay(offset)} AND b.status IN (${statuses}) ORDER BY r.code,b.guest_name`, [user.ownerId], column === "check_in" ? "arrivals" : "departures");
   const arrivalStatuses = `'confirmed','checked_in','checked_out','no_show'`, departureStatuses = `'confirmed','checked_in','checked_out'`;
-  const [notes, rooms, recent, roomState, balances, payments, hk, layout, notifications, aY, aT, aM, dY, dT, dM] = await Promise.all([
+  const [notes, rooms, recent, roomState, balances, payments, hk, layout, notifications, actions, aY, aT, aM, dY, dT, dM] = await Promise.all([
     query(`SELECT id,body,color FROM pms_dashboard_notes WHERE owner_id=$1 ORDER BY updated_at DESC LIMIT 40`, [user.ownerId], "notes"),
     // Count and room types as two plain queries (the combined array_agg failed on some installations).
     query(`SELECT count(*)::int AS total,(SELECT string_agg(DISTINCT room_type::text, '\n') FROM rooms WHERE owner_id=$1 AND active=1 AND room_type IS NOT NULL) AS types FROM rooms WHERE owner_id=$1 AND active=1`, [user.ownerId], "rooms"),
@@ -34,6 +35,7 @@ export default async function PmsPage() {
     query(`SELECT count(*) FILTER (WHERE status='todo')::int todo,count(*) FILTER (WHERE status='in_progress')::int in_progress,count(*) FILTER (WHERE status IN ('cleaned','repaired'))::int review,count(*) FILTER (WHERE status='out_of_order')::int ooo,(SELECT count(*)::int FROM maintenance_notices m WHERE m.owner_id=$1 AND m.status='open') open_defects FROM housekeeping_tasks WHERE owner_id=$1`, [user.ownerId], "housekeeping"),
     query(`SELECT layout_json FROM pms_dashboard_layouts WHERE owner_id=$1 AND staff_user_id=$2`, [user.ownerId, user.id], "layout"),
     loadNotifications(user.ownerId, lang).catch((e) => { console.error("PMS dashboard notifications failed", e); failures.push("notifications"); return [] as FeedItem[]; }),
+    loadActionItems(user.ownerId, lang === "en" ? "en" : "el").catch((e) => { console.error("PMS dashboard actions failed", e); return { items: [], failed: ["actions"] }; }),
     stays("check_in", -1, arrivalStatuses), stays("check_in", 0, arrivalStatuses), stays("check_in", 1, arrivalStatuses),
     stays("check_out", -1, departureStatuses), stays("check_out", 0, departureStatuses), stays("check_out", 1, departureStatuses),
   ]);
@@ -53,6 +55,7 @@ export default async function PmsPage() {
     paymentsToday: num(payments.rows[0]?.net_cents),
     housekeeping: { todo: num(h.todo), inProgress: num(h.in_progress), review: num(h.review), ooo: num(h.ooo), openDefects: num(h.open_defects) },
     notifications,
+    actions,
   };
   return (
     <section className="dashboardPage">

@@ -231,7 +231,7 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
   const selected = [...sel];
 
   return (
-    <Fold card title={T.title}>
+    <Fold card title={T.title} anchor="tv-sound">
       <small>{T.help}</small>
       {!canCommand && !canPolicy && <p className="muted">{T.noPerm}</p>}
       <p className="notice"><b>{T.menuLock} (Lock / Unlock): Corali TV 1.18 · {T.sourceLock}: {T.unsupported}</b><br /><small>{T.lockHelp}</small><br /><small>{T.unsupportedHelp}</small></p>

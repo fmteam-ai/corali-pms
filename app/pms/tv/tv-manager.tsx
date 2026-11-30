@@ -331,7 +331,7 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
         {canEdit && <button type="button" disabled={busy} onClick={() => post({ action: "settings", settings }, t("tv.saved"))}>{t("tv.save")}</button>}
       </Fold>
 
-      <Fold title={t("tv.screens")} count={screens.length} big>
+      <Fold title={t("tv.screens")} count={screens.length} big anchor="tv-screens">
       <p className="muted">{t("tv.screensHelp")}</p>
       <div className="tableWrap"><table><thead><tr><th>{t("tv.room")}</th><th>{t("tv.link")}</th><th>{t("tv.status")}</th><th>{t("tv.roomWifi")}</th><th>{t("tv.powerColumn")}</th><th>{t("tv.active")}</th><th /></tr></thead>
         <tbody>{screens.map((s) => {

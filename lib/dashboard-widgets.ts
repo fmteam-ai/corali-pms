@@ -1,11 +1,13 @@
 // Dashboard widgets: catalogue, default arrangement and validation of a user's saved layout (pure; unit tested).
-export const widgetIds = ["sticky_notes", "booking_search", "ai_assistant", "forecast", "arriving", "departing", "check_availability", "bookings_calendar", "latest_bookings", "rooms_today", "finance", "housekeeping", "notifications", "tv_requests", "daily_tasks"] as const;
+export const widgetIds = ["action_center", "sticky_notes", "booking_search", "ai_assistant", "forecast", "arriving", "departing", "check_availability", "bookings_calendar", "latest_bookings", "rooms_today", "finance", "housekeeping", "notifications", "tv_requests", "daily_tasks"] as const;
 export type WidgetId = (typeof widgetIds)[number];
 export type WidgetSize = 1 | 2 | 3;
 export type WidgetPlacement = { id: WidgetId; size: WidgetSize; hidden: boolean };
 
 /** Similar to a VikBooking dashboard: notes and front desk on the left, lookup/forecast/calendar on the right. */
 export const defaultLayout: WidgetPlacement[] = [
+  // v206: today's actions (arrivals, departures, room TVs, defects) with links — first, full width.
+  { id: "action_center", size: 3, hidden: false },
   { id: "sticky_notes", size: 2, hidden: false },
   { id: "booking_search", size: 1, hidden: false },
   { id: "ai_assistant", size: 1, hidden: false },
@@ -43,6 +45,8 @@ export function normalizeLayout(raw: unknown): WidgetPlacement[] {
     if (seen.has(w.id)) continue;
     // Widgets added in later releases go where they sit in the default layout (after their predecessor) when it is
     // the one they are designed to follow; otherwise at the end.
+    // v206: the action list goes first for everyone (it is what the owner asked to see on opening the PMS).
+    if (w.id === "action_center") { out.unshift({ ...w }); continue; }
     const after = insertAfter[w.id];
     const at = after ? out.findIndex((x) => x.id === after) : -1;
     if (at >= 0) out.splice(at + 1, 0, { ...w });

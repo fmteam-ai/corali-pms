@@ -1,0 +1,20 @@
+export type ActionLevel = "fail" | "warn" | "info";
+export type ActionItem = { key: string; level: ActionLevel; area: string; text: string; link: string; action: string };
+export type ActionInput = {
+  arrivalsNotReady?: { bookingId: number; room: string; guest?: string | null }[];
+  arrivalsNoRoom?: { bookingId: number; ref: string; guest?: string | null }[];
+  overdueDepartures?: { bookingId: number; room: string | null; ref: string }[];
+  privacyPending?: { jobId: number; room: string; ref: string; status: string }[];
+  uncovered?: { bookingId: number; room: string; ref: string }[];
+  unlocked?: { room: string; occupied: boolean; relockAt: number | null }[];
+  clearingOff?: { room: string }[];
+  identity?: { room: string; kind: "mismatch" | "pending" | "baseline" }[];
+  tvContact?: { room: string; seenAt: number | null; screenOn: boolean | null; occupied: boolean; createdAt: number; app?: boolean }[];
+  defects?: { id: number; room: string; severity: string }[];
+};
+export declare const ACTION_LINKS: { housekeeping: string; privacy: string; uncovered: string; lock: string; rooms: string; identity: string; screens: string; defect: string; booking: (ref: string) => string };
+export declare const LOST_MS: number;
+export declare const STANDBY_LOST_MS: number;
+export declare const SILENT_MS: number;
+export declare const SETUP_GRACE_MS: number;
+export declare function buildActionItems(x: ActionInput, lang?: "el" | "en", now?: number): ActionItem[];
