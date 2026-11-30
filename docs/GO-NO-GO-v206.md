@@ -1,18 +1,18 @@
 # Corali PMS v206: Τελική αναφορά GO / NO-GO για την παραγωγή
 
 Ημερομηνία: 30/11/2026 · Τελικό πακέτο: `corali-pms-cpanel-v206-root.tar.gz`
-**SHA-256: `7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85`** (commit `af4a320`, QA 23/23 PASS, 599/599 tests)
+**SHA-256: `e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9`** (commit `64abc19`, QA 23/23 PASS, 599/599 tests)
 
-> **Ιστορικό πακέτου:** `f0ea6a6e…`, `139ed7df…`, `84dc95fb…` και `41a023cd…` **αποσύρθηκαν**.
+> **Ιστορικό πακέτου:** `f0ea6a6e…`, `139ed7df…`, `84dc95fb…`, `41a023cd…` και `7ae138f4…` **αποσύρθηκαν**.
 > - Η πρόβα του `139ed7df…` στο πραγματικό αντίγραφο (30/11, 15:03) πέρασε όλους τους ελέγχους δεδομένων: 151 → 0 διπλότυπα CHECK, καμία γραμμή χαμένη, καμία τιμή αλλαγμένη, PASS/PASS.
 > - Οι ανεξάρτητες ανασκοπήσεις 2 και 3 βρήκαν όμως τρόπους με τους οποίους ο λογαριασμός cPanel (ή η σύνδεσή του στη βάση) θα μπορούσε να τρέξει εντολές ως root μέσω των εργαλείων εγκατάστασης και πρόβας.
-> - Στο `7ae138f4…`: τα εργαλεία ξαναγράφτηκαν, ώστε ο root να τρέχει μόνο κώδικα του πακέτου και καθετί του χρήστη να τρέχει ως ο χρήστης. Η πρόβα γίνεται σε ιδιωτικό προσωρινό cluster και τίποτα δεν δημιουργείται στην παραγωγή. Ο web installer αποσύρθηκε.
+> - Στο `e4a0d210…`: τα εργαλεία ξαναγράφτηκαν, ώστε ο root να τρέχει μόνο κώδικα του πακέτου και καθετί του χρήστη να τρέχει ως ο χρήστης. Η πρόβα γίνεται σε ιδιωτικό προσωρινό cluster και τίποτα δεν δημιουργείται στην παραγωγή. Ο web installer αποσύρθηκε.
 > - Λεπτομέρειες: `docs/REVIEW-ROUND3-v206.md`.
 
 ## Απόφαση: **NO-GO (PRODUCTION HOLD)**, προς το παρόν
 
 Μένουν **5 προϋποθέσεις**:
-- **0.** Νέα ανεξάρτητη ανασκόπηση του `7ae138f4…` χωρίς ευρήματα που μπλοκάρουν.
+- **0.** Νέα ανεξάρτητη ανασκόπηση του `e4a0d210…` χωρίς ευρήματα που μπλοκάρουν.
 - **A.** Πρόβα σε αντίγραφο της παραγωγής (PostgreSQL 10.23) με αυτό ακριβώς το πακέτο → **PASS**.
 - **B.** Άσκηση εγκατάστασης και επαναφοράς στο περιβάλλον δοκιμών με αυτό ακριβώς το πακέτο → **PASS**.
 - **C.** Επίλυση της βλάβης του δωματίου 113 στο κανονικό PMS, μέσα από την υπάρχουσα διαδικασία.
@@ -61,25 +61,25 @@
 
 Ανεβάστε από τον File Manager στο `/home/corali/` **μόνο** το `corali-pms-cpanel-v206-root.tar.gz`. Το SHA-256 είναι αυτό εδώ, όχι κάποιο αρχείο στον server. Μετά, ένα-ένα:
 ```bash
-mkdir -p -m 755 /opt/corali-release/v206-7ae138f4
+mkdir -p -m 755 /opt/corali-release/v206-e4a0d210
 ```
 ```bash
-runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-7ae138f4/corali-pms-cpanel-v206-root.tar.gz
+runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-e4a0d210/corali-pms-cpanel-v206-root.tar.gz
 ```
 ```bash
-cd /opt/corali-release/v206-7ae138f4 && echo "7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
+cd /opt/corali-release/v206-e4a0d210 && echo "e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
 ```
 Πρέπει να δείτε `OK` και `READY`. Αν δείτε `FAILED`, **σταματάτε**: είναι άλλο αρχείο.
 
 **Βήμα 2. Πρόβα αμέσως πριν.** Η παραγωγή μόνο διαβάζεται, και το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster του χρήστη `corali`.
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-7ae138f4/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 7ae138f41060548afb0dc472583bc65a374e12d807a829aa06cf6da1758a6c85
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-e4a0d210/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9
 ```
-Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (7ae138f4…)`. Οτιδήποτε άλλο: **σταματάτε**.
+Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (e4a0d210…)`. Οτιδήποτε άλλο: **σταματάτε**.
 
 **Βήμα 3. Εγκατάσταση.** Ο installer παίρνει μόνος του backup της βάσης (ως `corali`) και κρατά τις δύο εφαρμογές ως backup.
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-7ae138f4/INSTALL-CPANEL.sh --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-e4a0d210/INSTALL-CPANEL.sh --accept-uncertified-providers
 ```
 1. Ελέγξτε τις διαδρομές που εμφανίζονται (`/home/corali/apps/corali-pms`, `/home/corali/apps/corali-booking`) και πληκτρολογήστε `INSTALL`.
 2. Στο τέλος πρέπει να δείτε `INSTALLATION COMPLETE — v206`.
