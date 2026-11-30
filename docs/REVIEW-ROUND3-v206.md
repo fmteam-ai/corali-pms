@@ -84,3 +84,14 @@ PostgreSQL 10: script SQL judged PG10-compatible (high confidence, by reading); 
 | Rehearsal: second signal cut cleanup; ::1 takeover; no timeouts on runtime.env read and pg_dump; other extensions / database comment | signals ignored in cleanup; 127.0.0.1 only; timeouts; clear refusal / filtered entry; orphan SysV IPC of deleted temp users removed |
 | Docs: rollback health check likely blocked by ModSecurity; post-install checks differed; stale TV-pilot doc; exit-5 wording; PATH; disk; Greek | `--confirm-in-browser` by default; one checklist; doc marked superseded; consistent wording; notes added |
 | Package: duplicate public/public | removed |
+
+# Round 7 — package 743a2a6f (WITHDRAWN): findings and fixes
+
+| Finding | Fix |
+|---|---|
+| `iconv` buffers all input: a user step could make a root reader eat memory; output not streamed | perl filter: streaming, 4 KB per line, 4 MB in all, valid UTF-8 only, C0/C1/DEL and invisible direction/zero-width characters removed (all three scripts) |
+| ROLLBACK could be blocked by a ptrace'd user process holding its pipe | ROLLBACK runs user steps like INSTALL: FIFOs, bounded readers, time limit, session kill |
+| Steps started in a subshell not covered when root stops | all recorded sessions killed and every root job waited for before the undo |
+| Rehearsal: leftover cleanup aborted under set -e after a hard kill (copy and password file left) | cleanup can no longer abort; SIGKILL + `--cleanup` tested (user, processes, copy, password file, shared memory) |
+| Rehearsal: PG10 tools need an enterable working folder; root's environment passed to the user's `cat` | `cd /`; `env -i` (also in the documented copy command); QUIT/PIPE trapped |
+| Docs: test-env drill (already v206 there, test backup folder), browser confirmation wording, rollback outcomes, typing ROLLBACK, exit code display, disk | rewritten |
