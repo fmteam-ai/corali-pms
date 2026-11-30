@@ -165,7 +165,7 @@
 | | |
 |---|---|
 | **Πακέτο** | `corali-pms-cpanel-v206-root.tar.gz` |
-| **SHA-256** | `139ed7df4f6f806717ebe7f2fa137b57ea4230cdff0abbf05743777fe3677a1e` |
+| **SHA-256** | `84dc95fbfced43f2babddcee4fb36fe9c39ce1ede09ea75a27622eb6c0cdcaf3` |
 | Commit κώδικα | `2b4291a` |
 | Περιεχόμενο (content hash) | `b1add72bb3ccff61258d296495b716a0d7af10d8a2da47b4f4be19bcc674dfac` |
 | Release QA | **PASS 23/23** (F01–F23), 30/11/2026 15:00, πάνω σε προσωρινή PostgreSQL 16 |
@@ -173,13 +173,13 @@
 | Installer και rollback (sandbox, ίδιο πακέτο) | PASS: όλα τα σενάρια (βλ. παρακάτω) |
 | Πρόβα αναβάθμισης από **το ίδιο αρχείο** | **16/16 PASS** (PG16) |
 | `RELEASE HASH OK` | αρχείο = .sha256 = αναφορά QA = web installer |
-| Φύλαξη | `release-artifacts/v206-139ed7df/`: πακέτο, .sha256, QA evidence, build log. Στον server κρατά ο installer το manifest και το backup της βάσης. |
+| Φύλαξη | `release-artifacts/v206-84dc95fb/`: πακέτο, .sha256, QA evidence, build log. Στον server κρατά ο installer το manifest και το backup της βάσης. |
 
 **Πρόβα από το τελικό αρχείο (μέσα στο package-cpanel):**
 
 | # | Έλεγχος | Αποτέλεσμα |
 |---|---|---|
-| 1 | Πρόβα από το ακριβές αρχείο (`--expect-sha256 139ed7df…`) | PASS |
+| 1 | Πρόβα από το ακριβές αρχείο (`--expect-sha256 84dc95fb…`) | PASS |
 | 2 | Η παραγωγή διαβάζεται από τον χρήστη της εφαρμογής, read-only | PASS |
 | 3 | 0 διπλότυποι έλεγχοι CHECK μετά τη μετάβαση | PASS |
 | 4 | Η HORIZON 112 σημειώνεται LEGACY + UNLOCKED | PASS |
@@ -203,7 +203,7 @@
 - επιτυχία: επιβεβαιωμένη με health, το τρέχον runtime.env κρατήθηκε, PASS.
 
 **Τι μένει NOT VERIFIED (γίνεται στον server, μόνο με την έγκρισή σας):**
-1. Πρόβα σε αντίγραφο της παραγωγής (PostgreSQL **10.23**) με αυτό ακριβώς το αρχείο: `rehearse-upgrade.sh --expect-sha256 139ed7df…`.
+1. Πρόβα σε αντίγραφο της παραγωγής (PostgreSQL **10.23**) με αυτό ακριβώς το αρχείο: `rehearse-upgrade.sh --expect-sha256 84dc95fb…`.
 2. Άσκηση επαναφοράς στο περιβάλλον δοκιμών με αυτό ακριβώς το αρχείο.
 3. Εξωτερικοί πάροχοι σε sandbox (Stripe, Viva, Channex, WhatsApp): δεν υπάρχουν κλειδιά δοκιμής. Ο κώδικάς τους δεν άλλαξε.
 
