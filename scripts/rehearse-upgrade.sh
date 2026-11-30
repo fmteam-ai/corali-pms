@@ -13,10 +13,11 @@
 #     Every value read from production is checked before use (numbers are numbers) and never evaluated by the shell.
 #     At the end the script proves the production schema and runtime.env did not change. Nothing is created there.
 #   • The copy lives in a PRIVATE, throw-away PostgreSQL cluster of the SAME major version as production, started for
-#     this run only, owned by the application's OS user (never root), on a socket in its own folder (no TCP), as in
-#     production: the data owned by a NOLOGIN owner role, the migration run by a login that is a member of it (not a
-#     superuser). Everything of the application user runs without a terminal (setsid) and a clean environment; files
-#     in its folders are written BY that user. root never connects to the copy.
+#     this run only, owned by a throw-away system user corali_rh… (never root, never the cPanel account), in
+#     /home/.corali-rehearsal-…, on a socket only (no TCP); as in production, the data belongs to a NOLOGIN owner role
+#     and the migration and all comparisons run as a login that is a member of it (not a superuser). Everything of that
+#     user runs without a terminal (setsid), with a clean environment, output filtered; its files are written BY it; it
+#     is deleted at the end with all its processes. root never connects to the copy.
 #   • Before anything runs: the release folder and every parent are root's and not writable by others; every file is
 #     the QA-tested one and nothing is added (RELEASE-EVIDENCE.json, --strict-release); the evidence is the one inside
 #     the archive; the archive is the expected one (--expect-sha256, required).
@@ -57,18 +58,30 @@ num() { [[ "$2" =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "unexpected value for $1 fr
 # direction/zero-width characters, streamed line by line, at most 4 KB per line and 4 MB in all.
 CLEAN_PL='use strict; use warnings; use Encode ();
 binmode STDIN; binmode STDOUT; $| = 1;
-my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
-sub out { my $l = shift; return if $cut;
-  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+my ($buf, $in, $out, $cut, $MAXL, $MAXT) = ("", 0, 0, 0, 4096, 4 * 1048576);
+my $root = $ENV{CLEAN_ROOT} || 0;
+sub alive { return 1 unless $root; return kill(0, $root) ? 1 : 0; }
+sub out { my $l = shift; return if $cut || !alive();
   my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
-  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
-  print Encode::encode("UTF-8", $s); }
-while (sysread(STDIN, my $chunk, 65536)) {
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{ad}\x{61c}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{e0000}-\x{e007f}]//g;
+  my $b = Encode::encode("UTF-8", $s);
+  if (($out += length $b) > $MAXT) { $cut = 1; print "[output cut]\n"; return; }
+  print $b; }
+my $rin = ""; vec($rin, fileno(STDIN), 1) = 1;
+while (1) {
+  my $n = select(my $r = $rin, undef, undef, 1);
+  if (!alive()) { exit 0; }
+  next if $n <= 0;
+  my $got = sysread(STDIN, my $chunk, 65536);
+  last unless $got;
+  next if $cut;
+  $in += $got; if ($in > 4 * $MAXT) { $cut = 1; print "[output cut]\n"; next; }
   $buf .= $chunk;
   while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
   if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
 }
 out("$buf\n") if length $buf;'
+export CLEAN_ROOT=$$   # the filters stop (print nothing more) once this script has ended
 clean() { perl -e "$CLEAN_PL"; }
 command -v perl >/dev/null 2>&1 || { echo "perl is required" >&2; exit 2; }
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
@@ -130,7 +143,7 @@ as_user() { setsid -w runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):
 as_user_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 "$@" 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; }
 user_write() { as_user_in sh -c 'umask 077; cat >"$1"' _ "$1"; }   # PATH < FILE: written by the throw-away user
 # Long steps run in the background and are waited for, so Ctrl-C / SIGTERM interrupts them at once.
-run() { "$@" <&0 & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
+run() { "$@" <&0 9>&- & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
 stop_child() { [[ -z "$child" ]] || { pkill -TERM -P "$child" 2>/dev/null; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || true; child=""; }; }
 drop_user() { ( set +e; _drop_user "$@" ); return 0; }   # never stops the script (also when nothing is left to kill)
 _drop_user() {  # USER — kill every process of the throw-away user (atomically: kill -1 as that user), remove what it left
@@ -175,7 +188,7 @@ chmod 700 "$work"
 cluster_started=0
 cleanup() {
   set +e
-  trap '' INT TERM HUP   # a second Ctrl-C does not cut the cleanup short
+  trap '' INT TERM HUP QUIT   # a second Ctrl-C does not cut the cleanup short
   stop_child
   if [[ "$cluster_started" == 1 ]]; then as_user "$pg_bin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1; fi
   [[ -z "$run_user" ]] || drop_user "$run_user"
@@ -208,7 +221,7 @@ prod_env_sha="$(sha256sum "$work/runtime.env" | cut -d' ' -f1)"
 ' "$work" <"$work/runtime.env" || fail "could not read DATABASE_URL from $prod_env"
 { read -r prod_host; read -r prod_port; read -r prod_db; read -r prod_user; read -r owner; } <"$work/prod"
 # Production clients: UTF-8, their messages (which can quote names the login chose) filtered like everything else.
-prod() { PGPASSFILE="$work/pgpass" PGCLIENTENCODING=UTF8 PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,pg_temp -c lock_timeout=10s" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db" 2> >(exec 1>&2 9>&-; clean); }
+prod() { PGPASSFILE="$work/pgpass" PGCLIENTENCODING=UTF8 PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,pg_temp -c lock_timeout=10s" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db" 9>&- 2> >(exec 1>&2 9>&-; clean); }
 prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@" </dev/null; }
 [[ "$(prod_psql -At -c 'SHOW default_transaction_read_only')" == on ]] || fail "production session is not read-only"
 [[ "$(prod_psql -At -c 'SHOW search_path' | tr -d ' ')" == "pg_catalog,pg_temp" ]] || fail "production session search_path could not be fixed"

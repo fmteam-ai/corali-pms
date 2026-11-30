@@ -85,7 +85,9 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-5
 2. Στο τέλος πρέπει να δείτε `INSTALLATION COMPLETE — v206`.
 3. **Κρατήστε την εντολή rollback που τυπώνεται** (`/var/lib/corali-rollback/...`).
 
-**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και μου στέλνετε το μήνυμα. Αν τυπωθούν πολλές γραμμές, ισχύει η **τελευταία**.
+**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` με κωδικό εξόδου `0` (`echo $?`) → σταματάτε και μου στέλνετε το μήνυμα. Αν τυπωθούν πολλές γραμμές που αρχίζουν με `INSTALLATION`, ισχύει η **τελευταία από αυτές**.
+
+**Πληκτρολόγηση:** τα `INSTALL`, `ROLLBACK` και `OK` γράφονται με **λατινικούς κεφαλαίους** (αγγλικό πληκτρολόγιο). Τα ελληνικά «ΟΚ» δεν γίνονται δεκτά.
 
 Χώρος: η εγκατάσταση χρειάζεται στο `/home` περίπου 500 MB ελεύθερα + το backup της βάσης (ελέγχεται πριν από οτιδήποτε).
 - `INSTALLATION STOPPED: …` ή `INSTALLATION FAILED before anything was switched`: τίποτα δεν άγγιξε τις εφαρμογές.
@@ -139,7 +141,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 | `… nothing of it is left to undo …` (0) | Το manifest είναι μιας εγκατάστασης που δεν ολοκληρώθηκε: δεν υπάρχει τίποτα να αναιρεθεί. |
 | 4 «RECOVERED» | Μια προηγούμενη επαναφορά ή εγκατάσταση είχε διακοπεί. Επανήλθε το αρχικό ζευγάρι και επιβεβαιώθηκε. |
 | 6 «RECOVERED ON DISK» | Όπως το 4, αλλά το `/api/health` δεν το επιβεβαίωσε: ελέγξτε τις σελίδες από browser. |
-| 5 «UNDO INCOMPLETE» | Κάποιος φάκελος εμποδίζει. Το journal κρατήθηκε στο `/var/lib/corali-rollback`. **Μη μετακινήσετε φακέλους με το χέρι**: στείλτε μου το μήνυμα. |
+| 5 («UNDO INCOMPLETE», «RECOVERY INCOMPLETE», «PAIR DIFFERS») | Κάποιος φάκελος εμποδίζει. Το journal κρατήθηκε στο `/var/lib/corali-rollback`. **Μη μετακινήσετε φακέλους με το χέρι**: στείλτε μου το μήνυμα. |
 
 - Το τρέχον `runtime.env` (κωδικοί) κρατιέται.
 - **Η βάση δεν αλλάζει.** Οι αλλαγές της v206 είναι μόνο προσθήκες, και ο κώδικας v204 έχει δοκιμαστεί σε αυτές. Καμία κράτηση δεν χάνεται.
@@ -154,7 +156,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
      export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-55c27a3b/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
      ```
   2. η εντολή rollback που τύπωσε (με `--confirm-in-browser`), `ROLLBACK`, και `OK` όταν τα `https://pms-test.hotelcorali.gr/api/health` και `https://booking-test.hotelcorali.gr/api/health` δείχνουν `"ok":true` → `ROLLBACK VERIFIED`·
-  3. επανεγκατάσταση.
+  3. επανεγκατάσταση: ξανά η εντολή του βήματος 1 → `INSTALLATION COMPLETE — v206`.
 
 ## 7. Κίνδυνοι που μένουν
 1. **PostgreSQL 10.23:** η τελική απόδειξη είναι το A. Η PG10 είναι εκτός υποστήριξης από το 2022 · συνιστάται αναβάθμισή της, ως ξεχωριστό έργο.

@@ -159,6 +159,9 @@ rm -f "$release/scripts/planted.mjs"
 chmod o+w "$sandbox"
 expect_refused "a parent folder writable by others is refused" "every folder above it" -- --skip-db-backup
 chmod 755 "$sandbox"
+touch "$pms/root-owned-file"
+expect_refused "a root-owned file in the live applications is refused before anything (a rollback would refuse it later)" "not owned by $u (a rollback would refuse it later)" -- --skip-db-backup
+rm -f "$pms/root-owned-file"
 chmod o+w "$release/scripts/smoke-runtime.sh"
 expect_refused "a release file writable by others is refused" "writable by others" -- --skip-db-backup
 chmod o-w "$release/scripts/smoke-runtime.sh"

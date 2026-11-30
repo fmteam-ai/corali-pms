@@ -131,18 +131,30 @@ APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
 # no invisible direction/zero-width characters, streamed line by line, at most 4 KB per line and 4 MB in all.
 CLEAN_PL='use strict; use warnings; use Encode ();
 binmode STDIN; binmode STDOUT; $| = 1;
-my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
-sub out { my $l = shift; return if $cut;
-  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+my ($buf, $in, $out, $cut, $MAXL, $MAXT) = ("", 0, 0, 0, 4096, 4 * 1048576);
+my $root = $ENV{CLEAN_ROOT} || 0;
+sub alive { return 1 unless $root; return kill(0, $root) ? 1 : 0; }
+sub out { my $l = shift; return if $cut || !alive();
   my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
-  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
-  print Encode::encode("UTF-8", $s); }
-while (sysread(STDIN, my $chunk, 65536)) {
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{ad}\x{61c}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{e0000}-\x{e007f}]//g;
+  my $b = Encode::encode("UTF-8", $s);
+  if (($out += length $b) > $MAXT) { $cut = 1; print "[output cut]\n"; return; }
+  print $b; }
+my $rin = ""; vec($rin, fileno(STDIN), 1) = 1;
+while (1) {
+  my $n = select(my $r = $rin, undef, undef, 1);
+  if (!alive()) { exit 0; }
+  next if $n <= 0;
+  my $got = sysread(STDIN, my $chunk, 65536);
+  last unless $got;
+  next if $cut;
+  $in += $got; if ($in > 4 * $MAXT) { $cut = 1; print "[output cut]\n"; next; }
   $buf .= $chunk;
   while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
   if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
 }
 out("$buf\n") if length $buf;'
+export CLEAN_ROOT=$$   # the filters stop (print nothing more) once this script has ended
 clean() { perl -e "$CLEAN_PL"; }
 command -v perl >/dev/null 2>&1 || { echo "perl is required" >&2; exit 2; }
 find /run -maxdepth 1 -name 'corali-install.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
@@ -188,8 +200,11 @@ stop_step() {
   # Steps started from a subshell (a pipeline, «$(…)»), or in the instant before their PID was known: their sessions are
   # recorded too — killed, then every remaining job of root is waited for (a rename in flight has then ended).
   for f in "$run_tmp"/s.*; do [[ -s "$f" ]] && pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$f" | head -c 10)" 2>/dev/null; done
-  pkill -KILL -P $$ -x perl 2>/dev/null
-  wait 2>/dev/null
+  local j t
+  for j in $(jobs -p); do   # bounded: a job that does not end within 10 s is killed
+    for t in $(seq 100); do kill -0 "$j" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$j" 2>/dev/null; wait "$j" 2>/dev/null
+  done
   return 0
 }
 version_of() { APP_T=30 as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
@@ -198,6 +213,10 @@ as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pm
 as_app test -s "$booking_root/app.js" || fail "Active booking application not found: $booking_root"
 as_app test -s "$pms_root/runtime.env" || fail "PMS runtime.env is missing or empty"
 as_app test -s "$booking_root/runtime.env" || fail "Booking runtime.env is missing or empty"
+# Every file of the live applications must be the user's: they become the backups, and the rollback refuses a backup
+# with a file of another owner (checked now, not discovered when a rollback is needed).
+foreign="$(timeout 300 find "$pms_root" "$booking_root" -xdev ! -user "$app_user" -print -quit 2>/dev/null || true)"
+[[ -z "$foreign" ]] || fail "A file of the live applications is not owned by $app_user (a rollback would refuse it later) — nothing was changed; send this message: $(printf '%s' "$foreign" | clean | head -c 300)"
 # PMS_DOCUMENT_KEY must be the same in both (read as the user; only compared, never printed).
 key_of() { APP_T=30 as_app awk '{ sub(/\r$/, "") } /^[[:space:]]*PMS_DOCUMENT_KEY=/ { sub(/^[[:space:]]*PMS_DOCUMENT_KEY=/, ""); print; exit }' "$1/runtime.env" | sha256sum | cut -c1-64; }
 empty_hash="$(printf '' | sha256sum | cut -c1-64)"
@@ -308,8 +327,8 @@ EOF
 on_exit() {
   local status=$?
   set +e   # the undo must run to the end even if the terminal is gone (writes then fail)
-  trap - EXIT INT TERM HUP
-  trap '' INT TERM HUP PIPE   # nothing interrupts the undo
+  trap - EXIT INT TERM HUP QUIT
+  trap '' INT TERM HUP QUIT PIPE   # nothing interrupts the undo
   [[ -z "${pause_pid:-}" ]] || kill "$pause_pid" 2>/dev/null
   stop_step
   if [[ "$finished" != 1 ]]; then
@@ -429,7 +448,7 @@ as_app bash "$pms_root/scripts/verify-package.sh" "$pms_root" installed
 as_app bash "$booking_root/scripts/verify-package.sh" "$booking_root" installed
 [[ "$(version_of "$pms_root")" == "$VERSION" && "$(version_of "$booking_root")" == "$VERSION" ]] || fail "The active pair does not report $VERSION"
 
-trap '' INT TERM HUP   # the end: recorded as installed, nothing to undo any more
+trap '' INT TERM HUP QUIT   # the end: recorded as installed, nothing to undo any more
 finished=1
 write_manifest installed
 rm -f -- "$journal"

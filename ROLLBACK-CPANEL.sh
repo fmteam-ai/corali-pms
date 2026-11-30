@@ -67,24 +67,48 @@ command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && comma
 # waiting. Root waits only for the step itself, in the background, so signals reach root at once.
 CLEAN_PL='use strict; use warnings; use Encode ();
 binmode STDIN; binmode STDOUT; $| = 1;
-my ($buf, $total, $cut, $MAXL, $MAXT) = ("", 0, 0, 4096, 4 * 1048576);
-sub out { my $l = shift; return if $cut;
-  if (($total += length $l) > $MAXT) { $cut = 1; print "[… output cut]\n"; return; }
+my ($buf, $in, $out, $cut, $MAXL, $MAXT) = ("", 0, 0, 0, 4096, 4 * 1048576);
+my $root = $ENV{CLEAN_ROOT} || 0;
+sub alive { return 1 unless $root; return kill(0, $root) ? 1 : 0; }
+sub out { my $l = shift; return if $cut || !alive();
   my $s = Encode::decode("UTF-8", $l, Encode::FB_DEFAULT);
-  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}\x{feff}]//g;
-  print Encode::encode("UTF-8", $s); }
-while (sysread(STDIN, my $chunk, 65536)) {
+  $s =~ s/[\x00-\x08\x0b-\x1e\x7f-\x9f\x{ad}\x{61c}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{e0000}-\x{e007f}]//g;
+  my $b = Encode::encode("UTF-8", $s);
+  if (($out += length $b) > $MAXT) { $cut = 1; print "[output cut]\n"; return; }
+  print $b; }
+my $rin = ""; vec($rin, fileno(STDIN), 1) = 1;
+while (1) {
+  my $n = select(my $r = $rin, undef, undef, 1);
+  if (!alive()) { exit 0; }
+  next if $n <= 0;
+  my $got = sysread(STDIN, my $chunk, 65536);
+  last unless $got;
+  next if $cut;
+  $in += $got; if ($in > 4 * $MAXT) { $cut = 1; print "[output cut]\n"; next; }
   $buf .= $chunk;
   while ($buf =~ s/\A([^\n]*\n)//) { out($1) }
   if (length $buf > $MAXL) { out(substr($buf, 0, $MAXL) . "\n"); $buf = ""; }
 }
 out("$buf\n") if length $buf;'
+export CLEAN_ROOT=$$   # the filters stop (print nothing more) once this script has ended
 clean() { perl -e "$CLEAN_PL"; }
 command -v perl >/dev/null 2>&1 || fail "perl is required"
 find /run -maxdepth 1 -name 'corali-rollback.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
 run_tmp="$(mktemp -d /run/corali-rollback.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
 trap 'rm -rf -- "$run_tmp"' EXIT
-app_n=0
+app_n=0 rb_pid="" rb_sid=""
+# A step still running when root stops: stopped and waited for before the undo looks at the folders (a rename in
+# flight has then either happened or not); every recorded session of the user is killed; root's jobs end (bounded).
+rb_stop() {
+  local f j t
+  [[ -z "$rb_pid" ]] || { kill -TERM "$rb_pid" 2>/dev/null; wait "$rb_pid" 2>/dev/null; rb_pid=""; }
+  for f in "$run_tmp"/s.*; do [[ -s "$f" ]] && pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$f" | head -c 10)" 2>/dev/null; done
+  for j in $(jobs -p); do
+    for t in $(seq 100); do kill -0 "$j" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$j" 2>/dev/null; wait "$j" 2>/dev/null
+  done
+  return 0
+}
 as_app() {
   local rc=0 fo fe sid r rd=() p
   app_n=$((app_n + 1)); fo="$run_tmp/o.$app_n.$BASHPID"; fe="$run_tmp/e.$app_n.$BASHPID"; sid="$run_tmp/s.$app_n.$BASHPID"
@@ -92,7 +116,7 @@ as_app() {
   perl -e "$CLEAN_PL" <"$fo" 8>&- & rd=($!)
   perl -e "$CLEAN_PL" <"$fe" >&2 8>&- & rd+=($!)
   timeout -k 5 600 setsid -w sh -c 'echo $$ >"$0"; shift; exec "$@"' "$sid" - runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null >"$fo" 2>"$fe" 8>&- &
-  p=$!; wait "$p" || rc=$?
+  p=$!; rb_pid=$p rb_sid=$sid; wait "$p" || rc=$?; rb_pid=""
   [[ ! -s "$sid" ]] || pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$sid" | head -c 10)" 2>/dev/null || true
   for r in "${rd[@]}"; do
     for _ in $(seq 50); do kill -0 "$r" 2>/dev/null || break; sleep 0.1; done
@@ -281,7 +305,7 @@ for d in "$pms_root" "$booking_root"; do [[ -d "$d" ]] || fail "current applicat
 for d in "$pms_backup" "$booking_backup"; do
   [[ -d "$d" ]] || fail "backup missing: $d"
   for f in app.js server.js DEPLOY_VERSION.txt runtime.env; do as_app test -s "$d/$f" -a ! -L "$d/$f" || fail "backup incomplete: $d/$f"; done
-  foreign="$(find "$d" -xdev ! -user "$app_user" -print -quit 2>/dev/null || true)"
+  foreign="$(timeout 300 find "$d" -xdev ! -user "$app_user" -print -quit 2>/dev/null || true)"
   [[ -z "$foreign" ]] || fail "backup has a file not owned by $app_user (fix it first): $(printf '%s' "$foreign" | clean | head -c 300)"
 done
 target="$(version_of "$pms_backup")"
@@ -312,13 +336,19 @@ jmv() { printf 'start\t%s\t%s\n' "$1" "$2" >>"$journal"; sync "$journal" 2>/dev/
 undo_and_report() {
   local rc=$?
   set +e   # the undo must run to the end even if the terminal is gone
-  trap - EXIT INT TERM HUP
-  trap '' INT TERM HUP PIPE   # nothing interrupts the undo
+  trap - EXIT INT TERM HUP QUIT
+  trap '' INT TERM HUP QUIT PIPE   # nothing interrupts the undo
+  rb_stop
   (( rc != 0 )) || rc=1
   echo >&2
   echo "Rollback step failed (exit $rc). Restoring the pair that was live before..." >&2
   if ! undo_journal >&2; then
     echo "ROLLBACK FAILED AND THE UNDO IS INCOMPLETE — run this script again with the same manifest; if it says UNDO INCOMPLETE again, do not move folders by hand: send the output." >&2
+    rm -rf -- "$run_tmp"; exit 5
+  fi
+  now_pms="$(version_of "$pms_root")"; now_booking="$(version_of "$booking_root")"
+  if [[ -z "$now_pms" || "$now_pms" != "$now_booking" ]]; then
+    echo "ROLLBACK FAILED AND THE PAIR DIFFERS — PMS «$now_pms», Booking «$now_booking»: do not move folders by hand; send this output." >&2
     rm -rf -- "$run_tmp"; exit 5
   fi
   fix_perms "$pms_root" >/dev/null 2>&1 || true
@@ -360,7 +390,7 @@ echo "Waiting for PMS and Booking to answer with $target (up to ${health_timeout
 inject verify
 verify_pair "$target" || { echo "Health check: PMS or Booking did not answer ok with $target" >&2; false; }
 
-trap '' INT TERM HUP   # the end: the rollback is verified; only bookkeeping is left
+trap '' INT TERM HUP QUIT   # the end: the rollback is verified; only bookkeeping is left
 rm -f "$journal"
 trap - EXIT
 rm -rf -- "$run_tmp"
