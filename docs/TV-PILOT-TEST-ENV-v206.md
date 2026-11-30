@@ -214,3 +214,11 @@ The evidence goes into the final QA report, with the production-readiness verdic
 
 - **Clean installation of the test environment:** `tests/install-test-env.integration.sh`, using the real release archive and a real PostgreSQL with separate «production» and «test» databases and users. Report: `docs/qa/TEST-ENV-INSTALL-REPORT-v206.md`.
 - **Restore logic:** `LinkHistoryTest` (JVM). The on-device restoration drill is the first step of Part B.
+
+### 30/11/2026: bell notifications for the action list (build d1d98f9d…, installed 08:13 UTC)
+- Health: pms-test v206.
+- The automation cron stays off in the test env, so `runActionNotifications` was run by hand with the test `runtime.env` (it only touches `pms_action_alerts` and `pms_notifications`).
+  - Run 1: `{ told: 2, resolved: 0, failed: [] }`. The bell showed «🟠 TV 113: αποσυνδέθηκε από το PMS · τελευταία επαφή 09:22» and «🟠 TV T999: … 20:36» at 10:14 (TV 113 is back on production since B6; T999 is the stray test screen). The same items appear in «Ενέργειες σήμερα».
+  - Run 2, unchanged: `{ told: 0, resolved: 0, failed: [] }`, so there was no duplicate.
+  - T999 screen deactivated in the test DB only (`UPDATE 1`). Run 3: `{ told: 0, resolved: 1, failed: [] }`.
+- Not exercised live: the «unlocked menu» notification, because it would need TV 113 re-pointed to the test PMS (a TV setting change). It is covered by tests/action-center.test.ts.
