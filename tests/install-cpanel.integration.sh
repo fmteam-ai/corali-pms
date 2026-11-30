@@ -72,6 +72,7 @@ EOF
 for app in "$pms" "$booking"; do
   printf 'old application\n' >"$app/app.js"
   printf 'old server\n' >"$app/server.js"
+  mkdir -p "$app/scripts" && cp "$release/scripts/fix-cpanel-permissions.sh" "$app/scripts/"
   cat >"$app/runtime.env" <<'EOF'
 NODE_ENV=production
 DATABASE_URL=postgresql://test:test@127.0.0.1:5432/test
