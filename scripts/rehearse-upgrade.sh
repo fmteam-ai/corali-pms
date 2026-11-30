@@ -52,7 +52,7 @@ done
 fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
 num() { [[ "$2" =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "unexpected value for $1 from the database"; }
-clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }   # no terminal control characters from database text
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }   # valid UTF-8 only, no terminal control characters (C0, C1) from database or user text
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 NODE="$(readlink -f "$(command -v node)")" || fail "node not found (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
 
@@ -140,6 +140,10 @@ remove_leftovers() {  # of an earlier run that was killed (SIGKILL, power loss)
     rm -rf -- "$old"   # its owner is deleted and has no process left; rm never follows links
   done
   for old in /root/corali-rehearsal.*; do [[ -d "$old" && ! -L "$old" ]] && rm -rf -- "$old"; done
+  # Shared memory of a temporary user deleted earlier: owner without a passwd entry (system range), nothing attached.
+  ipcs -m 2>/dev/null | awk '$3 ~ /^[0-9]+$/ && $3 < 1000 && $6 == 0 {print $2 " " $3}' | while read -r id owner; do
+    getent passwd "$owner" >/dev/null || ipcrm -m "$id" 2>/dev/null
+  done
   return 0
 }
 remove_leftovers
@@ -151,6 +155,7 @@ chmod 700 "$work"
 cluster_started=0
 cleanup() {
   set +e
+  trap '' INT TERM HUP   # a second Ctrl-C does not cut the cleanup short
   stop_child
   if [[ "$cluster_started" == 1 ]]; then as_user "$pg_bin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1; fi
   [[ -z "$run_user" ]] || drop_user "$run_user"
@@ -161,7 +166,7 @@ trap cleanup EXIT
 trap 'echo "Interrupted — cleaning up" >&2; exit 130' INT TERM HUP
 
 # runtime.env is the cPanel user's file: read ONCE, BY that user, into root's work folder; parsed by root as data.
-setsid runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 >"$work/runtime.env" || fail "could not read $prod_env as $app_user"
+timeout -k 2 10 setsid -w runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 >"$work/runtime.env" || fail "could not read $prod_env as $app_user"
 prod_env_sha="$(sha256sum "$work/runtime.env" | cut -d' ' -f1)"
 "$NODE" -e '
   const fs = require("fs"); const env = {};
@@ -177,11 +182,13 @@ prod_env_sha="$(sha256sum "$work/runtime.env" | cut -d' ' -f1)"
   const want = process.env.CORALI_REHEARSAL_PG_PORT || "5432";
   if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host) || port !== want) { console.error(`DATABASE_URL must point to the local PostgreSQL (localhost:${want}), not ${host}:${port}`); process.exit(1); }
   const esc = (s) => s.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
-  fs.writeFileSync(process.argv[1] + "/pgpass", `${esc(host)}:${port}:${esc(db)}:${esc(user)}:${esc(dec(u.password))}\n`, { mode: 0o600 });
-  fs.writeFileSync(process.argv[1] + "/prod", [host, port, db, user, owner].join("\n") + "\n", { mode: 0o600 });
+  const hostIp = "127.0.0.1";   // IPv4 loopback: never ::1, which another local account could take over
+  fs.writeFileSync(process.argv[1] + "/pgpass", `${hostIp}:${port}:${esc(db)}:${esc(user)}:${esc(dec(u.password))}\n`, { mode: 0o600 });
+  fs.writeFileSync(process.argv[1] + "/prod", [hostIp, port, db, user, owner].join("\n") + "\n", { mode: 0o600 });
 ' "$work" <"$work/runtime.env" || fail "could not read DATABASE_URL from $prod_env"
 { read -r prod_host; read -r prod_port; read -r prod_db; read -r prod_user; read -r owner; } <"$work/prod"
-prod() { PGPASSFILE="$work/pgpass" PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,pg_temp -c lock_timeout=10s" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db"; }
+# Production clients: UTF-8, their messages (which can quote names the login chose) filtered like everything else.
+prod() { PGPASSFILE="$work/pgpass" PGCLIENTENCODING=UTF8 PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,pg_temp -c lock_timeout=10s" "$@" -h "$prod_host" -p "$prod_port" -U "$prod_user" -d "$prod_db" 2> >(exec 1>&2 9>&-; clean); }
 prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@" </dev/null; }
 [[ "$(prod_psql -At -c 'SHOW default_transaction_read_only')" == on ]] || fail "production session is not read-only"
 [[ "$(prod_psql -At -c 'SHOW search_path' | tr -d ' ')" == "pg_catalog,pg_temp" ]] || fail "production session search_path could not be fixed"
@@ -254,7 +261,7 @@ prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-before.txt" || fail "could not 
 [[ -s "$work/prod-shape-before.txt" ]] || fail "empty production schema description"
 
 echo "[1/5] Copy of production (pg_dump → private PostgreSQL $prod_major cluster)..."
-limited_dump() { ulimit -f $(( db_bytes * 3 / 1024 + 1048576 )); prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges --lock-wait-timeout=30s -f "$work/prod.dump" </dev/null; }   # never larger than the database it claims
+limited_dump() { ulimit -f $(( db_bytes * 3 / 1024 + 1048576 )); prod timeout -k 10 7200 "$pg_bin/pg_dump" -Fc --no-owner --no-privileges --lock-wait-timeout=30s -f "$work/prod.dump" </dev/null; }   # never larger than the database it claims
 run limited_dump || fail "pg_dump of production failed (see above)"
 nologin="$(command -v nologin || echo /bin/false)"
 run_user="corali_rh$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
@@ -297,7 +304,10 @@ done
 # Restored by the non-superuser login «app» as the owner role, like production. Entries only a superuser may restore
 # and that the application never needs are left out (PostgreSQL 10's pg_dump writes the plpgsql extension and its
 # comment, and the comment on schema public).
-run as_user sh -c '"$1" -l "$2" | grep -v -E "( EXTENSION |COMMENT - EXTENSION |COMMENT - SCHEMA public)" >"$3"' _ "$pg_bin/pg_restore" "$scratch/prod.dump" "$scratch/restore.list" || fail "could not list the dump"
+run as_user sh -c '"$1" -l "$2" >"$3.all"' _ "$pg_bin/pg_restore" "$scratch/prod.dump" "$scratch/restore.list" || fail "could not list the dump"
+other_ext="$(as_user sh -c 'grep -E " EXTENSION " "$1.all" | grep -v -E " plpgsql( |$)" | head -3' _ "$scratch/restore.list" | cut -c1-120)"
+[[ -z "$other_ext" ]] || fail "production uses a PostgreSQL extension other than plpgsql (not expected by the application): $other_ext"
+run as_user sh -c 'grep -v -E "( EXTENSION |COMMENT - EXTENSION |COMMENT - SCHEMA public|COMMENT - DATABASE )" "$1.all" >"$1"' _ "$scratch/restore.list" || fail "could not filter the dump list"
 SQ_USER=app run as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges --role=app_owner -L "$scratch/restore.list" -d "$REHEARSAL" "$scratch/prod.dump" || fail "pg_restore into the private cluster failed"
 # Casts, operators and base types of its own in production: none are expected (the application defines none) and the
 # value comparison must use only the built-in ones.
@@ -442,7 +452,7 @@ echo "[5/5] Production unchanged..."
 prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-after.txt" || fail "could not read the production schema"
 cmp -s "$work/prod-shape-before.txt" "$work/prod-shape-after.txt" || fail "production schema changed during the rehearsal"
 [[ "$(prod_psql -At -c "SELECT count(*) FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace")" == "$prod_counts_before" ]] || fail "production tables changed during the rehearsal"
-[[ "$(setsid runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 | sha256sum | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
+[[ "$(timeout -k 2 10 setsid -w runuser -u "$app_user" -- cat -- "$prod_env" </dev/null 9>&- 2>/dev/null | head -c 65536 | sha256sum | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
 echo "      OK — production schema identical ($(wc -l <"$work/prod-shape-after.txt") objects), runtime.env identical; the private cluster and the dump are removed now."
 echo
 echo "UPGRADE REHEARSAL PASS — $version ($artifact_sha) over a copy of «$prod_db» (PostgreSQL $prod_version)"

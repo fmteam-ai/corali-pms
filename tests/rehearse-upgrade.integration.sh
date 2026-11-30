@@ -151,6 +151,15 @@ cp -p "$box/env.bak" "$prod_env"
 set +e; bash "$rel/scripts/rehearse-upgrade.sh" --cleanup >"$box/r8.log" 2>&1; rc=$?; set -e
 [[ "$rc" == 0 ]] && grep -q "Leftovers of earlier rehearsals: removed" "$box/r8.log" && untouched && ok "--cleanup removes leftovers only" || ko "--cleanup (rc=$rc)"
 
+# 2b''. A table name with terminal escape sequences that makes pg_dump fail (FORCE ROW LEVEL SECURITY): the messages
+#      quoting it reach root's terminal without any control character.
+PGOPTIONS="-c role=corali_owner" psql -X -q -v ON_ERROR_STOP=1 -d corali_pms -c "CREATE TABLE public.\"zz$(printf '\033')]0;PWNED$(printf '\007')$(printf '\033')[8m\"(x int)" \
+  -c "ALTER TABLE public.\"zz$(printf '\033')]0;PWNED$(printf '\007')$(printf '\033')[8m\" ENABLE ROW LEVEL SECURITY" -c "ALTER TABLE public.\"zz$(printf '\033')]0;PWNED$(printf '\007')$(printf '\033')[8m\" FORCE ROW LEVEL SECURITY" >/dev/null
+set +e; rehearse >"$box/r9.log" 2>&1; rc=$?; set -e
+PGOPTIONS="-c role=corali_owner" psql -X -q -d corali_pms -c "DROP TABLE public.\"zz$(printf '\033')]0;PWNED$(printf '\007')$(printf '\033')[8m\"" >/dev/null
+[[ "$rc" != 0 ]] && ! LC_ALL=C grep -q $'[\x1b\x07]' "$box/r9.log" && ! left_behind && ok "escape sequences in database names never reach root's terminal (rc=$rc)" || { ko "escape sequences (rc=$rc)"; LC_ALL=C grep -c $'\x1b' "$box/r9.log"; }
+prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
+
 # 2c. Changes the checks must catch (made on the copy after the migration): a changed value, a replaced row (key
 #     changed, same row count), a changed column type.
 for t in value row schema; do

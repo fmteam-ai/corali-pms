@@ -119,27 +119,51 @@ backup_dir="${backup_dir:-$app_home/backups}"
 # As the cPanel user: no terminal (setsid → nothing can type into root's), a clean environment, root's node first.
 APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
 # The user's processes:
-# • never get root's terminal: no controlling terminal (setsid), stdin /dev/null or a pipe, output through pipes to
-#   root, stripped of terminal control characters (C0 and UTF-8 C1) — nothing they leave behind can read what root
-#   types later or write escape sequences to root's screen;
-# • never hold root's lock (9>&-, also in root's own helpers of the pipe);
-# • have a time limit (APP_T seconds, default 600; timeout kills them) and run in the background while root waits, so
-#   Ctrl-C / SIGTERM reach root at once; their sessions are recorded and killed when root stops.
-clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }
+# • never get root's terminal: no controlling terminal (setsid), stdin /dev/null or a pipe, output through FIFOs read by
+#   root's own filters (terminal control characters, C0 and UTF-8 C1, removed), and those readers are stopped after a
+#   short grace once the step has ended: nothing a step leaves behind (even in a session of its own) can read what
+#   root types, write to root's screen, or keep root waiting;
+# • never hold root's lock (9>&-);
+# • have a time limit (APP_T seconds, default 600; timeout kills them); root waits only for the step itself, in the
+#   background, so Ctrl-C / SIGTERM reach root at once; whatever remains of the step's session is killed afterwards.
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
+find /run -maxdepth 1 -name 'corali-install.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
 run_tmp="$(mktemp -d /run/corali-install.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
 trap 'rm -rf -- "$run_tmp"' EXIT   # replaced by the full handler once the installation starts
-_app() {  # KEEP_STDIN CMD... (as the cPanel user)
-  local keep="$1" t="${APP_T:-600}" p rc=0; shift
-  if [[ "$keep" == 1 ]]; then
-    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; } <&0 &
-  else
-    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; } &
-  fi
-  p=$!; wait "$p" || rc=$?; return "$rc"
+app_n=0 app_pid="" app_sid=""
+_app_end() {  # stop what is left of the current step: its session (only the app user's processes), then the readers
+  local r
+  if [[ -n "$app_sid" && -s "$app_sid" ]]; then pkill -KILL -u "$app_user" -s "$(tr -dc 0-9 <"$app_sid" | head -c 10)" 2>/dev/null || true; fi
+  [[ -z "$app_sid" ]] || rm -f -- "$app_sid"
+  for r in "${app_readers[@]:-}"; do
+    [[ -n "$r" ]] || continue
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$r" 2>/dev/null || break; sleep 0.1; done
+    pkill -KILL -P "$r" 2>/dev/null || true; kill -KILL "$r" 2>/dev/null || true; wait "$r" 2>/dev/null || true
+  done
+  app_readers=() app_pid="" app_sid=""
 }
+_app() {  # KEEP_STDIN CMD... (as the cPanel user)
+  local keep="$1" t="${APP_T:-600}" rc=0 fo fe; shift
+  app_n=$((app_n + 1)); fo="$run_tmp/o.$app_n"; fe="$run_tmp/e.$app_n"; app_sid="$run_tmp/s.$app_n"
+  mkfifo -m 600 "$fo" "$fe"
+  clean <"$fo" 9>&- & app_readers=($!)
+  clean <"$fe" >&2 9>&- & app_readers+=($!)
+  if [[ "$keep" == 1 ]]; then
+    timeout -k 5 "$t" setsid -w sh -c 'echo $$ >"$0"; shift; exec "$@"' "$app_sid" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" <&0 >"$fo" 2>"$fe" 9>&- &
+  else
+    timeout -k 5 "$t" setsid -w sh -c 'echo $$ >"$0"; shift; exec "$@"' "$app_sid" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null >"$fo" 2>"$fe" 9>&- &
+  fi
+  app_pid=$!; wait "$app_pid" || rc=$?; app_pid=""
+  rm -f -- "$fo" "$fe"
+  _app_end
+  return "$rc"
+}
+app_readers=()
 as_app() { _app 0 "$@"; }
 as_app_in() { _app 1 "$@"; }   # keeps stdin (a pipe from root)
-kill_sessions() { local s; [[ -f "$run_tmp/sessions" ]] || return 0; while read -r s; do [[ "$s" =~ ^[0-9]+$ ]] && pkill -KILL -s "$s" 2>/dev/null; done <"$run_tmp/sessions"; : >"$run_tmp/sessions"; }
+# A step still running when root stops (signal): stopped and waited for before anything else (e.g. an undo) looks at
+# the folders — a rename in flight has then either happened or not.
+stop_step() { [[ -z "$app_pid" ]] || { kill -TERM "$app_pid" 2>/dev/null; wait "$app_pid" 2>/dev/null; app_pid=""; }; _app_end; }
 version_of() { APP_T=30 as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 
 as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pms_root"
@@ -259,7 +283,7 @@ on_exit() {
   trap - EXIT INT TERM HUP
   trap '' INT TERM HUP PIPE   # nothing interrupts the undo
   [[ -z "${pause_pid:-}" ]] || kill "$pause_pid" 2>/dev/null
-  kill_sessions
+  stop_step
   if [[ "$finished" != 1 ]]; then
     (( status != 0 )) || status=1
     if [[ -f "$journal" ]]; then
@@ -280,6 +304,7 @@ on_exit() {
         status=5; stage_made=0   # the stage may hold a half of the pair: kept for the recovery
       fi
     elif [[ "$lock_held" == 1 ]]; then
+      [[ "$status" == 130 ]] || status=1
       echo "INSTALLATION FAILED before anything was switched — the live applications were not touched." >&2
       [[ ! -f "$manifest" ]] || write_manifest not-switched
     fi
@@ -393,4 +418,4 @@ echo "  $pms_url/api/health"
 echo "  $booking_url/api/health"
 echo "Both must report version $VERSION."
 echo "Rollback command, only if required:"
-echo "  export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $rollback_script $manifest"
+echo "  export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $rollback_script $manifest --confirm-in-browser"

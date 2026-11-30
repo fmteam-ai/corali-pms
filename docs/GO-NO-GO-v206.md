@@ -52,8 +52,8 @@
 ## 3. Ακριβής διαδικασία εγκατάστασης στην παραγωγή (μόνο μετά το GO)
 
 **Ώρα:** χαμηλή κίνηση, π.χ. νωρίς το πρωί.
-- Όση ώρα δείξει η πρόβα («Migration time on the copy»), το PMS και το Booking περιμένουν.
-- Η μετάβαση περιμένει έως 10 s για κάθε πίνακα. Αν κάτι τον κρατά, αποτυγχάνει καθαρά χωρίς αλλαγή και ξαναδοκιμάζει έως 3 φορές.
+- Η πρόβα δείχνει τον χρόνο της μετάβασης («Migration time on the copy»). Είναι ο **ελάχιστος**: στην πραγματική εγκατάσταση θα είναι περισσότερος, και τόσο θα περιμένουν το PMS και το Booking.
+- Η μετάβαση περιμένει έως 10 s για κάθε πίνακα. Αν κάτι τον κρατά, αποτυγχάνει καθαρά χωρίς αλλαγή και δοκιμάζει έως 3 φορές συνολικά.
 
 Όλα στο **WHM → Terminal** (root).
 
@@ -85,7 +85,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-6
 2. Στο τέλος πρέπει να δείτε `INSTALLATION COMPLETE — v206`.
 3. **Κρατήστε την εντολή rollback που τυπώνεται** (`/var/lib/corali-rollback/...`).
 
-**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και μου στέλνετε το μήνυμα.
+**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και μου στέλνετε το μήνυμα. Αν τυπωθούν πολλές γραμμές, ισχύει η **τελευταία**.
 - `INSTALLATION STOPPED: …` ή `INSTALLATION FAILED before anything was switched`: τίποτα δεν άγγιξε τις εφαρμογές.
 - `INSTALLATION FAILED — PMS and Booking are both on v204 again`: η αλλαγή αναιρέθηκε.
 - `… UNDO IS INCOMPLETE` ή `… PAIR DIFFERS` (κωδικός 5): **μη μετακινήσετε φακέλους με το χέρι**. Τρέξτε την εντολή rollback που εμφανίζεται, και αν δείξει ξανά 5, στείλτε μου το μήνυμα.
@@ -114,11 +114,11 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-6
 
 **Πότε:** αν μετά την εγκατάσταση κάτι κρίσιμο δεν λειτουργεί και δεν διορθώνεται γρήγορα. Η εντολή είναι αυτή που τύπωσε ο installer:
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-ΧΧΧΧ.manifest
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-ΧΧΧΧ.manifest --confirm-in-browser
 ```
 Μετά πληκτρολογήστε `ROLLBACK`.
 - **Ποτέ** μην τρέχετε ως root script από το `/home/corali/apps/...`.
-- Αν ο αυτόματος έλεγχος υγείας μπλοκαριστεί από το ModSecurity, προσθέστε `--confirm-in-browser`.
+- Με το `--confirm-in-browser` το script σας δείχνει τα δύο URL: τα ανοίγετε στον browser και πληκτρολογείτε `OK` **μόνο** αν και τα δύο δείχνουν `"ok":true` και την παλιά έκδοση (v204). Αλλιώς πληκτρολογείτε οτιδήποτε άλλο και το rollback αναιρείται.
 
 **Πριν μετακινήσει οτιδήποτε, ελέγχει:**
 - ότι τα backups του PMS και του Booking είναι πλήρη, **ίδια έκδοση** (v204) και ανήκουν όλα στον `corali`·

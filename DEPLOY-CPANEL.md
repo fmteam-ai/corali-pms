@@ -61,14 +61,16 @@ bash /opt/corali-release/v206-XXXXXXXX/scripts/rehearse-upgrade.sh --prod-env /h
 Τι κάνει:
 - Δημιουργεί για λίγα λεπτά έναν **προσωρινό χρήστη συστήματος** `corali_rh…`, που σβήνεται στο τέλος μαζί με τον φάκελό του `/home/.corali-rehearsal-…`. Αν έχετε CSF, μπορεί να έρθει email ειδοποίησης για τον νέο χρήστη: είναι αναμενόμενο.
 - Χρειάζεται ελεύθερο χώρο περίπου 5× το μέγεθος της βάσης + 1,5 GB στο `/home` και 1× + 256 MB στο `/root`.
-- Αν κλείσει το terminal ή κοπεί η σύνδεση, τρέξτε την ξανά. Τα υπολείμματα καθαρίζονται αυτόματα, ή μόνα τους με `bash …/scripts/rehearse-upgrade.sh --cleanup`.
+- Αν κλείσει το terminal ή κοπεί η σύνδεση, τρέξτε την ξανά: τα υπολείμματα καθαρίζονται αυτόματα. Μόνο ο καθαρισμός, χωρίς πρόβα: `bash /opt/corali-release/v206-XXXXXXXX/scripts/rehearse-upgrade.sh --cleanup` (μετά το `export PATH=…` από πάνω).
+- Αν σταματήσει με «no PostgreSQL 10 server binaries», στείλτε μου το μήνυμα (θα χρειαστεί η παράμετρος `--pg-bin`).
+- Αν σταματήσει με «upgraded schema differs from a clean install», η βάση παραγωγής διαφέρει από τις παλιές εκδόσεις: τίποτα δεν άλλαξε, στείλτε μου τη λίστα που τυπώθηκε.
 
 Πρέπει να τελειώσει με `UPGRADE REHEARSAL PASS — v206 (…)`. Σημειώστε τον «Migration time on the copy»: τόσο περίπου θα περιμένουν PMS και Booking κατά την πραγματική εγκατάσταση. Γι' αυτό η εγκατάσταση γίνεται σε ήσυχη ώρα.
 
 ## 3. Εγκατάσταση (ήσυχη ώρα)
 
 ```bash
-bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-providers
 ```
 
 Ελέγξτε τις διαδρομές και πληκτρολογήστε ακριβώς `INSTALL`. Το `--accept-uncertified-providers` χρειάζεται επειδή οι εξωτερικοί πάροχοι (Stripe, Viva, Channex κ.λπ.) δεν έχουν πιστοποιηθεί σε sandbox. Η απόφαση καταγράφεται.
@@ -86,7 +88,9 @@ bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-pr
 --skip-db-backup      μόνο αν έχει ήδη ληφθεί ανεξάρτητο PostgreSQL backup
 ```
 
-**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και στέλνετε το μήνυμα.
+**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και στέλνετε το μήνυμα. Αν τυπωθούν πολλές γραμμές σφάλματος, ισχύει η **τελευταία**.
+
+Χώρος: η εγκατάσταση χρειάζεται στο `/home` περίπου διπλάσιο από το μέγεθος του πακέτου (~200 MB) + το backup της βάσης.
 
 Κωδικοί εξόδου:
 - `0`: ολοκληρώθηκε.
@@ -99,24 +103,15 @@ bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-pr
 
 ## 4. Τελικός έλεγχος
 
-Μετά το `INSTALLATION COMPLETE — v206`, ανοίξτε από browser:
+Μετά το `INSTALLATION COMPLETE — v206`:
+1. Ανοίξτε από browser τα `https://pms.hotelcorali.gr/api/health` και `https://booking.hotelcorali.gr/api/health`. Και τα δύο πρέπει να δείχνουν `"ok":true` και `"version":"v206"`. (Από browser, επειδή το ModSecurity/Cloudflare μπορεί να απαντήσει 406 σε έλεγχο από τον server.)
+2. Είσοδος στο PMS · αρχική σελίδα · «Ενέργειες σήμερα» · καμπανάκι.
+3. Μία κράτηση · το folio · check-in σε δωμάτιο **χωρίς** TV (χωρίς προειδοποίηση) · `/book` στα Ελληνικά και στα Αγγλικά. Πληρωμή μην δοκιμάσετε με πραγματική κάρτα.
+4. **Corali TV:** το 112 δείχνει «ξεκλείδωτες» και «παλιά Corali TV» · το 113 δείχνει «νέα εγκατάσταση περιμένει έγκριση» → **Έγκριση** · το κλείδωμα του 113 και η πολιτική ήχου μένουν ίδια.
+5. **Συντήρηση:** ανοίγει, και η «Παράκαμψη από διαχειριστή» εμφανίζεται μόνο σε ιδιοκτήτη ή διαχειριστή.
+6. Μετά από 5–10 λεπτά: το καμπανάκι δείχνει τα θέματα των TV μία φορά, χωρίς επαναλήψεις.
 
-```text
-https://pms.hotelcorali.gr/api/health
-https://booking.hotelcorali.gr/api/health
-```
-
-Και τα δύο πρέπει να δείχνουν `"ok":true` και `"version":"v206"`. Ο έλεγχος γίνεται από browser, επειδή το ModSecurity/Cloudflare μπορεί να απαντήσει 406 σε έλεγχο από τον server.
-
-Ελέγξτε επίσης:
-
-- login, 2FA και προφίλ·
-- σημειώσεις και ειδοποιήσεις·
-- μία δοκιμαστική κράτηση·
-- folio, check-in και check-out·
-- room grid και housekeeping·
-- το `/book` στα Ελληνικά και στα Αγγλικά·
-- πληρωμή, μόνο σε Stripe test mode.
+Η δρομολόγηση πρέπει να είναι: `https://pms.hotelcorali.gr/` → `/login` · `https://booking.hotelcorali.gr/` → `/book` · τα `/login`, `/pms/*` και `/api/pms/*` δεν εκτίθενται από το Booking app.
 
 ## Rollback
 
@@ -127,12 +122,12 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH
 ```
 
 ```bash
-bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-ΧΧΧΧ.manifest
+bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-ΧΧΧΧ.manifest --confirm-in-browser
 ```
 
 **Ποτέ** μην τρέχετε ως root script από τον φάκελο της εφαρμογής (`/home/corali/apps/...`): τα αρχεία εκεί τα ελέγχει ο χρήστης.
 
-Το rollback επαναφέρει και τις δύο εφαρμογές. Αναφέρει επιτυχία μόνο όταν το `/api/health` και των δύο απαντά με την παλιά έκδοση. Αν το ModSecurity μπλοκάρει τον αυτόματο έλεγχο, προσθέστε `--confirm-in-browser`: ανοίγετε τα δύο URL και πληκτρολογείτε `OK`.
+Το rollback επαναφέρει και τις δύο εφαρμογές. Αναφέρει επιτυχία μόνο όταν το `/api/health` και των δύο απαντά με την παλιά έκδοση. Με το `--confirm-in-browser` (όπως παραπάνω) η επιβεβαίωση γίνεται από εσάς: το script σας δείχνει τα δύο URL, τα ανοίγετε στον browser και πληκτρολογείτε `OK` μόνο αν και τα δύο δείχνουν την παλιά έκδοση. Χωρίς αυτό, ο αυτόματος έλεγχος από τον server μπορεί να μπλοκαριστεί από το ModSecurity και το rollback να αναιρεθεί.
 
 Κωδικοί εξόδου:
 - `0`: επαληθευμένο rollback.

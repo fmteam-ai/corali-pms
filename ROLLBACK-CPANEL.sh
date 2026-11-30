@@ -63,7 +63,7 @@ command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && comma
 # Their output goes through pipes to root's cat: nothing the user leaves behind can read root's terminal.
 # No terminal, a time limit (10 min), output stripped of terminal control characters, never root's lock (8>&-, also in
 # root's helpers of the pipe).
-clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
 as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(exec 1>&2 8>&-; clean) | clean 8>&-; }
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only
@@ -233,7 +233,7 @@ case "$status_value" in
       echo "This installation did not complete ($status_value) and nothing of it is left to undo: PMS and Booking are both on $now_pms."
       exit 0
     fi
-    echo "This installation did not complete ($status_value), but PMS «$now_pms» and Booking «$now_booking» differ — fix by hand (see the folders in $(dirname "$pms_root"))." >&2
+    echo "This installation did not complete ($status_value), but PMS «$now_pms» and Booking «$now_booking» differ — do not move folders by hand; send this output." >&2
     exit 5 ;;
   ""|installed) ;;
   *) fail "unknown manifest status: $status_value" ;;
@@ -246,7 +246,7 @@ for d in "$pms_backup" "$booking_backup"; do
   [[ -d "$d" ]] || fail "backup missing: $d"
   for f in app.js server.js DEPLOY_VERSION.txt runtime.env; do as_app test -s "$d/$f" -a ! -L "$d/$f" || fail "backup incomplete: $d/$f"; done
   foreign="$(find "$d" -xdev ! -user "$app_user" -print -quit 2>/dev/null || true)"
-  [[ -z "$foreign" ]] || fail "backup has a file not owned by $app_user (fix it first): $foreign"
+  [[ -z "$foreign" ]] || fail "backup has a file not owned by $app_user (fix it first): $(printf '%s' "$foreign" | clean | head -c 300)"
 done
 target="$(version_of "$pms_backup")"
 [[ -n "$target" && "$target" == "$(version_of "$booking_backup")" ]] || fail "PMS backup ($target) and Booking backup ($(version_of "$booking_backup")) are not the same release"
@@ -282,7 +282,7 @@ undo_and_report() {
   echo >&2
   echo "Rollback step failed (exit $rc). Restoring the pair that was live before..." >&2
   if ! undo_journal >&2; then
-    echo "ROLLBACK FAILED AND THE UNDO IS INCOMPLETE — run this script again with the same manifest to finish it." >&2
+    echo "ROLLBACK FAILED AND THE UNDO IS INCOMPLETE — run this script again with the same manifest; if it says UNDO INCOMPLETE again, do not move folders by hand: send the output." >&2
     exit 5
   fi
   fix_perms "$pms_root" >/dev/null 2>&1 || true

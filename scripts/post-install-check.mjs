@@ -26,7 +26,8 @@ let qa = {};
 const evidencePath = path.join(dir, EVIDENCE_FILE);
 if (!existsSync(evidencePath)) check("Αποδεικτικό QA πακέτου", requireEvidence ? "fail" : "warn", "το πακέτο δεν έχει RELEASE-EVIDENCE.json");
 else {
-  const ev = JSON.parse(readFileSync(evidencePath, "utf8"));
+  let ev;
+  try { ev = JSON.parse(readFileSync(evidencePath, "utf8")); } catch { console.error("POST-INSTALL CHECK FAILED: RELEASE-EVIDENCE.json is not valid"); process.exit(1); }
   qa = { ...ev.qa, contentHash: ev.contentHash, files: Object.keys(ev.files ?? {}).length };
   if (ev.version !== version) check("Αποδεικτικό QA πακέτου", "fail", `για ${ev.version}, όχι ${version}`);
   else if (ev.qa?.verdict !== "PASS") check("Αποδεικτικό QA πακέτου", "fail", `QA ${ev.qa?.verdict ?? "—"}`);

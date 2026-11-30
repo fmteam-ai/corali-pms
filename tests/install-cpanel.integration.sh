@@ -19,6 +19,7 @@ cleanup() {
   [[ -z "$hp1$hp2$lockholder" ]] || kill $hp1 $hp2 $lockholder 2>/dev/null || true
   pkill -u "$u" 2>/dev/null || true
   userdel "$u" >/dev/null 2>&1 || true
+  find /run -maxdepth 1 -name 'corali-install.*' -type d -newer "$sandbox" -exec rm -rf -- {} + 2>/dev/null || true   # left by the kill -9 cases
   [[ -n "${KEEP_SANDBOX:-}" ]] || rm -rf -- "$sandbox"
 }
 trap cleanup EXIT
