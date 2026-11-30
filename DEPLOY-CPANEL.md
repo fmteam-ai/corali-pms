@@ -30,10 +30,10 @@
 mkdir -p -m 755 /opt/corali-release/v206-XXXXXXXX
 ```
 
-Το αρχείο αντιγράφεται **ως ο χρήστης corali** (ο root δεν ανοίγει αρχεία του χρήστη):
+Το αρχείο αντιγράφεται **ως ο χρήστης corali**, χωρίς πρόσβαση στο terminal σας (ο root δεν ανοίγει αρχεία του χρήστη):
 
 ```bash
-runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-XXXXXXXX/corali-pms-cpanel-v206-root.tar.gz
+setsid -w runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-XXXXXXXX/corali-pms-cpanel-v206-root.tar.gz
 ```
 
 ```bash
@@ -58,6 +58,11 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH
 bash /opt/corali-release/v206-XXXXXXXX/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 <ΟΛΟΚΛΗΡΟ-ΤΟ-SHA256>
 ```
 
+Τι κάνει:
+- Δημιουργεί για λίγα λεπτά έναν **προσωρινό χρήστη συστήματος** `corali_rh…`, που σβήνεται στο τέλος μαζί με τον φάκελό του `/home/.corali-rehearsal-…`. Αν έχετε CSF, μπορεί να έρθει email ειδοποίησης για τον νέο χρήστη: είναι αναμενόμενο.
+- Χρειάζεται ελεύθερο χώρο περίπου 5× το μέγεθος της βάσης + 1,5 GB στο `/home` και 1× + 256 MB στο `/root`.
+- Αν κλείσει το terminal ή κοπεί η σύνδεση, τρέξτε την ξανά. Τα υπολείμματα καθαρίζονται αυτόματα, ή μόνα τους με `bash …/scripts/rehearse-upgrade.sh --cleanup`.
+
 Πρέπει να τελειώσει με `UPGRADE REHEARSAL PASS — v206 (…)`. Σημειώστε τον «Migration time on the copy»: τόσο περίπου θα περιμένουν PMS και Booking κατά την πραγματική εγκατάσταση. Γι' αυτό η εγκατάσταση γίνεται σε ήσυχη ώρα.
 
 ## 3. Εγκατάσταση (ήσυχη ώρα)
@@ -81,7 +86,16 @@ bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-pr
 --skip-db-backup      μόνο αν έχει ήδη ληφθεί ανεξάρτητο PostgreSQL backup
 ```
 
-Κωδικοί εξόδου: `0` ολοκληρώθηκε · `1` απέτυχε και **τίποτα δεν άλλαξε** (το ζεύγος στην προηγούμενη έκδοση) · `5` η αναίρεση δεν ολοκληρώθηκε: τρέξτε την εντολή rollback που εμφανίζεται.
+**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και στέλνετε το μήνυμα.
+
+Κωδικοί εξόδου:
+- `0`: ολοκληρώθηκε.
+- `1`: απέτυχε και **τίποτα δεν άλλαξε**, το ζεύγος στην προηγούμενη έκδοση.
+- `2`: λάθος παράμετρος, τίποτα δεν έγινε.
+- `130`: διακόπηκε (Ctrl-C) πριν από την εναλλαγή, τίποτα δεν άλλαξε.
+- `5`: η αναίρεση δεν ολοκληρώθηκε. **Μη μετακινήσετε φακέλους με το χέρι.** Τρέξτε την εντολή rollback που εμφανίζεται. Αν δείξει ξανά 5, στείλτε το μήνυμα.
+
+Το αποτέλεσμα κάθε εκτέλεσης γράφεται και στο `/var/lib/corali-rollback/install-v206-….result`, ακόμη κι αν κλείσει το terminal.
 
 ## 4. Τελικός έλεγχος
 
@@ -96,12 +110,12 @@ https://booking.hotelcorali.gr/api/health
 
 Ελέγξτε επίσης:
 
-- login, 2FA και προφίλ;
-- σημειώσεις και ειδοποιήσεις;
-- μία δοκιμαστική κράτηση;
-- folio, check-in και check-out;
-- room grid και housekeeping;
-- το `/book` στα Ελληνικά και στα Αγγλικά;
+- login, 2FA και προφίλ·
+- σημειώσεις και ειδοποιήσεις·
+- μία δοκιμαστική κράτηση·
+- folio, check-in και check-out·
+- room grid και housekeeping·
+- το `/book` στα Ελληνικά και στα Αγγλικά·
 - πληρωμή, μόνο σε Stripe test mode.
 
 ## Rollback
@@ -124,7 +138,7 @@ bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/c
 - `0`: επαληθευμένο rollback.
 - `1`: άρνηση, ή αποτυχία με αναίρεση.
 - `4`: διακομμένη εκτέλεση (rollback ή εγκατάσταση) αναιρέθηκε και επαληθεύτηκε.
-- `5`: η αναίρεση δεν ολοκληρώθηκε. Τρέξτε ξανά.
+- `5`: η αναίρεση δεν ολοκληρώθηκε. **Μη μετακινήσετε φακέλους με το χέρι**: στείλτε το μήνυμα.
 - `6`: αναιρέθηκε στον δίσκο, αλλά δεν επιβεβαιώθηκε από το `/api/health`.
 
 Η βάση **δεν** επαναφέρεται. Οι migrations είναι additive και ο παλιός κώδικας δουλεύει πάνω στο νέο σχήμα. Επαναφορά παλιού dump θα έσβηνε νεότερες κρατήσεις.

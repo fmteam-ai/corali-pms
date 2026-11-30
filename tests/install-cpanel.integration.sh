@@ -186,7 +186,7 @@ rm -f "$release/AVAILABILITY_FAIL"; reseal
 
 # A planted lock (another installation or rollback holds it): refused.
 mkdir -p -m 700 "$state"
-flock -o "$state/corali.lock" sleep 60 & lockholder=$!
+( exec 7>>"$state/corali.lock"; flock 7; exec sleep 60 ) & lockholder=$!
 sleep 0.5
 expect_refused "a running installation/rollback (lock held) is refused" "Another installation or rollback is running" -- --skip-db-backup
 kill "$lockholder" 2>/dev/null || true; wait "$lockholder" 2>/dev/null || true; lockholder=""
@@ -218,6 +218,17 @@ for sig in HUP TERM; do
      && grep -qx 'exit=1' "$(ls -t "$state"/install-v206-*.result | head -1)"; then echo "PASS SIG$sig during the switch: undone, pair old-1, outcome recorded"
   else echo "ASSERTION FAILED: SIG$sig during the switch (rc=$rc)" >&2; tail -15 "$sandbox/i-$sig.log" >&2; exit 1; fi
 done
+
+# The machine dies in the MIDDLE of the automatic undo: ROLLBACK finishes it from the journal (steps already undone are
+# not repeated), the pair is back on old-1, nothing is left.
+set +e; CORALI_INSTALL_FAIL_AT=after-second-switch CORALI_INSTALL_KILL_IN_UNDO=1 install_ --skip-db-backup >"$sandbox/i-undo-kill.log" 2>&1; set -e
+check "killed during the undo: an «undone» step recorded, journal kept" eval 'grep -q "^undone" "$state"/install-*.journal'
+cut_manifest="$(grep -l '^status=pending$' "$state"/corali-deployment-v206-*.manifest | head -1)"
+recover_copy="$sandbox/ROLLBACK-recover.sh"
+sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$state/ROLLBACK-CPANEL-v206.sh" >"$recover_copy"
+set +e; bash "$recover_copy" "$cut_manifest" --yes --pms-url https://pms.invalid --booking-url https://booking.invalid --health-timeout 2 >"$sandbox/rb-undo-kill.log" 2>&1; rc=$?; set -e
+check "ROLLBACK resumes the cut-off undo (exit 6: on disk, health not reachable here), pair old-1, nothing left" \
+  eval '[[ $rc == 6 ]] && grep -q "RECOVERED ON DISK — PMS old-1, Booking old-1" "$sandbox/rb-undo-kill.log" && untouched_old && no_leftovers && ! compgen -G "$apps/corali-*-backup-*" >/dev/null'
 
 # ── Success ────────────────────────────────────────────────────────────────────────────────────────────────────────
 install_ >"$sandbox/i-ok.log" 2>&1 || { tail -40 "$sandbox/i-ok.log" >&2; echo "ASSERTION FAILED: install" >&2; exit 1; }
@@ -273,7 +284,7 @@ printf 'old-0\n' >"$bb/DEPLOY_VERSION.txt"
 rb_expect "rollback: incompatible backup pair refused" "!= 0" "not the same release"
 check "rollback: refused → nothing moved" eval 'pair_is v206 && backups_intact'
 printf 'old-1\n' >"$bb/DEPLOY_VERSION.txt"
-flock -o "$state/corali.lock" sleep 60 & lockholder=$!; sleep 0.5
+( exec 7>>"$state/corali.lock"; flock 7; exec sleep 60 ) & lockholder=$!; sleep 0.5
 rb_expect "rollback: refused while an installation/rollback holds the lock" "!= 0" "an installation or rollback is running"
 kill "$lockholder"; wait "$lockholder" 2>/dev/null || true; lockholder=""
 cp "$manifest" "$sandbox/user.manifest"; chown "$u" "$sandbox/user.manifest"

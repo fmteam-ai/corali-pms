@@ -61,7 +61,10 @@ status_value="$(value status)"
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 # As the cPanel user, no terminal, clean environment (root's PATH for node).
 # Their output goes through pipes to root's cat: nothing the user leaves behind can read root's terminal.
-as_app() { setsid runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(cat >&2) | cat; }
+# No terminal, a time limit (10 min), output stripped of terminal control characters, never root's lock (8>&-, also in
+# root's helpers of the pipe).
+clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }
+as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(clean >&2 8>&-) | clean 8>&-; }
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only
 # ── Paths: canonical, directly inside THE APP USER'S /home/USER/apps or apps-test, all four in the same folder ─────
@@ -96,6 +99,8 @@ flock -n 8 || fail "an installation or rollback is running"
 # An installation that completed but was cut off before deleting its journal: the journal is stale.
 if [[ "$status_value" == installed && -n "$install_journal" && "$install_journal" == "$state_dir"/install-*.journal && -f "$install_journal" && ! -L "$install_journal" ]]; then
   rm -f -- "$install_journal"
+  echo "This installation had completed (status=installed); a stale installer journal was removed. Nothing was moved. Run again only if you want to roll back."
+  exit 0
 fi
 # No OTHER interrupted run (another manifest's rollback, another installation) may be pending.
 for j in "$state_dir"/*.journal; do
@@ -117,23 +122,34 @@ safe_mv() {  # FROM TO — a rename by the cPanel user (never into, never over a
   as_app mv -T -n -- "$1" "$2"
   exists "$2" && ! exists "$1" || { echo "move $1 → $2 did not complete" >&2; return 1; }
 }
-undo_journal() {  # in this shell; the journal is deleted only when every step was undone
-  local op from to failures=0
+undo_journal() {  # idempotent: every reversed step is recorded («undone»); the journal is deleted only when all are
+  local op from to failures=0 key
+  local -A undone=() moved=()
   [[ -f "$journal" ]] || return 0
   while IFS=$'\t' read -r op from to; do
+    case "$op" in undone) undone["$from|$to"]=1 ;; done) moved["$from|$to"]=1 ;; esac
+  done <"$journal"
+  while IFS=$'\t' read -r op from to; do
+    key="$from|$to"
+    [[ -z "${undone[$key]:-}" ]] || continue
     case "$op" in
+      undone) ;;
       env)
-        if [[ "$from" == "$pms_root" || "$from" == "$booking_root" ]] && [[ -f "$from/runtime.env.at-backup" && ! -L "$from/runtime.env.at-backup" ]]; then
-          as_app mv -f -- "$from/runtime.env.at-backup" "$from/runtime.env" || failures=$((failures + 1))
+        if [[ "$from" == "$pms_root" || "$from" == "$booking_root" ]] && as_app test -f "$from/runtime.env.at-backup" -a ! -L "$from/runtime.env.at-backup"; then
+          if as_app mv -f -- "$from/runtime.env.at-backup" "$from/runtime.env"; then printf 'undone\t%s\t%s\n' "$from" "$to" >>"$journal"; sync "$journal" 2>/dev/null; else failures=$((failures + 1)); fi
         fi ;;
       done|start)
+        [[ "$op" == done || -z "${moved[$key]:-}" ]] || continue
         if ! allowed_move "$from" || ! allowed_move "$to"; then echo "journal names a path outside this manifest: $from → $to" >&2; failures=$((failures + 1)); continue; fi
-        # Expected before the undo: TO exists, FROM does not → move back. FROM exists, TO does not → that move never
-        # happened or is already undone. Anything else (both / neither) is a conflict: never guessed, counted.
+        # TO exists, FROM does not → move back. FROM exists and TO does not, or a start without done (the move never
+        # happened, whatever is at TO) → nothing to do. Anything else is a conflict: never guessed, counted.
         if exists "$to" && ! exists "$from"; then
-          if safe_mv "$to" "$from"; then echo "  undone: $(basename "$to") → $(basename "$from")"; else failures=$((failures + 1)); fi
-        elif exists "$from" && ! exists "$to"; then :
-        else echo "  conflict: $(basename "$from") and $(basename "$to") $(exists "$from" && echo both exist || echo are both missing)" >&2; failures=$((failures + 1))
+          if safe_mv "$to" "$from"; then
+            printf 'undone\t%s\t%s\n' "$from" "$to" >>"$journal"; sync "$journal" 2>/dev/null; undone["$key"]=1
+            echo "  undone: $(basename "$to") → $(basename "$from")"
+          else failures=$((failures + 1)); fi
+        elif exists "$from" && { ! exists "$to" || [[ "$op" == start ]]; }; then :
+        else echo "  conflict: $(basename "$from") and $(basename "$to") $(exists "$from" && echo both exist || echo are both missing) — do not move folders by hand; send this output" >&2; failures=$((failures + 1))
         fi ;;
       *) echo "unknown journal line" >&2; failures=$((failures + 1)) ;;
     esac
@@ -185,7 +201,8 @@ verify_pair() {  # VERSION → waits until both answer with it (or the operator 
 recover() {  # JOURNAL WHAT
   journal="$1"
   echo "An earlier $2 with this manifest was interrupted. Restoring the pair that was live before it..."
-  undo_journal || { echo "RECOVERY INCOMPLETE — fix the folders listed above, then run again." >&2; exit 5; }
+  undo_journal || { echo "RECOVERY INCOMPLETE — do not move folders by hand; send the output above." >&2; exit 5; }
+  if [[ "$2" == installation ]]; then sed -i 's/^status=.*/status=recovered/' "$manifest"; fi
   # An interrupted installation: its stage (the new release, moved back by the undo) is removed, as the user.
   if [[ "$2" == installation && -n "$pms_stage" && "$(dirname "$pms_stage")" == "$(dirname "$booking_stage")" ]]; then
     as_app rm -rf -- "$(dirname "$pms_stage")" || echo "WARN could not remove $(dirname "$pms_stage")" >&2
@@ -201,9 +218,12 @@ recover() {  # JOURNAL WHAT
   echo "RECOVERED ON DISK — PMS $now_pms, Booking $now_booking; /api/health did not confirm it: check the sites." >&2
   exit 6
 }
+command -v node >/dev/null 2>&1 || fail "node is needed for the health check (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
+node_bin="$(readlink -f "$(command -v node)")"
+[[ -n "$(find "$node_bin" -maxdepth 0 -user root ! -perm /022 -print)" ]] && root_chain "$(dirname "$node_bin")" || fail "node ($node_bin) and its folders must be root's"
 [[ ! -f "$journal" ]] || recover "$journal" rollback
 case "$status_value" in
-  pending|not-switched|rolled-back-by-installer)
+  pending|not-switched|rolled-back-by-installer|recovered)
     if [[ -n "$install_journal" ]]; then
       [[ "$install_journal" == "$state_dir"/install-*.journal && ! -L "$install_journal" ]] || fail "unexpected installer journal: $install_journal"
       [[ ! -f "$install_journal" ]] || recover "$install_journal" installation
@@ -221,9 +241,6 @@ esac
 
 # ── Prevalidation: nothing moves until all of this holds ──────────────────────────────────────────────────────────
 [[ -n "$pms_url" && -n "$booking_url" ]] || fail "health URLs unknown (old manifest): pass --pms-url and --booking-url"
-command -v node >/dev/null 2>&1 || fail "node is needed for the health check (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
-node_bin="$(readlink -f "$(command -v node)")"
-[[ -n "$(find "$node_bin" -maxdepth 0 -user root ! -perm /022 -print)" ]] && root_chain "$(dirname "$node_bin")" || fail "node ($node_bin) and its folders must be root's"
 for d in "$pms_root" "$booking_root"; do [[ -d "$d" ]] || fail "current application missing: $d"; done
 for d in "$pms_backup" "$booking_backup"; do
   [[ -d "$d" ]] || fail "backup missing: $d"
@@ -260,7 +277,7 @@ undo_and_report() {
   local rc=$?
   set +e   # the undo must run to the end even if the terminal is gone
   trap - EXIT INT TERM HUP
-  trap '' HUP PIPE
+  trap '' INT TERM HUP PIPE   # nothing interrupts the undo
   (( rc != 0 )) || rc=1
   echo >&2
   echo "Rollback step failed (exit $rc). Restoring the pair that was live before..." >&2
@@ -307,8 +324,9 @@ echo "Waiting for PMS and Booking to answer with $target (up to ${health_timeout
 inject verify
 verify_pair "$target" || { echo "Health check: PMS or Booking did not answer ok with $target" >&2; false; }
 
-trap - EXIT INT TERM HUP
+trap '' INT TERM HUP   # the end: the rollback is verified; only bookkeeping is left
 rm -f "$journal"
+trap - EXIT
 printf 'rolled_back_at_utc=%s\nrestored_version=%s\nreplaced_kept_at=%s %s\n' "$timestamp" "$target" "$pms_out" "$booking_out" >"$state_dir/$(basename "$manifest").rollback-result"
 echo
 echo "ROLLBACK VERIFIED — PMS and Booking both answer ok with $target."

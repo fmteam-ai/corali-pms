@@ -13,7 +13,7 @@
 #   reverse order, so PMS and Booking always end on the same release. After a crash, ROLLBACK-CPANEL-v206.sh (kept
 #   by root in /var/lib/corali-rollback) finishes the undo from the same journal.
 # Test-only: CORALI_INSTALL_FAIL_AT / CORALI_INSTALL_KILL_AT / CORALI_INSTALL_PAUSE_AT (waits 60 s, for a signal) =
-# after-first-switch | after-second-switch | verify.
+# after-first-switch | after-second-switch | verify; CORALI_INSTALL_KILL_IN_UNDO=1 (dies after the first undone step).
 set -euo pipefail
 
 VERSION="v206"
@@ -118,18 +118,36 @@ backup_dir="${backup_dir:-$app_home/backups}"
 
 # As the cPanel user: no terminal (setsid → nothing can type into root's), a clean environment, root's node first.
 APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
-# The user's processes never get root's terminal (their output goes through pipes to root's cat: nothing they leave
-# behind can read what root types later) nor root's lock (9>&-).
-as_app() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(cat >&2) | cat; }
-as_app_in() { setsid runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(cat >&2) | cat; }   # keeps stdin (a pipe from root)
-version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
+# The user's processes:
+# • never get root's terminal: no controlling terminal (setsid), stdin /dev/null or a pipe, output through pipes to
+#   root, stripped of terminal control characters (C0 and UTF-8 C1) — nothing they leave behind can read what root
+#   types later or write escape sequences to root's screen;
+# • never hold root's lock (9>&-, also in root's own helpers of the pipe);
+# • have a time limit (APP_T seconds, default 600; timeout kills them) and run in the background while root waits, so
+#   Ctrl-C / SIGTERM reach root at once; their sessions are recorded and killed when root stops.
+clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }
+run_tmp="$(mktemp -d /run/corali-install.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
+trap 'rm -rf -- "$run_tmp"' EXIT   # replaced by the full handler once the installation starts
+_app() {  # KEEP_STDIN CMD... (as the cPanel user)
+  local keep="$1" t="${APP_T:-600}" p rc=0; shift
+  if [[ "$keep" == 1 ]]; then
+    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; } <&0 &
+  else
+    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; } &
+  fi
+  p=$!; wait "$p" || rc=$?; return "$rc"
+}
+as_app() { _app 0 "$@"; }
+as_app_in() { _app 1 "$@"; }   # keeps stdin (a pipe from root)
+kill_sessions() { local s; [[ -f "$run_tmp/sessions" ]] || return 0; while read -r s; do [[ "$s" =~ ^[0-9]+$ ]] && pkill -KILL -s "$s" 2>/dev/null; done <"$run_tmp/sessions"; : >"$run_tmp/sessions"; }
+version_of() { APP_T=30 as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 
 as_app test -s "$pms_root/app.js" || fail "Active PMS application not found: $pms_root"
 as_app test -s "$booking_root/app.js" || fail "Active booking application not found: $booking_root"
 as_app test -s "$pms_root/runtime.env" || fail "PMS runtime.env is missing or empty"
 as_app test -s "$booking_root/runtime.env" || fail "Booking runtime.env is missing or empty"
 # PMS_DOCUMENT_KEY must be the same in both (read as the user; only compared, never printed).
-key_of() { as_app awk '{ sub(/\r$/, "") } /^[[:space:]]*PMS_DOCUMENT_KEY=/ { sub(/^[[:space:]]*PMS_DOCUMENT_KEY=/, ""); print; exit }' "$1/runtime.env" | sha256sum | cut -c1-64; }
+key_of() { APP_T=30 as_app awk '{ sub(/\r$/, "") } /^[[:space:]]*PMS_DOCUMENT_KEY=/ { sub(/^[[:space:]]*PMS_DOCUMENT_KEY=/, ""); print; exit }' "$1/runtime.env" | sha256sum | cut -c1-64; }
 empty_hash="$(printf '' | sha256sum | cut -c1-64)"
 pms_key="$(key_of "$pms_root")"; booking_key="$(key_of "$booking_root")"
 [[ "$pms_key" != "$empty_hash" ]] || fail "PMS_DOCUMENT_KEY is missing from PMS runtime.env"
@@ -189,15 +207,27 @@ inject() {
   if [[ "${CORALI_INSTALL_PAUSE_AT:-}" == "$1" ]]; then echo "PAUSED $1"; sleep 60 9>&- & pause_pid=$!; wait "$pause_pid"; fi
 }
 jmv() { printf 'start\t%s\t%s\n' "$1" "$2" >>"$journal"; sync "$journal" 2>/dev/null || true; user_mv "$1" "$2"; printf 'done\t%s\t%s\n' "$1" "$2" >>"$journal"; }
-undo_journal() {
-  local op from to failures=0
+undo_journal() {  # idempotent: every reversed step is recorded («undone»), so a run cut off mid-way resumes cleanly
+  local op from to failures=0 key
+  local -A undone=() moved=()
   [[ -f "$journal" ]] || return 0
   while IFS=$'\t' read -r op from to; do
+    case "$op" in undone) undone["$from|$to"]=1 ;; done) moved["$from|$to"]=1 ;; esac
+  done <"$journal"
+  while IFS=$'\t' read -r op from to; do
+    key="$from|$to"
+    [[ "$op" == done || ( "$op" == start && -z "${moved[$key]:-}" ) ]] || continue
+    [[ -z "${undone[$key]:-}" ]] || continue
     if ! allowed_move "$from" || ! allowed_move "$to"; then echo "journal names a path outside this installation: $from → $to" >&2; failures=$((failures + 1)); continue; fi
     if exists "$to" && ! exists "$from"; then
-      if user_mv "$to" "$from"; then echo "  undone: $(basename "$to") → $(basename "$from")" >&2; else failures=$((failures + 1)); fi
-    elif exists "$from" && ! exists "$to"; then :
-    else echo "  conflict: $(basename "$from") / $(basename "$to")" >&2; failures=$((failures + 1)); fi
+      if user_mv "$to" "$from"; then
+        printf 'undone\t%s\t%s\n' "$from" "$to" >>"$journal"; sync "$journal" 2>/dev/null; undone["$key"]=1
+        [[ "${CORALI_INSTALL_KILL_IN_UNDO:-}" != 1 ]] || kill -9 $$   # test only: the machine dies in the middle of the undo
+        echo "  undone: $(basename "$to") → $(basename "$from")" >&2
+      else failures=$((failures + 1)); fi
+    elif exists "$from" && { ! exists "$to" || [[ "$op" == start ]]; }; then
+      :   # never moved (a start without done: the target may be anything), or already back
+    else echo "  conflict: $(basename "$from") / $(basename "$to") — do not move folders by hand; send this output" >&2; failures=$((failures + 1)); fi
   done < <(tac "$journal")
   if (( failures )); then echo "UNDO INCOMPLETE: $failures step(s) — journal kept at $journal" >&2; return 1; fi
   rm -f -- "$journal"
@@ -227,8 +257,9 @@ on_exit() {
   local status=$?
   set +e   # the undo must run to the end even if the terminal is gone (writes then fail)
   trap - EXIT INT TERM HUP
-  trap '' HUP PIPE
+  trap '' INT TERM HUP PIPE   # nothing interrupts the undo
   [[ -z "${pause_pid:-}" ]] || kill "$pause_pid" 2>/dev/null
+  kill_sessions
   if [[ "$finished" != 1 ]]; then
     (( status != 0 )) || status=1
     if [[ -f "$journal" ]]; then
@@ -245,8 +276,8 @@ on_exit() {
           status=5
         fi
       else
-        echo "INSTALLATION FAILED AND THE UNDO IS INCOMPLETE — run: bash $rollback_script $manifest" >&2
-        status=5
+        echo "INSTALLATION FAILED AND THE UNDO IS INCOMPLETE — do not move folders by hand; run: bash $rollback_script $manifest" >&2
+        status=5; stage_made=0   # the stage may hold a half of the pair: kept for the recovery
       fi
     elif [[ "$lock_held" == 1 ]]; then
       echo "INSTALLATION FAILED before anything was switched — the live applications were not touched." >&2
@@ -256,6 +287,7 @@ on_exit() {
   if [[ "$stage_made" == 1 ]] && exists "$stage_dir"; then as_app rm -rf -- "$stage_dir" 2>/dev/null || echo "WARN could not remove $stage_dir" >&2; fi
   # The outcome, also when nobody could read it (closed terminal): root's state folder.
   [[ "$lock_held" != 1 ]] || printf 'exit=%s\nfinished=%s\npms=%s\nbooking=%s\n' "$status" "$finished" "$(version_of "$pms_root")" "$(version_of "$booking_root")" >"$state_dir/install-$VERSION-$timestamp.result" 2>/dev/null
+  rm -rf -- "$run_tmp"
   exit "$status"
 }
 trap on_exit EXIT
@@ -299,19 +331,19 @@ as_app bash "$booking_stage/scripts/verify-package.sh" "$booking_stage" installe
 if [[ "$skip_db_backup" != 1 ]]; then
   echo "[3/9] Creating PostgreSQL backup (as $app_user)..."
   as_app mkdir -p -m 700 -- "$backup_dir"
-  as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/backup-postgres.mjs" "$database_backup"
+  APP_T=7200 as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/backup-postgres.mjs" "$database_backup"
 else
   echo "[3/9] PostgreSQL backup skipped by explicit operator choice."
 fi
 
 echo "[4/9] Applying additive, idempotent database migrations (as $app_user)..."
-as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/init-postgres.mjs"
+APP_T=7200 as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/init-postgres.mjs"
 # The staged files are the QA-tested ones, every ON CONFLICT of the code is planned on this production database,
 # every table exists. Any failure stops here (nothing switched yet).
 echo "      Post-install check..."
 accept_flag=()
 [[ "$accept_uncertified" == 1 ]] && accept_flag=(--accept-uncertified-providers)
-as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/post-install-check.mjs" "$pms_stage" "$VERSION" --require-evidence ${accept_flag[@]+"${accept_flag[@]}"}
+APP_T=7200 as_app node --env-file="$pms_stage/runtime.env" "$pms_stage/scripts/post-install-check.mjs" "$pms_stage" "$VERSION" --require-evidence ${accept_flag[@]+"${accept_flag[@]}"}
 as_app node "$booking_stage/scripts/post-install-check.mjs" "$booking_stage" "$VERSION" --require-evidence --no-db ${accept_flag[@]+"${accept_flag[@]}"}
 
 echo "[5/9] Running isolated runtime health tests (as $app_user)..."
@@ -344,9 +376,10 @@ as_app bash "$pms_root/scripts/verify-package.sh" "$pms_root" installed
 as_app bash "$booking_root/scripts/verify-package.sh" "$booking_root" installed
 [[ "$(version_of "$pms_root")" == "$VERSION" && "$(version_of "$booking_root")" == "$VERSION" ]] || fail "The active pair does not report $VERSION"
 
+trap '' INT TERM HUP   # the end: recorded as installed, nothing to undo any more
+finished=1
 write_manifest installed
 rm -f -- "$journal"
-finished=1
 
 echo
 echo "INSTALLATION COMPLETE — $VERSION"

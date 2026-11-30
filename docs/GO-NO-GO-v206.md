@@ -64,14 +64,14 @@
 mkdir -p -m 755 /opt/corali-release/v206-e4a0d210
 ```
 ```bash
-runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz > /opt/corali-release/v206-e4a0d210/corali-pms-cpanel-v206-root.tar.gz
+setsid -w runuser -u corali -- cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-e4a0d210/corali-pms-cpanel-v206-root.tar.gz
 ```
 ```bash
 cd /opt/corali-release/v206-e4a0d210 && echo "e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
 ```
 Πρέπει να δείτε `OK` και `READY`. Αν δείτε `FAILED`, **σταματάτε**: είναι άλλο αρχείο.
 
-**Βήμα 2. Πρόβα αμέσως πριν.** Η παραγωγή μόνο διαβάζεται, και το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster του χρήστη `corali`.
+**Βήμα 2. Πρόβα αμέσως πριν.** Η παραγωγή μόνο διαβάζεται. Το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster ενός **προσωρινού χρήστη συστήματος** `corali_rh…`, που σβήνεται στο τέλος. Αν έχετε CSF, μπορεί να έρθει email για τον νέο χρήστη: είναι αναμενόμενο.
 ```bash
 export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-e4a0d210/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 e4a0d210422719b6d089f4b8a8212b6597cfb210e2c89cad1310303a183462b9
 ```
@@ -85,15 +85,18 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-e
 2. Στο τέλος πρέπει να δείτε `INSTALLATION COMPLETE — v206`.
 3. **Κρατήστε την εντολή rollback που τυπώνεται** (`/var/lib/corali-rollback/...`).
 
-Αν δείτε `INSTALLATION FAILED — PMS and Booking are both on v204 again`, τίποτα δεν άλλαξε: στείλτε μου το μήνυμα.
+**Κανόνας:** οτιδήποτε άλλο από `INSTALLATION COMPLETE — v206` → σταματάτε και μου στέλνετε το μήνυμα.
+- `INSTALLATION STOPPED: …` ή `INSTALLATION FAILED before anything was switched`: τίποτα δεν άγγιξε τις εφαρμογές.
+- `INSTALLATION FAILED — PMS and Booking are both on v204 again`: η αλλαγή αναιρέθηκε.
+- `… UNDO IS INCOMPLETE` ή `… PAIR DIFFERS` (κωδικός 5): **μη μετακινήσετε φακέλους με το χέρι**. Τρέξτε την εντολή rollback που εμφανίζεται, και αν δείξει ξανά 5, στείλτε μου το μήνυμα.
 
 **Βήμα 4. Έλεγχοι αμέσως μετά.**
 1. `https://pms.hotelcorali.gr/api/health` και `https://booking.hotelcorali.gr/api/health` → `"ok":true`, `"version":"v206"`.
 2. Είσοδος στο PMS · αρχική σελίδα · «Ενέργειες σήμερα» · καμπανάκι.
 3. Μία κράτηση · το folio · check-in σε δωμάτιο **χωρίς** TV (χωρίς προειδοποίηση) · `/book` στα Ελληνικά και στα Αγγλικά.
 4. **Corali TV:**
-   - το 112 δείχνει «ξεκλείδωτες» και «παλιά Corali TV»;
-   - το 113 δείχνει «νέα εγκατάσταση περιμένει έγκριση» → **Έγκριση**;
+   - το 112 δείχνει «ξεκλείδωτες» και «παλιά Corali TV»·
+   - το 113 δείχνει «νέα εγκατάσταση περιμένει έγκριση» → **Έγκριση**·
    - το κλείδωμα του 113 και η πολιτική ήχου μένουν ίδια.
 5. **Συντήρηση:** ανοίγει, και η επιλογή «Παράκαμψη από διαχειριστή» εμφανίζεται μόνο σε ιδιοκτήτη ή διαχειριστή.
 6. Μετά από 5–10 λεπτά: το καμπανάκι δείχνει τα θέματα των TV μία φορά, χωρίς επαναλήψεις.
@@ -118,8 +121,8 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 - Αν ο αυτόματος έλεγχος υγείας μπλοκαριστεί από το ModSecurity, προσθέστε `--confirm-in-browser`.
 
 **Πριν μετακινήσει οτιδήποτε, ελέγχει:**
-- ότι τα backups του PMS και του Booking είναι πλήρη, **ίδια έκδοση** (v204) και ανήκουν όλα στον `corali`;
-- ότι τώρα τρέχει v206;
+- ότι τα backups του PMS και του Booking είναι πλήρη, **ίδια έκδοση** (v204) και ανήκουν όλα στον `corali`·
+- ότι τώρα τρέχει v206·
 - ότι δεν τρέχει άλλη εγκατάσταση ή επαναφορά.
 
 **Αποτελέσματα:**
@@ -130,7 +133,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 | `ROLLBACK FAILED — nothing changed …` (1) | Κάτι απέτυχε. Το PMS και το Booking ξαναγύρισαν **και οι δύο** στη v206 και απαντούν. |
 | 4 «RECOVERED» | Μια προηγούμενη επαναφορά ή εγκατάσταση είχε διακοπεί. Επανήλθε το αρχικό ζευγάρι και επιβεβαιώθηκε. |
 | 6 «RECOVERED ON DISK» | Όπως το 4, αλλά το `/api/health` δεν το επιβεβαίωσε: ελέγξτε τις σελίδες από browser. |
-| 5 «UNDO INCOMPLETE» | Κάποιος φάκελος εμποδίζει. Το journal κρατήθηκε στο `/var/lib/corali-rollback`. Στείλτε μου το μήνυμα πριν από οτιδήποτε άλλο. |
+| 5 «UNDO INCOMPLETE» | Κάποιος φάκελος εμποδίζει. Το journal κρατήθηκε στο `/var/lib/corali-rollback`. **Μη μετακινήσετε φακέλους με το χέρι**: στείλτε μου το μήνυμα. |
 
 - Το τρέχον `runtime.env` (κωδικοί) κρατιέται.
 - **Η βάση δεν αλλάζει.** Οι αλλαγές της v206 είναι μόνο προσθήκες, και ο κώδικας v204 έχει δοκιμαστεί σε αυτές. Καμία κράτηση δεν χάνεται.
@@ -138,10 +141,13 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 
 ## 6. Προϋποθέσεις A και B (στον server, πριν από το GO)
 
-- **A. Πρόβα:** §3 βήματα 1–2. Η παραγωγή μόνο διαβάζεται και **τίποτα** δεν δημιουργείται στο cluster της παραγωγής. Το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster PostgreSQL 10 του χρήστη `corali` (στο `/home/corali/.corali-rehearsal-…`), που σβήνεται στο τέλος. Χρειάζεται ελεύθερος χώρος περίπου 5× το μέγεθος της βάσης + 1 GB.
+- **A. Πρόβα:** §3 βήματα 1–2. Η παραγωγή μόνο διαβάζεται και **τίποτα** δεν δημιουργείται στο cluster της παραγωγής. Το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster PostgreSQL 10 ενός προσωρινού χρήστη συστήματος (`corali_rh…`, φάκελος `/home/.corali-rehearsal-…`), που σβήνεται στο τέλος μαζί με όλες τις διεργασίες του. Χρειάζεται ελεύθερος χώρος περίπου 5× το μέγεθος της βάσης + 1,5 GB στο `/home` και 1× + 256 MB στο `/root`.
 - **B. Άσκηση στο περιβάλλον δοκιμών, με το ίδιο αρχείο** (από τον ίδιο φάκελο `/opt/corali-release/...`):
-  1. εγκατάσταση στο `apps-test`: `INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --accept-uncertified-providers`;
-  2. η εντολή rollback που τύπωσε → `ROLLBACK VERIFIED`;
+  1. εγκατάσταση στο `apps-test`:
+     ```bash
+     export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-e4a0d210/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --accept-uncertified-providers
+     ```
+  2. η εντολή rollback που τύπωσε → `ROLLBACK VERIFIED`·
   3. επανεγκατάσταση.
 
 ## 7. Κίνδυνοι που μένουν
@@ -149,5 +155,5 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 2. **Ξεχασμένες διεργασίες από παλιές εγκαταστάσεις:** ο installer των v202–v204 άφηνε την εφαρμογή του ελέγχου υγείας να τρέχει **ως root** (διορθώθηκε στη v206). Έλεγχος, μόνο ανάγνωση: `ps -eo user,pid,lstart,args | grep "[n]ode app.js"`.
 3. **Πάροχοι:** δεν έχουν πιστοποιηθεί σε sandbox (§2).
 4. **TV 112 (HORIZON, Corali TV 1.11):** μένει «παλιά / ξεκλείδωτη» στην οθόνη και σε κάθε check-in εμφανίζεται προειδοποίηση, μέχρι να αναβαθμιστεί η εφαρμογή ή να απενεργοποιηθεί ο καθαρισμός «από την TV». Αυτό είναι σωστό, γιατί ο καθαρισμός δεν μπορεί να αποδειχθεί.
-5. **Αντιγραμμένος σύνδεσμος TV:** δείχνει μόνο το λογότυπο για δωμάτια με TV που έχει **εγγραφεί** (Corali TV 1.21 + έγκριση). Η 1.21 δεν διανέμεται ακόμη (TV_APP_LATEST = 1.20), οπότε μετά την αναβάθμιση **κανένα** δωμάτιο δεν έχει εγγραφεί. Μέχρι τότε ο σύνδεσμος συνεχίζει να δείχνει όνομα, Wi-Fi και μηνύματα σε όποιον τον έχει, όπως και στη v204. Το Κέντρο αξιοπιστίας το δείχνει ως «tv-identity-open-links».
+5. **Αντιγραμμένος σύνδεσμος TV:** δείχνει μόνο το λογότυπο για δωμάτια με TV που έχει **εγγραφεί** (Corali TV 1.21 + έγκριση). Η 1.21 δεν διανέμεται ακόμη (TV_APP_LATEST = 1.20), οπότε μετά την αναβάθμιση εγγράφεται **μόνο** το πιλοτικό 113 (με την έγκριση του βήματος 4), και κανένα άλλο δωμάτιο. Μέχρι τότε ο σύνδεσμος συνεχίζει να δείχνει όνομα, Wi-Fi και μηνύματα σε όποιον τον έχει, όπως και στη v204. Το Κέντρο αξιοπιστίας το δείχνει ως «tv-identity-open-links».
 6. **INSTALL-TEST-ENV.sh** (εγκατάσταση μόνο του περιβάλλοντος δοκιμών) δεν πέρασε την ίδια σκλήρυνση. Για την άσκηση B χρησιμοποιείται το `INSTALL-CPANEL.sh` με διαδρομές `apps-test`.

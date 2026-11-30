@@ -39,13 +39,16 @@ HBA
 chown postgres "$box/pg/data/pg_hba.conf"
 su postgres -c "$bin/pg_ctl -D $box/pg/data -o '-p $port -k $box/pg -c listen_addresses=localhost' -l $box/pg/log start >/dev/null"
 for _ in $(seq 50); do PGHOST=$box/pg PGPORT=$port pg_isready -q && break; sleep 0.2; done
-export PGHOST=localhost PGPORT=$port PGUSER=postgres CORALI_REHEARSAL_LOCK_DIR="$box/lock"
+export PGHOST=localhost PGPORT=$port PGUSER=postgres CORALI_REHEARSAL_LOCK_DIR="$box/lock" CORALI_REHEARSAL_PG_PORT=$port
 pass=0; failn=0
 ok() { echo "PASS $*"; pass=$((pass + 1)); }
 ko() { echo "FAIL $*"; failn=$((failn + 1)); }
 
 # «Production»: v204 schema + data, owned (like cPanel) by a NOLOGIN owner role the PMS login belongs to.
 createdb corali_pms
+# Like a PostgreSQL 10 dump: the plpgsql extension and its comment are in the dump (a non-superuser may not restore them).
+psql -X -q -d corali_pms -c "DROP EXTENSION plpgsql CASCADE" -c "CREATE EXTENSION plpgsql" >/dev/null
+pg_dump -d corali_pms -Fc | pg_restore -l | grep -q "EXTENSION - plpgsql" || { echo "fixture: plpgsql extension not in the dump" >&2; exit 1; }
 psql -X -q -v ON_ERROR_STOP=1 -d corali_pms >/dev/null <<'SQL'
 CREATE ROLE corali_owner NOLOGIN;
 CREATE ROLE corali_app LOGIN PASSWORD 'app-secret' IN ROLE corali_owner;
@@ -136,8 +139,17 @@ SQL
 psql -X -q -d corali_pms -c "ALTER ROLE corali_app SET search_path = public, pg_catalog"
 set +e; rehearse >"$box/r6.log" 2>&1; rc=$?; set -e
 psql -X -q -d corali_pms -c "ALTER ROLE corali_app RESET search_path" -c "DROP OPERATOR public./ (int, int)" -c "DROP FUNCTION public.evil_div(int, int)"
-[[ ! -e /tmp/corali-rehearsal-pwned ]] && ! left_behind && ok "a hostile operator / search_path of the PMS login never runs anything as root (rc=$rc)" || ko "hostile search_path: command ran as root"
+[[ ! -e /tmp/corali-rehearsal-pwned && "$rc" != 0 ]] && grep -q "own casts, operators or base types" "$box/r6.log" && ! left_behind \
+  && ok "a hostile operator / search_path of the PMS login: nothing runs as root, the operator is refused" || { ko "hostile operator (rc=$rc)"; tail -5 "$box/r6.log"; }
 prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
+
+# 2b'. Only the local PostgreSQL server: a DATABASE_URL to another port (a server the account could run) is refused.
+cp -p "$prod_env" "$box/env.bak"; sed -i "s/localhost:$port/localhost:$((port + 1))/" "$prod_env"
+set +e; rehearse >"$box/r7.log" 2>&1; rc=$?; set -e
+cp -p "$box/env.bak" "$prod_env"
+[[ "$rc" != 0 ]] && grep -q "must point to the local PostgreSQL" "$box/r7.log" && ! left_behind && ok "a database server other than the local one is refused" || ko "foreign server (rc=$rc)"
+set +e; bash "$rel/scripts/rehearse-upgrade.sh" --cleanup >"$box/r8.log" 2>&1; rc=$?; set -e
+[[ "$rc" == 0 ]] && grep -q "Leftovers of earlier rehearsals: removed" "$box/r8.log" && untouched && ok "--cleanup removes leftovers only" || ko "--cleanup (rc=$rc)"
 
 # 2c. Changes the checks must catch (made on the copy after the migration): a changed value, a replaced row (key
 #     changed, same row count), a changed column type.

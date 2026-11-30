@@ -36,25 +36,27 @@
 set -euo pipefail
 
 release="$(cd "$(dirname "$0")/.." && pwd -P)"
-prod_env="" expect_sha="" pg_bin=""
+prod_env="" expect_sha="" pg_bin="" cleanup_only=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --cleanup) cleanup_only=1; shift ;;
     --prod-env) prod_env="${2:-}"; shift 2 ;;
     --expect-sha256) expect_sha="${2:-}"; shift 2 ;;
     --pg-bin) pg_bin="${2:-}"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$prod_env" && -n "$expect_sha" ]] || { echo "Usage: bash scripts/rehearse-upgrade.sh --prod-env /home/USER/apps/corali-pms/runtime.env --expect-sha256 HEX" >&2; exit 2; }
+[[ "$cleanup_only" == 1 || ( -n "$prod_env" && -n "$expect_sha" ) ]] || { echo "Usage: bash scripts/rehearse-upgrade.sh --prod-env /home/USER/apps/corali-pms/runtime.env --expect-sha256 HEX" >&2; exit 2; }
 [[ "$(id -u)" == 0 ]] || { echo "Run as root" >&2; exit 2; }
-[[ "$expect_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "--expect-sha256 must be the 64-character SHA-256 of the archive" >&2; exit 2; }
+[[ "$cleanup_only" == 1 || "$expect_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "--expect-sha256 must be the 64-character SHA-256 of the archive" >&2; exit 2; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
 num() { [[ "$2" =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "unexpected value for $1 from the database"; }
-clean() { LC_ALL=C tr -d '\000-\010\013-\036\177'; }   # no terminal control characters from database text
+clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }   # no terminal control characters from database text
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 NODE="$(readlink -f "$(command -v node)")" || fail "node not found (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
 
+if [[ "$cleanup_only" != 1 ]]; then   # (--cleanup: only the leftovers of a killed run are removed, under the lock)
 # ── The exact, untouched release ──────────────────────────────────────────────────────────────────────────────────
 root_chain() {
   local p="$1"
@@ -92,6 +94,8 @@ app_home="$(getent passwd "$app_user" | cut -d: -f6)"
 scratch_parent="$(dirname "$app_home")"
 root_chain "$scratch_parent" || fail "$scratch_parent must be root's (and every folder above it)"
 
+fi
+
 # ── One rehearsal at a time: a root-only lock ─────────────────────────────────────────────────────────────────────
 lock_dir="${CORALI_REHEARSAL_LOCK_DIR:-/run/corali-rehearsal}"
 mkdir -p -m 700 -- "$lock_dir"
@@ -104,31 +108,42 @@ flock -n 9 || { echo "FAIL another upgrade rehearsal is running — nothing was 
 # output reaches root's terminal only through pipes, stripped of control characters (nothing it leaves behind could
 # read or write root's terminal), never root's lock.
 scratch="" port="" child="" run_user=""
-as_user() { setsid runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=rehearsal PGDATABASE=postgres PGOPTIONS="${SQ_OPTIONS:-}" "$@" </dev/null 9>&- 2> >(clean >&2) | clean; }
-as_user_in() { setsid runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 "$@" 9>&- 2> >(clean >&2) | clean; }
+as_user() { setsid -w runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER="${SQ_USER:-rehearsal}" PGDATABASE=postgres PGOPTIONS="${SQ_OPTIONS:-}" "$@" </dev/null 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }
+as_user_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 "$@" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }
 user_write() { as_user_in sh -c 'umask 077; cat >"$1"' _ "$1"; }   # PATH < FILE: written by the throw-away user
 # Long steps run in the background and are waited for, so Ctrl-C / SIGTERM interrupts them at once.
 run() { "$@" <&0 & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
 stop_child() { [[ -z "$child" ]] || { pkill -TERM -P "$child" 2>/dev/null; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || true; child=""; }; }
-drop_user() {  # USER — kill every process of the throw-away user, then delete it
-  local u="$1" i
-  [[ "$u" =~ ^corali_rh[0-9a-f]{8}$ ]] || return 0
-  for i in 1 2 3 4 5; do pkill -KILL -u "$u" 2>/dev/null || break; sleep 0.3; done
-  userdel "$u" >/dev/null 2>&1 || { sleep 1; pkill -KILL -u "$u" 2>/dev/null; userdel "$u" >/dev/null 2>&1; } || echo "WARN could not delete the temporary user $u" >&2
+drop_user() {  # USER — kill every process of the throw-away user (atomically: kill -1 as that user), remove what it left
+  local u="$1" uid i            # in /tmp, /var/tmp, /dev/shm and System V IPC, then delete the user
+  [[ "$u" =~ ^corali_rh[0-9a-f]{8}$ ]] && uid="$(id -u "$u" 2>/dev/null)" || return 0
+  for i in 1 2 3 4 5; do
+    runuser -u "$u" -- kill -KILL -1 </dev/null >/dev/null 2>&1
+    pgrep -u "$uid" >/dev/null 2>&1 || break; sleep 0.3
+  done
+  pgrep -u "$uid" >/dev/null 2>&1 && pkill -KILL -u "$uid" 2>/dev/null && sleep 0.5
+  for d in /tmp /var/tmp /dev/shm; do find "$d" -xdev -user "$uid" -depth -delete 2>/dev/null; done
+  ipcs -m 2>/dev/null | awk -v u="$u" -v n="$uid" '$3==u || $3==n {print $2}' | xargs -r -n1 ipcrm -m 2>/dev/null
+  ipcs -s 2>/dev/null | awk -v u="$u" -v n="$uid" '$3==u || $3==n {print $2}' | xargs -r -n1 ipcrm -s 2>/dev/null
+  userdel "$u" >/dev/null 2>&1 || { sleep 1; pkill -KILL -u "$uid" 2>/dev/null; userdel "$u" >/dev/null 2>&1; } || echo "WARN could not delete the temporary user $u" >&2
 }
-
-# Leftovers of an earlier run that was killed (SIGKILL, power loss): stopped and removed first.
-while IFS=: read -r old_user _ _ _ _ old_home _; do
-  [[ "$old_user" =~ ^corali_rh[0-9a-f]{8}$ ]] || continue
-  echo "Removing the leftover temporary user of an earlier rehearsal: $old_user"
-  drop_user "$old_user"
-done < <(getent passwd)
-for old in "$scratch_parent"/.corali-rehearsal-*; do
-  [[ -e "$old" || -L "$old" ]] || continue
-  echo "Removing the leftover of an earlier rehearsal: $old"
-  rm -rf -- "$old"   # its owner is deleted and has no process left; rm never follows links
-done
-for old in /root/corali-rehearsal.*; do [[ -d "$old" && ! -L "$old" ]] && rm -rf -- "$old"; done
+remove_leftovers() {  # of an earlier run that was killed (SIGKILL, power loss)
+  local old_user old
+  while IFS=: read -r old_user _; do
+    [[ "$old_user" =~ ^corali_rh[0-9a-f]{8}$ ]] || continue
+    echo "Removing the leftover temporary user of an earlier rehearsal: $old_user"
+    drop_user "$old_user"
+  done < <(getent passwd)
+  for old in /home*/.corali-rehearsal-* ${scratch_parent:+"$scratch_parent"/.corali-rehearsal-*}; do
+    [[ -e "$old" || -L "$old" ]] || continue
+    echo "Removing the leftover of an earlier rehearsal: $old"
+    rm -rf -- "$old"   # its owner is deleted and has no process left; rm never follows links
+  done
+  for old in /root/corali-rehearsal.*; do [[ -d "$old" && ! -L "$old" ]] && rm -rf -- "$old"; done
+  return 0
+}
+remove_leftovers
+[[ "$cleanup_only" != 1 ]] || { echo "Leftovers of earlier rehearsals: removed (nothing else was touched)."; exit 0; }
 
 run_id="$(date -u +%Y%m%d%H%M%S)_$$_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
 work="$(mktemp -d /root/corali-rehearsal.XXXXXX)"
@@ -157,6 +172,10 @@ prod_env_sha="$(sha256sum "$work/runtime.env" | cut -d' ' -f1)"
   const host = dec(u.hostname || "localhost"), port = u.port || "5432", db = dec(u.pathname.slice(1)), user = dec(u.username);
   const owner = env.PMS_OWNER_ID || "hotel-corali";
   for (const [k, v] of Object.entries({ host, port, db, user, owner })) if (!/^[A-Za-z0-9_.@:-]{1,128}$/.test(v)) { console.error(`unexpected ${k} in DATABASE_URL`); process.exit(1); }
+  // Only the local PostgreSQL server of this machine (whose port the cPanel account cannot take over): never a server
+  // the account could run itself.
+  const want = process.env.CORALI_REHEARSAL_PG_PORT || "5432";
+  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host) || port !== want) { console.error(`DATABASE_URL must point to the local PostgreSQL (localhost:${want}), not ${host}:${port}`); process.exit(1); }
   const esc = (s) => s.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
   fs.writeFileSync(process.argv[1] + "/pgpass", `${esc(host)}:${port}:${esc(db)}:${esc(user)}:${esc(dec(u.password))}\n`, { mode: 0o600 });
   fs.writeFileSync(process.argv[1] + "/prod", [host, port, db, user, owner].join("\n") + "\n", { mode: 0o600 });
@@ -235,7 +254,8 @@ prod_psql -At -c "$SHAPE_SQL" >"$work/prod-shape-before.txt" || fail "could not 
 [[ -s "$work/prod-shape-before.txt" ]] || fail "empty production schema description"
 
 echo "[1/5] Copy of production (pg_dump → private PostgreSQL $prod_major cluster)..."
-run prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges --lock-wait-timeout=30s -f "$work/prod.dump" </dev/null || fail "pg_dump of production failed (see above)"
+limited_dump() { ulimit -f $(( db_bytes * 3 / 1024 + 1048576 )); prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges --lock-wait-timeout=30s -f "$work/prod.dump" </dev/null; }   # never larger than the database it claims
+run limited_dump || fail "pg_dump of production failed (see above)"
 nologin="$(command -v nologin || echo /bin/false)"
 run_user="corali_rh$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
 scratch="$scratch_parent/.corali-rehearsal-$run_id"
@@ -260,18 +280,30 @@ PSQL="$pg_bin/psql"; [[ -x "$PSQL" ]] || PSQL=psql
 # SQL on the private cluster (as its superuser, for reading and comparing only) with a fixed search_path: nothing
 # restored from production can stand in for a built-in function or operator.
 PINNED="-c search_path=pg_catalog,pg_temp"
-sq() { SQ_OPTIONS="$PINNED" as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }
-sq_in() { setsid runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=rehearsal PGDATABASE=postgres PGOPTIONS="$PINNED" "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}" 9>&- 2> >(clean >&2) | clean; }   # SQL from stdin
+# Reading and comparing run as the NON-superuser login «app» (as the application in production): nothing restored from
+# production (a cast, an operator, a function) can ever run with superuser rights in the private cluster.
+sq() { SQ_OPTIONS="$PINNED" SQ_USER=app as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }
+sq_admin() { SQ_OPTIONS="$PINNED" as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }   # setup only (roles, databases)
+sq_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=app PGDATABASE=postgres PGOPTIONS="$PINNED" "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }   # SQL from stdin, as «app»
 # As in production: the data belongs to a NOLOGIN owner role; the migration runs as a login that is a member of it.
-sq postgres -q -c "CREATE ROLE app_owner NOLOGIN" -c "CREATE ROLE app LOGIN IN ROLE app_owner"
+sq_admin postgres -q -c "CREATE ROLE app_owner NOLOGIN" -c "CREATE ROLE app LOGIN IN ROLE app_owner"
 for d in "$REHEARSAL" "$FRESH"; do
-  if ! sq postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE '$db_collate' LC_CTYPE '$db_ctype'" 2>"$work/createdb.err"; then
+  if ! sq_admin postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE '$db_collate' LC_CTYPE '$db_ctype'" 2>"$work/createdb.err"; then
     echo "      (could not create the copy with production's locale $db_collate — $(head -c 200 "$work/createdb.err" | tr '\n' ' ') — the copy uses C: sorting may differ, data does not)"
-    sq postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE 'C' LC_CTYPE 'C'"
+    sq_admin postgres -q -c "CREATE DATABASE $d OWNER app_owner TEMPLATE template0 ENCODING '$db_encoding' LC_COLLATE 'C' LC_CTYPE 'C'"
   fi
-  sq "$d" -q -c "ALTER SCHEMA public OWNER TO app_owner"
+  sq_admin "$d" -q -c "ALTER SCHEMA public OWNER TO app_owner"
 done
-run as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges --role=app_owner -d "$REHEARSAL" "$scratch/prod.dump" || fail "pg_restore into the private cluster failed"
+# Restored by the non-superuser login «app» as the owner role, like production. Entries only a superuser may restore
+# and that the application never needs are left out (PostgreSQL 10's pg_dump writes the plpgsql extension and its
+# comment, and the comment on schema public).
+run as_user sh -c '"$1" -l "$2" | grep -v -E "( EXTENSION |COMMENT - EXTENSION |COMMENT - SCHEMA public)" >"$3"' _ "$pg_bin/pg_restore" "$scratch/prod.dump" "$scratch/restore.list" || fail "could not list the dump"
+SQ_USER=app run as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges --role=app_owner -L "$scratch/restore.list" -d "$REHEARSAL" "$scratch/prod.dump" || fail "pg_restore into the private cluster failed"
+# Casts, operators and base types of its own in production: none are expected (the application defines none) and the
+# value comparison must use only the built-in ones.
+own_objects="$(sq "$REHEARSAL" -At -c "SELECT (SELECT count(*) FROM pg_cast WHERE oid >= 16384) + (SELECT count(*) FROM pg_operator WHERE oid >= 16384) + (SELECT count(*) FROM pg_type WHERE oid >= 16384 AND typtype = 'b')")"
+num "own casts/operators/types" "$own_objects"
+[[ "$own_objects" == 0 ]] || fail "production defines its own casts, operators or base types ($own_objects) — not expected, the rehearsal refuses to compare values with them"
 COUNT_SQL="SELECT pg_catalog.string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs') x"
 run sq "$REHEARSAL" -At -c "$COUNT_SQL" >"$work/counts-before.txt" || fail "could not count the rows of the copy"
 copy_counts="$(cat "$work/counts-before.txt")"
@@ -333,7 +365,7 @@ echo "      Migration time on the copy: $(awk -v ms="$migration_ms" 'BEGIN{print
 inject after-migrate
 case "${CORALI_REHEARSAL_TAMPER:-}" in
   value) sq "$REHEARSAL" -q -c "UPDATE public.rooms SET room_type = room_type || '-changed' WHERE id = (SELECT min(id) FROM public.rooms)" ;;
-  row) sq "$REHEARSAL" -q -c "SET session_replication_role = replica" -c "UPDATE public.rooms SET id = id + 1000000 WHERE id = (SELECT min(id) FROM public.rooms)" ;;
+  row) sq_admin "$REHEARSAL" -q -c "SET session_replication_role = replica" -c "UPDATE public.rooms SET id = id + 1000000 WHERE id = (SELECT min(id) FROM public.rooms)" ;;
   schema) sq "$REHEARSAL" -q -c "ALTER TABLE public.rooms ALTER COLUMN room_type TYPE varchar(40)" ;;
 esac
 left="$(sq "$REHEARSAL" -At -c "$DUP_SQL")"
