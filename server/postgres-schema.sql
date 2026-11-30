@@ -1,3 +1,17 @@
+-- v206 (Red Team RT-02): one-time data changes are recorded here and run once per database. A database that already
+-- existed before v206 (the rooms table is there) had them applied by every earlier install: they are recorded as
+-- applied WITHOUT running again, so hotel settings edited since are never overwritten by an install.
+CREATE TABLE IF NOT EXISTS schema_data_migrations (
+ key TEXT PRIMARY KEY,
+ applied_at BIGINT NOT NULL,
+ how TEXT NOT NULL
+);
+INSERT INTO schema_data_migrations(key,applied_at,how)
+ SELECT k,(extract(epoch from now())*1000)::bigint,'baseline: applied by the installs before v206'
+ FROM unnest(ARRAY['schema:climate-fee-per-room-night','schema:climate-fee-per-room-night-v52','schema:checkin-13-policy-texts','schema:checkin-13-message-templates','schema:v202-outbox-flood-stop','init:extras-brand-names','init:charge-brand-names','init:birthday10-retired']) AS k
+ WHERE to_regclass('public.rooms') IS NOT NULL
+ON CONFLICT (key) DO NOTHING;
+
 -- Generated from drizzle/meta/0014_snapshot.json.
 -- Hotel Corali PMS PostgreSQL schema.
 
@@ -1270,8 +1284,12 @@ CREATE TABLE IF NOT EXISTS booking_policy_texts (
  updated_at BIGINT NOT NULL
 );
 -- The Greek climate crisis resilience fee is charged per room per night, never per booking.
+-- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:climate-fee-per-room-night') THEN
 UPDATE mandatory_charges SET calculation_mode='per_room_night'
  WHERE calculation_mode='per_booking' AND (category IN ('climate_resilience','climate_tax') OR name ILIKE '%climate%' OR name ILIKE '%κλιματ%' OR COALESCE(name_el,'') ILIKE '%κλιματ%' OR COALESCE(name_en,'') ILIKE '%climate%');
+INSERT INTO schema_data_migrations(key,applied_at,how) VALUES ('schema:climate-fee-per-room-night',(extract(epoch from now())*1000)::bigint,'applied');
+END IF; END $$;
 
 -- v49: room photos uploaded from the PMS (served publicly to the booking engine) and per-user dashboard layout
 CREATE TABLE IF NOT EXISTS room_photos (
@@ -1316,9 +1334,13 @@ CREATE TABLE IF NOT EXISTS "min_stay_rules" (
 CREATE INDEX IF NOT EXISTS "idx_min_stay_rules_owner" ON "min_stay_rules" ("owner_id", "room_type");
 
 -- v52: the climate resilience fee match above missed Greek capitals on C-locale databases; match common spellings explicitly.
+-- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:climate-fee-per-room-night-v52') THEN
 UPDATE mandatory_charges SET calculation_mode='per_room_night'
  WHERE calculation_mode<>'per_room_night' AND (
    COALESCE(name,'')||' '||COALESCE(name_el,'')||' '||COALESCE(name_en,'')||' '||COALESCE(name_translations_json,'') ~* '(κλιματ|Κλιματ|ΚΛΙΜΑΤ|ανθεκτικ|Ανθεκτικ|ΑΝΘΕΚΤΙΚ|climate|resilience)');
+INSERT INTO schema_data_migrations(key,applied_at,how) VALUES ('schema:climate-fee-per-room-night-v52',(extract(epoch from now())*1000)::bigint,'applied');
+END IF; END $$;
 
 -- v52: databases created before sticky-note colours existed kept the old pms_dashboard_notes table (CREATE TABLE IF NOT EXISTS
 -- never adds columns); add them explicitly so the dashboard notes load.
@@ -1384,8 +1406,16 @@ CREATE TABLE IF NOT EXISTS tv_screens (
 );
 
 -- v72: check-in is from 13:00 (welcome letter). Saved copies of the default policy texts and message templates follow.
+-- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:checkin-13-policy-texts') THEN
 UPDATE booking_policy_texts SET texts_json=replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(texts_json,'Check-in is from 15:00','Check-in is from 13:00'),'Το check-in ξεκινά στις 15:00','Το check-in ξεκινά στις 13:00'),'L’enregistrement commence à 15h00','L’enregistrement commence à 13h00'),'Check-in ist ab 15:00 Uhr','Check-in ist ab 13:00 Uhr'),'Il check-in è dalle 15:00','Il check-in è dalle 13:00'),'La entrada es a partir de las 15:00','La entrada es a partir de las 13:00'),'Check-in από τις 15:00','Check-in από τις 13:00'),'Check-in from 15:00','Check-in from 13:00'),'Arrivée à partir de 15h00','Arrivée à partir de 13h00'),'Check-in ab 15:00 Uhr','Check-in ab 13:00 Uhr'),'Check-in dalle 15:00','Check-in dalle 13:00'),'Entrada a partir de las 15:00','Entrada a partir de las 13:00') WHERE texts_json LIKE '%15:00%' OR texts_json LIKE '%15h00%';
+INSERT INTO schema_data_migrations(key,applied_at,how) VALUES ('schema:checkin-13-policy-texts',(extract(epoch from now())*1000)::bigint,'applied');
+END IF; END $$;
+-- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:checkin-13-message-templates') THEN
 UPDATE message_automation_settings SET templates_json=replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(templates_json,'Check-in is from 15:00','Check-in is from 13:00'),'Το check-in ξεκινά στις 15:00','Το check-in ξεκινά στις 13:00'),'L’enregistrement commence à 15h00','L’enregistrement commence à 13h00'),'Check-in ist ab 15:00 Uhr','Check-in ist ab 13:00 Uhr'),'Il check-in è dalle 15:00','Il check-in è dalle 13:00'),'La entrada es a partir de las 15:00','La entrada es a partir de las 13:00'),'Check-in από τις 15:00','Check-in από τις 13:00'),'Check-in from 15:00','Check-in from 13:00'),'Arrivée à partir de 15h00','Arrivée à partir de 13h00'),'Check-in ab 15:00 Uhr','Check-in ab 13:00 Uhr'),'Check-in dalle 15:00','Check-in dalle 13:00'),'Entrada a partir de las 15:00','Entrada a partir de las 13:00') WHERE templates_json LIKE '%15:00%' OR templates_json LIKE '%15h00%';
+INSERT INTO schema_data_migrations(key,applied_at,how) VALUES ('schema:checkin-13-message-templates',(extract(epoch from now())*1000)::bigint,'applied');
+END IF; END $$;
 
 -- v79: Corali TV app setup. Staff create a 6-digit code per room in PMS → Corali TV; the TV app exchanges it once for
 -- the room's screen link. Only a SHA-256 of the code is stored; it expires after 30 minutes.
@@ -3063,8 +3093,12 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS details_json TEXT NOT NULL DEFAULT '
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS reminded_at BIGINT;
 -- v202 one-time flood stop (idempotent, nothing deleted): pending e-mail / push deliveries of the pre-v202 alerts
 -- that were raised once per queued availability row are cancelled; the alerts and their history stay.
+-- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:v202-outbox-flood-stop') THEN
 UPDATE alert_outbox SET status='cancelled',last_error='v202: ομαδοποιήθηκε σε ένα συμβάν (Alert Intelligence)',updated_at=(extract(epoch from now())*1000)::bigint
  WHERE status='pending' AND alert_id IN (SELECT id FROM alerts WHERE alert_key ~ '^rel:outbox:[0-9]+$');
+INSERT INTO schema_data_migrations(key,applied_at,how) VALUES ('schema:v202-outbox-flood-stop',(extract(epoch from now())*1000)::bigint,'applied');
+END IF; END $$;
 ALTER TABLE channel_sync_state ADD COLUMN IF NOT EXISTS failing_since BIGINT;
 -- v205 (Phase 0): check-in while the room TV's clearing of the previous guest is not proven — 'warn' (default: the
 -- check-in goes ahead, reception is warned and a high-priority alert is raised), 'block' (409 TV_PRIVACY_PENDING) or

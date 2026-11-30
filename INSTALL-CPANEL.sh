@@ -230,6 +230,8 @@ pms_backup=$pms_backup
 booking_backup=$booking_backup
 database_backup=$([[ "$skip_db_backup" == 1 ]] && echo external || echo "$database_backup")
 app_user=$app_user
+pms_url=$pms_url
+booking_url=$booking_url
 EOF
 chmod 600 "$manifest"
 
@@ -249,4 +251,4 @@ echo "  $pms_url/api/health"
 echo "  $booking_url/api/health"
 echo "Both must report version $VERSION."
 echo "Rollback command, only if required:"
-echo "  bash $pms_root/ROLLBACK-CPANEL.sh $manifest"
+echo "  export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH && bash $pms_root/ROLLBACK-CPANEL.sh $manifest"
