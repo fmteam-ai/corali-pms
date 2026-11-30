@@ -77,6 +77,9 @@ test("action list: every area found on the real schema, each item with its fixin
   const lock = Object.fromEntries(find("tv-lock:").map((i) => [i.key, i.level]));
   assert.deepEqual(lock, { "tv-lock:105": "fail", "tv-lock:106": "warn", "tv-lock:107": "info" }, "guest in = fail, empty = reminder, maintenance re-lock = info");
   assert.equal(find("tv-offline:").map((i) => i.key).join(), "tv-offline:108");
+  assert.equal(find("tv-offline:")[0].link, "/pms/tv#tv-screens", "no IR hub → screens list");
+  await q(`INSERT INTO room_ir(owner_id,room_id,hub_id,tv_remote_id,updated_at) VALUES($1,$2,'hub','remote',$3)`, [o, r108, now]);
+  assert.equal(buildActionItems((await loadActionRows(q, o, now)).input).find((i) => i.key === "tv-offline:108")!.link, "/pms/tv#tv-ir", "IR hub + TV remote → Power (IR)");
   assert.equal(find("tv-id:")[0].link, "/pms/tv#tv-identity");
   assert.equal(find("tv-baseline:").map((i) => i.key).join(), "tv-baseline:110");
   assert.equal(find("defect:")[0].link, "/pms/maintenance");
@@ -93,7 +96,7 @@ test("action list: nothing to do → empty; English labels; every TV link names 
   assert.deepEqual(failed, []);
   assert.deepEqual(buildActionItems(input), []);
   assert.match(buildActionItems({ unlocked: [{ room: "1", occupied: true, relockAt: null }] }, "en")[0].text, /unlocked with a guest/);
-  const pages = ["app/pms/tv/privacy-manager.tsx", "app/pms/tv/sound-manager.tsx", "app/pms/tv/tv-manager.tsx"].map((f) => readFileSync(f, "utf8")).join("\n");
+  const pages = ["app/pms/tv/privacy-manager.tsx", "app/pms/tv/sound-manager.tsx", "app/pms/tv/tv-manager.tsx", "app/pms/tv/tv-ir.tsx"].map((f) => readFileSync(f, "utf8")).join("\n");
   for (const link of Object.values(ACTION_LINKS)) {
     if (typeof link !== "string" || !link.startsWith("/pms/tv#")) continue;
     assert.ok(pages.includes(`anchor="${link.split("#")[1]}"`), `section ${link} exists`);
@@ -118,6 +121,11 @@ test("disconnected TVs: silent 15 min with the screen on, 30 min in standby (the
   assert.deepEqual(lv, { "tv-offline:A": "fail", "tv-offline:H": "fail", "tv-offline:B": "warn", "tv-offline:E": "warn", "tv-offline:F": "warn" });
   assert.ok(items.every((i) => i.link === "/pms/tv#tv-screens"));
   assert.match(items.find((i) => i.key === "tv-offline:A")!.text, /αποσυνδέθηκε από το PMS/);
+  // A room with an IR hub + TV remote: the alert says to press Power (IR) and opens that section.
+  const [ir] = buildActionItems({ tvContact: [{ ...c("I", now - LOST_MS - 60_000, true, true), ir: true }] }, "el", now);
+  assert.equal(ir.link, "/pms/tv#tv-ir");
+  assert.match(ir.text, /πατήστε Power \(IR\)/);
+  assert.equal(ir.action, "Power (IR)");
 });
 
 test("bell notifications: one per new item, nothing repeated, again only after it was resolved; info items stay off the bell", async () => {

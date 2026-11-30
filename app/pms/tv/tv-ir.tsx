@@ -35,7 +35,7 @@ export function TvIr({ lang, rooms, canSetup, canSwitch }: { lang: PmsLang; room
   // Hidden for users who cannot read the A/C set-up, and when no room has an IR hub.
   if (!saved || !Object.values(saved).some((r) => r.hubId)) return null;
   return (
-    <Fold card title={`📺 ${t("ir.tvTitle")}`}>
+    <Fold card anchor="tv-ir" title={`📺 ${t("ir.tvTitle")}`}>
       <small className="muted">{t("ir.tvHelp")}</small>
       {msg && <p className="muted" role="status">{msg}</p>}
       <div className="tableWrap"><table className="dataTable">

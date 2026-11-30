@@ -51,10 +51,11 @@ export async function loadActionRows(query, ownerId, now = Date.now()) {
     // Every active TV's last contact (Corali TV heartbeat, or the room page for a browser TV) and whether its last
     // report said the screen was on: the core decides what counts as «disconnected» (a TV in standby is not).
     q("tv_contact", `SELECT r.code,s.app_version,COALESCE(s.screen_seen_at,s.last_seen_at) AS seen_at,s.screen_interactive,s.created_at,
-          EXISTS(SELECT 1 FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in') AS occupied
+          EXISTS(SELECT 1 FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in') AS occupied,
+          EXISTS(SELECT 1 FROM room_ir i WHERE i.owner_id=s.owner_id AND i.room_id=s.room_id AND i.hub_id<>'' AND i.tv_remote_id<>'') AS ir
         FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 ORDER BY r.code`, [ownerId],
       (r) => ({ room: s(r.code), seenAt: r.seen_at === null || r.seen_at === undefined ? null : Number(r.seen_at), screenOn: r.screen_interactive === null || r.screen_interactive === undefined ? null : Number(r.screen_interactive) === 1,
-        occupied: r.occupied === true, createdAt: Number(r.created_at ?? 0), app: r.app_version !== null && r.app_version !== undefined })),
+        occupied: r.occupied === true, createdAt: Number(r.created_at ?? 0), app: r.app_version !== null && r.app_version !== undefined, ir: r.ir === true })),
     q("defects", `SELECT n.id,r.code,n.severity FROM maintenance_notices n JOIN rooms r ON r.owner_id=n.owner_id AND r.id=n.room_id
         WHERE n.owner_id=$1 AND n.status='open' ORDER BY n.reported_at DESC LIMIT 30`, [ownerId],
       (r) => ({ id: Number(r.id), room: s(r.code), severity: s(r.severity) })),

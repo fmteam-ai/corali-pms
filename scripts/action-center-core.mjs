@@ -19,8 +19,9 @@ const T = {
     lost: (r, t, g) => `TV ${r}${g ? " (με πελάτη)" : ""}: αποσυνδέθηκε από το PMS · τελευταία επαφή ${t}`,
     silent: (r, t, g) => `TV ${r}${g ? " (με πελάτη)" : ""}: καμία επαφή με το PMS από ${t}`,
     never: (r) => `TV ${r}: δεν έχει συνδεθεί ποτέ με το PMS`,
+    irHint: " — αν είναι σβηστή (π.χ. διακοπή ρεύματος), πατήστε Power (IR)",
     defect: (r, s) => `Δωμάτιο ${r}: ανοιχτή βλάβη${s === "out_of_order" ? " — εκτός λειτουργίας" : s === "major" ? " — σοβαρή" : ""}`,
-    actions: { housekeeping: "Housekeeping", booking: "Κράτηση", privacy: "Εκκαθάριση TV", lock: "Κλείδωμα TV", rooms: "Ρύθμιση καθαρισμού", identity: "Ταυτότητα TV", screens: "Οθόνες", defect: "Βλάβες" },
+    actions: { housekeeping: "Housekeeping", booking: "Κράτηση", privacy: "Εκκαθάριση TV", lock: "Κλείδωμα TV", rooms: "Ρύθμιση καθαρισμού", identity: "Ταυτότητα TV", screens: "Οθόνες", ir: "Power (IR)", defect: "Βλάβες" },
   },
   en: {
     notReady: (r, g) => `Arrival today · room ${r} is not ready (cleaning or approval)${g ? ` · ${g}` : ""}`,
@@ -38,8 +39,9 @@ const T = {
     lost: (r, t, g) => `TV ${r}${g ? " (guest in)" : ""}: disconnected from the PMS · last contact ${t}`,
     silent: (r, t, g) => `TV ${r}${g ? " (guest in)" : ""}: no contact with the PMS since ${t}`,
     never: (r) => `TV ${r}: has never connected to the PMS`,
+    irHint: " — if it is off (e.g. after a power cut), press Power (IR)",
     defect: (r, s) => `Room ${r}: open defect${s === "out_of_order" ? " — out of order" : s === "major" ? " — major" : ""}`,
-    actions: { housekeeping: "Housekeeping", booking: "Booking", privacy: "TV clearing", lock: "TV lock", rooms: "Clearing settings", identity: "TV identity", screens: "Screens", defect: "Defects" },
+    actions: { housekeeping: "Housekeeping", booking: "Booking", privacy: "TV clearing", lock: "TV lock", rooms: "Clearing settings", identity: "TV identity", screens: "Screens", ir: "Power (IR)", defect: "Defects" },
   },
 };
 
@@ -52,6 +54,8 @@ export const ACTION_LINKS = {
   rooms: "/pms/tv#tv-privacy-rooms",
   identity: "/pms/tv#tv-identity",
   screens: "/pms/tv#tv-screens",
+  // v206: a TV that stopped answering (e.g. after a power cut) is switched on by the room IR hub → «Power (IR)».
+  ir: "/pms/tv#tv-ir",
   defect: "/pms/maintenance",
   booking: (ref) => `/pms/reservations?q=${encodeURIComponent(String(ref))}`,
 };
@@ -93,9 +97,10 @@ export function buildActionItems(x, lang = "el", now = Date.now()) {
   }
   for (const c of x.tvContact ?? []) {
     if (c.seenAt === null) { if (now - c.createdAt > SETUP_GRACE_MS) add(`tv-offline:${c.room}`, "warn", "tv", t.never(c.room), ACTION_LINKS.screens, "screens"); continue; }
-    const quiet = now - c.seenAt;
-    if (quiet > SILENT_MS) add(`tv-offline:${c.room}`, c.occupied ? "fail" : "warn", "tv", t.silent(c.room, when(c.seenAt, now), c.occupied), ACTION_LINKS.screens, "screens");
-    else if (quiet > (c.screenOn === true ? LOST_MS : STANDBY_LOST_MS)) add(`tv-offline:${c.room}`, c.occupied ? "fail" : "warn", "tv", t.lost(c.room, when(c.seenAt, now), c.occupied), ACTION_LINKS.screens, "screens");
+    const quiet = now - c.seenAt, ir = c.ir === true;
+    const offline = (text) => add(`tv-offline:${c.room}`, c.occupied ? "fail" : "warn", "tv", ir ? text + t.irHint : text, ir ? ACTION_LINKS.ir : ACTION_LINKS.screens, ir ? "ir" : "screens");
+    if (quiet > SILENT_MS) offline(t.silent(c.room, when(c.seenAt, now), c.occupied));
+    else if (quiet > (c.screenOn === true ? LOST_MS : STANDBY_LOST_MS)) offline(t.lost(c.room, when(c.seenAt, now), c.occupied));
   }
   for (const d of x.defects ?? []) add(`defect:${d.id}`, d.severity === "out_of_order" || d.severity === "major" ? "warn" : "info", "rooms", t.defect(d.room, d.severity), ACTION_LINKS.defect, "defect");
   const seen = new Set();
