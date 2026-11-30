@@ -65,7 +65,9 @@ prod_fingerprint() { pg_dump -d corali_pms --no-owner | grep -v -E '^\\(un)?rest
 dbs() { psql -X -At -d postgres -c "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database"; }
 prod_before="$(prod_fingerprint)"; dbs_before="$(dbs)"
 untouched() { [[ "$(prod_fingerprint)" == "$prod_before" && "$(dbs)" == "$dbs_before" ]]; }
-left_behind() { compgen -G "$box/home/.corali-rehearsal-*" >/dev/null || pgrep -u "$appuser" postgres >/dev/null || compgen -G "/root/corali-rehearsal.*" >/dev/null; }
+# A stopped server may linger as a zombie (<defunct>) where nothing reaps orphans (containers without an init): only
+# live processes count.
+left_behind() { compgen -G "$box/home/.corali-rehearsal-*" >/dev/null || ps -u "$appuser" -o stat=,comm= 2>/dev/null | grep -v '^Z' | grep -q postgres || compgen -G "/root/corali-rehearsal.*" >/dev/null; }
 
 # The release, as the procedure prescribes: extracted by root into a root-owned folder, the archive next to it.
 rel="$box/release"; mkdir -m 755 "$rel"
