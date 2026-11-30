@@ -115,7 +115,6 @@ run_user="${run_user:-$(stat -c %U "$prod_env")}"
 [[ "$run_user" != root ]] && id "$run_user" >/dev/null 2>&1 || fail "the private cluster must run as the application OS user (--as-user), not «$run_user»"
 work_parent="${work_parent:-$(getent passwd "$run_user" | cut -d: -f6)}"
 [[ -d "$work_parent" ]] || fail "no folder for the private cluster: $work_parent"
-runuser -u "$run_user" -- test -r "$release/scripts/init-postgres.mjs" || fail "$run_user cannot read the release (use a folder such as /opt/corali-release, mode 755)"
 
 prod_env_sha="$(sha256sum "$prod_env" | cut -d' ' -f1)"
 echo "Rehearsal of $version on a copy of «$prod_db» (owner $owner) — production PostgreSQL $prod_version read as «$prod_user», read-only sessions."
@@ -154,6 +153,13 @@ prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges -f "$work/prod.dump" 2>/de
 scratch="$work_parent/.corali-rehearsal-$run_id"
 runuser -u "$run_user" -- mkdir -m 700 -- "$scratch"
 install -o "$run_user" -m 600 "$work/prod.dump" "$scratch/prod.dump"
+# The release stays root's (its scripts are 750): the application user works on its own copy, read by root and
+# written by the user, and checked again against the QA evidence before anything of it runs.
+runuser -u "$run_user" -- mkdir -m 700 -- "$scratch/release"
+tar -C "$release" --exclude='./*.tar.gz' --exclude='./*.tar.gz.sha256' -cf - . | runuser -u "$run_user" -- tar -C "$scratch/release" --no-same-owner -xf -
+as_user "$NODE" "$scratch/release/scripts/post-install-check.mjs" "$scratch/release" "$version" --require-evidence --no-db --skip-acceptance >/dev/null \
+  || fail "the application user's copy of the release differs from the QA evidence"
+app_release="$scratch/release"
 port=$(( 47000 + RANDOM % 2000 ))
 as_user "$pg_bin/initdb" -D "$scratch/data" -U rehearsal -A trust -E UTF8 --locale=C >/dev/null
 cluster_started=1
@@ -201,11 +207,11 @@ SQL
 url() { echo "postgresql://rehearsal@/$1?host=$scratch&port=$port"; }
 echo "[2/5] Migration of $version on the copy (twice)..."
 t0="$(date +%s%N)"
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs"
+as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs"
 t1="$(date +%s%N)"
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
+as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null
 migration_ms=$(( (t1 - t0) / 1000000 ))
-as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --require-evidence --skip-acceptance
+as_user env DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/post-install-check.mjs" "$app_release" "$version" --require-evidence --skip-acceptance
 runs="$(sq "$REHEARSAL" -At -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs")"
 echo "      Migration runs recorded on the copy: $runs"
 [[ "$runs" == "PASS, PASS" ]] || fail "the migration did not pass twice"
@@ -232,7 +238,7 @@ if [[ -n "$changes" ]]; then echo "      Values changed by the migration (table 
 sq "$REHEARSAL" -q -c "SET client_min_messages=warning; DROP SCHEMA rehearsal_before CASCADE"
 echo "      OK — no existing value replaced${changes:+ (only empty values filled)}: configuration, bookings, folio, users, settings …"
 inject before-compare
-as_user env DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
+as_user env DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$app_release/scripts/init-postgres.mjs" >/dev/null
 sq "$REHEARSAL" -At -c "$SHAPE_SQL" >"$work/upgraded.txt" || fail "could not describe the upgraded schema"
 sq "$FRESH" -At -c "$SHAPE_SQL" >"$work/fresh.txt" || fail "could not describe the clean schema"
 [[ -s "$work/upgraded.txt" && -s "$work/fresh.txt" ]] || fail "empty schema description"
@@ -272,7 +278,7 @@ await pool.end();
 NODE
 install -o "$run_user" -m 600 "$work/tv-items.mjs" "$scratch/tv-items.mjs"
 echo "      What the PMS home page and bell will flag for the TVs right after the upgrade:"
-as_user "$NODE" "$scratch/tv-items.mjs" "$release" "$(url "$REHEARSAL")" "$owner" || fail "TV flags"
+as_user "$NODE" "$scratch/tv-items.mjs" "$app_release" "$(url "$REHEARSAL")" "$owner" || fail "TV flags"
 echo "      OK — every self-clearing TV without enrollment and every unlocked TV is flagged; no new READY."
 
 echo "[5/5] Production unchanged..."
