@@ -229,6 +229,7 @@ adb -s "$TV113_IP:5555" reboot
 
 ### B4 / S6 log (30/11/2026)
 - **«Αποδέσμευση» of 113 (test PMS):** the room then had no verified installation. The released TV kept checking in with its old installation, and the PMS raised **`DEVICE_IDENTITY_MISMATCH · INSTALLATION_REVOKED` (09:12)** with an «Ελέγχθηκε η TV» action. As designed, a released installation is treated as revoked, never silently re-accepted.
+- **S6 TV side: PASS.** The released TV showed **only the hotel logo**: it lost the room page.
 
 ### Paused 30/11/2026 01:20, to resume the next day
 - TV 113 is on the **test PMS** (`1966a926`), VERIFIED binding 1, LOCKED. The baseline is valid. The restore button offers production 113 · `f712573e`.
