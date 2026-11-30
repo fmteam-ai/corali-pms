@@ -120,3 +120,36 @@ test("disconnected TVs: silent 15 min with the screen on, 30 min in standby (the
   assert.match(items.find((i) => i.key === "tv-offline:A")!.text, /αποσυνδέθηκε από το PMS/);
 });
 
+test("bell notifications: one per new item, nothing repeated, again only after it was resolved; info items stay off the bell", async () => {
+  const { runActionNotifications } = await import("../scripts/action-notify.mjs");
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const pool = { query: async (sql: string, params: unknown[] = []) => ({ rows: (await db.query<Row>(sql, params)).rows }) };
+  const q = pool.query;
+  const now = Date.now();
+  const r = await room(q, "113");
+  await screen(q, r, { lock: "UNLOCKED" });
+  const bell = async () => (await q(`SELECT title_el,title_en,link,kind FROM pms_notifications WHERE owner_id=$1 ORDER BY id`, [o])).rows;
+  assert.deepEqual(await runActionNotifications({ pool, owner: o, now }), { told: 1, resolved: 0, failed: [] });
+  const [n] = await bell();
+  assert.equal(n.kind, "system");
+  assert.equal(n.link, "/pms/tv#tv-sound");
+  assert.match(String(n.title_el), /🟠 TV 113: οι ρυθμίσεις είναι ξεκλείδωτες/);
+  assert.match(String(n.title_en), /settings unlocked/);
+  // Still unlocked 5 minutes later → no second notification.
+  assert.equal((await runActionNotifications({ pool, owner: o, now: now + 300_000 })).told, 0);
+  assert.equal((await bell()).length, 1);
+  // Locked → resolved; unlocked again → notified again.
+  await q(`UPDATE tv_screens SET menu_lock_state='LOCKED' WHERE owner_id=$1`, [o]);
+  assert.equal((await runActionNotifications({ pool, owner: o, now: now + 600_000 })).resolved, 1);
+  await q(`UPDATE tv_screens SET menu_lock_state='UNLOCKED' WHERE owner_id=$1`, [o]);
+  assert.equal((await runActionNotifications({ pool, owner: o, now: now + 900_000 })).told, 1);
+  assert.equal((await bell()).length, 2);
+  // A maintenance unlock with a scheduled re-lock is info only → not on the bell.
+  await q(`UPDATE tv_screens SET menu_lock_state='LOCKED' WHERE owner_id=$1`, [o]);
+  await runActionNotifications({ pool, owner: o, now: now + 1_200_000 });
+  const r2 = await room(q, "114"); await screen(q, r2, { lock: "UNLOCKED" });
+  await q(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,not_before) VALUES($1,$2,'MENU_LOCK','relock','PENDING',$3,$4,$5)`, [o, r2, now, now + 86_400_000, now + 2_000_000]);
+  assert.equal((await runActionNotifications({ pool, owner: o, now: now + 1_500_000 })).told, 0);
+  assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /getMinutes\(\)%5===2\)await limit\("Action notifications"/);
+});

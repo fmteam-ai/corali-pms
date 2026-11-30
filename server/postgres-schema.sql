@@ -868,6 +868,18 @@ CREATE TABLE IF NOT EXISTS pms_notifications (
  created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pms_notifications_owner_created ON pms_notifications(owner_id,created_at DESC);
+-- v206: home-page action items already notified (one bell notification each; again only after it was resolved).
+CREATE TABLE IF NOT EXISTS pms_action_alerts (
+ owner_id TEXT NOT NULL,
+ key TEXT NOT NULL,
+ level TEXT NOT NULL,
+ text TEXT NOT NULL,
+ link TEXT NOT NULL,
+ first_at BIGINT NOT NULL,
+ last_seen_at BIGINT NOT NULL,
+ resolved_at BIGINT,
+ PRIMARY KEY (owner_id, key)
+);
 CREATE INDEX IF NOT EXISTS idx_bookings_owner_phone ON bookings(owner_id,guest_phone);
 
 -- Unified administrative and security audit trail (who, from where, what, before/after).

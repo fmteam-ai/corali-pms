@@ -25,6 +25,7 @@ import {saveReconciliation,stripeReconcile} from "./stripe-reconcile-core.mjs";
 import {reconcile} from "./reconcile-core.mjs";
 import {runMailInbox} from "./mail-inbox-worker.mjs";
 import {runWhatsAppInboxSetup} from "./whatsapp-inbox-worker.mjs";
+import {runActionNotifications} from "./action-notify.mjs";
 import {normalizeBrand,renderBrandedEmail,stayDate,withFallbacks} from "./email-brand-core.mjs";
 if(!process.env.DATABASE_URL||!process.env.PMS_DOCUMENT_KEY||!process.env.BOOKING_ORIGIN)throw Error("Automation requires DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN");
 // WhatsApp connected with a 60-day token (PMS → Ενσωματώσεις → Γρήγορη σύνδεση): a PMS notice once a day, from a
@@ -125,6 +126,8 @@ try{
  await track("WhatsApp inbox setup",()=>runWhatsAppInboxSetup({pool,owner,credentials,origin:process.env.BOOKING_ORIGIN})).then(r=>r.ran&&console.log(`WhatsApp inbox setup: ${r.result}`)).catch(e=>console.error("WhatsApp inbox setup failed",e))
  // v187: Guest Journey Orchestrator every 2 minutes (readiness, instructions, comfort, TV welcome).
  if(new Date().getMinutes()%2===0)await limit("Guest journey",60_000,()=>runJourney({pool,owner})).then(r=>(r.actions.length||r.counts.failed)&&console.log(`${new Date().toISOString()} Guest journey: ${r.bookings} stays, ${r.actions.length} action(s), ${r.counts.failed} failed`)).catch(e=>console.error("Guest journey failed",e instanceof Error?e.message:e))
+ // v206: home-page action list → one bell notification per new item (TV clearing, lock, contact, arrivals…), every 5 minutes.
+ if(new Date().getMinutes()%5===2)await limit("Action notifications",60_000,()=>runActionNotifications({pool,owner})).then(r=>(r.told||r.resolved)&&console.log(`${new Date().toISOString()} Action notifications: ${r.told} new, ${r.resolved} resolved`)).catch(e=>console.error("Action notifications failed",e instanceof Error?e.message:e))
  // v188: Operational Reliability Center every 10 minutes: unfinished / failed tasks of every service → one PMS notification each.
  if(new Date().getMinutes()%10===3){await limit("Reconciliation",90_000,()=>runReconciliations()).then(r=>Object.keys(r).length&&console.log(`${new Date().toISOString()} Reconciliation: ${JSON.stringify(r)}`)).catch(e=>console.error("Reconciliation failed",e instanceof Error?e.message:e));await limit("Reliability check",60_000,()=>runReliabilityAlerts({pool,owner})).then(r=>(r.told||r.escalated)&&console.log(`${new Date().toISOString()} Reliability: ${r.told} new problem(s), ${r.escalated} escalated`)).catch(e=>console.error("Reliability check failed",e instanceof Error?e.message:e))}
  // v189: alerts are delivered (push / e-mail), confirmed and retried every minute.
