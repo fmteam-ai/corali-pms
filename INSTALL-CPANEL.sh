@@ -126,7 +126,7 @@ APP_ENV=(env -i "PATH=$node_dir:$PATH" "HOME=$app_home" LANG=C.UTF-8)
 # • never hold root's lock (9>&-);
 # • have a time limit (APP_T seconds, default 600; timeout kills them); root waits only for the step itself, in the
 #   background, so Ctrl-C / SIGTERM reach root at once; whatever remains of the step's session is killed afterwards.
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
 find /run -maxdepth 1 -name 'corali-install.*' -type d -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || true
 run_tmp="$(mktemp -d /run/corali-install.XXXXXX 2>/dev/null || mktemp -d)"; chmod 700 "$run_tmp"
 trap 'rm -rf -- "$run_tmp"' EXIT   # replaced by the full handler once the installation starts

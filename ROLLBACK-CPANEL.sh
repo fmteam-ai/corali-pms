@@ -63,7 +63,7 @@ command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && comma
 # Their output goes through pipes to root's cat: nothing the user leaves behind can read root's terminal.
 # No terminal, a time limit (10 min), output stripped of terminal control characters, never root's lock (8>&-, also in
 # root's helpers of the pipe).
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
 as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(exec 1>&2 8>&-; clean) | clean 8>&-; }
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only

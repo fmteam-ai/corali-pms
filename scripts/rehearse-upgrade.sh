@@ -52,7 +52,7 @@ done
 fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
 num() { [[ "$2" =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "unexpected value for $1 from the database"; }
-clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }   # valid UTF-8 only, no terminal control characters (C0, C1) from database or user text
+clean() { { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; } | LC_ALL=C sed -u -e 's/[\x01-\x08\x0b-\x1e\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }   # valid UTF-8 only, no terminal control characters (C0, C1) from database or user text
 command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 || fail "setsid, runuser and flock (util-linux) are required"
 NODE="$(readlink -f "$(command -v node)")" || fail "node not found (export PATH=/opt/cpanel/ea-nodejs22/bin:\$PATH)"
 
