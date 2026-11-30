@@ -97,3 +97,24 @@ test("v204 → v206: a TV still on Corali TV 1.20 stays LEGACY — it keeps its 
   assert.deepEqual(items.map((i) => i.key.split(":")[0]).sort(), ["tv-legacy", "tv-privacy"]);
   assert.match(items.find((i) => i.key.startsWith("tv-privacy"))!.text, /δεν ξεκίνησε · CR-OUT/);
 });
+
+test("PostgreSQL 10 (production): the copies of inline checks left by every install are removed; 'black_screen' is allowed again; nothing re-adds them", async () => {
+  // No «ADD COLUMN IF NOT EXISTS … CHECK / REFERENCES / UNIQUE» anywhere: PostgreSQL 10 re-adds those on every run.
+  const inline = V206.replace(/--[^\n]*/g, "").split(";").filter((st) => /ADD COLUMN IF NOT EXISTS/i.test(st) && /\b(CHECK|REFERENCES|UNIQUE|PRIMARY KEY)\b/i.test(st));
+  assert.deepEqual(inline.map((x) => x.trim().slice(0, 90)), []);
+  // Production after N installs on PostgreSQL 10: numbered copies, the power-off ones with the OLD list.
+  const x = await rawDb(V204);
+  for (let i = 1; i <= 3; i++) await x.query(`ALTER TABLE rate_plans ADD CONSTRAINT rate_plans_deposit_percent_check${i} CHECK (deposit_percent IS NULL OR deposit_percent BETWEEN 0 AND 100)`);
+  for (let i = 1; i <= 2; i++) await x.query(`ALTER TABLE tv_screens ADD CONSTRAINT tv_screens_privacy_executor_check${i} CHECK (privacy_executor IN ('gateway','tv_agent'))`);
+  for (let i = 1; i <= 2; i++) await x.query(`ALTER TABLE tv_screens ADD CONSTRAINT tv_screens_power_off_mode_check${i} CHECK (power_off_mode IN ('device_admin','sleep_key'))`);
+  const room = Number((await x.query(`INSERT INTO rooms(owner_id,code,room_type) VALUES($1,'113','double') RETURNING id`, [o])).rows[0].id);
+  await x.query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active) VALUES($1,$2,'tok',1,1)`, [o, room]);
+  await assert.rejects(x.query(`UPDATE tv_screens SET power_off_mode='black_screen'`), /check/i, "today on production: «black screen» refused");
+  await (await rawOf(x.query)).exec(V206);
+  await (await rawOf(x.query)).exec(V206);
+  const names = (await x.query(`SELECT conname FROM pg_constraint WHERE conname ~ '(deposit_percent|privacy_executor|power_off_mode)_check' ORDER BY 1`)).rows.map((r) => r.conname);
+  assert.deepEqual(names, ["rate_plans_deposit_percent_check", "tv_screens_power_off_mode_check", "tv_screens_privacy_executor_check"]);
+  await x.query(`UPDATE tv_screens SET power_off_mode='black_screen'`);
+  await assert.rejects(x.query(`UPDATE tv_screens SET privacy_executor='other'`), /check/i, "the rule itself is kept");
+  assert.deepEqual(await shape(x.query), await shape((await db(V206)).query), "= a clean v206 install");
+});

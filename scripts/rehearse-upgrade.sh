@@ -51,6 +51,8 @@ fail() { echo "FAIL $*" >&2; exit 1; }
 echo "Rehearsal of $version on a copy of «$prod_db» (owner $owner) — production is only read."
 echo "PostgreSQL: $(psql -X -At -d "$prod_db" -c 'SHOW server_version')"
 prod_counts_before="$(counts "$prod_db")"
+dup_checks() { psql -X -At -d "$1" -c "SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'"; }
+echo "Repeated CHECK constraints in production today (PostgreSQL 10 re-adds inline checks on every install): $(dup_checks "$prod_db")"
 prod_schema_before="$(schema "$prod_db" | sha256sum | cut -c1-16)"
 
 echo "[1/5] Copy of production (pg_dump → pg_restore)..."
@@ -66,6 +68,8 @@ DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scrip
 DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
 DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --skip-acceptance
 
+echo "      Repeated CHECK constraints left on the copy: $(dup_checks "$REHEARSAL")"
+[[ "$(dup_checks "$REHEARSAL")" == 0 ]] || fail "repeated CHECK constraints remain after the migration"
 echo "[3/5] Data and schema after the migration..."
 after="$(counts "$REHEARSAL")"
 "$NODE" -e '
@@ -81,7 +85,7 @@ DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/i
 if diff <(schema "$REHEARSAL") <(schema "$FRESH") >"$work/schema.diff"; then
   echo "      OK — upgraded schema = clean $version schema."
 else
-  head -40 "$work/schema.diff" >&2; fail "upgraded schema differs from a clean install"
+  echo "      $(grep -c '^[<>]' "$work/schema.diff") differing lines; the first ones:" >&2; head -40 "$work/schema.diff" >&2; fail "upgraded schema differs from a clean install"
 fi
 
 echo "[4/5] Room TVs as $version will see them..."

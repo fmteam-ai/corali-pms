@@ -1257,7 +1257,7 @@ CREATE TABLE IF NOT EXISTS mail_inbox_state (
 );
 
 -- v49: payment terms per rate plan (cancellation policy) and booking policy texts per language
-ALTER TABLE rate_plans ADD COLUMN IF NOT EXISTS deposit_percent BIGINT CHECK (deposit_percent IS NULL OR deposit_percent BETWEEN 0 AND 100);
+ALTER TABLE rate_plans ADD COLUMN IF NOT EXISTS deposit_percent BIGINT; -- its CHECK: see «v206: PostgreSQL 10» at the end
 ALTER TABLE rate_plans ADD COLUMN IF NOT EXISTS balance_mode TEXT NOT NULL DEFAULT 'general';
 ALTER TABLE rate_plans ADD COLUMN IF NOT EXISTS balance_days_before BIGINT;
 ALTER TABLE rate_plans ADD COLUMN IF NOT EXISTS full_prepayment BIGINT NOT NULL DEFAULT 0;
@@ -2339,7 +2339,7 @@ CREATE TABLE IF NOT EXISTS tv_privacy_uninstalls (
 -- (tv_screens.privacy_executor). Its jobs stay pending until every step is proven, retry without end, and ask staff
 -- for what no app can remove (guest Google account, Bluetooth pairing). No account name or device name is stored:
 -- the TV compares hashes with its own baseline and reports only counts.
-ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS privacy_executor TEXT NOT NULL DEFAULT 'gateway' CHECK (privacy_executor IN ('gateway','tv_agent'));
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS privacy_executor TEXT NOT NULL DEFAULT 'gateway'; -- its CHECK: see «v206: PostgreSQL 10» at the end
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS privacy_baseline_at BIGINT;
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS executor TEXT NOT NULL DEFAULT 'gateway';
 ALTER TABLE tv_privacy_jobs ADD COLUMN IF NOT EXISTS checks JSONB NOT NULL DEFAULT '{}'::jsonb;
@@ -2379,7 +2379,7 @@ ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS menu_lock_seen_at BIGINT;
 -- the TV's own ADB), the standby diagnostics of the last check, scheduled commands (standby tests), the TV's reply
 -- text (diagnostics / wake method), reachability gaps and screen changes, and the standby tests.
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS network_standby BIGINT NOT NULL DEFAULT 1;
-ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS power_off_mode TEXT NOT NULL DEFAULT 'device_admin' CHECK (power_off_mode IN ('device_admin','sleep_key'));
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS power_off_mode TEXT NOT NULL DEFAULT 'device_admin'; -- its CHECK follows
 -- v167: + black_screen (Corali TV 1.16: PMS «off» as a black screen, so the TV restarts by itself after a power cut).
 ALTER TABLE tv_screens DROP CONSTRAINT IF EXISTS tv_screens_power_off_mode_check;
 ALTER TABLE tv_screens ADD CONSTRAINT tv_screens_power_off_mode_check CHECK (power_off_mode IN ('device_admin','sleep_key','black_screen'));
@@ -3140,3 +3140,29 @@ CREATE INDEX IF NOT EXISTS tv_device_sessions_screen_idx ON tv_device_sessions(o
 -- Which verified installation made a guest request / assistant proposal (null: a TV without a verified installation).
 ALTER TABLE tv_requests ADD COLUMN IF NOT EXISTS install_id TEXT;
 ALTER TABLE tv_assistant_actions ADD COLUMN IF NOT EXISTS install_id TEXT;
+
+-- v206: PostgreSQL 10 (production) re-adds the inline CHECK of «ADD COLUMN IF NOT EXISTS … CHECK» on EVERY run even
+-- when the column exists (fixed in later PostgreSQL), so each install left one more copy: rate_plans_deposit_percent_check1…N,
+-- tv_screens_privacy_executor_check1…N and tv_screens_power_off_mode_check1…N — the last ones with the OLD list,
+-- which refused 'black_screen'. The columns above no longer carry inline checks; here the numbered copies are dropped,
+-- the one named check is ensured, and any other CHECK repeated with the identical definition on a table is dropped.
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint
+           WHERE contype='c' AND connamespace='public'::regnamespace
+             AND conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'
+  LOOP EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.tbl, r.conname); END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='rate_plans'::regclass AND conname='rate_plans_deposit_percent_check') THEN
+    ALTER TABLE rate_plans ADD CONSTRAINT rate_plans_deposit_percent_check CHECK (deposit_percent IS NULL OR deposit_percent BETWEEN 0 AND 100);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='tv_screens'::regclass AND conname='tv_screens_privacy_executor_check') THEN
+    ALTER TABLE tv_screens ADD CONSTRAINT tv_screens_privacy_executor_check CHECK (privacy_executor IN ('gateway','tv_agent'));
+  END IF;
+  FOR r IN SELECT tbl, conname FROM (
+             SELECT conrelid::regclass::text AS tbl, conname,
+                    row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY (conname ~ '_check[0-9]+$'), length(conname), conname) AS n
+             FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d
+           WHERE n > 1
+  LOOP EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.tbl, r.conname); END LOOP;
+END $$;
