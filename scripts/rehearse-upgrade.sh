@@ -153,6 +153,7 @@ prod "$pg_bin/pg_dump" -Fc --no-owner --no-privileges -f "$work/prod.dump" 2>/de
 scratch="$work_parent/.corali-rehearsal-$run_id"
 runuser -u "$run_user" -- mkdir -m 700 -- "$scratch"
 install -o "$run_user" -m 600 "$work/prod.dump" "$scratch/prod.dump"
+port=$(( 47000 + RANDOM % 2000 ))
 # The release stays root's (its scripts are 750): the application user works on its own copy, read by root and
 # written by the user, and checked again against the QA evidence before anything of it runs.
 runuser -u "$run_user" -- mkdir -m 700 -- "$scratch/release"
@@ -160,7 +161,6 @@ tar -C "$release" --exclude='./*.tar.gz' --exclude='./*.tar.gz.sha256' -cf - . |
 as_user "$NODE" "$scratch/release/scripts/post-install-check.mjs" "$scratch/release" "$version" --require-evidence --no-db --skip-acceptance >/dev/null \
   || fail "the application user's copy of the release differs from the QA evidence"
 app_release="$scratch/release"
-port=$(( 47000 + RANDOM % 2000 ))
 as_user "$pg_bin/initdb" -D "$scratch/data" -U rehearsal -A trust -E UTF8 --locale=C >/dev/null
 cluster_started=1
 as_user "$pg_bin/pg_ctl" -D "$scratch/data" -l "$scratch/server.log" -w -o "-p $port -k $scratch -c listen_addresses='' -c fsync=off -c full_page_writes=off" start >/dev/null
