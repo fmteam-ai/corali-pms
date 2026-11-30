@@ -70,3 +70,17 @@ PostgreSQL 10: script SQL judged PG10-compatible (high confidence, by reading); 
 | Rehearsal: casts/operators of production evaluated by the cluster superuser | comparisons as the non-superuser «app»; own casts/operators/base types refused |
 | Rehearsal: kill / leftovers / disk | atomic kill -1 as the user, /tmp /var/tmp /dev/shm and IPC cleanup, `--cleanup`, local PostgreSQL :5432 only, dump size limit |
 | Docs: rehearsal user, exit codes, failure messages, test-env command, TV 113 note, Greek punctuation | rewritten |
+
+# Round 6 — package 6032eeac (WITHDRAWN): findings and fixes
+
+| Finding | Fix |
+|---|---|
+| C1 filter bypass (one-pass sed); raw 8-bit C1 | looping sed + `iconv -c` (valid UTF-8 only), everywhere |
+| A user process in its own session escaped the time limit / held root's output | user-step output via FIFOs; root waits only for the step; readers stopped after a short grace |
+| Signal at the start of a user `mv` could split the pair unrecoverably | the in-flight step is stopped and waited for before the undo looks at the folders |
+| Session kill could hit a reused PID of another owner | `pkill -u <app user> -s <sid>`, per step |
+| Pre-switch failures exited with the step's own code | mapped to 1 (130 kept for interrupts) |
+| Rehearsal: pg_dump messages (quoting names the login chose) reached the terminal raw | all production-client stderr filtered; test with ESC/BEL in a FORCE-RLS table name |
+| Rehearsal: second signal cut cleanup; ::1 takeover; no timeouts on runtime.env read and pg_dump; other extensions / database comment | signals ignored in cleanup; 127.0.0.1 only; timeouts; clear refusal / filtered entry; orphan SysV IPC of deleted temp users removed |
+| Docs: rollback health check likely blocked by ModSecurity; post-install checks differed; stale TV-pilot doc; exit-5 wording; PATH; disk; Greek | `--confirm-in-browser` by default; one checklist; doc marked superseded; consistent wording; notes added |
+| Package: duplicate public/public | removed |
