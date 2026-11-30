@@ -1,77 +1,75 @@
-# Hotel Corali PMS v206 — αυτόματη ασφαλής εγκατάσταση cPanel
+# Hotel Corali PMS v206 — ασφαλής εγκατάσταση cPanel (ως root, WHM Terminal)
 
-## Προτεινόμενη εγκατάσταση για τον συγκεκριμένο server
+## Τι κάνει η εγκατάσταση
 
-Χρησιμοποιήστε τον προσωρινό γραφικό web installer. Η PHP `exec` πρέπει να είναι διαθέσιμη μόνο κατά την εγκατάσταση στο PHP-FPM pool του `hotelcorali.gr` και να απενεργοποιηθεί ξανά αμέσως μετά.
-
-## Γραφικός web installer
-
-Η διορθωμένη έκδοση περιλαμβάνει προσωρινό web installer τύπου WordPress. Ανεβάστε:
-
-- `corali-pms-cpanel-v206-root.tar.gz` και το `.sha256` στον `/home/corali/`
-- μόνο το `corali-web-installer-v206.php` ως `/home/corali/public_html/corali-installer.php`
-
-Μην ανεβάσετε το `corali-web-installer-v206-access.txt`. Ανοίξτε το τοπικά και επισκεφθείτε την ιδιωτική διεύθυνση μίας χρήσης που περιέχει. Εναλλακτικά, ανοίξτε απευθείας τον installer και επικολλήστε τον προσωπικό κωδικό στη φόρμα. Επιλέξτε **Ελληνικά** ή **English** πριν την έναρξη. Ο web installer εντοπίζει το EA/CloudLinux Node.js του cPanel, εκτελεί προέλεγχο, checksum, backup PostgreSQL, migrations, δύο runtime tests, atomic swap και rollback. Μετά την εγκατάσταση προσφέρει ασφαλή δημιουργία/ανάκτηση του κύριου owner και επαναφορά 2FA χωρίς terminal. Αν οι παλιοί `/home/corali/releases` ή `/home/corali/backups` έχουν λάθος ιδιοκτησία, χρησιμοποιεί ιδιωτικούς εναλλακτικούς φακέλους μέσα στο εγγράψιμο `/home/corali/apps`. Μετά τον έλεγχο σύνδεσης πατήστε «Κλείδωμα και διαγραφή installer» και απενεργοποιήστε ξανά την PHP `exec`.
-
-Αν εμφανιστεί «Ο installer είναι κλειδωμένος», έχει οριστικοποιηθεί παλαιότερη εγκατάσταση. Κάθε νέο πακέτο αποκτά δικό του κλείδωμα με βάση το checksum του αρχείου. Ανεβάστε **μαζί** τον νέο installer, το νέο αρχείο πρόσβασης (μόνο τοπικά, ποτέ στον server), το νέο archive και το νέο checksum. Μην διαγράψετε το ιδιωτικό `locked` του παλιού installer για να παρακάμψετε το μήνυμα.
-
-Αν ο προέλεγχος δείξει ότι η PHP `exec` είναι απενεργοποιημένη ή ότι ο ενεργός φάκελος `/home/corali/apps` δεν είναι εγγράψιμος, δεν γίνεται καμία αλλαγή.
-
-Η v202 ενημερώνει μαζί τις δύο ενεργές εφαρμογές:
+Ενημερώνει μαζί, ως ζεύγος, τις δύο ενεργές εφαρμογές:
 
 - `/home/corali/apps/corali-pms`
 - `/home/corali/apps/corali-booking`
 
-Ο installer διατηρεί ξεχωριστά τα δύο `runtime.env`, επιβεβαιώνει ότι έχουν το ίδιο `PMS_DOCUMENT_KEY`, δημιουργεί PostgreSQL backup, εφαρμόζει idempotent migrations, εκτελεί δύο runtime smoke tests, δημιουργεί application backups, κάνει atomic swap, διορθώνει ownership/permissions και επανεκκινεί το Passenger. Αν αποτύχει βήμα μετά το swap, επαναφέρει αυτόματα τις προηγούμενες εφαρμογές.
+Κανόνες ασφαλείας (v206, ανεξάρτητη ανασκόπηση 3):
 
-## 1. Ανέβασμα και checksum
+- Ο root τρέχει **μόνο** κώδικα του πακέτου, από φάκελο που ανήκει στον root μαζί με κάθε γονικό του φάκελο (π.χ. `/opt/corali-release/…`). Τα αρχεία πρέπει να είναι ακριβώς αυτά που πέρασαν το QA (`RELEASE-EVIDENCE.json`), χωρίς κανένα επιπλέον.
+- Ό,τι αγγίζει τα αρχεία του λογαριασμού `corali` τρέχει **ως ο χρήστης `corali`**, χωρίς terminal και με καθαρό περιβάλλον: `runtime.env`, βάση, backup, migrations, έλεγχοι, εναλλαγή φακέλων, `restart.txt`. Ένα αρχείο ή μια ρύθμιση του χρήστη δεν μπορεί ποτέ να κάνει τον root να τρέξει κάτι.
+- Τα stages ετοιμάζονται δίπλα στις εφαρμογές, στον ίδιο δίσκο, ώστε η εναλλαγή να είναι απλή μετονομασία.
+- Κάθε μετονομασία γράφεται σε ημερολόγιο (journal) του root, **πριν** γίνει. Σε αποτυχία, Ctrl-C ή kill αναιρείται με αντίστροφη σειρά, ώστε PMS και Booking να μένουν πάντα στην ίδια έκδοση. Αν «πέσει» ο server στη μέση, το `ROLLBACK-CPANEL-v206.sh` ολοκληρώνει την αναίρεση από το ίδιο journal.
+- Manifest, journal και script rollback κρατιούνται από τον root στο `/var/lib/corali-rollback` (mode 700), όχι στο home του χρήστη.
+- Ο web installer (PHP) **δεν χρησιμοποιείται** για τη v206. Δεν μπορεί να τρέξει ως root.
 
-Ανεβάστε τα παρακάτω στο `/home/corali/`:
+## 0. Πρόβα αναβάθμισης (υποχρεωτική πριν την εγκατάσταση)
+
+Βλ. βήμα 2 παρακάτω: `scripts/rehearse-upgrade.sh`, πάνω σε αντίγραφο της βάσης παραγωγής. Η παραγωγή μόνο διαβάζεται.
+
+## 1. Ανέβασμα στο home και εξαγωγή από τον root σε φάκελο του root
+
+Ανεβάστε στο `/home/corali/` τα:
 
 - `corali-pms-cpanel-v206-root.tar.gz`
 - `corali-pms-cpanel-v206-root.tar.gz.sha256`
 
-Στο Terminal:
+Στο **WHM → Terminal** (root), αντικαθιστώντας το `XXXXXXXX` με τους 8 πρώτους χαρακτήρες του SHA-256:
 
 ```bash
-cd /home/corali
-sha256sum -c corali-pms-cpanel-v206-root.tar.gz.sha256
+mkdir -p -m 755 /opt/corali-release/v206-XXXXXXXX
 ```
-
-Πρέπει να εμφανιστεί `OK`. Αν αποτύχει, μη συνεχίσετε.
-
-## 2. Καθαρή εξαγωγή
 
 ```bash
-mkdir -p /home/corali/releases/corali-v202
-tar -xzf /home/corali/corali-pms-cpanel-v206-root.tar.gz \
-  -C /home/corali/releases/corali-v202
+cp /home/corali/corali-pms-cpanel-v206-root.tar.gz /home/corali/corali-pms-cpanel-v206-root.tar.gz.sha256 /opt/corali-release/v206-XXXXXXXX/
 ```
-
-Μην αντιγράψετε `runtime.env` στον release φάκελο. Ο installer το παίρνει αυτόματα από κάθε ενεργή εφαρμογή.
-
-## 3. Μία εντολή εγκατάστασης
-
-Ως `root`:
 
 ```bash
-cd /home/corali/releases/corali-v202
-bash INSTALL-CPANEL.sh
+cd /opt/corali-release/v206-XXXXXXXX && sha256sum -c corali-pms-cpanel-v206-root.tar.gz.sha256
 ```
 
-Ελέγξτε τις διαδρομές που εμφανίζονται και πληκτρολογήστε ακριβώς:
-
-```text
-INSTALL
-```
-
-Για μη διαδραστική εκτέλεση:
+Πρέπει να εμφανιστεί `OK` και ο αριθμός να είναι **ακριβώς** αυτός που σας δόθηκε. Αλλιώς σταματήστε.
 
 ```bash
-bash INSTALL-CPANEL.sh --yes
+tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz -C /opt/corali-release/v206-XXXXXXXX && chown -R root:root /opt/corali-release/v206-XXXXXXXX && chmod -R go-w /opt/corali-release/v206-XXXXXXXX
 ```
 
-## Παράμετροι installer
+Μην αντιγράψετε `runtime.env` στον φάκελο του πακέτου. Ο installer το παίρνει (ως `corali`) από κάθε ενεργή εφαρμογή.
+
+## 2. Πρόβα σε αντίγραφο της παραγωγής
+
+```bash
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH
+```
+
+```bash
+bash /opt/corali-release/v206-XXXXXXXX/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 <ΟΛΟΚΛΗΡΟ-ΤΟ-SHA256>
+```
+
+Πρέπει να τελειώσει με `UPGRADE REHEARSAL PASS — v206 (…)`. Σημειώστε τον «Migration time on the copy»: τόσο περίπου θα περιμένουν PMS και Booking κατά την πραγματική εγκατάσταση. Γι' αυτό η εγκατάσταση γίνεται σε ήσυχη ώρα.
+
+## 3. Εγκατάσταση (ήσυχη ώρα)
+
+```bash
+bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh --accept-uncertified-providers
+```
+
+Ελέγξτε τις διαδρομές και πληκτρολογήστε ακριβώς `INSTALL`. Το `--accept-uncertified-providers` χρειάζεται επειδή οι εξωτερικοί πάροχοι (Stripe, Viva, Channex κ.λπ.) δεν έχουν πιστοποιηθεί σε sandbox. Η απόφαση καταγράφεται.
+
+Παράμετροι (τα defaults είναι σωστά για τον Hotel Corali):
 
 ```text
 --pms-root PATH       ενεργός φάκελος PMS
@@ -79,44 +77,62 @@ bash INSTALL-CPANEL.sh --yes
 --user USER           cPanel Unix user
 --pms-url URL         δημόσιο PMS URL
 --booking-url URL     δημόσιο booking URL
---backup-dir PATH     φάκελος ασφαλών αντιγράφων
+--backup-dir PATH     φάκελος backup βάσης (τον γράφει ο χρήστης corali)
 --yes                 εκτέλεση χωρίς ερώτηση επιβεβαίωσης
 --skip-db-backup      μόνο αν έχει ήδη ληφθεί ανεξάρτητο PostgreSQL backup
 ```
 
-Τα defaults είναι ήδη σωστά για τον server του Hotel Corali. Το `--skip-db-backup` δεν πρέπει να χρησιμοποιείται χωρίς επιβεβαιωμένο εξωτερικό DB backup.
+Κωδικοί εξόδου: `0` ολοκληρώθηκε · `1` απέτυχε και **τίποτα δεν άλλαξε** (το ζεύγος στην προηγούμενη έκδοση) · `5` η αναίρεση δεν ολοκληρώθηκε: τρέξτε την εντολή rollback που εμφανίζεται.
 
 ## 4. Τελικός έλεγχος
 
-Μετά το `INSTALLATION COMPLETE — v202`, ανοίξτε από browser:
+Μετά το `INSTALLATION COMPLETE — v206`, ανοίξτε από browser:
 
 ```text
 https://pms.hotelcorali.gr/api/health
 https://booking.hotelcorali.gr/api/health
 ```
 
-Και τα δύο πρέπει να επιστρέφουν `"ok":true` και `"version":"v202"`. Ο έλεγχος γίνεται από browser επειδή το ModSecurity/Cloudflare μπορεί να επιστρέψει 406 σε server-side `curl`.
+Και τα δύο πρέπει να δείχνουν `"ok":true` και `"version":"v206"`. Ο έλεγχος γίνεται από browser, επειδή το ModSecurity/Cloudflare μπορεί να απαντήσει 406 σε έλεγχο από τον server.
 
-Ελέγξτε επίσης login/2FA/profile, σημειώσεις και ειδοποιήσεις, μία δοκιμαστική κράτηση, folio/check-in/out, room grid, housekeeping, `/book` στα Ελληνικά και Αγγλικά και πληρωμή μόνο σε Stripe test mode. Η v202 δεν προσφέρει Viva ως μέθοδο πληρωμής επισκέπτη.
+Ελέγξτε επίσης:
 
-Η δρομολόγηση πρέπει να είναι:
-
-- `https://pms.hotelcorali.gr/` → `/login`
-- `https://booking.hotelcorali.gr/` → `/book`
-- τα `/login`, `/pms/*` και `/api/pms/*` δεν εκτίθενται από το Booking app.
+- login, 2FA και προφίλ;
+- σημειώσεις και ειδοποιήσεις;
+- μία δοκιμαστική κράτηση;
+- folio, check-in και check-out;
+- room grid και housekeeping;
+- το `/book` στα Ελληνικά και στα Αγγλικά;
+- πληρωμή, μόνο σε Stripe test mode.
 
 ## Rollback
 
-Ο installer δημιουργεί manifest και εμφανίζει την ακριβή εντολή rollback. Παράδειγμα:
+Ο installer γράφει το manifest και αντίγραφο του script rollback στο `/var/lib/corali-rollback`. Στο τέλος εμφανίζει την ακριβή εντολή, για παράδειγμα:
 
 ```bash
-bash /home/corali/apps/corali-pms/ROLLBACK-CPANEL.sh \
-  /home/corali/backups/corali-deployment-v202-TIMESTAMP.manifest
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH
 ```
 
-Το rollback επαναφέρει και τις δύο εφαρμογές. Δεν επαναφέρει αυτόματα τη βάση, επειδή οι migrations είναι additive και η επαναφορά παλιού dump θα μπορούσε να διαγράψει νεότερες κρατήσεις.
+```bash
+bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-ΧΧΧΧ.manifest
+```
+
+**Ποτέ** μην τρέχετε ως root script από τον φάκελο της εφαρμογής (`/home/corali/apps/...`): τα αρχεία εκεί τα ελέγχει ο χρήστης.
+
+Το rollback επαναφέρει και τις δύο εφαρμογές. Αναφέρει επιτυχία μόνο όταν το `/api/health` και των δύο απαντά με την παλιά έκδοση. Αν το ModSecurity μπλοκάρει τον αυτόματο έλεγχο, προσθέστε `--confirm-in-browser`: ανοίγετε τα δύο URL και πληκτρολογείτε `OK`.
+
+Κωδικοί εξόδου:
+- `0`: επαληθευμένο rollback.
+- `1`: άρνηση, ή αποτυχία με αναίρεση.
+- `4`: διακομμένη εκτέλεση (rollback ή εγκατάσταση) αναιρέθηκε και επαληθεύτηκε.
+- `5`: η αναίρεση δεν ολοκληρώθηκε. Τρέξτε ξανά.
+- `6`: αναιρέθηκε στον δίσκο, αλλά δεν επιβεβαιώθηκε από το `/api/health`.
+
+Η βάση **δεν** επαναφέρεται. Οι migrations είναι additive και ο παλιός κώδικας δουλεύει πάνω στο νέο σχήμα. Επαναφορά παλιού dump θα έσβηνε νεότερες κρατήσεις.
 
 ## Πρώτος owner και χαμένο 2FA
+
+Οι εντολές αυτής της ενότητας τρέχουν **ως ο χρήστης `corali`**: cPanel → Terminal, ή από το WHM Terminal με `su -s /bin/bash corali`. Ποτέ ως root μέσα στον φάκελο της εφαρμογής.
 
 Μόνο αν δεν υπάρχει owner:
 

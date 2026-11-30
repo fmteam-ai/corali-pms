@@ -78,12 +78,12 @@ tar -C "$project/docs/qa" -czf "$project/corali-qa-evidence-v206.tar.gz" QA-REPO
 (cd "$project" && sha256sum corali-qa-evidence-v206.tar.gz) | tee "$project/corali-qa-evidence-v206.tar.gz.sha256"
 bash scripts/package-diagnostics.sh v206
 bash scripts/package-watchdog.sh v206
-node scripts/build-web-installer.mjs
-node tests/web-installer-static.mjs
+# v206 review 3: the PHP web installer is withdrawn — the installer must run as root (WHM Terminal) from a
+# root-owned release folder, which a PHP process of the cPanel account cannot do.
 # v206 Red Team RT-01/RT-04: the upgrade rehearsal acceptance runs on the FINAL archive (exact artifact, its own
 # rehearse-upgrade.sh, no change): unique scratch databases, unrelated databases survive, concurrency refused, injected
 # failures and SIGTERM clean up, production read-only and unchanged. Skipped (reported) without PostgreSQL binaries.
 bash tests/rehearse-upgrade.integration.sh "$output"
 # v206: last step — the archive, its .sha256, the QA report and the installer name the same hash.
-node scripts/finalize-release.mjs check "$output" v206 "$project/docs/qa" "$project/corali-web-installer-v206.php"
+node scripts/finalize-release.mjs check "$output" v206 "$project/docs/qa"
 echo "$output"
