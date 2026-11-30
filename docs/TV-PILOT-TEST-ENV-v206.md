@@ -1,5 +1,7 @@
 # Isolated PMS v206 test environment for the Corali TV 1.21 pilot: plan for approval
 
+> **HISTORICAL: the packages and install commands below are SUPERSEDED.** Do not use `8cceb488…`, `89e39db9…` or the folder `/home/corali/release-v206h-test`; the current installer refuses a release under the user's home. For the test environment use the current package and command in `docs/GO-NO-GO-v206.md` §6 B.
+
 **Status: PROPOSED.** Nothing has been created, installed or changed. Each step below runs only after your explicit approval.
 
 > **Approval (29/11/2026):** the owner accepted this plan («Next priority: complete the isolated PMS v206 test environment»). Creating R1–R10 is approved. **Still needs separate authorization when we get there:** taking room 113 out of service in production, and switching TV 113 to the test PMS.
