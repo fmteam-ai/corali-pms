@@ -124,7 +124,7 @@ url() { echo "postgresql://$PGUSER@/$1?host=$PGHOST&port=$PGPORT"; }
 role() { PGOPTIONS="-c role=$run_role" "$@"; }
 role_psql() { role psql -X -v ON_ERROR_STOP=1 "$@"; }
 counts() { "$@" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname NOT IN ('migration_runs')) x"; }
-schema() { "$@" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog)' | sed -e '/^$/d' -e 's/,$//' | sort; }  # columns compared by name (order may differ)
+schema() { "$@" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog|COMMENT ON DATABASE )' | sed -e '/^$/d' -e 's/,$//' | sort; }  # columns compared by name (order may differ); PostgreSQL ≤ 10 pg_dump also prints the database COMMENT (our per-run marker): not schema
 dup_checks() { "$@" -At -c "SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'"; }
 
 # ── The exact artifact ────────────────────────────────────────────────────────────────────────────────────────────
