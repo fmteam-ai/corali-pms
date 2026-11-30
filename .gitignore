@@ -16,3 +16,6 @@ corali-web-installer-*-access.txt
 .DS_Store
 __pycache__/
 docs/qa/qa-logs-*/
+
+# Red Team RT-04: preserved release artifacts (package, QA evidence, build log) — kept locally, never committed
+release-artifacts/
