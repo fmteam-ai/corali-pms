@@ -108,8 +108,8 @@ flock -n 9 || { echo "FAIL another upgrade rehearsal is running — nothing was 
 # output reaches root's terminal only through pipes, stripped of control characters (nothing it leaves behind could
 # read or write root's terminal), never root's lock.
 scratch="" port="" child="" run_user=""
-as_user() { setsid -w runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER="${SQ_USER:-rehearsal}" PGDATABASE=postgres PGOPTIONS="${SQ_OPTIONS:-}" "$@" </dev/null 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }
-as_user_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 "$@" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }
+as_user() { setsid -w runuser -u "$run_user" -- env -i "PATH=$(dirname "$NODE"):$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER="${SQ_USER:-rehearsal}" PGDATABASE=postgres PGOPTIONS="${SQ_OPTIONS:-}" "$@" </dev/null 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; }
+as_user_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 "$@" 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; }
 user_write() { as_user_in sh -c 'umask 077; cat >"$1"' _ "$1"; }   # PATH < FILE: written by the throw-away user
 # Long steps run in the background and are waited for, so Ctrl-C / SIGTERM interrupts them at once.
 run() { "$@" <&0 & child=$!; local rc=0; wait "$child" || rc=$?; child=""; return "$rc"; }
@@ -284,7 +284,7 @@ PINNED="-c search_path=pg_catalog,pg_temp"
 # production (a cast, an operator, a function) can ever run with superuser rights in the private cluster.
 sq() { SQ_OPTIONS="$PINNED" SQ_USER=app as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }
 sq_admin() { SQ_OPTIONS="$PINNED" as_user "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}"; }   # setup only (roles, databases)
-sq_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=app PGDATABASE=postgres PGOPTIONS="$PINNED" "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; }   # SQL from stdin, as «app»
+sq_in() { setsid -w runuser -u "$run_user" -- env -i "PATH=$PATH" "HOME=$scratch" LANG=C.UTF-8 PGHOST="$scratch" PGPORT="$port" PGUSER=app PGDATABASE=postgres PGOPTIONS="$PINNED" "$PSQL" -X -v ON_ERROR_STOP=1 -d "$1" "${@:2}" 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; }   # SQL from stdin, as «app»
 # As in production: the data belongs to a NOLOGIN owner role; the migration runs as a login that is a member of it.
 sq_admin postgres -q -c "CREATE ROLE app_owner NOLOGIN" -c "CREATE ROLE app LOGIN IN ROLE app_owner"
 for d in "$REHEARSAL" "$FRESH"; do
@@ -301,7 +301,7 @@ run as_user sh -c '"$1" -l "$2" | grep -v -E "( EXTENSION |COMMENT - EXTENSION |
 SQ_USER=app run as_user "$pg_bin/pg_restore" --exit-on-error --no-owner --no-privileges --role=app_owner -L "$scratch/restore.list" -d "$REHEARSAL" "$scratch/prod.dump" || fail "pg_restore into the private cluster failed"
 # Casts, operators and base types of its own in production: none are expected (the application defines none) and the
 # value comparison must use only the built-in ones.
-own_objects="$(sq "$REHEARSAL" -At -c "SELECT (SELECT count(*) FROM pg_cast WHERE oid >= 16384) + (SELECT count(*) FROM pg_operator WHERE oid >= 16384) + (SELECT count(*) FROM pg_type WHERE oid >= 16384 AND typtype = 'b')")"
+own_objects="$(sq "$REHEARSAL" -At -c "SELECT (SELECT count(*) FROM pg_cast WHERE oid >= 16384) + (SELECT count(*) FROM pg_operator WHERE oid >= 16384) + (SELECT count(*) FROM pg_type WHERE oid >= 16384 AND typtype = 'b' AND typcategory <> 'A')")"
 num "own casts/operators/types" "$own_objects"
 [[ "$own_objects" == 0 ]] || fail "production defines its own casts, operators or base types ($own_objects) — not expected, the rehearsal refuses to compare values with them"
 COUNT_SQL="SELECT pg_catalog.string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (pg_catalog.xpath('/row/n/text()', pg_catalog.query_to_xml(pg_catalog.format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_catalog.pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs') x"

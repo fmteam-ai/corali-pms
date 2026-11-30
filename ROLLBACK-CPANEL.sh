@@ -64,7 +64,7 @@ command -v setsid >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1 && comma
 # No terminal, a time limit (10 min), output stripped of terminal control characters, never root's lock (8>&-, also in
 # root's helpers of the pipe).
 clean() { LC_ALL=C tr -d '\000-\010\013-\036\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'; }
-as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(clean >&2 8>&-) | clean 8>&-; }
+as_app() { timeout -k 5 600 setsid -w runuser -u "$app_user" -- env -i "PATH=$PATH" "HOME=$(getent passwd "$app_user" | cut -d: -f6)" LANG=C.UTF-8 "$@" </dev/null 8>&- 2> >(exec 1>&2 8>&-; clean) | clean 8>&-; }
 version_of() { as_app cat -- "$1/DEPLOY_VERSION.txt" 2>/dev/null | tr -d '\r\n' | head -c 32 || true; }
 exists() { [[ -e "$1" || -L "$1" ]]; }   # metadata only
 # ── Paths: canonical, directly inside THE APP USER'S /home/USER/apps or apps-test, all four in the same folder ─────

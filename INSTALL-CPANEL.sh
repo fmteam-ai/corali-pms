@@ -131,9 +131,9 @@ trap 'rm -rf -- "$run_tmp"' EXIT   # replaced by the full handler once the insta
 _app() {  # KEEP_STDIN CMD... (as the cPanel user)
   local keep="$1" t="${APP_T:-600}" p rc=0; shift
   if [[ "$keep" == 1 ]]; then
-    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; } <&0 &
+    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; } <&0 &
   else
-    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(clean >&2 9>&-) | clean 9>&-; } &
+    { timeout -k 5 "$t" setsid -w sh -c 'echo $$ >>"$0"; shift; exec "$@"' "$run_tmp/sessions" - runuser -u "$app_user" -- "${APP_ENV[@]}" "$@" </dev/null 9>&- 2> >(exec 1>&2 9>&-; clean) | clean 9>&-; } &
   fi
   p=$!; wait "$p" || rc=$?; return "$rc"
 }
