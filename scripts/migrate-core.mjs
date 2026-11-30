@@ -5,7 +5,7 @@
 // not, and two installers could migrate at the same time. Some of those statements also rewrote hotel settings on
 // EVERY install (extra / fee names, the climate fee mode, the check-in time in policy texts and message templates, the
 // shared birthday coupon). Now:
-//   • BEGIN → advisory lock (one migration at a time) → schema → columns → defaults → one-time data changes → COMMIT;
+//   • advisory lock (one migration at a time) → BEGIN → lock/statement time limits → schema → columns → defaults → one-time data changes → COMMIT;
 //     any error → ROLLBACK: nothing of this run stays, the database is exactly as before.
 //   • Every run is recorded in migration_runs (version, package, start, end, PASS / FAILED and the error).
 //   • One-time data changes run once per database (schema_data_migrations). A database that existed before v206 has
@@ -14,8 +14,11 @@
 //     values only filled, never replaced.
 // PostgreSQL 10 compatible (no PROCEDURE, no transaction control inside DO, ON CONFLICT ≥ 9.5, to_regclass ≥ 9.4).
 
-export const MIGRATION_LOCK = 206_0001; // pg_advisory_xact_lock key shared by every Corali migration
+export const MIGRATION_LOCK = 206_0001; // advisory lock key shared by every Corali migration
 export const ONE_TIME_INIT = ["init:extras-brand-names", "init:charge-brand-names", "init:birthday10-retired"];
+/** Waits at most this long for a table lock (the live PMS keeps running during an install), then fails cleanly. */
+export const LOCK_TIMEOUT = "10s";
+export const STATEMENT_TIMEOUT = "600s";
 
 const RUNS_TABLE = `CREATE TABLE IF NOT EXISTS migration_runs (
  id BIGSERIAL PRIMARY KEY,
@@ -23,7 +26,7 @@ const RUNS_TABLE = `CREATE TABLE IF NOT EXISTS migration_runs (
  package_sha256 TEXT NOT NULL DEFAULT '',
  started_at BIGINT NOT NULL,
  finished_at BIGINT,
- result TEXT NOT NULL CHECK (result IN ('RUNNING','PASS','FAILED')),
+ result TEXT NOT NULL CHECK (result IN ('RUNNING','PASS','FAILED','ABORTED')),
  stage TEXT NOT NULL DEFAULT '',
  error TEXT NOT NULL DEFAULT ''
 )`;
@@ -45,15 +48,31 @@ async function once(client, key, sql, params, now) {
 export async function migrate(client, o) {
   const now = o.now ?? Date.now();
   const inject = (stage) => { if (o.failAt === stage) throw Error(`INJECTED_FAILURE_${stage.toUpperCase()}`); };
-  // The run log lives outside the migration transaction, so a failed run is still recorded.
+  // One migration at a time for the whole session (also covers creating the run log the first time).
+  await client.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK})`);
+  try {
+    return await migrateLocked(client, o, now, inject);
+  } finally {
+    await client.query(`SELECT pg_advisory_unlock(${MIGRATION_LOCK})`).catch(() => {});
+  }
+}
+
+async function migrateLocked(client, o, now, inject) {
+  // The run log lives outside the migration transaction, so a failed run is still recorded. A RUNNING row left by a
+  // run whose process died (we hold the lock now, so it is not running) becomes ABORTED.
   await client.query(RUNS_TABLE);
+  await client.query(`UPDATE migration_runs SET result='ABORTED',finished_at=$1,error='the process ended before the run finished' WHERE result='RUNNING'`, [now]);
   const run = Number((await client.query(
     `INSERT INTO migration_runs(version,package_sha256,started_at,result,stage) VALUES($1,$2,$3,'RUNNING','begin') RETURNING id`,
     [o.version, o.packageSha ?? "", now])).rows[0].id);
   let stage = "begin";
   try {
     await client.query("BEGIN");
-    await client.query(`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK})`);
+    await client.query(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
+    await client.query(`SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'`);
+    // Was this owner's hotel already set up before this run? Then the one-time defaults ran in earlier installs.
+    const hadOwner = (await client.query(`SELECT to_regclass('public.rooms') IS NOT NULL AS t`)).rows[0]?.t === true
+      && (await client.query(`SELECT EXISTS (SELECT 1 FROM rooms WHERE owner_id=$1) AS e`, [o.ownerId])).rows[0]?.e === true;
     inject("early");
     stage = "schema";
     await client.query(o.schema);
@@ -83,16 +102,20 @@ export async function migrate(client, o) {
     await client.query(`UPDATE mandatory_charges SET name_en=COALESCE(NULLIF(name_en,''),name), name_el=COALESCE(NULLIF(name_el,''),name)
       WHERE owner_id=$1 AND (COALESCE(name_en,'')='' OR COALESCE(name_el,'')='')`, [o.ownerId]);
     stage = "one-time";
-    await once(client, "init:extras-brand-names", `UPDATE extras SET
+    const key = (k) => `${k}:${o.ownerId}`;
+    if (hadOwner) for (const k of ONE_TIME_INIT) {
+      await client.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'baseline: applied by the installs before v206') ON CONFLICT (key) DO NOTHING`, [key(k), now]);
+    }
+    await once(client, key("init:extras-brand-names"), `UPDATE extras SET
         name_en=CASE WHEN code='AIRPORT_TRANSFER' THEN 'One-way airport transfer' WHEN code='BREAKFAST' THEN 'Breakfast' ELSE name_en END,
         name_el=CASE WHEN code='AIRPORT_TRANSFER' THEN 'Μεταφορά μίας διαδρομής από το αεροδρόμιο' WHEN code='BREAKFAST' THEN 'Πρωινό' ELSE name_el END
       WHERE owner_id=$1 AND code IN ('AIRPORT_TRANSFER','BREAKFAST')`, [o.ownerId], now);
-    await once(client, "init:charge-brand-names", `UPDATE mandatory_charges SET
+    await once(client, key("init:charge-brand-names"), `UPDATE mandatory_charges SET
         name_en=CASE WHEN category IN ('climate_resilience','climate_tax') OR name ILIKE '%κλιματ%' THEN 'Climate Crisis Resilience Fee' ELSE name_en END,
         name_el=CASE WHEN category IN ('climate_resilience','climate_tax') OR name ILIKE '%climate%' THEN 'Τέλος ανθεκτικότητας στην κλιματική κρίση' ELSE name_el END
       WHERE owner_id=$1`, [o.ownerId], now);
     // Birthday offers are personal single-use codes issued by scripts/run-birthday-automation.mjs; the former shared code is retired.
-    await once(client, "init:birthday10-retired", `UPDATE coupons SET active=0 WHERE owner_id=$1 AND code='BIRTHDAY10' AND purpose='birthday'`, [o.ownerId], now);
+    await once(client, key("init:birthday10-retired"), `UPDATE coupons SET active=0 WHERE owner_id=$1 AND code='BIRTHDAY10' AND purpose='birthday'`, [o.ownerId], now);
     inject("final");
     stage = "commit";
     await client.query("COMMIT");
@@ -102,6 +125,11 @@ export async function migrate(client, o) {
     await client.query(`UPDATE migration_runs SET result='FAILED',finished_at=$2,stage=$3,error=$4 WHERE id=$1`, [run, Date.now(), stage, msg]).catch(() => {});
     throw e;
   }
-  await client.query(`UPDATE migration_runs SET result='PASS',finished_at=$2,stage='done' WHERE id=$1`, [run, Date.now()]);
-  return { run };
+  // Committed: from here on a problem is only with the run log, never «rolled back».
+  try {
+    await client.query(`UPDATE migration_runs SET result='PASS',finished_at=$2,stage='done' WHERE id=$1`, [run, Date.now()]);
+    return { run, recorded: true };
+  } catch {
+    return { run, recorded: false };
+  }
 }

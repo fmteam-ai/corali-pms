@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { migrate, ONE_TIME_INIT } from "../scripts/migrate-core.mjs";
+import { LOCK_TIMEOUT, migrate, ONE_TIME_INIT } from "../scripts/migrate-core.mjs";
 
 type Row = Record<string, unknown>;
 const o = "hotel-corali";
@@ -62,7 +62,7 @@ test("RT-02: a fresh database migrates in one transaction; the run is recorded P
   assert.ok(Number(r.finished_at) > 0);
   const keys = await q(`SELECT key,how FROM schema_data_migrations ORDER BY key`);
   assert.ok(keys.length >= 8 && keys.every((k) => k.how === "applied"), "a new database runs every one-time change (nothing to protect yet)");
-  for (const k of ONE_TIME_INIT) assert.ok(keys.some((x) => x.key === k));
+  for (const k of ONE_TIME_INIT) assert.ok(keys.some((x) => x.key === `${k}:${o}`), `${k} recorded for the owner`);
   // Second run: nothing changes (schema, constraints, indexes, every row), only one more PASS in the run log.
   const before = await snapshot(q);
   await migrate(client, { schema: V206, ownerId: o, version: "v206" });
@@ -114,6 +114,35 @@ test("RT-02: init-postgres runs the migration on one dedicated client (no pool),
   assert.match(src, /await migrate\(client,/);
   assert.match(src, /process\.exitCode = 1/);
   const core = readFileSync("scripts/migrate-core.mjs", "utf8");
-  assert.match(core, /BEGIN[\s\S]*pg_advisory_xact_lock[\s\S]*o\.schema[\s\S]*COMMIT/);
+  assert.match(core, /pg_advisory_lock[\s\S]*finally[\s\S]*pg_advisory_unlock/);
+  assert.match(core, /"BEGIN"[\s\S]*o\.schema[\s\S]*"COMMIT"/);
   assert.match(core, /ROLLBACK/);
+});
+
+test("RT-02 review: a second owner on the same database gets its own defaults; v202 is baselined only on v202 evidence", async () => {
+  const x = await v204WithData();
+  // A database that never had v202 (no alerts.reminded_at): the v202 flood stop must still run, not be baselined.
+  await x.q(`ALTER TABLE alerts DROP COLUMN IF EXISTS reminded_at`);
+  await migrate(x.client, { schema: V206, ownerId: o, version: "v206" });
+  const how = Object.fromEntries((await x.q(`SELECT key,how FROM schema_data_migrations`)).map((r) => [r.key, String(r.how)]));
+  assert.equal(how["schema:v202-outbox-flood-stop"], "applied", "no v202 evidence → it ran");
+  assert.match(how["schema:checkin-13-policy-texts"], /^baseline/);
+  assert.match(how[`init:extras-brand-names:${o}`], /^baseline/, "the existing hotel: never re-applied");
+  // A second hotel (no rooms yet) on the same database: its one-time defaults run for it.
+  await migrate(x.client, { schema: V206, ownerId: "hotel-two", version: "v206" });
+  const two = await x.q(`SELECT how FROM schema_data_migrations WHERE key=$1`, ["init:extras-brand-names:hotel-two"]);
+  assert.equal(two[0]?.how, "applied");
+});
+
+test("RT-02 review: lock and statement time limits inside the transaction; a run left RUNNING by a dead process becomes ABORTED", async () => {
+  const core = readFileSync("scripts/migrate-core.mjs", "utf8");
+  assert.match(core, /BEGIN"\);\s*await client\.query\(`SET LOCAL lock_timeout = '\$\{LOCK_TIMEOUT\}'`\);\s*await client\.query\(`SET LOCAL statement_timeout/);
+  assert.equal(LOCK_TIMEOUT, "10s");
+  assert.match(core, /pg_advisory_lock\(\$\{MIGRATION_LOCK\}\)[\s\S]*CREATE TABLE IF NOT EXISTS migration_runs|pg_advisory_lock[\s\S]*RUNS_TABLE/);
+  assert.match(readFileSync("scripts/init-postgres.mjs", "utf8"), /RETRYABLE = new Set\(\["55P03", "40P01"\]\)/);
+  const { client, q } = await database();
+  await migrate(client, { schema: V206, ownerId: o, version: "v206" });
+  await q(`INSERT INTO migration_runs(version,started_at,result) VALUES('v206',1,'RUNNING')`);
+  await migrate(client, { schema: V206, ownerId: o, version: "v206" });
+  assert.deepEqual((await q(`SELECT result FROM migration_runs ORDER BY id`)).map((r) => r.result), ["PASS", "ABORTED", "PASS"]);
 });

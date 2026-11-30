@@ -44,10 +44,14 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO corali_app;
 SQL
 # Databases that are not the rehearsal's own: the old fixed name, a look-alike of a run name, an unrelated one.
 for db in corali_upgrade_rehearsal corali_rh_20260101000000_1_deadbeef unrelated_keep; do createdb "$db"; psql -X -q -d "$db" -c "CREATE TABLE keep(x int); INSERT INTO keep VALUES (42)"; done
+psql -X -q -d postgres -c "CREATE ROLE corali_rhr_20260101000000_1_deadbeef NOLOGIN"   # a look-alike role: must survive
 prod_fingerprint() { pg_dump -d corali_pms --no-owner | grep -v -E '^\\(un)?restrict' | sha256sum | cut -d' ' -f1; }
 prod_before="$(prod_fingerprint)"
-others_ok() { for db in corali_upgrade_rehearsal corali_rh_20260101000000_1_deadbeef unrelated_keep; do [[ "$(psql -X -At -d "$db" -c 'SELECT x FROM keep' 2>/dev/null)" == 42 ]] || return 1; done; }
-scratch_left() { psql -X -At -d postgres -c "SELECT count(*) FROM pg_database WHERE datname ~ '^corali_rhf?_' AND datname <> 'corali_rh_20260101000000_1_deadbeef'"; }
+others_ok() {
+  for db in corali_upgrade_rehearsal corali_rh_20260101000000_1_deadbeef unrelated_keep; do [[ "$(psql -X -At -d "$db" -c 'SELECT x FROM keep' 2>/dev/null)" == 42 ]] || return 1; done
+  [[ "$(psql -X -At -d postgres -c "SELECT count(*) FROM pg_roles WHERE rolname='corali_rhr_20260101000000_1_deadbeef'")" == 1 ]]
+}
+scratch_left() { psql -X -At -d postgres -c "SELECT (SELECT count(*) FROM pg_database WHERE datname ~ '^corali_rhf?_' AND datname <> 'corali_rh_20260101000000_1_deadbeef') + (SELECT count(*) FROM pg_roles WHERE rolname ~ '^corali_rhr_' AND rolname <> 'corali_rhr_20260101000000_1_deadbeef')"; }
 
 rel="$box/release"; mkdir -p "$rel"
 cp "$archive" "$rel/corali-pms-cpanel-v206-root.tar.gz"
@@ -63,7 +67,8 @@ grep -q "read as «corali_app», read-only sessions" "$box/r1.log" && ok "produc
 grep -q "Repeated CHECK constraints left on the copy: 0" "$box/r1.log" && ok "no repeated CHECK constraints after the migration" || ko "repeated checks"
 grep -q "TV 112: οι ρυθμίσεις είναι ξεκλείδωτες" "$box/r1.log" && grep -q "TV 112: παλιά Corali TV" "$box/r1.log" && ok "HORIZON 112 flagged LEGACY + UNLOCKED" || ko "112 flags"
 others_ok && ok "unrelated databases (incl. the old fixed name and a look-alike) survive" || ko "unrelated databases"
-[[ "$(scratch_left)" == 0 ]] && ok "no scratch database left" || ko "scratch left: $(scratch_left)"
+[[ "$(scratch_left)" == 0 ]] && ok "no scratch database or run role left" || ko "scratch left: $(scratch_left)"
+grep -q "Scratch work as «corali_rhr_.*»: superuser=no, createdb=no, createrole=no" "$box/r1.log" && ! grep -q "read as «postgres»" "$box/r1.log" && ok "copy restored and migrated by the run's own role (no superuser)" || ko "run role"
 [[ "$(prod_fingerprint)" == "$prod_before" ]] && ok "production schema AND data unchanged (full pg_dump identical)" || ko "production changed"
 
 # 2. Wrong artifact: refused before touching anything.

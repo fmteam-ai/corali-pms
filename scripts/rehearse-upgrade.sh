@@ -14,7 +14,9 @@
 #     marker matches. A database this run did not create is never dropped, whatever its name.
 #   • One rehearsal at a time (flock); a second one stops before touching anything.
 #   • Cleanup (scratch databases, dump, work folder) on success, on failure and on interruption (INT / TERM / HUP).
-#   • The superuser (PGUSER, default postgres via ~/.pgpass) is used only to create, fill and drop the scratch databases.
+#   • The copy is restored, migrated and checked by a role that exists only for this run (corali_rhr_<run>: LOGIN,
+#     no superuser, no CREATEDB, no CREATEROLE), owner of the scratch databases. The superuser (PGUSER, default
+#     postgres via ~/.pgpass) only creates and drops that role and the scratch databases.
 #
 # Steps: 1. pg_dump of production → pg_restore into the scratch database (also a restore drill).
 #        2. The release's own migration (init-postgres.mjs), twice, then its post-install check.
@@ -42,8 +44,10 @@ fail() { echo "FAIL $*" >&2; exit 1; }
 inject() { [[ "${CORALI_REHEARSAL_FAIL_AT:-}" != "$1" ]] || fail "INJECTED_FAILURE $1"; }
 
 # ── One rehearsal at a time ───────────────────────────────────────────────────────────────────────────────────────
-lockfile="${CORALI_REHEARSAL_LOCK:-/var/lock/corali-rehearsal.lock}"
-[[ -d "$(dirname "$lockfile")" ]] || lockfile="/tmp/corali-rehearsal.lock"
+lockfile="${CORALI_REHEARSAL_LOCK:-}"
+if [[ -z "$lockfile" ]]; then for d in /run/lock /var/lock; do [[ -d "$d" && ! -L "$d" ]] && { lockfile="$d/corali-rehearsal.lock"; break; }; done; fi
+[[ -n "$lockfile" ]] || fail "no root lock folder (/run/lock or /var/lock)"
+[[ ! -L "$lockfile" ]] || fail "lock file is a symbolic link: $lockfile"
 exec 9>"$lockfile"
 flock -n 9 || { echo "FAIL another upgrade rehearsal is running (lock $lockfile) — nothing was touched" >&2; exit 3; }
 
@@ -51,24 +55,41 @@ flock -n 9 || { echo "FAIL another upgrade rehearsal is running (lock $lockfile)
 run_id="$(date -u +%Y%m%d%H%M%S)_$$_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
 REHEARSAL="corali_rh_${run_id}" FRESH="corali_rhf_${run_id}"
 marker="corali-rehearsal run=${run_id}"
+run_role="corali_rhr_${run_id}"
+role_pw="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+role_created=0
 created=()
 work="$(mktemp -d /root/corali-rehearsal.XXXXXX 2>/dev/null || mktemp -d)"
 chmod 700 "$work"
 su_psql() { psql -X -v ON_ERROR_STOP=1 "$@"; }
-create_owned() {
-  createdb "$1"                     # fails if the name exists: an existing database is never reused
-  created+=("$1")
-  su_psql -q -d "$1" -c "COMMENT ON DATABASE \"$1\" IS '$marker'"
+create_role() {
+  role_created=1    # registered first: an interrupt right after CREATE ROLE still cleans it up
+  su_psql -q -d postgres -c "CREATE ROLE \"$run_role\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '$role_pw'"
+  su_psql -q -d postgres -c "COMMENT ON ROLE \"$run_role\" IS '$marker'"
 }
-drop_owned() {  # only a database this run created AND that carries this run's marker
-  local db="$1" mine
-  mine="$(su_psql -At -d postgres -c "SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname='$db'" 2>/dev/null || true)"
-  if [[ "$mine" == "$marker" ]]; then dropdb "$db" >/dev/null 2>&1 || echo "WARN could not drop scratch database $db" >&2
-  elif [[ -n "$mine" ]]; then echo "WARN $db does not carry this run's marker — left untouched" >&2; fi
+create_owned() {
+  created+=("$1")   # registered first: an interrupt right after createdb still cleans it up
+  createdb -O "$run_role" "$1"      # fails if the name exists: an existing database is never reused
+  su_psql -q -d postgres -c "COMMENT ON DATABASE \"$1\" IS '$marker'"
+}
+drop_owned() {  # only a database owned by this run's own role, with this run's marker (or none yet)
+  local db="$1" info owner mark
+  info="$(su_psql -At -d postgres -c "SELECT pg_get_userbyid(datdba)||'|'||COALESCE(shobj_description(oid,'pg_database'),'') FROM pg_database WHERE datname='$db'" 2>/dev/null || true)"
+  [[ -n "$info" ]] || return 0      # never created
+  owner="${info%%|*}"; mark="${info#*|}"
+  if [[ "$owner" == "$run_role" && ( "$mark" == "$marker" || -z "$mark" ) ]]; then
+    dropdb "$db" >/dev/null 2>&1 || echo "WARN could not drop scratch database $db" >&2
+  else
+    echo "WARN $db is not owned by this run (owner $owner) — left untouched" >&2
+  fi
 }
 cleanup() {
-  local db
+  local db mark
   for db in "${created[@]+"${created[@]}"}"; do drop_owned "$db"; done
+  if [[ "$role_created" == 1 ]]; then
+    mark="$(su_psql -At -d postgres -c "SELECT COALESCE(shobj_description(oid,'pg_authid'),'') FROM pg_roles WHERE rolname='$run_role'" 2>/dev/null || true)"
+    if [[ "$mark" == "$marker" || -z "$mark" ]]; then su_psql -q -d postgres -c "DROP ROLE IF EXISTS \"$run_role\"" >/dev/null 2>&1 || echo "WARN could not drop role $run_role" >&2; fi
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -96,7 +117,10 @@ else
 fi
 prod_psql() { prod psql -X -v ON_ERROR_STOP=1 "$@"; }
 
-url() { echo "postgresql://$PGUSER@/$1?host=$PGHOST&port=$PGPORT"; }
+# The run's own role (password in the private pgpass file; the URL is passed to node only through its environment).
+url() { echo "postgresql://$run_role:$role_pw@/$1?host=$PGHOST&port=$PGPORT"; }
+role() { PGPASSFILE="$work/pgpass" PGUSER="$run_role" "$@"; }
+role_psql() { role psql -X -v ON_ERROR_STOP=1 "$@"; }
 counts() { "$@" -At -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname NOT IN ('migration_runs')) x"; }
 schema() { "$@" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog)' | sed -e '/^$/d' -e 's/,$//' | sort; }  # columns compared by name (order may differ)
 dup_checks() { "$@" -At -c "SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY conrelid, pg_get_constraintdef(oid) ORDER BY conname) AS n, conname FROM pg_constraint WHERE contype='c' AND connamespace='public'::regnamespace) d WHERE n>1 OR conname ~ '^(rate_plans_deposit_percent|tv_screens_privacy_executor|tv_screens_power_off_mode)_check[0-9]+$'"; }
@@ -120,19 +144,26 @@ echo "Rehearsal of $version on a copy of «$prod_db» (owner $owner) — read as
 echo "PostgreSQL: $(prod_psql -At -c 'SHOW server_version')"
 prod_counts_before="$(counts prod_psql)"
 echo "Repeated CHECK constraints in production today (PostgreSQL 10 re-adds inline checks on every install): $(dup_checks prod_psql)"
-prod_schema_before="$(schema prod pg_dump -s --no-owner --no-privileges | sha256sum | cut -c1-16)"
+prod pg_dump -s --no-owner --no-privileges -f "$work/prod-schema-before.sql" || fail "pg_dump of the production schema failed"
+prod_schema_before="$(schema cat "$work/prod-schema-before.sql" | sha256sum | cut -c1-16)"
 
 echo "[1/5] Copy of production (pg_dump → pg_restore)..."
 prod pg_dump -Fc --no-owner --no-privileges -f "$work/prod.dump"
+create_role
+printf '*:%s:*:%s:%s\n' "$PGPORT" "$run_role" "$role_pw" >>"$work/pgpass"
+[[ "$(su_psql -At -d postgres -c "SELECT rolsuper::text||','||rolcreatedb::text||','||rolcreaterole::text FROM pg_roles WHERE rolname='$run_role'")" == "false,false,false" ]] || fail "run role has more than LOGIN"
+echo "      Scratch work as «$run_role»: superuser=no, createdb=no, createrole=no"
 create_owned "$REHEARSAL"
-pg_restore --exit-on-error --no-owner --no-privileges -d "$REHEARSAL" "$work/prod.dump"
-copy_counts="$(counts su_psql -d "$REHEARSAL")"
+# Restored by the run's role: extension entries (owned by the superuser, already in every new database) are skipped.
+pg_restore -l "$work/prod.dump" | grep -v -E '( EXTENSION |COMMENT - EXTENSION |COMMENT - SCHEMA public)' >"$work/restore.list"
+role pg_restore --exit-on-error --no-owner --no-privileges -L "$work/restore.list" -d "$REHEARSAL" "$work/prod.dump"
+copy_counts="$(counts role_psql -d "$REHEARSAL")"
 echo "      OK — restored without error: $(wc -w <<<"$copy_counts") tables (restore drill)."
 inject after-restore
 
 # A frozen copy of every table before the migration (schema rehearsal_before, inside the scratch database only), to
 # prove afterwards that no existing value changed. Values are never printed — only table, column and row counts.
-su_psql -q -d "$REHEARSAL" >/dev/null <<'SQL'
+role_psql -q -d "$REHEARSAL" >/dev/null <<'SQL'
 CREATE SCHEMA rehearsal_before;
 DO $$ DECLARE t record; BEGIN
   FOR t IN SELECT relname FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace LOOP
@@ -166,14 +197,14 @@ echo "[2/5] Migration of $version on the copy (twice)..."
 DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs"
 DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
 DATABASE_URL="$(url "$REHEARSAL")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/post-install-check.mjs" "$release" "$version" --skip-acceptance
-echo "      Migration runs recorded on the copy: $(su_psql -At -d "$REHEARSAL" -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs")"
+echo "      Migration runs recorded on the copy: $(role_psql -At -d "$REHEARSAL" -c "SELECT string_agg(result, ', ' ORDER BY id) FROM migration_runs")"
 inject after-migrate
-left="$(dup_checks su_psql -d "$REHEARSAL")"
+left="$(dup_checks role_psql -d "$REHEARSAL")"
 echo "      Repeated CHECK constraints left on the copy: $left"
 [[ "$left" == 0 ]] || fail "repeated CHECK constraints remain after the migration"
 
 echo "[3/5] Data and schema after the migration..."
-after="$(counts su_psql -d "$REHEARSAL")"
+after="$(counts role_psql -d "$REHEARSAL")"
 "$NODE" -e '
   const parse = (s) => Object.fromEntries(s.split(" ").filter(Boolean).map((x) => x.split("=")));
   const [b, a] = [parse(process.argv[1]), parse(process.argv[2])];
@@ -182,26 +213,31 @@ after="$(counts su_psql -d "$REHEARSAL")"
   const added = Object.keys(a).filter((t) => !(t in b));
   console.log(`      OK — ${Object.keys(b).length} tables, no row lost; ${added.length} new tables: ${added.join(", ") || "—"}`);' "$copy_counts" "$after"
 # Allowed: filling a value that was empty (NULL or '') — e.g. the v158 TV power-method backfill, missing translations.
-changes="$(su_psql -At -F' ' -d "$REHEARSAL" -c "SELECT tbl, col, from_empty, changed FROM rehearsal_before.changes()")"
+changes="$(role_psql -At -F' ' -d "$REHEARSAL" -c "SELECT tbl, col, from_empty, changed FROM rehearsal_before.changes()")"
 unexpected="$(awk 'NF && $3!=$4' <<<"$changes")"
 if [[ -n "$changes" ]]; then echo "      Values changed by the migration (table · column · were empty · changed):"; sed 's/^/        /' <<<"$changes"; fi
 [[ -z "$unexpected" ]] || fail "existing values changed by the migration (see above; values are not shown)"
-su_psql -q -d "$REHEARSAL" -c "SET client_min_messages=warning; DROP SCHEMA rehearsal_before CASCADE"
+role_psql -q -d "$REHEARSAL" -c "SET client_min_messages=warning; DROP SCHEMA rehearsal_before CASCADE"
 echo "      OK — no existing value replaced${changes:+ (only empty values filled)}: configuration, bookings, folio, users, settings …"
 inject before-compare
 create_owned "$FRESH"
 DATABASE_URL="$(url "$FRESH")" PMS_OWNER_ID="$owner" "$NODE" "$release/scripts/init-postgres.mjs" >/dev/null
-if diff <(schema pg_dump -s --no-owner --no-privileges -d "$REHEARSAL" -T 'migration_runs*') <(schema pg_dump -s --no-owner --no-privileges -d "$FRESH" -T 'migration_runs*') >"$work/schema.diff"; then
+# Dumped to files first: a failed pg_dump fails the run (never two empty inputs that «match»).
+for db in "$REHEARSAL" "$FRESH"; do
+  role pg_dump -s --no-owner --no-privileges -d "$db" -T 'migration_runs*' -f "$work/$db.sql" || fail "pg_dump of $db failed"
+  [[ -s "$work/$db.sql" ]] || fail "empty schema dump of $db"
+done
+if diff <(schema cat "$work/$REHEARSAL.sql") <(schema cat "$work/$FRESH.sql") >"$work/schema.diff"; then
   echo "      OK — upgraded schema = clean $version schema."
 else
   echo "      $(grep -c '^[<>]' "$work/schema.diff") differing lines; the first ones:" >&2; head -40 "$work/schema.diff" >&2; fail "upgraded schema differs from a clean install"
 fi
 
 echo "[4/5] Room TVs as $version will see them..."
-su_psql -d "$REHEARSAL" -c "SELECT r.code AS room, s.app_version AS app, CASE WHEN s.install_id IS NULL THEN 'LEGACY (not enrolled)' ELSE 'enrolled' END AS identity,
+role_psql -d "$REHEARSAL" -c "SELECT r.code AS room, s.app_version AS app, CASE WHEN s.install_id IS NULL THEN 'LEGACY (not enrolled)' ELSE 'enrolled' END AS identity,
     CASE WHEN COALESCE(s.privacy_clear,0)=1 THEN COALESCE(s.privacy_executor,'gateway') ELSE 'off' END AS clearing, s.menu_lock_state AS lock
   FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.active=1 ORDER BY r.code"
-enrolled="$(su_psql -At -d "$REHEARSAL" -c "SELECT count(*) FROM tv_screens WHERE install_id IS NOT NULL")"
+enrolled="$(role_psql -At -d "$REHEARSAL" -c "SELECT count(*) FROM tv_screens WHERE install_id IS NOT NULL")"
 [[ "$enrolled" == 0 ]] || fail "$enrolled TVs look enrolled right after the migration"
 echo "      OK — every TV starts LEGACY (not enrolled): no clearing is handed out and none becomes READY until 1.21 + enrollment."
 cat >"$work/tv-items.mjs" <<'NODE'
@@ -231,7 +267,8 @@ echo "      OK — every self-clearing TV without enrollment and every unlocked 
 
 echo "[5/5] Production unchanged..."
 [[ "$(counts prod_psql)" == "$prod_counts_before" ]] || echo "      NOTE: production row counts moved during the rehearsal (the live PMS kept working — expected)."
-[[ "$(schema prod pg_dump -s --no-owner --no-privileges | sha256sum | cut -c1-16)" == "$prod_schema_before" ]] || fail "production schema changed during the rehearsal"
+prod pg_dump -s --no-owner --no-privileges -f "$work/prod-schema-after.sql" || fail "pg_dump of the production schema failed"
+[[ "$(schema cat "$work/prod-schema-after.sql" | sha256sum | cut -c1-16)" == "$prod_schema_before" ]] || fail "production schema changed during the rehearsal"
 [[ "$(sha256sum "$prod_env" | cut -d' ' -f1)" == "$prod_env_sha" ]] || fail "production runtime.env changed during the rehearsal"
 echo "      OK — production schema identical ($prod_schema_before), production runtime.env identical; scratch databases and dump are removed now."
 echo

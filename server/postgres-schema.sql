@@ -1,15 +1,25 @@
--- v206 (Red Team RT-02): one-time data changes are recorded here and run once per database. A database that already
--- existed before v206 (the rooms table is there) had them applied by every earlier install: they are recorded as
--- applied WITHOUT running again, so hotel settings edited since are never overwritten by an install.
+-- v206 (Red Team RT-02): one-time data changes are recorded here and run once per database. On a database that
+-- existed before v206 they were applied by every earlier install: they are recorded as applied WITHOUT running again,
+-- so hotel settings edited since are never overwritten by an install.
 CREATE TABLE IF NOT EXISTS schema_data_migrations (
  key TEXT PRIMARY KEY,
  applied_at BIGINT NOT NULL,
  how TEXT NOT NULL
 );
+-- Each key is recorded as already applied only on evidence that the install which ran it happened here: the table it
+-- changes existed (climate fee, policy texts, message templates — all pre-v100), or for the v202 flood stop the
+-- column v202 added in the same step (alerts.reminded_at). The hotel defaults of init-postgres are recorded per owner
+-- by scripts/migrate-core.mjs.
 INSERT INTO schema_data_migrations(key,applied_at,how)
- SELECT k,(extract(epoch from now())*1000)::bigint,'baseline: applied by the installs before v206'
- FROM unnest(ARRAY['schema:climate-fee-per-room-night','schema:climate-fee-per-room-night-v52','schema:checkin-13-policy-texts','schema:checkin-13-message-templates','schema:v202-outbox-flood-stop','init:extras-brand-names','init:charge-brand-names','init:birthday10-retired']) AS k
- WHERE to_regclass('public.rooms') IS NOT NULL
+ SELECT x.k,(extract(epoch from now())*1000)::bigint,'baseline: applied by the installs before v206'
+ FROM (VALUES
+   ('schema:climate-fee-per-room-night', to_regclass('public.mandatory_charges') IS NOT NULL),
+   ('schema:climate-fee-per-room-night-v52', to_regclass('public.mandatory_charges') IS NOT NULL),
+   ('schema:checkin-13-policy-texts', to_regclass('public.booking_policy_texts') IS NOT NULL),
+   ('schema:checkin-13-message-templates', to_regclass('public.message_automation_settings') IS NOT NULL),
+   ('schema:v202-outbox-flood-stop', EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='alerts' AND column_name='reminded_at'))
+ ) AS x(k, evidence)
+ WHERE x.evidence
 ON CONFLICT (key) DO NOTHING;
 
 -- Generated from drizzle/meta/0014_snapshot.json.
