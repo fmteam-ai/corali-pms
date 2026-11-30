@@ -95,3 +95,16 @@ PostgreSQL 10: script SQL judged PG10-compatible (high confidence, by reading); 
 | Rehearsal: leftover cleanup aborted under set -e after a hard kill (copy and password file left) | cleanup can no longer abort; SIGKILL + `--cleanup` tested (user, processes, copy, password file, shared memory) |
 | Rehearsal: PG10 tools need an enterable working folder; root's environment passed to the user's `cat` | `cd /`; `env -i` (also in the documented copy command); QUIT/PIPE trapped |
 | Docs: test-env drill (already v206 there, test backup folder), browser confirmation wording, rollback outcomes, typing ROLLBACK, exit code display, disk | rewritten |
+
+# Round 8 — package 55c27a3b (WITHDRAWN): findings and fixes
+
+| Finding | Fix |
+|---|---|
+| BLOCKER: ROLLBACK undid while a user `mv` was still in flight (signal) → PMS without a folder, journal deleted, exit 1 | `rb_stop` stops and waits for the in-flight step and kills all recorded sessions before the undo; after the undo both versions are compared → exit 5 if they differ |
+| SIGQUIT not ignored during the undo / at the end | QUIT in every ignore/reset list |
+| Filters of subshell steps could outlive root and print a false «COMPLETE» | the perl filter exits (prints nothing more) once the script that started it has ended (`CLEAN_ROOT`) |
+| `wait` with no arguments could hang | bounded per-job wait, then SIGKILL |
+| Perl filter: some invisible characters kept; output cap counted input bytes | U+00AD, U+061C, U+2028/2029, U+2060–2064, tags removed; output bytes capped |
+| Rehearsal: pg_dump (and other `run` steps) inherited the lock fd → `--cleanup` refused after a SIGKILL | fd 9 closed for `run` and `prod` |
+| Rollback could be refused for a root-owned file only when needed | the installer checks the live applications' ownership before anything |
+| Docs: Latin capitals for INSTALL/ROLLBACK/OK, «last INSTALLATION line» + exit code, drill step 3, «Πρώτος owner» section, exit codes 129/143/5, stale readiness doc | fixed |
