@@ -45,7 +45,7 @@ trap cleanup EXIT
 
 url() { echo "postgresql://$PGUSER@/$1?host=$PGHOST&port=$PGPORT"; }
 counts() { psql -X -At -d "$1" -c "SELECT string_agg(t||'='||n, ' ' ORDER BY t) FROM (SELECT relname AS t, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relname), false, true, '')))[1]::text AS n FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace) x"; }
-schema() { pg_dump -s --no-owner --no-privileges -d "$1" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog)' | sed '/^$/d' | sort; }
+schema() { pg_dump -s --no-owner --no-privileges -d "$1" | grep -v -E '^(--|\\restrict|\\unrestrict|SET |SELECT pg_catalog)' | sed -e '/^$/d' -e 's/,$//' | sort; }  # (column ORDER may differ: columns added by later versions — compared by name)
 fail() { echo "FAIL $*" >&2; exit 1; }
 
 echo "Rehearsal of $version on a copy of «$prod_db» (owner $owner) — production is only read."
