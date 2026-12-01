@@ -111,9 +111,10 @@ export const COLOURS = [
   { key: "yellow", el: "κίτρινο", hex: "#eab308" }, { key: "purple", el: "μωβ", hex: "#7e22ce" }, { key: "orange", el: "πορτοκαλί", hex: "#ea580c" },
   { key: "white", el: "λευκό", hex: "#f8fafc" }, { key: "cyan", el: "γαλάζιο", hex: "#06b6d4" },
 ];
-export function fingerprint(spkiB64) {
-  const h = sha(Buffer.concat([Buffer.from("corali-tv2-visual:"), Buffer.from(spkiB64, "base64")]));
-  return [0, 1, 2, 3].map((i) => ({ shape: SHAPES[h[i] % 16], colour: COLOURS[h[i + 4] % 8].key }));
+export function fingerprint(spkiB64, identifyNonce = "") {
+  // 6 symbols (≈ 42 bits) from the key AND the server's nonce of this identify request (cannot be precomputed)
+  const h = sha(Buffer.concat([Buffer.from(`corali-tv2-visual:${identifyNonce}:`), Buffer.from(spkiB64, "base64")]));
+  return [0, 1, 2, 3, 4, 5].map((i) => ({ shape: SHAPES[h[i] % 16], colour: COLOURS[h[i + 8] % 8].key }));
 }
 
 /** Lowercase, collapsed — the profile match key of a manufacturer / model as Android reports it. */

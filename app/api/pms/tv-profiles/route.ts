@@ -27,7 +27,7 @@ async function handlePOST(request: Request) {
     switch (x.action) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
-      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by });
+      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
     }
   });

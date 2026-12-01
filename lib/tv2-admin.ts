@@ -30,7 +30,7 @@ export async function tv2Overview(ownerId: string) {
       profile: p ? String(p.label) : null,
       caps: CAPABILITY_NAMES.map((n) => ({ name: n, critical: CAPABILITIES[n].critical, ...caps[n] })),
       // the fingerprint is shown in the PMS only for PENDING devices while an identify request is live
-      fingerprint: d.status === "PENDING" && identifyLive ? fingerprint(String(d.public_key_spki)).map((f) => ({ shape: f.shape, colour: f.colour, hex: colour(f.colour).hex, el: colour(f.colour).el })) : null,
+      fingerprint: d.status === "PENDING" && identifyLive ? fingerprint(String(d.public_key_spki), String(d.identify_nonce ?? "")).map((f) => ({ shape: f.shape, colour: f.colour, hex: colour(f.colour).hex, el: colour(f.colour).el })) : null,
       identifyRequestedAt: num(d.identify_requested_at), identifyAckAt: num(d.identify_ack_at), correlation: d.correlation ? String(d.correlation) : null, correlatedAt: num(d.correlated_at),
       // «possible reinstall»: a pending device of the same model as an active one
       maybeReinstallOf: d.status === "PENDING" ? active.filter((a) => a.manufacturer === d.manufacturer && a.model === d.model).map((a) => roomOf.get(Number(a.tv_screen_id))).filter(Boolean) : [],

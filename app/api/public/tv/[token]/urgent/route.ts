@@ -35,6 +35,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const vol = Number(q.get("vol"));
     let caps: Record<string, unknown> | null = null;
     try { const c = q.get("caps"); if (c && c.length < 2000) caps = JSON.parse(c); } catch { caps = null; }
+    const gate = room ? await tv2CommandGate(room.ownerId, identity) : null;
     const answer = room ? await agentCheck(room.ownerId, room.roomId, {
       interactive: flag("s"), version: Number.isInteger(v) && v > 0 && v < 100000 ? v : null, admin: flag("a"),
       volume: q.has("vol") && Number.isInteger(vol) && vol >= 0 && vol <= 100 ? vol : null, muted: flag("mute"), fixed: flag("fixed"), caps, clamped: q.get("clamped") === "1",
@@ -45,7 +46,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       menuLock: /^s[0-4x]a[0-4x]h[0-4x](p[0-4x])?$/.test(q.get("lk") ?? "") ? `${q.get("lk")}${/^g[0-9x]e[0-9x]$/.test(q.get("mk") ?? "") ? q.get("mk") : ""}` : null,
       // ≥ 1.15 (v164): Network Standby Manager state — locks held, Low Power Standby, idle, validated network.
       standby: q.has("ns") ? parseStandbyDiag(Object.fromEntries(q.entries())) : null,
-    }, room ? await tv2CommandGate(room.ownerId, identity) : null) : { command: null, policy: null, standby: null };
+    }, gate) : { command: null, policy: null, standby: null };
     let privacy = null;
     if (room) {
       const bl = Number(q.get("bl"));
@@ -56,7 +57,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     }
     const id = identity ? { state: identity.state, code: identity.code, bindingVersion: identity.state === "VERIFIED" || identity.state === "STALE_BINDING" ? identity.binding : null, screenId: identity.state === "MISMATCH" ? null : identity.screenId } : null;
     if (found && !room) return Response.json({ ok: true, urgent: null, wake: false, screen: null, command: null, policy: null, privacy: null, standby: null, identity: id }, { headers: noStore });
-    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: pending?.wake ?? false, screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null, identity: id }, { headers: noStore });
+    // v207: «wake» of an urgent message turns the screen on — for a 1.22 device only with a verified wake capability.
+    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: (pending?.wake ?? false) && (!gate || gate("SCREEN_ON")), screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null, identity: id }, { headers: noStore });
   } catch (e) {
     console.error("TV urgent check failed", e);
     return Response.json({ ok: false, error: "UNAVAILABLE" }, { status: 503, headers: noStore });

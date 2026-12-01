@@ -25,7 +25,7 @@ export declare const DEFAULT_PROFILES: { manufacturer: string; model: string; la
 export declare function ensureDefaultProfiles(c: Q, owner: string, now?: number): Promise<void>;
 export declare function createProfile(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function recordEvidence(c: Q, x: Record<string, unknown>): Promise<R>;
-export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; now?: number }): Promise<R>;
+export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; role?: string; now?: number }): Promise<R>;
 export declare function revokeCapability(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function deviceAllows(c: Q, owner: string, deviceId: string, what: string): Promise<boolean>;
 export declare const COMMAND_CAPABILITY: Record<string, string | null>;

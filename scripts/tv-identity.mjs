@@ -77,6 +77,19 @@ async function keyCheck(client, owner, iid, key, allowFirstKey = false) {
   return deviceKeyMatches(String(row.device_key_hash), k) ? "ok" : "invalid";
 }
 
+/**
+ * v207: a v206 action (approve a 1.21 installation / release) on a room whose TV is a Corali TV 1.22 device retires
+ * that device in the same transaction — no ACTIVE device may be left pointing at a room it no longer has.
+ */
+async function retireTv2(client, owner, installId, status, staffId, now) {
+  const cur = String(installId ?? "");
+  if (!cur.startsWith("tv2:")) return;
+  const id = cur.slice(4);
+  const r = await client.query(`UPDATE tv_devices SET status=$3,decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE' RETURNING 1`, [owner, id, status, now, String(staffId ?? "staff")]);
+  await client.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND device_id=$2`, [owner, id]);
+  if (r.rowCount) await client.query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at,by_user) VALUES($1,$2,$3,'{}',$4,$5)`, [owner, id, status === "REPLACED" ? "device.replaced" : "device.revoked", now, staffId ? String(staffId) : null]);
+}
+
 async function bind(client, owner, screen, iid, now) {
   return Number((await client.query(
     `UPDATE tv_screens SET install_id=$3,binding_version=binding_version+1,bound_at=$4,identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 RETURNING binding_version`,
@@ -198,6 +211,7 @@ export async function approveInstallation(client, { owner, installationId, staff
   const target = Number(move ? row.requested_screen_id : row.tv_screen_id);
   const s = await screenRow(client, owner, target, true);
   if (!s || Number(s.active) !== 1) return { ok: false, error: "NO_SCREEN" };
+  if (s.install_id && s.install_id !== row.install_id) await retireTv2(client, owner, s.install_id, "REPLACED", staffId, now);
   if (s.install_id && s.install_id !== row.install_id) {
     const prev = (await client.query(`SELECT id FROM tv_installations WHERE owner_id=$1 AND install_id=$2 AND status='APPROVED'`, [owner, s.install_id])).rows[0];
     if (prev) await clearRequest(client, owner, prev.id);
@@ -233,6 +247,7 @@ export async function rejectInstallation(client, { owner, installationId, staffI
 export async function releaseBinding(client, { owner, screenId, staffId, now = Date.now() }) {
   const s = await screenRow(client, owner, screenId, true);
   if (!s || !s.install_id) return { ok: false, error: "NOT_BOUND" };
+  await retireTv2(client, owner, s.install_id, "REVOKED", staffId, now);
   await unbind(client, owner, Number(s.id), now, s.install_id, "STAFF_RELEASED", staffId);
   await client.query(`UPDATE tv_screens SET identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2`, [owner, s.id]);
   return { ok: true };

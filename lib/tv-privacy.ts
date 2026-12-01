@@ -169,7 +169,10 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   const d = (await db().query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE'`, [ownerId, identity!.installId!.slice(4)])).rows[0];
   if (!d) return () => false;
   const eff = await deviceCapabilities(db(), ownerId, d);
-  return (command: string) => commandAllowed(command, eff);
+  // SCREEN_OFF only with the VERIFIED mechanism the room actually uses (device_admin / black_screen); any other off
+  // mode of the room (e.g. sleep_key) is not a verified mechanism → refused.
+  const offMode = String((await db().query(`SELECT power_off_mode FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, identity!.screenId])).rows[0]?.power_off_mode ?? "device_admin");
+  return (command: string) => commandAllowed(command, eff) && (command !== "SCREEN_OFF" || eff.standby?.mechanism === offMode);
 }
 
 /** v206: the installation id and device key the app sends in request headers (never in a URL). v207: or a session. */
@@ -195,7 +198,15 @@ export async function tvLegacySeen(access: TvAccess) {
 /** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */
 export async function agentPrivacyClaim(ownerId: string, roomId: number, version: number | null, identity: TvIdentity | null = null): Promise<AgentPrivacyTask | null> {
   // v207: a 1.22 device clears only with privacy_cleanup SUPPORTED & VERIFIED for its model + firmware (else NEEDS STAFF).
-  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return null;
+  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) {
+    // not «the TV has not started» — staff must check this TV by hand (NEEDS STAFF), never READY
+    await db().query(
+      `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED',claim_hash=NULL,lease_until_ms=NULL
+        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING')`,
+      [ownerId, roomId],
+    );
+    return null;
+  }
   const client = await db().connect();
   try { return await claimAgentJob(client, { owner: ownerId, roomId, version, identity }); } finally { client.release(); }
 }

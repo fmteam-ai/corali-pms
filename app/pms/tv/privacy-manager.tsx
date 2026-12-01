@@ -160,7 +160,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
                   </form>}
                 </div>}</td>
               <td>{x.installShort ? <>{x.bindingVersion}{x.boundAt ? <small className="muted"> · {at(x.boundAt)}</small> : null}
-                {canAdmin && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idReleaseConfirm.replace("{r}", x.roomCode))) void post({ action: "release_binding", screenId: x.screenId }); }}>{T.idRelease}</button></>}</> : T.none}</td>
+                {canAdmin && (x.installShort?.startsWith("tv2:") ? <><br /><a href="#tv-devices"><small>Corali TV 1.22 → «Τηλεοράσεις»</small></a></> : <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idReleaseConfirm.replace("{r}", x.roomCode))) void post({ action: "release_binding", screenId: x.screenId }); }}>{T.idRelease}</button></>)}</> : T.none}</td>
               <td>{!x.installShort ? T.none : x.baselineValid ? <small className="credit">{T.idValid}</small> : <small className="debit">{T.idOutdated}</small>}</td>
               <td>{x.mismatchAt ? <><span className="debit">{T.idMismatch}</span><br /><small className="muted">{x.mismatchCode} · {at(x.mismatchAt)}{x.mismatchCount > 1 ? ` · ${x.mismatchCount}×` : ""}</small>
                 {canReview && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "ack_identity", screenId: x.screenId })}>{T.idAck}</button></>}</> : T.none}</td>

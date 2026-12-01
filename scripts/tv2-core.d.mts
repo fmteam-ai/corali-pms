@@ -31,7 +31,7 @@ export declare function verifySignature(key: unknown, message: string, sigB64: u
 export declare function tsValid(ts: unknown, now?: number): boolean;
 export declare const SHAPES: string[];
 export declare const COLOURS: { key: string; el: string; hex: string }[];
-export declare function fingerprint(spkiB64: string): { shape: string; colour: string }[];
+export declare function fingerprint(spkiB64: string, identifyNonce?: string): { shape: string; colour: string }[];
 export declare function normalizeModelKey(v: unknown): string;
 export declare function parseDeviceInfo(d: unknown): Record<string, unknown> | null;
 export declare function parseReportedCaps(c: unknown): Record<string, { mechanisms: string[]; permission: boolean }>;

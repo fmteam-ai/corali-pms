@@ -10,7 +10,7 @@
 // Limitation (documented): Google's revocation list is not consulted offline; a revoked-but-valid chain would still
 // show HARDWARE_VERIFIED — acceptable because attestation grants nothing.
 import { X509Certificate, createHash, createPublicKey } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { GOOGLE_ATTESTATION_ROOTS } from "./tv2-attestation-roots.mjs";
 
 const KEY_DESCRIPTION_OID = "1.3.6.1.4.1.11129.2.1.17";
 const MAX_CHAIN = 6;
@@ -19,7 +19,7 @@ let ROOTS = null;
 /** SHA-256 of the SPKI of Google's attestation roots (a root renewed with the same key stays trusted). */
 export function googleRootKeys() {
   if (ROOTS) return ROOTS;
-  const pems = JSON.parse(readFileSync(new URL("./tv2-attestation-roots.json", import.meta.url), "utf8"));
+  const pems = GOOGLE_ATTESTATION_ROOTS;
   ROOTS = new Set(pems.map((p) => spkiHash(new X509Certificate(p).publicKey)));
   return ROOTS;
 }
@@ -80,6 +80,8 @@ export function verifyAttestation({ chain, spkiB64, challenge, now = Date.now(),
       // Android attestation leaves often carry a far-future «not after»; intermediates must be valid now.
       if (i > 0 && Date.parse(c.validTo) < now) return { result: "INVALID", level: null, detail: `cert ${i} expired` };
       const issuer = certs[i + 1] ?? c;
+      // every issuing certificate must be a CA (an attested leaf cannot sign a fake «leaf» below it)
+      if (i + 1 < certs.length && !certs[i + 1].ca) return { result: "INVALID", level: null, detail: `cert ${i + 1} is not a CA` };
       if (!c.verify(issuer.publicKey)) return { result: "INVALID", level: null, detail: `cert ${i} signature` };
     }
     const device = createPublicKey({ key: Buffer.from(spkiB64, "base64"), format: "der", type: "spki" });

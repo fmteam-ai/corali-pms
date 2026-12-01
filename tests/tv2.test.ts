@@ -299,3 +299,35 @@ test("T09: reinstall / factory reset = a new key → new PENDING (only in a wind
   assert.equal((await session(db, tv)).ok, true, "old one still ACTIVE");
   assert.equal((await session(db, again)).error, "PENDING");
 });
+
+test("red team round 1: v206 actions on a 1.22 room retire the device; challenges cannot be exhausted or issued for unknown devices; evidence approval needs an owner/admin", async () => {
+  const db = await fresh(); const r = await room(db.query, "113"); await open(db, 3);
+  const { releaseBinding, approveInstallation } = await import("../scripts/tv-identity.mjs");
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
+  const s = (await session(db, tv)).session;
+  // v206 «Release» on a 1.22 room → device REVOKED, session gone, the room can take a new 1.22 TV
+  assert.equal((await db.tx((c) => releaseBinding(c as never, { owner: o, screenId: r.screen, staffId: "1" }))).ok, true);
+  assert.equal((await db.query(`SELECT status FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0].status, "REVOKED");
+  assert.equal(await tv2.sessionAccess(db.c, { owner: o, session: s }), null);
+  const t2 = makeTv(); await registerTv(db, t2);
+  assert.equal((await enroll(db, t2, r.screen)).ok, true, "no orphan ACTIVE device blocks the room");
+  // v206 approval of a 1.21 installation into the 1.22 room → the 1.22 device REPLACED
+  const iid = "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f";
+  const instId = Number((await db.query(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at) VALUES($1,$2,$3,$4,'PENDING',0,1,1) RETURNING id`, [o, iid, r.screen, r.id])).rows[0].id);
+  assert.equal((await db.tx((c) => approveInstallation(c as never, { owner: o, installationId: instId, staffId: "1" }))).ok, true);
+  assert.equal((await db.query(`SELECT status FROM tv_devices WHERE device_id=$1`, [t2.deviceId])).rows[0].status, "REPLACED");
+  // challenges: unknown device → none for session/report; a flood of one purpose never blocks another, nor itself
+  assert.equal((await tv2.issueChallenge(db.c, { owner: o, deviceId: "b".repeat(20), purpose: "session" })).error, "NOT_FOUND");
+  const t3 = makeTv(); await registerTv(db, t3);
+  for (let i = 0; i < 12; i++) assert.equal((await tv2.issueChallenge(db.c, { owner: o, deviceId: t3.deviceId, purpose: "report" })).ok, true);
+  assert.equal((await session(db, t3)).error, "PENDING", "the TV still gets its session challenge");
+  // evidence: approval only by an owner / admin
+  await tv2.ensureDefaultProfiles(db.c, o);
+  const pid = Number((await db.query(`SELECT id FROM tv_profiles LIMIT 1`)).rows[0].id);
+  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: "x", result: "PASS", method: "test", by: "1" })) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "reception" })).error, "ADMIN_REQUIRED");
+  assert.equal((await tv2.revokeCapability(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "ir", buildFingerprint: "x", by: "1" })).error, "INVALID_CAPABILITY");
+  // the fingerprint depends on the identify request's nonce (not precomputable)
+  assert.notDeepEqual(fingerprint(tv.spki, "a"), fingerprint(tv.spki, "b"));
+  assert.equal(fingerprint(tv.spki, "a").length, 6);
+});

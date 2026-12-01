@@ -31,11 +31,19 @@ export async function tv2Limited(kind: string, request: Request, max: number, wi
   return !(await allowAttempt(`tv2-${kind}:${clientIp(request)}`, max, windowMs, windowMs));
 }
 export const tv2Ip = (request: Request) => clientIp(request);
-/** Run a step in one transaction; failures are reported by name only. */
-export async function tv2Run(name: string, fn: (c: import("pg").PoolClient) => Promise<Record<string, unknown>>): Promise<Response> {
-  try { return tv2Json(await withTransaction(fn)); } catch (e) {
+/**
+ * Run a step in one transaction; failures are reported by name only. The hotel's TVs share ONE public address, so a
+ * limit never counts normal traffic (waiting for an install window, PENDING polls, sessions, reports): only proofs that
+ * fail (`counted` errors) count, per address, and only those requests are refused once the limit is reached.
+ */
+export async function tv2Run(name: string, fn: (c: import("pg").PoolClient) => Promise<Record<string, unknown>>, limit: { request: Request; max: number; counted?: string[] } | null = null): Promise<Response> {
+  let res: Record<string, unknown>;
+  try { res = await withTransaction(fn); } catch (e) {
     console.error(`TV2 ${name} failed:`, e instanceof Error ? e.name : "error");
     return tv2Json({ ok: false, error: "UNAVAILABLE" });
   }
+  const counted = limit?.counted ?? ["PROOF_FAILED", "STALE", "INVALID", "INVALID_KEY", "INVALID_DEVICE", "ATTESTATION_INVALID", "NOT_FOUND", "OLD_IDENTITY_INVALID"];
+  if (limit && !res.ok && counted.includes(String(res.error)) && (await tv2Limited(`${name}-fail`, limit.request, limit.max))) return tv2Json({ ok: false, error: "TOO_MANY" });
+  return tv2Json(res);
 }
 export { db };

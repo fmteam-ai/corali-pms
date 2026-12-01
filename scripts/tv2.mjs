@@ -54,8 +54,11 @@ export async function issueChallenge(c, { owner, deviceId, purpose, now = Date.n
   const id = normalizeDeviceId(deviceId);
   if (!id || !PURPOSES.includes(purpose)) return fail("INVALID");
   await c.query(`DELETE FROM tv_device_challenges WHERE owner_id=$1 AND expires_at<=$2`, [owner, now]);
-  const live = Number((await c.query(`SELECT count(*)::int AS n FROM tv_device_challenges WHERE owner_id=$1 AND device_id=$2`, [owner, id])).rows[0].n);
-  if (live >= 8) return fail("TOO_MANY");
+  // session / report / identify-ack only for a known device (register: a random pre-id; upgrade: the new key's id)
+  if (!["register", "upgrade"].includes(purpose) && !(await c.query(`SELECT 1 FROM tv_devices WHERE owner_id=$1 AND device_id=$2`, [owner, id])).rowCount) return fail("NOT_FOUND");
+  // a few live challenges per device AND purpose: exhausting one purpose cannot block another
+  const live = Number((await c.query(`SELECT count(*)::int AS n FROM tv_device_challenges WHERE owner_id=$1 AND device_id=$2 AND purpose=$3`, [owner, id, purpose])).rows[0].n);
+  if (live >= 3) await c.query(`DELETE FROM tv_device_challenges WHERE nonce_hash IN (SELECT nonce_hash FROM tv_device_challenges WHERE owner_id=$1 AND device_id=$2 AND purpose=$3 ORDER BY expires_at ASC LIMIT $4)`, [owner, id, purpose, live - 2]);
   const nonce = newNonce();
   await c.query(`INSERT INTO tv_device_challenges(nonce_hash,owner_id,device_id,purpose,expires_at) VALUES($1,$2,$3,$4,$5)`, [nonceHash(nonce), owner, id, purpose, now + CHALLENGE_TTL_MS]);
   // the hotel id is part of every signed message (not a secret)
@@ -114,11 +117,13 @@ export async function register(c, { owner, origin, payload, challengeId, nonce, 
   await expirePending(c, owner, now);
   const pending = Number((await c.query(`SELECT count(*)::int AS n FROM tv_devices WHERE owner_id=$1 AND status='PENDING'`, [owner])).rows[0].n);
   if (pending >= MAX_PENDING_TOTAL) return fail("TOO_MANY_PENDING");
-  await c.query(
+  const ins = await c.query(
     `INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,manufacturer,model,device_name,android_release,sdk_int,build_fingerprint,app_version,caps_json,attestation,key_security,install_window_id,first_ip,last_ip,created_at,last_seen_at,expires_at)
-     VALUES($1,$2,$3,'PENDING',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$16,$17)`,
+     VALUES($1,$2,$3,'PENDING',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$16,$17) ON CONFLICT(owner_id,device_id) DO NOTHING RETURNING id`,
     [owner, deviceId, spki, info.manufacturer, info.model, info.deviceName, info.androidRelease, info.sdkInt, info.buildFingerprint, info.appVersion, JSON.stringify(parseReportedCaps(caps)), att.result, info.keySecurity, w.id, ip, now, now + PENDING_TTL_MS],
   );
+  // the same key registered concurrently: one row, one window slot
+  if (!ins.rowCount) return ok({ deviceId, status: "PENDING" });
   await c.query(`UPDATE tv_install_windows SET registered=registered+1 WHERE id=$1`, [w.id]);
   await event(c, owner, deviceId, "device.registered", { model: `${info.manufacturer} ${info.model}`, firmware: info.buildFingerprint, attestation: att.result, ip, window: Number(w.id) }, null, now);
   return ok({ deviceId, status: "PENDING" });
@@ -130,7 +135,8 @@ export async function requestIdentify(c, { owner, deviceId, by, now = Date.now()
   const d = await deviceRow(c, owner, deviceId, true);
   if (!d || d.status !== "PENDING") return fail("NOT_PENDING");
   await c.query(`UPDATE tv_devices SET identify_requested_at=NULL,identify_requested_by=NULL WHERE owner_id=$1 AND status='PENDING' AND device_id<>$2`, [owner, deviceId]);
-  await c.query(`UPDATE tv_devices SET identify_requested_at=$3,identify_requested_by=$4,identify_ack_at=NULL,correlation=NULL,correlated_by=NULL,correlated_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, now, String(by)]);
+  // a fresh server nonce per request: the fingerprint shown (TV) and compared (PMS) cannot be precomputed or reused
+  await c.query(`UPDATE tv_devices SET identify_requested_at=$3,identify_requested_by=$4,identify_nonce=$5,identify_ack_at=NULL,correlation=NULL,correlated_by=NULL,correlated_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, now, String(by), newNonce()]);
   await event(c, owner, deviceId, "device.identify_requested", {}, String(by), now);
   return ok();
 }
@@ -263,7 +269,7 @@ export async function createSession(c, { owner, origin, deviceId, nonce, ts, sig
   if (d.status === "PENDING") {
     if (num(d.expires_at) !== null && Number(d.expires_at) <= now) return fail("EXPIRED");
     const identify = Boolean(d.identify_requested_at) && now - Number(d.identify_requested_at) <= IDENTIFY_MS;
-    return fail("PENDING", { identify });
+    return fail("PENDING", identify ? { identify, identifyNonce: String(d.identify_nonce ?? "") } : { identify });
   }
   if (d.status !== "ACTIVE") return fail("DEVICE_CLOSED", { status: d.status });
   const s = await screenRow(c, owner, d.tv_screen_id);
@@ -375,7 +381,7 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
   const inst = (await c.query(`SELECT * FROM tv_installations WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, String(installId ?? "")])).rows[0];
   if (!inst || inst.status !== "APPROVED" || !deviceKeyMatches(inst.device_key_hash, normalizeDeviceKey(deviceKey))) return fail("OLD_IDENTITY_INVALID");
   const screen = await screenRow(c, owner, inst.tv_screen_id, true);
-  if (!screen || screen.install_id !== inst.install_id || Number(screen.binding_version) !== Number(inst.binding_version)) return fail("OLD_IDENTITY_INVALID");
+  if (!screen || Number(screen.active) !== 1 || screen.install_id !== inst.install_id || Number(screen.binding_version) !== Number(inst.binding_version)) return fail("OLD_IDENTITY_INVALID");
   if (await deviceRow(c, owner, deviceId)) return fail("DEVICE_EXISTS");
   await c.query(
     `INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,manufacturer,model,device_name,android_release,sdk_int,build_fingerprint,app_version,caps_json,attestation,key_security,correlation,correlated_by,correlated_at,legacy_install_id,created_at,last_seen_at)
@@ -421,7 +427,9 @@ export async function recordEvidence(c, { owner, profileId, capability, mechanis
   return ok({ id });
 }
 /** A second admin approves a PASS (never the person who recorded it). */
-export async function approveEvidence(c, { owner, id, by, now = Date.now() }) {
+export async function approveEvidence(c, { owner, id, by, role = "admin", now = Date.now() }) {
+  // the approver is an owner / admin — and never the person who recorded the result
+  if (!["owner", "admin"].includes(String(role))) return fail("ADMIN_REQUIRED");
   const e = (await c.query(`SELECT * FROM tv_capability_evidence WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, id])).rows[0];
   if (!e || e.result !== "PASS" || e.approved_at) return fail("NOT_APPROVABLE");
   if (String(e.by_user) === String(by)) return fail("SECOND_ADMIN_REQUIRED");
@@ -430,7 +438,7 @@ export async function approveEvidence(c, { owner, id, by, now = Date.now() }) {
 }
 /** Revoke a capability (mechanism, firmware) — immediate, no second approval needed to switch something OFF. */
 export async function revokeCapability(c, { owner, profileId, capability, mechanism, buildFingerprint, reason = "", by, now = Date.now() }) {
-  if (!CAPABILITY_NAMES.includes(capability)) return fail("INVALID_CAPABILITY");
+  if (!CAPABILITY_NAMES.includes(capability) || !CAPABILITIES[capability].mechanisms.includes(mechanism)) return fail("INVALID_CAPABILITY");
   await c.query(`INSERT INTO tv_capability_evidence(owner_id,profile_id,capability,mechanism,build_fingerprint,result,method,evidence_json,at,by_user,approved_at,approved_by) VALUES($1,$2,$3,$4,$5,'REVOKED','staff',$6,$7,$8,$7,$8)`,
     [owner, profileId, capability, mechanism, buildFingerprint, JSON.stringify({ reason: String(reason).slice(0, 500) }), now, String(by)]);
   await enforceProfile(c, owner, profileId, now, "CAPABILITY_REVOKED");

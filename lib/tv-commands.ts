@@ -122,6 +122,11 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
     [ownerId, roomId, now],
   )).rows[0];
   if (!next) return null;
+  // v207: queued between the scan above and this hand-out → checked again, never delivered ungated.
+  if (gate && !gate(String(next.command))) {
+    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, next.id, now]);
+    return null;
+  }
   const cmd = { id: Number(next.id), command: String(next.command), value: num(next.value), cap: num(next.cap) };
   // v172: the app downloads this file from its own server and installs it only if the SHA-256 matches.
   return cmd.command === "APP_UPDATE" ? { ...cmd, file: TV_APP_LATEST.file, sha256: TV_APP_LATEST.sha256 } : cmd;

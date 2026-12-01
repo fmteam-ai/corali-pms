@@ -3241,6 +3241,7 @@ CREATE TABLE IF NOT EXISTS tv_devices (
  install_window_id BIGINT,
  identify_requested_at BIGINT,
  identify_requested_by TEXT,
+ identify_nonce TEXT,
  identify_ack_at BIGINT,
  correlation TEXT,
  correlated_by TEXT,
@@ -3256,6 +3257,7 @@ CREATE TABLE IF NOT EXISTS tv_devices (
  legacy_install_id TEXT,
  UNIQUE(owner_id, device_id)
 );
+ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS identify_nonce TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS tv_devices_one_active ON tv_devices(owner_id, tv_screen_id) WHERE status='ACTIVE';
 CREATE INDEX IF NOT EXISTS tv_devices_status_idx ON tv_devices(owner_id, status, created_at);
 CREATE TABLE IF NOT EXISTS tv_device_challenges (
