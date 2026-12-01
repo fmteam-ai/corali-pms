@@ -1,0 +1,203 @@
+﻿2026-12-01T15:55:56.5850777Z Current runner version: '2.338.2'
+Hosted Compute Agent
+Version: 20261111.635
+Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Build Date: 2026-11-11T01:49:01Z
+Worker ID: {ea2e312b-3513-42e8-adbc-206fe740af56}
+Region: westcentralus
+Cloud: Azure
+Ubuntu
+24.04.5
+LTS
+Image: ubuntu-24.04
+Version: 20261122.23.1
+Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261122.23/images/ubuntu/Ubuntu2404-Readme.md
+Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23
+Contents: read
+Metadata: read
+Secret source: Actions
+Cache mode: write
+Prepare workflow directory
+Prepare all required actions
+Getting action download info
+Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+Complete job name: Sign with the hotel key (requires approval)
+with:
+  repository: fmteam-ai/corali-pms
+  ssh-strict: true
+  ssh-user: git
+  persist-credentials: true
+  clean: true
+  sparse-checkout-cone-mode: true
+  fetch-depth: 1
+  fetch-tags: false
+  show-progress: true
+  lfs: false
+  submodules: false
+  set-safe-directory: true
+  allow-unsafe-pr-checkout: false
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+Syncing repository: fmteam-ai/corali-pms
+Working directory is '/home/runner/work/corali-pms/corali-pms'
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/f33014f5-312d-4f20-b7dd-7fe82480c89f' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+Deleting the contents of '/home/runner/work/corali-pms/corali-pms'
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+Initialized empty Git repository in /home/runner/work/corali-pms/corali-pms/.git/
+From https://github.com/fmteam-ai/corali-pms
+ * [new ref]         69d8808d69eace72610f333cefe2018f38470c53 -> origin/claude/v207-tv-zero-touch
+Switched to a new branch 'claude/v207-tv-zero-touch'
+branch 'claude/v207-tv-zero-touch' set up to track 'origin/claude/v207-tv-zero-touch'.
+69d8808d69eace72610f333cefe2018f38470c53
+with:
+  distribution: temurin
+  java-version: 17
+  java-package: jdk
+  check-latest: false
+  server-id: github
+  server-username: GITHUB_ACTOR
+  server-password: GITHUB_TOKEN
+  overwrite-settings: true
+  job-status: success
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+Resolved Java 17.0.21+2 from tool-cache
+Setting Java 17.0.21+2 as the default
+(node:2195) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Creating toolchains.xml for JDK version 17 from temurin
+Writing to /home/runner/.m2/toolchains.xml
+Java configuration:
+  Distribution: temurin
+  Version: 17.0.21+2
+  Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Creating settings.xml with server-id: github
+Writing to /home/runner/.m2/settings.xml
+yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-30" "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+yes: standard output: Broken pipe
+umask 077
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+v="$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' android-tv/AndroidManifest.xml)"
+[[ "$v" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::no versionName"; exit 1; }
+echo "TV_VER=$v" >> "$GITHUB_ENV"
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+mkdir -p "$RUNNER_TEMP/out"
+ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" \
+CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk" bash scripts/build-tv-app.sh
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  TV_VER: 1.22
+  CORALI_TV_KEY_ALIAS: 
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v4 scheme (APK Signature Scheme v4): false
+Signer #1 certificate DN: CN=Corali TV, O=Hotel Corali, C=GR
+Signer #1 certificate SHA-256 digest: cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81
+package: name='gr.hotelcorali.tv' versionCode='23' versionName='1.22' platformBuildVersionName='11' platformBuildVersionCode='30' compileSdkVersion='30' compileSdkVersionCodename='11'
+391c3d8eb3fe9a9ec267b23a1f08dfd95a0b6a03d03232596622010e41ea190d  corali-tv-1.22.apk
+Built /home/runner/work/_temp/out/corali-tv-1.22.apk (116K) · gr.hotelcorali.tv 1.22 (versionCode 23) · certificate SHA-256 cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81
+BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; APK="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk"
+{
+  echo "Corali TV $TV_VER — signed build verification"
+  echo "commit: $GITHUB_SHA  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+  echo
+  "$BT/aapt2" dump badging "$APK" | head -1
+  echo
+  "$BT/apksigner" verify --verbose --print-certs "$APK" | grep -E "Verified using|certificate DN|certificate SHA-256"
+  echo
+  echo "APK SHA-256:"; (cd "$RUNNER_TEMP/out" && sha256sum "corali-tv-$TV_VER.apk")
+  echo
+  echo "Expected certificate SHA-256: ce:e3:7a:b0:0d:56:3e:52:1b:86:b2:f1:a6:7e:e5:da:41:3e:4e:91:69:a9:19:06:cf:34:9b:b3:53:9b:db:81 (same as 1.20)"
+  echo "Pilot only: one TV, as an UPDATE from the PMS (never uninstall first). Not published; TV_APP_LATEST stays 1.20."
+} > "$RUNNER_TEMP/out/VERIFICATION.txt"
+cat "$RUNNER_TEMP/out/VERIFICATION.txt" >> "$GITHUB_STEP_SUMMARY"
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  TV_VER: 1.22
+rm -f "$RUNNER_TEMP/corali-tv.jks"
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  TV_VER: 1.22
+with:
+  name: corali-tv-1.22
+  path: /home/runner/work/_temp/out/corali-tv-1.22.apk
+/home/runner/work/_temp/out/corali-tv-1.22.apk.sha256
+/home/runner/work/_temp/out/VERIFICATION.txt
+  retention-days: 3
+  if-no-files-found: error
+  compression-level: 6
+  overwrite: false
+  include-hidden-files: false
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  TV_VER: 1.22
+(node:2498) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Multiple search paths detected. Calculating the least common ancestor of all paths
+The least common ancestor is /home/runner/work/_temp/out. This will be the root directory of the artifact
+With the provided path, there will be 3 files uploaded
+Artifact name is valid!
+Root directory input is valid!
+Beginning upload of artifact content to blob storage
+(node:2498) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Uploaded bytes 111306
+Finished uploading artifact content to blob storage!
+SHA256 digest of uploaded artifact zip is 9f769fbe9ada421b21e85aee9b1d3d6a3207ba91b743941b5a048ebd1434846e
+Finalizing artifact upload
+Artifact corali-tv-1.22.zip successfully finalized. Artifact ID 15506883312
+Artifact corali-tv-1.22 has been successfully uploaded! Final size is 111306 bytes. Artifact ID is 15506883312
+Artifact download URL: https://github.com/fmteam-ai/corali-pms/actions/runs/46682142806/artifacts/15506883312
+Post job cleanup.
+(node:2510) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Post job cleanup.
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/38cd2688-b7da-4aef-9b53-09c7c0efe0d7' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+http.https://github.com/.extraheader
+Cleaning up orphan processes
+##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

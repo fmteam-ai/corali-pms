@@ -51,7 +51,7 @@ export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-p
  * hotel-signed build exists; then the pilot is offered only where the file is present with exactly this hash and the
  * database is marked as a Corali TEST environment (lib/tv-pilot.ts).
  */
-export const TV_APP_PILOT = { versionCode: 23, name: "1.22", file: "corali-tv-1.22.apk", sha256: "", fromVersion: 22 };
+export const TV_APP_PILOT = { versionCode: 23, name: "1.22", file: "corali-tv-1.22.apk", sha256: "391c3d8eb3fe9a9ec267b23a1f08dfd95a0b6a03d03232596622010e41ea190d", fromVersion: 22 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;
