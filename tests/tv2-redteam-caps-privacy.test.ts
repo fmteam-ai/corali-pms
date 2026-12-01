@@ -51,7 +51,7 @@ function load(path: string, deps: Record<string, unknown> = {}) {
 }
 const today = "2026-12-01";
 const commonDeps = { "@/lib/db": dbDep, "@/lib/tape-chart": { hotelToday: () => today }, "@/lib/tv": { hotelTime: () => "12:00", loadTvSettings: async () => ({}) } };
-const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
+const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/tv-pilot": { pilotAvailable: async () => false }, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
 const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands });
 const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
 const urgentRoute = load("app/api/public/tv/[token]/urgent/route.ts", { "@/lib/tv-commands": commands, "@/lib/tv-messages": messages, "@/lib/tv-privacy": privacy });
