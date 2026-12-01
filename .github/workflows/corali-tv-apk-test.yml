@@ -50,7 +50,10 @@ jobs:
           java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.ParseTest | tail -1
           java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tail -1
           # the SDK android.jar is stubs only (Base64 / JSON throw): the interop test needs a runtime jar
-          curl -fsSL -o "$RUNNER_TEMP/android-all.jar" https://repo1.maven.org/maven2/org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
+          AA=org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/android-all.jar" "https://repo.maven.apache.org/maven2/$AA" \
+            || curl -fsSL --retry 3 -o "$RUNNER_TEMP/android-all.jar" "https://repo1.maven.org/maven2/$AA"
+          echo "android-all SHA-256: $(sha256sum "$RUNNER_TEMP/android-all.jar" | cut -d' ' -f1)"
           CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
           grep -q "^# fail 0" "$RUNNER_TEMP/interop.txt" && grep -q "^# pass 1" "$RUNNER_TEMP/interop.txt"
       - name: Build 1.22 (unsigned) and sign with an ephemeral TEST key
