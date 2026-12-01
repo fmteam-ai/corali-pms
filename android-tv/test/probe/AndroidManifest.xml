@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v207 TEST ONLY: on-device probe of Corali TV 1.22's Tv2Identity (Android Keystore, attestation, signature, fingerprint)
+     and of the WebView cookie rules. Built and run only by .github/workflows/corali-tv-apk-test.yml on an EMULATOR;
+     separate package (never installed on a real TV, never published). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="gr.hotelcorali.tv.probe"
+    android:versionCode="1"
+    android:versionName="probe">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30" />
+    <application android:label="Corali TV probe" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <activity android:name="gr.hotelcorali.tv.Tv2ProbeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
