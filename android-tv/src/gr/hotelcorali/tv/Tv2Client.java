@@ -95,7 +95,7 @@ final class Tv2Client {
 
     /** Register (a new Keystore key bound to the register challenge). Returns the PMS error code, or "" when accepted. */
     static String register(Context c, Prefs prefs) throws Exception {
-        String server = prefs.server();
+        String server = prefs.tv2Server();
         String pre = randomId();
         JSONObject ch = challenge(server, pre, "register");
         if (ch == null) return "NO_CHALLENGE";
@@ -127,7 +127,7 @@ final class Tv2Client {
     }
 
     private static Answer signed(Context c, Prefs prefs, String path, String purpose, String payload) throws Exception {
-        String server = prefs.server(), id = prefs.tv2DeviceId();
+        String server = prefs.tv2Server(), id = prefs.tv2DeviceId();
         Answer ca = challengeAnswer(server, id, purpose);
         // the PMS does not know this device (explicit NOT_FOUND) ≠ no challenge now (network, limit, server error)
         if (!ca.ok()) return new Answer(ca.status, new JSONObject().put("ok", false).put("error", "NOT_FOUND".equals(ca.error()) ? "NOT_FOUND" : "NO_CHALLENGE"));
@@ -152,7 +152,7 @@ final class Tv2Client {
         // expiresAt is SERVER time: stored as TV time (a TV with a wrong clock must not renew on every check)
         long lifetime = Math.max(0, a.body.getLong("expiresAt") - now());
         long until = System.currentTimeMillis() + lifetime;
-        String server = prefs.server();
+        String server = prefs.tv2Server();
         prefs.setTv2Session(session, until);
         prefs.saveScreen(server + "/tv/" + Uri.encode(a.body.getString("screenToken")), a.body.optString("room"), server);
         prefs.setBinding(a.body.optLong("bindingVersion", -1), a.body.optLong("screenId", 0), "VERIFIED");
@@ -184,7 +184,7 @@ final class Tv2Client {
      * them) and the new key in one request; the PMS keeps the room and retires the 1.21 identity.
      */
     static String upgrade(Context c, Prefs prefs) throws Exception {
-        String server = prefs.server();
+        String server = prefs.tv2Server();
         // An earlier upgrade whose answer was lost: the key is the one the PMS may already have bound — ask first.
         String pending = prefs.tv2Pending();
         if (!pending.isEmpty() && Tv2Identity.exists() && Tv2Identity.deviceId(Tv2Identity.spki()).equals(pending)) {

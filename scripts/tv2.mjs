@@ -385,10 +385,10 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
   const info = parseDeviceInfo(device);
   if (!info) return fail("INVALID_DEVICE");
   // the new key signs the payload AND the 1.21 installation id it replaces
-  if (p.installId !== installId) return fail("OLD_IDENTITY_INVALID");
+  if (String(p.installId ?? "").toLowerCase() !== String(installId ?? "").toLowerCase()) return fail("OLD_IDENTITY_INVALID");
   const bad = await proof(c, { owner, origin, deviceId, purpose: "upgrade", nonce, ts, sig, key, body: payload, now });
   if (bad) return fail("PROOF_FAILED");
-  const inst = (await c.query(`SELECT * FROM tv_installations WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, String(installId ?? "")])).rows[0];
+  const inst = (await c.query(`SELECT * FROM tv_installations WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, String(installId ?? "").toLowerCase()])).rows[0];
   if (!inst || inst.status !== "APPROVED" || !deviceKeyMatches(inst.device_key_hash, normalizeDeviceKey(deviceKey))) return fail("OLD_IDENTITY_INVALID");
   const screen = await screenRow(c, owner, inst.tv_screen_id, true);
   if (!screen || Number(screen.active) !== 1 || screen.install_id !== inst.install_id || Number(screen.binding_version) !== Number(inst.binding_version)) return fail("OLD_IDENTITY_INVALID");
@@ -399,6 +399,9 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
     [owner, deviceId, spki, info.manufacturer, info.model, info.deviceName, info.androidRelease, info.sdkInt, info.buildFingerprint, info.appVersion, JSON.stringify(parseReportedCaps(caps)), info.keySecurity, inst.install_id, now],
   );
   await c.query(`UPDATE tv_installations SET status='SUPERSEDED',status_code='UPGRADED_1_22',decided_at=$3,decided_by='upgrade' WHERE owner_id=$1 AND id=$2`, [owner, inst.id, now]);
+  // The app update that brought this TV to 1.22 (e.g. the PMS pilot) is proven by this very request: EXECUTED, not
+  // cancelled with the room's other commands (its own result report may not have reached the PMS after the restart).
+  await c.query(`UPDATE tv_screen_commands SET status='EXECUTED',error='',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status IN ('PENDING','DELIVERED') AND COALESCE(value,0)>=23`, [owner, screen.room_id, now]);
   const binding = await bindDevice(c, owner, screen, deviceId, "upgrade", now);
   await event(c, owner, deviceId, "device.upgraded", { from: String(inst.install_id).slice(0, 8), room: String(screen.room_code), binding }, "upgrade", now);
   return ok({ deviceId, status: "ACTIVE", binding });

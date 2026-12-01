@@ -22,7 +22,7 @@ const noStore = { "Cache-Control": "no-store" };
 
 /** v207: PMS → Corali TV → Τηλεοράσεις (1.22 devices). */
 export async function GET() {
-  const u = await requireApiUser("reservations.read");
+  const u = await requireApiUser("integrations.read");
   if (u instanceof Response) return u;
   return Response.json({ ok: true, ...(await tv2Overview(u.ownerId)) }, { headers: noStore });
 }

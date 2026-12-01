@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# v207 TEST ONLY (GitHub Actions Android TV emulator, NO network): installs the test-signed 1.22 APK and the probe,
+# v207 TEST ONLY (GitHub Actions Android TV emulator, NO network): installs the test-signed APK and the probe,
 # checks the app starts and stays up, then runs the Keystore / attestation / WebView probe and verifies it with the
 # PMS code. Never run against a real TV.
-#   bash android-tv/test/emulator-check.sh <dir with corali-tv-1.22-TEST-SIGNED.apk and probe-TEST.apk> <report dir>
+#   bash android-tv/test/emulator-check.sh <dir with corali-tv-TEST-SIGNED.apk and probe-TEST.apk> <report dir>
 set -uo pipefail
 IN="$1"; OUT="$2"; mkdir -p "$OUT"
 fails=0
@@ -19,9 +19,9 @@ adb shell cmd connectivity airplane-mode enable 2>/dev/null || true
 sleep 3
 if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then bad "emulator still has network (test aborted before installing)"; exit 1; else ok "emulator offline (no request can reach production)"; fi
 
-adb install -r "$IN/corali-tv-1.22-TEST-SIGNED.apk" > "$OUT/install.txt" 2>&1 && ok "1.22 APK installs (package manager accepts structure + signature)" || bad "install: $(tail -1 "$OUT/install.txt")"
+adb install -r "$IN/corali-tv-TEST-SIGNED.apk" > "$OUT/install.txt" 2>&1 && ok "APK installs (package manager accepts structure + signature)" || bad "install: $(tail -1 "$OUT/install.txt")"
 adb shell dumpsys package gr.hotelcorali.tv | tr -d '\r' | grep -E "versionCode=|versionName=|targetSdk|android.permission.*granted=" > "$OUT/package.txt" || true
-grep -q "versionCode=23" "$OUT/package.txt" && grep -q "versionName=1.22" "$OUT/package.txt" && ok "installed as 1.22 / versionCode 23" || bad "installed version"
+grep -q "versionCode=24" "$OUT/package.txt" && grep -q "versionName=1.23" "$OUT/package.txt" && ok "installed as 1.23 / versionCode 24" || bad "installed version"
 adb logcat -c
 adb shell am start -W -n gr.hotelcorali.tv/.MainActivity > "$OUT/start.txt" 2>&1
 sleep 25
@@ -34,7 +34,7 @@ if grep -iE "FATAL EXCEPTION|AndroidRuntime: .*gr\.hotelcorali" "$OUT/logcat-app
 # a package-replaced start (BootReceiver): reinstalling over itself sends the real MY_PACKAGE_REPLACED broadcast
 # (a shell «am broadcast» of it is refused by Android as a protected broadcast)
 adb logcat -c
-adb install -r "$IN/corali-tv-1.22-TEST-SIGNED.apk" >/dev/null 2>&1 || bad "reinstall over itself"
+adb install -r "$IN/corali-tv-TEST-SIGNED.apk" >/dev/null 2>&1 || bad "reinstall over itself"
 sleep 8
 echo "INFO  reinstalled over itself (real MY_PACKAGE_REPLACED); the crash check below covers its start path"
 adb logcat -d -b crash > "$OUT/crash2.txt" 2>&1 || true

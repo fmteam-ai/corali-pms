@@ -284,8 +284,12 @@ test("T13: 1.21 → 1.22 upgrade keeps the room only with proof of the APPROVED 
   };
   assert.equal((await up("b2".repeat(32))).error, "OLD_IDENTITY_INVALID", "wrong 1.21 key");
   assert.equal((await up(key, "7d444840-9dc0-41e2-b0a1-0123456789ab")).error, "OLD_IDENTITY_INVALID");
-  const ok = await up(key);
-  assert.equal(ok.ok, true);
+  // the pilot app update that brought it here (DELIVERED, its report lost) and an unrelated waiting command
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'APP_UPDATE','manual','DELIVERED',$3,$4,23),($1,$2,'SCREEN_OFF','manual','PENDING',$3,$4,NULL)`, [o, r.id, Date.now(), Date.now() + 600_000]);
+  const ok = await up(key, iid.toUpperCase());
+  assert.equal(ok.ok, true, "installation id compared case-insensitively");
+  const cmds = Object.fromEntries((await db.query(`SELECT command,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [x.command, x.status]));
+  assert.deepEqual(cmds, { APP_UPDATE: "EXECUTED", SCREEN_OFF: "FAILED" }, "the upgrade proves the app update; other commands are cancelled with the new binding");
   assert.equal((await db.query(`SELECT status FROM tv_installations WHERE install_id=$1`, [iid])).rows[0].status, "SUPERSEDED");
   assert.equal((await session(db, tv)).room, "113");
   assert.equal((await up(key)).error, "OLD_IDENTITY_INVALID", "the 1.21 identity cannot be used twice");

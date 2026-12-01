@@ -30,7 +30,7 @@ f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PAT
 5. Το εγκαθιστά **μόνο** στο `apps-test`.
 6. Κάνει όλους τους ελέγχους μετά την εγκατάσταση.
 
-**Μία μόνο ερώτηση:** κάποια στιγμή εμφανίζεται μια σύνοψη και η ερώτηση `Type INSTALL to continue:`. Αν **όλες** οι γραμμές γράφουν `apps-test` / `pms-test` / `booking-test` / `backups-test`, γράψτε `INSTALL` και πατήστε Enter.
+**Μία μόνο ερώτηση:** κάποια στιγμή εμφανίζεται μια σύνοψη (πού θα γίνει η εγκατάσταση) και η ερώτηση «γράψτε ΝΑΙ (ή INSTALL)». Αν **όλες** οι γραμμές γράφουν `apps-test` / `pms-test` / `booking-test` / `backups-test`, γράψτε `INSTALL` και πατήστε Enter.
 
 **Τέλος:** πρέπει να δείτε `ΑΠΟΤΕΛΕΣΜΑ: ΟΛΑ ΕΝΤΑΞΕΙ`. Στείλτε μου το αρχείο log που αναφέρει στο τέλος (`/root/corali-v207-test-install-….log`) ή ένα στιγμιότυπο.
 
@@ -52,7 +52,7 @@ f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PAT
 curl -s -A "Mozilla/5.0" https://pms.hotelcorali.gr/api/health; echo; curl -s -A "Mozilla/5.0" https://booking.hotelcorali.gr/api/health; echo
 ```
 
-2. Το περιβάλλον δοκιμών απαντά. Σήμερα δείχνει v206:
+2. Το περιβάλλον δοκιμών απαντά (σήμερα: v207 από την προηγούμενη εγκατάσταση):
 
 ```bash
 curl -s -A "Mozilla/5.0" https://pms-test.hotelcorali.gr/api/health; echo
@@ -112,7 +112,7 @@ tar --no-same-owner -xzf /opt/corali-release/v207-3fb7b2a3/corali-pms-cpanel-v20
 export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-3fb7b2a3/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
 
-Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
+(Χειροκίνητος τρόπος, χωρίς τον βοηθό.) Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
 - `PMS root` = `/home/corali/apps-test/corali-pms`
 - `Booking root` = `/home/corali/apps-test/corali-booking`
 - `PMS URL` / `Booking URL` = `https://pms-test…` / `https://booking-test…`

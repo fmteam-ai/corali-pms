@@ -1,4 +1,4 @@
-# Corali TV APK — v207 TEST BUILD (1.22 / versionCode 23). Development / test only.
+# Corali TV APK — v207 TEST BUILD (1.23 / versionCode 24). Development / test only.
 #
 # • Runs ONLY for the development branch claude/v207-tv-zero-touch (or by hand). No environment, NO secrets: the
 #   hotel's signing key (environment «corali-tv-signing») is never touched — the production workflow
@@ -28,7 +28,7 @@ env:
 
 jobs:
   build-verify:
-    name: Build 1.22 (test key) + static verification
+    name: Build (test key) + static verification
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -65,42 +65,42 @@ jobs:
           echo "62f577ca49f62f0da5d6a2a839d80ef377054b9ccd14811035593bf351295b31  $RUNNER_TEMP/android-all.jar" | sha256sum -c -
           CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
           grep -q "^# fail 0" "$RUNNER_TEMP/interop.txt" && grep -qx "# pass 1" "$RUNNER_TEMP/interop.txt"
-      - name: Build 1.22 (unsigned) and sign with an ephemeral TEST key
+      - name: Build (unsigned) and sign with an ephemeral TEST key
         run: |
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; J="$ANDROID_HOME/platforms/android-30/android.jar"; O="$RUNNER_TEMP/out"
           mkdir -p "$O"
-          CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/corali-tv-1.22-UNSIGNED.apk" bash scripts/build-tv-app.sh | tee "$O/build.txt"
+          CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/corali-tv-UNSIGNED.apk" bash scripts/build-tv-app.sh | tee "$O/build.txt"
           ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/test/build-probe.sh "$O/probe-UNSIGNED.apk"
           umask 077
           KP="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/test-only.jks" -storetype PKCS12 -storepass "$KP" -alias test -keyalg EC -groupname secp256r1 \
             -validity 7 -dname "CN=Corali TV TEST BUILD - not for hotel TVs, O=Hotel Corali dev" > /dev/null 2>&1
-          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/corali-tv-1.22-TEST-SIGNED.apk" "$O/corali-tv-1.22-UNSIGNED.apk"
+          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/corali-tv-TEST-SIGNED.apk" "$O/corali-tv-UNSIGNED.apk"
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe-UNSIGNED.apk"
           rm -f "$RUNNER_TEMP/test-only.jks" "$O/probe-UNSIGNED.apk"
-          (cd "$O" && sha256sum corali-tv-1.22-TEST-SIGNED.apk corali-tv-1.22-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd "$O" && sha256sum corali-tv-TEST-SIGNED.apk corali-tv-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Static verification
         run: |
           set -o pipefail
           O="$RUNNER_TEMP/out"; export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"
           {
-            echo "Corali TV 1.22 — TEST build verification (v207, development only)"
+            echo "Corali TV — TEST build verification (v207, development only)"
             echo "commit: $GITHUB_SHA  ·  branch: $GITHUB_REF_NAME  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "signing: EPHEMERAL TEST KEY (generated in this run, deleted) — NOT the hotel key; cannot update an installed hotel app"
             echo; echo "== Signed test APK =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-1.22-TEST-SIGNED.apk" 23 1.22
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-TEST-SIGNED.apk" 24 1.23
             echo; echo "== Unsigned APK (the exact bytes the hotel key would sign later) =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-1.22-UNSIGNED.apk" 23 1.22
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 24 1.23
             echo; echo "Interop:"; grep -E "^# (pass|fail)" "$RUNNER_TEMP/interop.txt"
           } 2>&1 | tee "$O/VERIFICATION.txt"
           { echo '```'; cat "$O/VERIFICATION.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: corali-tv-1.22-TEST
+          name: corali-tv-TEST
           path: |
-            ${{ runner.temp }}/out/corali-tv-1.22-TEST-SIGNED.apk
-            ${{ runner.temp }}/out/corali-tv-1.22-UNSIGNED.apk
+            ${{ runner.temp }}/out/corali-tv-TEST-SIGNED.apk
+            ${{ runner.temp }}/out/corali-tv-UNSIGNED.apk
             ${{ runner.temp }}/out/probe-TEST.apk
             ${{ runner.temp }}/out/SHA256SUMS.txt
             ${{ runner.temp }}/out/VERIFICATION.txt
@@ -120,7 +120,7 @@ jobs:
           node-version: "22"
       - uses: actions/download-artifact@v4
         with:
-          name: corali-tv-1.22-TEST
+          name: corali-tv-TEST
           path: ${{ runner.temp }}/apk
       - name: Enable KVM
         run: |
@@ -143,6 +143,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: corali-tv-1.22-TEST-emulator
+          name: corali-tv-TEST-emulator
           path: ${{ runner.temp }}/emu
           retention-days: 3

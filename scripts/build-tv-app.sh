@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Corali TV app (android-tv/) into public/downloads/corali-tv-1.22.apk (CORALI_TV_OUT to change) without Gradle or the Google SDK manager:
+# Builds the Corali TV app (android-tv/) into public/downloads/corali-tv-<versionName>-build.apk (CORALI_TV_OUT to change; never over a published / pinned file) without Gradle or the Google SDK manager:
 # aapt2 + javac + dx + zipalign + apksigner (Debian/Ubuntu: apt install aapt dalvik-exchange zipalign apksigner,
 # which provide /usr/lib/android-sdk/build-tools/debian) and an API 30 android.jar.
 #
@@ -16,12 +16,13 @@ BT="${ANDROID_BUILD_TOOLS:-/usr/lib/android-sdk/build-tools/debian}"
 # CORALI_TV_UNSIGNED=1: build and check everything except the signature (a build test; such an APK cannot be
 # installed and is named «UNSIGNED»). Otherwise the hotel keystore is required.
 UNSIGNED="${CORALI_TV_UNSIGNED:-0}"
+VER="$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
 if [[ "$UNSIGNED" != 1 ]]; then
   : "${CORALI_TV_KEYSTORE:?set CORALI_TV_KEYSTORE to the signing keystore}"
   : "${CORALI_TV_KEYSTORE_PASS:?set CORALI_TV_KEYSTORE_PASS}"
-  OUT="${CORALI_TV_OUT:-$ROOT/public/downloads/corali-tv-1.22.apk}"
+  OUT="${CORALI_TV_OUT:-$ROOT/public/downloads/corali-tv-$VER-build.apk}"
 else
-  OUT="${CORALI_TV_OUT:-$ROOT/public/downloads/corali-tv-1.22-UNSIGNED-do-not-install.apk}"
+  OUT="${CORALI_TV_OUT:-$ROOT/public/downloads/corali-tv-$VER-UNSIGNED-do-not-install.apk}"
 fi
 # v206: the hotel's approved signing certificate (CN=Corali TV, O=Hotel Corali). An APK signed with any other key
 # cannot update the installed app (Android refuses it), so the build stops instead of producing one.

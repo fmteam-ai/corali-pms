@@ -19,6 +19,17 @@ final class Prefs {
     String screenUrl() { return p.getString("screen_url", ""); }
     String room() { return p.getString("room", ""); }
     String server() { return p.getString("server", DEFAULT_SERVER); }
+    /**
+     * 1.22: the PMS a tv2 request goes to (and signs as its origin) — the room link's own https host when the TV has
+     * one (what 1.21 used for every request), else the set-up server (a new, unconfigured TV).
+     */
+    String tv2Server() {
+        try {
+            android.net.Uri u = android.net.Uri.parse(screenUrl());
+            if ("https".equals(u.getScheme()) && u.getAuthority() != null && !u.getAuthority().isEmpty()) return "https://" + u.getAuthority();
+        } catch (RuntimeException ignored) { /* below */ }
+        return server();
+    }
     boolean openOnWake() { return p.getBoolean("open_on_wake", true); }
     long lastUrgent() { return p.getLong("last_urgent", 0); }
     /** The last PMS screen command run (each id once, also after a restart). */

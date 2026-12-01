@@ -8,7 +8,8 @@
 #   1. checks before: production is v206 and healthy · the test environment uses the TEST database and its own
 #      settings · no application process runs as root
 #   2. copies the package as user corali, checks its SHA-256, extracts it into a root-owned release folder
-#   3. runs the hardened INSTALL-CPANEL.sh with apps-test paths only (it shows a summary and asks you to type INSTALL)
+#   3. shows where it installs and asks for ΝΑΙ / INSTALL, then runs the hardened INSTALL-CPANEL.sh (--yes) with
+#      apps-test paths only
 #   4. checks after: test = v207, production still v206, new endpoints on test only, no process as root
 # Everything is also written to /root/corali-v207-test-install-<time>.log
 set -uo pipefail

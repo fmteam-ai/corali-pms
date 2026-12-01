@@ -90,12 +90,6 @@ final class Tv2Bootstrap {
     }
 
     /**
-     * For a registered TV (every check of WakeService / the welcome screen): renew the session when it ends within 6 h,
-     * when the PMS stopped accepting it, or when the page's cookie is gone; report at once on a change of firmware,
-     * model or permissions (and every 10 minutes). One at a time; after a failure, again at most every 2 minutes.
-     * Blocking (network). True when a new session was put into the WebView.
-     */
-    /**
      * The Keystore key is really gone (some firmware updates wipe it): only when the Keystore ANSWERED «no such key»
      * on two checks at least a minute apart. A Keystore that does not answer (early boot) never clears anything.
      */
@@ -111,9 +105,17 @@ final class Tv2Bootstrap {
         return true;
     }
 
+    /**
+     * For a registered TV (every check of WakeService / the welcome screen): renew the session when it ends within 6 h,
+     * when the PMS stopped accepting it, or when the page's cookie is gone; report at once on a change of firmware,
+     * model or permissions (and every 10 minutes). One at a time; after a failure, again at most every 2 minutes.
+     * Blocking (network). True when a new session was put into the WebView.
+     */
     static boolean maintain(Context c) {
         Prefs prefs = new Prefs(c);
         if (prefs.tv2DeviceId().isEmpty()) return false;
+        // the registration / upgrade loop is running: it owns the identity now (no race with a pending upgrade id)
+        if (RUNNING.get()) return false;
         long now = System.currentTimeMillis();
         if (now - lastMaintainFailure < MAINTAIN_RETRY_MS) return false;
         if (keyLost(c)) { prefs.clearTv2(); start(c.getApplicationContext()); return false; }
@@ -152,7 +154,7 @@ final class Tv2Bootstrap {
 
     private static boolean hasCookie(Prefs prefs) {
         try {
-            String all = android.webkit.CookieManager.getInstance().getCookie(prefs.server());
+            String all = android.webkit.CookieManager.getInstance().getCookie(prefs.tv2Server());
             return all != null && all.contains(Tv2Client.COOKIE + "=");
         } catch (RuntimeException e) {
             return true; // no WebView here (background): rely on the expiry

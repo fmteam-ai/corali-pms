@@ -289,9 +289,9 @@ test("no TV is told to update (TV_APP_LATEST stays 1.20; the 1.22 source of v207
   // v206 (Phase 1+2) builds Corali TV 1.21 (versionCode 22) in the source, but NO TV is told to update:
   // TV_APP_LATEST stays 1.20 until an approved, tested roll-out.
   const manifest = readFileSync("android-tv/AndroidManifest.xml", "utf8");
-  // v207: the source is Corali TV 1.22 (versionCode 23) — built and tested, never offered to a TV.
-  assert.match(manifest, /android:versionCode="23"/);
-  assert.match(manifest, /android:versionName="1\.22"/);
+  // v207: the source is Corali TV 1.23 (versionCode 24, the pilot 1.22 + review fixes) — never offered to a TV by TV_APP_LATEST.
+  assert.match(manifest, /android:versionCode="24"/);
+  assert.match(manifest, /android:versionName="1\.23"/);
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));
