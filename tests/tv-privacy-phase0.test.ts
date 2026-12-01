@@ -421,7 +421,8 @@ test("v207 1.24: the update is streamed — the 1.20–1.23 path install is gone
   assert.doesNotMatch(upd, /installCommand/);
   assert.match(upd, /static byte\[\] download\(/, "downloaded into memory: the bytes hashed are the bytes installed");
   assert.match(wake, /AppUpdater\.precheck\(WakeService\.this, apk, target, VERSION_CODE\)[\s\S]{0,900}SelfAdbProbe\.installStream\(getFilesDir\(\), apk\)/, "pre-checked before streaming");
-  assert.match(wake, /String code = UpdateOutcome\.code\(r\.status\.name\(\), out\);[\s\S]{0,200}if \(code == null\) return;/, "only Android's «Success» is not reported as a failure; EXECUTED comes from the restarted app's versionCode");
+  assert.match(wake, /String code = UpdateOutcome\.code\(r\.status\.name\(\), out\);[\s\S]{0,600}if \(code == null \|\| code\.equals\(UpdateOutcome\.WAIT_FOR_RESTART\)\) \{[\s\S]{0,1500}\} \}, 600_000\);\s*return;/, "after «Success» / a lost answer nothing is reported now: the restarted app reports its versionCode, else FAILED after 10 min; never EXECUTED from here");
+  assert.match(wake, /if \(!waitingForRestart\) UPDATING\.set\(false\);/, "no second update while waiting for the restart");
   assert.match(src("Tv2Client.java"), /put\("app_update", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_stream"\)\)/);
   // server (review): a late report is judged after expiry; only an update to exactly TV_APP_LATEST gets its file
   const cmds = readFileSync("lib/tv-commands.ts", "utf8");
