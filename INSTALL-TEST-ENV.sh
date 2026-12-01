@@ -16,7 +16,7 @@
 #     --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr
 set -euo pipefail
 
-VERSION="v206"
+VERSION="v207"
 app_user="corali"
 test_root=""
 pms_url=""
@@ -30,7 +30,7 @@ database_ssl="false"
 
 usage() {
   cat <<'EOF'
-Hotel Corali v206 — first installation of a separate TEST environment (empty roots)
+Hotel Corali v207 — first installation of a separate TEST environment (empty roots)
 
 Required:
   --test-root PATH        Parent of the two TEST roots (created: PATH/corali-pms, PATH/corali-booking); must contain «test»

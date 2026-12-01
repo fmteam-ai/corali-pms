@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # v206 Red Team RT-01 + full review: acceptance tests of scripts/rehearse-upgrade.sh, run from the EXACT release archive.
 #
-#   bash tests/rehearse-upgrade.integration.sh corali-pms-cpanel-v206-root.tar.gz
+#   bash tests/rehearse-upgrade.integration.sh corali-pms-cpanel-v207-root.tar.gz
 #
 # Needs root, PostgreSQL server binaries and the «postgres» OS user. A throw-away «production» cluster (cPanel-like
 # pg_hba: only the superuser and the PMS login may connect; tables owned by a NOLOGIN owner role the PMS login is a
@@ -76,9 +76,9 @@ left_behind() { compgen -G "$box/.corali-rehearsal-*" >/dev/null || getent passw
 
 # The release, as the procedure prescribes: extracted by root into a root-owned folder, the archive next to it.
 rel="$box/release"; mkdir -m 755 "$rel"
-cp "$archive" "$rel/corali-pms-cpanel-v206-root.tar.gz"
+cp "$archive" "$rel/corali-pms-cpanel-v207-root.tar.gz"
 sha="$(sha256sum "$archive" | cut -d' ' -f1)"
-printf '%s  corali-pms-cpanel-v206-root.tar.gz\n' "$sha" >"$rel/corali-pms-cpanel-v206-root.tar.gz.sha256"
+printf '%s  corali-pms-cpanel-v207-root.tar.gz\n' "$sha" >"$rel/corali-pms-cpanel-v207-root.tar.gz.sha256"
 tar --no-same-owner -xzf "$archive" -C "$rel"
 chown -R root:root "$rel"; chmod -R go-w "$rel"
 # The PMS runtime.env where cPanel keeps it: in the account's home, owned by the account.
@@ -89,7 +89,7 @@ chown "$appuser:" "$prod_env"; chmod 600 "$prod_env"
 rehearse() { bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" "$@"; }
 
 # 1. A full run from the exact archive.
-if rehearse >"$box/r1.log" 2>&1 && grep -q "UPGRADE REHEARSAL PASS — v206 ($sha)" "$box/r1.log"; then ok "rehearsal PASS from the exact archive ($sha)"; else ko "rehearsal"; tail -30 "$box/r1.log"; fi
+if rehearse >"$box/r1.log" 2>&1 && grep -q "UPGRADE REHEARSAL PASS — v207 ($sha)" "$box/r1.log"; then ok "rehearsal PASS from the exact archive ($sha)"; else ko "rehearsal"; tail -30 "$box/r1.log"; fi
 grep -q "Release files: identical to the QA-tested package" "$box/r1.log" && ok "every release file checked against the QA evidence before anything ran" || ko "evidence check"
 grep -q "read as «corali_app», read-only sessions" "$box/r1.log" && ok "production read by the application login, read-only" || ko "production login"
 grep -q "private cluster run by the temporary user «corali_rh[0-9a-f]*» (not root, not $appuser)" "$box/r1.log" && ok "copy restored and migrated in a private cluster of a throw-away user (not root, not the cPanel account, not production)" || ko "private cluster"
@@ -217,7 +217,7 @@ unlock_rooms
   && ok "a locked production table: stops by itself in ${took}s with a clear message, nothing left" || { ko "locked table (rc=$rc, ${took}s)"; tail -5 "$box/l1.log"; }
 lock_rooms
 bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" >"$box/l2.log" 2>&1 & pid=$!
-for _ in $(seq 100); do grep -q "Rehearsal of v206 on a copy" "$box/l2.log" 2>/dev/null && break; sleep 0.1; done
+for _ in $(seq 100); do grep -q "Rehearsal of v207 on a copy" "$box/l2.log" 2>/dev/null && break; sleep 0.1; done
 sleep 2; t0=$SECONDS; kill -TERM "$pid" 2>/dev/null || true; set +e; wait "$pid"; rc=$?; set -e; took=$((SECONDS - t0))
 unlock_rooms
 [[ "$rc" == 130 && "$took" -le 12 ]] && ! left_behind && untouched && ok "interrupted while production is locked → exit 130 in ${took}s, cleaned up" || ko "interruption while locked (rc=$rc, ${took}s)"

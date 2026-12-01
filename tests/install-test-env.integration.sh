@@ -3,7 +3,7 @@
 # a "production" and a "test" database / user) and a fake production layout (apps, backups, runtime.env). Checks the
 # refusals first, then a full first installation into empty roots, then that production stayed byte-identical.
 #
-#   bash tests/install-test-env.integration.sh corali-pms-cpanel-v206-root.tar.gz [REPORT.md]
+#   bash tests/install-test-env.integration.sh corali-pms-cpanel-v207-root.tar.gz [REPORT.md]
 set -euo pipefail
 archive="$(realpath "${1:?archive}")"; report="${2:-}"
 [[ "$(id -u)" == 0 ]] || { echo "Run as root (the temporary PostgreSQL runs as the postgres user)" >&2; exit 2; }
@@ -97,7 +97,7 @@ log "PASS  both runtime.env: mode 600, test database, test owner, test origins, 
 tables="$(PGPASSWORD=testpw psql -h 127.0.0.1 -p "$port" -U corali_pmstest -d corali_pmstest -qAt -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")"
 marker="$(PGPASSWORD=testpw psql -h 127.0.0.1 -p "$port" -U corali_pmstest -d corali_pmstest -qAt -c "SELECT owner_id FROM corali_test_environment")"
 [[ "$tables" -gt 100 && "$marker" == hotel-corali-test ]] || { log "FAIL  test schema ($tables tables, marker '$marker')"; exit 1; }
-log "PASS  test database: full v206 schema ($tables tables) and the TEST marker (owner hotel-corali-test)"
+log "PASS  test database: full v207 schema ($tables tables) and the TEST marker (owner hotel-corali-test)"
 [[ "$(prod_sum)" == "$prod_before" && "$(prod_db_sum)" == "$db_before" ]] || { log "FAIL  production changed during the installation"; exit 1; }
 log "PASS  production files, backups, public_html and production database byte-identical before / after"
 ! (crontab -l 2>/dev/null | grep -q "$T") || { log "FAIL  cron job for the test root"; exit 1; }
@@ -105,9 +105,9 @@ log "PASS  no cron job for the test environment"
 # The installed booking role answers health on its own (as Passenger would start it).
 hp="$(node -e "const n=require('net').createServer();n.listen(0,'127.0.0.1',()=>{console.log(n.address().port);n.close()})")"
 (cd "$T/corali-booking" && PORT="$hp" HOSTNAME=127.0.0.1 node app.js > "$sandbox/booking.log" 2>&1) & app=$!
-ok=""; for _ in $(seq 1 90); do sleep 1; ok="$(curl -s "http://127.0.0.1:$hp/api/health" || true)"; [[ "$ok" == *'"version":"v206"'* ]] && break; done
+ok=""; for _ in $(seq 1 90); do sleep 1; ok="$(curl -s "http://127.0.0.1:$hp/api/health" || true)"; [[ "$ok" == *'"version":"v207"'* ]] && break; done
 kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true
-[[ "$ok" == *'"ok":true'* && "$ok" == *'"version":"v206"'* ]] || { log "FAIL  installed booking app health: $ok"; tail -20 "$sandbox/booking.log"; exit 1; }
+[[ "$ok" == *'"ok":true'* && "$ok" == *'"version":"v207"'* ]] || { log "FAIL  installed booking app health: $ok"; tail -20 "$sandbox/booking.log"; exit 1; }
 log "PASS  installed booking app starts from its root and reports $ok"
 log ""
 log "### Second run on the installed roots"

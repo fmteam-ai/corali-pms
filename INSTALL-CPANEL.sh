@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Hotel Corali v206 — cPanel installer (PMS + Booking as one pair). Run as root from the release folder that root
-# extracted (e.g. /opt/corali-release/v206-<sha8>); see DEPLOY-CPANEL.md.
+# Hotel Corali v207 — cPanel installer (PMS + Booking as one pair). Run as root from the release folder that root
+# extracted (e.g. /opt/corali-release/v207-<sha8>); see DEPLOY-CPANEL.md.
 #
 # Trust model (v206 review round 3):
 # • Root runs ONLY this release's own code, from a folder whose every parent up to / is root's and not writable by
@@ -16,7 +16,7 @@
 # after-first-switch | after-second-switch | verify; CORALI_INSTALL_KILL_IN_UNDO=1 (dies after the first undone step).
 set -euo pipefail
 
-VERSION="v206"
+VERSION="v207"
 pms_root="/home/corali/apps/corali-pms"
 booking_root="/home/corali/apps/corali-booking"
 app_user="corali"
@@ -29,10 +29,10 @@ accept_uncertified=0
 
 usage() {
   cat <<'EOF'
-Hotel Corali v206 — automatic cPanel installer (run as root)
+Hotel Corali v207 — automatic cPanel installer (run as root)
 
 Usage:
-  bash /opt/corali-release/v206-XXXXXXXX/INSTALL-CPANEL.sh [options]
+  bash /opt/corali-release/v207-XXXXXXXX/INSTALL-CPANEL.sh [options]
 
 Options:
   --pms-root PATH       Active PMS root (default /home/corali/apps/corali-pms)

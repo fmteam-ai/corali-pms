@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
-output="$project/corali-pms-cpanel-v206-root.tar.gz"
+output="$project/corali-pms-cpanel-v207-root.tar.gz"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
@@ -31,9 +31,9 @@ cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs s
 for pkg in nodemailer; do
   [ -f "$stage/node_modules/$pkg/package.json" ] || cp -a "$(readlink -f "node_modules/$pkg")" "$stage/node_modules/$pkg"
 done
-cp app.js .env.example DEPLOY-CPANEL.md QA-v206.md REQUIREMENTS-STATUS.md ARCHITECTURE-AUDIT.md INSTALL-CPANEL.sh INSTALL-TEST-ENV.sh \
+cp app.js .env.example DEPLOY-CPANEL.md QA-v207.md REQUIREMENTS-STATUS.md ARCHITECTURE-AUDIT.md INSTALL-CPANEL.sh INSTALL-TEST-ENV.sh \
   ROLLBACK-CPANEL.sh package.json "$stage/"
-printf 'v206\n' > "$stage/DEPLOY_VERSION.txt"
+printf 'v207\n' > "$stage/DEPLOY_VERSION.txt"
 
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
@@ -51,7 +51,7 @@ node tests/prepare-runtime-env.integration.mjs
 node tests/runtime-env-loader.integration.mjs
 # v188: end-to-end QA of this package (fresh PostgreSQL, both applications, real HTTP, the cron): a PASS / FAIL report
 # per critical flow in docs/qa/; any FAIL stops here, so a package that fails is never handed over.
-node scripts/release-qa.mjs "$output" v206 "$project/docs/qa"
+node scripts/release-qa.mjs "$output" v207 "$project/docs/qa"
 # v189: the package then carries the evidence — that QA report's summary and the SHA-256 of every file it contains —
 # so the post-install check proves on the server that the installed files are exactly the ones that passed QA.
 node --input-type=module -e '
@@ -59,25 +59,25 @@ import {writeFileSync,readFileSync} from "node:fs";
 import {fileManifest,contentHash,qaSummary,EVIDENCE_FILE} from "./scripts/release-evidence-core.mjs";
 const [stage,version,report]=process.argv.slice(1), files=fileManifest(stage);
 writeFileSync(`${stage}/${EVIDENCE_FILE}`, JSON.stringify({version,createdAt:new Date().toISOString(),contentHash:contentHash(files),qa:qaSummary(JSON.parse(readFileSync(report,"utf8"))),files}));
-' "$stage" v206 "$project/docs/qa/qa-report-v206.json"
+' "$stage" v207 "$project/docs/qa/qa-report-v207.json"
 chmod 644 "$stage/RELEASE-EVIDENCE.json"
 rm -f "$output"
 tar -C "$stage" -czf "$output" .
 evidence_check="$(mktemp -d)"
 tar -C "$evidence_check" -xzf "$output"
-node "$evidence_check/scripts/post-install-check.mjs" "$evidence_check" v206 --require-evidence --no-db --skip-acceptance
+node "$evidence_check/scripts/post-install-check.mjs" "$evidence_check" v207 --require-evidence --no-db --skip-acceptance
 rm -rf "$evidence_check"
 # v206 review 3: installer + rollback acceptance on the archive WITH its evidence (the evidence gate is exercised; the
 # test re-seals the evidence for its stub application). Needs root (skipped, reported, otherwise).
 bash tests/install-cpanel.integration.sh "$output"
 # v206: the hash is computed once, from the final archive, and published in the QA report and the .sha256 file.
-node scripts/finalize-release.mjs finalize "$output" v206 "$project/docs/qa"
+node scripts/finalize-release.mjs finalize "$output" v207 "$project/docs/qa"
 # v206: the QA evidence with its logs (per flow, applications, full TAP of the tests, reproduction steps) as its own
 # archive, and the diagnostics package (AC Probe) — neither is part of the installation package.
-tar -C "$project/docs/qa" -czf "$project/corali-qa-evidence-v206.tar.gz" QA-REPORT-v206.md qa-report-v206.json qa-logs-v206
-(cd "$project" && sha256sum corali-qa-evidence-v206.tar.gz) | tee "$project/corali-qa-evidence-v206.tar.gz.sha256"
-bash scripts/package-diagnostics.sh v206
-bash scripts/package-watchdog.sh v206
+tar -C "$project/docs/qa" -czf "$project/corali-qa-evidence-v207.tar.gz" QA-REPORT-v207.md qa-report-v207.json qa-logs-v207
+(cd "$project" && sha256sum corali-qa-evidence-v207.tar.gz) | tee "$project/corali-qa-evidence-v207.tar.gz.sha256"
+bash scripts/package-diagnostics.sh v207
+bash scripts/package-watchdog.sh v207
 # v206 review 3: the PHP web installer is withdrawn — the installer must run as root (WHM Terminal) from a
 # root-owned release folder, which a PHP process of the cPanel account cannot do.
 # v206 Red Team RT-01/RT-04: the upgrade rehearsal acceptance runs on the FINAL archive (exact artifact, its own
@@ -85,5 +85,5 @@ bash scripts/package-watchdog.sh v206
 # failures and SIGTERM clean up, production read-only and unchanged. Skipped (reported) without PostgreSQL binaries.
 bash tests/rehearse-upgrade.integration.sh "$output"
 # v206: last step — the archive, its .sha256, the QA report and the installer name the same hash.
-node scripts/finalize-release.mjs check "$output" v206 "$project/docs/qa"
+node scripts/finalize-release.mjs check "$output" v207 "$project/docs/qa"
 echo "$output"

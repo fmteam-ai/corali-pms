@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # v206 review round 3: acceptance of INSTALL-CPANEL.sh + ROLLBACK-CPANEL.sh on the FINAL archive (with its evidence).
 #
-#   bash tests/install-cpanel.integration.sh corali-pms-cpanel-v206-root.tar.gz
+#   bash tests/install-cpanel.integration.sh corali-pms-cpanel-v207-root.tar.gz
 #
 # Needs root. A throw-away cPanel-like OS user (home, apps folder) is created and removed. The release is extracted by
 # root into a root-owned folder; the test replaces the application with a stub (no database) and re-seals the
@@ -69,11 +69,11 @@ http.createServer((request, response) => {
     const required = ["DATABASE_URL", "SESSION_SECRET", "PMS_ORIGIN", "BOOKING_ORIGIN", "PMS_OWNER_ID", "PMS_DOCUMENT_KEY", "APP_ROLE"];
     if (required.some((key) => !process.env[key])) {
       response.writeHead(503, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: false, service: "corali-pms", version: "v206", reason: "runtime_configuration_invalid" }));
+      response.end(JSON.stringify({ ok: false, service: "corali-pms", version: "v207", reason: "runtime_configuration_invalid" }));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ ok: true, service: "corali-pms", version: "v206" }));
+    response.end(JSON.stringify({ ok: true, service: "corali-pms", version: "v207" }));
     return;
   }
   response.writeHead(404);
@@ -108,7 +108,7 @@ reseal() {
 import {readFileSync,writeFileSync} from "node:fs";
 import {fileManifest,contentHash,EVIDENCE_FILE} from "./scripts/release-evidence-core.mjs";
 const dir=process.argv[1], ev=JSON.parse(readFileSync(`${dir}/${EVIDENCE_FILE}`,"utf8"));
-const top=new Set(["corali-pms-cpanel-v206-root.tar.gz","corali-pms-cpanel-v206-root.tar.gz.sha256"]);
+const top=new Set(["corali-pms-cpanel-v207-root.tar.gz","corali-pms-cpanel-v207-root.tar.gz.sha256"]);
 const files=Object.fromEntries(Object.entries(fileManifest(dir)).filter(([k])=>!top.has(k)));
 writeFileSync(`${dir}/${EVIDENCE_FILE}`, JSON.stringify({...ev,contentHash:contentHash(files),files}));' "$release")
   chown -R root:root "$release"; chmod -R go-w "$release"; chmod 750 "$release/scripts/"*.sh
@@ -220,7 +220,7 @@ for sig in HUP TERM; do
   for _ in $(seq 600); do grep -q "PAUSED after-first-switch" "$sandbox/i-$sig.log" 2>/dev/null && break; sleep 0.1; done
   kill -"$sig" "$ipid"; set +e; wait "$ipid"; rc=$?; set -e
   if [[ "$rc" == 1 ]] && grep -q "both on old-1 again" "$sandbox/i-$sig.log" && untouched_old && no_leftovers \
-     && grep -qx 'exit=1' "$(ls -t "$state"/install-v206-*.result | head -1)"; then echo "PASS SIG$sig during the switch: undone, pair old-1, outcome recorded"
+     && grep -qx 'exit=1' "$(ls -t "$state"/install-v207-*.result | head -1)"; then echo "PASS SIG$sig during the switch: undone, pair old-1, outcome recorded"
   else echo "ASSERTION FAILED: SIG$sig during the switch (rc=$rc)" >&2; tail -15 "$sandbox/i-$sig.log" >&2; exit 1; fi
 done
 
@@ -228,34 +228,34 @@ done
 # not repeated), the pair is back on old-1, nothing is left.
 set +e; CORALI_INSTALL_FAIL_AT=after-second-switch CORALI_INSTALL_KILL_IN_UNDO=1 install_ --skip-db-backup >"$sandbox/i-undo-kill.log" 2>&1; set -e
 check "killed during the undo: an «undone» step recorded, journal kept" eval 'grep -q "^undone" "$state"/install-*.journal'
-cut_manifest="$(grep -l '^status=pending$' "$state"/corali-deployment-v206-*.manifest | head -1)"
+cut_manifest="$(grep -l '^status=pending$' "$state"/corali-deployment-v207-*.manifest | head -1)"
 recover_copy="$sandbox/ROLLBACK-recover.sh"
-sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$state/ROLLBACK-CPANEL-v206.sh" >"$recover_copy"
+sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$state/ROLLBACK-CPANEL-v207.sh" >"$recover_copy"
 set +e; bash "$recover_copy" "$cut_manifest" --yes --pms-url https://pms.invalid --booking-url https://booking.invalid --health-timeout 2 >"$sandbox/rb-undo-kill.log" 2>&1; rc=$?; set -e
 check "ROLLBACK resumes the cut-off undo (exit 6: on disk, health not reachable here), pair old-1, nothing left" \
   eval '[[ $rc == 6 ]] && grep -q "RECOVERED ON DISK — PMS old-1, Booking old-1" "$sandbox/rb-undo-kill.log" && untouched_old && no_leftovers && ! compgen -G "$apps/corali-*-backup-*" >/dev/null'
 
 # ── Success ────────────────────────────────────────────────────────────────────────────────────────────────────────
 install_ >"$sandbox/i-ok.log" 2>&1 || { tail -40 "$sandbox/i-ok.log" >&2; echo "ASSERTION FAILED: install" >&2; exit 1; }
-check "installation: both v206" pair_is v206
+check "installation: both v207" pair_is v207
 check "installation: secrets carried over" grep -q '^PMS_DOCUMENT_KEY=integration-test-key-that-is-never-production$' "$booking/runtime.env"
 check "installation: no stage or journal left" no_leftovers
 check "installation: nothing in the applications owned by root" bash -c "[[ -z \$(find '$apps' ! -user '$u' -print -quit) ]]"
 check "installation: database backup written by the cPanel user" bash -c "[[ \$(stat -c %U '$backups') == '$u' ]] && compgen -G '$backups/corali-postgres-*.dump' >/dev/null"
-manifest="$(grep -l '^status=installed$' "$state"/corali-deployment-v206-*.manifest | head -1)"
-check "installation: root-only manifest (status=installed) and rollback script" bash -c "[[ -n '$manifest' && \$(stat -c %u '$manifest') == 0 && \$(stat -c %a '$state/ROLLBACK-CPANEL-v206.sh') == 700 ]]"
+manifest="$(grep -l '^status=installed$' "$state"/corali-deployment-v207-*.manifest | head -1)"
+check "installation: root-only manifest (status=installed) and rollback script" bash -c "[[ -n '$manifest' && \$(stat -c %u '$manifest') == 0 && \$(stat -c %a '$state/ROLLBACK-CPANEL-v207.sh') == 700 ]]"
 
 # A failure after the swap on a v206 → v206 reinstall: undone, pair v206 again.
 touch "$apps/POST_SWAP_FAIL"; own "$apps/POST_SWAP_FAIL"
 printf 'rollback-preservation-marker\n' >"$pms/rollback-marker"; printf 'rollback-preservation-marker\n' >"$booking/rollback-marker"; own "$pms/rollback-marker" "$booking/rollback-marker"
 set +e; install_ --skip-db-backup >"$sandbox/i-post.log" 2>&1; rc=$?; set -e
 rm -f "$apps/POST_SWAP_FAIL"
-check "post-swap verification failure: undone (exit 1, cause logged, pair v206, markers kept)" \
-  eval '[[ $rc == 1 ]] && grep -q "Simulated post-swap verification failure" "$sandbox/i-post.log" && grep -q "both on v206 again" "$sandbox/i-post.log" && pair_is v206 && grep -qx rollback-preservation-marker "$pms/rollback-marker" && grep -qx rollback-preservation-marker "$booking/rollback-marker" && no_leftovers'
+check "post-swap verification failure: undone (exit 1, cause logged, pair v207, markers kept)" \
+  eval '[[ $rc == 1 ]] && grep -q "Simulated post-swap verification failure" "$sandbox/i-post.log" && grep -q "both on v207 again" "$sandbox/i-post.log" && pair_is v207 && grep -qx rollback-preservation-marker "$pms/rollback-marker" && grep -qx rollback-preservation-marker "$booking/rollback-marker" && no_leftovers'
 
 # ── Manual rollback (ROLLBACK-CPANEL.sh): sandbox copy accepting the sandbox applications folder ─────────────────────
 rollback_copy="$sandbox/ROLLBACK-sandbox.sh"
-sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$state/ROLLBACK-CPANEL-v206.sh" >"$rollback_copy"
+sed "s#^APPS_RE=.*#APPS_RE='^$apps'#" "$state/ROLLBACK-CPANEL-v207.sh" >"$rollback_copy"
 grep -qx "APPS_RE='^$apps'" "$rollback_copy"
 journal_left() { compgen -G "$state/*.journal" >/dev/null; }
 cat >"$sandbox/health.mjs" <<'NODE'
@@ -284,10 +284,10 @@ rb_expect() {  # WHAT RC-TEST PATTERN — after `rollback` (or a custom command 
 }
 
 printf 'NOPE\n' | bash "$rollback_copy" "$manifest" "${urls[@]}" >/dev/null 2>&1 && { echo "ASSERTION FAILED: rollback ran without confirmation" >&2; exit 1; }
-check "rollback: nothing without confirmation" pair_is v206
+check "rollback: nothing without confirmation" pair_is v207
 printf 'old-0\n' >"$bb/DEPLOY_VERSION.txt"
 rb_expect "rollback: incompatible backup pair refused" "!= 0" "not the same release"
-check "rollback: refused → nothing moved" eval 'pair_is v206 && backups_intact'
+check "rollback: refused → nothing moved" eval 'pair_is v207 && backups_intact'
 printf 'old-1\n' >"$bb/DEPLOY_VERSION.txt"
 ( exec 7>>"$state/corali.lock"; flock 7; exec sleep 60 ) & lockholder=$!; sleep 0.5
 rb_expect "rollback: refused while an installation/rollback holds the lock" "!= 0" "an installation or rollback is running"
@@ -304,47 +304,47 @@ touch "$bb/root-owned-file"
 rb_expect "rollback: a backup with a root-owned file is refused" "!= 0" "not owned by $u"
 rm -f "$bb/root-owned-file"
 rb_expect "rollback: the wrong service at the Booking URL is never «verified»" "!= 0" "ROLLBACK FAILED" bash "$rollback_copy" "$manifest" --yes --pms-url "${urls[1]}" --booking-url "${urls[1]}" --health-timeout 4
-check "rollback: wrong service → pair v206, backups intact" eval 'pair_is v206 && backups_intact'
+check "rollback: wrong service → pair v207, backups intact" eval 'pair_is v207 && backups_intact'
 for at in before after-first-switch during-second-switch restart verify; do
   set +e; CORALI_ROLLBACK_FAIL_AT=$at rollback >"$sandbox/rb-$at.log" 2>&1; rc=$?; set -e
-  if [[ "$rc" == 1 ]] && grep -q "ROLLBACK FAILED — nothing changed: PMS and Booking are both on v206 again and healthy" "$sandbox/rb-$at.log" \
-     && ! grep -q "ROLLBACK VERIFIED" "$sandbox/rb-$at.log" && pair_is v206 && backups_intact && ! journal_left \
+  if [[ "$rc" == 1 ]] && grep -q "ROLLBACK FAILED — nothing changed: PMS and Booking are both on v207 again and healthy" "$sandbox/rb-$at.log" \
+     && ! grep -q "ROLLBACK VERIFIED" "$sandbox/rb-$at.log" && pair_is v207 && backups_intact && ! journal_left \
      && grep -qx 'rollback-preservation-marker' "$pms/rollback-marker"; then
-    echo "Rollback failure injected at «$at»: pair restored to v206, verified healthy, reported FAILED: OK"
+    echo "Rollback failure injected at «$at»: pair restored to v207, verified healthy, reported FAILED: OK"
   else echo "ASSERTION FAILED: rollback failure at $at (rc=$rc)" >&2; tail -20 "$sandbox/rb-$at.log" >&2; exit 1; fi
 done
 touch "$bb/HEALTH_BROKEN"; own "$bb/HEALTH_BROKEN"
 rb_expect "rollback: restored release failing its health check is undone" "== 1" "did not answer ok with old-1"
 rm -f "$bb/HEALTH_BROKEN"
-check "rollback: health failure → pair v206" eval 'pair_is v206 && backups_intact'
+check "rollback: health failure → pair v207" eval 'pair_is v207 && backups_intact'
 set +e; CORALI_ROLLBACK_KILL_AT=after-first-switch rollback >/dev/null 2>&1; set -e
-check "rollback killed after the first switch: split pair + journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v206 ]] && journal_left'
-refused_while_pending() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation or rollback was interrupted" "$sandbox/i.log" && [[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v206 ]]; }
+check "rollback killed after the first switch: split pair + journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v207 ]] && journal_left'
+refused_while_pending() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation or rollback was interrupted" "$sandbox/i.log" && [[ "$(cat "$pms/DEPLOY_VERSION.txt")" == old-1 && "$(cat "$booking/DEPLOY_VERSION.txt")" == v207 ]]; }
 check "an interrupted rollback blocks a new installation (nothing moved)" refused_while_pending
-rb_expect "rollback: the next run restores the v206 pair (exit 4, verified)" "== 4" "RECOVERED — PMS and Booking are both on v206 again and healthy"
-check "rollback: recovered pair v206, no journal" eval 'pair_is v206 && backups_intact && ! journal_left'
+rb_expect "rollback: the next run restores the v207 pair (exit 4, verified)" "== 4" "RECOVERED — PMS and Booking are both on v207 again and healthy"
+check "rollback: recovered pair v207, no journal" eval 'pair_is v207 && backups_intact && ! journal_left'
 set +e; CORALI_ROLLBACK_KILL_AT=after-first-switch rollback >/dev/null 2>&1; set -e
 mkdir "$pb"; own "$pb"
 rb_expect "rollback: undo blocked by a folder in the way → exit 5, journal kept" "== 5" "UNDO INCOMPLETE"
 check "rollback: journal kept after an incomplete undo" journal_left
 rmdir "$pb"
 rb_expect "rollback: recovered on the next run" "== 4" "RECOVERED"
-check "rollback: recovered pair v206" eval 'pair_is v206 && backups_intact && ! journal_left'
+check "rollback: recovered pair v207" eval 'pair_is v207 && backups_intact && ! journal_left'
 echo "Undo blocked by a folder in the way: journal kept (exit 5), recovered on the next run: OK"
 printf 'ROTATED_SECRET=after-install\n' >>"$pms/runtime.env"
 rb_expect "rollback: success verified by health" "== 0" "ROLLBACK VERIFIED — PMS and Booking both answer ok with old-1"
-check "rollback: old-1 pair, live secrets kept, runtime.env 600, v206 kept aside, result recorded" eval '
+check "rollback: old-1 pair, live secrets kept, runtime.env 600, v207 kept aside, result recorded" eval '
   pair_is old-1 && grep -qx "old application" "$pms/app.js" && grep -q "^ROTATED_SECRET=after-install$" "$pms/runtime.env" &&
   [[ "$(stat -c %a "$pms/runtime.env")" == 600 && -f "$pms/runtime.env.at-backup" && -f "$manifest.rollback-result" ]] && ! journal_left &&
-  grep -qx v206 "$(ls -d "$pms".rolledback-* | head -1)/DEPLOY_VERSION.txt" && grep -qx v206 "$(ls -d "$booking".rolledback-* | head -1)/DEPLOY_VERSION.txt" &&
+  grep -qx v207 "$(ls -d "$pms".rolledback-* | head -1)/DEPLOY_VERSION.txt" && grep -qx v207 "$(ls -d "$booking".rolledback-* | head -1)/DEPLOY_VERSION.txt" &&
   [[ -z "$(find "$apps" ! -user "$u" -print -quit)" ]]'
 
 # ── kill -9 in the middle of an installation's switch: the next install refuses, ROLLBACK finishes the undo ──────────
 set +e; CORALI_INSTALL_KILL_AT=after-first-switch install_ --skip-db-backup >"$sandbox/i-kill.log" 2>&1; set -e
-check "installer killed mid-switch: split pair + installer journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == v206 && "$(cat "$booking/DEPLOY_VERSION.txt")" == old-1 ]] && compgen -G "$state/install-*.journal" >/dev/null'
+check "installer killed mid-switch: split pair + installer journal on disk" eval '[[ "$(cat "$pms/DEPLOY_VERSION.txt")" == v207 && "$(cat "$booking/DEPLOY_VERSION.txt")" == old-1 ]] && compgen -G "$state/install-*.journal" >/dev/null'
 expect_killed_refusal() { set +e; install_ --skip-db-backup >"$sandbox/i.log" 2>&1; local rc=$?; set -e; [[ "$rc" != 0 ]] && grep -q "An earlier installation or rollback was interrupted" "$sandbox/i.log"; }
 check "after the kill, a new installation is refused until it is undone" expect_killed_refusal
-pending="$(grep -l '^status=pending$' "$state"/corali-deployment-v206-*.manifest | head -1)"
+pending="$(grep -l '^status=pending$' "$state"/corali-deployment-v207-*.manifest | head -1)"
 rb_expect "ROLLBACK with the interrupted installation's manifest restores the old pair (exit 4)" "== 4" "RECOVERED — PMS and Booking are both on old-1 again and healthy" bash "$rollback_copy" "$pending" --yes "${urls[@]}"
 check "interrupted installation undone: old-1 pair, no stage/journal" eval 'pair_is old-1 && grep -qx "old application" "$pms/app.js" && no_leftovers'
 rb_expect "the same manifest again: nothing left to undo (exit 0)" "== 0" "nothing of it is left to undo" bash "$rollback_copy" "$pending" --yes "${urls[@]}"
