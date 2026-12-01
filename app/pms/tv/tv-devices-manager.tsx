@@ -12,6 +12,7 @@ type Device = {
   attestation: string; keySecurity: string; ip: string; createdAt: number; lastSeenAt: number; profile: string | null; caps: Cap[]; fingerprint: Fp[] | null;
   identifyRequestedAt: number | null; identifyAckAt: number | null; correlation: string | null; correlatedAt: number | null; maybeReinstallOf: string[];
   events: { kind: string; at: number; who: string | null; detail: string }[];
+  firmwareChange: { from: string; to: string; at: number } | null;
 };
 type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null };
 type Profile = { id: number; label: string; match: string; evidence: Evidence[] };
@@ -24,6 +25,7 @@ const T = {
   pending: "Νέες TV σε αναμονή", none: "Καμία", identify: "Αναγνώριση", identifyHelp: "Πατήστε «Αναγνώριση»: η TV δείχνει για 60″ τα σύμβολα. Αν είναι ίδια με αυτά εδώ, πατήστε «Ταιριάζει».",
   waitingAck: "περιμένει την TV…", match: "Ταιριάζει", matched: "✓ επιβεβαιώθηκε μπροστά στην TV", room: "Δωμάτιο", register: "Καταχώριση", reject: "Απόρριψη",
   replaceQ: "Το δωμάτιο {r} έχει ήδη TV. Να αντικατασταθεί; Η παλιά δεν θα έχει πλέον πρόσβαση.", reinstall: "πιθανή επανεγκατάσταση της TV του δωματίου",
+  fwChanged: "⚠ Η TV άλλαξε firmware στις {t} (πιθανότατα αυτόματη ενημέρωση): {a} → {b}. Όλες οι επαληθευμένες δυνατότητες απενεργοποιήθηκαν μέχρι νέο έλεγχο/απόδειξη για το νέο firmware.", fwAck: "Ελέγχθηκε",
   installed: "Εγκατεστημένες TV", move: "Αλλαγή δωματίου", replace: "Αντικατάσταση", disconnect: "Αποσύνδεση", disconnectQ: "Η TV {d} αποσυνδέεται οριστικά: χάνει αμέσως κάθε πρόσβαση στο δωμάτιο {r}. Συνέχεια;",
   seen: "τελευταία επαφή", attestation: "Πιστοποίηση υλικού", caps: "Δυνατότητες", history: "Ιστορικό", profiles: "Προφίλ μοντέλων (αποδεικτικά ανά firmware)",
   record: "Καταγραφή αποτελέσματος δοκιμής", approve: "Έγκριση (δεύτερος admin)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
@@ -69,7 +71,7 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
       {canAdmin && !data.window && <p className="inline">
         <input type="number" min={5} max={120} value={win.minutes} onChange={(e) => setWin({ ...win, minutes: Number(e.target.value) })} style={{ width: "5em" }} aria-label={T.minutes} /> {T.minutes}{" "}
         <input type="number" min={1} max={10} value={win.maxDevices} onChange={(e) => setWin({ ...win, maxDevices: Number(e.target.value) })} style={{ width: "4em" }} aria-label={T.devices} /> {T.devices}{" "}
-        <button type="button" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "open_window", ...win })}>{T.open}</button></p>}
+        <button type="button" className="primaryAction" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "open_window", ...win })}>{T.open}</button></p>}
 
       <h3>{T.pending}</h3>
       {pending.length === 0 ? <p className="muted">{T.none}</p> : <small className="muted">{T.identifyHelp}</small>}
@@ -105,7 +107,9 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
       <h3>{T.installed}</h3>
       {installed.length === 0 && <p className="muted">{T.none}</p>}
       {installed.map((d) => (
-        <Fold key={d.deviceId} title={`${d.room ?? "?"} · ${d.model}`}>
+        <Fold key={d.deviceId} title={`${d.room ?? "?"} · ${d.model}${d.firmwareChange ? " · ⚠ firmware" : ""}`}>
+          {d.firmwareChange && <p className="debit">{T.fwChanged.replace("{t}", at(d.firmwareChange.at)).replace("{a}", d.firmwareChange.from.slice(-40) || "—").replace("{b}", d.firmwareChange.to.slice(-40) || "—")}
+            {canAdmin && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId })}>{T.fwAck}</button></>}</p>}
           <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
           <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
             <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small></td></tr>)}</tbody>

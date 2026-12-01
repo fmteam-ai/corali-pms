@@ -346,3 +346,31 @@ test("red team round 2: every verified standby mechanism is listed (SCREEN_OFF f
   eff = effectiveCapabilities({ device, profileMatched: false, evidence: [pass("device_admin", 1)] });
   assert.deepEqual(eff.standby.mechanisms, []);
 });
+
+test("firmware change alert: a firmware / model change of an ACTIVE 1.22 TV is listed (room, from → to) until staff mark it «Ελέγχθηκε»; a permission-only change is not", async () => {
+  const db = await fresh(); const r = await room(db.query, "211");
+  await open(db);
+  const tv = makeTv();
+  assert.equal((await registerTv(db, tv)).ok, true);
+  assert.equal((await enroll(db, tv, r.screen)).ok, true);
+  assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
+  // permission withdrawn only → capabilities event, no firmware alert
+  await reportTv(db, tv, INFO, { ...CAPS, volume_control: { mechanisms: ["audiomanager"], permission: false } });
+  assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
+  // automatic OTA → alert
+  await reportTv(db, tv, { ...INFO, buildFingerprint: "horizon/fw:12/OTA" });
+  const fw = await tv2.firmwareChanges(db.c, o);
+  assert.equal(fw.length, 1);
+  assert.deepEqual([fw[0].deviceId, fw[0].roomCode, fw[0].from, fw[0].to], [tv.deviceId, "211", INFO.buildFingerprint, "horizon/fw:12/OTA"]);
+  // staff «Ελέγχθηκε» → closed; a second ack has nothing to close
+  assert.equal((await db.tx((c) => tv2.ackFirmware(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
+  assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
+  assert.equal((await db.tx((c) => tv2.ackFirmware(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).error, "NOTHING_TO_ACK");
+  // a later update opens a new alert; older than 14 days → no longer listed
+  await reportTv(db, tv, { ...INFO, buildFingerprint: "horizon/fw:13/OTA" });
+  assert.equal((await tv2.firmwareChanges(db.c, o)).length, 1);
+  assert.equal((await tv2.firmwareChanges(db.c, o, Date.now() + tv2.FIRMWARE_ALERT_MS + 1000)).length, 0);
+  // a revoked TV is not listed
+  await db.tx((c) => tv2.revoke(c, { owner: o, deviceId: tv.deviceId, by: "1" }));
+  assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
+});

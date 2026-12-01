@@ -746,3 +746,17 @@ test("full review: a clearing reception settled by hand is not re-run (the staff
   } finally { c2.release(); }
   assert.match(readFileSync("app/api/public/tv/[token]/privacy/route.ts", "utf8"), /agentPrivacyLeaseHeld\(room\.ownerId, room\.roomId, data\)\)\) return [\s\S]*tvIdentity\(/, "the lease is checked before the identity");
 });
+
+test("v207: a firmware change of an ACTIVE 1.22 TV is a warning in the reliability centre (room, from → to) until «Ελέγχθηκε»", async () => {
+  const { pool, query } = await fresh();
+  const r = await room(query, "F1"), now = Date.now(), dev = "abcdefghijklmnopqrst";
+  await query(`UPDATE tv_screens SET install_id=$2,binding_version=1 WHERE id=$1`, [r.screen, `tv2:${dev}`]);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at) VALUES($1,$2,'x','ACTIVE',$3,1,$4,$4)`, [o, dev, r.screen, now]);
+  await query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at) VALUES($1,$2,'device.firmware_changed',$3,$4)`, [o, dev, JSON.stringify({ from: "xiaomi/fw:11/100", to: "xiaomi/fw:12/OTA", model: "Xiaomi TV A Pro 43" }), now - MIN]);
+  const item = (await checkReliability({ pool, owner: o, now })).areas.find((a: Row) => a.key === "turnover")?.items.find((i: Row) => String(i.key).startsWith(`tv-firmware:${dev}`));
+  assert.equal(item?.level, "warn");
+  assert.match(String(item?.text), /Δωμάτιο F1: η TV \(Xiaomi TV A Pro 43\) άλλαξε firmware .*xiaomi\/fw:11\/100 → xiaomi\/fw:12\/OTA/);
+  await query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at,by_user) VALUES($1,$2,'device.firmware_ack','{}',$3,'1')`, [o, dev, now]);
+  const after = (await checkReliability({ pool, owner: o, now })).areas.find((a: Row) => a.key === "turnover")?.items.find((i: Row) => String(i.key).startsWith(`tv-firmware:${dev}`));
+  assert.equal(after, undefined, "closed by «Ελέγχθηκε»");
+});

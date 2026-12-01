@@ -30,3 +30,6 @@ export declare function revokeCapability(c: Q, x: Record<string, unknown>): Prom
 export declare function deviceAllows(c: Q, owner: string, deviceId: string, what: string): Promise<boolean>;
 export declare const COMMAND_CAPABILITY: Record<string, string | null>;
 export declare function fingerprintHash(s: string): string;
+export declare const FIRMWARE_ALERT_MS: number;
+export declare function firmwareChanges(c: Q, owner: string, now?: number): Promise<{ deviceId: string; roomCode: string; from: string; to: string; model: string; at: number }[]>;
+export declare function ackFirmware(c: Q, x: { owner: string; deviceId: unknown; by: string; now?: number }): Promise<Record<string, unknown>>;

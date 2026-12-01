@@ -1,6 +1,6 @@
 // v207: PMS side of Corali TV 1.22 devices — overview for the «Τηλεοράσεις» page (fingerprints, capabilities, history).
 import { db } from "@/lib/db";
-import { currentWindow, deviceCapabilities, ensureDefaultProfiles, profileFor } from "../scripts/tv2.mjs";
+import { currentWindow, deviceCapabilities, ensureDefaultProfiles, firmwareChanges, profileFor } from "../scripts/tv2.mjs";
 import { COLOURS, CAPABILITY_NAMES, CAPABILITIES, IDENTIFY_MS, fingerprint } from "../scripts/tv2-core.mjs";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -16,6 +16,7 @@ export async function tv2Overview(ownerId: string) {
     .map((s) => ({ screenId: Number(s.id), room: String(s.code), hasTv: Boolean(s.install_id), tvKind: s.install_id ? (String(s.install_id).startsWith("tv2:") ? "1.22" : "1.21") : null }));
   const roomOf = new Map(screens.map((s) => [s.screenId, s.room]));
   const active = rows.filter((d) => d.status === "ACTIVE");
+  const fwChanges = new Map((await firmwareChanges(c, ownerId, now)).map((x) => [x.deviceId, x]));
   const devices = [];
   for (const d of rows) {
     const p = await profileFor(c, ownerId, d);
@@ -35,6 +36,8 @@ export async function tv2Overview(ownerId: string) {
       // «possible reinstall»: a pending device of the same model as an active one
       maybeReinstallOf: d.status === "PENDING" ? active.filter((a) => a.manufacturer === d.manufacturer && a.model === d.model).map((a) => roomOf.get(Number(a.tv_screen_id))).filter(Boolean) : [],
       events,
+      // v207: unacknowledged firmware / model change (capabilities already off) — «Ελέγχθηκε» closes the alert
+      firmwareChange: fwChanges.get(String(d.device_id)) ?? null,
     });
   }
   const profiles = [];

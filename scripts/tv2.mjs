@@ -360,7 +360,9 @@ export async function report(c, { owner, origin, deviceId, payload, nonce, ts, s
   );
   const fresh = await deviceRow(c, owner, id);
   if (changed) {
-    await event(c, owner, id, "device.firmware_changed", { from: d.build_fingerprint, to: info.buildFingerprint, model: `${info.manufacturer} ${info.model}` }, null, now);
+    // firmware / model change → its own event (the PMS alerts staff); a permission / mechanism change only → capabilities
+    const fw = String(d.build_fingerprint ?? "") !== info.buildFingerprint || String(d.model ?? "") !== info.model || String(d.manufacturer ?? "") !== info.manufacturer;
+    await event(c, owner, id, fw ? "device.firmware_changed" : "device.capabilities_changed", { from: d.build_fingerprint, to: info.buildFingerprint, model: `${info.manufacturer} ${info.model}`, fromModel: `${d.manufacturer} ${d.model}` }, null, now);
     await enforceCapabilities(c, owner, fresh, now, "CAPABILITY_CHANGED");
   }
   return ok({ changed, caps: await deviceCapabilities(c, owner, fresh) });
@@ -470,3 +472,38 @@ export async function deviceAllows(c, owner, deviceId, what) {
 }
 export { COMMAND_CAPABILITY };
 export const fingerprintHash = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 12);
+
+// ───────────────────────────── firmware change alert ─────────────────────────────
+export const FIRMWARE_ALERT_MS = 14 * 86_400_000;
+/**
+ * ACTIVE 1.22 TVs whose firmware (or model) changed in the last 14 days and staff have not marked «Ελέγχθηκε»:
+ * [{ deviceId, roomCode, from, to, model, at }]. A firmware change already switched every verified capability off
+ * (evidence is per firmware); the alert tells staff that it happened (usually an automatic update of the TV).
+ */
+export async function firmwareChanges(c, owner, now = Date.now()) {
+  const rows = (await c.query(
+    `SELECT DISTINCT ON (e.device_id) e.device_id,e.detail_json,e.at,r.code AS room_code
+       FROM tv_device_events e
+       JOIN tv_devices d ON d.owner_id=e.owner_id AND d.device_id=e.device_id AND d.status='ACTIVE'
+       LEFT JOIN tv_screens s ON s.owner_id=d.owner_id AND s.id=d.tv_screen_id
+       LEFT JOIN rooms r ON r.owner_id=s.owner_id AND r.id=s.room_id
+      WHERE e.owner_id=$1 AND e.kind='device.firmware_changed' AND e.at>$2
+      ORDER BY e.device_id, e.at DESC`,
+    [owner, now - FIRMWARE_ALERT_MS],
+  )).rows;
+  const out = [];
+  for (const r of rows) {
+    const acked = (await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_ack' AND at>=$3 LIMIT 1`, [owner, r.device_id, r.at])).rowCount;
+    if (acked) continue;
+    let x = {}; try { x = JSON.parse(String(r.detail_json)); } catch { /* shown without details */ }
+    out.push({ deviceId: String(r.device_id), roomCode: r.room_code ? String(r.room_code) : "—", from: String(x.from ?? ""), to: String(x.to ?? ""), model: String(x.model ?? ""), at: Number(r.at) });
+  }
+  return out;
+}
+/** Staff: «Ελέγχθηκε» for the latest firmware change of this TV (closes the alert; capabilities stay as they are). */
+export async function ackFirmware(c, { owner, deviceId, by, now = Date.now() }) {
+  const id = normalizeDeviceId(deviceId);
+  if (!id || !(await firmwareChanges(c, owner, now)).some((x) => x.deviceId === id)) return fail("NOTHING_TO_ACK");
+  await event(c, owner, id, "device.firmware_ack", {}, String(by), now);
+  return ok();
+}

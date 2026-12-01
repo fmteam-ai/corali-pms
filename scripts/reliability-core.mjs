@@ -15,6 +15,7 @@ import { otaReconcile, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { turnoverBoard } from "./turnover-core.mjs";
 import { privacyRisks } from "./tv-privacy-checkin.mjs";
 import { identityRisks } from "./tv-identity.mjs";
+import { firmwareChanges } from "./tv2.mjs";
 import { reportDataUnavailable, recentDataUnavailable } from "./data-availability.mjs";
 
 export const AREAS = [
@@ -252,6 +253,10 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   if (ids.notEnrolled.length) add("turnover", { key: "tv-identity-not-enrolled", level: "warn", text: `${ids.notEnrolled.length} δωμάτιο(α) με εκκαθάριση TV στο check-out χωρίς επιβεβαιωμένη εγκατάσταση (${ids.notEnrolled.slice(0, 12).join(", ")}${ids.notEnrolled.length > 12 ? ", …" : ""}): η αυτόματη εκκαθάριση ΔΕΝ είναι διαθέσιμη μέχρι να εγκατασταθεί και να επιβεβαιωθεί το Corali TV 1.21 — μέχρι τότε κάθε αναχώρηση ελέγχεται χειροκίνητα («Ελέγχθηκε»)`, link: "/pms/tv", at: now });
   if (ids.openLinks.length) add("turnover", { key: "tv-identity-open-links", level: "warn", text: `${ids.openLinks.length} παλιές TV χωρίς σύνδεση (${ids.openLinks.slice(0, 12).join(", ")}${ids.openLinks.length > 12 ? ", …" : ""}): η οθόνη δείχνει μόνο το λογότυπο και έναν κωδικό σύνδεσης (κανένα στοιχείο επισκέπτη) — PMS → Corali TV → Ταυτότητα TV: πληκτρολογήστε τον κωδικό που βλέπετε στην TV του δωματίου`, link: "/pms/tv", at: now });
   if (ids.pending.length) add("turnover", { key: "tv-identity-pending", level: "warn", text: `${ids.pending.length} TV περιμένουν έγκριση εγκατάστασης (${ids.pending.slice(0, 12).join(", ")}${ids.pending.length > 12 ? ", …" : ""}) — μέχρι την έγκριση δεν εκτελούν εκκαθάριση στο check-out`, link: "/pms/tv", at: now });
+  // v207: a 1.22 TV whose firmware / model changed (usually an automatic update): its verified capabilities are
+  // already off (evidence is per firmware) — staff are told, one warning per TV, until they mark it «Ελέγχθηκε».
+  const fw = await firmwareChanges(pool, owner, now).catch((e) => { add("turnover", { key: "data-unavailable:turnover:tv-firmware", level: "warn", text: `DATA_UNAVAILABLE: οι αλλαγές firmware των TV δεν μπόρεσαν να διαβαστούν (${String(e?.code ?? e?.message ?? e).slice(0, 60)})`, at: now }); return []; });
+  for (const x of fw) add("turnover", { key: `tv-firmware:${x.deviceId}:${x.at}`, level: "warn", text: `Δωμάτιο ${x.roomCode}: η TV (${x.model.slice(0, 60)}) άλλαξε firmware — πιθανότατα αυτόματη ενημέρωση (${x.from.slice(-40) || "—"} → ${x.to.slice(-40) || "—"}). Όλες οι επαληθευμένες δυνατότητες της TV (ένταση, standby, εκκαθάριση…) απενεργοποιήθηκαν μέχρι νέο έλεγχο. Corali TV → Τηλεοράσεις (1.22) → «Ελέγχθηκε».`, link: "/pms/tv", at: x.at });
   // v206 (Phase 2): the TV settings lock must stay on while a guest is in the room (the PMS refuses an unlock then);
   // a room whose TV reports UNLOCKED / PARTIAL with a guest checked in → one grouped warning (nothing is changed on the TV).
   const unlocked = await pool.query(

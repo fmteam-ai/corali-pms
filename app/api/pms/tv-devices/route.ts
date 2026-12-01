@@ -4,7 +4,7 @@ import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
-import { approve, closeWindow, confirmMatch, move, openWindow, reject, requestIdentify, revoke } from "../../../../scripts/tv2.mjs";
+import { ackFirmware, approve, closeWindow, confirmMatch, move, openWindow, reject, requestIdentify, revoke } from "../../../../scripts/tv2.mjs";
 
 const dev = z.string().regex(/^[a-z2-7]{20}$/);
 const input = z.discriminatedUnion("action", [
@@ -16,6 +16,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reject"), deviceId: dev }),
   z.object({ action: z.literal("move"), deviceId: dev, screenId: z.number().int().positive() }),
   z.object({ action: z.literal("revoke"), deviceId: dev }),
+  z.object({ action: z.literal("ack_firmware"), deviceId: dev }),
 ]);
 const noStore = { "Cache-Control": "no-store" };
 
@@ -43,6 +44,7 @@ async function handlePOST(request: Request) {
       case "reject": return reject(c, { owner, deviceId: x.deviceId, by });
       case "move": return move(c, { owner, deviceId: x.deviceId, screenId: x.screenId, by });
       case "revoke": return revoke(c, { owner, deviceId: x.deviceId, by });
+      case "ack_firmware": return ackFirmware(c, { owner, deviceId: x.deviceId, by });
     }
   });
   if (!res.ok) return Response.json(res, { status: 409, headers: noStore });
