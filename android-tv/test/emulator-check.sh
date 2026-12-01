@@ -31,9 +31,12 @@ adb logcat -d -b crash > "$OUT/crash.txt" 2>&1 || true
 adb logcat -d > "$OUT/logcat-app.txt" 2>&1 || true
 if grep -q "gr.hotelcorali.tv" "$OUT/crash.txt"; then bad "crash: $(grep -m1 -A3 'FATAL' "$OUT/crash.txt" | tr '\n' ' ')"; else ok "no crash of gr.hotelcorali.tv"; fi
 if grep -iE "FATAL EXCEPTION|AndroidRuntime: .*gr\.hotelcorali" "$OUT/logcat-app.txt" | grep -q hotelcorali; then bad "fatal exception in logcat"; else ok "no fatal exception in logcat"; fi
-# a boot / package-replaced start (BootReceiver) also must not crash
-adb shell am broadcast -a android.intent.action.MY_PACKAGE_REPLACED -p gr.hotelcorali.tv >/dev/null 2>&1 || true
-sleep 5
+# a package-replaced start (BootReceiver): reinstalling over itself sends the real MY_PACKAGE_REPLACED broadcast
+# (a shell «am broadcast» of it is refused by Android as a protected broadcast)
+adb logcat -c
+adb install -r "$IN/corali-tv-1.22-TEST-SIGNED.apk" >/dev/null 2>&1 || bad "reinstall over itself"
+sleep 8
+adb logcat -d | grep -q "MY_PACKAGE_REPLACED\|BootReceiver\|gr.hotelcorali.tv" && ok "package-replaced broadcast delivered (reinstall)" || echo "INFO  no log line for the package-replaced start"
 adb logcat -d -b crash > "$OUT/crash2.txt" 2>&1 || true
 grep -q "gr.hotelcorali.tv" "$OUT/crash2.txt" && bad "crash after package-replaced broadcast" || ok "package-replaced start path does not crash"
 adb exec-out screencap -p > "$OUT/screen-app.png" 2>/dev/null || true

@@ -149,14 +149,16 @@ final class Tv2Client {
         if (!a.ok()) return "PENDING".equals(a.error()) ? (a.body.optBoolean("identify") ? "IDENTIFY:" + a.body.optString("identifyNonce") : "PENDING") : a.error();
         String session = a.body.getString("session");
         if (!session.matches("[0-9a-f]{64}")) return "INVALID";
-        long until = a.body.getLong("expiresAt");
+        // expiresAt is SERVER time: stored as TV time (a TV with a wrong clock must not renew on every check)
+        long lifetime = Math.max(0, a.body.getLong("expiresAt") - now());
+        long until = System.currentTimeMillis() + lifetime;
         String server = prefs.server();
         prefs.setTv2Session(session, until);
         prefs.saveScreen(server + "/tv/" + Uri.encode(a.body.getString("screenToken")), a.body.optString("room"), server);
         prefs.setBinding(a.body.optLong("bindingVersion", -1), a.body.optLong("screenId", 0), "VERIFIED");
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
-        long maxAge = Math.max(60, (until - System.currentTimeMillis()) / 1000);
+        long maxAge = Math.max(60, lifetime / 1000);
         cm.setCookie(server, COOKIE + "=" + session + "; Path=/; Max-Age=" + maxAge + "; Secure; HttpOnly; SameSite=Strict");
         cm.flush();
         return "";
@@ -190,6 +192,9 @@ final class Tv2Client {
             String s = session(c, prefs);
             if (s.isEmpty() || s.startsWith("IDENTIFY") || "PENDING".equals(s)) { prefs.setTv2Pending("", ""); return ""; }
             prefs.setTv2("", "");
+            // the PMS bound this key but staff closed it since (revoked / replaced / expired): it is never used again,
+            // and the superseded 1.21 identity cannot upgrade any more → register as a new TV
+            if ("DEVICE_CLOSED".equals(s) || "EXPIRED".equals(s)) { prefs.setTv2Pending("", ""); prefs.setTv2UpgradeFailed(true); return s; }
             // only an explicit NOT_FOUND proves the PMS never bound this key; anything else (no answer, limit,
             // server error) keeps the pending id for the next retry
             if (!"NOT_FOUND".equals(s)) return s;

@@ -44,6 +44,8 @@ final class Tv2Bootstrap {
                     while (true) {
                         long sleep = POLL_MS;
                         try {
+                            // the Keystore key is gone (some firmware updates wipe it): this identity can never sign again
+                            if (!prefs.tv2DeviceId().isEmpty() && !Tv2Identity.exists()) { BootLog.add(app, "tv2 key lost → registers again"); prefs.clearTv2(); }
                             if (prefs.tv2DeviceId().isEmpty()) {
                                 boolean upgrade = prefs.configured() && prefs.bindingVersion() >= 1 && !prefs.tv2UpgradeFailed();
                                 String r = upgrade ? Tv2Client.upgrade(app, prefs) : Tv2Client.register(app, prefs);
@@ -96,6 +98,7 @@ final class Tv2Bootstrap {
     static boolean maintain(Context c) {
         Prefs prefs = new Prefs(c);
         if (prefs.tv2DeviceId().isEmpty()) return false;
+        if (!Tv2Identity.exists()) { BootLog.add(c, "tv2 key lost → registers again"); prefs.clearTv2(); start(c.getApplicationContext()); return false; }
         long now = System.currentTimeMillis();
         if (now - lastMaintainFailure < MAINTAIN_RETRY_MS) return false;
         if (!BUSY.compareAndSet(false, true)) return false;
@@ -111,6 +114,9 @@ final class Tv2Bootstrap {
                     reopen(c);
                     return false;
                 }
+                // registered but not yet approved (e.g. after a reboot while PENDING): the loop shows the fingerprint
+                // when staff ask for it and acknowledges it — without it staff could never approve this TV
+                if ("PENDING".equals(s) || s.startsWith("IDENTIFY:")) start(c.getApplicationContext());
                 if (!renewed) lastMaintainFailure = now;
             }
             if (renewed && !before.equals(prefs.screenUrl())) reopen(c); // moved to another room: load the new page
@@ -138,6 +144,8 @@ final class Tv2Bootstrap {
     }
 
     private static void reopen(Context c) {
+        // never over a guest's app (Netflix, YouTube…): the new page loads the next time Corali comes to the front
+        try { if (Foreground.guestAppInFront(c, new StringBuilder())) return; } catch (RuntimeException ignored) { }
         try { c.startActivity(new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)); } catch (RuntimeException ignored) { }
     }
 }

@@ -22,6 +22,7 @@ grep -q "leanback-launchable-activity" <<<"$badging" && ok "Android TV launcher 
 perms="$("$BT/aapt2" dump permissions "$APK" 2>&1 | sed -n "s/.*permission: \(name='\)\{0,1\}\([A-Za-z0-9_.]*\).*/\2/p" | grep -v '^$' | sort -u)"
 allowed="android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.BLUETOOTH android.permission.CHANGE_WIFI_STATE android.permission.FOREGROUND_SERVICE android.permission.INTERNET android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.SYSTEM_ALERT_WINDOW android.permission.WAKE_LOCK"
 echo "permissions: $(echo $perms)"
+grep -q "android.permission.INTERNET" <<<"$perms" || bad "permission list could not be read"
 extra=""; for p in $perms; do [[ " $allowed " == *" $p "* ]] || extra="$extra $p"; done
 [[ -z "$extra" ]] && ok "permissions = the approved 1.21 set (no new permission)" || bad "unexpected permissions:$extra"
 
@@ -46,8 +47,10 @@ if grep -q "^Verifies" <<<"$sig"; then
   cert="$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$sig" | head -1 | tr -d ': ' | tr 'A-F' 'a-f')"
   echo "$sig" | grep -E "Verified using|certificate DN|certificate SHA-256"
   if [[ "$cert" == "$HOTEL_CERT" ]]; then bad "signed with the HOTEL production key (not allowed for this test artifact)"; else ok "signed with an ephemeral TEST key (cannot update the hotel's installed app)"; fi
-else
+elif [[ "$APK" == *UNSIGNED* ]]; then
   echo "signature: none (unsigned build test)"
+else
+  bad "signature does not verify: $(tail -1 <<<"$sig")"
 fi
 echo "APK SHA-256: $(sha256sum "$APK" | cut -d' ' -f1)  size $(stat -c %s "$APK") bytes  dex $(unzip -l "$APK" | grep -c 'classes.*\.dex') file(s)"
 [[ $fails -eq 0 ]] && echo "APK VERIFY: PASS" || echo "APK VERIFY: FAIL ($fails)"

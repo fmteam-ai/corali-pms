@@ -234,6 +234,8 @@ public class MainActivity extends Activity {
         Tv2Bootstrap.setUi(tv2Ui);
         // 1.22: a verified 1.21 installation moves to its Keystore key once (same room, no staff action).
         if (prefs.tv2DeviceId().isEmpty() && prefs.bindingVersion() >= 1 && !prefs.tv2UpgradeFailed()) Tv2Bootstrap.start(getApplicationContext());
+        // registered (1.22) but without a session yet — e.g. PENDING across a reboot: keep the loop running
+        if (!prefs.tv2DeviceId().isEmpty() && prefs.tv2Session().isEmpty()) Tv2Bootstrap.start(getApplicationContext());
         WakeService.start(this);
         web.onResume();
         // 1.21: the page's device session (after a reboot / restart / new binding); the page loads again once it is set.
