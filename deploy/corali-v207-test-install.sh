@@ -83,11 +83,13 @@ SUMMARY
 # trimmed of spaces / CR, any case, Latin or Greek letters
 read -r -p "Για να συνεχίσετε γράψτε ΝΑΙ (ή INSTALL) και Enter — για ακύρωση σκέτο Enter: " ans || ans=""
 printf 'απάντηση (hex): %s\n' "$(printf %s "$ans" | od -An -tx1 | tr -d ' \n')"
-ans="$(printf %s "$ans" | tr -d '\r\n\t ')"
-case "$ans" in
-  INSTALL|install|Install|ΝΑΙ|ναι|Ναι|ΝΑΊ|ναί|Ναί|NAI|nai|Nai|YES|yes|Yes) ;;
-  *) stop "ακυρώθηκε (δεν δόθηκε ΝΑΙ / INSTALL)" ;;
-esac
+# Latin letters only (stray bytes of a Greek keyboard layout, e.g. 0xCE before «INSTALL», are dropped), or Greek ΝΑΙ
+latin="$(printf %s "$ans" | LC_ALL=C tr -cd 'A-Za-z' | tr 'a-z' 'A-Z')"
+if [[ "$latin" == "INSTALL" || "$latin" == "NAI" || "$latin" == "YES" ]] || printf %s "$ans" | grep -qE 'ΝΑΙ|ναι|Ναι|ΝΑΊ|ναί|Ναί'; then
+  :
+else
+  stop "ακυρώθηκε (δεν δόθηκε ΝΑΙ / INSTALL)"
+fi
 bash "$REL/INSTALL-CPANEL.sh" --yes --pms-root "$TEST_PMS" --booking-root "$TEST_BOOKING" \
   --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr \
   --backup-dir /home/corali/backups-test --accept-uncertified-providers
