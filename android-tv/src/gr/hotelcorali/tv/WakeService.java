@@ -502,6 +502,7 @@ public class WakeService extends Service {
         // 1.24 review: one update at a time (a second command while one streams ends FAILED, the first goes on)
         if (!UPDATING.compareAndSet(false, true)) { updateReport(id, false, pm, "UPDATE_IN_PROGRESS", "another update is running"); return; }
         new Thread(new Runnable() {
+            boolean waitingForRestart = false;
             @Override
             public void run() {
                 try {
@@ -509,7 +510,7 @@ public class WakeService extends Service {
                     byte[] apk = AppUpdater.download(WakeService.this, url, sha);
                     // 1.24: this app, exactly the target version, newer, same certificate — before anything is installed
                     String pre = AppUpdater.precheck(WakeService.this, apk, target, VERSION_CODE);
-                    if (pre != null) { BootLog.add(WakeService.this, "update " + id + ": " + pre); updateReport(id, false, pm, pre, "bytes " + apk.length); return; }
+                    if (pre != null) { BootLog.add(WakeService.this, "update " + id + ": " + pre); updateFailure(id, pm, pre, "bytes " + apk.length, 0); return; }
                     // Saved before installing: the install replaces (and restarts) this app; the new one reports.
                     new Prefs(WakeService.this).setUpdate(id, target);
                     BootLog.add(WakeService.this, "update " + id + ": streaming " + apk.length + " bytes");
@@ -517,33 +518,43 @@ public class WakeService extends Service {
                     String out = r.detail == null ? "" : r.detail.trim().replaceAll("\\s+", " ");
                     BootLog.add(WakeService.this, "update " + id + ": " + r.status.name() + " " + out);
                     String code = UpdateOutcome.code(r.status.name(), out);
-                    // «Success»: Android is replacing the app right now; the restarted app reports its versionCode.
-                    if (code == null) return;
-                    // the answer was lost after the last byte: Android may still be installing. If this process is still
-                    // alive (not replaced) after 10 minutes, nothing was installed: then FAILED.
-                    if (code.equals(UpdateOutcome.WAIT_FOR_RESTART)) {
+                    // «Success» (Android is replacing the app now) or the answer was lost after the last byte (it may
+                    // still be installing): the restarted app reports its versionCode. If THIS process is still alive
+                    // after 10 minutes, nothing replaced it: FAILED. No other update starts meanwhile (UPDATING held).
+                    if (code == null || code.equals(UpdateOutcome.WAIT_FOR_RESTART)) {
+                        final String why = code == null ? "SUCCESS_BUT_NOT_REPLACED" : "SELF_ADB_NO_ANSWER";
+                        waitingForRestart = true;
                         background.postDelayed(new Runnable() { @Override public void run() {
-                            Prefs p = new Prefs(WakeService.this);
-                            if (p.updateId() != id) return;
-                            String now = UpdateOutcome.onStart(id, target, installedVersion(WakeService.this));
-                            if ("".equals(now)) return; // installed meanwhile (the new process reports)
-                            p.setUpdate(0, 0);
-                            updateReport(id, false, pm, "SELF_ADB_NO_ANSWER", "no answer after the last byte; still " + installedVersion(WakeService.this));
+                            try {
+                                Prefs p = new Prefs(WakeService.this);
+                                if (p.updateId() != id) return;
+                                if ("".equals(UpdateOutcome.onStart(id, target, installedVersion(WakeService.this)))) return; // installed: the new process reports
+                                p.setUpdate(0, 0);
+                                updateFailure(id, pm, why, "still " + installedVersion(WakeService.this) + " after 10 min", 0);
+                            } finally {
+                                UPDATING.set(false);
+                            }
                         } }, 600_000);
                         return;
                     }
                     new Prefs(WakeService.this).setUpdate(0, 0);
-                    updateReport(id, false, pm, code, out.length() > 300 ? out.substring(0, 300) : out);
+                    updateFailure(id, pm, code, out.length() > 300 ? out.substring(0, 300) : out, 0);
                 } catch (Throwable e) { // OutOfMemoryError included: a report, never a crash mid-update
                     String code = e instanceof OutOfMemoryError ? "TOO_LARGE" : e.getMessage() != null && e.getMessage().matches("[A-Z0-9_]{2,40}") ? e.getMessage() : "DOWNLOAD_FAILED";
                     BootLog.add(WakeService.this, "update " + id + ": " + code + " " + e.getClass().getSimpleName());
                     if (new Prefs(WakeService.this).updateId() == id) new Prefs(WakeService.this).setUpdate(0, 0);
-                    updateReport(id, false, pm, code, e.getClass().getSimpleName());
+                    updateFailure(id, pm, code, e.getClass().getSimpleName(), 0);
                 } finally {
-                    UPDATING.set(false);
+                    if (!waitingForRestart) UPDATING.set(false);
                 }
             }
         }, "corali-update").start();
+    }
+
+    /** 1.24 review: a failure report from the running app, retried every minute (≤ 10×) if the PMS was not reached. */
+    private void updateFailure(final long id, final PowerManager pm, final String code, final String detail, final int tries) {
+        if (updateReport(id, false, pm, code, detail) || tries >= 9) return;
+        background.postDelayed(new Runnable() { @Override public void run() { updateFailure(id, pm, code, detail, tries + 1); } }, 60_000);
     }
 
     /** 1.24: Android's versionCode of the installed app (VERSION_CODE if it cannot be read; the build checks they match). */

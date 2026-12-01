@@ -4,7 +4,10 @@
 // UpdateTest.apk). Modes: ok | fail | partial (device closes the stream half way) | drop (connection lost half way)
 //   | stall (no more OKAY half way) | downgrade | dropafter (all bytes, then the connection is lost before the answer)
 //   | bigmax (device max 1 MB → 64 KB chunks) | smallmax (device max 512) | chatty (device output every second, no OKAY)
-//   | badokay (an OKAY for another stream) | warn (a warning line before «Success»)
+//   | badokay (an OKAY for another stream) | warn (a warning line before «Success») | droplast (connection lost after the
+//   last chunk, before its OKAY) | noacklast (last chunk never acknowledged) | answerbeforeokay (Success + CLSE before the
+//   last OKAY) | foreign (a WRTE for another stream id) | postodd (an unexpected packet after the last byte)
+//   | blind (stops reading the socket: the client's write blocks → its watchdog)
 //   node android-tv/test/fake-adbd-install.mjs <port> <mode> <bytes>
 import net from 'node:net'; import crypto from 'node:crypto';
 const port = Number(process.argv[2]); const mode = process.argv[3] || 'ok'; const N = Number(process.argv[4] || 0);
@@ -32,6 +35,11 @@ net.createServer(sock=>{let buf=Buffer.alloc(0);const token=crypto.randomBytes(2
       if(data.length>MAXDATA) die('PAYLOAD_TOO_LARGE',7);
       if(total+data.length>N) die('MORE_THAN_DECLARED',8);
       got.push(data);total+=data.length;outstanding=true;maxSeen=Math.max(maxSeen,data.length);
+      if(total===N&&mode==='droplast'){console.log('DROPPED_BEFORE_LAST_OKAY');sock.destroy();return;}
+      if(total===N&&mode==='noacklast'){console.log('NO_ACK_LAST');return;}
+      if(total===N&&mode==='answerbeforeokay'){send(C.WRTE,77,1,Buffer.from('Success\n'));send(C.CLSE,77,1);console.log('ANSWER_BEFORE_LAST_OKAY');return;}
+      if(total>=N/2&&mode==='foreign'){send(C.WRTE,77,5,Buffer.from('other stream\n'));console.log('FOREIGN_WRTE');return;}
+      if(total>=65536&&mode==='blind'){if(!sock.blind){sock.blind=true;sock.pause();console.log('STOPPED_READING');let k=0;const t=setInterval(()=>{if(++k>20000)return clearInterval(t);send(C.OKAY,77,1);},1);}return;}
       if(total>=N/2&&mode==='chatty'){if(!sock.chat){sock.chat=setInterval(()=>send(C.WRTE,77,1,Buffer.from('still working\n')),1000);console.log('CHATTY_HALF_WAY',total);}return;}
       if(mode==='badokay'&&total>=N/2){setTimeout(()=>{outstanding=false;send(C.OKAY,77,999);},3);return;}
       if(total>=N/2&&mode==='partial'){send(C.WRTE,77,1,Buffer.from('Error: stream closed early\n'));send(C.CLSE,77,1);console.log('CLOSED_HALF_WAY',total);return;}
@@ -40,6 +48,7 @@ net.createServer(sock=>{let buf=Buffer.alloc(0);const token=crypto.randomBytes(2
       setTimeout(()=>{outstanding=false;send(C.OKAY,77,1);
         if(total===N){const all=Buffer.concat(got);const same=all.equals(expected);console.log('RECEIVED',total,same?'BYTES_OK':'BYTES_DIFFER','MAXCHUNK',maxSeen);
           if(mode==='dropafter'){console.log('DROPPED_AFTER_LAST_BYTE');setTimeout(()=>sock.destroy(),20);return;}
+          if(mode==='postodd'){console.log('ODD_PACKET_AFTER');setTimeout(()=>send(0x434e5953,77,1),20);return;}
           const answer=!same?'Failure [INSTALL_PARSE_FAILED_NOT_APK: corrupt]\n':mode==='fail'?'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package gr.hotelcorali.tv signatures do not match previously installed version]\n':mode==='downgrade'?'Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n':mode==='warn'?'WARNING: linker: unused DT entry\nSuccess\n':'Success\n';
           setTimeout(()=>{send(C.WRTE,77,1,Buffer.from(answer));},50);}},3);}
     else if(cmd===C.OKAY){ if(total===N) send(C.CLSE,77,1); }

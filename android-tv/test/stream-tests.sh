@@ -8,7 +8,7 @@ run() { # mode bytes expected-RESULT-prefix expected-fake-line
   port=$((port + 1))
   node "$HERE/fake-adbd-install.mjs" $port "$1" "$2" > "$T/fake.txt" 2>&1 & local fp=$!
   for i in $(seq 1 50); do grep -q listening "$T/fake.txt" && break; sleep 0.1; done
-  local r; r="$(timeout 90 java -cp "$CP" gr.hotelcorali.tv.UpdateTest "$T/key" $port "$1" "$2" 2>/dev/null | grep '^RESULT')"
+  local r; r="$(timeout 90 java -cp "$CP" gr.hotelcorali.tv.UpdateTest "$T/key" $port "$1" "$2" ${5:-} 2>/dev/null | grep '^RESULT')"
   kill $fp 2>/dev/null; wait $fp 2>/dev/null
   local fake; fake="$(grep -v listening "$T/fake.txt" | tr '\n' ' ')"
   if [[ "$r" == "$3"* && "$fake" == *"$4"* && "$fake" != *VIOLATION* && "$fake" != *WRONG* && "$fake" != *TOO_LARGE* && "$fake" != *MORE_THAN* && "$fake" != *BAD_CHECKSUM* ]]; then
@@ -33,5 +33,12 @@ run smallmax 3000  "RESULT PASS null :: Success"                     "MAXCHUNK 5
 run warn 5000      "RESULT PASS null :: WARNING"                     "RECEIVED 5000 BYTES_OK"     # a warning line before «Success»
 run badokay 20000  "RESULT PROTOCOL_ERROR SELF_ADB_PROTOCOL_ERROR :: STREAM_BAD_OKAY" "OPEN"  # OKAY for another stream
 run chatty 20000   "RESULT TIMEOUT SELF_ADB_TIMEOUT :: STREAM_TIMEOUT" "CHATTY_HALF_WAY"           # output does not extend the deadline
+# round-2 additions
+run droplast 20000  "RESULT PROTOCOL_ERROR WAIT_FOR_RESTART :: NO_ANSWER_AFTER_STREAM" "DROPPED_BEFORE_LAST_OKAY"  # every byte written: wait
+run noacklast 20000 "RESULT TIMEOUT WAIT_FOR_RESTART :: NO_ANSWER_AFTER_STREAM STREAM_TIMEOUT" "NO_ACK_LAST"
+run answerbeforeokay 20000 "RESULT PASS null :: Success" "ANSWER_BEFORE_LAST_OKAY"                # Android's answer counts
+run foreign 20000   "RESULT PROTOCOL_ERROR SELF_ADB_PROTOCOL_ERROR :: STREAM_FOREIGN_ID" "FOREIGN_WRTE"
+run postodd 20000   "RESULT PROTOCOL_ERROR WAIT_FOR_RESTART :: NO_ANSWER_AFTER_STREAM" "ODD_PACKET_AFTER"
+run blind 30000000  "RESULT PROTOCOL_ERROR SELF_ADB_PROTOCOL_ERROR" "STOPPED_READING" 8000        # a blocked write: the watchdog ends it
 [[ $fails == 0 ]] && echo "STREAM TESTS: PASS" || echo "STREAM TESTS: FAIL ($fails)"
 exit $((fails > 0))

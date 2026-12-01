@@ -13,10 +13,10 @@ final class UpdateOutcome {
 
     /**
      * Android's install answer: a line that is exactly «Success» (a warning line before it is allowed — exec: has no
-     * separate stderr), and no «Failure» / exception anywhere.
+     * separate stderr), and no «Failure» / «Error» / exception anywhere.
      */
     static boolean success(String out) {
-        if (out == null || out.contains("Failure") || out.contains("Exception")) return false;
+        if (out == null || out.contains("Failure") || out.contains("Exception") || out.contains("Error")) return false;
         for (String line : out.split("\\r?\\n|\\s{2,}")) if (line.trim().equals("Success")) return true;
         return out.trim().equals("Success") || out.trim().endsWith(" Success");
     }

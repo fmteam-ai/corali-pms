@@ -68,6 +68,10 @@ public final class SelfAdbProbe {
      * complete (and restart the app). The caller must not report a failure at once (see UpdateOutcome).
      */
     static final String NO_ANSWER_AFTER_STREAM = "NO_ANSWER_AFTER_STREAM ";
+    /** JVM tests only (0 in the app): a shorter overall watchdog. */
+    static long watchdogTestMs = 0;
+    /** The whole streamed install: 6 minutes + 1 s per 10 KB (≈ 6 min for the ~120 KB app, ≈ 57 min for the 30 MB cap). */
+    static long watchdogMs(int bytes) { return watchdogTestMs > 0 ? watchdogTestMs : 360_000L + bytes / 10; }
     /** Largest update streamed (the PMS's file is ~120 KB; the same cap as the download). */
     static final int MAX_INSTALL_BYTES = 30 * 1024 * 1024;
     private static final Pattern[] ALLOWED = {
@@ -207,7 +211,16 @@ public final class SelfAdbProbe {
         List<String> none = Collections.emptyList();
         Socket socket = new Socket();
         boolean trusted = false;
-        boolean sentAll = false; // 1.24: every byte of the stream was acknowledged — Android may still be installing
+        boolean sentAll = false; // 1.24: every byte of the stream was written — Android may still be installing
+        // 1.24 review: socket WRITES have no timeout — a peer that stops reading would block forever. A watchdog closes
+        // the socket at an overall deadline (the blocked write / read then fails and is reported like a lost connection).
+        java.util.Timer watchdog = null;
+        if (stdin != null) {
+            final Socket s = socket;
+            watchdog = new java.util.Timer("corali-adb-watchdog", true);
+            watchdog.schedule(new java.util.TimerTask() { @Override public void run() { try { s.close(); } catch (IOException ignored) { } } },
+                    watchdogMs(stdin.length));
+        }
         try {
             try {
                 socket.connect(new InetSocketAddress(host, port), 2500);
@@ -260,45 +273,55 @@ public final class SelfAdbProbe {
                         System.arraycopy(stdin, sent, part, 0, n);
                         write(out, A_WRTE, 1, remote, part);
                         sent += n;
+                        if (sent == stdin.length) sentAll = true; // the device may install from here on
                         waiting = true;
                         chunkDeadline = System.currentTimeMillis() + 30000;
                     }
                     Msg m = read(in, chunkDeadline, socket);
-                    if (m == null) return new Result(Status.TIMEOUT, trusted, none, "STREAM_TIMEOUT sent=" + sent + "/" + stdin.length);
+                    if (m == null) return new Result(Status.TIMEOUT, trusted, none, (sentAll ? NO_ANSWER_AFTER_STREAM : "") + "STREAM_TIMEOUT sent=" + sent + "/" + stdin.length);
                     if (m.cmd == A_OKAY) {
                         if (m.arg1 != 1 || !waiting || (remote != -1 && m.arg0 != remote)) return new Result(Status.PROTOCOL_ERROR, trusted, none, "STREAM_BAD_OKAY sent=" + sent);
                         remote = m.arg0; waiting = false; continue;
                     }
+                    String pre = sentAll ? NO_ANSWER_AFTER_STREAM : "";
+                    if ((m.cmd == A_WRTE || m.cmd == A_CLSE) && m.arg1 != 1) return new Result(Status.PROTOCOL_ERROR, trusted, none, pre + "STREAM_FOREIGN_ID sent=" + sent);
                     if (m.cmd == A_WRTE) {
-                        if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, "Υπερβολικά μεγάλη απάντηση");
+                        if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, pre + "Υπερβολικά μεγάλη απάντηση");
                         output.write(m.data); write(out, A_OKAY, 1, m.arg0, new byte[0]); continue;
                     }
-                    if (m.cmd == A_CLSE) return new Result(Status.COMMAND_FAILED, trusted, none, "STREAM_CLOSED sent=" + sent + "/" + stdin.length + " " + new String(output.toByteArray(), StandardCharsets.UTF_8));
-                    return new Result(Status.PROTOCOL_ERROR, trusted, none, "Απρόσμενη απάντηση ADB στη ροή");
+                    if (m.cmd == A_CLSE) {
+                        String o = new String(output.toByteArray(), StandardCharsets.UTF_8);
+                        // all bytes written and Android already answered (closed before our last OKAY): that answer counts
+                        if (sentAll && (o.contains("Success") || o.contains("Failure"))) return new Result(Status.PASS, trusted, none, o);
+                        return new Result(Status.COMMAND_FAILED, trusted, none, pre + "STREAM_CLOSED sent=" + sent + "/" + stdin.length + " " + o);
+                    }
+                    return new Result(Status.PROTOCOL_ERROR, trusted, none, pre + "Απρόσμενη απάντηση ADB στη ροή");
                 }
             }
-            sentAll = streamed;
             // a streamed install can take a while (Android verifies and installs after the last byte; Play Protect may
             // check an ADB install): up to 5 minutes; after that the caller waits for a restart instead of failing
             deadline = System.currentTimeMillis() + (streamed ? 300000 : 10000);
             while (true) {
                 Msg m = read(in, deadline, socket);
                 if (m == null) return new Result(Status.TIMEOUT, trusted, none, sentAll ? NO_ANSWER_AFTER_STREAM + "timeout " + new String(output.toByteArray(), StandardCharsets.UTF_8) : "Η εντολή δεν ολοκληρώθηκε εγκαίρως");
+                String pre = sentAll ? NO_ANSWER_AFTER_STREAM : "";
                 if (m.cmd == A_OKAY) continue;
+                if (streamed && (m.cmd == A_WRTE || m.cmd == A_CLSE) && m.arg1 != 1) return new Result(Status.PROTOCOL_ERROR, trusted, none, pre + "FOREIGN_ID");
                 if (m.cmd == A_WRTE) {
-                    if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, "Υπερβολικά μεγάλη απάντηση");
+                    if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, pre + "Υπερβολικά μεγάλη απάντηση");
                     output.write(m.data);
                     write(out, A_OKAY, 1, m.arg0, new byte[0]);
                     continue;
                 }
                 if (m.cmd == A_CLSE) break;
-                return new Result(Status.PROTOCOL_ERROR, trusted, none, "Απρόσμενη απάντηση ADB στην εντολή");
+                return new Result(Status.PROTOCOL_ERROR, trusted, none, pre + "Απρόσμενη απάντηση ADB στην εντολή");
             }
             return new Result(Status.PASS, trusted, none, new String(output.toByteArray(), StandardCharsets.UTF_8));
-        } catch (Exception e) {
+        } catch (Throwable e) { // OutOfMemoryError included
             if (sentAll) return new Result(Status.PROTOCOL_ERROR, trusted, none, NO_ANSWER_AFTER_STREAM + e.getClass().getSimpleName());
             return new Result(Status.PROTOCOL_ERROR, trusted, none, "Σφάλμα: " + e.getClass().getSimpleName());
         } finally {
+            if (watchdog != null) watchdog.cancel();
             try { socket.close(); } catch (IOException ignored) { }
         }
     }

@@ -20,7 +20,7 @@ public class UpdateTest {
   static String sha(byte[] b) throws Exception { return AppUpdater.hex(MessageDigest.getInstance("SHA-256").digest(b)); }
 
   public static void main(String[] a) throws Exception {
-    if (a.length == 4) { stream(new File(a[0]), Integer.parseInt(a[1]), a[2], Integer.parseInt(a[3])); return; }
+    if (a.length >= 4) { if (a.length == 5) SelfAdbProbe.watchdogTestMs = Long.parseLong(a[4]); stream(new File(a[0]), Integer.parseInt(a[1]), a[2], Integer.parseInt(a[3])); return; }
     String own = "gr.hotelcorali.tv";
     Set<String> hotel = set("cee37ab0"), other = set("ffff0000");
     // ---- pre-checks (before anything is installed)
@@ -48,6 +48,9 @@ public class UpdateTest {
     check(UpdateOutcome.code("PASS", "WARNING: linker: unused DT entry Success") == null, "outcome: warning line, then Success");
     check(UpdateOutcome.code("PASS", "WARNING: x\nSuccess\n") == null, "outcome: warning line (newline), then Success");
     check("INSTALL_FAILED".equals(UpdateOutcome.code("PASS", "Successfully faked")), "outcome: «Successfully…» is not Android's answer");
+    check("INSTALL_FAILED".equals(UpdateOutcome.code("PASS", "Error: failed to commit session Success")), "outcome: «Error … Success» is not a success");
+    check(UpdateOutcome.WAIT_FOR_RESTART.equals(UpdateOutcome.code("TIMEOUT", SelfAdbProbe.NO_ANSWER_AFTER_STREAM + "STREAM_TIMEOUT sent=5/5")), "outcome: last byte written, its OKAY lost → wait for the restart");
+    check(SelfAdbProbe.watchdogMs(120_000) == 372_000L && SelfAdbProbe.watchdogMs(30 * 1024 * 1024) < 3_600_000L, "watchdog: ~6 min for the app, < 1 h at the 30 MB cap");
     // review: the connection lost AFTER the last byte → wait for a restart, never FAILED at once, never success
     check(UpdateOutcome.WAIT_FOR_RESTART.equals(UpdateOutcome.code("PROTOCOL_ERROR", SelfAdbProbe.NO_ANSWER_AFTER_STREAM + "IOException")), "outcome: lost after the last byte → wait for the restart");
     check(UpdateOutcome.WAIT_FOR_RESTART.equals(UpdateOutcome.code("TIMEOUT", SelfAdbProbe.NO_ANSWER_AFTER_STREAM + "timeout Success")), "outcome: «Success» seen but no close → still wait (the restart decides)");
