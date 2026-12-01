@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Corali TV v207 — READ-ONLY snapshot of a test TV (pilot of the 1.24 / 1.25 update). Run on a laptop with adb, in the
-# hotel network. It only READS: getprop, dumpsys, pm list/path, settings get/list, appops get, pidof — no install, no
+# SAME local network as the TV (the test TV is at the owner's home, not in the hotel). It only READS: getprop, dumpsys, pm list/path, settings get/list, appops get, pidof — no install, no
 # setting, no clear, no reboot. Account NAMES are never written (count only).
 #
 #   bash deploy/tv113-baseline.sh snap <TV-IP> <label>          → ./tv113-<label>-<time>/  (one file per check)
