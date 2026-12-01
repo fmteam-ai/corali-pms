@@ -69,12 +69,12 @@ if [[ $has_root == 0 ]] && adb shell ls -d "$E" >/dev/null 2>&1; then
 fi
 
 adb install -r "$IN/probe-TEST.apk" >/dev/null 2>&1 || bad "probe install"
-# the probe creates its own files dir (shell may not create folders under Android/data on Android 11)
-adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode key >/dev/null 2>&1; sleep 4
-adb push "$IN/v26.apk" "$D/v26.apk" >/dev/null 2>&1 && [[ -n "$(adb shell ls "$D/v26.apk" 2>/dev/null | tr -d '\r')" ]] && ok "test file placed in app storage on FUSE ($D)" || bad "push v26 into $D"
-
+# T1 file: shared storage on FUSE, like the app's /storage/emulated/0/Android/data/… on the TV (on Android 11 the
+# shell may not write into another app's Android/data, so the same FUSE context is used through Download)
+F1=/sdcard/Download/corali-t1-v26.apk
+adb push "$IN/v26.apk" "$F1" >/dev/null 2>&1 && [[ -n "$(adb shell ls "$F1" 2>/dev/null | tr -d '\r')" ]] && ok "T1 test file placed on FUSE shared storage ($F1)" || bad "T1 could not place $F1"
 # T1 — the 1.20–1.23 mechanism (what failed on the Xiaomi 113)
-t1="$(adb shell pm install -r "$D/v26.apk" 2>&1 | tr -d '\r' | tr '\n' ' ')"
+t1="$(adb shell pm install -r "$F1" 2>&1 | tr -d '\r' | tr '\n' ' ')"
 echo "      answer: $t1" | tee -a "$R"
 if [[ "$(ver)" == 25 && "$t1" != *Success* ]]; then
   [[ "$t1" == *"no access to read file context"* ]] && ok "T1 old path install refused exactly as on the TV 113 (system_server / FUSE)" || ok "T1 old path install refused (other wording)"
@@ -153,6 +153,7 @@ done
 if [[ -s "$OUT/ext-marker.txt" ]] && adb shell ls "$E/update-test-marker" >/dev/null 2>&1; then
   [[ "$(adb shell cat "$E/update-test-marker" | tr -d '\r')" == corali-marker ]] && ok "app storage kept: the marker in the app's external storage survived the updates" || bad "app storage marker changed"
 fi
+adb shell rm -f "$F1" >/dev/null 2>&1 || true
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
 [[ $fails -eq 0 ]] && echo "UPDATE CHECK: PASS" | tee -a "$R" || echo "UPDATE CHECK: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
