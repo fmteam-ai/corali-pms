@@ -119,6 +119,8 @@ test("red team P1: the cookie is HttpOnly + SameSite=Strict (+ Secure on HTTPS);
   // The unpaired branch returns before any room data is read.
   assert.ok(route.indexOf('access?.mode === "unpaired"') < route.indexOf("tvScreenData("));
   assert.match(route, /error: "PAIRING_REQUIRED", pairing: p \? \{ code: p\.code \} : null \}, \{ status: 401/);
+  assert.match(route, /tvLegacyPairing\(access, request, ip, \(\) => allowAttempt\(/, "every new request is rate-limited");
+  assert.doesNotMatch(route, /!access\.legacyPairing && !\(await allowAttempt/, "not only requests without a cookie");
   // Every guest-page action is gated by mayActAsTv (unpaired → false).
   for (const f of ["assistant", "cancel", "instay", "request", "seen", "message-image/[id]"]) assert.match(readFileSync(`app/api/public/tv/[token]/${f}/route.ts`, "utf8"), /mayActAsTv\(/, f);
   const admin = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
@@ -128,4 +130,31 @@ test("red team P1: the cookie is HttpOnly + SameSite=Strict (+ Secure on HTTPS);
   assert.match(admin, /export const POST = audited\(/);
   const page = readFileSync("app/tv/[token]/tv-screen.tsx", "utf8");
   assert.match(page, /e\?\.error === "PAIRING_REQUIRED"/);
+});
+
+test("red team P1 review: made-up cookies cannot bypass the limit on new requests; an approval of a request pushed out reports failure", async () => {
+  const { pool, query } = await fresh();
+  const r = await room(query, "112");
+  const t0 = Date.now();
+  const tv = await ask(pool, r.token, null, t0);
+  let budget = 3;
+  const allowNew = async () => budget-- > 0;
+  const flood = async (cookie: string | null, i: number) => legacyPairingRequest(pool, { access: await access(pool, r.token, cookie, t0 + i), ip: "198.51.100.9", now: t0 + i, allowNew });
+  // The TV's own waiting request is never limited.
+  for (let i = 1; i <= 20; i++) assert.equal((await legacyPairingRequest(pool, { access: await access(pool, r.token, tv.cookie, t0 + i), now: t0 + i, allowNew: async () => false }))?.code, tv.code);
+  // Made-up cookies and no cookie: each counts as a new request.
+  const results = [];
+  for (let i = 0; i < 12; i++) results.push(await flood(i % 2 ? `corali_tv_legacy=${String(i).padStart(64, "f")}` : null, 100 + i));
+  assert.equal(results.filter((x) => x && !x.limited).length, 3);
+  assert.ok(results.slice(3).every((x) => x?.limited));
+  // The TV's code still pairs.
+  assert.equal((await approveLegacyPairing(pool, { owner: o, screenId: r.screen, code: tv.code!, staffId: "1", now: t0 + 200 })).ok, true);
+  // A request removed between the lookup and the update is not reported as approved.
+  const r2 = await room(query, "113");
+  const other = await ask(pool, r2.token, null, t0);
+  const racing = { query: async (sql: string, params: unknown[] = []) => {
+    if (/^UPDATE tv_legacy_pairings SET status='APPROVED'/.test(sql)) await query(`DELETE FROM tv_legacy_pairings WHERE tv_screen_id=$1`, [r2.screen]);
+    return query(sql, params);
+  } };
+  assert.deepEqual(await approveLegacyPairing(racing, { owner: o, screenId: r2.screen, code: other.code!, staffId: "1", now: t0 + 10 }), { ok: false, error: "PAIRING_CODE_INVALID" });
 });

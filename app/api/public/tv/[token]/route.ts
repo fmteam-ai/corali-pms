@@ -6,6 +6,8 @@ import { recordSecurityEvent } from "@/lib/security-center";
 import { env } from "@/lib/env";
 
 const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" };
+/** The TV page is served from the Booking origin (and the PMS one): Secure whenever the hotel runs on HTTPS. */
+const secureCookies = () => env().BOOKING_ORIGIN.startsWith("https:") || env().PMS_ORIGIN.startsWith("https:");
 
 /** Data for a room's welcome screen (polled by the TV). Unknown or disabled links get 404. */
 export async function GET(request: Request, { params }: { params: Promise<{ token: string }> }) {
@@ -18,10 +20,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     // (code on the screen → PMS → Corali TV). Any other request gets the code screen, nothing of the room.
     if (access?.mode === "unpaired") {
       const ip = clientIp(request);
-      if (!access.legacyPairing && !(await allowAttempt(`tv-legacy-pair:${ip}`, 30, 3_600_000, 3_600_000))) return Response.json({ ok: false, error: "TOO_MANY" }, { status: 429, headers: noStore });
-      const p = await tvLegacyPairing(access, request, ip);
+      // Every NEW pairing request counts (with or without a made-up cookie); the TV's own request does not.
+      const p = await tvLegacyPairing(access, request, ip, () => allowAttempt(`tv-legacy-pair:${ip}`, 30, 3_600_000, 3_600_000));
+      if (p?.limited) return Response.json({ ok: false, error: "TOO_MANY" }, { status: 429, headers: noStore });
       const headers: Record<string, string> = { ...noStore };
-      if (p?.isNew) headers["Set-Cookie"] = legacyCookieHeader(p.cookie, env().PMS_ORIGIN.startsWith("https:"));
+      if (p?.isNew) headers["Set-Cookie"] = legacyCookieHeader(p.cookie, secureCookies());
       return Response.json({ ok: false, error: "PAIRING_REQUIRED", pairing: p ? { code: p.code } : null }, { status: 401, headers });
     }
     if (access && !mayActAsTv(access)) return Response.json({ ok: false, error: "DEVICE_SESSION_REQUIRED" }, { status: 401, headers: noStore });
@@ -31,7 +34,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const headers: Record<string, string> = { ...noStore };
     if (access?.mode === "legacy" && access.legacyPairing) {
       // The paired TV keeps its cookie (browsers drop a cookie after at most 400 days).
-      headers["Set-Cookie"] = legacyCookieHeader(access.legacyPairing, env().PMS_ORIGIN.startsWith("https:"));
+      headers["Set-Cookie"] = legacyCookieHeader(access.legacyPairing, secureCookies());
       await tvLegacySeen(access);
     }
     return Response.json({ ok: true, ...data }, { headers });

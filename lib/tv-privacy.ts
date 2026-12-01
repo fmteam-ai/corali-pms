@@ -158,8 +158,8 @@ export async function tvAccess(token: string, request: Request): Promise<TvAcces
 }
 
 /** Red team P1: an unpaired old TV page — its pairing request and the code to show (see scripts/tv-device-auth.mjs). */
-export async function tvLegacyPairing(access: TvAccess, request: Request, ip: string) {
-  return legacyPairingRequest(db(), { access, userAgent: request.headers.get("user-agent") ?? "", ip });
+export async function tvLegacyPairing(access: TvAccess, request: Request, ip: string, allowNew: () => Promise<boolean>) {
+  return legacyPairingRequest(db(), { access, userAgent: request.headers.get("user-agent") ?? "", ip, allowNew });
 }
 export async function tvLegacySeen(access: TvAccess) {
   await touchLegacyPairing(db(), { access });

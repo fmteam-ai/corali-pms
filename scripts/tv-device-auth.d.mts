@@ -16,7 +16,7 @@ export declare const LEGACY_MAX_PENDING: number;
 export declare const LEGACY_COOKIE_MAX_AGE_S: number;
 export declare function legacyFromCookie(header: unknown): string | null;
 export declare function legacyCookieHeader(value: string, secure: boolean): string;
-export declare function legacyPairingRequest(client: Q, x: { access: TvAccess | null; userAgent?: string; ip?: string; now?: number }): Promise<{ cookie: string; code: string; isNew: boolean } | null>;
+export declare function legacyPairingRequest(client: Q, x: { access: TvAccess | null; userAgent?: string; ip?: string; now?: number; allowNew?: (() => Promise<boolean>) | null }): Promise<{ cookie: string; code: string; isNew: boolean; limited?: boolean } | null>;
 export declare function approveLegacyPairing(client: Q, x: { owner: string; screenId: number; code: string; staffId: string; now?: number }): Promise<{ ok: boolean; error?: string }>;
 export declare function unpairLegacy(client: Q, x: { owner: string; screenId: number }): Promise<{ ok: boolean; error?: string }>;
 export declare function touchLegacyPairing(client: Q, x: { access: TvAccess | null; now?: number }): Promise<void>;

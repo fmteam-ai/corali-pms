@@ -130,7 +130,7 @@ const clip = (v, n) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, 
  * random cookie value) and the code to show on the screen. A request that is not approved within LEGACY_PENDING_MS
  * without being seen again expires; at most LEGACY_MAX_PENDING per room. Returns { cookie, code, isNew }.
  */
-export async function legacyPairingRequest(client, { access, userAgent = "", ip = "", now = Date.now() }) {
+export async function legacyPairingRequest(client, { access, userAgent = "", ip = "", now = Date.now(), allowNew = null }) {
   if (!access || access.mode !== "unpaired") return null;
   const owner = access.ownerId, screen = access.screenId;
   await client.query(`DELETE FROM tv_legacy_pairings WHERE owner_id=$1 AND tv_screen_id=$2 AND status='PENDING' AND last_seen_at<$3`, [owner, screen, now - LEGACY_PENDING_MS]);
@@ -141,6 +141,9 @@ export async function legacyPairingRequest(client, { access, userAgent = "", ip 
     )).rows[0];
     if (row?.code) return { cookie: access.legacyPairing, code: String(row.code), isNew: false };
   }
+  // A NEW request (no cookie, or a cookie that is not a waiting request of this room — e.g. made up): rate-limited
+  // by the caller, so a flood cannot push the TV's own request out of the room's few slots.
+  if (allowNew && !(await allowNew())) return { limited: true, cookie: "", code: "", isNew: false };
   const used = new Set((await client.query(`SELECT code FROM tv_legacy_pairings WHERE owner_id=$1 AND tv_screen_id=$2 AND status='PENDING'`, [owner, screen])).rows.map((r) => String(r.code)));
   let code;
   do code = String(randomInt(0, 1_000_000)).padStart(6, "0"); while (used.has(code));
@@ -172,7 +175,9 @@ export async function approveLegacyPairing(client, { owner, screenId, code, staf
   )).rows[0];
   if (!row) return { ok: false, error: "PAIRING_CODE_INVALID" };
   await client.query(`DELETE FROM tv_legacy_pairings WHERE owner_id=$1 AND tv_screen_id=$2 AND id_hash<>$3`, [owner, screenId, row.id_hash]);
-  await client.query(`UPDATE tv_legacy_pairings SET status='APPROVED',code=NULL,approved_at=$2,approved_by=$3,last_seen_at=$2 WHERE id_hash=$1`, [row.id_hash, now, String(staffId)]);
+  const done = await client.query(`UPDATE tv_legacy_pairings SET status='APPROVED',code=NULL,approved_at=$2,approved_by=$3,last_seen_at=$2 WHERE id_hash=$1 AND status='PENDING'`, [row.id_hash, now, String(staffId)]);
+  // The request was pushed out between the lookup and the approval: nothing approved, say so.
+  if (!done.rowCount) return { ok: false, error: "PAIRING_CODE_INVALID" };
   return { ok: true };
 }
 
