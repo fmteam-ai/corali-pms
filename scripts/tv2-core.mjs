@@ -82,7 +82,13 @@ export function canonicalJson(v) {
   if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
   return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",")}}`;
 }
-export const bodyHash = (v) => createHash("sha256").update(canonicalJson(v ?? null)).digest("hex");
+/** The signed body: a STRING (the exact JSON text the TV sent — no canonicalisation to disagree on), hashed as is. */
+export const bodyHash = (v) => createHash("sha256").update(typeof v === "string" ? v : canonicalJson(v ?? null), "utf8").digest("hex");
+/** The JSON object inside a signed payload string (≤ MAX_BODY_BYTES), or null. */
+export function parsePayload(text) {
+  if (typeof text !== "string" || text.length > MAX_BODY_BYTES) return null;
+  try { const v = JSON.parse(text); return v && typeof v === "object" && !Array.isArray(v) ? v : null; } catch { return null; }
+}
 
 /** The exact text the TV signs (UTF-8). */
 export function signedMessage({ owner, origin, deviceId, purpose, nonce, ts, body = null }) {

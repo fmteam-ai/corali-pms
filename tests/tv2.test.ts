@@ -45,9 +45,10 @@ function makeTv(info = INFO, caps: Row = CAPS) {
 type Tv = ReturnType<typeof makeTv>;
 const ch = async (db: DB, tv: Tv, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: tv.deviceId, purpose })) as unknown as { nonce: string }).nonce;
 async function registerTv(db: DB, tv: Tv, extra: Row = {}) {
-  const nonce = await ch(db, tv, "register"); const ts = Date.now();
-  const body = { spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null };
-  return db.tx((c) => tv2.register(c, { owner: o, origin, spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null, nonce, ts, sig: tv.signFor("register", nonce, ts, body), ip: "10.0.0.5", ...extra }));
+  const pre = deviceIdOf(Buffer.from(generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" })).toString("base64"));
+  const nonce = ((await tv2.issueChallenge(db.c, { owner: o, deviceId: pre, purpose: "register" })) as unknown as { nonce: string }).nonce; const ts = Date.now();
+  const payload = JSON.stringify({ spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null });
+  return db.tx((c) => tv2.register(c, { owner: o, origin, payload, challengeId: pre, nonce, ts, sig: tv.signFor("register", nonce, ts, payload), ip: "10.0.0.5", ...extra }));
 }
 async function session(db: DB, tv: Tv) {
   const nonce = await ch(db, tv, "session"); const ts = Date.now();
@@ -59,7 +60,8 @@ async function ack(db: DB, tv: Tv) {
 }
 async function reportTv(db: DB, tv: Tv, info = tv.info, caps: Row = tv.caps) {
   const nonce = await ch(db, tv, "report"); const ts = Date.now();
-  return db.tx((c) => tv2.report(c, { owner: o, origin, deviceId: tv.deviceId, device: info, caps, nonce, ts, sig: tv.signFor("report", nonce, ts, { device: info, caps }) }));
+  const payload = JSON.stringify({ device: info, caps });
+  return db.tx((c) => tv2.report(c, { owner: o, origin, deviceId: tv.deviceId, payload, nonce, ts, sig: tv.signFor("report", nonce, ts, payload) }));
 }
 const open = (db: DB, n = 2) => db.tx((c) => tv2.openWindow(c, { owner: o, minutes: 30, maxDevices: n, by: "1" }));
 /** The full staff flow: identify → TV ack → «Ταιριάζει» → approve. */
@@ -95,22 +97,20 @@ test("T01/T02/T05: register only inside a staff install window; PENDING shows no
 
 test("T04/T06/T23: forged registration, wrong hotel / origin / purpose, replay and concurrent use of one challenge", async () => {
   const db = await fresh(); await open(db, 5); const tv = makeTv(), evil = makeTv();
-  // signed by another key for this SPKI
-  let nonce = await ch(db, tv, "register"); let ts = Date.now();
-  const body = { spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null };
-  assert.equal((await db.tx((c) => tv2.register(c, { owner: o, origin, spki: tv.spki, device: tv.info, caps: tv.caps, nonce, ts, sig: evil.signFor("register", nonce, ts, body) }))).error, "PROOF_FAILED");
-  // another hotel / origin
-  nonce = await ch(db, tv, "register"); ts = Date.now();
-  assert.equal((await db.tx((c) => tv2.register(c, { owner: o, origin: "https://evil.example", spki: tv.spki, device: tv.info, caps: tv.caps, nonce, ts, sig: tv.signFor("register", nonce, ts, body) }))).error, "PROOF_FAILED");
-  // edited body after signing (model changed)
-  nonce = await ch(db, tv, "register"); ts = Date.now();
-  assert.equal((await db.tx((c) => tv2.register(c, { owner: o, origin, spki: tv.spki, device: { ...tv.info, model: "X" }, caps: tv.caps, nonce, ts, sig: tv.signFor("register", nonce, ts, body) }))).error, "PROOF_FAILED");
-  // stale timestamp
-  nonce = await ch(db, tv, "register"); ts = Date.now() - 10 * 60_000;
-  assert.equal((await db.tx((c) => tv2.register(c, { owner: o, origin, spki: tv.spki, device: tv.info, caps: tv.caps, nonce, ts, sig: tv.signFor("register", nonce, ts, body) }))).error, "STALE");
+  const pre = "a".repeat(20);
+  const payload = JSON.stringify({ spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null });
+  const reg = async (sigBy: Tv, opts: Row = {}) => {
+    const nonce = ((await tv2.issueChallenge(db.c, { owner: o, deviceId: pre, purpose: "register" })) as unknown as { nonce: string }).nonce;
+    const ts = Number(opts.ts ?? Date.now()), p = String(opts.payload ?? payload), signed = String(opts.signed ?? p);
+    return db.tx((c) => tv2.register(c, { owner: o, origin: String(opts.origin ?? origin), payload: p, challengeId: pre, nonce, ts, sig: sigBy.signFor("register", nonce, ts, signed) }));
+  };
+  assert.equal((await reg(evil)).error, "PROOF_FAILED", "signed by another key for this SPKI");
+  assert.equal((await reg(tv, { origin: "https://evil.example" })).error, "PROOF_FAILED", "another origin");
+  assert.equal((await reg(tv, { payload: JSON.stringify({ spki: tv.spki, device: { ...tv.info, model: "X" }, caps: tv.caps, attestation: null }), signed: payload })).error, "PROOF_FAILED", "edited after signing");
+  assert.equal((await reg(tv, { ts: Date.now() - 10 * 60_000 })).error, "STALE");
   assert.equal((await registerTv(db, tv)).ok, true);
   // replay: the same session proof twice / used for another purpose
-  nonce = await ch(db, tv, "session"); ts = Date.now();
+  let nonce = await ch(db, tv, "session"); let ts = Date.now();
   const sig = tv.signFor("session", nonce, ts);
   const twice = await Promise.all([0, 1].map(() => db.tx((c) => tv2.createSession(c, { owner: o, origin, deviceId: tv.deviceId, nonce, ts, sig }))));
   assert.equal(twice.filter((x) => x.error === "PENDING").length, 1, "T23: exactly one use of a challenge");
@@ -279,7 +279,8 @@ test("T13: 1.21 → 1.22 upgrade keeps the room only with proof of the APPROVED 
   const tv = makeTv();
   const up = async (k: string, installId = iid) => {
     const nonce = await ch(db, tv, "upgrade"); const ts = Date.now();
-    return db.tx((c) => tv2.upgrade(c, { owner: o, origin, installId, deviceKey: k, spki: tv.spki, device: tv.info, caps: tv.caps, nonce, ts, sig: tv.signFor("upgrade", nonce, ts, { installId, spki: tv.spki, device: tv.info, caps: tv.caps }) }));
+    const payload = JSON.stringify({ installId, spki: tv.spki, device: tv.info, caps: tv.caps });
+    return db.tx((c) => tv2.upgrade(c, { owner: o, origin, installId, deviceKey: k, payload, nonce, ts, sig: tv.signFor("upgrade", nonce, ts, payload) }));
   };
   assert.equal((await up("b2".repeat(32))).error, "OLD_IDENTITY_INVALID", "wrong 1.21 key");
   assert.equal((await up(key, "7d444840-9dc0-41e2-b0a1-0123456789ab")).error, "OLD_IDENTITY_INVALID");

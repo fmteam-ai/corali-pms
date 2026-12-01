@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import {
   CHALLENGE_TTL_MS, IDENTIFY_MS, MAX_PENDING_TOTAL, PENDING_TTL_MS, PURPOSES, SESSION_MS, WINDOW_DEFAULT_MINUTES, WINDOW_MAX_DEVICES, WINDOW_MAX_MINUTES,
   capabilityRelevantChange, commandAllowed, deviceIdOf, effectiveCapabilities, newNonce, newSession, nonceHash, normalizeDeviceId, normalizeModelKey,
-  normalizeNonce, parseDeviceInfo, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES,
+  normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
@@ -53,12 +53,13 @@ export async function currentWindow(c, owner, now = Date.now()) {
 export async function issueChallenge(c, { owner, deviceId, purpose, now = Date.now() }) {
   const id = normalizeDeviceId(deviceId);
   if (!id || !PURPOSES.includes(purpose)) return fail("INVALID");
-  await c.query(`DELETE FROM tv_device_challenges WHERE owner_id=$1 AND device_id=$2 AND expires_at<=$3`, [owner, id, now]);
+  await c.query(`DELETE FROM tv_device_challenges WHERE owner_id=$1 AND expires_at<=$2`, [owner, now]);
   const live = Number((await c.query(`SELECT count(*)::int AS n FROM tv_device_challenges WHERE owner_id=$1 AND device_id=$2`, [owner, id])).rows[0].n);
   if (live >= 8) return fail("TOO_MANY");
   const nonce = newNonce();
   await c.query(`INSERT INTO tv_device_challenges(nonce_hash,owner_id,device_id,purpose,expires_at) VALUES($1,$2,$3,$4,$5)`, [nonceHash(nonce), owner, id, purpose, now + CHALLENGE_TTL_MS]);
-  return ok({ nonce, expiresAt: now + CHALLENGE_TTL_MS });
+  // the hotel id is part of every signed message (not a secret)
+  return ok({ nonce, expiresAt: now + CHALLENGE_TTL_MS, owner });
 }
 /** Use a challenge up — atomically: of two concurrent uses exactly one succeeds. */
 async function consumeChallenge(c, { owner, deviceId, purpose, nonce, now }) {
@@ -67,9 +68,9 @@ async function consumeChallenge(c, { owner, deviceId, purpose, nonce, now }) {
   return Boolean((await c.query(`DELETE FROM tv_device_challenges WHERE nonce_hash=$1 AND owner_id=$2 AND device_id=$3 AND purpose=$4 AND expires_at>$5 RETURNING 1`, [nonceHash(n), owner, deviceId, purpose, now])).rowCount);
 }
 /** Common proof: timestamp, single-use challenge, signature by `key` over the bound message. */
-async function proof(c, { owner, origin, deviceId, purpose, nonce, ts, sig, key, body = null, now }) {
+async function proof(c, { owner, origin, deviceId, purpose, nonce, ts, sig, key, body = null, now, challengeFor = deviceId }) {
   if (!tsValid(Number(ts), now)) return "STALE";
-  if (!(await consumeChallenge(c, { owner, deviceId, purpose, nonce, now }))) return "CHALLENGE";
+  if (!(await consumeChallenge(c, { owner, deviceId: challengeFor, purpose, nonce, now }))) return "CHALLENGE";
   if (!verifySignature(key, signedMessage({ owner, origin, deviceId, purpose, nonce, ts: Number(ts), body }), sig)) return "SIGNATURE";
   return null;
 }
@@ -81,14 +82,20 @@ async function expirePending(c, owner, now) {
   for (const x of r.rows) await event(c, owner, String(x.device_id), "device.expired", {}, null, now);
 }
 
-export async function register(c, { owner, origin, spki, device, caps, attestation = null, nonce, ts, sig, ip = "", now = Date.now() }) {
+export async function register(c, { owner, origin, payload, challengeId, nonce, ts, sig, ip = "", now = Date.now() }) {
+  // payload: the exact JSON text the TV signed — { spki, device, caps, attestation }.
+  const p = parsePayload(payload);
+  if (!p) return fail("INVALID");
+  const { spki, device, caps = null, attestation = null } = p;
   const key = parseSpki(spki);
   if (!key) return fail("INVALID_KEY");
   const deviceId = deviceIdOf(spki);
   const info = parseDeviceInfo(device);
   if (!info) return fail("INVALID_DEVICE");
-  const body = { spki, device, caps: caps ?? null, attestation: attestation ?? null };
-  const bad = await proof(c, { owner, origin, deviceId, purpose: "register", nonce, ts, sig, key, body, now });
+  // The register challenge is issued for a random pre-id (the key is created with this challenge for attestation).
+  const pre = normalizeDeviceId(challengeId);
+  if (!pre) return fail("INVALID");
+  const bad = await proof(c, { owner, origin, deviceId, purpose: "register", nonce, ts, sig, key, body: payload, now, challengeFor: pre });
   if (bad) return fail(bad === "STALE" ? "STALE" : "PROOF_FAILED");
   const att = verifyAttestation({ chain: attestation, spkiB64: spki, challenge: nonce, now });
   if (att.result === "INVALID") return fail("ATTESTATION_INVALID", { detail: att.detail });
@@ -316,12 +323,15 @@ async function enforceCapabilities(c, owner, d, now, reason) {
 }
 
 /** The TV reports its model / firmware / capabilities (signed). A relevant change drops capabilities at once. */
-export async function report(c, { owner, origin, deviceId, device, caps, nonce, ts, sig, now = Date.now() }) {
+export async function report(c, { owner, origin, deviceId, payload, nonce, ts, sig, now = Date.now() }) {
   const id = normalizeDeviceId(deviceId);
   const d = id ? await deviceRow(c, owner, id, true) : null;
   if (!d) return fail("NOT_FOUND");
-  const bad = await proof(c, { owner, origin, deviceId: id, purpose: "report", nonce, ts, sig, key: parseSpki(d.public_key_spki), body: { device, caps: caps ?? null }, now });
+  const bad = await proof(c, { owner, origin, deviceId: id, purpose: "report", nonce, ts, sig, key: parseSpki(d.public_key_spki), body: payload, now });
   if (bad) return fail("PROOF_FAILED");
+  const p = parsePayload(payload);
+  if (!p) return fail("INVALID");
+  const { device, caps = null } = p;
   if (!["ACTIVE", "PENDING"].includes(d.status)) return fail("DEVICE_CLOSED");
   const info = parseDeviceInfo(device);
   if (!info) return fail("INVALID_DEVICE");
@@ -349,13 +359,18 @@ export async function report(c, { owner, origin, deviceId, device, caps, nonce, 
  * key (signature over the challenge, bound to the installation id). The old installation is SUPERSEDED in the same
  * transaction, so the 1.21 key is useless afterwards. Same room, new binding (old sessions / baselines invalid).
  */
-export async function upgrade(c, { owner, origin, installId, deviceKey, spki, device, caps, nonce, ts, sig, now = Date.now() }) {
+export async function upgrade(c, { owner, origin, installId, deviceKey, payload, nonce, ts, sig, now = Date.now() }) {
+  const p = parsePayload(payload);
+  if (!p) return fail("INVALID");
+  const { spki, device, caps = null } = p;
   const key = parseSpki(spki);
   if (!key) return fail("INVALID_KEY");
   const deviceId = deviceIdOf(spki);
   const info = parseDeviceInfo(device);
   if (!info) return fail("INVALID_DEVICE");
-  const bad = await proof(c, { owner, origin, deviceId, purpose: "upgrade", nonce, ts, sig, key, body: { installId, spki, device, caps: caps ?? null }, now });
+  // the new key signs the payload AND the 1.21 installation id it replaces
+  if (p.installId !== installId) return fail("OLD_IDENTITY_INVALID");
+  const bad = await proof(c, { owner, origin, deviceId, purpose: "upgrade", nonce, ts, sig, key, body: payload, now });
   if (bad) return fail("PROOF_FAILED");
   const inst = (await c.query(`SELECT * FROM tv_installations WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, String(installId ?? "")])).rows[0];
   if (!inst || inst.status !== "APPROVED" || !deviceKeyMatches(inst.device_key_hash, normalizeDeviceKey(deviceKey))) return fail("OLD_IDENTITY_INVALID");

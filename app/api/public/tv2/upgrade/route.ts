@@ -11,6 +11,6 @@ export async function POST(request: Request) {
   if (!b) return tv2Json({ ok: false, error: "INVALID" });
   return tv2Run("upgrade", (c) => upgrade(c, {
     owner: tv2Owner(), origin: tv2Origin(), installId: request.headers.get("x-corali-install"), deviceKey: request.headers.get("x-corali-device-key"),
-    spki: b.spki, device: b.device, caps: b.caps, nonce: b.nonce, ts: Number(b.ts), sig: b.sig,
+    payload: b.payload, nonce: b.nonce, ts: Number(b.ts), sig: b.sig,
   }));
 }
