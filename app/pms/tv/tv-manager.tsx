@@ -18,7 +18,7 @@ import { agentState, AVAILABLE_POWER_METHODS, FINAL_STATUSES, POWER_METHODS, APP
 const langNames: Record<TvLanguage, string> = { el: "Ελληνικά", en: "English", fr: "Français", de: "Deutsch", it: "Italiano", es: "Español" };
 const ONLINE_MS = 10 * 60_000;
 
-export function TvManager({ lang, initialSettings, initialScreens, initialPower, places, canEdit }: { places: { google: boolean; today: number; month: number }; lang: PmsLang; initialSettings: TvSettings; initialScreens: TvScreenRow[]; initialPower: { settings: PowerSettings; hasKey: boolean }; canEdit: boolean }) {
+export function TvManager({ lang, initialSettings, initialScreens, initialPower, places, canEdit, pilot = null }: { places: { google: boolean; today: number; month: number }; lang: PmsLang; initialSettings: TvSettings; initialScreens: TvScreenRow[]; initialPower: { settings: PowerSettings; hasKey: boolean }; canEdit: boolean; pilot?: { name: string; fromVersion: number } | null }) {
   const t = pmsT(lang);
   const [settings, setSettings] = useState(initialSettings);
   const [screens, setScreens] = useState(initialScreens);
@@ -150,6 +150,13 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
   async function appUpdate(s: TvScreenRow) {
     if (!window.confirm(t("tv.appUpdateConfirm").replace("{room}", s.room_code).replace("{v}", TV_APP_LATEST.name))) return;
     const d = await call({ action: "appUpdate", roomId: s.room_id });
+    if (d.ok && d.command) { setCommands((c) => ({ ...c, [s.room_id]: d.command })); setMsg(t("tv.cmdQueued").replace("{room}", s.room_code)); }
+    else setMsg(`${t("tv.failed")}${d.error ? ` (${d.error})` : ""}`);
+  }
+  // v207 PILOT (test environment only): 1.21 → 1.22 for this ONE room
+  async function appUpdatePilot(s: TvScreenRow) {
+    if (!pilot || !window.confirm(`ΠΙΛΟΤΙΚΗ ενημέρωση μόνο της TV του ${s.room_code} σε Corali TV ${pilot.name} (περιβάλλον δοκιμών). Η εφαρμογή κλείνει για ~20″ και ξανανοίγει μόνη της· κρατά το δωμάτιό της χωρίς κωδικό. Καμία άλλη TV δεν επηρεάζεται. Συνέχεια;`)) return;
+    const d = await call({ action: "appUpdatePilot", roomId: s.room_id });
     if (d.ok && d.command) { setCommands((c) => ({ ...c, [s.room_id]: d.command })); setMsg(t("tv.cmdQueued").replace("{room}", s.room_code)); }
     else setMsg(`${t("tv.failed")}${d.error ? ` (${d.error})` : ""}`);
   }
@@ -361,6 +368,7 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
                       {s.app_version !== null && s.app_version < TV_APP_LATEST.versionCode && (s.app_version >= APP_UPDATE_APP
                         ? canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdate(s)}>{t("tv.appUpdate").replace("{v}", TV_APP_LATEST.name)}</button></span>
                         : <small className="muted">{t("tv.appUpdateManual").replace("{v}", TV_APP_LATEST.name)}</small>)}
+                      {pilot && canEdit && s.app_version === pilot.fromVersion && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdatePilot(s)}>Πιλοτική ενημέρωση → {pilot.name} (μόνο test)</button></span>}
                       {canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_ON")}>{t("tv.screenOn")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_OFF")}>{t("tv.screenOff")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SHOW_WELCOME")}>{t("tv.showWelcome")}</button></span>}
                       {c && <small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>{t("tv.lastCmd")}: {t(`tv.cmd_${c.command}` as Parameters<typeof t>[0])} ({t(c.source === "auto" ? "tv.cmdAuto" : "tv.cmdManual")}, {at(c.created_at)}) → <b>{t(`tv.cmdStatus_${c.status}` as Parameters<typeof t>[0])}</b>{c.finished_at ? ` ${at(c.finished_at)}` : ""}{c.error ? ` · ${c.error === "TURNED_ON_BY_REMOTE" ? t("tv.err_TURNED_ON_BY_REMOTE") : c.error}` : ""}</small>}
                     </span>

@@ -16,6 +16,7 @@ import { loadPowerSettings, roomPowerStates, savePowerSettings, setRoomPower, sy
 import { validDeviceId } from "../../../../scripts/tv-power-core.mjs";
 import { APP_UPDATE_APP, TV_APP_LATEST, validPowerMethod } from "../../../../scripts/tv-command-core.mjs";
 import { latestCommands, queueCommand } from "@/lib/tv-commands";
+import { pilotAvailable, TV_APP_PILOT } from "@/lib/tv-pilot";
 
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("settings"), settings: z.record(z.string(), z.unknown()) }),
@@ -27,6 +28,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("power"), roomId: z.number().int().positive(), on: z.boolean() }),
   z.object({ action: z.literal("screenCommand"), roomId: z.number().int().positive(), command: z.enum(["SCREEN_ON", "SCREEN_OFF", "SHOW_WELCOME"]) }),
   z.object({ action: z.literal("appUpdate"), roomId: z.number().int().positive() }),
+  z.object({ action: z.literal("appUpdatePilot"), roomId: z.number().int().positive() }),
   z.object({ action: z.literal("powerMethod"), roomId: z.number().int().positive(), method: z.string().refine(validPowerMethod) }),
   z.object({ action: z.literal("screenStatus") }),
   z.object({ action: z.literal("powerStatus") }),
@@ -38,7 +40,7 @@ const input = z.discriminatedUnion("action", [
 export async function GET() {
   const u = await requireApiUser("integrations.read");
   if (u instanceof Response) return u;
-  return Response.json({ ok: true, settings: await loadTvSettings(u.ownerId), screens: await listScreens(u.ownerId), power: await loadPowerSettings(u.ownerId) });
+  return Response.json({ ok: true, settings: await loadTvSettings(u.ownerId), screens: await listScreens(u.ownerId), power: await loadPowerSettings(u.ownerId), pilot: (await pilotAvailable(u.ownerId)) ? { name: TV_APP_PILOT.name, fromVersion: TV_APP_PILOT.fromVersion } : null });
 }
 
 async function handlePOST(request: Request) {
@@ -91,6 +93,16 @@ async function handlePOST(request: Request) {
       if (version === null || version < APP_UPDATE_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
       if (version >= TV_APP_LATEST.versionCode) return Response.json({ ok: false, error: "ALREADY_LATEST" }, { status: 409 });
       const cmd = await queueCommand(u.ownerId, x.roomId, "APP_UPDATE", "manual", u.id, TV_APP_LATEST.versionCode, { ttlMs: 30 * 60_000 });
+      return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });
+    }
+    if (x.action === "appUpdatePilot") {
+      // v207 PILOT: 1.21 → 1.22 for ONE room — owner / admin only, test environment only, signed file present.
+      if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 });
+      if (!(await pilotAvailable(u.ownerId))) return Response.json({ ok: false, error: "PILOT_NOT_AVAILABLE" }, { status: 409 });
+      const v = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId])).rows[0];
+      if (!v) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
+      if (v.app_version === null || Number(v.app_version) !== TV_APP_PILOT.fromVersion) return Response.json({ ok: false, error: "PILOT_ONLY_FROM_1_21" }, { status: 409 });
+      const cmd = await queueCommand(u.ownerId, x.roomId, "APP_UPDATE", "manual", u.id, TV_APP_PILOT.versionCode, { ttlMs: 30 * 60_000 });
       return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });
     }
     if (x.action === "screenStatus") return Response.json({ ok: true, screens: await listScreens(u.ownerId), commands: await latestCommands(u.ownerId) });

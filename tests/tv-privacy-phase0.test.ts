@@ -387,3 +387,21 @@ test("review 3 P2: a NEWER automatic result replaces an earlier manual staff che
   // An approved guest-app removal also clears it, for both executors.
   assert.match(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"), /if \(r\.rowCount\) await db\(\)\.query\(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=\$1 AND id=\$2`/);
 });
+
+test("v207 PILOT: 1.22 only to ONE room by owner / admin, only in a TEST database, only with the pinned signed file — TV_APP_LATEST untouched", () => {
+  const core = readFileSync("scripts/tv-command-core.mjs", "utf8");
+  assert.match(core, /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
+  assert.match(core, /TV_APP_PILOT = \{ versionCode: 23, name: "1\.22", file: "corali-tv-1\.22\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 22 \}/);
+  const pilot = readFileSync("lib/tv-pilot.ts", "utf8");
+  assert.match(pilot, /FROM corali_test_environment WHERE owner_id=\$1/, "only where the test marker exists (never in production)");
+  assert.match(pilot, /digest\("hex"\) === TV_APP_PILOT\.sha256/, "the file must have exactly the pinned hash");
+  assert.match(pilot, /\^\[0-9a-f\]\{64\}\$\/\.test\(TV_APP_PILOT\.sha256\)/, "no hash → no pilot");
+  const route = readFileSync("app/api/pms/tv/route.ts", "utf8");
+  const block = route.slice(route.indexOf(`x.action === "appUpdatePilot"`), route.indexOf(`x.action === "screenStatus"`));
+  assert.match(block, /u\.role !== "owner" && u\.role !== "admin"/);
+  assert.match(block, /pilotAvailable\(u\.ownerId\)/);
+  assert.match(block, /!== TV_APP_PILOT\.fromVersion/, "only a 1.21 TV (its identity moves to 1.22)");
+  assert.match(block, /queueCommand\(u\.ownerId, x\.roomId, "APP_UPDATE"/, "one room");
+  const deliver = readFileSync("lib/tv-commands.ts", "utf8");
+  assert.match(deliver, /cmd\.value === TV_APP_PILOT\.versionCode\) \{\s*if \(!\(await pilotAvailable\(ownerId\)\)\)/, "re-checked at hand-out");
+});

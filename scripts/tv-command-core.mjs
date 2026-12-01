@@ -45,6 +45,13 @@ export const APP_UPDATE_APP = 21;
 export const APP_UPDATE_ACK_MS = 10 * 60_000;
 /** The newest Corali TV build in public/downloads (tests check the hash against the file). */
 export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-pilot.apk", sha256: "b9d385033fe837a561a129952eb69539d74d56cbdc221814c36886e080f4bdae" };
+/**
+ * v207 PILOT (test environment only, owner approval 1/12/2026): Corali TV 1.22 signed with the hotel key, sent from
+ * the PMS to ONE chosen room. It never changes TV_APP_LATEST (no other TV is offered it). sha256 stays empty until the
+ * hotel-signed build exists; then the pilot is offered only where the file is present with exactly this hash and the
+ * database is marked as a Corali TEST environment (lib/tv-pilot.ts).
+ */
+export const TV_APP_PILOT = { versionCode: 23, name: "1.22", file: "corali-tv-1.22.apk", sha256: "", fromVersion: 22 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;

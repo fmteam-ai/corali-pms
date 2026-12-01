@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
-import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { pilotAvailable } from "@/lib/tv-pilot";
+import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, normalizeSoundPolicy, parseCapabilities, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 
@@ -129,7 +130,16 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   }
   const cmd = { id: Number(next.id), command: String(next.command), value: num(next.value), cap: num(next.cap) };
   // v172: the app downloads this file from its own server and installs it only if the SHA-256 matches.
-  return cmd.command === "APP_UPDATE" ? { ...cmd, file: TV_APP_LATEST.file, sha256: TV_APP_LATEST.sha256 } : cmd;
+  if (cmd.command !== "APP_UPDATE") return cmd;
+  // v207 PILOT: the 1.22 build only for a command queued for it AND only while the pilot is available (test DB, file)
+  if (cmd.value === TV_APP_PILOT.versionCode) {
+    if (!(await pilotAvailable(ownerId))) {
+      await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='PILOT_NOT_AVAILABLE',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
+      return null;
+    }
+    return { ...cmd, file: TV_APP_PILOT.file, sha256: TV_APP_PILOT.sha256 };
+  }
+  return { ...cmd, file: TV_APP_LATEST.file, sha256: TV_APP_LATEST.sha256 };
 }
 
 /** Sound policies of all rooms (desired state set in PMS → Corali TV → Ήχος). */
