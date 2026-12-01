@@ -210,6 +210,9 @@ test("NAT-3 (fixed): junk challenge requests from the hotel NAT never starve the
   let limited = 0;
   for (let i = 0; i < 130; i++) if ((await getChallenge(HOTEL_IP, preId(), "register")).body.error === "TOO_MANY") limited++;
   assert.equal(limited, 10);
+  // «upgrade» challenges (any unknown new-key id) share that cap (full review: unlimited rows otherwise)
+  assert.equal((await getChallenge(HOTEL_IP, preId(), "upgrade")).body.error, "TOO_MANY");
+  assert.equal((await getChallenge(OTHER_IP, preId(), "upgrade")).body.ok, true);
   // …which does not touch the session / report traffic of the installed TVs
   for (const { tv: t } of tvs) assert.equal((await httpSession(HOTEL_IP, t)).status, 200);
 });

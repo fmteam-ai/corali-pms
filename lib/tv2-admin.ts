@@ -11,7 +11,7 @@ export async function tv2Overview(ownerId: string) {
   await ensureDefaultProfiles(c, ownerId);
   const now = Date.now();
   const window = await currentWindow(c, ownerId, now);
-  const rows = (await c.query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND (status IN ('PENDING','ACTIVE') OR decided_at>$2) ORDER BY status, created_at DESC LIMIT 100`, [ownerId, now - 30 * 86_400_000])).rows;
+  const rows = (await c.query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND (status IN ('PENDING','ACTIVE') OR decided_at>$2) ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'ACTIVE' THEN 1 ELSE 2 END, created_at DESC LIMIT 500`, [ownerId, now - 30 * 86_400_000])).rows;
   const screens = (await c.query(`SELECT s.id,s.install_id,r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 ORDER BY r.code`, [ownerId])).rows
     .map((s) => ({ screenId: Number(s.id), room: String(s.code), hasTv: Boolean(s.install_id), tvKind: s.install_id ? (String(s.install_id).startsWith("tv2:") ? "1.22" : "1.21") : null }));
   const roomOf = new Map(screens.map((s) => [s.screenId, s.room]));

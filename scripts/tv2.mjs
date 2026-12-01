@@ -133,7 +133,7 @@ export async function register(c, { owner, origin, payload, challengeId, nonce, 
 /** Staff: show the fingerprint on this PENDING TV (only one device at a time). */
 export async function requestIdentify(c, { owner, deviceId, by, now = Date.now() }) {
   const d = await deviceRow(c, owner, deviceId, true);
-  if (!d || d.status !== "PENDING") return fail("NOT_PENDING");
+  if (!d || d.status !== "PENDING" || (d.expires_at && Number(d.expires_at) <= now)) return fail("NOT_PENDING");
   await c.query(`UPDATE tv_devices SET identify_requested_at=NULL,identify_requested_by=NULL WHERE owner_id=$1 AND status='PENDING' AND device_id<>$2`, [owner, deviceId]);
   // a fresh server nonce per request: the fingerprint shown (TV) and compared (PMS) cannot be precomputed or reused
   await c.query(`UPDATE tv_devices SET identify_requested_at=$3,identify_requested_by=$4,identify_nonce=$5,identify_ack_at=NULL,correlation=NULL,correlated_by=NULL,correlated_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, now, String(by), newNonce()]);
@@ -155,7 +155,7 @@ export async function identifyAck(c, { owner, origin, deviceId, nonce, ts, sig, 
 /** Staff: «the fingerprint on the physical TV matches the PMS» — only after the TV's own signed ack. */
 export async function confirmMatch(c, { owner, deviceId, by, now = Date.now() }) {
   const d = await deviceRow(c, owner, deviceId, true);
-  if (!d || d.status !== "PENDING") return fail("NOT_PENDING");
+  if (!d || d.status !== "PENDING" || (d.expires_at && Number(d.expires_at) <= now)) return fail("NOT_PENDING");
   const req = num(d.identify_requested_at), ack = num(d.identify_ack_at);
   if (!req || !ack || ack < req || now - req > IDENTIFY_MS + 5 * 60_000) return fail("NO_IDENTIFY_ACK");
   await c.query(`UPDATE tv_devices SET correlation='VISUAL_MATCH',correlated_by=$3,correlated_at=$4 WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, String(by), now]);
@@ -214,7 +214,7 @@ export async function approve(c, { owner, deviceId, screenId, replace = false, b
   const screen = await screenRow(c, owner, screenId, true);
   if (!screen || Number(screen.active) !== 1) return fail("NO_SCREEN");
   const d = await deviceRow(c, owner, deviceId, true);
-  if (!d || d.status !== "PENDING") return fail("NOT_PENDING");
+  if (!d || d.status !== "PENDING" || (d.expires_at && Number(d.expires_at) <= now)) return fail("NOT_PENDING");
   if (d.correlation !== "VISUAL_MATCH" || !d.correlated_at || now - Number(d.correlated_at) > CORRELATION_VALID_MS) return fail("CORRELATION_REQUIRED");
   if (d.attestation === "INVALID") return fail("ATTESTATION_INVALID");
   if (screen.install_id && !replace) return fail("ROOM_HAS_TV");
