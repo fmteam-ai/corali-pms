@@ -4,14 +4,16 @@
 #   APK as a build test (not installable, not uploaded).
 # • Job «sign» (environment «corali-tv-signing»): waits for the approval of the environment's required reviewer, then
 #   signs with the keystore kept ONLY in that environment's encrypted secrets, refuses any certificate other than the
-#   hotel's (CE:E3:…:DB:81), checks versionCode 22 and uploads corali-tv-1.21.apk + SHA-256 + verification report
+#   hotel's (CE:E3:…:DB:81), checks the manifest's versionCode and uploads corali-tv-<version>.apk + SHA-256 + report
 #   (kept 3 days). The keystore is written to the runner's temp directory (mode 600) and deleted at the end; it is
 #   never printed, committed or sent anywhere else. Nothing is deployed and no TV is updated by this workflow.
 name: Corali TV APK
 
 on:
   push:
-    branches: [claude/hotel-pms-booking-engine-hw69hr]
+    # v207: also the 1.22 development branch (owner approval 1/12/2026: sign 1.22 with the hotel key; the sign job
+    # still waits for the environment reviewer). TV_APP_LATEST is not changed by this workflow.
+    branches: [claude/hotel-pms-booking-engine-hw69hr, claude/v207-tv-zero-touch]
     paths: [android-tv/**, scripts/build-tv-app.sh, .github/workflows/corali-tv-apk.yml]
   workflow_dispatch:
 
@@ -49,7 +51,7 @@ jobs:
           CORALI_TV_UNSIGNED: "1"
         run: |
           ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" \
-          CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-1.21-UNSIGNED-do-not-install.apk" bash scripts/build-tv-app.sh | tee "$RUNNER_TEMP/build.txt"
+          CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-UNSIGNED-do-not-install.apk" bash scripts/build-tv-app.sh | tee "$RUNNER_TEMP/build.txt"
           { echo "### Corali TV unsigned build check"; echo '```'; tail -3 "$RUNNER_TEMP/build.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   sign:
@@ -72,6 +74,11 @@ jobs:
           if [ -z "$KS_B64" ]; then echo "::error::Secret CORALI_TV_KEYSTORE_B64 is not set in the environment corali-tv-signing"; exit 1; fi
           umask 077
           printf '%s' "$KS_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/corali-tv.jks"
+      - name: Version from the manifest
+        run: |
+          v="$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' android-tv/AndroidManifest.xml)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::no versionName"; exit 1; }
+          echo "TV_VER=$v" >> "$GITHUB_ENV"
       - name: Build, sign and verify (refuses any certificate but the hotel's)
         env:
           CORALI_TV_KEYSTORE_PASS: ${{ secrets.CORALI_TV_KEYSTORE_PASS }}
@@ -80,22 +87,22 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" \
-          CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-1.21.apk" bash scripts/build-tv-app.sh
+          CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk" bash scripts/build-tv-app.sh
       - name: Verification report
         run: |
-          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; APK="$RUNNER_TEMP/out/corali-tv-1.21.apk"
+          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; APK="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk"
           {
-            echo "Corali TV 1.21 — signed build verification"
+            echo "Corali TV $TV_VER — signed build verification"
             echo "commit: $GITHUB_SHA  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
             "$BT/aapt2" dump badging "$APK" | head -1
             echo
             "$BT/apksigner" verify --verbose --print-certs "$APK" | grep -E "Verified using|certificate DN|certificate SHA-256"
             echo
-            echo "APK SHA-256:"; (cd "$RUNNER_TEMP/out" && sha256sum corali-tv-1.21.apk)
+            echo "APK SHA-256:"; (cd "$RUNNER_TEMP/out" && sha256sum "corali-tv-$TV_VER.apk")
             echo
             echo "Expected certificate SHA-256: ce:e3:7a:b0:0d:56:3e:52:1b:86:b2:f1:a6:7e:e5:da:41:3e:4e:91:69:a9:19:06:cf:34:9b:b3:53:9b:db:81 (same as 1.20)"
-            echo "Install on TV 113 only, as an UPDATE (never uninstall 1.20 first). Do not publish on /tvapp; TV_APP_LATEST stays 1.20."
+            echo "Pilot only: one TV, as an UPDATE from the PMS (never uninstall first). Not published; TV_APP_LATEST stays 1.20."
           } > "$RUNNER_TEMP/out/VERIFICATION.txt"
           cat "$RUNNER_TEMP/out/VERIFICATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the keystore
@@ -103,10 +110,10 @@ jobs:
         run: rm -f "$RUNNER_TEMP/corali-tv.jks"
       - uses: actions/upload-artifact@v4
         with:
-          name: corali-tv-1.21
+          name: corali-tv-${{ env.TV_VER }}
           path: |
-            ${{ runner.temp }}/out/corali-tv-1.21.apk
-            ${{ runner.temp }}/out/corali-tv-1.21.apk.sha256
+            ${{ runner.temp }}/out/corali-tv-${{ env.TV_VER }}.apk
+            ${{ runner.temp }}/out/corali-tv-${{ env.TV_VER }}.apk.sha256
             ${{ runner.temp }}/out/VERIFICATION.txt
           retention-days: 3
           if-no-files-found: error
