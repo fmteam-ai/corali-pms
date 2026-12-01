@@ -17,7 +17,12 @@ const msg = signedMessage({ owner: OWNER, origin: ORIGIN, deviceId: p.deviceId, 
 check("signed message byte-identical (non-ASCII payload)", p.message === msg);
 check("Keystore ECDSA signature accepted by the PMS", verifySignature(parseSpki(p.spki), msg, p.sig));
 const att = verifyAttestation({ chain: p.chain?.length ? p.chain : null, spkiB64: p.spki, challenge: NONCE });
-check("attestation not INVALID (informational only)", att.result !== "INVALID", `${att.result} / ${att.level} / ${att.detail} / chain ${p.chain?.length ?? 0}`);
+// Attestation grants nothing. An INVALID chain makes the PMS refuse that ONE register; the app then retries without
+// attestation (Tv2Client: ATTESTATION_INVALID → tv2NoAttestation) and the device is recorded as NONE. Only a chain
+// for ANOTHER key is a failure here; anything else is reported as a warning for the evidence report.
+const otherKey = att.result === "INVALID" && /not the device key/.test(att.detail);
+check("attestation chain is for THIS key (result is informational)", !otherKey, `${att.result} / ${att.level} / ${att.detail} / chain ${p.chain?.length ?? 0}`);
+if (att.result === "INVALID") console.log(`WARN  attestation INVALID (${att.detail}): the first register of this device is refused and the app retries without attestation → NONE`);
 const wrongChallenge = p.chain?.length ? verifyAttestation({ chain: p.chain, spkiB64: p.spki, challenge: "other" }).result : "n/a";
 check("attestation bound to the challenge (other challenge → INVALID)", !p.chain?.length || wrongChallenge === "INVALID", wrongChallenge);
 check("visual fingerprint identical", JSON.stringify(p.fp.map(([s, c]) => ({ shape: SHAPES[s], colour: COLOURS[c].key }))) === JSON.stringify(fingerprint(p.spki, "Nonce_123")));
