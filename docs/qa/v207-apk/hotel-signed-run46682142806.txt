@@ -1,3 +1,5 @@
+NOTE: edited copy of the GitHub Actions log of the sign job (run 46682142806, job 142775931786): timestamps and ANSI codes stripped, blank/group lines and the env lines showing masked secrets (***) removed. Hashes and certificate lines are unchanged.
+
 ﻿2026-12-01T15:55:56.5850777Z Current runner version: '2.338.2'
 Hosted Compute Agent
 Version: 20261111.635

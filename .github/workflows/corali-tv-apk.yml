@@ -11,9 +11,9 @@ name: Corali TV APK
 
 on:
   push:
-    # v207: also the 1.22 development branch (owner approval 1/12/2026: sign 1.22 with the hotel key; the sign job
-    # still waits for the environment reviewer). TV_APP_LATEST is not changed by this workflow.
-    branches: [claude/hotel-pms-booking-engine-hw69hr, claude/v207-tv-zero-touch]
+    # v207: the 1.22 pilot build was signed once from claude/v207-tv-zero-touch (run 46682142806, owner approval
+    # 1/12/2026); that branch is no longer a trigger, so no later push of it can queue a signing job.
+    branches: [claude/hotel-pms-booking-engine-hw69hr]
     paths: [android-tv/**, scripts/build-tv-app.sh, .github/workflows/corali-tv-apk.yml]
   workflow_dispatch:
 
