@@ -115,9 +115,10 @@ final class Tv2Client {
         Answer a = call("POST", server + "/api/public/tv2/register", new JSONObject().put("payload", payload).put("challengeId", pre).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), null, null);
         if ("ATTESTATION_INVALID".equals(a.error())) prefs.setTv2NoAttestation(true);
         if (!a.ok()) {
-            // a closed or unusable key is never sent again: the next attempt makes a new one
+            // A definite refusal (4xx: no install window, window full, proof failed, device closed, …) stored nothing:
+            // the next attempt makes a new key WITH attestation. Only a lost answer (exception, 5xx) keeps the key.
             String e = a.error();
-            if ("DEVICE_CLOSED".equals(e) || "INVALID_KEY".equals(e) || "ATTESTATION_INVALID".equals(e)) prefs.setTv2RegPending("");
+            if (a.status >= 400 && a.status < 500) prefs.setTv2RegPending("");
             return e.isEmpty() ? "HTTP_" + a.status : e;
         }
         prefs.setTv2RegPending("");

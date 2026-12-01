@@ -750,7 +750,11 @@ public class WakeService extends Service {
                 Log.w(TAG, "check → HTTP " + code);
                 // 1.22: the room's screen link was renewed in the PMS («νέος σύνδεσμος»): the stored token is gone.
                 // Dropping the tv2 session makes the next renewal fetch the room's current link at once.
-                if (code == 404 && !prefs.tv2DeviceId().isEmpty()) prefs.setTv2Session("", 0);
+                if (code == 404 && !prefs.tv2DeviceId().isEmpty()) {
+                    prefs.setTv2Session("", 0);
+                    // renew now (also in standby, not only on the next onResume); maintain() is throttled
+                    DeviceSession.ensure(this, false);
+                }
                 return null;
             }
             InputStream in = http.getInputStream();

@@ -110,11 +110,11 @@ final class Prefs {
     /** 1.22: the 1.21 identity cannot be upgraded (not approved / released): register as a new TV instead. */
     boolean tv2UpgradeFailed() { return p.getBoolean("tv2_upgrade_failed", false); }
     void setTv2UpgradeFailed(boolean v) { p.edit().putBoolean("tv2_upgrade_failed", v).commit(); }
-    /** 1.22: send no attestation (the TV's attestation failed or the PMS refused it — attestation grants nothing anyway). */
     /** A register whose answer may have been lost: the key's device id + hotel id, reused (not a new key) on the retry. */
     String tv2RegPending() { return p.getString("tv2_reg_pending", ""); }
     void setTv2RegPending(String id) { p.edit().putString("tv2_reg_pending", id).commit(); }
 
+    /** 1.22: send no attestation (the TV's attestation failed or the PMS refused it — attestation grants nothing anyway). */
     boolean tv2NoAttestation() { return p.getBoolean("tv2_no_attestation", false); }
     void setTv2NoAttestation(boolean v) { p.edit().putBoolean("tv2_no_attestation", v).commit(); }
     /** 1.22: what was last reported (hash of model / firmware / capabilities) — a change is reported at once. */
