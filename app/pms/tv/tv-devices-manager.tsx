@@ -1,0 +1,155 @@
+"use client";
+// v207: PMS → Corali TV → «Τηλεοράσεις (Corali TV 1.22)» — install window, TVs waiting (identify → fingerprint on the
+// TV and here → «Ταιριάζει» → room → «Καταχώριση»), installed TVs (move / replace / disconnect), model profiles and
+// their per-firmware capability evidence (a PASS counts only after a second admin approves it). Nothing here changes a TV.
+import { useCallback, useEffect, useState } from "react";
+import { Fold } from "./fold";
+
+type Cap = { name: string; critical: boolean; state: string; mechanism: string | null; reason: string };
+type Fp = { shape: string; colour: string; hex: string; el: string };
+type Device = {
+  deviceId: string; status: string; room: string | null; screenId: number | null; model: string; firmware: string; android: string; app: number | null;
+  attestation: string; keySecurity: string; ip: string; createdAt: number; lastSeenAt: number; profile: string | null; caps: Cap[]; fingerprint: Fp[] | null;
+  identifyRequestedAt: number | null; identifyAckAt: number | null; correlation: string | null; correlatedAt: number | null; maybeReinstallOf: string[];
+  events: { kind: string; at: number; who: string | null; detail: string }[];
+};
+type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null };
+type Profile = { id: number; label: string; match: string; evidence: Evidence[] };
+type Data = { window: { expiresAt: number; maxDevices: number; registered: number } | null; screens: { screenId: number; room: string; hasTv: boolean; tvKind: string | null }[]; devices: Device[]; profiles: Profile[]; capabilities: { name: string; mechanisms: string[] }[] };
+
+const T = {
+  title: "Τηλεοράσεις (Corali TV 1.22)",
+  help: "Η TV κατεβάζει την εφαρμογή από τον κοινό σύνδεσμο του ξενοδοχείου και δηλώνεται μόνη της — μόνο όσο είναι ανοιχτό ένα παράθυρο εγκατάστασης. Καμία πληκτρολόγηση στην TV, κανένας κωδικός στην οθόνη του πελάτη. Η καταχώριση σε δωμάτιο γίνεται μόνο εδώ, αφού επιβεβαιώσετε μπροστά στην ίδια την TV ότι τα σύμβολα ταιριάζουν.",
+  window: "Παράθυρο εγκατάστασης", windowOpen: "Ανοιχτό έως {t} · {n}/{m} TV", windowClosed: "Κλειστό — καμία νέα TV δεν μπορεί να δηλωθεί", open: "Νέα εγκατάσταση TV", close: "Κλείσιμο", minutes: "λεπτά", devices: "TV",
+  pending: "Νέες TV σε αναμονή", none: "Καμία", identify: "Αναγνώριση", identifyHelp: "Πατήστε «Αναγνώριση»: η TV δείχνει για 60″ τα σύμβολα. Αν είναι ίδια με αυτά εδώ, πατήστε «Ταιριάζει».",
+  waitingAck: "περιμένει την TV…", match: "Ταιριάζει", matched: "✓ επιβεβαιώθηκε μπροστά στην TV", room: "Δωμάτιο", register: "Καταχώριση", reject: "Απόρριψη",
+  replaceQ: "Το δωμάτιο {r} έχει ήδη TV. Να αντικατασταθεί; Η παλιά δεν θα έχει πλέον πρόσβαση.", reinstall: "πιθανή επανεγκατάσταση της TV του δωματίου",
+  installed: "Εγκατεστημένες TV", move: "Αλλαγή δωματίου", replace: "Αντικατάσταση", disconnect: "Αποσύνδεση", disconnectQ: "Η TV {d} αποσυνδέεται οριστικά: χάνει αμέσως κάθε πρόσβαση στο δωμάτιο {r}. Συνέχεια;",
+  seen: "τελευταία επαφή", attestation: "Πιστοποίηση υλικού", caps: "Δυνατότητες", history: "Ιστορικό", profiles: "Προφίλ μοντέλων (αποδεικτικά ανά firmware)",
+  record: "Καταγραφή αποτελέσματος δοκιμής", approve: "Έγκριση (δεύτερος admin)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
+  failed: "Δεν έγινε", unknownModel: "άγνωστο μοντέλο — ασφαλείς προεπιλογές",
+  s_SUPPORTED_VERIFIED: "✓ Επαληθευμένη", s_SUPPORTED_UNVERIFIED: "Ανεπιβεβαίωτη", s_UNSUPPORTED: "Δεν υποστηρίζεται", s_NEEDS_STAFF: "Χειροκίνητα (προσωπικό)",
+  a_HARDWARE_VERIFIED: "✓ υλικό (Google)", a_SOFTWARE: "λογισμικό", a_NONE: "δεν παρέχεται", a_INVALID: "⚠ άκυρη",
+  c_volume_control: "Ήχος", c_settings_lock: "Κλείδωμα ρυθμίσεων", c_standby: "Standby", c_wake: "Αφύπνιση", c_power_control: "Ρεύμα", c_privacy_cleanup: "Καθαρισμός στο check-out", c_app_update: "Ενημέρωση εφαρμογής",
+} as Record<string, string>;
+const at = (ms: number | null) => (ms ? new Date(ms).toLocaleString("el-GR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }) : "—");
+
+function Fingerprint({ fp }: { fp: Fp[] }) {
+  return <div className="tv2Fp" aria-label={fp.map((f) => `${f.shape} ${f.el}`).join(", ")}>{fp.map((f, i) => <span key={i} style={{ color: f.hex }} title={f.el}>{f.shape}</span>)}</div>;
+}
+
+export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
+  const [data, setData] = useState<Data | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [room, setRoom] = useState<Record<string, number>>({});
+  const [win, setWin] = useState({ minutes: 30, maxDevices: 2 });
+  const load = useCallback(async () => { try { const d = await (await fetch("/api/pms/tv-devices", { cache: "no-store" })).json(); if (d.ok) setData(d); } catch { /* next tick */ } }, []);
+  useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 5000); return () => window.clearInterval(id); }, [load]);
+  async function post(url: string, body: unknown) {
+    setBusy(true); setMsg("");
+    try {
+      const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
+      if (d.ok) setData(d); else setMsg(`${T.failed}${d.error ? ` (${d.error})` : ""}`);
+      return d;
+    } finally { setBusy(false); }
+  }
+  if (!data) return null;
+  const pending = data.devices.filter((d) => d.status === "PENDING");
+  const installed = data.devices.filter((d) => d.status === "ACTIVE");
+  const capLabel = (n: string) => T[`c_${n}`] ?? n;
+  return (
+    <Fold card title={T.title} anchor="tv-devices" count={pending.length || undefined}>
+      <small className="muted">{T.help}</small>
+      {msg && <p className="debit">{msg}</p>}
+      <h3>{T.window}</h3>
+      {data.window ? <p className="credit">{T.windowOpen.replace("{t}", at(data.window.expiresAt)).replace("{n}", String(data.window.registered)).replace("{m}", String(data.window.maxDevices))}
+        {canAdmin && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "close_window" })}>{T.close}</button></>}</p>
+        : <p className="muted">{T.windowClosed}</p>}
+      {canAdmin && !data.window && <p className="inline">
+        <input type="number" min={5} max={120} value={win.minutes} onChange={(e) => setWin({ ...win, minutes: Number(e.target.value) })} style={{ width: "5em" }} aria-label={T.minutes} /> {T.minutes}{" "}
+        <input type="number" min={1} max={10} value={win.maxDevices} onChange={(e) => setWin({ ...win, maxDevices: Number(e.target.value) })} style={{ width: "4em" }} aria-label={T.devices} /> {T.devices}{" "}
+        <button type="button" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "open_window", ...win })}>{T.open}</button></p>}
+
+      <h3>{T.pending}</h3>
+      {pending.length === 0 ? <p className="muted">{T.none}</p> : <small className="muted">{T.identifyHelp}</small>}
+      {pending.map((d) => {
+        const target = room[d.deviceId];
+        const tgt = data.screens.find((s) => s.screenId === target);
+        return (
+          <div key={d.deviceId} className="tv2Card">
+            <b>{d.model}</b> <small className="muted">· {d.firmware} · Android {d.android} · v{d.app ?? "?"} · {d.ip} · {at(d.createdAt)}</small><br />
+            <small>{T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation}{d.profile ? ` · ${d.profile}` : ` · ${T.unknownModel}`}</small>
+            {d.maybeReinstallOf.length > 0 && <><br /><small className="debit">⚠ {T.reinstall}: {d.maybeReinstallOf.join(", ")}</small></>}
+            {d.fingerprint && <Fingerprint fp={d.fingerprint} />}
+            {canAdmin && <div className="inline">
+              <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "identify", deviceId: d.deviceId })}>{T.identify}</button>{" "}
+              {d.identifyRequestedAt && !d.identifyAckAt && <small className="muted">{T.waitingAck}</small>}
+              {d.identifyAckAt && d.correlation !== "VISUAL_MATCH" && <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "confirm_match", deviceId: d.deviceId })}>{T.match}</button>}
+              {d.correlation === "VISUAL_MATCH" && <>
+                <small className="credit">{T.matched}</small>{" "}
+                <select value={target ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>
+                  <option value="">{T.room}…</option>{data.screens.map((s) => <option key={s.screenId} value={s.screenId}>{s.room}{s.hasTv ? ` (TV ${s.tvKind})` : ""}</option>)}
+                </select>{" "}
+                <button type="button" disabled={busy || !target} onClick={() => {
+                  if (tgt?.hasTv && !window.confirm(T.replaceQ.replace("{r}", tgt.room))) return;
+                  void post("/api/pms/tv-devices", { action: "approve", deviceId: d.deviceId, screenId: target, replace: Boolean(tgt?.hasTv) });
+                }}>{T.register}</button>
+              </>}{" "}
+              <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "reject", deviceId: d.deviceId })}>{T.reject}</button>
+            </div>}
+          </div>
+        );
+      })}
+
+      <h3>{T.installed}</h3>
+      {installed.length === 0 && <p className="muted">{T.none}</p>}
+      {installed.map((d) => (
+        <Fold key={d.deviceId} title={`${d.room ?? "?"} · ${d.model}`}>
+          <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
+          <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
+            <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small></td></tr>)}</tbody>
+          </table></div>
+          {canAdmin && <p className="inline">
+            <select value={room[d.deviceId] ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>
+              <option value="">{T.room}…</option>{data.screens.filter((s) => !s.hasTv).map((s) => <option key={s.screenId} value={s.screenId}>{s.room}</option>)}
+            </select>{" "}
+            <button type="button" className="secondaryButton" disabled={busy || !room[d.deviceId]} onClick={() => void post("/api/pms/tv-devices", { action: "move", deviceId: d.deviceId, screenId: room[d.deviceId] })}>{T.move}</button>{" "}
+            <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.disconnectQ.replace("{d}", d.model).replace("{r}", d.room ?? "?"))) void post("/api/pms/tv-devices", { action: "revoke", deviceId: d.deviceId }); }}>{T.disconnect}</button>
+          </p>}
+          <Fold title={T.history}><ul>{d.events.map((e, i) => <li key={i}><small>{at(e.at)} · {e.kind}{e.who ? ` · ${e.who}` : ""}</small></li>)}</ul></Fold>
+        </Fold>
+      ))}
+
+      <Fold title={T.profiles} count={data.profiles.length}>
+        {data.profiles.map((p) => <ProfileBox key={p.id} p={p} caps={data.capabilities} canAdmin={canAdmin} busy={busy} post={post} capLabel={capLabel} />)}
+      </Fold>
+    </Fold>
+  );
+}
+
+function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; caps: { name: string; mechanisms: string[] }[]; canAdmin: boolean; busy: boolean; post: (u: string, b: unknown) => Promise<unknown>; capLabel: (n: string) => string }) {
+  const [f, setF] = useState({ capability: caps[0]?.name ?? "", mechanism: caps[0]?.mechanisms[0] ?? "", buildFingerprint: "", result: "PASS", method: "" });
+  const mechs = caps.find((c) => c.name === f.capability)?.mechanisms ?? [];
+  return (
+    <div className="tv2Card">
+      <b>{p.label}</b> <small className="muted">({p.match})</small>
+      {p.evidence.length === 0 ? <p className="muted"><small>Καμία απόδειξη — όλες οι δυνατότητες ανενεργές.</small></p> : (
+        <div className="tableWrap"><table><tbody>{p.evidence.map((e) => (
+          <tr key={e.id}><td>{capLabel(e.capability)} · {e.mechanism}</td><td><small>{e.firmware}</small></td><td className={e.result === "PASS" ? "credit" : "debit"}>{e.result}</td>
+            <td><small>{e.method} · {e.by} · {at(e.at)}{e.approvedAt ? ` · ✓ ${e.approvedBy ?? ""} ${at(e.approvedAt)}` : ""}</small>
+              {canAdmin && e.result === "PASS" && !e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "approve_evidence", id: e.id })}>{T.approve}</button></>}
+              {canAdmin && e.result === "PASS" && e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "revoke_capability", profileId: p.id, capability: e.capability, mechanism: e.mechanism, buildFingerprint: e.firmware })}>{T.revokeCap}</button></>}</td></tr>
+        ))}</tbody></table></div>
+      )}
+      {canAdmin && <details><summary><small>{T.record}</small></summary><div className="inline">
+        <select value={f.capability} onChange={(e) => setF({ ...f, capability: e.target.value, mechanism: caps.find((c) => c.name === e.target.value)?.mechanisms[0] ?? "" })}>{caps.map((c) => <option key={c.name} value={c.name}>{capLabel(c.name)}</option>)}</select>{" "}
+        <select value={f.mechanism} onChange={(e) => setF({ ...f, mechanism: e.target.value })}>{mechs.map((m) => <option key={m} value={m}>{m}</option>)}</select>{" "}
+        <input placeholder={T.firmware} value={f.buildFingerprint} onChange={(e) => setF({ ...f, buildFingerprint: e.target.value })} />{" "}
+        <select value={f.result} onChange={(e) => setF({ ...f, result: e.target.value })} aria-label={T.result}><option>PASS</option><option>FAIL</option></select>{" "}
+        <input placeholder={T.method} value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })} />{" "}
+        <button type="button" disabled={busy || !f.buildFingerprint || f.method.length < 3} onClick={() => void post("/api/pms/tv-profiles", { action: "record_evidence", profileId: p.id, ...f })}>{T.record}</button>
+      </div></details>}
+    </div>
+  );
+}

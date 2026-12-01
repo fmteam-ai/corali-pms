@@ -965,3 +965,7 @@ details.tvFold.tvFoldCard.hubCard{padding:0;gap:0;margin:12px 0}.tvFold.tvFoldCa
    column instead of running past the table's right edge. */
 .tableWrap td.wrapCell{max-width:300px;white-space:normal;overflow-wrap:anywhere}
 .tableWrap td.wrapCell small{display:inline;white-space:normal}
+
+/* v207: Corali TV 1.22 devices */
+.tv2Card{border:1px solid var(--line,#e2e8f0);border-radius:10px;padding:10px 12px;margin:8px 0}
+.tv2Fp{display:flex;gap:18px;font-size:42px;line-height:1;margin:10px 0;padding:10px 14px;background:#0f2f37;border-radius:10px;width:max-content}
