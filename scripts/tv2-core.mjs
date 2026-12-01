@@ -33,7 +33,7 @@ export const CAPABILITIES = {
   wake: { critical: true, mechanisms: ["wakelock", "ir"] },
   power_control: { critical: true, mechanisms: ["ir", "plug"] },
   privacy_cleanup: { critical: true, mechanisms: ["self_adb", "gateway"] },
-  app_update: { critical: true, mechanisms: ["package_installer"] },
+  app_update: { critical: true, mechanisms: ["self_adb", "package_installer"] },
 };
 export const CAPABILITY_NAMES = Object.keys(CAPABILITIES);
 export const STATES = ["SUPPORTED_VERIFIED", "SUPPORTED_UNVERIFIED", "UNSUPPORTED", "NEEDS_STAFF"];

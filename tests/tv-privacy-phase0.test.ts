@@ -403,5 +403,7 @@ test("v207 PILOT: 1.22 only to ONE room by owner / admin, only in a TEST databas
   assert.match(block, /!== TV_APP_PILOT\.fromVersion/, "only a 1.21 TV (its identity moves to 1.22)");
   assert.match(block, /queueCommand\(u\.ownerId, x\.roomId, "APP_UPDATE"/, "one room");
   const deliver = readFileSync("lib/tv-commands.ts", "utf8");
-  assert.match(deliver, /cmd\.value === TV_APP_PILOT\.versionCode\) \{\s*if \(!\(await pilotAvailable\(ownerId\)\)\)/, "re-checked at hand-out");
+  assert.match(deliver, /cmd\.value === TV_APP_PILOT\.versionCode\) \{[\s\S]{0,300}if \(!\(await pilotAvailable\(ownerId\)\) \|\| app === null[\s\S]{0,120}!== TV_APP_PILOT\.fromVersion\)/, "re-checked at hand-out: test DB, file, and the TV still on 1.21");
+  assert.match(block, /pilotRoomTaken\(u\.ownerId, x\.roomId\)/, "one room only");
+  assert.match(pilot, /to_regclass\('public\.corali_test_environment'\)/, "no error in the production database log");
 });

@@ -16,7 +16,7 @@ import { loadPowerSettings, roomPowerStates, savePowerSettings, setRoomPower, sy
 import { validDeviceId } from "../../../../scripts/tv-power-core.mjs";
 import { APP_UPDATE_APP, TV_APP_LATEST, validPowerMethod } from "../../../../scripts/tv-command-core.mjs";
 import { latestCommands, queueCommand } from "@/lib/tv-commands";
-import { pilotAvailable, TV_APP_PILOT } from "@/lib/tv-pilot";
+import { pilotAvailable, pilotRoomTaken, TV_APP_PILOT } from "@/lib/tv-pilot";
 
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("settings"), settings: z.record(z.string(), z.unknown()) }),
@@ -102,6 +102,8 @@ async function handlePOST(request: Request) {
       const v = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId])).rows[0];
       if (!v) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
       if (v.app_version === null || Number(v.app_version) !== TV_APP_PILOT.fromVersion) return Response.json({ ok: false, error: "PILOT_ONLY_FROM_1_21" }, { status: 409 });
+      const taken = await pilotRoomTaken(u.ownerId, x.roomId);
+      if (taken) return Response.json({ ok: false, error: `PILOT_ALREADY_IN_${taken}` }, { status: 409 });
       const cmd = await queueCommand(u.ownerId, x.roomId, "APP_UPDATE", "manual", u.id, TV_APP_PILOT.versionCode, { ttlMs: 30 * 60_000 });
       return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });
     }

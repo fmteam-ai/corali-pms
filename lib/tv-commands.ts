@@ -133,7 +133,8 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   if (cmd.command !== "APP_UPDATE") return cmd;
   // v207 PILOT: the 1.22 build only for a command queued for it AND only while the pilot is available (test DB, file)
   if (cmd.value === TV_APP_PILOT.versionCode) {
-    if (!(await pilotAvailable(ownerId))) {
+    const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0]?.app_version;
+    if (!(await pilotAvailable(ownerId)) || app === null || app === undefined || Number(app) !== TV_APP_PILOT.fromVersion) {
       await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='PILOT_NOT_AVAILABLE',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
       return null;
     }
