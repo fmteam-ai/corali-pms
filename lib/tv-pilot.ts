@@ -1,4 +1,4 @@
-// v207 PILOT: Corali TV 1.22 to ONE room, test environment only (owner approval 1/12/2026). See TV_APP_PILOT.
+// v207 PILOT: Corali TV 1.23 to ONE room, test environment only (owner approval 1/12/2026). See TV_APP_PILOT.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { TV_APP_PILOT } from "../scripts/tv-command-core.mjs";
 
 let fileOk: { at: number; ok: boolean } | null = null;
-/** The signed 1.22 file is in public/downloads with exactly the pinned SHA-256 (checked at most every 5 minutes). */
+/** The signed pilot file is in public/downloads with exactly the pinned SHA-256 (checked at most every 5 minutes). */
 async function pilotFileOk(): Promise<boolean> {
   if (!/^[0-9a-f]{64}$/.test(TV_APP_PILOT.sha256)) return false;
   if (fileOk && Date.now() - fileOk.at < 5 * 60_000) return fileOk.ok;
@@ -23,13 +23,13 @@ async function isTestEnvironment(ownerId: string): Promise<boolean> {
     return Boolean((await db().query(`SELECT 1 FROM public.corali_test_environment WHERE owner_id=$1`, [ownerId])).rowCount);
   } catch { return false; }
 }
-/** May the 1.22 pilot be offered / delivered here? */
+/** May the pilot be offered / delivered here? */
 export async function pilotAvailable(ownerId: string): Promise<boolean> {
   return (await isTestEnvironment(ownerId)) && (await pilotFileOk());
 }
 export { TV_APP_PILOT };
 
-/** The pilot is for ONE room: another room already has a waiting / delivered / successful 1.22 pilot command. */
+/** The pilot is for ONE room: another room already has a waiting / delivered / successful pilot command. */
 export async function pilotRoomTaken(ownerId: string, roomId: number, includePending = true): Promise<string | null> {
   // at hand-out (includePending=false): two rooms queued at the same moment → the first one delivered wins
   const statuses = includePending ? ["PENDING", "DELIVERED", "EXECUTED", "UNVERIFIED"] : ["DELIVERED", "EXECUTED", "UNVERIFIED"];

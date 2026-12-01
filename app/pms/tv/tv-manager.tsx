@@ -153,7 +153,7 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
     if (d.ok && d.command) { setCommands((c) => ({ ...c, [s.room_id]: d.command })); setMsg(t("tv.cmdQueued").replace("{room}", s.room_code)); }
     else setMsg(`${t("tv.failed")}${d.error ? ` (${d.error})` : ""}`);
   }
-  // v207 PILOT (test environment only): 1.21 → 1.22 for this ONE room
+  // v207 PILOT (test environment only): 1.21 → 1.23 (pilot) for this ONE room
   async function appUpdatePilot(s: TvScreenRow) {
     if (!pilot || !window.confirm(`ΠΙΛΟΤΙΚΗ ενημέρωση μόνο της TV του ${s.room_code} σε Corali TV ${pilot.name} (περιβάλλον δοκιμών). Η εφαρμογή κλείνει για ~20″ και ξανανοίγει μόνη της· κρατά το δωμάτιό της χωρίς κωδικό. Καμία άλλη TV δεν επηρεάζεται. Συνέχεια;`)) return;
     const d = await call({ action: "appUpdatePilot", roomId: s.room_id });

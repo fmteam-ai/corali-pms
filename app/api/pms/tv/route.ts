@@ -96,7 +96,7 @@ async function handlePOST(request: Request) {
       return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });
     }
     if (x.action === "appUpdatePilot") {
-      // v207 PILOT: 1.21 → 1.22 for ONE room — owner / admin only, test environment only, signed file present.
+      // v207 PILOT: 1.21 → 1.23 for ONE room — owner / admin only, test environment only, signed file present.
       if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 });
       if (!(await pilotAvailable(u.ownerId))) return Response.json({ ok: false, error: "PILOT_NOT_AVAILABLE" }, { status: 409 });
       const v = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId])).rows[0];
