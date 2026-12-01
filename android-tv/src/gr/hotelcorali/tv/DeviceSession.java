@@ -46,6 +46,8 @@ final class DeviceSession {
      */
     static boolean ensure(Context c, boolean force) {
         Prefs prefs = new Prefs(c);
+        // 1.22: a registered TV renews its own v207 session (and reports its model / firmware / capabilities).
+        if (!prefs.tv2DeviceId().isEmpty()) return Tv2Bootstrap.maintain(c);
         if (!prefs.configured() || prefs.bindingVersion() < 1) return false;
         long now = System.currentTimeMillis();
         // The cookie itself must still be in the WebView (it can be lost: WebView update / reset, power loss before

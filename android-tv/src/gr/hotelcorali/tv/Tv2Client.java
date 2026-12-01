@@ -1,0 +1,167 @@
+package gr.hotelcorali.tv;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
+import android.webkit.CookieManager;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.SecureRandom;
+
+/**
+ * Corali TV 1.22 (PMS v207): zero-touch registration and the device session. Nothing is typed on the TV and no code
+ * is shown to the guest: the TV registers itself while staff have an install window open in the PMS, waits (logo
+ * only), shows its fingerprint only when the PMS asks (installation, no guest), and gets its room when staff confirm
+ * the fingerprint and register it in the PMS.
+ */
+final class Tv2Client {
+    static final String COOKIE = "corali_tv2";
+    private Tv2Client() {}
+
+    static final class Answer { int status; JSONObject body; Answer(int s, JSONObject b) { status = s; body = b; } String error() { return body.optString("error"); } boolean ok() { return body.optBoolean("ok"); } }
+
+    private static Answer call(String method, String url, String json, String authorizeInstall, String authorizeKey) throws Exception {
+        HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            http.setConnectTimeout(15_000);
+            http.setReadTimeout(15_000);
+            http.setRequestMethod(method);
+            if (authorizeInstall != null) { http.setRequestProperty("X-Corali-Install", authorizeInstall); http.setRequestProperty("X-Corali-Device-Key", authorizeKey); }
+            if (json != null) {
+                http.setDoOutput(true);
+                http.setRequestProperty("Content-Type", "application/json");
+                OutputStream out = http.getOutputStream();
+                out.write(json.getBytes("UTF-8"));
+                out.close();
+            }
+            int code = http.getResponseCode();
+            InputStream in = code >= 400 ? http.getErrorStream() : http.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            if (in != null) { byte[] chunk = new byte[2048]; for (int n; (n = in.read(chunk)) > 0 && buf.size() < 65536; ) buf.write(chunk, 0, n); }
+            JSONObject body;
+            try { body = new JSONObject(buf.toString("UTF-8")); } catch (Exception e) { body = new JSONObject().put("ok", false).put("error", "HTTP_" + code); }
+            return new Answer(code, body);
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    /** A challenge for (id, purpose): { nonce, owner } or null. */
+    private static JSONObject challenge(String server, String id, String purpose) throws Exception {
+        Answer a = call("GET", server + "/api/public/tv2/challenge?device=" + Uri.encode(id) + "&purpose=" + Uri.encode(purpose), null, null, null);
+        return a.ok() ? a.body : null;
+    }
+
+    static String randomId() {
+        byte[] b = new byte[16];
+        new SecureRandom().nextBytes(b);
+        return Tv2Identity.base32(b).substring(0, 20);
+    }
+
+    /** What the TV says about itself (a claim — the PMS enables nothing from it without verified evidence). */
+    static JSONObject device(Context c) throws Exception {
+        return new JSONObject()
+                .put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL).put("deviceName", Build.DEVICE)
+                .put("androidRelease", Build.VERSION.RELEASE).put("sdkInt", Build.VERSION.SDK_INT).put("buildFingerprint", Build.FINGERPRINT)
+                .put("appVersion", WakeService.VERSION_CODE).put("keySecurity", Tv2Identity.keySecurity());
+    }
+    /** The mechanisms this app has and whether Android granted what they need (a claim, see above). */
+    static JSONObject caps(Context c) throws Exception {
+        JSONObject x = new JSONObject();
+        x.put("volume_control", new JSONObject().put("mechanisms", new org.json.JSONArray().put("audiomanager")).put("permission", true));
+        x.put("standby", new JSONObject().put("mechanisms", new org.json.JSONArray().put("device_admin").put("black_screen")).put("permission", ScreenAdmin.active(c)));
+        x.put("wake", new JSONObject().put("mechanisms", new org.json.JSONArray().put("wakelock")).put("permission", Prefs.canAutoStart(c)));
+        x.put("settings_lock", new JSONObject().put("mechanisms", new org.json.JSONArray().put("menulock")).put("permission", true));
+        x.put("privacy_cleanup", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb")).put("permission", true));
+        x.put("app_update", new JSONObject().put("mechanisms", new org.json.JSONArray().put("package_installer"))
+                .put("permission", Build.VERSION.SDK_INT < 26 || c.getPackageManager().canRequestPackageInstalls()));
+        return x;
+    }
+
+    /** Register (a new Keystore key bound to the register challenge). Returns the PMS error code, or "" when accepted. */
+    static String register(Context c, Prefs prefs) throws Exception {
+        String server = prefs.server();
+        String pre = randomId();
+        JSONObject ch = challenge(server, pre, "register");
+        if (ch == null) return "NO_CHALLENGE";
+        String nonce = ch.getString("nonce"), owner = ch.getString("owner");
+        Tv2Identity.create(nonce.getBytes("UTF-8"));
+        String spki = Tv2Identity.spki(), id = Tv2Identity.deviceId(spki);
+        org.json.JSONArray chain = Tv2Identity.attestationChain();
+        String payload = new JSONObject().put("spki", spki).put("device", device(c)).put("caps", caps(c)).put("attestation", chain.length() > 0 ? chain : JSONObject.NULL).toString();
+        long ts = System.currentTimeMillis();
+        String sig = Tv2Identity.sign(Tv2Identity.message(owner, server, id, "register", nonce, ts, payload));
+        Answer a = call("POST", server + "/api/public/tv2/register", new JSONObject().put("payload", payload).put("challengeId", pre).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), null, null);
+        if (!a.ok()) return a.error().isEmpty() ? "HTTP_" + a.status : a.error();
+        prefs.setTv2(id, owner);
+        return "";
+    }
+
+    private static Answer signed(Context c, Prefs prefs, String path, String purpose, String payload) throws Exception {
+        String server = prefs.server(), id = prefs.tv2DeviceId();
+        JSONObject ch = challenge(server, id, purpose);
+        if (ch == null) return new Answer(0, new JSONObject().put("ok", false).put("error", "NO_CHALLENGE"));
+        String nonce = ch.getString("nonce");
+        long ts = System.currentTimeMillis();
+        String sig = Tv2Identity.sign(Tv2Identity.message(prefs.tv2Owner(), server, id, purpose, nonce, ts, payload));
+        JSONObject body = new JSONObject().put("deviceId", id).put("nonce", nonce).put("ts", ts).put("sig", sig);
+        if (payload != null) body.put("payload", payload);
+        return call("POST", server + path, body.toString(), null, null);
+    }
+
+    /**
+     * The session: ACTIVE → stored, put into the WebView (HttpOnly cookie) and used on native requests; the room's
+     * screen link is saved. PENDING → "PENDING" or "IDENTIFY" (show the fingerprint now). Other answers: the error code.
+     */
+    static String session(Context c, Prefs prefs) throws Exception {
+        Answer a = signed(c, prefs, "/api/public/tv2/session", "session", null);
+        if (!a.ok()) return "PENDING".equals(a.error()) ? (a.body.optBoolean("identify") ? "IDENTIFY" : "PENDING") : a.error();
+        String session = a.body.getString("session");
+        if (!session.matches("[0-9a-f]{64}")) return "INVALID";
+        long until = a.body.getLong("expiresAt");
+        String server = prefs.server();
+        prefs.setTv2Session(session, until);
+        prefs.saveScreen(server + "/tv/" + Uri.encode(a.body.getString("screenToken")), a.body.optString("room"), server);
+        prefs.setBinding(a.body.optLong("bindingVersion", -1), a.body.optLong("screenId", 0), "VERIFIED");
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        long maxAge = Math.max(60, (until - System.currentTimeMillis()) / 1000);
+        cm.setCookie(server, COOKIE + "=" + session + "; Path=/; Max-Age=" + maxAge + "; Secure; HttpOnly; SameSite=Strict");
+        cm.flush();
+        return "";
+    }
+
+    static boolean identifyAck(Context c, Prefs prefs) throws Exception { return signed(c, prefs, "/api/public/tv2/identify-ack", "identify-ack", null).ok(); }
+
+    /** Model / firmware / capability report (the PMS drops capabilities at once on a relevant change). */
+    static boolean report(Context c, Prefs prefs) throws Exception {
+        String payload = new JSONObject().put("device", device(c)).put("caps", caps(c)).toString();
+        return signed(c, prefs, "/api/public/tv2/report", "report", payload).ok();
+    }
+
+    /**
+     * 1.21 → 1.22: proves the APPROVED 1.21 identity (installation id + its device key, as every 1.21 request sends
+     * them) and the new key in one request; the PMS keeps the room and retires the 1.21 identity.
+     */
+    static String upgrade(Context c, Prefs prefs) throws Exception {
+        String server = prefs.server();
+        Tv2Identity.create(null);
+        String spki = Tv2Identity.spki(), id = Tv2Identity.deviceId(spki);
+        JSONObject ch = challenge(server, id, "upgrade");
+        if (ch == null) return "NO_CHALLENGE";
+        String nonce = ch.getString("nonce"), owner = ch.getString("owner");
+        String payload = new JSONObject().put("installId", prefs.installId()).put("spki", spki).put("device", device(c)).put("caps", caps(c)).toString();
+        long ts = System.currentTimeMillis();
+        String sig = Tv2Identity.sign(Tv2Identity.message(owner, server, id, "upgrade", nonce, ts, payload));
+        Answer a = call("POST", server + "/api/public/tv2/upgrade", new JSONObject().put("payload", payload).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), prefs.installId(), prefs.deviceKey());
+        if (!a.ok()) return a.error().isEmpty() ? "HTTP_" + a.status : a.error();
+        prefs.setTv2(id, owner);
+        return "";
+    }
+}

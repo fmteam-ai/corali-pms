@@ -81,11 +81,28 @@ final class Prefs {
             return sb.toString();
         }
     }
-    /** The identity headers of every request of the app itself (not of the welcome page). */
+    /**
+     * The identity headers of every request of the app itself (not of the welcome page). 1.22: a registered TV sends
+     * its device session instead (Authorization: CoraliTV2 …) — the 1.21 key is retired after the upgrade.
+     */
     void sign(java.net.HttpURLConnection http) {
+        if (!tv2DeviceId().isEmpty()) {
+            String s = tv2Session();
+            if (s.matches("[0-9a-f]{64}")) http.setRequestProperty("Authorization", "CoraliTV2 " + s);
+            return;
+        }
         http.setRequestProperty("X-Corali-Install", installId());
         http.setRequestProperty("X-Corali-Device-Key", deviceKey());
     }
+    /** 1.22 (v207): this TV's registered device id (empty: not registered), the hotel id and the device session. */
+    String tv2DeviceId() { return p.getString("tv2_device", ""); }
+    String tv2Owner() { return p.getString("tv2_owner", ""); }
+    void setTv2(String deviceId, String owner) { p.edit().putString("tv2_device", deviceId).putString("tv2_owner", owner).commit(); }
+    String tv2Session() { return p.getString("tv2_session", ""); }
+    long tv2SessionUntil() { return p.getLong("tv2_session_until", 0); }
+    void setTv2Session(String session, long until) { p.edit().putString("tv2_session", session).putLong("tv2_session_until", until).commit(); }
+    long tv2ReportedAt() { return p.getLong("tv2_reported_at", 0); }
+    void setTv2ReportedAt(long t) { p.edit().putLong("tv2_reported_at", t).apply(); }
     /** 1.21: until when the welcome page's device session (HttpOnly cookie in the WebView) is valid. */
     long sessionUntil() { return p.getLong("session_until", 0); }
     void setSessionUntil(long t) { p.edit().putLong("session_until", t).apply(); }

@@ -77,6 +77,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private TextView fingerprint;
+    private final Tv2Bootstrap.Ui tv2Ui = new Tv2Bootstrap.Ui() {
+        @Override public void showFingerprint(final int[][] fp) {
+            runOnUiThread(new Runnable() { @Override public void run() { showFingerprintNow(fp); } });
+        }
+        @Override public void ready() {
+            runOnUiThread(new Runnable() { @Override public void run() { recreate(); } });
+        }
+    };
+
+    /** Logo only (the welcome page is not loaded until the TV has a room). */
+    private void showWaiting() {
+        web.setVisibility(View.INVISIBLE);
+        offline.setText("Hotel Corali");
+        offline.setVisibility(View.VISIBLE);
+    }
+
+    private void showFingerprintNow(int[][] fp) {
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        for (int[] x : fp) {
+            int start = sb.length();
+            sb.append(Tv2Identity.SHAPES[x[0]]).append("  ");
+            sb.setSpan(new android.text.style.ForegroundColorSpan(Tv2Identity.COLOURS[x[1]]), start, start + Tv2Identity.SHAPES[x[0]].length(), 0);
+        }
+        fingerprint.setText(sb);
+        fingerprint.setVisibility(View.VISIBLE);
+        fingerprint.postDelayed(new Runnable() { @Override public void run() { fingerprint.setVisibility(View.GONE); } }, 60_000);
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -91,7 +120,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setUserAgentString(s.getUserAgentString() + " CoraliTV/1.15");
+        s.setUserAgentString(s.getUserAgentString() + " CoraliTV/1.15 CoraliTV2/1.22");
         // Lets the page open the streaming apps installed on this TV (Apps tab).
         web.addJavascriptInterface(new AppBridge(this), "CoraliTVApp");
         // Assistant tab: voice input through the remote's microphone and answers read aloud.
@@ -132,9 +161,17 @@ public class MainActivity extends Activity {
         offline.setBackgroundColor(Color.rgb(15, 52, 62));
         offline.setVisibility(View.GONE);
 
+        // 1.22: the fingerprint of a TV waiting for registration — shown only when the PMS asks (installation), 60 s.
+        fingerprint = new TextView(this);
+        fingerprint.setTextSize(96);
+        fingerprint.setGravity(Gravity.CENTER);
+        fingerprint.setBackgroundColor(Color.rgb(15, 47, 55));
+        fingerprint.setVisibility(View.GONE);
+
         FrameLayout root = new FrameLayout(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         root.addView(offline, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(fingerprint, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         watchNetwork();
     }
@@ -182,9 +219,14 @@ public class MainActivity extends Activity {
         hideSystemBars();
         Prefs prefs = new Prefs(this);
         if (!prefs.configured()) {
-            startActivity(new Intent(this, SetupActivity.class));
+            // 1.22 (zero-touch): no set-up screen and nothing to type — the TV registers itself while staff have an
+            // install window open in the PMS and shows only the hotel logo until it is registered to a room.
+            showWaiting();
+            Tv2Bootstrap.start(getApplicationContext(), tv2Ui);
             return;
         }
+        // 1.22: a verified 1.21 installation moves to its Keystore key once (same room, no staff action).
+        if (prefs.tv2DeviceId().isEmpty() && prefs.bindingVersion() >= 1) Tv2Bootstrap.start(getApplicationContext(), tv2Ui);
         WakeService.start(this);
         web.onResume();
         // 1.21: the page's device session (after a reboot / restart / new binding); the page loads again once it is set.
