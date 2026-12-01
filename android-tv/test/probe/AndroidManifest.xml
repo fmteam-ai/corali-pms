@@ -7,6 +7,8 @@
     android:versionCode="1"
     android:versionName="probe">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30" />
+    <!-- 1.24: the pre-check reads the installed Corali TV's certificates (package visibility, Android 11) -->
+    <queries><package android:name="gr.hotelcorali.tv" /></queries>
     <application android:label="Corali TV probe" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name="gr.hotelcorali.tv.Tv2ProbeActivity" android:exported="true">
             <intent-filter>

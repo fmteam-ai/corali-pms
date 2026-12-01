@@ -390,7 +390,7 @@ test("review 3 P2: a NEWER automatic result replaces an earlier manual staff che
   assert.match(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"), /if \(r\.rowCount\) await db\(\)\.query\(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,staff_checked_by=NULL WHERE owner_id=\$1 AND id=\$2`/);
 });
 
-test("v207 PILOT: 1.22 only to ONE room by owner / admin, only in a TEST database, only with the pinned signed file — TV_APP_LATEST untouched", () => {
+test("v207 PILOT: the pilot build only to ONE room by owner / admin, only in a TEST database, only with the pinned signed file — TV_APP_LATEST untouched", () => {
   const core = readFileSync("scripts/tv-command-core.mjs", "utf8");
   assert.match(core, /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   assert.match(core, /TV_APP_PILOT = \{ versionCode: 24, name: "1\.23", file: "corali-tv-1\.23\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 22 \}/);

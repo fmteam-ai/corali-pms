@@ -9,7 +9,7 @@ test("the latest Corali TV build named by the PMS is the file in public/download
   assert.equal(TV_APP_LATEST.sha256, sha);
 });
 
-test("v207 PILOT: the hotel-signed 1.22 file is in public/downloads with exactly the pinned hash (and is not TV_APP_LATEST)", () => {
+test("v207 PILOT: the hotel-signed pilot file (1.23, now OFF below 1.24) is in public/downloads with exactly the pinned hash (and is not TV_APP_LATEST)", () => {
   const sha = createHash("sha256").update(readFileSync(`public/downloads/${TV_APP_PILOT.file}`)).digest("hex");
   assert.equal(TV_APP_PILOT.sha256, sha);
   assert.notEqual(TV_APP_LATEST.file, TV_APP_PILOT.file);
@@ -26,7 +26,7 @@ test("APP_UPDATE is EXECUTED only when the restarted app reports the target vers
   assert.equal(reportStatus({ ...cmd, status: "EXECUTED" }, { status: "EXECUTED", version: 21 }), null);
 });
 
-test("APP_UPDATE waits 10 minutes for its report; screen commands keep 2 minutes", () => {
+test("APP_UPDATE waits APP_UPDATE_ACK_MS (60 minutes) for its report; screen commands keep 2 minutes", () => {
   const at = 1_000_000;
   const later = at + ACK_TIMEOUT_MS + 1;
   assert.equal(expiredStatus({ status: "DELIVERED", expires_at: at * 10, delivered_at: at, command: "APP_UPDATE" }, later), "DELIVERED");

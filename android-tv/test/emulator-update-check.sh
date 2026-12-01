@@ -9,14 +9,18 @@
 #   T2 an interrupted stream (half the bytes, then EOF)                     [nothing installed, version unchanged]
 #   T3 another certificate                                                  [INSTALL_FAILED_UPDATE_INCOMPATIBLE]
 #   T4 a corrupt APK                                                        [INSTALL_PARSE_FAILED_*]
-#   T5 the stream after those failures (recovery)                           [installed: 25 → 26, app back up]
+#   P  the SHIPPED AppUpdater.precheck on Android 11 (probe, test APKs as assets) [v26 ok · other key → APK_CERT_MISMATCH
+#      · corrupt → APK_UNREADABLE · same version → APK_NOT_NEWER · certificates readable]
+#   T5 the stream after those failures (recovery)                           [installed: 25 → 26; the app comes back BY
+#                                                                            ITSELF (package-replaced), checked before any start]
 #   T6 a lower versionCode                                                  [INSTALL_FAILED_VERSION_DOWNGRADE]
 #   T7 the next update                                                      [26 → 27]
-#   T8 the SHIPPED app code (StreamProbeActivity → SelfAdbProbe.installStream) over the in-device TCP adbd, when the
-#      emulator offers one (it normally serves adbd over the QEMU pipe only → recorded as not available here)
-#   and after all of them: same uid / first-install time / data dir (Keystore keys are bound to the uid), the app's
-#   data kept (a marker file + file hashes, with root when the image allows it), settings (global/secure/system),
-#   users, packages and accounts unchanged.
+#   T8 the SHIPPED SelfAdbProbe.installStream (compiled for the JVM, HostStreamTest) against the emulator's REAL adbd,
+#      which the emulator exposes on the runner's 127.0.0.1:5555 (same ADB wire protocol as on a TV), key = the runner's
+#      trusted adb key                                                       [27 → 28, «Success» read by UpdateOutcome]
+#   and after all of them: same uid / first-install time / data dir (Keystore keys are bound to the uid), settings
+#   (global/secure/system), users, packages and accounts unchanged. App data hashes + a private marker only with root
+#   (not on this user-build image: reported as INFO, not claimed).
 #   bash android-tv/test/emulator-update-check.sh <dir with the test APKs> <report dir>
 set -uo pipefail
 IN="$1"; OUT="$2"; mkdir -p "$OUT"; R="$OUT/update.txt"; : > "$R"
@@ -64,11 +68,24 @@ fi
 snapshot before
 # without root: a marker in the app's own external storage (removed by Android only on uninstall / data clear)
 E="/sdcard/Android/data/$P/files"
-if [[ $has_root == 0 ]] && adb shell ls -d "$E" >/dev/null 2>&1; then
-  echo "corali-marker" > "$OUT/ext-marker.txt"; adb push "$OUT/ext-marker.txt" "$E/update-test-marker" >/dev/null 2>&1 && info "marker written in the app's external storage ($E)"
+if [[ $has_root == 0 ]]; then
+  echo "corali-marker" > "$OUT/ext-marker.txt"
+  adb push "$OUT/ext-marker.txt" "$E/update-test-marker" >/dev/null 2>&1 && info "marker written in the app's external storage ($E)" \
+    || { rm -f "$OUT/ext-marker.txt"; info "no root and no shell access to the app's storage on this image: app data contents are NOT compared here (physical test)"; }
 fi
 
 adb install -r "$IN/probe-TEST.apk" >/dev/null 2>&1 || bad "probe install"
+
+# P — the shipped pre-check on real Android (before anything is installed)
+adb logcat -c
+adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode precheck >/dev/null 2>&1
+for i in $(seq 1 30); do adb logcat -d -s CoraliStream:I | grep -q "RESULT precheck" && break; sleep 2; done
+pc="$(adb logcat -d -s CoraliStream:I | grep PRECHECK | sed 's/.*CoraliStream: //')"; echo "$pc" | sed 's/^/      /' | tee -a "$R"
+pcl() { grep "PRECHECK $1 " <<< "$pc"; }
+[[ "$(pcl v26.apk)" == *"certs=1 -> null" ]] && ok "P pre-check: the update (same key, +1) passes; Android 11 reads its certificate" || bad "P pre-check v26: $(pcl v26.apk)"
+[[ "$(pcl v27-otherkey.apk)" == *"-> APK_CERT_MISMATCH" ]] && ok "P pre-check: another certificate → APK_CERT_MISMATCH (nothing streamed)" || bad "P pre-check other key: $(pcl v27-otherkey.apk)"
+[[ "$(pcl corrupt.apk)" == *"-> APK_UNREADABLE" ]] && ok "P pre-check: corrupt file → APK_UNREADABLE" || bad "P pre-check corrupt: $(pcl corrupt.apk)"
+[[ "$(pcl corali-tv-TEST-SIGNED.apk)" == *"-> APK_NOT_NEWER" ]] && ok "P pre-check: same version → APK_NOT_NEWER (no reinstall)" || bad "P pre-check same version: $(pcl corali-tv-TEST-SIGNED.apk)"
 # T1 file: shared storage on FUSE, like the app's /storage/emulated/0/Android/data/… on the TV (on Android 11 the
 # shell may not write into another app's Android/data, so the same FUSE context is used through Download)
 F1=/sdcard/Download/corali-t1-v26.apk
@@ -104,6 +121,9 @@ adb logcat -c
 stream "$IN/v26.apk" > "$OUT/t5.txt" 2>&1
 sleep 10
 [[ "$(ver)" == 26 ]] && ok "T5 streamed update after the failures: installed, versionCode 26" || bad "T5 streamed update: version $(ver) · $(cat "$OUT/t5.txt")"
+# the app must come back by itself (MY_PACKAGE_REPLACED → the service), before anything starts it
+for i in $(seq 1 15); do [[ -n "$(adb shell pidof $P | tr -d '\r')" ]] && break; sleep 2; done
+[[ -n "$(adb shell pidof $P | tr -d '\r')" ]] && ok "T5 the updated app came back by itself (package-replaced), nothing started it" || bad "T5 the updated app did not come back by itself within 40 s"
 adb shell am start -n $P/.MainActivity >/dev/null 2>&1; sleep 8
 [[ -n "$(adb shell pidof $P | tr -d '\r')" ]] && ok "T5 updated app runs" || bad "T5 updated app not running"
 adb logcat -d -b crash > "$OUT/crash-update.txt" 2>&1 || true
@@ -117,6 +137,21 @@ t6="$(stream_text "$IN/corali-tv-TEST-SIGNED.apk")"
 stream "$IN/v27.apk" > "$OUT/t7.txt" 2>&1; sleep 10
 [[ "$(ver)" == 27 ]] && ok "T7 next streamed update: 26 → 27" || bad "T7: version $(ver) · $(cat "$OUT/t7.txt")"
 
+# T8 — the shipped installStream against the emulator's real adbd (runner side, 127.0.0.1:5555), the runner's adb key
+HK="$OUT/hostkey"; HC="$OUT/hostcls"; mkdir -p "$HK" "$HC"; SRC="$(cd "$(dirname "$0")/.." && pwd)"
+if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
+   && javac -nowarn -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/UpdateOutcome.java" "$SRC/test/HostStreamTest.java" 2>"$OUT/t8-javac.txt"; then
+  adb kill-server >/dev/null 2>&1; sleep 2
+  t8="$(timeout 400 java -cp "$HC" gr.hotelcorali.tv.HostStreamTest "$HK" 5555 "$IN/v28.apk" 2>&1 | grep '^RESULT')"
+  adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 8
+  echo "      shipped code: $t8" | tee -a "$R"
+  [[ "$t8" == "RESULT PASS null trusted=true"*Success* ]] && ok "T8 the shipped SelfAdbProbe.installStream through the REAL adbd: Android answered Success (no prompt: trusted key)" || bad "T8 shipped installStream against the real adbd: ${t8:-no result}"
+  [[ "$(ver)" == 28 ]] && ok "T8 installed by the shipped code: 27 → 28" || bad "T8 version after the shipped stream: $(ver)"
+  rm -rf "$HK"
+else
+  bad "T8 could not prepare (adb key / javac): $(cat "$OUT/t8-javac.txt" 2>/dev/null | head -3)"
+fi
+
 # after everything: nothing else changed
 snapshot after
 # the running app rewrites its own preferences (boot log, last check) → app data: every file still there + the marker
@@ -128,47 +163,11 @@ if [[ -f "$OUT/snap-after/data-files.txt" ]]; then
 fi
 for f in package.txt users.txt packages.txt accounts.txt settings-global.txt settings-secure.txt settings-system.txt marker.txt keystore.txt; do
   [[ -f "$OUT/snap-before/$f" ]] || continue
-  if diff -u "$OUT/snap-before/$f" "$OUT/snap-after/$f" > "$OUT/diff-$f"; then ok "unchanged after 3 updates + 5 refused ones: ${f%.txt}"; else bad "changed: ${f%.txt} → $(head -c 600 "$OUT/diff-$f" | tr '\n' ' ')"; fi
+  if diff -u "$OUT/snap-before/$f" "$OUT/snap-after/$f" > "$OUT/diff-$f"; then ok "unchanged after 3 streamed updates (T5, T7, T8) + 5 refused (T1–T4, T6): ${f%.txt}"; else bad "changed: ${f%.txt} → $(head -c 600 "$OUT/diff-$f" | tr '\n' ' ')"; fi
 done
 [[ -f "$OUT/snap-after/marker.txt" ]] && { [[ -s "$OUT/snap-after/marker.txt" ]] && ok "app data kept: the marker in the app's private storage is byte-identical" || bad "marker file missing after the updates"; }
 [[ -f "$OUT/snap-after/keystore.txt" ]] && info "Keystore entries of the app uid: $(wc -l < "$OUT/snap-after/keystore.txt") (same before and after: see diff above)"
 
-# T8 — the SHIPPED app code (StreamProbeActivity → SelfAdbProbe.installStream) over the device's own TCP adbd, as on a
-# TV. Run last: «adb tcpip» restarts adbd. The emulator normally serves adbd over the QEMU pipe; when it then also
-# listens on 127.0.0.1:5555 the probe's key is accepted through the real «Allow debugging?» dialog (uiautomator).
-tap_text() { # tap the centre of the first UI node whose text matches $1
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  local b; b="$(adb shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -iE "text=\"($1)\"" | head -1 | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
-  [[ -n "$b" ]] || return 1
-  set -- $b; adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); return 0
-}
-adb tcpip 5555 >/dev/null 2>&1; sleep 6
-timeout 90 adb wait-for-device || info "T8 adb reconnect after tcpip took long"
-if adb shell "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null" | tr -d '\r' | awk '$4=="0A"{print $2}' | grep -qi ':15B3$'; then
-  ok "T8 the emulator's adbd listens on TCP 5555 (as on the TV)"
-  adb shell am force-stop $PR >/dev/null 2>&1
-  adb logcat -c
-  adb shell am start -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode trust >/dev/null 2>&1
-  accepted=0
-  for i in $(seq 1 25); do
-    sleep 2
-    if tap_text "Always allow from this computer|Always allow"; then sleep 1; tap_text "Allow|OK" && { accepted=1; break; }; fi
-    adb logcat -d -s CoraliStream:I | grep -q "RESULT trust" && break
-  done
-  sleep 3; tr8="$(adb logcat -d -s CoraliStream:I | grep -m1 'RESULT trust')"
-  echo "      trust: ${tr8#*CoraliStream: } (dialog accepted: $accepted)" | tee -a "$R"
-  # the shipped installStream re-installs the probe from its own APK through the real adbd
-  t0="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"
-  adb shell am force-stop $PR >/dev/null 2>&1; adb logcat -c; sleep 1
-  adb shell am start -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode self >/dev/null 2>&1
-  l=""; for i in $(seq 1 60); do sleep 2; l="$(adb logcat -d -s CoraliStream:I | grep -m1 'RESULT self')"; t1="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"; [[ -n "$l" || "$t1" != "$t0" ]] && break; done
-  sleep 3; t1="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"
-  echo "      app code: $(adb logcat -d -s CoraliStream:I | grep -m1 STREAMING | sed 's/.*CoraliStream: //') · ${l#*CoraliStream: } · probe lastUpdateTime $t0 → $t1" | tee -a "$R"
-  if [[ "$t1" != "$t0" && "$l" != *FAIL* && "$l" != *SELF_ADB* ]]; then ok "T8 the shipped SelfAdbProbe.installStream installed through the real adbd over TCP (Android replaced the package)"
-  else bad "T8 shipped code over the real adbd: ${l:-no result} (lastUpdateTime $t0 → $t1)"; fi
-else
-  info "T8 the emulator serves adbd over the QEMU pipe only, even after «adb tcpip» (no in-device TCP 5555): the app's own TCP leg is covered by the fake-adbd JVM tests (15 cases) and must be proven on the real TV (physical test)"
-fi
 if [[ -s "$OUT/ext-marker.txt" ]] && adb shell ls "$E/update-test-marker" >/dev/null 2>&1; then
   [[ "$(adb shell cat "$E/update-test-marker" | tr -d '\r')" == corali-marker ]] && ok "app storage kept: the marker in the app's external storage survived the updates" || bad "app storage marker changed"
 fi

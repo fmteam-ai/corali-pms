@@ -68,14 +68,20 @@ final class AppUpdater {
     /** Android's view of the downloaded bytes vs the installed app (a private temporary copy, deleted at once). */
     @SuppressWarnings("deprecation")
     static String precheck(Context c, byte[] apk, int target, int running) {
+        return precheck(c, c.getPackageName(), apk, target, running);
+    }
+
+    /** The same, for the installed package {@code ownPackage} (the emulator probe runs it for gr.hotelcorali.tv). */
+    @SuppressWarnings("deprecation")
+    static String precheck(Context c, String ownPackage, byte[] apk, int target, int running) {
         File tmp = new File(c.getCacheDir(), "corali-update-check-" + target + "-" + System.nanoTime() + ".apk");
         try {
             FileOutputStream fo = new FileOutputStream(tmp);
             try { fo.write(apk); } finally { fo.close(); }
             android.content.pm.PackageManager pm = c.getPackageManager();
             android.content.pm.PackageInfo a = pm.getPackageArchiveInfo(tmp.getAbsolutePath(), android.content.pm.PackageManager.GET_SIGNATURES);
-            android.content.pm.PackageInfo own = pm.getPackageInfo(c.getPackageName(), android.content.pm.PackageManager.GET_SIGNATURES);
-            return precheck(a == null ? null : a.packageName, c.getPackageName(), a == null ? -1 : a.versionCode, target, running,
+            android.content.pm.PackageInfo own = pm.getPackageInfo(ownPackage, android.content.pm.PackageManager.GET_SIGNATURES);
+            return precheck(a == null ? null : a.packageName, ownPackage, a == null ? -1 : a.versionCode, target, running,
                     a == null ? null : certs(a.signatures), certs(own.signatures));
         } catch (Exception e) {
             return "APK_UNREADABLE";

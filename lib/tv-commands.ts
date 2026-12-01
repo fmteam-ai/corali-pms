@@ -131,7 +131,7 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   const cmd = { id: Number(next.id), command: String(next.command), value: num(next.value), cap: num(next.cap) };
   // v172: the app downloads this file from its own server and installs it only if the SHA-256 matches.
   if (cmd.command !== "APP_UPDATE") return cmd;
-  // v207 PILOT: the 1.22 build only for a command queued for it AND only while the pilot is available (test DB, file)
+  // v207 PILOT: the pilot build (TV_APP_PILOT) only for a command queued for it AND only while the pilot is available (test DB, file)
   if (cmd.value === TV_APP_PILOT.versionCode) {
     const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0]?.app_version;
     if (!(await pilotAvailable(ownerId)) || app === null || app === undefined || Number(app) !== TV_APP_PILOT.fromVersion || (await pilotRoomTaken(ownerId, roomId, false))) {

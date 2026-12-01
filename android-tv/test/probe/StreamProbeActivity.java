@@ -38,6 +38,23 @@ public class StreamProbeActivity extends Activity {
                         OutputStream o = new FileOutputStream(new File(getExternalFilesDir(null), "adbkey.pub"));
                         try { o.write((pub + "\n").getBytes(StandardCharsets.UTF_8)); } finally { o.close(); }
                         Log.i(TAG, "KEY_WRITTEN");
+                    } else if (mode.equals("precheck")) {
+                        // the SHIPPED AppUpdater.precheck on real Android 11 (getPackageArchiveInfo + certificates) for
+                        // the test APKs packed as assets, against the installed gr.hotelcorali.tv
+                        int running = getPackageManager().getPackageInfo("gr.hotelcorali.tv", 0).versionCode;
+                        String[][] cases = {{"v26.apk", "26"}, {"v27-otherkey.apk", "27"}, {"corrupt.apk", "27"}, {"corali-tv-TEST-SIGNED.apk", "25"}};
+                        for (String[] k : cases) {
+                            byte[] apk = readAsset(k[0]);
+                            android.content.pm.PackageInfo ai = null;
+                            File t = new File(getCacheDir(), "pc.apk");
+                            OutputStream o = new FileOutputStream(t);
+                            try { o.write(apk); } finally { o.close(); }
+                            ai = getPackageManager().getPackageArchiveInfo(t.getAbsolutePath(), android.content.pm.PackageManager.GET_SIGNATURES);
+                            t.delete();
+                            int certs = ai == null ? -1 : AppUpdater.certs(ai.signatures).size();
+                            Log.i(TAG, "PRECHECK " + k[0] + " target=" + k[1] + " running=" + running + " certs=" + certs + " -> " + AppUpdater.precheck(StreamProbeActivity.this, "gr.hotelcorali.tv", apk, Integer.parseInt(k[1]), running));
+                        }
+                        Log.i(TAG, "RESULT precheck done");
                     } else if (mode.equals("self")) {
                         // the shipped stream code, through the real adbd, re-installing THIS probe from its own APK
                         // (no file has to be placed): Android replaces the probe on «Success», so the script checks
@@ -67,6 +84,13 @@ public class StreamProbeActivity extends Activity {
                 finish();
             }
         }).start();
+    }
+
+    byte[] readAsset(String name) throws Exception {
+        InputStream in = getAssets().open(name);
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        try { byte[] b = new byte[16384]; int n; while ((n = in.read(b)) > 0) bo.write(b, 0, n); } finally { in.close(); }
+        return bo.toByteArray();
     }
 
     static byte[] readAll(File f) throws Exception {

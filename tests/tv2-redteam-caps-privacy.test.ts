@@ -499,3 +499,33 @@ test("RT-5b v206 actions retire a 1.22 device: release / approve of a 1.21 insta
   assert.equal(await tv2.deviceAllows(db.c, o, b.deviceId, "SET_VOLUME"), false);
   assert.equal(await privacy.tv2CommandGate(o, { state: "VERIFIED", installId: `tv2:${b.deviceId}`, screenId: r2.screen }).then((g: Any) => g("SHOW_WELCOME")), false);
 });
+
+test("RT-UPD (v207 1.24) the real lib/tv-commands.ts: APP_UPDATE never EXECUTED late or without the target version; unknown target never handed another build; a late report still records the TV's readings", async () => {
+  cur = await fresh(); const r = await room(cur.query, "113");
+  const now = Date.now(), ACK = 60 * 60_000;
+  const ins = async (value: number | null, deliveredAgo: number | null, status = "DELIVERED") => Number((await cur.query(
+    `INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value,delivered_at) VALUES($1,$2,'APP_UPDATE','manual',$3,$4,$5,$6,$7) RETURNING id`,
+    [o, r.id, status, now - (deliveredAgo ?? 0) - 1000, now + 30 * 60_000, value, deliveredAgo === null ? null : now - deliveredAgo])).rows[0].id);
+  const st = async (id: number) => (await cur.query(`SELECT status,error FROM tv_screen_commands WHERE id=$1`, [id])).rows[0] as Row;
+  // in time, the restarted app reports the target → EXECUTED
+  const a = await ins(26, ACK - 60_000);
+  assert.equal(await commands.agentReport(o, r.id, a, { status: "EXECUTED", version: 26, detail: "versionCode 26" }), "EXECUTED");
+  // in time, but still the old version (refused / power cut / crash) → FAILED, never EXECUTED
+  const b = await ins(26, 60_000);
+  await commands.agentReport(o, r.id, b, { status: "FAILED", error: "VERSION_NOT_CHANGED", version: 25 });
+  assert.deepEqual(await st(b), { status: "FAILED", error: "VERSION_NOT_CHANGED" });
+  const b2 = await ins(26, 60_000);
+  await commands.agentReport(o, r.id, b2, { status: "EXECUTED", version: 25 });
+  assert.equal((await st(b2)).status, "FAILED", "«EXECUTED» with a lower version is FAILED");
+  // late (past the ack window, no sweep ran) → UNVERIFIED, never EXECUTED — but the TV's version is recorded
+  const c = await ins(26, ACK + 60_000);
+  await commands.agentReport(o, r.id, c, { status: "EXECUTED", version: 26, volume: 12 });
+  assert.equal((await st(c)).status, "UNVERIFIED");
+  const scr = (await cur.query(`SELECT app_version,volume_percent FROM tv_screens WHERE room_id=$1`, [r.id])).rows[0] as Row;
+  assert.deepEqual([Number(scr.app_version), Number(scr.volume_percent)], [26, 12], "a late report's readings are kept");
+  // an update to a target that is neither the pilot nor exactly TV_APP_LATEST → FAILED at hand-out, no file given
+  const d = await ins(26, null, "PENDING");
+  const ans = await commands.agentCheck(o, r.id, { interactive: true, version: 25, admin: true });
+  assert.equal(ans.command, null, "no other build is handed out");
+  assert.deepEqual(await st(d), { status: "FAILED", error: "UPDATE_TARGET_UNKNOWN" });
+});

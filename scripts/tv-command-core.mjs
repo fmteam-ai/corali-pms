@@ -36,8 +36,9 @@ export function maintenanceReason(raw) {
 export const DIAG_COMMANDS = ["NETWORK_DIAGNOSTICS"];
 /**
  * v172: the Corali TV app updates itself from the PMS (≥ 1.20, versionCode 21): it downloads the APK named here from
- * its own server, checks the SHA-256, installs it through the TV's own ADB (pm install -r: Android accepts it only if it
- * is signed like the installed app) and, restarted, reports its new versionCode. EXECUTED only when that is the target.
+ * its own server, checks the SHA-256, installs it through the TV's own ADB and, restarted, reports its new versionCode.
+ * EXECUTED only when that is the target. 1.20–1.23: «pm install -r <path>» (refused on the Xiaomi 113: FUSE);
+ * 1.24+: the bytes are STREAMED into «cmd package install -S» (Android accepts it only if signed like the installed app).
  */
 export const UPDATE_COMMANDS = ["APP_UPDATE"];
 export const APP_UPDATE_APP = 21;

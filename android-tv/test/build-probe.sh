@@ -12,4 +12,6 @@ mkdir -p "$W/cls"
 javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$W/cls" $(find "$ROOT/android-tv/src" "$W/gen" -name '*.java') "$ROOT/android-tv/test/probe/Tv2ProbeActivity.java" "$ROOT/android-tv/test/probe/StreamProbeActivity.java"
 "$BT/d8" --min-api 24 --release --lib "$ANDROID_JAR" --output "$W" $(find "$W/cls" -name '*.class')
 (cd "$W" && zip -q -j u.apk classes.dex)
+# 1.24: optional test APKs as assets (CORALI_PROBE_ASSETS="a.apk b.apk"), read by StreamProbeActivity «precheck»
+if [[ -n "${CORALI_PROBE_ASSETS:-}" ]]; then mkdir -p "$W/assets"; for f in $CORALI_PROBE_ASSETS; do cp "$f" "$W/assets/"; done; (cd "$W" && zip -q -0 -r u.apk assets); fi
 "$BT/zipalign" -f -p 4 "$W/u.apk" "$OUT"

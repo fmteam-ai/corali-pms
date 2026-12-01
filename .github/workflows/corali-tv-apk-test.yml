@@ -87,7 +87,7 @@ jobs:
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe-UNSIGNED.apk"
           # update-test builds (runner only, never uploaded outside this run's 3-day artifact): versionCode 26 and 27 with
           # the same test key, and 27 with ANOTHER key (Android must refuse it)
-          for v in 26 27; do
+          for v in 26 27 28; do
             W="$RUNNER_TEMP/v$v"; mkdir -p "$W/scripts"; cp -r android-tv "$W/"; cp scripts/build-tv-app.sh "$W/scripts/"
             sed -i "s/android:versionCode=\"25\"/android:versionCode=\"$v\"/; s/android:versionName=\"1.24\"/android:versionName=\"1.$((v - 1))\"/" "$W/android-tv/AndroidManifest.xml"
             sed -i "s/static final int VERSION_CODE = 25;/static final int VERSION_CODE = $v;/" "$W/android-tv/src/gr/hotelcorali/tv/WakeService.java"
@@ -98,6 +98,11 @@ jobs:
           keytool -genkeypair -keystore "$RUNNER_TEMP/other.jks" -storetype PKCS12 -storepass "$K2" -alias other -keyalg EC -groupname secp256r1 \
             -validity 7 -dname "CN=Corali TV OTHER TEST KEY - must be refused" > /dev/null 2>&1
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/other.jks" --ks-pass "pass:$K2" --out "$O/v27-otherkey.apk" "$O/v27-UNSIGNED.apk"
+          # the probe again, now with the test APKs as assets (on-device pre-check of the shipped AppUpdater.precheck)
+          head -c 50000 "$O/v27.apk" > "$O/corrupt.apk"
+          CORALI_PROBE_ASSETS="$O/v26.apk $O/v27-otherkey.apk $O/corrupt.apk $O/corali-tv-TEST-SIGNED.apk" ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/test/build-probe.sh "$O/probe2-UNSIGNED.apk"
+          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe2-UNSIGNED.apk"
+          rm -f "$O/probe2-UNSIGNED.apk"
           rm -f "$RUNNER_TEMP/other.jks" "$O"/v2?-UNSIGNED.apk
           rm -f "$RUNNER_TEMP/test-only.jks" "$O/probe-UNSIGNED.apk"
           (cd "$O" && sha256sum corali-tv-TEST-SIGNED.apk corali-tv-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
@@ -126,6 +131,7 @@ jobs:
             ${{ runner.temp }}/out/v26.apk
             ${{ runner.temp }}/out/v27.apk
             ${{ runner.temp }}/out/v27-otherkey.apk
+            ${{ runner.temp }}/out/v28.apk
             ${{ runner.temp }}/out/SHA256SUMS.txt
             ${{ runner.temp }}/out/VERIFICATION.txt
             ${{ runner.temp }}/out/build.txt
