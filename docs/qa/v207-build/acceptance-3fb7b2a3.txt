@@ -1,0 +1,69 @@
+4339:PASS a changed release file is refused (evidence gate)
+4341:PASS a parent folder writable by others is refused
+4342:PASS a root-owned file in the live applications is refused before anything (a rollback would refuse it later)
+4343:PASS a release file writable by others is refused
+4344:PASS hostile runtime.env: installation stopped, pair untouched
+4345:PASS hostile runtime.env: pair untouched, nothing left
+4346:PASS hostile runtime.env: its code ran, as the cPanel user only, never as root
+4348:PASS a running installation/rollback (lock held) is refused
+4349:PASS installer failure at «after-first-switch»: switch undone, pair old-1, no stage/journal/backup left
+4350:PASS installer failure at «after-second-switch»: switch undone, pair old-1, no stage/journal/backup left
+4351:PASS installer failure at «verify»: switch undone, pair old-1, no stage/journal/backup left
+4352:PASS SIGHUP during the switch: undone, pair old-1, outcome recorded
+4353:PASS SIGTERM during the switch: undone, pair old-1, outcome recorded
+4356:PASS installation: both v207
+4357:PASS installation: secrets carried over
+4358:PASS installation: no stage or journal left
+4359:PASS installation: nothing in the applications owned by root
+4360:PASS installation: database backup written by the cPanel user
+4361:PASS installation: root-only manifest (status=installed) and rollback script
+4362:PASS post-swap verification failure: undone (exit 1, cause logged, pair v207, markers kept)
+4364:PASS rollback: nothing without confirmation
+4365:PASS rollback: incompatible backup pair refused
+4366:PASS rollback: refused → nothing moved
+4367:PASS rollback: refused while an installation/rollback holds the lock
+4368:PASS rollback: a manifest not written by root is refused
+4369:PASS rollback: a manifest outside root's state folder is refused
+4370:PASS rollback: a path outside the applications folder is refused
+4371:PASS rollback: a backup with a root-owned file is refused
+4372:PASS rollback: the wrong service at the Booking URL is never «verified»
+4373:PASS rollback: wrong service → pair v207, backups intact
+4379:PASS rollback: restored release failing its health check is undone
+4380:PASS rollback: health failure → pair v207
+4381:PASS rollback killed after the first switch: split pair + journal on disk
+4383:PASS rollback: the next run restores the v207 pair (exit 4, verified)
+4384:PASS rollback: recovered pair v207, no journal
+4385:PASS rollback: undo blocked by a folder in the way → exit 5, journal kept
+4386:PASS rollback: journal kept after an incomplete undo
+4387:PASS rollback: recovered on the next run
+4388:PASS rollback: recovered pair v207
+4390:PASS rollback: success verified by health
+4391:PASS rollback: old-1 pair, live secrets kept, runtime.env 600, v207 kept aside, result recorded
+4392:PASS installer killed mid-switch: split pair + installer journal on disk
+4395:PASS interrupted installation undone: old-1 pair, no stage/journal
+4396:PASS the same manifest again: nothing left to undo (exit 0)
+4397:PASS a split live pair is refused before anything is touched
+4415:PASS a different artifact is refused
+4416:PASS the expected SHA-256 is required
+4418:PASS a parent folder writable by others is refused
+4419:PASS a changed release file is refused before anything runs
+4420:PASS a release file writable by others is refused
+4421:PASS a production table the PMS login cannot alter fails the rehearsal
+4422:PASS a hostile operator / search_path of the PMS login: nothing runs as root, the operator is refused
+4423:PASS a database server other than the local one is refused
+4426:PASS the rehearsal catches a value change on the copy
+4427:PASS the rehearsal catches a row change on the copy
+4428:PASS the rehearsal catches a schema change on the copy
+4429:PASS the schema difference names the column (room_type)
+4430:PASS a concurrent second rehearsal is refused (exit 3)
+4431:PASS the first rehearsal is unaffected and passes
+4435:PASS interrupted (SIGTERM) → exit 130, cleaned up
+4438:PASS a locked production table: stops by itself in 12s with a clear message, nothing left
+4439:PASS interrupted while production is locked → exit 130 in 8s, cleaned up
+3928:# tests 654
+3930:# pass 653
+3931:# fail 0
+3933:# skipped 1
+4401:SELF-TEST PASS
+4440:Rehearsal acceptance: 36 PASS, 0 FAIL
+4441:RELEASE HASH OK — 3fb7b2a36fd440f67b664e002120c3bfa4128f36925b830f353d14f7ed657d85 (archive = .sha256 = QA report)
