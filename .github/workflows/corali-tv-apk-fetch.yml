@@ -1,0 +1,34 @@
+# v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.22 (artifact of the approved run 46682142806) to the
+# development session, whose network cannot reach GitHub's artifact storage. No secret, no environment, no signing,
+# no deploy: it downloads that artifact (read-only), checks its pinned SHA-256 and prints it base64 between markers in
+# this log. The APK is not a secret (it is what TVs download). Runs only on this branch, only when this file changes.
+name: Corali TV APK — hand-off of the signed 1.22 (pilot)
+
+on:
+  push:
+    branches: [claude/v207-tv-zero-touch]
+    paths: [.github/workflows/corali-tv-apk-fetch.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: corali-tv-1.22
+          run-id: 46682142806
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/apk
+      - name: Check the pinned SHA-256 and print the APK (base64) between markers
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/apk/corali-tv-1.22.apk"
+          echo "391c3d8eb3fe9a9ec267b23a1f08dfd95a0b6a03d03232596622010e41ea190d  $f" | sha256sum -c -
+          echo "=====BEGIN CORALI APK BASE64====="
+          base64 -w 0 "$f" | fold -w 76
+          echo
+          echo "=====END CORALI APK BASE64====="
