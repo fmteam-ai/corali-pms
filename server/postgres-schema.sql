@@ -3342,3 +3342,10 @@ BEGIN
            WHERE n > 1
   LOOP EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.tbl, r.conname); END LOOP;
 END $$;
+-- v207: reconciliation on every install / migration (idempotent). After a v207 → v206 → v207 rollback and roll-forward,
+-- v206 staff actions (release, approval of a 1.21 TV) may have left a 1.22 device ACTIVE on a screen that no longer
+-- names it. Such a device already has no access (sessions require the screen to name it); it is retired here so the
+-- invariant «an ACTIVE device is the one its screen names» holds and the room can get a new 1.22 TV.
+UPDATE tv_devices d SET status='REPLACED',decided_at=(extract(epoch from now())*1000)::bigint,decided_by='reconcile'
+ WHERE d.status='ACTIVE' AND NOT EXISTS (SELECT 1 FROM tv_screens s WHERE s.owner_id=d.owner_id AND s.id=d.tv_screen_id AND s.install_id='tv2:'||d.device_id);
+DELETE FROM tv_device_sessions2 x WHERE NOT EXISTS (SELECT 1 FROM tv_devices d WHERE d.owner_id=x.owner_id AND d.device_id=x.device_id AND d.status='ACTIVE');

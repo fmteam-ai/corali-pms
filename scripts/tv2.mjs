@@ -188,6 +188,14 @@ async function retireCurrent(c, owner, screen, newDeviceId, by, now) {
   }
 }
 async function bindDevice(c, owner, screen, deviceId, by, now) {
+  // A device can still be ACTIVE on this screen although the screen no longer names it (a v206 action after a
+  // rollback — release / approve of a 1.21 installation — never touches tv_devices). It has no access anyway
+  // (sessionAccess requires the screen to name it); retire it so the new binding is possible (one ACTIVE per screen).
+  const orphans = (await c.query(`UPDATE tv_devices SET status='REPLACED',decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND tv_screen_id=$2 AND status='ACTIVE' AND device_id<>$3 RETURNING device_id`, [owner, screen.id, deviceId, now, String(by)])).rows;
+  for (const o of orphans) {
+    await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND device_id=$2`, [owner, o.device_id]);
+    await event(c, owner, String(o.device_id), "device.replaced", { by: deviceId, screenId: Number(screen.id), orphan: true }, String(by), now);
+  }
   const binding = Number((await c.query(`UPDATE tv_screens SET install_id=$3,binding_version=binding_version+1,bound_at=$4,identity_mismatch_at=NULL,identity_mismatch_code='' WHERE owner_id=$1 AND id=$2 RETURNING binding_version`, [owner, screen.id, boundId(deviceId), now])).rows[0].binding_version);
   await c.query(`DELETE FROM tv_device_sessions WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, screen.id]);
   await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, screen.id]);

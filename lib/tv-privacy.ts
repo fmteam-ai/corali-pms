@@ -233,6 +233,16 @@ async function policyState(ownerId: string, roomId: number): Promise<"SAME" | "C
 
 /** POST /api/public/tv/<token>/privacy: the TV's evidence for one run. Returns the job's new status. */
 export async function agentPrivacyReport(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ ok: boolean; status?: string; error?: string }> {
+  // v207: the capability must STILL be verified when the result arrives (evidence may have changed since authorize,
+  // e.g. a newer unapproved re-test): otherwise the run is never READY — staff check the room (NEEDS STAFF).
+  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) {
+    await db().query(
+      `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED',claim_hash=NULL,lease_until_ms=NULL
+        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING','RUNNING')`,
+      [ownerId, roomId],
+    );
+    return { ok: false, status: "NEEDS_STAFF", error: "CAPABILITY_NOT_VERIFIED" };
+  }
   const policy = await policyState(ownerId, roomId);
   const client = await db().connect();
   try { return await reportAgentJob(client, { owner: ownerId, roomId, data, identity, policy }); } finally { client.release(); }

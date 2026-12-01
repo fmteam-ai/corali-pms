@@ -23,8 +23,22 @@ export function tv2Json(body: Record<string, unknown>, extra: Record<string, str
 export async function tv2Body(request: Request): Promise<Record<string, unknown> | null> {
   const len = Number(request.headers.get("content-length") || 0);
   if (len > MAX_BODY_BYTES) return null;
-  const text = await request.text().catch(() => "");
-  if (!text || text.length > MAX_BODY_BYTES) return null;
+  // read at most MAX_BODY_BYTES BYTES (not characters), also without / with a false Content-Length
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+  } catch { return null; }
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (!text) return null;
   try { const v = JSON.parse(text); return v && typeof v === "object" && !Array.isArray(v) ? v : null; } catch { return null; }
 }
 export async function tv2Limited(kind: string, request: Request, max: number, windowMs = 3_600_000): Promise<boolean> {

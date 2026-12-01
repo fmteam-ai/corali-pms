@@ -1,0 +1,501 @@
+// v207 (Corali TV 1.22, zero-touch) — red team: key rotation, firmware / profile capability enforcement and guest
+// privacy after a TV is replaced or moved. Real schema (PGlite), simulated TVs with real P-256 keys, and the real
+// lib/tv-privacy.ts, lib/tv-commands.ts, lib/tv-messages.ts and the urgent route (transpiled, @/lib/db → PGlite).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+import { createHash, generateKeyPairSync, sign, randomUUID, type KeyObject } from "node:crypto";
+import ts from "typescript";
+import { PGlite } from "@electric-sql/pglite";
+import * as tv2 from "../scripts/tv2.mjs";
+import { CAPABILITIES, CAPABILITY_NAMES, deviceIdOf, signedMessage } from "../scripts/tv2-core.mjs";
+import { deviceAccess, mayActAsTv } from "../scripts/tv-device-auth.mjs";
+import { approveInstallation, enrollOnSetup, releaseBinding } from "../scripts/tv-identity.mjs";
+import { APPROVED_PACKAGES } from "../scripts/tv-privacy-core.mjs";
+
+const o = "hotel-corali", other = "hotel-other", origin = "https://booking.example";
+type Row = Record<string, unknown>;
+type Q = (sql: string, params?: unknown[]) => Promise<{ rows: Row[]; rowCount: number }>;
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// ─────────────────────────────── database ───────────────────────────────
+async function fresh() {
+  const pg = new PGlite();
+  await pg.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const query: Q = async (sql, params = []) => { const r = await pg.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
+  // one connection: transactions and pool clients are serialised (what pg row locks give in production)
+  let chain: Promise<void> = Promise.resolve();
+  const lock = async () => { let release!: () => void; const prev = chain; chain = new Promise<void>((r) => { release = r; }); await prev; return release; };
+  const tx = async <T>(fn: (c: { query: Q }) => Promise<T>): Promise<T> => {
+    const release = await lock();
+    try { await query("BEGIN"); const r = await fn({ query }); await query("COMMIT"); return r; } catch (e) { await query("ROLLBACK"); throw e; } finally { release(); }
+  };
+  const pool = { query, connect: async () => { const release = await lock(); return { query, release }; } };
+  return { query, tx, pool, c: { query } };
+}
+type DB = Awaited<ReturnType<typeof fresh>>;
+
+// ─────────────────────── the real lib modules, @/lib/db → the current PGlite ───────────────────────
+let cur: DB;
+const dbDep = { db: () => cur.pool, withTransaction: (fn: (c: unknown) => Promise<unknown>) => cur.tx(fn as never) };
+function load(path: string, deps: Record<string, unknown> = {}) {
+  const abs = resolve(path);
+  const req = createRequire(abs);
+  const js = ts.transpileModule(readFileSync(abs, "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(js, { exports, require: (n: string) => (n in deps ? deps[n] : req(n)), console, Date, JSON, String, Number, Boolean, Math, Map, Set, Array, Error, Promise, Object, RegExp, Buffer, Response, Request, URL, URLSearchParams, Intl }, { filename: abs });
+  return exports as Any;
+}
+const today = "2026-12-01";
+const commonDeps = { "@/lib/db": dbDep, "@/lib/tape-chart": { hotelToday: () => today }, "@/lib/tv": { hotelTime: () => "12:00", loadTvSettings: async () => ({}) } };
+const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
+const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands });
+const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
+const urgentRoute = load("app/api/public/tv/[token]/urgent/route.ts", { "@/lib/tv-commands": commands, "@/lib/tv-messages": messages, "@/lib/tv-privacy": privacy });
+
+// ─────────────────────────────── fixtures ───────────────────────────────
+async function room(q: Q, code: string, owner = o) {
+  const now = Date.now();
+  const id = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,'qa',2,1,10000,'clean') RETURNING id`, [owner, code])).rows[0].id);
+  const token = `tok-${code}-${now}-${Math.random().toString(36).slice(2, 10)}`;
+  const screen = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,power_method) VALUES($1,$2,$3,$4,1,1,'tv_agent','android_agent') RETURNING id`, [owner, id, token, now])).rows[0].id);
+  return { id, screen, token, code };
+}
+type Room = Awaited<ReturnType<typeof room>>;
+const FW_A = "horizon/fw:11/RP1A/100:user/release-keys", FW_B = "horizon/fw:12/OTA/200:user/release-keys";
+const INFO = { manufacturer: "HORIZON", model: "43HQ8590U/D", deviceName: "tv", androidRelease: "11", sdkInt: 30, buildFingerprint: FW_A, appVersion: 23, keySecurity: "TEE" };
+const CAPS: Row = {
+  volume_control: { mechanisms: ["audiomanager"], permission: true }, settings_lock: { mechanisms: ["menulock"], permission: true },
+  standby: { mechanisms: ["device_admin", "black_screen"], permission: true }, wake: { mechanisms: ["wakelock"], permission: true },
+  power_control: { mechanisms: ["ir"], permission: true }, privacy_cleanup: { mechanisms: ["self_adb"], permission: true },
+  app_update: { mechanisms: ["package_installer"], permission: true },
+};
+/** The mechanism each capability is verified with in these tests. */
+const MECH: Record<string, string> = { volume_control: "audiomanager", settings_lock: "menulock", standby: "device_admin", wake: "wakelock", power_control: "ir", privacy_cleanup: "self_adb", app_update: "package_installer" };
+
+function makeTv(info: Row = INFO, caps: Row = CAPS) {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const deviceId = deviceIdOf(spki);
+  const signAs = (key: KeyObject, id: string, purpose: string, nonce: string, ts: number, body: unknown = null) =>
+    sign("sha256", Buffer.from(signedMessage({ owner: o, origin, deviceId: id, purpose, nonce, ts, body })), { key, dsaEncoding: "der" }).toString("base64");
+  const signFor = (purpose: string, nonce: string, ts: number, body: unknown = null) => signAs(privateKey, deviceId, purpose, nonce, ts, body);
+  return { spki, deviceId, privateKey, info, caps, signFor, signAs };
+}
+type Tv = ReturnType<typeof makeTv>;
+const ch = async (db: DB, id: string, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: id, purpose })) as Any).nonce as string;
+async function registerTv(db: DB, tv: Tv) {
+  const pre = deviceIdOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" }).toString("base64"));
+  const nonce = await ch(db, pre, "register"); const ts = Date.now();
+  const payload = JSON.stringify({ spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null });
+  return db.tx((c) => tv2.register(c, { owner: o, origin, payload, challengeId: pre, nonce, ts, sig: tv.signFor("register", nonce, ts, payload), ip: "10.0.0.5" })) as Promise<Any>;
+}
+async function session(db: DB, tv: Tv) {
+  const nonce = await ch(db, tv.deviceId, "session"); const ts = Date.now();
+  return db.tx((c) => tv2.createSession(c, { owner: o, origin, deviceId: tv.deviceId, nonce, ts, sig: tv.signFor("session", nonce, ts) })) as Promise<Any>;
+}
+async function ack(db: DB, tv: Tv) {
+  const nonce = await ch(db, tv.deviceId, "identify-ack"); const ts = Date.now();
+  return db.tx((c) => tv2.identifyAck(c, { owner: o, origin, deviceId: tv.deviceId, nonce, ts, sig: tv.signFor("identify-ack", nonce, ts) })) as Promise<Any>;
+}
+async function reportTv(db: DB, tv: Tv, info: Row = tv.info, caps: Row = tv.caps) {
+  const nonce = await ch(db, tv.deviceId, "report"); const ts = Date.now();
+  const payload = JSON.stringify({ device: info, caps });
+  return db.tx((c) => tv2.report(c, { owner: o, origin, deviceId: tv.deviceId, payload, nonce, ts, sig: tv.signFor("report", nonce, ts, payload) })) as Promise<Any>;
+}
+const open = (db: DB, n = 4) => db.tx((c) => tv2.openWindow(c, { owner: o, minutes: 30, maxDevices: n, by: "1" }));
+async function correlate(db: DB, tv: Tv) {
+  assert.equal((await db.tx((c) => tv2.requestIdentify(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
+  assert.equal((await ack(db, tv)).ok, true);
+  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
+}
+async function enroll(db: DB, tv: Tv, screen: number, replace = false) {
+  await correlate(db, tv);
+  return db.tx((c) => tv2.approve(c, { owner: o, deviceId: tv.deviceId, screenId: screen, replace, by: "1" })) as Promise<Any>;
+}
+const horizonProfile = async (db: DB) => { await tv2.ensureDefaultProfiles(db.c, o); return Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='horizon'`, [o])).rows[0].id); };
+/** PASS recorded by user 1 and approved by admin 2, for (capability, mechanism, firmware). */
+async function verify(db: DB, pid: number, cap: string, fw = FW_A, mech = MECH[cap]) {
+  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1" })) as Any).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "admin" })).ok, true);
+  return id;
+}
+const verifyAll = async (db: DB, pid: number, fw = FW_A) => { for (const cap of CAPABILITY_NAMES) await verify(db, pid, cap, fw); };
+const queue = (db: DB, r: Room, cmd: string) => db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at) VALUES($1,$2,$3,'PENDING',$4,$5) RETURNING id`, [o, r.id, cmd, Date.now(), Date.now() + 600_000]);
+const cmdStatus = async (db: DB, r: Room) => (await db.query(`SELECT id,command,status,error FROM tv_screen_commands WHERE room_id=$1 ORDER BY id`, [r.id])).rows;
+/** Objects made inside the vm realm have its own prototypes: compare their JSON. */
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+const tv2Identity = (sess: string, screenId: number) => privacy.tvIdentity(o, screenId, `tv2session:${sess}`, null, 23, null);
+/** The TV's 20-second check through the real urgent route. */
+async function urgent(r: Room, sess: string | null, qs = "v=23&s=1") {
+  const headers: Record<string, string> = sess ? { authorization: `CoraliTV2 ${sess}` } : {};
+  const res = await urgentRoute.GET(new Request(`https://booking.example/api/public/tv/${r.token}/urgent?${qs}`, { headers }), { params: Promise.resolve({ token: r.token }) });
+  return (await res.json()) as Any;
+}
+/** Drain every deliverable command of the room (one per check). */
+async function drain(r: Room, sess: string) { const out: string[] = []; for (let i = 0; i < 12; i++) { const a = await urgent(r, sess); if (!a.command) break; out.push(a.command.command); } return out; }
+async function urgentMessage(db: DB, r: Room, text = "Guest secret: Anna, your taxi is at 10") {
+  const m = Number((await db.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,wake) VALUES($1,$2,1,$3,1) RETURNING id`, [o, JSON.stringify({ en: text }), Date.now()])).rows[0].id);
+  await db.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, r.id, Date.now() + 3_600_000]);
+  return m;
+}
+async function checkout(db: DB, r: Room, ref = "PREV") {
+  const now = Date.now();
+  const b = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,$2,'Anna Secret','2026-11-28','2026-12-01','checked_in',$3,1,0,$4,$5) RETURNING id`, [o, ref, r.id, now, now - 30 * 3_600_000])).rows[0].id);
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now - 60_000]);
+  const j = (await db.query(`SELECT id,status FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2`, [o, b])).rows[0];
+  assert.ok(j, "the check-out trigger created a clearing job");
+  return Number(j.id);
+}
+const baselineSeen = (db: DB, r: Room) => db.query(`UPDATE tv_screens SET privacy_baseline_at=$2,privacy_baseline_binding=binding_version WHERE id=$1`, [r.screen, Date.now()]);
+const jobRow = async (db: DB, id: number) => (await db.query(`SELECT status,error_code,claim_hash,authorized_at_ms FROM tv_privacy_jobs WHERE id=$1`, [id])).rows[0];
+const goodReport = (job: number, lease: string, id: Any) => ({
+  jobId: job, leaseToken: lease, installId: id.installId, bindingVersion: id.binding, adb: "PASS", baseline: true, baselineState: "VALID",
+  baselineBinding: { installId: id.installId, bindingVersion: id.binding, screenId: id.screenId, room: id.roomCode },
+  results: APPROVED_PACKAGES.map((p: string) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
+  accounts: 0, profiles: 0, bluetooth: 0, welcome: true,
+  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: "s3a1h1p3g0e0", lockBase: "s3a1h1p3g0e0", apps: "SAME", protectedGuestApps: 0 },
+});
+
+// ═══════════════════════════════ 1. Android key rotation ═══════════════════════════════
+test("RT-1 key rotation: reset/reinstall = new key → new PENDING; old ACTIVE keeps its room until replaced; afterwards the old key/session gets nothing; a rotated key inherits nothing without the visual correlation", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db, 4);
+  const pid = await horizonProfile(db); await verifyAll(db, pid);
+  const old = makeTv(); await registerTv(db, old); assert.equal((await enroll(db, old, r.screen)).ok, true);
+  const sOld = (await session(db, old)).session as string;
+  assert.equal(await tv2.deviceAllows(db.c, o, old.deviceId, "SET_VOLUME"), true, "control: the installed TV is verified");
+
+  // factory reset / reinstall: same physical TV, same model / firmware / caps, NEW keystore key
+  const reset = makeTv();
+  assert.notEqual(reset.deviceId, old.deviceId);
+  assert.deepEqual(await registerTv(db, reset), { ok: true, deviceId: reset.deviceId, status: "PENDING" });
+  const pend = await session(db, reset);
+  assert.deepEqual([pend.ok, pend.error, pend.session, pend.screenToken, pend.room], [false, "PENDING", undefined, undefined, undefined], "no session, token or room for the new key");
+  assert.equal((await tv2.sessionAccess(db.c, { owner: o, session: sOld }))?.roomCode, "113", "old ACTIVE keeps its room");
+  assert.equal((await session(db, old)).ok, true, "old one can still open sessions");
+  // capabilities are not inherited: same model/firmware/evidence, but PENDING → nothing; a forged tv2 identity → nothing
+  for (const what of ["SET_VOLUME", "SCREEN_OFF", "APP_UPDATE", "SHOW_WELCOME", "privacy_cleanup"]) assert.equal(await tv2.deviceAllows(db.c, o, reset.deviceId, what), false, what);
+  cur = db;
+  const forged = { state: "VERIFIED", code: "", installId: `tv2:${reset.deviceId}`, binding: 1, screenId: r.screen, roomCode: "113" };
+  const g = await privacy.tv2CommandGate(o, forged);
+  assert.ok(g); for (const cmd of ["SHOW_WELCOME", "SET_VOLUME", "SCREEN_OFF", "SCREEN_ON"]) assert.equal(g(cmd), false, cmd);
+  assert.equal(await privacy.tv2Allows(o, forged, "privacy_cleanup"), false);
+  // a v207 session cookie never authorises a different device: the old session string does not help the new key
+  assert.equal((await tv2.sessionAccess(db.c, { owner: o, session: "0".repeat(64) })), null);
+
+  // no inheritance of the room without the new key's OWN visual correlation
+  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: reset.deviceId, screenId: r.screen, replace: true, by: "1" }))).error, "CORRELATION_REQUIRED");
+  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: reset.deviceId, by: "1" }))).error, "NO_IDENTIFY_ACK");
+  // the OLD key cannot ack the identify request of the NEW key (and vice versa)
+  await db.tx((c) => tv2.requestIdentify(c, { owner: o, deviceId: reset.deviceId, by: "1" }));
+  { const nonce = await ch(db, reset.deviceId, "identify-ack"); const ts = Date.now();
+    const sig = old.signAs(old.privateKey, reset.deviceId, "identify-ack", nonce, ts);
+    assert.equal((await db.tx((c) => tv2.identifyAck(c, { owner: o, origin, deviceId: reset.deviceId, nonce, ts, sig }))).error, "PROOF_FAILED", "old key signing for the new deviceId"); }
+  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: reset.deviceId, by: "1" }))).error, "NO_IDENTIFY_ACK");
+  // the 1.21 → 1.22 upgrade path cannot be abused to inherit a 1.22 room (there is no approved 1.21 installation)
+  { const nonce = await ch(db, reset.deviceId, "upgrade"); const ts = Date.now(); const installId = randomUUID();
+    const payload = JSON.stringify({ installId, spki: reset.spki, device: reset.info, caps: reset.caps });
+    assert.equal((await db.tx((c) => tv2.upgrade(c, { owner: o, origin, installId, deviceKey: "a1".repeat(32), payload, nonce, ts, sig: reset.signFor("upgrade", nonce, ts, payload) }))).error, "OLD_IDENTITY_INVALID"); }
+  // a stale correlation (> 15 min) does not count either
+  assert.equal((await ack(db, reset)).ok, true);
+  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: reset.deviceId, by: "1" }))).ok, true);
+  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: reset.deviceId, screenId: r.screen, replace: true, by: "1", now: Date.now() + tv2.CORRELATION_VALID_MS + 1000 }))).error, "CORRELATION_REQUIRED");
+  // with a fresh correlation but without an explicit replace: the room keeps its TV
+  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: reset.deviceId, screenId: r.screen, by: "1" }))).error, "ROOM_HAS_TV");
+  assert.equal((await tv2.sessionAccess(db.c, { owner: o, session: sOld }))?.roomCode, "113");
+
+  // staff replace → the old key and its session get nothing, anywhere
+  await queue(db, r, "SET_VOLUME");
+  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: reset.deviceId, screenId: r.screen, replace: true, by: "1" }))).ok, true);
+  assert.equal(await tv2.sessionAccess(db.c, { owner: o, session: sOld }), null);
+  assert.equal((await session(db, old)).error, "DEVICE_CLOSED");
+  assert.equal((await reportTv(db, old)).error, "DEVICE_CLOSED");
+  assert.equal((await registerTv(db, old)).error, "DEVICE_CLOSED");
+  assert.equal((await db.tx((c) => tv2.requestIdentify(c, { owner: o, deviceId: old.deviceId, by: "1" }))).error, "NOT_PENDING");
+  assert.equal(await tv2.deviceAllows(db.c, o, old.deviceId, "SET_VOLUME"), false);
+  const a = await deviceAccess(db.c, { token: r.token, cookie: `corali_tv2=${sOld}` });
+  assert.equal(a?.mode, "guest"); assert.equal(mayActAsTv(a), false);
+  assert.equal((await tv2Identity(sOld, r.screen)).state, "MISMATCH");
+  const oldCheck = await urgent(r, sOld);
+  assert.deepEqual([oldCheck.identity.state, oldCheck.command, oldCheck.urgent, oldCheck.privacy], ["MISMATCH", null, null, null]);
+  assert.equal((await cmdStatus(db, r))[0].status, "FAILED", "commands queued for the old TV are not handed to the new one");
+  assert.equal((await db.query(`SELECT status FROM tv_devices WHERE device_id=$1`, [old.deviceId])).rows[0].status, "REPLACED");
+  // the new key: its own session for 113 only
+  const sNew = await session(db, reset);
+  assert.deepEqual([sNew.ok, sNew.room], [true, "113"]);
+  assert.equal(mayActAsTv(await deviceAccess(db.c, { token: r.token, cookie: `corali_tv2=${sNew.session}` })), true);
+});
+
+// ═══════════════════════════════ 2. firmware / model / permission mismatch ═══════════════════════════════
+for (const variant of [
+  { name: "firmware A → B", info: { ...INFO, buildFingerprint: FW_B }, caps: CAPS, drops: CAPABILITY_NAMES },
+  { name: "model change", info: { ...INFO, model: "43HQ9999X" }, caps: CAPS, drops: CAPABILITY_NAMES },
+  { name: "manufacturer change", info: { ...INFO, manufacturer: "Xiaomi" }, caps: CAPS, drops: CAPABILITY_NAMES },
+  { name: "standby + wake permission lost", info: INFO, caps: { ...CAPS, standby: { mechanisms: ["device_admin", "black_screen"], permission: false }, wake: { mechanisms: [], permission: true } }, drops: ["standby", "wake"] },
+]) {
+  test(`RT-2 ${variant.name}: affected capabilities drop at once; pending SCREEN_OFF / SET_VOLUME / wake / cleanup / app update are not delivered`, async () => {
+    const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+    const pid = await horizonProfile(db); await verifyAll(db, pid);
+    const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
+    const s = (await session(db, tv)).session as string;
+    await baselineSeen(db, r);
+    for (const cap of CAPABILITY_NAMES) assert.equal(s && (await tv2.deviceCapabilities(db.c, o, (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0]))[cap].state, "SUPPORTED_VERIFIED", `control: ${cap}`);
+    // control: before the change, everything is delivered through the real urgent route
+    await queue(db, r, "SET_VOLUME");
+    assert.equal((await urgent(r, s)).command?.command, "SET_VOLUME");
+    // waiting work for the verified TV
+    for (const c of ["SCREEN_OFF", "SET_VOLUME", "APP_UPDATE", "SCREEN_ON", "MENU_LOCK"]) await queue(db, r, c);
+    await urgentMessage(db, r);
+    await db.query(`INSERT INTO tv_sound_policies(owner_id,room_id,default_volume,max_volume,enforce_max,updated_at) VALUES($1,$2,20,40,1,$3)`, [o, r.id, Date.now()]);
+    const job = await checkout(db, r);
+    // the change
+    const rep = await reportTv(db, tv, variant.info, variant.caps);
+    assert.equal(rep.changed, true);
+    for (const cap of CAPABILITY_NAMES) {
+      const st = rep.caps[cap].state;
+      if (variant.drops.includes(cap)) { assert.notEqual(st, "SUPPORTED_VERIFIED", cap); if (CAPABILITIES[cap as keyof typeof CAPABILITIES].critical) assert.equal(st, "NEEDS_STAFF", cap); }
+    }
+    assert.ok((await db.query(`SELECT 1 FROM tv_device_events WHERE device_id=$1 AND kind='device.firmware_changed'`, [tv.deviceId])).rowCount);
+    // queued again after the change (the TV did not check in between)
+    for (const c of ["SCREEN_OFF", "SET_VOLUME", "APP_UPDATE"]) await queue(db, r, c);
+    const delivered = await drain(r, s);
+    const forbidden = variant.drops.includes("volume_control") ? ["SCREEN_OFF", "SCREEN_ON", "SET_VOLUME", "APP_UPDATE", "MENU_LOCK"] : ["SCREEN_OFF", "SCREEN_ON"];
+    for (const c of forbidden) assert.ok(!delivered.includes(c), `${c} delivered after ${variant.name}: ${delivered}`);
+    const rows = await cmdStatus(db, r);
+    for (const x of rows.slice(1)) if (forbidden.includes(String(x.command))) assert.equal(x.status, "FAILED", `${x.command}`);
+    const a = await urgent(r, s);
+    assert.equal(a.wake, false, "urgent message does not wake the screen without a verified wake");
+    assert.ok(a.urgent, "the message itself is still shown (no capability needed)");
+    if (variant.drops.includes("volume_control")) assert.equal(a.policy, null, "no sound policy without verified volume_control");
+    if (variant.drops.includes("privacy_cleanup")) {
+      assert.equal(a.privacy, null, "no clearing handed out");
+      const j = await jobRow(db, job);
+      assert.equal(j.status, "NEEDS_STAFF"); assert.ok(["CAPABILITY_CHANGED", "CAPABILITY_NOT_VERIFIED"].includes(String(j.error_code)), String(j.error_code));
+    }
+  });
+}
+
+test("RT-2b evidence for another firmware / model / mechanism / hotel never applies; self-approval and non-admin approval are refused", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  const pid = await horizonProfile(db);
+  const xiaomi = Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='xiaomi'`, [o])).rows[0].id);
+  const tv = makeTv({ ...INFO }, { ...CAPS, standby: { mechanisms: ["device_admin"], permission: true } }); await registerTv(db, tv); await enroll(db, tv, r.screen);
+  const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  const caps = async () => tv2.deviceCapabilities(db.c, o, await dev()) as Promise<Any>;
+  await verify(db, pid, "volume_control", FW_B);                       // other firmware
+  await verify(db, xiaomi, "wake", FW_A);                                // other model (same firmware string)
+  await verify(db, pid, "standby", FW_A, "black_screen");                // mechanism the TV does not report
+  await verify(db, pid, "privacy_cleanup", FW_A, "gateway");             // other mechanism
+  // another hotel: its own HORIZON profile with approved PASS for the same firmware, and a row pointing at OUR profile id
+  await tv2.ensureDefaultProfiles(db.c, other);
+  const opid = Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='horizon'`, [other])).rows[0].id);
+  const oid = Number(((await tv2.recordEvidence(db.c, { owner: other, profileId: opid, capability: "app_update", mechanism: "package_installer", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: other, id: oid, by: "2" })).ok, true);
+  assert.equal((await tv2.recordEvidence(db.c, { owner: other, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })).error, "NO_PROFILE", "cross-hotel profile id refused");
+  await db.query(`INSERT INTO tv_capability_evidence(owner_id,profile_id,capability,mechanism,build_fingerprint,result,method,at,by_user,approved_at,approved_by) VALUES($1,$2,'settings_lock','menulock',$3,'PASS','t',1,'1',2,'2')`, [other, pid, FW_A]);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: oid, by: "3" })).error, "NOT_APPROVABLE", "another hotel's evidence cannot be approved here");
+  const eff = await caps();
+  for (const cap of CAPABILITY_NAMES) assert.notEqual(eff[cap].state, "SUPPORTED_VERIFIED", cap);
+  assert.match(eff.volume_control.reason, /άλλο firmware/);
+  // approval rules: the recorder never; only owner / admin
+  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "7" })) as Any).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "7", role: "owner" })).error, "SECOND_ADMIN_REQUIRED");
+  for (const role of ["reception", "manager", "housekeeping", "staff", "", "Admin"]) assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "8", role })).error, "ADMIN_REQUIRED", role);
+  assert.equal((await caps()).settings_lock.state, "NEEDS_STAFF", "unapproved PASS enables nothing");
+  // a row self-approved directly in the database still does not count
+  await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by=by_user WHERE id=$1`, [id]);
+  assert.equal((await caps()).settings_lock.state, "NEEDS_STAFF");
+  await db.query(`UPDATE tv_capability_evidence SET approved_at=NULL,approved_by=NULL WHERE id=$1`, [id]);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "8", role: "owner" })).ok, true);
+  assert.equal((await caps()).settings_lock.state, "SUPPORTED_VERIFIED", "control: owner approval of another user's PASS works");
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "9" })).error, "NOT_APPROVABLE", "no double approval");
+});
+
+// ═══════════════════════════════ 3. profile capability enforcement end-to-end ═══════════════════════════════
+test("RT-3 unknown model → nothing verified, only harmless commands delivered; SCREEN_OFF follows the room's power_off_mode among verified standby mechanisms; non-tv2 identities unaffected (gate null)", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"), r2 = await room(db.query, "114"); await open(db);
+  const pid = await horizonProfile(db); await verifyAll(db, pid);
+  // unknown model with every capability claimed, same firmware string as the verified HORIZON evidence
+  const acme = makeTv({ ...INFO, manufacturer: "Acme", model: "X1" }); await registerTv(db, acme); await enroll(db, acme, r.screen);
+  const sa = (await session(db, acme)) as Any;
+  for (const cap of CAPABILITY_NAMES) assert.notEqual(sa.caps[cap].state, "SUPPORTED_VERIFIED", cap);
+  assert.match(sa.caps.privacy_cleanup.reason, /άγνωστο μοντέλο/);
+  const ida = await tv2Identity(sa.session, r.screen);
+  assert.equal(ida.state, "VERIFIED");
+  const ga = await privacy.tv2CommandGate(o, ida);
+  assert.deepEqual(["SHOW_WELCOME", "NETWORK_DIAGNOSTICS", "SET_VOLUME", "SCREEN_OFF", "SCREEN_ON", "MENU_UNLOCK", "OPEN_FACTORY_MENU", "APP_UPDATE", "FACTORY_RESET", "__proto__", "toString"].map((c) => ga(c)), [true, true, false, false, false, false, false, false, false, false, false]);
+  for (const c of ["SET_VOLUME", "SCREEN_OFF", "APP_UPDATE", "MENU_UNLOCK", "SHOW_WELCOME"]) await queue(db, r, c);
+  assert.deepEqual(await drain(r, sa.session), ["SHOW_WELCOME"]);
+  assert.deepEqual((await cmdStatus(db, r)).filter((x) => x.command !== "SHOW_WELCOME").map((x) => `${x.status}/${x.error}`), Array(4).fill("FAILED/CAPABILITY_NOT_VERIFIED"));
+
+  // HORIZON with standby verified ONLY for device_admin
+  const hz = makeTv(); await registerTv(db, hz); await enroll(db, hz, r2.screen);
+  const pidRows = await db.query(`SELECT id FROM tv_capability_evidence WHERE profile_id=$1 AND capability='standby'`, [pid]);
+  assert.equal(pidRows.rowCount, 1);
+  const sh = (await session(db, hz)).session as string;
+  const idh = await tv2Identity(sh, r2.screen);
+  const offGate = async (mode: string) => { await db.query(`UPDATE tv_screens SET power_off_mode=$2 WHERE id=$1`, [r2.screen, mode]); return (await privacy.tv2CommandGate(o, idh))("SCREEN_OFF"); };
+  assert.deepEqual([await offGate("device_admin"), await offGate("black_screen"), await offGate("sleep_key")], [true, false, false]);
+  // through the route: sleep_key room → SCREEN_OFF never delivered
+  await queue(db, r2, "SCREEN_OFF");
+  assert.deepEqual(await drain(r2, sh), []);
+  assert.equal((await cmdStatus(db, r2))[0].error, "CAPABILITY_NOT_VERIFIED");
+  // black_screen verified as well → black_screen room delivers, sleep_key still not
+  await verify(db, pid, "standby", FW_A, "black_screen");
+  assert.deepEqual([await offGate("black_screen"), await offGate("sleep_key")], [true, false]);
+  await db.query(`UPDATE tv_screens SET power_off_mode='black_screen' WHERE id=$1`, [r2.screen]);
+  await queue(db, r2, "SCREEN_OFF");
+  assert.deepEqual(await drain(r2, sh), ["SCREEN_OFF"]);
+
+  // non-tv2 identities: the gate is null, the v206 rules apply unchanged
+  assert.equal(await privacy.tv2CommandGate(o, null), null);
+  assert.equal(await privacy.tv2CommandGate(o, { state: "VERIFIED", code: "", installId: "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f", binding: 1, screenId: r.screen, roomCode: "113" }), null);
+  assert.equal(await privacy.tv2Allows(o, { state: "VERIFIED", installId: "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f" }, "privacy_cleanup"), true);
+  // a v206 (1.21) room: no tv2 evidence at all, SET_VOLUME / SCREEN_OFF still delivered
+  const r3 = await room(db.query, "115"); const iid = "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f", key = "a1".repeat(32);
+  await db.query(`UPDATE tv_screens SET install_id=$2,binding_version=1 WHERE id=$1`, [r3.screen, iid]);
+  await db.query(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at,device_key_hash) VALUES($1,$2,$3,$4,'APPROVED',1,1,1,$5)`, [o, iid, r3.screen, r3.id, createHash("sha256").update(`corali-tv-device:${key}`).digest("hex")]);
+  await queue(db, r3, "SET_VOLUME"); await queue(db, r3, "SCREEN_OFF");
+  const v206 = async () => (await (await urgentRoute.GET(new Request(`https://booking.example/api/public/tv/${r3.token}/urgent?v=22&s=1&bv=1`, { headers: { "x-corali-install": iid, "x-corali-device-key": key } }), { params: Promise.resolve({ token: r3.token }) })).json()) as Any;
+  const a1 = await v206(), a2 = await v206();
+  assert.equal(a1.identity.state, "VERIFIED");
+  assert.deepEqual([a1.command?.command, a2.command?.command], ["SET_VOLUME", "SCREEN_OFF"]);
+});
+
+// ═══════════════════════════════ 4. guest-data cleanup without full evidence ═══════════════════════════════
+test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFIED, never a lease, never a destructive authorize", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  const pid = await horizonProfile(db);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const s = (await session(db, tv)).session as string;
+  const id = await tv2Identity(s, r.screen);
+  const job = await checkout(db, r);
+  const requeue = () => db.query(`UPDATE tv_privacy_jobs SET status='QUEUED',error_code='',next_retry_ms=NULL,claim_hash=NULL,lease_until_ms=NULL WHERE id=$1`, [job]);
+  const tryClaim = async (label: string) => {
+    await requeue();
+    assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null, `${label}: no clearing`);
+    const j = await jobRow(db, job);
+    assert.deepEqual([j.status, j.error_code, j.claim_hash], ["NEEDS_STAFF", "CAPABILITY_NOT_VERIFIED", null], label);
+    assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: "f".repeat(64) }, id)), { allowed: false, error: "CAPABILITY_NOT_VERIFIED" }, label);
+    // and through the urgent route
+    await requeue();
+    assert.equal((await urgent(r, s)).privacy, null, `${label}: route`);
+    assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
+  };
+  await tryClaim("no evidence");
+  const eid = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
+  await tryClaim("PASS not approved");
+  await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [eid]);
+  await tryClaim("PASS self-approved");
+  await db.query(`DELETE FROM tv_capability_evidence`);
+  await verify(db, pid, "privacy_cleanup", FW_B);
+  await tryClaim("PASS for another firmware");
+  await verify(db, pid, "privacy_cleanup", FW_A, "gateway");
+  await tryClaim("PASS for another mechanism");
+  await verify(db, pid, "privacy_cleanup", FW_A);
+  await reportTv(db, tv, INFO, { ...CAPS, privacy_cleanup: { mechanisms: ["self_adb"], permission: false } });
+  await tryClaim("PASS, but the TV lost the permission");
+  await reportTv(db, tv, INFO, CAPS);
+  await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "FAIL", method: "t", by: "3" });
+  await tryClaim("later FAIL");
+  await verify(db, pid, "privacy_cleanup", FW_A);
+  // control: full evidence → a lease; then a firmware change mid-run → NEEDS_STAFF, authorize refused, no READY
+  await requeue();
+  const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.ok(task?.leaseToken, "control: verified cleanup is handed out");
+  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)), { allowed: true });
+  await reportTv(db, tv, { ...INFO, buildFingerprint: "horizon/fw:13/C:user/release-keys" });
+  assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
+  const id2 = await tv2Identity((await session(db, tv)).session, r.screen);
+  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id2)), { allowed: false, error: "CAPABILITY_NOT_VERIFIED" });
+  const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id2), id2);
+  assert.notEqual(rep.status, "READY"); assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
+});
+
+test("RT-4b capability no longer verified between authorize and report (a re-test PASS recorded, not yet approved) must not end READY", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  const pid = await horizonProfile(db); await verify(db, pid, "privacy_cleanup");
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const id = await tv2Identity((await session(db, tv)).session, r.screen);
+  const job = await checkout(db, r);
+  const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)), { allowed: true });
+  // a new (re-test) PASS for the same model/firmware/mechanism, recorded but not approved: the capability is no longer verified
+  await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5" });
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
+  const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
+  assert.notEqual(rep.status, "READY", "READY accepted while privacy_cleanup is not SUPPORTED_VERIFIED");
+});
+
+// ═══════════════════════════════ 5. privacy after replacement / move ═══════════════════════════════
+test("RT-5 move / replace: the old device reads nothing of the old room (page, messages, commands, clearing, token); the new device sees only its room", async () => {
+  const db = (cur = await fresh()); const r1 = await room(db.query, "113"), r2 = await room(db.query, "114"); await open(db, 4);
+  const pid = await horizonProfile(db); await verifyAll(db, pid);
+  const a = makeTv(); await registerTv(db, a); await enroll(db, a, r1.screen); await baselineSeen(db, r1);
+  const s1 = (await session(db, a)) as Any;
+  assert.equal(s1.screenToken, r1.token);
+  const job = await checkout(db, r1);
+  const id1 = await tv2Identity(s1.session, r1.screen);
+  const task = await privacy.agentPrivacyClaim(o, r1.id, 23, id1);
+  assert.ok(task?.leaseToken, "A holds the lease of room 113's clearing");
+  await urgentMessage(db, r1); await queue(db, r1, "SET_VOLUME");
+  // move A to 114
+  assert.equal((await db.tx((c) => tv2.move(c, { owner: o, deviceId: a.deviceId, screenId: r2.screen, by: "1" }))).ok, true);
+  const s2 = (await session(db, a)) as Any;
+  assert.deepEqual([s2.room, s2.screenToken === r1.token, s2.screenToken === r2.token], ["114", false, true], "only the new room's token");
+  for (const sess of [s1.session, s2.session]) {
+    const acc = await deviceAccess(db.c, { token: r1.token, cookie: `corali_tv2=${sess}` });
+    assert.equal(mayActAsTv(acc), false, "no page / messages / requests / assistant of 113");
+    const u = await urgent(r1, sess);
+    assert.deepEqual([u.identity.state, u.urgent, u.command, u.privacy, u.policy], ["MISMATCH", null, null, null, null]);
+  }
+  assert.equal((await tv2Identity(s2.session, r1.screen)).code, "WRONG_ROOM");
+  assert.equal((await cmdStatus(db, r1))[0].status, "FAILED", "113's commands cancelled on the move");
+  // A's lease of 113's clearing: no authorize, no evidence with the moved identity
+  const moved = await tv2Identity(s2.session, r1.screen);
+  assert.equal((await privacy.agentPrivacyAuthorize(o, r1.id, { jobId: job, leaseToken: task.leaseToken }, moved)).allowed, false);
+  assert.notEqual((await privacy.agentPrivacyReport(o, r1.id, goodReport(job, task.leaseToken, id1), moved)).status, "READY");
+  assert.equal(mayActAsTv(await deviceAccess(db.c, { token: r2.token, cookie: `corali_tv2=${s2.session}` })), true, "control: A works in 114");
+  // a new TV B in 113 sees 113 only
+  const b = makeTv(); await registerTv(db, b); assert.equal((await enroll(db, b, r1.screen)).ok, true);
+  const sb = (await session(db, b)) as Any;
+  assert.equal(sb.screenToken, r1.token);
+  assert.equal(mayActAsTv(await deviceAccess(db.c, { token: r1.token, cookie: `corali_tv2=${sb.session}` })), true);
+  assert.equal(mayActAsTv(await deviceAccess(db.c, { token: r2.token, cookie: `corali_tv2=${sb.session}` })), false, "B gets nothing of 114");
+  assert.equal((await urgent(r2, sb.session)).identity.state, "MISMATCH");
+  assert.ok((await urgent(r1, sb.session)).urgent, "B gets 113's message");
+});
+
+test("RT-5b v206 actions retire a 1.22 device: release / approve of a 1.21 installation → no session, no commands, no data; a setup-code enrollment alone takes nothing", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db, 4);
+  const pid = await horizonProfile(db); await verifyAll(db, pid);
+  const a = makeTv(); await registerTv(db, a); await enroll(db, a, r.screen);
+  const sa = (await session(db, a)).session as string;
+  // a 1.21 app with a staff setup code on the 1.22 room: only a PENDING request, the 1.22 device keeps its room
+  const iid = "7d444840-9dc0-41e2-b0a1-0123456789ab", key = "b2".repeat(32);
+  const en = await db.tx((c) => enrollOnSetup(c as never, { owner: o, screenId: r.screen, installId: iid, version: 22, deviceKey: key }));
+  assert.equal((en as Any).state, "PENDING");
+  assert.equal((await tv2.sessionAccess(db.c, { owner: o, session: sa }))?.roomCode, "113");
+  // staff approve the 1.21 installation → the 1.22 device REPLACED, its session and commands gone
+  await queue(db, r, "SET_VOLUME"); await urgentMessage(db, r);
+  const inst = Number((await db.query(`SELECT id FROM tv_installations WHERE install_id=$1`, [iid])).rows[0].id);
+  assert.equal((await db.tx((c) => approveInstallation(c as never, { owner: o, installationId: inst, staffId: "1" })) as Any).ok, true);
+  assert.equal((await db.query(`SELECT status FROM tv_devices WHERE device_id=$1`, [a.deviceId])).rows[0].status, "REPLACED");
+  assert.equal(await tv2.sessionAccess(db.c, { owner: o, session: sa }), null);
+  const u = await urgent(r, sa);
+  assert.deepEqual([u.identity.state, u.urgent, u.command], ["MISMATCH", null, null]);
+  assert.equal(mayActAsTv(await deviceAccess(db.c, { token: r.token, cookie: `corali_tv2=${sa}` })), false);
+  assert.equal((await session(db, a)).error, "DEVICE_CLOSED");
+  assert.equal((await cmdStatus(db, r))[0].status, "PENDING", "(v206 approve leaves the queued command for the 1.21 TV)");
+  // release of a 1.22 room → REVOKED
+  const r2 = await room(db.query, "114"); const b = makeTv(); await registerTv(db, b); await enroll(db, b, r2.screen);
+  const sb = (await session(db, b)).session as string;
+  assert.equal((await db.tx((c) => releaseBinding(c as never, { owner: o, screenId: r2.screen, staffId: "1" })) as Any).ok, true);
+  assert.equal((await db.query(`SELECT status FROM tv_devices WHERE device_id=$1`, [b.deviceId])).rows[0].status, "REVOKED");
+  assert.equal((await urgent(r2, sb)).identity.state, "MISMATCH");
+  assert.equal(await tv2.deviceAllows(db.c, o, b.deviceId, "SET_VOLUME"), false);
+  assert.equal(await privacy.tv2CommandGate(o, { state: "VERIFIED", installId: `tv2:${b.deviceId}`, screenId: r2.screen }).then((g: Any) => g("SHOW_WELCOME")), false);
+});
