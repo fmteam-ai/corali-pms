@@ -108,6 +108,21 @@ export async function deviceAccess(client, { token, cookie, now = Date.now() }) 
     }
     return { ...base, mode: "unpaired", installId: null, legacyPairing: legacy };
   }
+  // v207: a Corali TV 1.22 device bound to this room ("tv2:<deviceId>") — its own session cookie, valid only while the
+  // device is ACTIVE on this screen with the same binding version (scripts/tv2.mjs sessionAccess).
+  if (String(s.install_id).startsWith("tv2:")) {
+    const m = /(?:^|;\s*)corali_tv2=([0-9a-f]{64})(?:;|$)/.exec(String(cookie ?? ""));
+    if (m) {
+      const ok = (await client.query(
+        `SELECT 1 FROM tv_device_sessions2 x JOIN tv_devices d ON d.owner_id=x.owner_id AND d.device_id=x.device_id
+          WHERE x.id_hash=$1 AND x.owner_id=$2 AND x.tv_screen_id=$3 AND x.binding_version=$4 AND x.expires_at>$5
+            AND d.status='ACTIVE' AND d.tv_screen_id=$3 AND d.binding_version=$4 AND 'tv2:' || d.device_id = $6`,
+        [sha(`corali-tv2-session:${m[1]}`), s.owner_id, s.id, s.binding_version, now, s.install_id],
+      )).rowCount;
+      if (ok) return { ...base, mode: "device", installId: String(s.install_id) };
+    }
+    return { ...base, mode: "guest", installId: null };
+  }
   const session = sessionFromCookie(cookie);
   if (session) {
     const ok = (await client.query(

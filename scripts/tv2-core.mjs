@@ -1,0 +1,198 @@
+// v207 (Corali TV 1.22, zero-touch) — pure rules, no database (docs/V207-TV-ZERO-TOUCH-DESIGN.md).
+//
+// • Identity: a P-256 key made once in the TV's Android Keystore (never leaves it). deviceId = base32(SHA-256(SPKI))
+//   truncated; every request is a signature over a single-use server challenge bound to hotel, origin, device and
+//   purpose (and, for register / report, to the hash of the body), so it cannot be replayed, re-targeted or edited.
+// • Visual correlation: the fingerprint shown on a PENDING TV (only on the PMS's request) and in the PMS is derived from
+//   the public key — staff confirm the physical TV, the server records it, only then may it be approved.
+// • Capabilities — FAIL CLOSED: a capability acts automatically only with PASS evidence for the exact model AND firmware
+//   (build fingerprint) AND mechanism, approved by a SECOND admin, with no later FAIL / REVOKED, AND reported by the TV
+//   with its permission. A TV's own claim, a PASS for another firmware, or pilot documents never enable anything.
+import { createHash, createPublicKey, verify, randomBytes } from "node:crypto";
+
+export const PROTOCOL = "corali-tv2";
+export const PURPOSES = ["register", "session", "report", "identify-ack", "upgrade"];
+export const CHALLENGE_TTL_MS = 60_000;
+export const CLOCK_SKEW_MS = 120_000;
+export const SESSION_MS = 24 * 3_600_000;
+export const PENDING_TTL_MS = 24 * 3_600_000;
+export const IDENTIFY_MS = 60_000;
+export const WINDOW_DEFAULT_MINUTES = 30;
+export const WINDOW_MAX_MINUTES = 120;
+export const WINDOW_MAX_DEVICES = 10;
+export const MAX_PENDING_TOTAL = 20;
+export const REGISTER_PER_IP_HOUR = 10;
+export const MAX_BODY_BYTES = 16 * 1024;
+export const SESSION_COOKIE = "corali_tv2";
+
+/** Capabilities, whether a wrong automatic use could harm privacy / the device (critical), and known mechanisms. */
+export const CAPABILITIES = {
+  volume_control: { critical: false, mechanisms: ["audiomanager"] },
+  settings_lock: { critical: true, mechanisms: ["menulock"] },
+  standby: { critical: true, mechanisms: ["device_admin", "black_screen"] },
+  wake: { critical: true, mechanisms: ["wakelock", "ir"] },
+  power_control: { critical: true, mechanisms: ["ir", "plug"] },
+  privacy_cleanup: { critical: true, mechanisms: ["self_adb", "gateway"] },
+  app_update: { critical: true, mechanisms: ["package_installer"] },
+};
+export const CAPABILITY_NAMES = Object.keys(CAPABILITIES);
+export const STATES = ["SUPPORTED_VERIFIED", "SUPPORTED_UNVERIFIED", "UNSUPPORTED", "NEEDS_STAFF"];
+
+/** Which capability a TV command needs (null: harmless — shows the welcome page or reads diagnostics). Unknown: never. */
+export const COMMAND_CAPABILITY = {
+  SHOW_WELCOME: null, NETWORK_DIAGNOSTICS: null,
+  SCREEN_ON: "wake", SCREEN_OFF: "standby",
+  SET_VOLUME: "volume_control", VOLUME_UP: "volume_control", VOLUME_DOWN: "volume_control", MUTE: "volume_control", UNMUTE: "volume_control",
+  MENU_LOCK: "settings_lock", MENU_UNLOCK: "settings_lock", OPEN_FACTORY_MENU: "settings_lock",
+  APP_UPDATE: "app_update",
+};
+
+const sha = (b) => createHash("sha256").update(b).digest();
+const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+function base32(buf) {
+  let bits = 0, value = 0, out = "";
+  for (const byte of buf) { value = (value << 8) | byte; bits += 8; while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/** A P-256 public key in SPKI DER (base64). Returns the KeyObject or null (wrong curve / format / size). */
+export function parseSpki(spkiB64) {
+  if (typeof spkiB64 !== "string" || spkiB64.length > 300 || !/^[A-Za-z0-9+/]+={0,2}$/.test(spkiB64)) return null;
+  try {
+    const der = Buffer.from(spkiB64, "base64");
+    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return null;
+    // canonical encoding only (one key = one deviceId)
+    if (!key.export({ type: "spki", format: "der" }).equals(der)) return null;
+    return key;
+  } catch { return null; }
+}
+export const deviceIdOf = (spkiB64) => base32(sha(Buffer.from(spkiB64, "base64"))).slice(0, 20);
+export const normalizeDeviceId = (v) => (typeof v === "string" && /^[a-z2-7]{20}$/.test(v) ? v : null);
+export const normalizeNonce = (v) => (typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v) ? v : null);
+export const newNonce = (rand = randomBytes) => rand(32).toString("base64url");
+export const nonceHash = (nonce) => createHash("sha256").update(`corali-tv2-nonce:${nonce}`).digest("hex");
+export const newSession = (rand = randomBytes) => rand(32).toString("hex");
+export const sessionHash = (s) => createHash("sha256").update(`corali-tv2-session:${s}`).digest("hex");
+
+/** Stable JSON (sorted keys) of a body part, hashed — the signature covers exactly what the server stores. */
+export function canonicalJson(v) {
+  if (v === null || typeof v !== "object") return JSON.stringify(v ?? null);
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",")}}`;
+}
+export const bodyHash = (v) => createHash("sha256").update(canonicalJson(v ?? null)).digest("hex");
+
+/** The exact text the TV signs (UTF-8). */
+export function signedMessage({ owner, origin, deviceId, purpose, nonce, ts, body = null }) {
+  return [PROTOCOL, owner, origin, deviceId, purpose, nonce, String(ts), body === null ? "-" : bodyHash(body)].join("|");
+}
+
+/** Verify an ECDSA P-256 / SHA-256 signature (DER, base64) over the message. */
+export function verifySignature(key, message, sigB64) {
+  if (!key || typeof sigB64 !== "string" || sigB64.length > 200 || !/^[A-Za-z0-9+/]+={0,2}$/.test(sigB64)) return false;
+  try { return verify("sha256", Buffer.from(message, "utf8"), { key, dsaEncoding: "der" }, Buffer.from(sigB64, "base64")); } catch { return false; }
+}
+
+/** Timestamp inside the allowed clock skew. */
+export const tsValid = (ts, now = Date.now()) => Number.isSafeInteger(ts) && Math.abs(Number(ts) - now) <= CLOCK_SKEW_MS;
+
+/** Visual fingerprint: 4 (shape, colour) pairs from the key hash — compared on the TV and in the PMS, never typed. */
+export const SHAPES = ["●", "■", "▲", "★", "◆", "♥", "✚", "☀", "☾", "♣", "♠", "⬟", "⬢", "✿", "⚑", "⌂"];
+export const COLOURS = [
+  { key: "red", el: "κόκκινο", hex: "#d62828" }, { key: "blue", el: "μπλε", hex: "#1d4ed8" }, { key: "green", el: "πράσινο", hex: "#15803d" },
+  { key: "yellow", el: "κίτρινο", hex: "#eab308" }, { key: "purple", el: "μωβ", hex: "#7e22ce" }, { key: "orange", el: "πορτοκαλί", hex: "#ea580c" },
+  { key: "white", el: "λευκό", hex: "#f8fafc" }, { key: "cyan", el: "γαλάζιο", hex: "#06b6d4" },
+];
+export function fingerprint(spkiB64) {
+  const h = sha(Buffer.concat([Buffer.from("corali-tv2-visual:"), Buffer.from(spkiB64, "base64")]));
+  return [0, 1, 2, 3].map((i) => ({ shape: SHAPES[h[i] % 16], colour: COLOURS[h[i + 4] % 8].key }));
+}
+
+/** Lowercase, collapsed — the profile match key of a manufacturer / model as Android reports it. */
+export const normalizeModelKey = (v) => String(v ?? "").toLowerCase().normalize("NFKC").replace(/\s+/g, "").replace(/[^a-z0-9/._+-]/g, "").slice(0, 80);
+const clip = (v, n) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, "").slice(0, n);
+
+/** What the TV reports about itself (strings bounded, nothing trusted). Returns null if unusable. */
+export function parseDeviceInfo(d) {
+  if (!d || typeof d !== "object") return null;
+  const sdk = Number(d.sdkInt), app = Number(d.appVersion);
+  const info = {
+    manufacturer: clip(d.manufacturer, 60), model: clip(d.model, 80), deviceName: clip(d.deviceName, 80),
+    androidRelease: clip(d.androidRelease, 20), sdkInt: Number.isInteger(sdk) && sdk > 0 && sdk < 100 ? sdk : null,
+    buildFingerprint: clip(d.buildFingerprint, 200), appVersion: Number.isInteger(app) && app > 0 && app < 100000 ? app : null,
+    keySecurity: ["STRONGBOX", "TEE", "SOFTWARE"].includes(d.keySecurity) ? d.keySecurity : "",
+  };
+  return info.manufacturer && info.model && info.buildFingerprint ? info : null;
+}
+
+/** Reported capabilities: { cap: { mechanisms:[…known only], permission: bool } } — a claim, never a permission. */
+export function parseReportedCaps(c) {
+  const out = {};
+  if (!c || typeof c !== "object") return out;
+  for (const name of CAPABILITY_NAMES) {
+    const v = c[name];
+    if (!v || typeof v !== "object") continue;
+    const mechanisms = (Array.isArray(v.mechanisms) ? v.mechanisms : []).filter((m) => CAPABILITIES[name].mechanisms.includes(m));
+    out[name] = { mechanisms: [...new Set(mechanisms)].slice(0, 4), permission: v.permission === true };
+  }
+  return out;
+}
+
+/**
+ * The state of each capability for ONE device. evidence: rows of the device's profile
+ * { capability, mechanism, build_fingerprint, result, approved_at, approved_by, by_user, at, id }.
+ * Returns { cap: { state, mechanism|null, reason } } — only SUPPORTED_VERIFIED may act automatically.
+ */
+export function effectiveCapabilities({ device, profileMatched, evidence = [] }) {
+  const reported = parseReportedCaps(typeof device?.caps === "string" ? safeJson(device.caps) : device?.caps);
+  const fp = String(device?.buildFingerprint ?? "");
+  const out = {};
+  for (const name of CAPABILITY_NAMES) {
+    const r = reported[name];
+    const rows = profileMatched ? evidence.filter((e) => e.capability === name) : [];
+    // latest result per (mechanism, firmware); approved PASS only, and only for THIS firmware
+    const verifiedMechanism = (CAPABILITIES[name].mechanisms).find((m) => {
+      const forThis = rows.filter((e) => e.mechanism === m && e.build_fingerprint === fp).sort((a, b) => Number(b.at) - Number(a.at) || Number(b.id ?? 0) - Number(a.id ?? 0));
+      const latest = forThis[0];
+      return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by && String(latest.approved_by) !== String(latest.by_user)
+        && r && r.mechanisms.includes(m) && r.permission === true;
+    }) ?? null;
+    let state, reason;
+    if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
+    else if (!r || r.mechanisms.length === 0) {
+      const failed = rows.some((e) => e.build_fingerprint === fp && e.result !== "PASS");
+      state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "UNSUPPORTED";
+      reason = failed ? "FAIL / ανάκληση σε αυτό το firmware" : "η TV δεν τη δηλώνει";
+      if (failed && !CAPABILITIES[name].critical) state = "UNSUPPORTED";
+    } else {
+      const otherFw = rows.some((e) => e.result === "PASS" && e.build_fingerprint !== fp);
+      const failed = rows.some((e) => e.build_fingerprint === fp && e.result !== "PASS");
+      state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "SUPPORTED_UNVERIFIED";
+      reason = !profileMatched ? "άγνωστο μοντέλο — ασφαλείς προεπιλογές"
+        : failed ? "FAIL / ανάκληση σε αυτό το firmware"
+          : !r.permission ? "λείπει άδεια στην TV"
+            : otherFw ? "επαληθευμένο μόνο σε άλλο firmware" : "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη";
+      if (!CAPABILITIES[name].critical && failed) state = "UNSUPPORTED";
+    }
+    out[name] = { state, mechanism: verifiedMechanism, reason };
+  }
+  return out;
+}
+const safeJson = (s) => { try { return JSON.parse(String(s)); } catch { return {}; } };
+
+/** May a command be handed to a v207 device with these effective capabilities? */
+export function commandAllowed(command, effective) {
+  if (!Object.prototype.hasOwnProperty.call(COMMAND_CAPABILITY, command)) return false;
+  const cap = COMMAND_CAPABILITY[command];
+  return cap === null || effective?.[cap]?.state === "SUPPORTED_VERIFIED";
+}
+
+/** Did a report change something that must drop capabilities at once (firmware, model, permission / mechanism lost)? */
+export function capabilityRelevantChange(prev, next) {
+  if (!prev) return false;
+  if (String(prev.buildFingerprint) !== String(next.buildFingerprint) || normalizeModelKey(prev.model) !== normalizeModelKey(next.model) || normalizeModelKey(prev.manufacturer) !== normalizeModelKey(next.manufacturer)) return true;
+  const a = parseReportedCaps(prev.caps), b = parseReportedCaps(next.caps);
+  return CAPABILITY_NAMES.some((n) => (a[n]?.permission === true && b[n]?.permission !== true) || (a[n]?.mechanisms ?? []).some((m) => !(b[n]?.mechanisms ?? []).includes(m)));
+}

@@ -3204,6 +3204,116 @@ CREATE TABLE IF NOT EXISTS tv_legacy_pairings (
  approved_by TEXT
 );
 CREATE INDEX IF NOT EXISTS tv_legacy_pairings_screen_idx ON tv_legacy_pairings(owner_id, tv_screen_id, status, last_seen_at);
+-- v207 (Corali TV 1.22, zero-touch): devices with an Android Keystore P-256 key (the private key never leaves the TV),
+-- registered only inside a staff-opened install window, approved to a room only after a server-verified visual
+-- correlation with the physical TV. Capabilities are active only with PASS evidence for the exact model + firmware +
+-- mechanism, approved by a second admin. Additive only; v206 ignores every table here.
+CREATE TABLE IF NOT EXISTS tv_install_windows (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ opened_at BIGINT NOT NULL,
+ expires_at BIGINT NOT NULL,
+ closed_at BIGINT,
+ max_devices INTEGER NOT NULL,
+ registered INTEGER NOT NULL DEFAULT 0,
+ opened_by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tv_devices (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ device_id TEXT NOT NULL,
+ public_key_spki TEXT NOT NULL,
+ status TEXT NOT NULL CHECK (status IN ('PENDING','ACTIVE','REPLACED','REVOKED','REJECTED','EXPIRED')),
+ tv_screen_id BIGINT,
+ binding_version BIGINT NOT NULL DEFAULT 0,
+ manufacturer TEXT NOT NULL DEFAULT '',
+ model TEXT NOT NULL DEFAULT '',
+ device_name TEXT NOT NULL DEFAULT '',
+ android_release TEXT NOT NULL DEFAULT '',
+ sdk_int INTEGER,
+ build_fingerprint TEXT NOT NULL DEFAULT '',
+ app_version INTEGER,
+ caps_json TEXT NOT NULL DEFAULT '{}',
+ attestation TEXT NOT NULL DEFAULT 'NONE' CHECK (attestation IN ('NONE','SOFTWARE','HARDWARE_VERIFIED','INVALID')),
+ attested_model TEXT,
+ attested_fingerprint TEXT,
+ key_security TEXT NOT NULL DEFAULT '',
+ install_window_id BIGINT,
+ identify_requested_at BIGINT,
+ identify_requested_by TEXT,
+ identify_ack_at BIGINT,
+ correlation TEXT,
+ correlated_by TEXT,
+ correlated_at BIGINT,
+ first_ip TEXT NOT NULL DEFAULT '',
+ last_ip TEXT NOT NULL DEFAULT '',
+ created_at BIGINT NOT NULL,
+ last_seen_at BIGINT NOT NULL,
+ expires_at BIGINT,
+ decided_at BIGINT,
+ decided_by TEXT,
+ replaced_by BIGINT,
+ legacy_install_id TEXT,
+ UNIQUE(owner_id, device_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tv_devices_one_active ON tv_devices(owner_id, tv_screen_id) WHERE status='ACTIVE';
+CREATE INDEX IF NOT EXISTS tv_devices_status_idx ON tv_devices(owner_id, status, created_at);
+CREATE TABLE IF NOT EXISTS tv_device_challenges (
+ nonce_hash TEXT PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ device_id TEXT NOT NULL,
+ purpose TEXT NOT NULL,
+ expires_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tv_device_challenges_dev_idx ON tv_device_challenges(owner_id, device_id, expires_at);
+CREATE TABLE IF NOT EXISTS tv_device_sessions2 (
+ id_hash TEXT PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ device_id TEXT NOT NULL,
+ tv_screen_id BIGINT NOT NULL,
+ binding_version BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ expires_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tv_device_sessions2_dev_idx ON tv_device_sessions2(owner_id, device_id, expires_at);
+CREATE TABLE IF NOT EXISTS tv_profiles (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ match_manufacturer TEXT NOT NULL,
+ match_model TEXT NOT NULL,
+ label TEXT NOT NULL,
+ limits_json TEXT NOT NULL DEFAULT '{}',
+ created_at BIGINT NOT NULL,
+ created_by TEXT NOT NULL,
+ UNIQUE(owner_id, match_manufacturer, match_model)
+);
+CREATE TABLE IF NOT EXISTS tv_capability_evidence (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ profile_id BIGINT NOT NULL,
+ capability TEXT NOT NULL,
+ mechanism TEXT NOT NULL,
+ build_fingerprint TEXT NOT NULL,
+ result TEXT NOT NULL CHECK (result IN ('PASS','FAIL','REVOKED')),
+ method TEXT NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '{}',
+ device_id TEXT,
+ at BIGINT NOT NULL,
+ by_user TEXT NOT NULL,
+ approved_at BIGINT,
+ approved_by TEXT
+);
+CREATE INDEX IF NOT EXISTS tv_capability_evidence_idx ON tv_capability_evidence(owner_id, profile_id, capability, build_fingerprint);
+CREATE TABLE IF NOT EXISTS tv_device_events (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ device_id TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ detail_json TEXT NOT NULL DEFAULT '{}',
+ at BIGINT NOT NULL,
+ by_user TEXT
+);
+CREATE INDEX IF NOT EXISTS tv_device_events_dev_idx ON tv_device_events(owner_id, device_id, at);
 
 -- v206: PostgreSQL 10 (production) re-adds the inline CHECK of «ADD COLUMN IF NOT EXISTS … CHECK» on EVERY run even
 -- when the column exists (fixed in later PostgreSQL), so each install left one more copy: rate_plans_deposit_percent_check1…N,
