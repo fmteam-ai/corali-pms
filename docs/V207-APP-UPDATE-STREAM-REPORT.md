@@ -153,8 +153,10 @@ Run 46748908779 (commit 3090bb2): **UPDATE CHECK: PASS** και **EMULATOR CHECK
 
 ## 6. Συνολικά αποτελέσματα και commits
 
-- **Σουίτα:** `npm test`, typecheck και lint (βλ. το μήνυμα παράδοσης για τους τελικούς αριθμούς).
-- **CI:** Corali TV APK (v207 test build), όλα πράσινα στα runs των commits 3090bb2 / 6260642.
+- **Σουίτα:** `npm test` στον τελικό κώδικα δίνει **663 τεστ: 662 πέρασαν, 0 απέτυχαν, 1 παραλείφθηκε**. Το τεστ που παραλείφθηκε είναι το interop, που χρειάζεται runtime Android και τρέχει στο CI. Typecheck: καθαρό. Lint: καθαρό.
+- **CI** (Corali TV APK, v207 test build):
+  - **run 46752812182** (commit 6260642, ο τελικός κώδικας Android): build, στατικός έλεγχος, 21/21 τεστ ροής, EMULATOR CHECK και UPDATE CHECK, όλα **πράσινα**.
+  - **run 46748908779** (commit 3090bb2): πράσινο, με τα αποτελέσματα του §4.1.
 - **Commits:**
   - 036b1db (1.24 ροή)
   - 2341a09, c13631d (εξομοιωτής)
