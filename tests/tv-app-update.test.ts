@@ -2,11 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { ACK_TIMEOUT_MS, APP_UPDATE_ACK_MS, expiredStatus, reportStatus, TV_APP_LATEST } from "../scripts/tv-command-core.mjs";
+import { ACK_TIMEOUT_MS, APP_UPDATE_ACK_MS, expiredStatus, reportStatus, TV_APP_LATEST, TV_APP_PILOT } from "../scripts/tv-command-core.mjs";
 
 test("the latest Corali TV build named by the PMS is the file in public/downloads (hash)", () => {
   const sha = createHash("sha256").update(readFileSync(`public/downloads/${TV_APP_LATEST.file}`)).digest("hex");
   assert.equal(TV_APP_LATEST.sha256, sha);
+});
+
+test("v207 PILOT: the hotel-signed 1.22 file is in public/downloads with exactly the pinned hash (and is not TV_APP_LATEST)", () => {
+  const sha = createHash("sha256").update(readFileSync(`public/downloads/${TV_APP_PILOT.file}`)).digest("hex");
+  assert.equal(TV_APP_PILOT.sha256, sha);
+  assert.notEqual(TV_APP_LATEST.file, TV_APP_PILOT.file);
+  assert.equal(TV_APP_LATEST.versionCode, 21);
 });
 
 test("APP_UPDATE is EXECUTED only when the restarted app reports the target versionCode", () => {
