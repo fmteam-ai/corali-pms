@@ -1,0 +1,312 @@
+﻿2026-12-01T12:54:27.2247650Z Current runner version: '2.338.2'
+Hosted Compute Agent
+Version: 20261111.635
+Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Build Date: 2026-11-11T01:49:01Z
+Worker ID: {31fcce22-426b-4240-9bed-7feae88018a8}
+Region: eastus2
+Cloud: Azure
+Ubuntu
+24.04.5
+LTS
+Image: ubuntu-24.04
+Version: 20261122.23.1
+Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261122.23/images/ubuntu/Ubuntu2404-Readme.md
+Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23
+Contents: read
+Metadata: read
+Secret source: Actions
+Cache mode: write
+Prepare workflow directory
+Prepare all required actions
+Getting action download info
+Complete job name: Build 1.22 (test key) + static verification
+with:
+  repository: fmteam-ai/corali-pms
+  token: ***
+  ssh-strict: true
+  ssh-user: git
+  persist-credentials: true
+  clean: true
+  sparse-checkout-cone-mode: true
+  fetch-depth: 1
+  fetch-tags: false
+  show-progress: true
+  lfs: false
+  submodules: false
+  set-safe-directory: true
+  allow-unsafe-pr-checkout: false
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+Syncing repository: fmteam-ai/corali-pms
+Working directory is '/home/runner/work/corali-pms/corali-pms'
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/2a57432f-6960-4784-a3d0-12be346cce17' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+Deleting the contents of '/home/runner/work/corali-pms/corali-pms'
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+Initialized empty Git repository in /home/runner/work/corali-pms/corali-pms/.git/
+From https://github.com/fmteam-ai/corali-pms
+ * [new ref]         da643ca97791d222f615760a6db7b0b1faf2b50d -> origin/claude/v207-tv-zero-touch
+Switched to a new branch 'claude/v207-tv-zero-touch'
+branch 'claude/v207-tv-zero-touch' set up to track 'origin/claude/v207-tv-zero-touch'.
+da643ca97791d222f615760a6db7b0b1faf2b50d
+with:
+  distribution: temurin
+  java-version: 17
+  java-package: jdk
+  check-latest: false
+  server-id: github
+  server-username: GITHUB_ACTOR
+  overwrite-settings: true
+  job-status: success
+  token: ***
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+Resolved Java 17.0.21+2 from tool-cache
+Setting Java 17.0.21+2 as the default
+(node:2120) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Creating toolchains.xml for JDK version 17 from temurin
+Writing to /home/runner/.m2/toolchains.xml
+Java configuration:
+  Distribution: temurin
+  Version: 17.0.21+2
+  Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Creating settings.xml with server-id: github
+Writing to /home/runner/.m2/settings.xml
+with:
+  node-version: 22
+  always-auth: false
+  check-latest: false
+  token: ***
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Found in cache @ /opt/hostedtoolcache/node/22.23.5/x64
+(node:2132) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+node: v22.23.5
+npm: 10.9.9
+yarn: 1.22.22
+yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-30" "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+yes: standard output: Broken pipe
+with:
+  path: ~/android-all-cache
+  key: android-all-11-robolectric-6757853
+  enableCrossOsArchive: false
+  fail-on-cache-miss: false
+  lookup-only: false
+  save-always: false
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+(node:2260) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Cache hit for: android-all-11-robolectric-6757853
+(node:2260) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Received 100499689 of 100499689 (100.0%), 115.3 MBs/sec
+Cache Size: ~96 MB (100499689 B)
+Cache restored successfully
+Cache restored from key: android-all-11-robolectric-6757853
+mkdir -p "$RUNNER_TEMP/cls"
+J="$ANDROID_HOME/platforms/android-30/android.jar"
+javac -nowarn --release 8 -encoding UTF-8 -classpath "$J" -d "$RUNNER_TEMP/cls" android-tv/src/gr/hotelcorali/tv/*.java
+javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/ParseTest.java android-tv/test/LinkHistoryTest.java
+java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.ParseTest | tail -1
+java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tail -1
+# the SDK android.jar is stubs only (Base64 / JSON throw): the interop test needs a runtime jar
+AA=org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
+mkdir -p ~/android-all-cache
+if [ ! -s ~/android-all-cache/android-all.jar ]; then
+  curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o ~/android-all-cache/android-all.jar "https://repo.maven.apache.org/maven2/$AA" \
+    || curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o ~/android-all-cache/android-all.jar "https://repo1.maven.org/maven2/$AA"
+fi
+cp ~/android-all-cache/android-all.jar "$RUNNER_TEMP/android-all.jar"
+echo "android-all SHA-256: $(sha256sum "$RUNNER_TEMP/android-all.jar" | cut -d' ' -f1)"
+CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
+grep -q "^# fail 0" "$RUNNER_TEMP/interop.txt" && grep -q "^# pass 1" "$RUNNER_TEMP/interop.txt"
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+ALL OK
+ALL OK
+android-all SHA-256: 62f577ca49f62f0da5d6a2a839d80ef377054b9ccd14811035593bf351295b31
+# pass 1
+# fail 0
+# skipped 0
+set -euo pipefail
+BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; J="$ANDROID_HOME/platforms/android-30/android.jar"; O="$RUNNER_TEMP/out"
+mkdir -p "$O"
+CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/corali-tv-1.22-UNSIGNED.apk" bash scripts/build-tv-app.sh | tee "$O/build.txt"
+ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/test/build-probe.sh "$O/probe-UNSIGNED.apk"
+umask 077
+KP="$(openssl rand -hex 24)"
+keytool -genkeypair -keystore "$RUNNER_TEMP/test-only.jks" -storetype PKCS12 -storepass "$KP" -alias test -keyalg EC -groupname secp256r1 \
+  -validity 7 -dname "CN=Corali TV TEST BUILD - not for hotel TVs, O=Hotel Corali dev" > /dev/null 2>&1
+"$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/corali-tv-1.22-TEST-SIGNED.apk" "$O/corali-tv-1.22-UNSIGNED.apk"
+"$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe-UNSIGNED.apk"
+rm -f "$RUNNER_TEMP/test-only.jks" "$O/probe-UNSIGNED.apk"
+(cd "$O" && sha256sum corali-tv-1.22-TEST-SIGNED.apk corali-tv-1.22-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+package: name='gr.hotelcorali.tv' versionCode='23' versionName='1.22' platformBuildVersionName='11' platformBuildVersionCode='30' compileSdkVersion='30' compileSdkVersionCodename='11'
+be595d3112b77012bae97b4c5d14b21c4c23a8ad29e597762ba84f6fb6640f0a  corali-tv-1.22-UNSIGNED.apk
+Built /home/runner/work/_temp/out/corali-tv-1.22-UNSIGNED.apk (108K) · gr.hotelcorali.tv 1.22 (versionCode 23) · certificate SHA-256 (none — UNSIGNED build test, not installable)
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+9410aa448271ca517806b2596b1c9aab8a39d11320234bc228776480d53a1fc0  corali-tv-1.22-TEST-SIGNED.apk
+be595d3112b77012bae97b4c5d14b21c4c23a8ad29e597762ba84f6fb6640f0a  corali-tv-1.22-UNSIGNED.apk
+set -o pipefail
+O="$RUNNER_TEMP/out"; export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"
+{
+  echo "Corali TV 1.22 — TEST build verification (v207, development only)"
+  echo "commit: $GITHUB_SHA  ·  branch: $GITHUB_REF_NAME  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+  echo "signing: EPHEMERAL TEST KEY (generated in this run, deleted) — NOT the hotel key; cannot update an installed hotel app"
+  echo; echo "== Signed test APK =="
+  bash android-tv/test/verify-apk.sh "$O/corali-tv-1.22-TEST-SIGNED.apk" 23 1.22
+  echo; echo "== Unsigned APK (the exact bytes the hotel key would sign later) =="
+  bash android-tv/test/verify-apk.sh "$O/corali-tv-1.22-UNSIGNED.apk" 23 1.22
+  echo; echo "Interop:"; grep -E "^# (pass|fail)" "$RUNNER_TEMP/interop.txt"
+} 2>&1 | tee "$O/VERIFICATION.txt"
+{ echo '```'; cat "$O/VERIFICATION.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+shell: /usr/bin/bash -e {0}
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+Corali TV 1.22 — TEST build verification (v207, development only)
+commit: da643ca97791d222f615760a6db7b0b1faf2b50d  ·  branch: claude/v207-tv-zero-touch  ·  run: https://github.com/fmteam-ai/corali-pms/actions/runs/46650820775
+signing: EPHEMERAL TEST KEY (generated in this run, deleted) — NOT the hotel key; cannot update an installed hotel app
+== Signed test APK ==
+package: name='gr.hotelcorali.tv' versionCode='23' versionName='1.22' platformBuildVersionName='11' platformBuildVersionCode='30' compileSdkVersion='30' compileSdkVersionCodename='11'
+PASS  package identity gr.hotelcorali.tv
+PASS  versionCode 23
+PASS  versionName 1.22
+PASS  minSdk 24 (Android 7.0+)
+PASS  targetSdk 30 (Android 11)
+PASS  Android TV launcher entry (leanback)
+permissions: android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.BLUETOOTH android.permission.CHANGE_WIFI_STATE android.permission.FOREGROUND_SERVICE android.permission.INTERNET android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.SYSTEM_ALERT_WINDOW android.permission.WAKE_LOCK
+PASS  permissions = the approved 1.21 set (no new permission)
+PASS  not debuggable
+PASS  no testOnly flag
+PASS  allowBackup=false
+PASS  usesCleartextTraffic=false (HTTPS only)
+PASS  no networkSecurityConfig (system CAs only)
+PASS  no keystore / key / env files inside
+PASS  no secret-like strings (keys, tokens, PMS secrets, DB URLs) in the code
+PASS  WebView remote debugging not enabled
+https hosts in the code: https://booking.hotelcorali.gr 
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v4 scheme (APK Signature Scheme v4): false
+Signer #1 certificate DN: CN=Corali TV TEST BUILD - not for hotel TVs, O=Hotel Corali dev
+Signer #1 certificate SHA-256 digest: 52de8e040e085c6fb73d6de115abc00531f64902160da5ab93d89c79cb9c36dc
+PASS  signed with an ephemeral TEST key (cannot update the hotel's installed app)
+APK SHA-256: 9410aa448271ca517806b2596b1c9aab8a39d11320234bc228776480d53a1fc0  size 115335 bytes  dex 1 file(s)
+APK VERIFY: PASS
+== Unsigned APK (the exact bytes the hotel key would sign later) ==
+package: name='gr.hotelcorali.tv' versionCode='23' versionName='1.22' platformBuildVersionName='11' platformBuildVersionCode='30' compileSdkVersion='30' compileSdkVersionCodename='11'
+PASS  package identity gr.hotelcorali.tv
+PASS  versionCode 23
+PASS  versionName 1.22
+PASS  minSdk 24 (Android 7.0+)
+PASS  targetSdk 30 (Android 11)
+PASS  Android TV launcher entry (leanback)
+permissions: android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.BLUETOOTH android.permission.CHANGE_WIFI_STATE android.permission.FOREGROUND_SERVICE android.permission.INTERNET android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.SYSTEM_ALERT_WINDOW android.permission.WAKE_LOCK
+PASS  permissions = the approved 1.21 set (no new permission)
+PASS  not debuggable
+PASS  no testOnly flag
+PASS  allowBackup=false
+PASS  usesCleartextTraffic=false (HTTPS only)
+PASS  no networkSecurityConfig (system CAs only)
+PASS  no keystore / key / env files inside
+PASS  no secret-like strings (keys, tokens, PMS secrets, DB URLs) in the code
+PASS  WebView remote debugging not enabled
+https hosts in the code: https://booking.hotelcorali.gr 
+signature: none (unsigned build test)
+APK SHA-256: be595d3112b77012bae97b4c5d14b21c4c23a8ad29e597762ba84f6fb6640f0a  size 107252 bytes  dex 1 file(s)
+APK VERIFY: PASS
+Interop:
+# pass 1
+# fail 0
+with:
+  name: corali-tv-1.22-TEST
+  path: /home/runner/work/_temp/out/corali-tv-1.22-TEST-SIGNED.apk
+/home/runner/work/_temp/out/corali-tv-1.22-UNSIGNED.apk
+/home/runner/work/_temp/out/probe-TEST.apk
+/home/runner/work/_temp/out/SHA256SUMS.txt
+/home/runner/work/_temp/out/VERIFICATION.txt
+/home/runner/work/_temp/out/build.txt
+  retention-days: 3
+  if-no-files-found: error
+  compression-level: 6
+  overwrite: false
+  include-hidden-files: false
+env:
+  BUILD_TOOLS_VERSION: 30.0.3
+  JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+  JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+(node:2837) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Multiple search paths detected. Calculating the least common ancestor of all paths
+The least common ancestor is /home/runner/work/_temp/out. This will be the root directory of the artifact
+With the provided path, there will be 6 files uploaded
+Artifact name is valid!
+Root directory input is valid!
+Beginning upload of artifact content to blob storage
+(node:2837) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Uploaded bytes 286898
+Finished uploading artifact content to blob storage!
+SHA256 digest of uploaded artifact zip is 8257435289c6bb2ec319833084fa34bd3c818722f24fc57f01ad8fcc8fccf46c
+Finalizing artifact upload
+Artifact corali-tv-1.22-TEST.zip successfully finalized. Artifact ID 15488384271
+Artifact corali-tv-1.22-TEST has been successfully uploaded! Final size is 286898 bytes. Artifact ID is 15488384271
+Artifact download URL: https://github.com/fmteam-ai/corali-pms/actions/runs/46650820775/artifacts/15488384271
+Post job cleanup.
+Cache hit occurred on the primary key android-all-11-robolectric-6757853, not saving cache.
+(node:2850) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Post job cleanup.
+(node:2858) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Post job cleanup.
+(node:2866) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Post job cleanup.
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/2bd0277d-1c82-4373-9fd5-90ee09c190ef' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+http.https://github.com/.extraheader
+Cleaning up orphan processes
+##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/cache@v4, actions/checkout@v4, actions/setup-java@v4, actions/setup-node@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
