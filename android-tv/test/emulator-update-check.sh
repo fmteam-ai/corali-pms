@@ -62,10 +62,16 @@ else
   info "no root on this image: app data checked through uid / first-install time / data dir only"
 fi
 snapshot before
+# without root: a marker in the app's own external storage (removed by Android only on uninstall / data clear)
+E="/sdcard/Android/data/$P/files"
+if [[ $has_root == 0 ]] && adb shell ls -d "$E" >/dev/null 2>&1; then
+  echo "corali-marker" > "$OUT/ext-marker.txt"; adb push "$OUT/ext-marker.txt" "$E/update-test-marker" >/dev/null 2>&1 && info "marker written in the app's external storage ($E)"
+fi
 
 adb install -r "$IN/probe-TEST.apk" >/dev/null 2>&1 || bad "probe install"
-adb shell mkdir -p "$D"
-adb push "$IN/v26.apk" "$D/v26.apk" >/dev/null 2>&1 || bad "push v26"
+# the probe creates its own files dir (shell may not create folders under Android/data on Android 11)
+adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode key >/dev/null 2>&1; sleep 4
+adb push "$IN/v26.apk" "$D/v26.apk" >/dev/null 2>&1 && [[ -n "$(adb shell ls "$D/v26.apk" 2>/dev/null | tr -d '\r')" ]] && ok "test file placed in app storage on FUSE ($D)" || bad "push v26 into $D"
 
 # T1 — the 1.20–1.23 mechanism (what failed on the Xiaomi 113)
 t1="$(adb shell pm install -r "$D/v26.apk" 2>&1 | tr -d '\r' | tr '\n' ' ')"
@@ -144,6 +150,9 @@ for f in package.txt users.txt packages.txt accounts.txt settings-global.txt set
 done
 [[ -f "$OUT/snap-after/marker.txt" ]] && { [[ -s "$OUT/snap-after/marker.txt" ]] && ok "app data kept: the marker in the app's private storage is byte-identical" || bad "marker file missing after the updates"; }
 [[ -f "$OUT/snap-after/keystore.txt" ]] && info "Keystore entries of the app uid: $(wc -l < "$OUT/snap-after/keystore.txt") (same before and after: see diff above)"
+if [[ -s "$OUT/ext-marker.txt" ]] && adb shell ls "$E/update-test-marker" >/dev/null 2>&1; then
+  [[ "$(adb shell cat "$E/update-test-marker" | tr -d '\r')" == corali-marker ]] && ok "app storage kept: the marker in the app's external storage survived the updates" || bad "app storage marker changed"
+fi
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
 [[ $fails -eq 0 ]] && echo "UPDATE CHECK: PASS" | tee -a "$R" || echo "UPDATE CHECK: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
