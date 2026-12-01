@@ -284,3 +284,18 @@
   - καμία διεργασία ως root.
 - Log: `/root/corali-v207-test-install-20261201T200500Z.log`.
 - Επόμενο: η «Πιλοτική ενημέρωση → 1.23» σε μία TV, με τη λίστα ελέγχων του §13.
+
+### 13.4 Πιλοτική ενημέρωση στην TV 113: ΑΠΕΤΥΧΕ με ασφάλεια (1/12/2026, 22:20)
+- Εντολή #14 APP_UPDATE (value 24), παραδόθηκε 22:20:53, FAILED 22:20:54 · `INSTALL_FAILED`.
+- Η λήψη και ο έλεγχος SHA-256 πέρασαν. Η TV έμεινε στην 1.21, online, χωρίς απώλεια δεδομένων.
+- Απάντηση Android (result_text):
+  `avc: denied { read } … scontext=u:r:system_server:s0 tcontext=u:object_r:fuse:s0 … System server has no access to read file context u:object_r:fuse:s0 (from path /storage/emulated/0/Android/data/gr.hotelcorali.tv/files/corali-update.apk)`.
+- **Αιτία:** σε αυτό το μοντέλο/firmware το `system_server` δεν διαβάζει αρχεία από τον χώρο FUSE (`/storage/emulated/0/Android/data/…`), λόγω SELinux. Το `pm install -r <path>` περνά το path στο system_server, οπότε αποτυγχάνει.
+- **Συνέπεια:**
+  - Η 1.21 (κώδικας v206) **δεν μπορεί** να ενημερωθεί από το PMS σε αυτή την TV.
+  - Η 1.23 χρησιμοποιεί **τον ίδιο μηχανισμό**, οπότε θα αποτύχει κι αυτή στην επόμενη ενημέρωση.
+  - Η δυνατότητα «ενημέρωση από το PMS» είναι **NO-GO** για αυτό το μοντέλο μέχρι να διορθωθεί και να δοκιμαστεί.
+- **Διόρθωση (δεν έχει γίνει):** εγκατάσταση με ροή, χωρίς path, ώστε το system_server να μη διαβάζει το αρχείο. Δύο επιλογές:
+  - `exec:cmd package install -S <size>` με τα bytes του APK πάνω στη σύνδεση ADB·
+  - αντιγραφή από το shell στο `/data/local/tmp` και μετά `pm install`.
+  Χρειάζεται νέα έκδοση (1.24), νέα υπογραφή (έγκριση ιδιοκτήτη) και χειροκίνητη (ADB) εγκατάσταση στις TV με 1.21/1.23.
