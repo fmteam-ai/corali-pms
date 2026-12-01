@@ -791,11 +791,45 @@ try {
     try { await c.query("BEGIN"); await releaseBinding(c, { owner, screenId: a.sid, staffId: "qa" }); await c.query("COMMIT"); } finally { c.release(); }
     must((await get(tv(a.token), fresh)).status === 401 && (await get(tv(a.token))).status === 401, "μετά την αποδέσμευση: καμία πρόσβαση (ούτε επιστροφή σε κανόνες v205)");
     must((await sess(a.token, iid, key)).status === 403, "η αποδεσμευμένη εγκατάσταση δεν παίρνει νέα συνεδρία");
-    // A room that never had a verified TV keeps the v205 behaviour (Corali TV 1.20).
+    // Red team P1: a room that never had a verified TV (Corali TV ≤ 1.20) — the link alone gets a pairing code, no
+    // guest data; only the WebView staff paired (code typed in PMS) gets the room; unpairing stops it again.
+    const { approveLegacyPairing, unpairLegacy } = await import(path.join(pmsDir, "scripts/tv-device-auth.mjs"));
     const legacy = await mkRoom("QA23L");
-    must((await get(tv(legacy.token))).status === 200, "δωμάτιο χωρίς επιβεβαιωμένη TV (1.20): όπως πριν");
-    await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE reference='QA23-STAY' AND owner_id=$1`, [owner, Date.now()]);
-    return `αντιγραμμένος σύνδεσμος → 401 (χωρίς δεδομένα, χωρίς «online») · TV με συνεδρία → 200 · ανάγνωση μηνύματος / αίτημα / βοηθός μόνο με συνεδρία (αίτημα με install_id) · δωμάτιο Β απομονωμένο · ληγμένη / αποδεσμευμένη → 401 / 403 · 1.20 χωρίς εγγραφή → όπως πριν`;
+    await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA23-LEG','Lena Qalegacy',$2,$3,'checked_in',$4,1,0,$5,$5)`, [owner, addDays(today, -1), addDays(today, 2), legacy.rid, t0]);
+    const lmsg = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{"text":{"en":"QA23 legacy note"}}',0,$2) RETURNING id`, [owner, t0])).rows[0].id);
+    await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [lmsg, owner, legacy.rid, t0 + 3_600_000]);
+    const pairAsk = async (c) => { const r = await fetch(tv(legacy.token), { headers: { "User-Agent": "Mozilla/5.0 CoraliTV/1.11", ...(c ? { Cookie: c } : {}) } }); return { status: r.status, text: await r.text(), setCookie: r.headers.get("set-cookie") ?? "" }; };
+    const tvFirst = await pairAsk();
+    const tvCookie = /corali_tv_legacy=([0-9a-f]{64})/.exec(tvFirst.setCookie)?.[0];
+    const tvCode = JSON.parse(tvFirst.text).pairing?.code;
+    must(tvFirst.status === 401 && tvCookie && /HttpOnly/i.test(tvFirst.setCookie) && /SameSite=Strict/i.test(tvFirst.setCookie) && /^[0-9]{6}$/.test(tvCode ?? "") && !tvFirst.text.includes("Lena") && !tvFirst.text.includes("QA23 legacy"), `παλιά TV πριν τη σύνδεση: ${tvFirst.status} ${tvFirst.text.slice(0, 120)}`);
+    const again = await pairAsk(tvCookie);
+    must(again.status === 401 && JSON.parse(again.text).pairing?.code === tvCode && !again.setCookie, "ίδιος κωδικός στην επόμενη ερώτηση της ίδιας TV");
+    const intruder = await pairAsk();
+    const intruderCode = JSON.parse(intruder.text).pairing?.code;
+    must(intruder.status === 401 && intruderCode !== tvCode && !intruder.text.includes("Lena"), "αντιγραμμένος σύνδεσμος παλιάς TV: άλλος κωδικός, κανένα στοιχείο");
+    for (const act of [() => post(`${tv(legacy.token)}/seen`, { id: lmsg }, tvCookie), () => post(`${tv(legacy.token)}/request`, { kind: "towels" }, tvCookie), () => get(`${tv(legacy.token)}/assistant`, tvCookie)]) must((await act()).status === 401, "ενέργεια TV πριν τη σύνδεση");
+    const lc = await db.connect();
+    const pairWith = async (code) => { try { await lc.query("BEGIN"); const r = await approveLegacyPairing(lc, { owner, screenId: legacy.sid, code, staffId: "qa" }); await lc.query(r.ok ? "COMMIT" : "ROLLBACK"); return r; } catch (e) { await lc.query("ROLLBACK"); throw e; } };
+    try {
+      must((await pairWith(tvCode === "000000" ? "000001" : "000000")).ok === false, "λάθος κωδικός δεν συνδέει");
+      must((await pairWith(tvCode)).ok === true, "σύνδεση με τον κωδικό της οθόνης");
+    } finally { lc.release(); }
+    const paired = await get(tv(legacy.token), tvCookie);
+    const pairedJson = await paired.json();
+    must(paired.status === 200 && pairedJson.guest?.firstName === "Lena" && JSON.stringify(pairedJson.messages ?? []).includes("QA23 legacy"), `συνδεδεμένη παλιά TV: ${paired.status} ${JSON.stringify(pairedJson.guest)}`);
+    must((await post(`${tv(legacy.token)}/seen`, { id: lmsg }, tvCookie)).status === 200, "ανάγνωση μηνύματος από τη συνδεδεμένη TV");
+    for (const c of [null, `corali_tv_legacy=${"0".repeat(64)}`, /corali_tv_legacy=[0-9a-f]{64}/.exec(intruder.setCookie)?.[0] ?? "x=1"]) {
+      const r = await get(tv(legacy.token), c);
+      const tx = await r.text();
+      must(r.status === 401 && !tx.includes("Lena"), `άλλος browser μετά τη σύνδεση: ${r.status}`);
+    }
+    must((await get(tv(a.token), tvCookie)).status === 401, "το cookie της παλιάς TV δεν ανοίγει άλλο δωμάτιο");
+    const uc = await db.connect();
+    try { await uc.query("BEGIN"); must((await unpairLegacy(uc, { owner, screenId: legacy.sid })).ok, "αποσύνδεση"); await uc.query("COMMIT"); } finally { uc.release(); }
+    must((await get(tv(legacy.token), tvCookie)).status === 401, "μετά την αποσύνδεση: κανένα στοιχείο");
+    await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE reference IN ('QA23-STAY','QA23-LEG') AND owner_id=$1`, [owner, Date.now()]);
+    return `αντιγραμμένος σύνδεσμος → 401 (χωρίς δεδομένα, χωρίς «online») · TV με συνεδρία → 200 · ανάγνωση μηνύματος / αίτημα / βοηθός μόνο με συνεδρία (αίτημα με install_id) · δωμάτιο Β απομονωμένο · ληγμένη / αποδεσμευμένη → 401 / 403 · παλιά TV (≤ 1.20): μόνο κωδικός σύνδεσης μέχρι την έγκριση, μετά μόνο η συνδεδεμένη TV (όνομα + μηνύματα), αντιγραμμένος σύνδεσμος / πλαστό cookie / άλλο δωμάτιο → 401, αποσύνδεση → 401`;
   });
 
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {

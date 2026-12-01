@@ -345,3 +345,7 @@
 .tvBeachBtn{margin-top:.8em;display:inline-flex;align-items:center;gap:.5em;padding:.5em 1em;border-radius:999px;border:2px solid rgba(255,255,255,.5);background:rgba(255,255,255,.12);color:inherit;font:inherit;font-weight:700;cursor:pointer}
 .tvBeachBtn:focus,.tvBeachBtn:hover{outline:none;background:#f0b429;color:#173e47;border-color:#f0b429}
 .tvBeachToday .tvList li{font-size:1.2em}
+
+/* Red team P1: pairing code of an old TV (shown until staff pair it in PMS → Corali TV). */
+.tvPairCode { margin: 4vh 0 0; text-align: center; color: rgba(255, 255, 255, .75); font-size: 2.2vh; letter-spacing: .04em; }
+.tvPairCode b { display: block; margin-top: 1.2vh; color: #fff; font-size: 7vh; letter-spacing: .18em; font-variant-numeric: tabular-nums; }

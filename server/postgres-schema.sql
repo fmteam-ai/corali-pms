@@ -3184,6 +3184,26 @@ CREATE INDEX IF NOT EXISTS tv_device_sessions_screen_idx ON tv_device_sessions(o
 -- Which verified installation made a guest request / assistant proposal (null: a TV without a verified installation).
 ALTER TABLE tv_requests ADD COLUMN IF NOT EXISTS install_id TEXT;
 ALTER TABLE tv_assistant_actions ADD COLUMN IF NOT EXISTS install_id TEXT;
+-- v206 (red team P1): a room's TV WITHOUT a verified installation (Corali TV ≤ 1.20) no longer gets the welcome page
+-- (guest name, Wi-Fi, messages, requests) from the link alone. Its WebView gets a random HttpOnly cookie; the screen
+-- shows a 6-digit pairing code; staff type that code in PMS → Corali TV (the code is read on the TV in the room). Only
+-- the approved cookie gets the room's data. One approved pairing per room; a new approval replaces it, «Αποσύνδεση»
+-- removes it; a verified installation (1.21) takes over without it. Only the cookie's SHA-256 is stored. Additive:
+-- v204 / v205 ignore the table.
+CREATE TABLE IF NOT EXISTS tv_legacy_pairings (
+ id_hash TEXT PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ tv_screen_id BIGINT NOT NULL,
+ status TEXT NOT NULL CHECK (status IN ('PENDING','APPROVED')),
+ code TEXT,
+ user_agent TEXT NOT NULL DEFAULT '',
+ client_ip TEXT NOT NULL DEFAULT '',
+ created_at BIGINT NOT NULL,
+ last_seen_at BIGINT NOT NULL,
+ approved_at BIGINT,
+ approved_by TEXT
+);
+CREATE INDEX IF NOT EXISTS tv_legacy_pairings_screen_idx ON tv_legacy_pairings(owner_id, tv_screen_id, status, last_seen_at);
 
 -- v206: PostgreSQL 10 (production) re-adds the inline CHECK of «ADD COLUMN IF NOT EXISTS … CHECK» on EVERY run even
 -- when the column exists (fixed in later PostgreSQL), so each install left one more copy: rate_plans_deposit_percent_check1…N,

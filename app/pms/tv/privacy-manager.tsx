@@ -27,6 +27,10 @@ const EL: Record<string, string> = {
   notEnrolled: "⚠ χωρίς επιβεβαιωμένη TV: η αυτόματη εκκαθάριση δεν είναι διαθέσιμη μέχρι Corali TV 1.21 + επιβεβαίωση (κάθε αναχώρηση: έλεγχος από το προσωπικό)", staffChecked: "✓ ελέγχθηκε χειροκίνητα από το προσωπικό", idRelease: "Αποδέσμευση", idReleaseConfirm: "Η TV του δωματίου {r} δεν θα είναι πλέον επιβεβαιωμένη (π.χ. αντικαταστάθηκε). Η εγκατάσταση μένει καταγεγραμμένη· η εκκαθάριση στο check-out δεν εκτελείται μέχρι νέα επιβεβαίωση. Συνέχεια;", idMove: "ζητά μεταφορά στο", idTvHint: "Το αναγνωριστικό φαίνεται και στην οθόνη ρυθμίσεων του Corali TV (1.21) — συγκρίνετέ το πριν την έγκριση.",
   idMismatch: "⚠ DEVICE_IDENTITY_MISMATCH", idAck: "Ελέγχθηκε η TV", idPending: "Εγκαταστάσεις σε αναμονή / ιστορικό", idApprove: "Έγκριση", idReject: "Απόρριψη",
   idApproveConfirm: "Η εγκατάσταση {i} γίνεται η επιβεβαιωμένη TV του δωματίου {r}.\n\nΑν υπάρχει άλλη επιβεβαιωμένη εγκατάσταση, θα αντικατασταθεί (δεν διαγράφεται). Η αρχική κατάσταση της TV πρέπει να αποθηκευτεί ξανά.",
+  lpNotPaired: "🔒 Παλιά TV χωρίς σύνδεση: η οθόνη δείχνει μόνο λογότυπο και κωδικό — κανένα στοιχείο επισκέπτη. Πληκτρολογήστε τον 6ψήφιο κωδικό που βλέπετε στην TV του δωματίου.",
+  lpPaired: "✓ Παλιά TV συνδεδεμένη ({t}, {u}) — μόνο αυτή παίρνει τα στοιχεία του δωματίου", lpPending: "αιτήματα σύνδεσης", lpBrowser: "browser",
+  lpCode: "Κωδικός TV", lpPair: "Σύνδεση", lpRepair: "Νέα σύνδεση", lpUnpair: "Αποσύνδεση", lpBadCode: "Ο κωδικός έχει 6 ψηφία.",
+  lpUnpairConfirm: "Η παλιά TV του δωματίου {r} δεν θα παίρνει πλέον στοιχεία του δωματίου (θα δείχνει κωδικό σύνδεσης μέχρι νέα σύνδεση). Συνέχεια;",
   i_APPROVED: "✓ επιβεβαιωμένη", i_PENDING: "⏳ αναμένει έγκριση", i_SUPERSEDED: "αντικαταστάθηκε", i_REJECTED: "απορρίφθηκε", i_UNBOUND: "μεταφέρθηκε σε άλλο δωμάτιο", idSeen: "τελευταία επαφή",
   p_SETTINGS_NOT_LOCKED: "οι ρυθμίσεις της TV δεν είναι κλειδωμένες — Lock στο Corali TV → Ήχος & έλεγχος", p_PROTECTED_GUEST_APP: "ο επισκέπτης εγκατέστησε εφαρμογή με προστατευμένο όνομα (π.χ. com.google.*) — δεν καθαρίζεται αυτόματα: ελέγξτε / αφαιρέστε τη στην TV", p_AUTHORIZE: "η TV δεν ζήτησε έγκριση πριν την εκκαθάριση — νέα προσπάθεια", p_IDENTITY: "η ταυτότητα της TV δεν επιβεβαιώθηκε (DEVICE_IDENTITY_MISMATCH) — δεν έγινε καθαρισμός", p_BASELINE_BINDING: "η αρχική κατάσταση είναι άλλου δωματίου / εγκατάστασης ή παλιά — αποθηκεύστε νέα στην TV",
   p_ACCOUNTS_UNKNOWN: "οι λογαριασμοί της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_PROFILES_UNKNOWN: "τα προφίλ της TV δεν διαβάστηκαν (άγνωστο) — ελέγξτε τη TV", p_BLUETOOTH_UNKNOWN: "το Bluetooth δεν διαβάστηκε (κλειστό ή χωρίς πρόσβαση: άγνωστο) — ελέγξτε τη TV",
@@ -144,7 +148,17 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
           <tbody>{data.identity.screens.map((x) => (
             <tr key={x.screenId}>
               <td><b>{x.roomCode}</b></td>
-              <td>{x.installShort ? <code>{x.installShort}…</code> : <small className="muted">{T.idNone}</small>}{x.appVersion !== null && <small className="muted"> · v{x.appVersion}</small>}</td>
+              <td>{x.installShort ? <code>{x.installShort}…</code> : <small className="muted">{T.idNone}</small>}{x.appVersion !== null && <small className="muted"> · v{x.appVersion}</small>}
+                {!x.installShort && x.bindingVersion === 0 && x.legacy && <div className="tvLegacyPair">
+                  {x.legacy.pairedAt ? <small className="credit">{T.lpPaired.replace("{t}", at(x.legacy.pairedAt)).replace("{u}", x.legacy.pairedBy ?? "—")}{x.legacy.seenAt ? ` · ${T.idSeen} ${at(x.legacy.seenAt)}` : ""}</small>
+                    : <small className="debit">{T.lpNotPaired}</small>}
+                  {x.legacy.pending.length > 0 && <><br /><small className="muted">{T.lpPending.replace("{n}", String(x.legacy.pending.length))}: {x.legacy.pending.slice(0, 3).map((p) => `${at(p.seenAt)} · ${p.ip || "?"} · ${p.userAgent.match(/CoraliTV\/[0-9.]+/)?.[0] ?? T.lpBrowser}`).join(" | ")}</small></>}
+                  {canAdmin && <form className="inline" onSubmit={(e) => { e.preventDefault(); const f = e.currentTarget; const code = String(new FormData(f).get("code") ?? "").replace(/\s/g, ""); if (/^[0-9]{6}$/.test(code)) void post({ action: "pair_legacy", screenId: x.screenId, code }).then(() => f.reset()); else setMsg(T.lpBadCode); }}>
+                    <br /><input name="code" inputMode="numeric" autoComplete="off" maxLength={7} placeholder={T.lpCode} aria-label={T.lpCode} style={{ width: "8em" }} disabled={busy} />{" "}
+                    <button type="submit" className="secondaryButton" disabled={busy}>{x.legacy.pairedAt ? T.lpRepair : T.lpPair}</button>
+                    {x.legacy.pairedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.lpUnpairConfirm.replace("{r}", x.roomCode))) void post({ action: "unpair_legacy", screenId: x.screenId }); }}>{T.lpUnpair}</button></>}
+                  </form>}
+                </div>}</td>
               <td>{x.installShort ? <>{x.bindingVersion}{x.boundAt ? <small className="muted"> · {at(x.boundAt)}</small> : null}
                 {canAdmin && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.idReleaseConfirm.replace("{r}", x.roomCode))) void post({ action: "release_binding", screenId: x.screenId }); }}>{T.idRelease}</button></>}</> : T.none}</td>
               <td>{!x.installShort ? T.none : x.baselineValid ? <small className="credit">{T.idValid}</small> : <small className="debit">{T.idOutdated}</small>}</td>

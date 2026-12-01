@@ -110,6 +110,8 @@ const PRIVACY_NOTICE = {
 export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const [data, setData] = useState<TvScreenData | null>(null);
   const [missing, setMissing] = useState(false);
+  // Red team P1: an old TV (Corali TV ≤ 1.20) of a room without a verified TV shows this code until staff pair it.
+  const [pairCode, setPairCode] = useState<string | null>(null);
   const [now, setNow] = useState<Date | null>(null);
   const [tab, setTab] = useState("home");
   const [closed, setClosed] = useState<number[]>([]);
@@ -323,9 +325,14 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
         const r = await fetch(`/api/public/tv/${encodeURIComponent(token)}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`, { cache: "no-store" });
         if (!live) return;
         // 401: the room has a verified TV and this is not it (a copied link) — nothing of the room is shown.
-        if (r.status === 404 || r.status === 401) { setMissing(true); setData(null); return; }
+        if (r.status === 401) {
+          const e = await r.json().catch(() => null);
+          setPairCode(e?.error === "PAIRING_REQUIRED" && typeof e.pairing?.code === "string" ? e.pairing.code : null);
+          setMissing(true); setData(null); return;
+        }
+        if (r.status === 404) { setPairCode(null); setMissing(true); setData(null); return; }
         const d = await r.json();
-        if (d.ok) { setData(d); setMissing(false); }
+        if (d.ok) { setData(d); setMissing(false); setPairCode(null); }
       } catch { /* keep the last screen while offline */ }
     };
     reloadData.current = () => void load();
@@ -348,7 +355,8 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
     return () => { live = false; clearInterval(poll); clearInterval(clock); clearTimeout(reload); clearInterval(versionPoll); };
   }, [token, lang]);
 
-  if (missing || !data) return <main className="tvScreen tvEmpty"><span className="tvLogo"><img src="/hotel-corali-logo.png" alt="Hotel Corali" /></span></main>;
+  if (missing || !data) return <main className="tvScreen tvEmpty"><span className="tvLogo"><img src="/hotel-corali-logo.png" alt="Hotel Corali" /></span>
+    {pairCode && <p className="tvPairCode">Κωδικός σύνδεσης TV · TV pairing code<b>{pairCode.replace(/^(\d{3})(\d{3})$/, "$1 $2")}</b></p>}</main>;
 
   const t = data.texts, locale = locales[data.lang];
   const day = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });

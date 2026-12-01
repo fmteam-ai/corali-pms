@@ -9,7 +9,7 @@ import { env } from "@/lib/env";
 import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult } from "../scripts/tv-privacy-core.mjs";
 import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
-import { deviceAccess, type TvAccess } from "../scripts/tv-device-auth.mjs";
+import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
 
 type Job = Record<string, unknown> & { id: string | number; owner_id: string; booking_id: string | number; room_id: string | number; tv_screen_id: string | number; checkout_at_ms: string | number };
@@ -155,6 +155,14 @@ export function deviceHeaders(request: Request): { installId: string | null; dev
 /** v206: what a request with a screen token may do (legacy room / the room's verified TV / anybody else). */
 export async function tvAccess(token: string, request: Request): Promise<TvAccess | null> {
   return deviceAccess(db(), { token, cookie: request.headers.get("cookie") });
+}
+
+/** Red team P1: an unpaired old TV page — its pairing request and the code to show (see scripts/tv-device-auth.mjs). */
+export async function tvLegacyPairing(access: TvAccess, request: Request, ip: string) {
+  return legacyPairingRequest(db(), { access, userAgent: request.headers.get("user-agent") ?? "", ip });
+}
+export async function tvLegacySeen(access: TvAccess) {
+  await touchLegacyPairing(db(), { access });
 }
 
 /** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */

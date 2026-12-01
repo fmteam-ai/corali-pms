@@ -69,7 +69,10 @@ test("security 1: a copied room link cannot impersonate the television — no ro
   assert.match(route, /if \(access && !mayActAsTv\(access\)\) return Response\.json\(\{ ok: false, error: "DEVICE_SESSION_REQUIRED" \}, \{ status: 401/);
   assert.ok(route.indexOf("mayActAsTv(access)") < route.indexOf("tvScreenData(token"), "checked before the data is built");
   // The page shows nothing of the room on 401.
-  assert.match(readFileSync("app/tv/[token]/tv-screen.tsx", "utf8"), /if \(r\.status === 404 \|\| r\.status === 401\) \{ setMissing\(true\); setData\(null\); return; \}/);
+  // 401 / 404: nothing of the room is shown (red team P1: an unpaired old TV shows only its pairing code).
+  const page = readFileSync("app/tv/[token]/tv-screen.tsx", "utf8");
+  assert.match(page, /if \(r\.status === 401\) \{[\s\S]{0,260}setMissing\(true\); setData\(null\); return;\s*\}/);
+  assert.match(page, /if \(r\.status === 404\) \{ setPairCode\(null\); setMissing\(true\); setData\(null\); return; \}/);
 });
 
 test("security 2–3: without the TV's device session nobody can mark reception messages as read, send requests, use the assistant, see message photos or keep the room «online»", async () => {
@@ -205,7 +208,7 @@ test("security 8: checkout-clearing protections unchanged — only the verified,
     assert.ok(await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: await ident(pool, r.screen, A, keyA) }), "the real TV");
   } finally { c.release(); }
   // A protected room whose TV is not enrolled: staff are told automatic clearing is not available.
-  assert.equal((await access(pool, legacy.token, null))?.mode, "legacy", "a ≤ 1.20 TV keeps its welcome screen");
+  assert.equal((await access(pool, legacy.token, null))?.mode, "unpaired", "a ≤ 1.20 TV gets its welcome screen only once paired (red team P1)");
   assert.ok((await identityRisks(pool, o)).notEnrolled.includes("Q2"));
   const rel = await checkReliability({ pool, owner: o, now: Date.now() });
   const item = rel.areas.find((x: Row) => x.key === "turnover")?.items.find((i: Row) => i.key === "tv-identity-not-enrolled");
@@ -230,10 +233,12 @@ test("security review: a released or vacated room never falls back to v205 rules
   // A staff code enrolls a TV again (the released one, or a new one) → device access again.
   assert.equal((await enroll(pool, r.screen, A, keyA)).state, "VERIFIED");
   assert.equal((await access(pool, r.token, await session(pool, r.screen, A, keyA)))?.mode, "device");
-  // A never-enrolled room keeps the v205 behaviour (and is listed for staff as an open link once an app uses it).
+  // Red team P1: a never-enrolled room gives the link alone nothing (it must be paired by staff) and is listed for
+  // staff once an app uses it (tests/tv-legacy-pairing.test.ts covers the pairing).
   const old = await room(query, "Q9");
   await query(`UPDATE tv_screens SET app_version=21 WHERE id=$1`, [old.screen]);
-  assert.equal((await access(pool, old.token, null))?.mode, "legacy");
+  assert.equal((await access(pool, old.token, null))?.mode, "unpaired");
+  assert.equal(mayActAsTv(await access(pool, old.token, null)), false);
   assert.deepEqual((await identityRisks(pool, o)).openLinks, ["Q9"]);
 });
 

@@ -1,3 +1,4 @@
+import { LEGACY_PENDING_MS } from "./tv-device-auth.mjs";
 // v206 (Phase 1): database side of the Corali TV installation identity (rules: scripts/tv-identity-core.mjs).
 // Every function takes a client (pg PoolClient / pool, PGlite in the tests); the ones that change a binding expect
 // to run inside the caller's transaction and lock the screen row first. Nothing here deletes or revokes anything on
@@ -255,7 +256,22 @@ export async function identityOverview(client, owner) {
     mismatchAt: num(x.identity_mismatch_at), mismatchCode: String(x.identity_mismatch_code ?? ""), mismatchCount: Number(x.identity_mismatch_count ?? 0),
     baselineAt: num(x.privacy_baseline_at), baselineBinding: num(x.privacy_baseline_binding),
     baselineValid: x.install_id !== null && num(x.privacy_baseline_binding) === Number(x.binding_version),
+    legacy: { pairedAt: null, pairedBy: null, seenAt: null, pending: [] },
   }));
+  // Red team P1: the old TV page paired by staff (rooms without a verified installation) and the waiting requests
+  // (the code itself is never listed — staff read it on the TV in the room).
+  const pairings = (await client.query(
+    `SELECT p.tv_screen_id,p.status,p.user_agent,p.client_ip,p.last_seen_at,p.approved_at,u.display_name AS approved_by
+       FROM tv_legacy_pairings p LEFT JOIN pms_staff_users u ON u.owner_id=p.owner_id AND u.id::text=p.approved_by
+      WHERE p.owner_id=$1 AND (p.status='APPROVED' OR p.last_seen_at>=$2) ORDER BY p.last_seen_at DESC`,
+    [owner, Date.now() - LEGACY_PENDING_MS],
+  )).rows;
+  for (const p of pairings) {
+    const sc = screens.find((x) => x.screenId === Number(p.tv_screen_id));
+    if (!sc) continue;
+    if (p.status === "APPROVED") Object.assign(sc.legacy, { pairedAt: num(p.approved_at), pairedBy: p.approved_by ? String(p.approved_by) : null, seenAt: num(p.last_seen_at) });
+    else sc.legacy.pending.push({ seenAt: Number(p.last_seen_at), userAgent: String(p.user_agent ?? ""), ip: String(p.client_ip ?? "") });
+  }
   const installations = (await client.query(
     `SELECT i.id,i.install_id,i.tv_screen_id,r.code AS room_code,rq.code AS requested_room,i.status,i.status_code,i.binding_version,i.app_version,i.enrolled_via,i.first_seen_at,i.last_seen_at,i.decided_at,u.display_name AS decided_by
        FROM tv_installations i JOIN rooms r ON r.id=i.room_id AND r.owner_id=i.owner_id
@@ -303,11 +319,12 @@ export async function identityRisks(pool, owner) {
       WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent' AND s.install_id IS NULL ORDER BY r.code`,
     [owner],
   )).rows.map((x) => String(x.code)).filter((c) => !unbound.includes(c));
-  // Rooms whose TV link is used by an app but that never had a verified installation: the welcome page (guest name,
-  // Wi-Fi password, messages) is still served to anyone with the link, as before v206, until the TV is enrolled.
+  // Red team P1: rooms whose TV link is used by an app but that have neither a verified installation nor a paired old
+  // TV page: the screen shows only the logo and a pairing code (no guest data) until staff pair it.
   const openLinks = (await pool.query(
     `SELECT r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
-      WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.install_id IS NULL AND s.binding_version=0 AND s.app_version IS NOT NULL ORDER BY r.code`,
+      WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND s.install_id IS NULL AND s.binding_version=0 AND s.app_version IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM tv_legacy_pairings p WHERE p.owner_id=s.owner_id AND p.tv_screen_id=s.id AND p.status='APPROVED') ORDER BY r.code`,
     [owner],
   )).rows.map((x) => String(x.code));
   return { mismatch, pending, unbound, notEnrolled, openLinks };
