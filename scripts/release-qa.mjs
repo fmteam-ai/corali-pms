@@ -832,6 +832,89 @@ try {
     return `αντιγραμμένος σύνδεσμος → 401 (χωρίς δεδομένα, χωρίς «online») · TV με συνεδρία → 200 · ανάγνωση μηνύματος / αίτημα / βοηθός μόνο με συνεδρία (αίτημα με install_id) · δωμάτιο Β απομονωμένο · ληγμένη / αποδεσμευμένη → 401 / 403 · παλιά TV (≤ 1.20): μόνο κωδικός σύνδεσης μέχρι την έγκριση, μετά μόνο η συνδεδεμένη TV (όνομα + μηνύματα), αντιγραμμένος σύνδεσμος / πλαστό cookie / άλλο δωμάτιο → 401, αποσύνδεση → 401`;
   });
 
+  await flow("F24", "Corali TV 1.22 zero-touch (v207, πραγματικό HTTP): καταχώριση μόνο σε παράθυρο εγκατάστασης · πλαστή υπογραφή / replay · αναμονή χωρίς στοιχεία · αναγνώριση + ack + «Ταιριάζει» + καταχώριση · συνεδρία σελίδας και native · fail-closed εντολές · ανάκληση", async () => {
+    const { generateKeyPairSync, sign: edSign } = await import("node:crypto");
+    const T2 = await import(path.join(pmsDir, "scripts/tv2.mjs"));
+    const C2 = await import(path.join(pmsDir, "scripts/tv2-core.mjs"));
+    const B = booking.url, ORIGIN = "https://booking.qa.invalid";
+    const mkTv = () => {
+      const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      return { spki, id: C2.deviceIdOf(spki), privateKey };
+    };
+    const sigOf = (t, owner2, id, purpose, nonce, ts, payload) => edSign("sha256", Buffer.from(C2.signedMessage({ owner: owner2, origin: ORIGIN, deviceId: id, purpose, nonce, ts, body: payload ?? null })), { key: t.privateKey, dsaEncoding: "der" }).toString("base64");
+    const j = (u, body, headers = {}) => fetch(u, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const challenge = async (id, purpose) => (await (await j(`${B}/api/public/tv2/challenge?device=${id}&purpose=${purpose}`)).json());
+    const device = { manufacturer: "QA", model: "QA-TV 1", deviceName: "qa", androidRelease: "11", sdkInt: 30, buildFingerprint: "qa/tv:11/QA1/1:user/release-keys", appVersion: 23, keySecurity: "TEE" };
+    const caps = { volume_control: { mechanisms: ["audiomanager"], permission: true } };
+    const register = async (t, opts = {}) => {
+      const pre = C2.deviceIdOf(mkTv().spki);
+      const ch = await challenge(pre, "register");
+      const payload = JSON.stringify({ spki: t.spki, device, caps, attestation: null });
+      const ts = Date.now();
+      const r = await j(`${B}/api/public/tv2/register`, { payload, challengeId: pre, nonce: ch.nonce, ts, sig: opts.badSig ? sigOf(mkTv(), ch.owner, t.id, "register", ch.nonce, ts, payload) : sigOf(t, ch.owner, t.id, "register", ch.nonce, ts, payload) });
+      return { status: r.status, body: await r.json(), headers: r.headers };
+    };
+    const signedPost = async (t, path2, purpose, extra = {}) => {
+      const ch = await challenge(t.id, purpose); const ts = Date.now();
+      const body = { deviceId: t.id, nonce: ch.nonce, ts, sig: sigOf(t, ch.owner, t.id, purpose, ch.nonce, ts, extra.payload ?? null), ...extra };
+      const r = await j(`${B}${path2}`, body);
+      return { status: r.status, body: await r.json(), raw: body };
+    };
+    const tx = async (fn) => { const c = await db.connect(); try { await c.query("BEGIN"); const r = await fn(c); await c.query(r && r.ok === false ? "ROLLBACK" : "COMMIT"); return r; } catch (e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); } };
+    const rid = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA24','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
+    const token = `qa24${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, "");
+    const sid = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active) VALUES($1,$2,$3,$4,1) RETURNING id`, [owner, rid, token, Date.now()])).rows[0].id);
+    await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA24-STAY','Theo Qazerotouch',$2,$3,'checked_in',$4,1,0,$5,$5)`, [owner, addDays(today, -1), addDays(today, 2), rid, Date.now()]);
+    const tv = mkTv();
+    // 1. no install window → refused, nothing stored; headers carry no referrer
+    const r0 = await register(tv);
+    must(r0.status === 403 && r0.body.error === "NO_INSTALL_WINDOW" && r0.headers.get("referrer-policy") === "no-referrer", `χωρίς παράθυρο: ${r0.status} ${JSON.stringify(r0.body)}`);
+    must(Number((await q(`SELECT count(*)::int AS n FROM tv_devices WHERE device_id=$1`, [tv.id])).rows[0].n) === 0, "τίποτα δεν αποθηκεύτηκε");
+    must((await tx((c) => T2.openWindow(c, { owner, minutes: 30, maxDevices: 2, by: "qa" }))).ok, "παράθυρο εγκατάστασης");
+    // 2. forged signature → refused; real → PENDING
+    must((await register(tv, { badSig: true })).body.error === "PROOF_FAILED", "πλαστή υπογραφή");
+    const r1 = await register(tv);
+    must(r1.status === 200 && r1.body.status === "PENDING", `καταχώριση: ${JSON.stringify(r1.body)}`);
+    // 3. PENDING: no session, nothing of the room
+    const p1 = await signedPost(tv, "/api/public/tv2/session", "session");
+    must(p1.status === 403 && p1.body.error === "PENDING" && !JSON.stringify(p1.body).includes("QA24") && !JSON.stringify(p1.body).includes("Theo"), `σε αναμονή: ${JSON.stringify(p1.body)}`);
+    // replay of the same signed request
+    const replay = await j(`${B}/api/public/tv2/session`, p1.raw);
+    must(replay.status === 401, `replay: ${replay.status}`);
+    // 4. approval without correlation refused; identify → TV learns it → signed ack → «Ταιριάζει» → approve
+    must((await tx((c) => T2.approve(c, { owner, deviceId: tv.id, screenId: sid, by: "qa" }))).error === "CORRELATION_REQUIRED", "χωρίς συσχέτιση");
+    must((await tx((c) => T2.requestIdentify(c, { owner, deviceId: tv.id, by: "qa" }))).ok, "αναγνώριση");
+    must((await signedPost(tv, "/api/public/tv2/session", "session")).body.identify === true, "η TV μαθαίνει να δείξει το αποτύπωμα");
+    must((await signedPost(tv, "/api/public/tv2/identify-ack", "identify-ack")).body.ok === true, "ack της TV");
+    must((await tx((c) => T2.confirmMatch(c, { owner, deviceId: tv.id, by: "qa" }))).ok, "Ταιριάζει");
+    must((await tx((c) => T2.approve(c, { owner, deviceId: tv.id, screenId: sid, by: "qa" }))).ok, "καταχώριση στο δωμάτιο");
+    // 5. session: page with the cookie, native check with the Authorization header
+    const s1 = await signedPost(tv, "/api/public/tv2/session", "session");
+    must(s1.status === 200 && /^[0-9a-f]{64}$/.test(s1.body.session) && s1.body.screenToken === token, `συνεδρία: ${s1.status}`);
+    const page = await fetch(`${B}/api/public/tv/${token}`, { headers: { Cookie: `corali_tv2=${s1.body.session}` } });
+    const pj = await page.json();
+    must(page.status === 200 && pj.guest?.firstName === "Theo", `σελίδα με τη συνεδρία: ${page.status}`);
+    const copied = await fetch(`${B}/api/public/tv/${token}`);
+    must(copied.status === 401 && !(await copied.text()).includes("Theo"), "αντιγραμμένος σύνδεσμος χωρίς συνεδρία");
+    // 6. fail-closed: SET_VOLUME without verified evidence is never handed out
+    await q(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at) VALUES($1,$2,'SET_VOLUME','PENDING',$3,$4)`, [owner, rid, Date.now(), Date.now() + 600_000]);
+    const ur = await (await fetch(`${B}/api/public/tv/${token}/urgent?s=1&v=23`, { headers: { Authorization: `CoraliTV2 ${s1.body.session}` } })).json();
+    must(ur.identity?.state === "VERIFIED" && ur.command === null && ur.policy === null, `native έλεγχος: ${JSON.stringify(ur).slice(0, 200)}`);
+    must((await q(`SELECT status,error FROM tv_screen_commands WHERE room_id=$1`, [rid])).rows[0].error === "CAPABILITY_NOT_VERIFIED", "εντολή χωρίς επαληθευμένη δυνατότητα → FAILED");
+    // 7. signed report with a new firmware is accepted and recorded
+    const payload = JSON.stringify({ device: { ...device, buildFingerprint: "qa/tv:12/QA2/2:user/release-keys" }, caps });
+    must((await signedPost(tv, "/api/public/tv2/report", "report", { payload })).body.changed === true, "αλλαγή firmware");
+    // 8. revoke → the same session is refused at once (page + native)
+    must((await tx((c) => T2.revoke(c, { owner, deviceId: tv.id, by: "qa" }))).ok, "ανάκληση");
+    must((await fetch(`${B}/api/public/tv/${token}`, { headers: { Cookie: `corali_tv2=${s1.body.session}` } })).status === 401, "σελίδα μετά την ανάκληση");
+    const ur2 = await (await fetch(`${B}/api/public/tv/${token}/urgent?s=1&v=23`, { headers: { Authorization: `CoraliTV2 ${s1.body.session}` } })).json();
+    must(ur2.identity?.state === "MISMATCH" && ur2.command === null, `native μετά την ανάκληση: ${JSON.stringify(ur2.identity)}`);
+    await tx((c) => T2.closeWindow(c, { owner }));
+    await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE reference='QA24-STAY' AND owner_id=$1`, [owner, Date.now()]);
+    return "χωρίς παράθυρο → 403 · πλαστή υπογραφή / replay → απόρριψη · αναμονή χωρίς στοιχεία · χωρίς συσχέτιση δεν εγκρίνεται · αναγνώριση + ack + «Ταιριάζει» → καταχώριση · σελίδα (cookie) και native (Authorization) → OK · αντιγραμμένος σύνδεσμος → 401 · εντολή χωρίς επαληθευμένη δυνατότητα → FAILED · αλλαγή firmware καταγράφεται · ανάκληση → 401 / MISMATCH";
+  });
+
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {
     const runSentinelCron = () => spawnSync(process.execPath, [`--env-file=${path.join(pmsDir, "runtime.env")}`, "scripts/run-sentinel.mjs"], { cwd: pmsDir, encoding: "utf8", timeout: 150_000 });
     // A real fault: an availability change that failed to reach the OTAs 45′ ago.
