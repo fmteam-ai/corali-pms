@@ -186,3 +186,16 @@
 - Οι αλλαγές Android μετά το run `46650820775` ξαναελέγχθηκαν στο run **`46666925883`** (commit `b89ea92`):
   - APK VERIFY: PASS · EMULATOR CHECK: PASS · PROBE 15/15, με την ίδια προειδοποίηση για το attestation.
   - Νέο δοκιμαστικό APK: `214b085fa4d33e157d44932cd52db11ee3470e95d52aa01fa480669946b99a8f` (μη υπογεγραμμένο: `c3e1ad1a…72655e`).
+
+## 12. Εγκατάσταση στο περιβάλλον δοκιμών: ΕΓΙΝΕ (1/12/2026, 14:56 UTC)
+
+- **Πακέτο:** `3fb7b2a3…`, με τον βοηθό μίας εντολής (`2fd12c9e…`), μόνο στο `apps-test`.
+- **Πρώτη προσπάθεια (14:54):** ακυρώθηκε στην ερώτηση του installer, πριν αλλάξει οτιδήποτε. Το web terminal πρόσθετε αόρατο χαρακτήρα στο «INSTALL». Ο βοηθός ρωτά πλέον μόνος του (ΝΑΙ/INSTALL).
+- **Δεύτερη προσπάθεια:** `INSTALLATION COMPLETE — v207`.
+  - Backup της βάσης δοκιμών: `/home/corali/backups-test/corali-postgres-20261201T145654Z-3918864.dump`
+  - Rollback (μόνο για το test): `bash /var/lib/corali-rollback/ROLLBACK-CPANEL-v207.sh /var/lib/corali-rollback/corali-deployment-v207-20261201T145654Z-3918864.manifest --confirm-in-browser`
+- **Έλεγχοι μετά (όλοι OK):**
+  - pms-test και booking-test = **v207** · παραγωγή pms και booking = **v206 (ανέγγιχτη)**
+  - στο test το challenge εγγραφής δουλεύει και η άγνωστη συσκευή παίρνει NOT_FOUND · στην παραγωγή το endpoint **δεν υπάρχει (404)**
+  - καμία διεργασία της εφαρμογής ως root
+- **Εκκρεμεί:** έλεγχος στον browser από τον ιδιοκτήτη (σελίδα «Τηλεοράσεις (Corali TV 1.22)», κράτηση/folio).
