@@ -272,7 +272,20 @@ FAIL σημαίνει ΣΤΟΠ, FAIL τεκμήριο, και αναφορά π�
 
 ## 6. Αποτελέσματα και αρχεία
 
-- Τελικό CI run: _(συμπληρώνεται: run, source commit, SHA-256 unsigned 1.24 / 1.25, VARIANT CHECK)_
+**Τελικό CI run 46757940279 — όλα πράσινα.**
+- **Source commit:** `c89ad2c39e8df0bcbcd88876f33623818372db78` (κώδικας της εφαρμογής ίδιος με το 6260642· από εκεί άλλαξαν μόνο τεστ, σενάρια και έγγραφα).
+- **Unsigned 1.24** (versionCode 25): SHA-256 `327b72b581797ecda6564821a7bc3bc19bc577cd8fc394d583a2b8b8219410c1`.
+- **Unsigned 1.25** (versionCode 26): SHA-256 `c9e6f1113d8dbdfaf36cfe5b1ea26559b7513a7c5c069b4b9d17670c47ac5541`.
+- **VARIANT CHECK: PASS** (μόνο η έκδοση διαφέρει):
+  - ίδια 6 αρχεία μέσα στο APK· τα 4 πέρα από manifest και dex είναι byte-identical·
+  - manifest: διαφέρουν μόνο 2 γραμμές έκδοσης· badging ίδιο·
+  - dex: 8 γραμμές διαφέρουν, όλες μόνο κατά 25 → 26.
+- **Permissions (1.24 και 1.25, ίδιες με την 1.21):** ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, BLUETOOTH, CHANGE_WIFI_STATE, FOREGROUND_SERVICE, INTERNET, RECEIVE_BOOT_COMPLETED, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, SYSTEM_ALERT_WINDOW, WAKE_LOCK.
+- **Ίδιο run:**
+  - STREAM TESTS: PASS (21/21)
+  - EMULATOR CHECK: PASS
+  - UPDATE CHECK: PASS, μαζί με το T8: ο κώδικας της εφαρμογής μέσω του πραγματικού adbd → «Success».
+- **Σημείωση για τα SHA-256:** τα unsigned SHA-256 περιγράφουν αυτό το build. Η υπογραφή γίνεται από το ίδιο commit μέσα στο επίσημο workflow. Τα SHA-256 των **υπογεγραμμένων** αρχείων καταγράφονται εκεί και καρφώνονται (§1.3).
 - `npm test`: 664 τεστ · 663 πέρασαν · 0 απέτυχαν · 1 παραλείφθηκε (interop, στο CI).
 - Αρχεία:
   - `scripts/make-tv-version-variant.sh`
