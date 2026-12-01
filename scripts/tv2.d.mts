@@ -20,7 +20,7 @@ export declare function sessionAccess(c: Q, x: { owner: string; session: unknown
 export declare function report(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function upgrade(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function profileFor(c: Q, owner: string, d: Record<string, unknown>): Promise<Record<string, unknown> | null>;
-export declare function deviceCapabilities(c: Q, owner: string, d: Record<string, unknown>): Promise<Record<string, { state: string; mechanism: string | null; reason: string }>>;
+export declare function deviceCapabilities(c: Q, owner: string, d: Record<string, unknown>): Promise<Record<string, { state: string; mechanism: string | null; mechanisms: string[]; reason: string }>>;
 export declare const DEFAULT_PROFILES: { manufacturer: string; model: string; label: string; limits: Record<string, unknown> }[];
 export declare function ensureDefaultProfiles(c: Q, owner: string, now?: number): Promise<void>;
 export declare function createProfile(c: Q, x: Record<string, unknown>): Promise<R>;

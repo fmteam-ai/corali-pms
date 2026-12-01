@@ -943,13 +943,13 @@ try {
     must(after.status === 200, `ενεργή TV μετά από 80 αιτήματα αναμονής από την ίδια IP: ${after.status} ${JSON.stringify(after.body).slice(0, 80)}`);
     // concurrent 1.21 → 1.22 upgrades of one installation → exactly one
     const r3 = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA24C','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
-    const s3 = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id,binding_version) VALUES($1,$2,$3,$4,1,$5,1) RETURNING id`, [owner, r3, `qa24c${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, ""), Date.now(), "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d"])).rows[0].id);
+    const s3 = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id,binding_version) VALUES($1,$2,$3,$4,1,$5,1) RETURNING id`, [owner, r3, `qa24c${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, ""), Date.now(), "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"])).rows[0].id);
     const oldKey = "c3".repeat(32);
-    await q(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at,device_key_hash) VALUES($1,$2,$3,$4,'APPROVED',1,1,1,$5)`, [owner, "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", s3, r3, (await import("node:crypto")).createHash("sha256").update(`corali-tv-device:${oldKey}`).digest("hex")]);
+    await q(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at,device_key_hash) VALUES($1,$2,$3,$4,'APPROVED',1,1,1,$5)`, [owner, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", s3, r3, (await import("node:crypto")).createHash("sha256").update(`corali-tv-device:${oldKey}`).digest("hex")]);
     const ups = await Promise.all([mkTv(), mkTv(), mkTv()].map(async (t) => {
       const ch = await challenge(t.id, "upgrade"); const ts = Date.now();
-      const payload = JSON.stringify({ installId: "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", spki: t.spki, device, caps });
-      const r = await j(`${B}/api/public/tv2/upgrade`, { payload, nonce: ch.nonce, ts, sig: sigOf(t, ch.owner, t.id, "upgrade", ch.nonce, ts, payload) }, { "X-Corali-Install": "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", "X-Corali-Device-Key": oldKey });
+      const payload = JSON.stringify({ installId: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", spki: t.spki, device, caps });
+      const r = await j(`${B}/api/public/tv2/upgrade`, { payload, nonce: ch.nonce, ts, sig: sigOf(t, ch.owner, t.id, "upgrade", ch.nonce, ts, payload) }, { "X-Corali-Install": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", "X-Corali-Device-Key": oldKey });
       return (await r.json());
     }));
     must(ups.filter((x) => x.ok).length === 1 && Number((await q(`SELECT count(*)::int AS n FROM tv_devices WHERE status='ACTIVE' AND tv_screen_id=$1`, [s3])).rows[0].n) === 1, `ταυτόχρονες αναβαθμίσεις 1.21: ${JSON.stringify(ups.map((x) => x.error ?? "OK"))}`);

@@ -60,8 +60,11 @@ final class Tv2Client {
 
     /** A challenge for (id, purpose): { nonce, owner } or null. */
     private static JSONObject challenge(String server, String id, String purpose) throws Exception {
-        Answer a = call("GET", server + "/api/public/tv2/challenge?device=" + Uri.encode(id) + "&purpose=" + Uri.encode(purpose), null, null, null);
+        Answer a = challengeAnswer(server, id, purpose);
         return a.ok() ? a.body : null;
+    }
+    private static Answer challengeAnswer(String server, String id, String purpose) throws Exception {
+        return call("GET", server + "/api/public/tv2/challenge?device=" + Uri.encode(id) + "&purpose=" + Uri.encode(purpose), null, null, null);
     }
 
     static String randomId() {
@@ -97,23 +100,37 @@ final class Tv2Client {
         JSONObject ch = challenge(server, pre, "register");
         if (ch == null) return "NO_CHALLENGE";
         String nonce = ch.getString("nonce"), owner = ch.getString("owner");
-        Tv2Identity.create(prefs.tv2NoAttestation() ? null : nonce.getBytes("UTF-8"));
+        // A register whose answer was lost: the PMS may already hold this key (PENDING) — the SAME key is sent again
+        // (the PMS answers the existing row, no second device and no second window slot). Its attestation was bound to
+        // the earlier challenge, so none is sent with the retry (the PMS shows NONE: information only).
+        String held = prefs.tv2RegPending();
+        boolean reuse = !held.isEmpty() && Tv2Identity.exists() && Tv2Identity.deviceId(Tv2Identity.spki()).equals(held);
+        if (!reuse) Tv2Identity.create(prefs.tv2NoAttestation() ? null : nonce.getBytes("UTF-8"));
         String spki = Tv2Identity.spki(), id = Tv2Identity.deviceId(spki);
-        org.json.JSONArray chain = prefs.tv2NoAttestation() ? new org.json.JSONArray() : Tv2Identity.attestationChain();
+        org.json.JSONArray chain = reuse || prefs.tv2NoAttestation() ? new org.json.JSONArray() : Tv2Identity.attestationChain();
+        prefs.setTv2RegPending(id);
         String payload = new JSONObject().put("spki", spki).put("device", device(c)).put("caps", caps(c)).put("attestation", chain.length() > 0 ? chain : JSONObject.NULL).toString();
         long ts = now();
         String sig = Tv2Identity.sign(Tv2Identity.message(owner, server, id, "register", nonce, ts, payload));
         Answer a = call("POST", server + "/api/public/tv2/register", new JSONObject().put("payload", payload).put("challengeId", pre).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), null, null);
         if ("ATTESTATION_INVALID".equals(a.error())) prefs.setTv2NoAttestation(true);
-        if (!a.ok()) return a.error().isEmpty() ? "HTTP_" + a.status : a.error();
+        if (!a.ok()) {
+            // a closed or unusable key is never sent again: the next attempt makes a new one
+            String e = a.error();
+            if ("DEVICE_CLOSED".equals(e) || "INVALID_KEY".equals(e) || "ATTESTATION_INVALID".equals(e)) prefs.setTv2RegPending("");
+            return e.isEmpty() ? "HTTP_" + a.status : e;
+        }
+        prefs.setTv2RegPending("");
         prefs.setTv2(id, owner);
         return "";
     }
 
     private static Answer signed(Context c, Prefs prefs, String path, String purpose, String payload) throws Exception {
         String server = prefs.server(), id = prefs.tv2DeviceId();
-        JSONObject ch = challenge(server, id, purpose);
-        if (ch == null) return new Answer(0, new JSONObject().put("ok", false).put("error", "NO_CHALLENGE"));
+        Answer ca = challengeAnswer(server, id, purpose);
+        // the PMS does not know this device (explicit NOT_FOUND) ≠ no challenge now (network, limit, server error)
+        if (!ca.ok()) return new Answer(ca.status, new JSONObject().put("ok", false).put("error", "NOT_FOUND".equals(ca.error()) ? "NOT_FOUND" : "NO_CHALLENGE"));
+        JSONObject ch = ca.body;
         String nonce = ch.getString("nonce");
         long ts = now();
         String sig = Tv2Identity.sign(Tv2Identity.message(prefs.tv2Owner(), server, id, purpose, nonce, ts, payload));
@@ -172,7 +189,9 @@ final class Tv2Client {
             String s = session(c, prefs);
             if (s.isEmpty() || s.startsWith("IDENTIFY") || "PENDING".equals(s)) { prefs.setTv2Pending("", ""); return ""; }
             prefs.setTv2("", "");
-            if (!"NOT_FOUND".equals(s) && !"NO_CHALLENGE".equals(s)) return s;
+            // only an explicit NOT_FOUND proves the PMS never bound this key; anything else (no answer, limit,
+            // server error) keeps the pending id for the next retry
+            if (!"NOT_FOUND".equals(s)) return s;
             prefs.setTv2Pending("", "");
         }
         Tv2Identity.create(null);

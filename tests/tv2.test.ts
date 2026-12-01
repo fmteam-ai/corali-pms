@@ -331,3 +331,18 @@ test("red team round 1: v206 actions on a 1.22 room retire the device; challenge
   assert.notDeepEqual(fingerprint(tv.spki, "a"), fingerprint(tv.spki, "b"));
   assert.equal(fingerprint(tv.spki, "a").length, 6);
 });
+
+test("red team round 2: every verified standby mechanism is listed (SCREEN_OFF follows the room's mode among them); only approved PASS counts", () => {
+  const fp = "xiaomi/fw/1";
+  const pass = (mechanism: string, id: number) => ({ id, capability: "standby", mechanism, build_fingerprint: fp, result: "PASS", at: 1, by_user: "1", approved_by: "2", approved_at: 2 });
+  const device = { caps: { standby: { mechanisms: ["device_admin", "black_screen"], permission: true } }, buildFingerprint: fp };
+  let eff = effectiveCapabilities({ device, profileMatched: true, evidence: [pass("device_admin", 1), pass("black_screen", 2)] });
+  assert.equal(eff.standby.state, "SUPPORTED_VERIFIED");
+  assert.deepEqual(eff.standby.mechanisms, ["device_admin", "black_screen"]);
+  // one mechanism without approval → only the other is verified
+  eff = effectiveCapabilities({ device, profileMatched: true, evidence: [pass("device_admin", 1), { ...pass("black_screen", 2), approved_by: null, approved_at: null }] });
+  assert.deepEqual(eff.standby.mechanisms, ["device_admin"]);
+  // unknown model → nothing verified
+  eff = effectiveCapabilities({ device, profileMatched: false, evidence: [pass("device_admin", 1)] });
+  assert.deepEqual(eff.standby.mechanisms, []);
+});

@@ -111,6 +111,10 @@ final class Prefs {
     boolean tv2UpgradeFailed() { return p.getBoolean("tv2_upgrade_failed", false); }
     void setTv2UpgradeFailed(boolean v) { p.edit().putBoolean("tv2_upgrade_failed", v).commit(); }
     /** 1.22: send no attestation (the TV's attestation failed or the PMS refused it — attestation grants nothing anyway). */
+    /** A register whose answer may have been lost: the key's device id + hotel id, reused (not a new key) on the retry. */
+    String tv2RegPending() { return p.getString("tv2_reg_pending", ""); }
+    void setTv2RegPending(String id) { p.edit().putString("tv2_reg_pending", id).commit(); }
+
     boolean tv2NoAttestation() { return p.getBoolean("tv2_no_attestation", false); }
     void setTv2NoAttestation(boolean v) { p.edit().putBoolean("tv2_no_attestation", v).commit(); }
     /** 1.22: what was last reported (hash of model / firmware / capabilities) — a change is reported at once. */
@@ -119,7 +123,7 @@ final class Prefs {
     /** 1.22: the device was revoked / replaced / is unknown — forget the room and register again (install window). */
     void clearTv2() {
         p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
-                .remove("tv2_pending").remove("tv2_pending_owner").putString(LinkHistory.URL, "").putLong("binding_version", -1).putString("identity_state", "").commit();
+                .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putString(LinkHistory.URL, "").putLong("binding_version", -1).putString("identity_state", "").commit();
     }
     long tv2ReportedAt() { return p.getLong("tv2_reported_at", 0); }
     void setTv2ReportedAt(long t) { p.edit().putLong("tv2_reported_at", t).apply(); }

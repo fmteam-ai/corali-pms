@@ -160,12 +160,13 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
     const r = reported[name];
     const rows = profileMatched ? evidence.filter((e) => e.capability === name) : [];
     // latest result per (mechanism, firmware); approved PASS only, and only for THIS firmware
-    const verifiedMechanism = (CAPABILITIES[name].mechanisms).find((m) => {
+    const verifiedMechanisms = (CAPABILITIES[name].mechanisms).filter((m) => {
       const forThis = rows.filter((e) => e.mechanism === m && e.build_fingerprint === fp).sort((a, b) => Number(b.at) - Number(a.at) || Number(b.id ?? 0) - Number(a.id ?? 0));
       const latest = forThis[0];
       return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by && String(latest.approved_by) !== String(latest.by_user)
         && r && r.mechanisms.includes(m) && r.permission === true;
-    }) ?? null;
+    });
+    const verifiedMechanism = verifiedMechanisms[0] ?? null;
     let state, reason;
     if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
     else if (!r || r.mechanisms.length === 0) {
@@ -183,7 +184,8 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
             : otherFw ? "επαληθευμένο μόνο σε άλλο firmware" : "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη";
       if (!CAPABILITIES[name].critical && failed) state = "UNSUPPORTED";
     }
-    out[name] = { state, mechanism: verifiedMechanism, reason };
+    // every verified mechanism (a TV may have more than one, e.g. device_admin AND black_screen for standby)
+    out[name] = { state, mechanism: verifiedMechanism, mechanisms: verifiedMechanisms, reason };
   }
   return out;
 }

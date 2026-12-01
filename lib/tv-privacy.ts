@@ -172,7 +172,7 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   // SCREEN_OFF only with the VERIFIED mechanism the room actually uses (device_admin / black_screen); any other off
   // mode of the room (e.g. sleep_key) is not a verified mechanism → refused.
   const offMode = String((await db().query(`SELECT power_off_mode FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, identity!.screenId])).rows[0]?.power_off_mode ?? "device_admin");
-  return (command: string) => commandAllowed(command, eff) && (command !== "SCREEN_OFF" || eff.standby?.mechanism === offMode);
+  return (command: string) => commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode)));
 }
 
 /** v206: the installation id and device key the app sends in request headers (never in a URL). v207: or a session. */

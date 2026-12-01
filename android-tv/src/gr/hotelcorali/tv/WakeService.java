@@ -702,6 +702,9 @@ public class WakeService extends Service {
         // 1.22: the PMS does not accept this TV's session for this room (moved / replaced / revoked): renew now —
         // the renewal answers the new room, or that the device is closed (then it registers again).
         if (!prefs.tv2DeviceId().isEmpty() && !own) { prefs.setTv2Session("", 0); return; }
+        // 1.21 TV with a NEW verified binding (staff re-approved it): an earlier refused upgrade may be tried once more
+        // (only on a binding change, so a refusal cannot turn into a retry loop).
+        if (prefs.tv2DeviceId().isEmpty() && "VERIFIED".equals(state) && binding != prefs.bindingVersion() && prefs.tv2UpgradeFailed()) prefs.setTv2UpgradeFailed(false);
         prefs.setBinding(own ? binding : -1, screen, state);
     }
 
@@ -742,7 +745,14 @@ public class WakeService extends Service {
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
             prefs.sign(http);
-            if (http.getResponseCode() != 200) { Log.w(TAG, "check → HTTP " + http.getResponseCode()); return null; }
+            int code = http.getResponseCode();
+            if (code != 200) {
+                Log.w(TAG, "check → HTTP " + code);
+                // 1.22: the room's screen link was renewed in the PMS («νέος σύνδεσμος»): the stored token is gone.
+                // Dropping the tv2 session makes the next renewal fetch the room's current link at once.
+                if (code == 404 && !prefs.tv2DeviceId().isEmpty()) prefs.setTv2Session("", 0);
+                return null;
+            }
             InputStream in = http.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[2048];
