@@ -71,9 +71,23 @@ ok "αποσυμπιέστηκε στο $REL"
 
 # ── 3. install (apps-test only) ─────────────────────────────────────────────────────────────────────────────────
 say "3/4 Εγκατάσταση στο apps-test"
-echo "Ο installer θα δείξει μια σύνοψη. Ελέγξτε ότι ΟΛΕΣ οι γραμμές γράφουν apps-test / pms-test / booking-test / backups-test"
-echo "και μόνο τότε πληκτρολογήστε INSTALL. Για ακύρωση: Enter χωρίς τίποτα."
-bash "$REL/INSTALL-CPANEL.sh" --pms-root "$TEST_PMS" --booking-root "$TEST_BOOKING" \
+cat <<SUMMARY
+Θα εγκατασταθεί η v207 ΜΟΝΟ εδώ:
+  PMS:      $TEST_PMS   (https://pms-test.hotelcorali.gr)
+  Booking:  $TEST_BOOKING   (https://booking-test.hotelcorali.gr)
+  Backups:  /home/corali/backups-test
+Η παραγωγή (/home/corali/apps) δεν αγγίζεται.
+SUMMARY
+# our own confirmation (the web terminal may add invisible characters, which made the installer's own prompt cancel):
+# trimmed of spaces / CR, any case, Latin or Greek letters
+read -r -p "Για να συνεχίσετε γράψτε ΝΑΙ (ή INSTALL) και Enter — για ακύρωση σκέτο Enter: " ans || ans=""
+printf 'απάντηση (hex): %s\n' "$(printf %s "$ans" | od -An -tx1 | tr -d ' \n')"
+ans="$(printf %s "$ans" | tr -d '\r\n\t ')"
+case "$ans" in
+  INSTALL|install|Install|ΝΑΙ|ναι|Ναι|ΝΑΊ|ναί|Ναί|NAI|nai|Nai|YES|yes|Yes) ;;
+  *) stop "ακυρώθηκε (δεν δόθηκε ΝΑΙ / INSTALL)" ;;
+esac
+bash "$REL/INSTALL-CPANEL.sh" --yes --pms-root "$TEST_PMS" --booking-root "$TEST_BOOKING" \
   --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr \
   --backup-dir /home/corali/backups-test --accept-uncertified-providers
 rc=$?

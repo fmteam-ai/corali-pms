@@ -181,7 +181,7 @@
   - QA 24/24 PASS · 653 tests · installer SELF-TEST PASS · πρόβα αναβάθμισης 36/36
   - τεκμήρια: `docs/qa/v207-build/acceptance-3fb7b2a3.txt`
 - Το πακέτο `c2a8bcfb…` **αποσύρεται**.
-- Εγκατάσταση στο test: **2 αρχεία και 1 εντολή** (`deploy/corali-v207-test-install.sh`, SHA-256 `2dd1aa2f…e62e73c7`).
+- Εγκατάσταση στο test: **2 αρχεία και 1 εντολή** (`deploy/corali-v207-test-install.sh`, SHA-256 `2fd12c9e…5f3cb91`).
   - Ο web installer δεν επανήλθε: απόφαση του ιδιοκτήτη 1/12, για λόγους ασφαλείας.
 - Οι αλλαγές Android μετά το run `46650820775` ξαναελέγχθηκαν στο run **`46666925883`** (commit `b89ea92`):
   - APK VERIFY: PASS · EMULATOR CHECK: PASS · PROBE 15/15, με την ίδια προειδοποίηση για το attestation.
