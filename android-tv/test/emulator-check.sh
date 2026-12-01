@@ -41,8 +41,10 @@ adb exec-out screencap -p > "$OUT/screen-app.png" 2>/dev/null || true
 adb install -r "$IN/probe-TEST.apk" > "$OUT/install-probe.txt" 2>&1 && ok "probe installs" || bad "probe install: $(tail -1 "$OUT/install-probe.txt")"
 adb shell am start -W -n gr.hotelcorali.tv.probe/gr.hotelcorali.tv.Tv2ProbeActivity > /dev/null 2>&1
 f=/sdcard/Android/data/gr.hotelcorali.tv.probe/files/probe.json
-for i in $(seq 1 60); do adb shell ls "$f" >/dev/null 2>&1 && break; sleep 2; done
-if adb pull "$f" "$OUT/probe.json" >/dev/null 2>&1; then
+for i in $(seq 1 90); do adb logcat -d -s CoraliProbe:I | grep -q "DONE" && break; sleep 2; done
+adb pull "$f" "$OUT/probe.json" >/dev/null 2>&1 \
+  || adb logcat -d -s CoraliProbe:I | sed -n 's/.*CoraliProbe: PART [0-9]*\/[0-9]* //p' | tr -d '\r\n' | base64 -d > "$OUT/probe.json" 2>/dev/null
+if [[ -s "$OUT/probe.json" ]]; then
   node android-tv/test/verify-probe.mjs "$OUT/probe.json" | tee "$OUT/probe-report.txt"
   [[ ${PIPESTATUS[0]} -eq 0 ]] && ok "Keystore / attestation / signature / WebView probe" || bad "probe checks"
 else

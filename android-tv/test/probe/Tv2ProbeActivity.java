@@ -84,6 +84,10 @@ public class Tv2ProbeActivity extends Activity {
             FileOutputStream o = new FileOutputStream(new File(dir, "probe.json"));
             o.write(out.toString().getBytes("UTF-8"));
             o.close();
+            // also in logcat (base64 chunks), read back with «adb logcat -s CoraliProbe» when shared storage is not readable
+            String b64 = android.util.Base64.encodeToString(out.toString().getBytes("UTF-8"), android.util.Base64.NO_WRAP);
+            int n = (b64.length() + 2999) / 3000;
+            for (int i = 0; i < n; i++) android.util.Log.i("CoraliProbe", "PART " + i + "/" + n + " " + b64.substring(i * 3000, Math.min(b64.length(), (i + 1) * 3000)));
             android.util.Log.i("CoraliProbe", "DONE " + dir);
         } catch (Exception e) {
             android.util.Log.e("CoraliProbe", "write failed " + e);
