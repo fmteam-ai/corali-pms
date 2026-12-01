@@ -26,7 +26,7 @@ norm "$W/a.dex" > "$W/da"; norm "$W/b.dex" > "$W/db"
 # the version is a compile-time constant: javac inlines it (int loads, the field's value, and string concatenations
 # such as "already 25" / "&v=25"). Every differing line must become identical when the version token alone is put back.
 n="$(diff "$W/da" "$W/db" | grep -c '^>' || true)"
-sed -E "s/(^|[^0-9])$CB([^0-9]|\$)/\1$CA\2/g; s/#$hb([^0-9a-f]|\$)/#$ha\1/g" "$W/db" > "$W/db2"
+sed -E "/#int |^ *value +: |const-string/ { s/(^|[^0-9])$CB([^0-9]|\$)/\1$CA\2/g; s/#$hb([^0-9a-f]|\$)/#$ha\1/g; }" "$W/db" > "$W/db2"
 other="$(diff "$W/da" "$W/db2" | grep '^[<>]' || true)"
 [[ -s "$W/da" && "$(wc -l < "$W/da")" == "$(wc -l < "$W/db")" && "$n" -ge 1 && -z "$other" ]] \
   && ok "dex: same code; $n line(s) differ, all only by the version $CA → $CB (int loads, field value, inlined strings)" \
