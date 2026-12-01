@@ -796,7 +796,7 @@ try {
     const { approveLegacyPairing, unpairLegacy } = await import(path.join(pmsDir, "scripts/tv-device-auth.mjs"));
     const legacy = await mkRoom("QA23L");
     await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'QA23-LEG','Lena Qalegacy',$2,$3,'checked_in',$4,1,0,$5,$5)`, [owner, addDays(today, -1), addDays(today, 2), legacy.rid, t0]);
-    const lmsg = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{"text":{"en":"QA23 legacy note"}}',0,$2) RETURNING id`, [owner, t0])).rows[0].id);
+    const lmsg = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{"en":"QA23 legacy note","el":"QA23 legacy note"}',0,$2) RETURNING id`, [owner, t0])).rows[0].id);
     await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [lmsg, owner, legacy.rid, t0 + 3_600_000]);
     const pairAsk = async (c) => { const r = await fetch(tv(legacy.token), { headers: { "User-Agent": "Mozilla/5.0 CoraliTV/1.11", ...(c ? { Cookie: c } : {}) } }); return { status: r.status, text: await r.text(), setCookie: r.headers.get("set-cookie") ?? "" }; };
     const tvFirst = await pairAsk();
