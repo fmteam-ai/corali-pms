@@ -31,6 +31,11 @@ final class Tv2Identity {
 
     private Tv2Identity() {}
 
+    /** 1 = the key is there, 0 = the Keystore answered and the key is NOT there, -1 = the Keystore did not answer. */
+    static int keyState() {
+        try { KeyStore ks = KeyStore.getInstance(STORE); ks.load(null); return ks.containsAlias(ALIAS) ? 1 : 0; } catch (Exception e) { return -1; }
+    }
+
     static boolean exists() {
         try { KeyStore ks = KeyStore.getInstance(STORE); ks.load(null); return ks.containsAlias(ALIAS); } catch (Exception e) { return false; }
     }

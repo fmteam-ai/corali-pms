@@ -45,7 +45,7 @@ final class Tv2Bootstrap {
                         long sleep = POLL_MS;
                         try {
                             // the Keystore key is gone (some firmware updates wipe it): this identity can never sign again
-                            if (!prefs.tv2DeviceId().isEmpty() && !Tv2Identity.exists()) { BootLog.add(app, "tv2 key lost → registers again"); prefs.clearTv2(); }
+                            if (!prefs.tv2DeviceId().isEmpty() && keyLost(app)) prefs.clearTv2();
                             if (prefs.tv2DeviceId().isEmpty()) {
                                 boolean upgrade = prefs.configured() && prefs.bindingVersion() >= 1 && !prefs.tv2UpgradeFailed();
                                 String r = upgrade ? Tv2Client.upgrade(app, prefs) : Tv2Client.register(app, prefs);
@@ -95,12 +95,28 @@ final class Tv2Bootstrap {
      * model or permissions (and every 10 minutes). One at a time; after a failure, again at most every 2 minutes.
      * Blocking (network). True when a new session was put into the WebView.
      */
+    /**
+     * The Keystore key is really gone (some firmware updates wipe it): only when the Keystore ANSWERED «no such key»
+     * on two checks at least a minute apart. A Keystore that does not answer (early boot) never clears anything.
+     */
+    private static long keyMissingSince = 0;
+    private static synchronized boolean keyLost(Context c) {
+        int st = Tv2Identity.keyState();
+        if (st != 0) { keyMissingSince = 0; return false; }
+        long now = System.currentTimeMillis();
+        if (keyMissingSince == 0) { keyMissingSince = now; return false; }
+        if (now - keyMissingSince < 60_000L) return false;
+        keyMissingSince = 0;
+        BootLog.add(c, "tv2 key missing (confirmed) → registers again");
+        return true;
+    }
+
     static boolean maintain(Context c) {
         Prefs prefs = new Prefs(c);
         if (prefs.tv2DeviceId().isEmpty()) return false;
-        if (!Tv2Identity.exists()) { BootLog.add(c, "tv2 key lost → registers again"); prefs.clearTv2(); start(c.getApplicationContext()); return false; }
         long now = System.currentTimeMillis();
         if (now - lastMaintainFailure < MAINTAIN_RETRY_MS) return false;
+        if (keyLost(c)) { prefs.clearTv2(); start(c.getApplicationContext()); return false; }
         if (!BUSY.compareAndSet(false, true)) return false;
         try {
             boolean renewed = false;

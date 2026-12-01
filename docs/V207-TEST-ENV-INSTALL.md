@@ -36,16 +36,16 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 
 5. Το `apps-test` χρησιμοποιεί τη **βάση δοκιμών**, όχι της παραγωγής. Ο έλεγχος μόνο διαβάζει και τρέχει ως `corali`, με τον έλεγχο που είναι ήδη εγκατεστημένος στο test.
 
-   Πρώτα η βάση. Πρέπει να γράψει `test database OK — «corali_pmstest» … already a Corali TEST environment`:
+   Πρώτα η βάση. Πρέπει να γράψει `test database OK — «…test…» … already a Corali TEST environment of …`. Το όνομα της βάσης πρέπει να περιέχει «test»:
 
 ```bash
-cd /home/corali/apps-test/corali-pms && runuser -u corali -- /opt/cpanel/ea-nodejs22/bin/node --env-file=/home/corali/apps-test/corali-pms/runtime.env scripts/test-env-check.mjs database
+setsid -w runuser -u corali -- env -i PATH=/opt/cpanel/ea-nodejs22/bin:/usr/bin:/bin node --env-file=/home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/corali-pms/scripts/test-env-check.mjs database </dev/null
 ```
 
    Μετά οι ρυθμίσεις των δύο εφαρμογών του test: δεν πρέπει να είναι ίδιες με της παραγωγής και δεν πρέπει να έχουν integrations. Δεν πρέπει να τυπωθεί `REFUSED`:
 
 ```bash
-cd /home/corali/apps-test/corali-pms && for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/corali-booking/runtime.env; do runuser -u corali -- /opt/cpanel/ea-nodejs22/bin/node scripts/test-env-check.mjs envfile $f /home/corali/apps/corali-pms/runtime.env /home/corali/apps/corali-booking/runtime.env && echo "OK $f"; done
+for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/corali-booking/runtime.env; do setsid -w runuser -u corali -- env -i PATH=/opt/cpanel/ea-nodejs22/bin:/usr/bin:/bin node /home/corali/apps-test/corali-pms/scripts/test-env-check.mjs envfile $f /home/corali/apps/corali-pms/runtime.env /home/corali/apps/corali-booking/runtime.env </dev/null && echo "OK $f"; done
 ```
 
    Αν εμφανιστεί `REFUSED`, **σταματήστε** και στείλτε μου το μήνυμα.
@@ -139,6 +139,6 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 Η παραγωγή δεν επηρεάζεται.
 
 **Σημαντικό:** installer και rollback, του test **και** της παραγωγής, μοιράζονται τον ίδιο φάκελο ασφαλείας `/var/lib/corali-rollback`.
-- Όσο τρέχει η εγκατάσταση στο test, ένα rollback της παραγωγής περιμένει.
+- Όσο τρέχει η εγκατάσταση στο test, ένα rollback της παραγωγής **απορρίπτεται αμέσως** («an installation or rollback is running»). Ξανατρέξτε το μόλις τελειώσει η εγκατάσταση του test.
 - Αν η εγκατάσταση του test διακοπεί και μείνει μισή, μπλοκάρει κάθε rollback και κάθε εγκατάσταση, και της παραγωγής, μέχρι να ολοκληρωθεί. Σε αυτή την περίπτωση τρέξτε την εντολή rollback του test (ή στείλτε μου την έξοδο), **πριν** κάνετε οτιδήποτε στην παραγωγή.
 - Μην κάνετε την εγκατάσταση την ώρα που μπορεί να χρειαστεί επέμβαση στην παραγωγή.
