@@ -25,12 +25,22 @@ norm() { "$BT/dexdump" -d "$1" 2>/dev/null | grep -a -vE "^Opened '|^Processing 
 norm "$W/a.dex" > "$W/da"; norm "$W/b.dex" > "$W/db"
 # the version is a compile-time constant: javac inlines it (int loads, the field's value, and string concatenations
 # such as "already 25" / "&v=25"). Every differing line must become identical when the version token alone is put back.
-n="$(diff "$W/da" "$W/db" | grep -c '^>' || true)"
-sed -E "/#int |^ *value +: |const-string/ { s/(^|[^0-9])$CB([^0-9]|\$)/\1$CA\2/g; s/#$hb([^0-9a-f]|\$)/#$ha\1/g; }" "$W/db" > "$W/db2"
-other="$(diff "$W/da" "$W/db2" | grep '^[<>]' || true)"
-[[ -s "$W/da" && "$(wc -l < "$W/da")" == "$(wc -l < "$W/db")" && "$n" -ge 1 && -z "$other" ]] \
-  && ok "dex: same code; $n line(s) differ, all only by the version $CA → $CB (int loads, field value, inlined strings)" \
-  || bad "dex differs beyond the version (lines differing: $n): $(echo "$other" | head -6 | tr '\n' ' ')"
+# line by line (same code → same number of lines): every line that differs must become identical when the version
+# token is put back IN THAT LINE ONLY, and only on a constant load, the field value or a string constant
+la="$(wc -l < "$W/da")"; lb="$(wc -l < "$W/db")"
+res="$(paste -d $'\001' "$W/da" "$W/db" | awk -F '\001' -v ca="$CA" -v cb="$CB" -v ha="$ha" -v hb="$hb" '
+  $1 != $2 { n++; b = $2;
+    if (b ~ /#int |^ *value +: |const-string/) {
+      # replace the version token (not a part of a longer number)
+      out = ""; s = b; re = "(^|[^0-9])" cb "([^0-9]|$)";
+      while (match(s, re)) { pre = substr(s, 1, RSTART - 1); m = substr(s, RSTART, RLENGTH); sub(cb, ca, m); out = out pre m; s = substr(s, RSTART + RLENGTH) }
+      b = out s; gsub("#" hb, "#" ha, b) }
+    if (b != $1) { bad++; if (bad <= 6) printf "%s ≠ %s | ", $1, $2 } }
+  END { printf "\n%d %d\n", n + 0, bad + 0 }')"
+n="$(echo "$res" | tail -1 | cut -d' ' -f1)"; badl="$(echo "$res" | tail -1 | cut -d' ' -f2)"
+[[ -s "$W/da" && "$la" == "$lb" && "$n" -ge 1 && "$badl" == 0 ]] \
+  && ok "dex: same code; $n line(s) differ, each only by the version $CA → $CB (int loads, field value, inlined strings)" \
+  || bad "dex differs beyond the version (lines $la/$lb, differing $n, not explained $badl): $(echo "$res" | head -1)"
 diff "$W/da" "$W/db" | grep '^[<>]' | cut -c1-160 | sed 's/^/      /' | head -24
 [[ $fails == 0 ]] && echo "VARIANT CHECK: PASS (only the version differs)" || echo "VARIANT CHECK: FAIL ($fails)"
 exit $((fails > 0))
