@@ -455,3 +455,19 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 3. **Αναφορά GO-NO-GO** — διορθώσεις κειμένου, **όλες εφαρμόστηκαν**: τίτλος, συγκατάθεση επισκέπτη για την 112, rollback μόνο για κρίσιμη αποτυχία κώδικα, παλιές σημειώσεις, ModSecurity/Firefox.
 
 **Αποτέλεσμα:** κανένα εμπόδιο και κανένα θέμα που μπορεί πραγματικά να συμβεί· **GO υπό όρους** — εκκρεμεί μόνο η ρητή έγκριση του ιδιοκτήτη (D).
+
+## 12. Εγκατάσταση στην παραγωγή (1/12/2026, 10:13 UTC)
+
+**Προετοιμασία:**
+- Βήμα 1: SHA `OK`, 0 αρχεία αλλαγμένα.
+- Βήμα 2: `UPGRADE REHEARSAL PASS — v206 (276c1b02…)`. 151 → 0, καμία γραμμή χαμένη, σχήμα = καθαρή v206, PASS/PASS (0,1 s), παραγωγή ανέγγιχτη.
+
+**Βήμα 3: `INSTALLATION COMPLETE — v206`.**
+- Backup βάσης: `/home/corali/backups/corali-postgres-20261201T101333Z-3696100.dump` (895.614 bytes).
+- Μετάβαση: migration run 1, μετά από αυτήν post-install check OK (6114 αρχεία, 187 πίνακες).
+- Έλεγχος υγείας: OK.
+- Εναλλαγή εφαρμογών: atomic swap.
+- Backups εφαρμογών (v204): `/home/corali/apps/corali-{pms,booking}-backup-20261201T101333Z-3696100`.
+- Rollback, μόνο αν χρειαστεί: `ROLLBACK-CPANEL-v206.sh /var/lib/corali-rollback/corali-deployment-v206-20261201T101333Z-3696100.manifest --confirm-in-browser`.
+
+**Βήμα 4 (έλεγχοι μετά):** σε εξέλιξη.
