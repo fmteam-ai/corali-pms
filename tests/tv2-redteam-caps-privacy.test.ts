@@ -52,7 +52,8 @@ function load(path: string, deps: Record<string, unknown> = {}) {
 const today = "2026-12-01";
 const commonDeps = { "@/lib/db": dbDep, "@/lib/tape-chart": { hotelToday: () => today }, "@/lib/tv": { hotelTime: () => "12:00", loadTvSettings: async () => ({}) } };
 const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/tv-pilot": { pilotAvailable: async () => false, pilotRoomTaken: async () => null }, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
-const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands });
+let pilotOn = false; // v207: the physical-pilot switch (TEST db + hotel-signed file) as lib/tv-pilot.ts would answer
+const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands, "@/lib/tv-pilot": { pilotAvailable: async () => pilotOn } });
 const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
 const urgentRoute = load("app/api/public/tv/[token]/urgent/route.ts", { "@/lib/tv-commands": commands, "@/lib/tv-messages": messages, "@/lib/tv-privacy": privacy });
 
@@ -524,8 +525,43 @@ test("RT-UPD (v207 1.24) the real lib/tv-commands.ts: APP_UPDATE never EXECUTED 
   const scr = (await cur.query(`SELECT app_version,volume_percent FROM tv_screens WHERE room_id=$1`, [r.id])).rows[0] as Row;
   assert.deepEqual([Number(scr.app_version), Number(scr.volume_percent)], [26, 12], "a late report's readings are kept");
   // an update to a target that is neither the pilot nor exactly TV_APP_LATEST → FAILED at hand-out, no file given
-  const d = await ins(26, null, "PENDING");
+  const d = await ins(27, null, "PENDING"); // 27: neither the pilot (26) nor TV_APP_LATEST (21)
   const ans = await commands.agentCheck(o, r.id, { interactive: true, version: 25, admin: true });
   assert.equal(ans.command, null, "no other build is handed out");
   assert.deepEqual(await st(d), { status: "FAILED", error: "UPDATE_TARGET_UNKNOWN" });
+});
+
+test("RT-PILOT (v207 owner 2/12) the physical-test exception: only APP_UPDATE, only with the pilot available, only to a TV reporting self_adb_stream, never after a FAIL — and the capability stays UNVERIFIED", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  const pid = await horizonProfile(db);
+  const caps = { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } };
+  const tv = makeTv(INFO, caps); await registerTv(db, tv); await enroll(db, tv, r.screen);
+  const s = (await session(db, tv)) as Any;
+  const id = await tv2Identity(s.session, r.screen);
+  try {
+    pilotOn = false;
+    assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "no pilot (no TEST db / no signed file) → no APP_UPDATE");
+    pilotOn = true;
+    const g = await privacy.tv2CommandGate(o, id);
+    assert.deepEqual(["APP_UPDATE", "SET_VOLUME", "MENU_LOCK", "MENU_UNLOCK", "SCREEN_OFF", "FACTORY_RESET"].map((c) => g(c)), [true, false, false, false, false, false], "only APP_UPDATE is opened; lock / sound / power stay closed");
+    assert.notEqual(s.caps.app_update.state, "SUPPORTED_VERIFIED", "the exception never verifies the capability");
+    assert.notEqual(((await session(db, tv)) as Any).caps.app_update.state, "SUPPORTED_VERIFIED");
+    // a TV that reports only another mechanism (or none, or no permission) → closed
+    await reportTv(db, tv, INFO, { ...caps, app_update: { mechanisms: ["package_installer"], permission: true } });
+    assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "only self_adb_stream");
+    await reportTv(db, tv, INFO, { ...caps, app_update: { mechanisms: ["self_adb_stream"], permission: false } });
+    assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "permission required");
+    await reportTv(db, tv, INFO, caps);
+    assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), true);
+    // a FAIL recorded for self_adb_stream on this firmware → no more pilot updates (staff decide the next step)
+    await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: FW_A, result: "FAIL", method: "physical_test", by: "1" });
+    assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "after a FAIL the exception is closed");
+    // the old path install can never come back through old evidence
+    assert.equal(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).error, "INVALID_CAPABILITY");
+    await db.query(`INSERT INTO tv_capability_evidence(owner_id,profile_id,capability,mechanism,build_fingerprint,result,method,at,by_user,approved_at,approved_by) VALUES($1,$2,'app_update','self_adb',$3,'PASS','legacy',1,'1',2,'2')`, [o, pid, FW_A]);
+    await reportTv(db, tv, INFO, { ...caps, app_update: { mechanisms: ["self_adb_stream", "self_adb"], permission: true } });
+    assert.notEqual(((await session(db, tv)) as Any).caps.app_update.state, "SUPPORTED_VERIFIED", "an old approved self_adb row verifies nothing");
+  } finally {
+    pilotOn = false;
+  }
 });

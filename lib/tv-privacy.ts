@@ -12,7 +12,8 @@ import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
 import { deviceAllows, deviceCapabilities, sessionAccess } from "../scripts/tv2.mjs";
-import { commandAllowed } from "../scripts/tv2-core.mjs";
+import { commandAllowed, parseReportedCaps } from "../scripts/tv2-core.mjs";
+import { pilotAvailable } from "@/lib/tv-pilot";
 
 type Job = Record<string, unknown> & { id: string | number; owner_id: string; booking_id: string | number; room_id: string | number; tv_screen_id: string | number; checkout_at_ms: string | number };
 
@@ -172,7 +173,28 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   // SCREEN_OFF only with the VERIFIED mechanism the room actually uses (device_admin / black_screen); any other off
   // mode of the room (e.g. sleep_key) is not a verified mechanism → refused.
   const offMode = String((await db().query(`SELECT power_off_mode FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, identity!.screenId])).rows[0]?.power_off_mode ?? "device_admin");
-  return (command: string) => commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode)));
+  // v207 PILOT (owner 2/12/2026): the physical test of app_update / self_adb_stream needs ONE APP_UPDATE before the
+  // capability can be VERIFIED. Only the pilot, only where it is available (TEST database, hotel-signed file with the
+  // pinned hash, from 1.24), only to a device that REPORTS self_adb_stream with permission, and never after a FAIL
+  // recorded for it on this firmware. The capability itself stays unverified (evidence + a second approver after the
+  // test); the hand-out re-checks the pilot (version, one room) in lib/tv-commands.ts.
+  const pilotUpdate = await pilotUpdateAllowed(ownerId, d);
+  return (command: string) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
+    || (command === "APP_UPDATE" && pilotUpdate);
+}
+
+async function pilotUpdateAllowed(ownerId: string, d: Record<string, unknown>): Promise<boolean> {
+  let caps: unknown = null;
+  try { caps = typeof d.caps_json === "string" ? JSON.parse(d.caps_json) : d.caps_json; } catch { caps = null; }
+  const r = parseReportedCaps(caps).app_update;
+  if (!r || r.permission !== true || !r.mechanisms.includes("self_adb_stream")) return false;
+  const failed = (await db().query(
+    `SELECT 1 FROM tv_capability_evidence e JOIN tv_profiles p ON p.id=e.profile_id AND p.owner_id=e.owner_id
+      WHERE e.owner_id=$1 AND e.capability='app_update' AND e.mechanism='self_adb_stream' AND e.build_fingerprint=$2 AND e.result<>'PASS' LIMIT 1`,
+    [ownerId, String(d.build_fingerprint ?? "")],
+  )).rowCount;
+  if (failed) return false;
+  return pilotAvailable(ownerId);
 }
 
 /** v206: the installation id and device key the app sends in request headers (never in a URL). v207: or a session. */

@@ -61,7 +61,10 @@ export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-p
  * streams its update (1.24). The pilot is offered only FROM such a version: never again to a 1.21–1.23 TV.
  */
 export const STREAM_INSTALL_MIN_VERSION = 25;
-export const TV_APP_PILOT = { versionCode: 24, name: "1.23", file: "corali-tv-1.23.apk", sha256: "740afca72f989e671def426e44f536417e3842375ecd3dd3da600e5653622902", fromVersion: 22 };
+// v207 (owner 2/12/2026): the next pilot is 1.25 (versionCode 26, a TEST update that differs from 1.24 only in its
+// version) to ONE room whose TV runs 1.24 (25). sha256 stays EMPTY until the hotel-signed file exists (separate
+// approval): until then the pilot is never offered or delivered anywhere (lib/tv-pilot.ts).
+export const TV_APP_PILOT = { versionCode: 26, name: "1.25", file: "corali-tv-1.25-pilot.apk", sha256: "", fromVersion: 25 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;

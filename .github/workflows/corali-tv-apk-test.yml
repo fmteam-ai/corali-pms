@@ -15,7 +15,7 @@ name: Corali TV APK (v207 test build)
 on:
   push:
     branches: [claude/v207-tv-zero-touch]
-    paths: [android-tv/**, scripts/build-tv-app.sh, scripts/tv2-core.mjs, scripts/tv2-attestation*.mjs, .github/workflows/corali-tv-apk-test.yml]
+    paths: [android-tv/**, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, scripts/tv2-core.mjs, scripts/tv2-attestation*.mjs, .github/workflows/corali-tv-apk-test.yml]
   workflow_dispatch:
 
 permissions:
@@ -88,12 +88,14 @@ jobs:
           # update-test builds (runner only, never uploaded outside this run's 3-day artifact): versionCode 26 and 27 with
           # the same test key, and 27 with ANOTHER key (Android must refuse it)
           for v in 26 27 28; do
-            W="$RUNNER_TEMP/v$v"; mkdir -p "$W/scripts"; cp -r android-tv "$W/"; cp scripts/build-tv-app.sh "$W/scripts/"
-            sed -i "s/android:versionCode=\"25\"/android:versionCode=\"$v\"/; s/android:versionName=\"1.24\"/android:versionName=\"1.$((v - 1))\"/" "$W/android-tv/AndroidManifest.xml"
-            sed -i "s/static final int VERSION_CODE = 25;/static final int VERSION_CODE = $v;/" "$W/android-tv/src/gr/hotelcorali/tv/WakeService.java"
-            CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/v$v-UNSIGNED.apk" bash "$W/scripts/build-tv-app.sh" > /dev/null
+            bash scripts/make-tv-version-variant.sh "$RUNNER_TEMP/v$v" "$v" "1.$((v - 1))"
+            CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/v$v-UNSIGNED.apk" bash "$RUNNER_TEMP/v$v/scripts/build-tv-app.sh" > /dev/null
             "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/v$v.apk" "$O/v$v-UNSIGNED.apk"
           done
+          # v207 pilot: the 1.25 test update differs from 1.24 ONLY in its version (unsigned APKs, entry by entry, dex code)
+          ANDROID_BUILD_TOOLS="$BT" bash android-tv/test/verify-variant.sh "$O/corali-tv-UNSIGNED.apk" "$O/v26-UNSIGNED.apk" 25 26 | tee "$O/VARIANT-1.25.txt"
+          grep -q "^VARIANT CHECK: PASS" "$O/VARIANT-1.25.txt"
+          cp "$O/v26-UNSIGNED.apk" "$O/corali-tv-1.25-UNSIGNED.apk"
           K2="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/other.jks" -storetype PKCS12 -storepass "$K2" -alias other -keyalg EC -groupname secp256r1 \
             -validity 7 -dname "CN=Corali TV OTHER TEST KEY - must be refused" > /dev/null 2>&1
@@ -119,8 +121,16 @@ jobs:
             echo; echo "== Unsigned APK (the exact bytes the hotel key would sign later) =="
             bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 25 1.24
             echo; echo "Interop:"; grep -E "^# (pass|fail)" "$RUNNER_TEMP/interop.txt"
+            echo; echo "== 1.25 (pilot test update of 1.24): only the version differs =="; cat "$O/VARIANT-1.25.txt"
+            echo; echo "== Unsigned 1.25 =="; bash android-tv/test/verify-apk.sh "$O/corali-tv-1.25-UNSIGNED.apk" 26 1.25
           } 2>&1 | tee "$O/VERIFICATION.txt"
           { echo '```'; cat "$O/VERIFICATION.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # release record: source commit, unsigned SHA-256 (the hotel key signs exactly these bytes, after approval)
+          {
+            echo "source commit: $GITHUB_SHA"; echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            (cd "$O" && sha256sum corali-tv-UNSIGNED.apk corali-tv-1.25-UNSIGNED.apk)
+            for f in corali-tv-UNSIGNED.apk corali-tv-1.25-UNSIGNED.apk; do echo "== $f"; "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$O/$f" | grep -E "^package:|^sdkVersion|^targetSdkVersion|^uses-permission|^uses-feature|^leanback"; done
+          } | tee "$O/RELEASE-RECORD.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: corali-tv-TEST
@@ -132,6 +142,9 @@ jobs:
             ${{ runner.temp }}/out/v27.apk
             ${{ runner.temp }}/out/v27-otherkey.apk
             ${{ runner.temp }}/out/v28.apk
+            ${{ runner.temp }}/out/corali-tv-1.25-UNSIGNED.apk
+            ${{ runner.temp }}/out/VARIANT-1.25.txt
+            ${{ runner.temp }}/out/RELEASE-RECORD.txt
             ${{ runner.temp }}/out/SHA256SUMS.txt
             ${{ runner.temp }}/out/VERIFICATION.txt
             ${{ runner.temp }}/out/build.txt

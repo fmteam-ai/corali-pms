@@ -393,7 +393,11 @@ test("review 3 P2: a NEWER automatic result replaces an earlier manual staff che
 test("v207 PILOT: the pilot build only to ONE room by owner / admin, only in a TEST database, only with the pinned signed file — TV_APP_LATEST untouched", () => {
   const core = readFileSync("scripts/tv-command-core.mjs", "utf8");
   assert.match(core, /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
-  assert.match(core, /TV_APP_PILOT = \{ versionCode: 24, name: "1\.23", file: "corali-tv-1\.23\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 22 \}/);
+  assert.match(core, /TV_APP_PILOT = \{ versionCode: 26, name: "1\.25", file: "corali-tv-1\.25-pilot\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 25 \}/);
+  // the gate exception for the physical test: only the pilot APP_UPDATE, only reported self_adb_stream, never after a FAIL
+  const gate = readFileSync("lib/tv-privacy.ts", "utf8");
+  assert.match(gate, /\|\| \(command === "APP_UPDATE" && pilotUpdate\)/);
+  assert.match(gate, /mechanisms\.includes\("self_adb_stream"\)\) return false;[\s\S]{0,500}e\.result<>'PASS'[\s\S]{0,200}if \(failed\) return false;\s*return pilotAvailable\(ownerId\);/);
   const pilot = readFileSync("lib/tv-pilot.ts", "utf8");
   assert.match(pilot, /FROM public\.corali_test_environment WHERE owner_id=\$1/, "only where the test marker exists (never in production)");
   assert.match(pilot, /digest\("hex"\) === TV_APP_PILOT\.sha256/, "the file must have exactly the pinned hash");

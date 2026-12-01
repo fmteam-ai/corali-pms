@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { ACK_TIMEOUT_MS, APP_UPDATE_ACK_MS, expiredStatus, reportStatus, TV_APP_LATEST, TV_APP_PILOT } from "../scripts/tv-command-core.mjs";
 
 test("the latest Corali TV build named by the PMS is the file in public/downloads (hash)", () => {
@@ -9,9 +9,14 @@ test("the latest Corali TV build named by the PMS is the file in public/download
   assert.equal(TV_APP_LATEST.sha256, sha);
 });
 
-test("v207 PILOT: the hotel-signed pilot file (1.23, now OFF below 1.24) is in public/downloads with exactly the pinned hash (and is not TV_APP_LATEST)", () => {
-  const sha = createHash("sha256").update(readFileSync(`public/downloads/${TV_APP_PILOT.file}`)).digest("hex");
-  assert.equal(TV_APP_PILOT.sha256, sha);
+test("v207 PILOT 1.25: a test update of 1.24 only (26 from 25); no hash and no file until the hotel-signed build is approved; never TV_APP_LATEST", () => {
+  assert.deepEqual({ v: TV_APP_PILOT.versionCode, from: TV_APP_PILOT.fromVersion, name: TV_APP_PILOT.name }, { v: 26, from: 25, name: "1.25" });
+  if (TV_APP_PILOT.sha256 === "") {
+    assert.equal(existsSync(`public/downloads/${TV_APP_PILOT.file}`), false, "no unsigned / unapproved pilot file is published");
+  } else {
+    assert.equal(createHash("sha256").update(readFileSync(`public/downloads/${TV_APP_PILOT.file}`)).digest("hex"), TV_APP_PILOT.sha256, "the file has exactly the pinned hash");
+  }
+  assert.equal(existsSync("public/downloads/corali-tv-1.23.apk"), false, "the 1.23 (path install, fails on Android 11) is no longer published");
   assert.notEqual(TV_APP_LATEST.file, TV_APP_PILOT.file);
   assert.equal(TV_APP_LATEST.versionCode, 21);
 });
