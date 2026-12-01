@@ -143,7 +143,7 @@ function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; c
           <tr key={e.id}><td>{capLabel(e.capability)} · {e.mechanism}</td><td><small>{e.firmware}</small></td><td className={e.result === "PASS" ? "credit" : "debit"}>{e.result}</td>
             <td><small>{e.method} · {e.by} · {at(e.at)}{e.approvedAt ? ` · ✓ ${e.approvedBy ?? ""} ${at(e.approvedAt)}` : ""}</small>
               {canAdmin && e.result === "PASS" && !e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "approve_evidence", id: e.id })}>{T.approve}</button></>}
-              {canAdmin && e.result === "PASS" && e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "revoke_capability", profileId: p.id, capability: e.capability, mechanism: e.mechanism, buildFingerprint: e.firmware })}>{T.revokeCap}</button></>}</td></tr>
+              {canAdmin && e.result === "PASS" && e.approvedAt && caps.some((c) => c.name === e.capability && c.mechanisms.includes(e.mechanism)) && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "revoke_capability", profileId: p.id, capability: e.capability, mechanism: e.mechanism, buildFingerprint: e.firmware })}>{T.revokeCap}</button></>}</td></tr>
         ))}</tbody></table></div>
       )}
       {canAdmin && <details><summary><small>{T.record}</small></summary><div className="inline">

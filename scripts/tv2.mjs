@@ -406,6 +406,8 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
   // pending 1.24 update EXECUTED); without a reported version nothing is marked.
   if (Number.isInteger(info.appVersion)) {
     await c.query(`UPDATE tv_screen_commands SET status='EXECUTED',error='',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='DELIVERED' AND delivered_at>=$5 AND value IS NOT NULL AND value>=23 AND value<=$4`, [owner, screen.room_id, now, info.appVersion, now - APP_UPDATE_ACK_MS]);
+    // reached, but after its ack window: UNVERIFIED (not proven in time), never cancelled as FAILED with the others
+    await c.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='DELIVERED' AND delivered_at<$5 AND value IS NOT NULL AND value>=23 AND value<=$4`, [owner, screen.room_id, now, info.appVersion, now - APP_UPDATE_ACK_MS]);
   }
   const binding = await bindDevice(c, owner, screen, deviceId, "upgrade", now);
   await event(c, owner, deviceId, "device.upgraded", { from: String(inst.install_id).slice(0, 8), room: String(screen.room_code), binding }, "upgrade", now);

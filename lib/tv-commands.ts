@@ -179,7 +179,18 @@ export async function agentReport(ownerId: string, roomId: number, id: number, r
   const r = (await db().query(`SELECT id,command,status,value,cap,created_at FROM tv_screen_commands WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [id, ownerId, roomId])).rows[0];
   if (!r) return null;
   let next = reportStatus({ status: String(r.status), command: String(r.command), value: num(r.value), cap: num(r.cap) }, report);
-  if (!next) return String(r.status);
+  if (!next) {
+    // v207 review: a late (or repeated) report does not change the command, but the TV's readings are still current
+    const t = Date.now();
+    if (Number.isInteger(report.version)) await db().query(`UPDATE tv_screens SET app_version=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.version]);
+    if (Number.isInteger(report.volume) || typeof report.muted === "boolean") {
+      await db().query(`UPDATE tv_screens SET volume_percent=COALESCE($3,volume_percent),volume_muted=COALESCE($4,volume_muted) WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, Number.isInteger(report.volume) ? report.volume : null, typeof report.muted === "boolean" ? (report.muted ? 1 : 0) : null]);
+    }
+    if (report.menuLock && parseMenuLockRaw(report.menuLock)) {
+      await db().query(`UPDATE tv_screens SET menu_lock_raw=$3,menu_lock_state=$4,menu_lock_seen_at=$5 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.menuLock, menuLockState(report.menuLock), t]);
+    }
+    return String(r.status);
+  }
   let byOther = false;
   if (next === "EXECUTED" && String(r.command) === "SCREEN_ON") {
     // v166: the screen came on by the remote (or Cast) while the command waited for an unreachable TV — the TV then

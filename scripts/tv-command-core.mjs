@@ -42,9 +42,10 @@ export const DIAG_COMMANDS = ["NETWORK_DIAGNOSTICS"];
 export const UPDATE_COMMANDS = ["APP_UPDATE"];
 export const APP_UPDATE_APP = 21;
 /** Download and install take longer than a screen command: no report after this is UNVERIFIED. */
-// v207 review: ≥ the restarted app's own report retries (30 × 1 min, WakeService.updateResult) — a slow network after
-// the restart must not turn a real result into UNVERIFIED (a later report is judged after expiry, never EXECUTED).
-export const APP_UPDATE_ACK_MS = 40 * 60_000;
+// v207 review: covers download + stream + the 10-min «no answer after the last byte» wait + restart + the restarted
+// app's 30 report retries (1/min): a slow network must not turn a real result into UNVERIFIED (a later report is
+// judged after expiry, never EXECUTED).
+export const APP_UPDATE_ACK_MS = 60 * 60_000;
 /** The newest Corali TV build in public/downloads (tests check the hash against the file). */
 export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-pilot.apk", sha256: "b9d385033fe837a561a129952eb69539d74d56cbdc221814c36886e080f4bdae" };
 /**
