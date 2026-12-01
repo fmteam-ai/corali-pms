@@ -14,16 +14,17 @@ import java.util.regex.Pattern;
 /**
  * 1.20 (v172): the app updates itself from the PMS (APP_UPDATE). It downloads the APK named by the PMS from its OWN
  * server (the origin of the room's screen link; never another host), checks its SHA-256 against the PMS's value, and
- * installs it with one fixed Self-ADB command (pm install -r, no downgrade). Android installs it only if it is signed
- * with the same key as this app. The install restarts the app; the restarted app reports its new versionCode, and the
+ * installs it through the TV's own ADB. 1.24: the bytes are STREAMED into «cmd package install -r -S <size>» (no file
+ * path for system_server to read — see SelfAdbProbe.APP_STREAM_INSTALL); no downgrade, and Android installs it only if
+ * it is signed with the same key as this app. The install restarts the app; the restarted app reports its new versionCode, and the
  * PMS shows EXECUTED only if that is the target. Nothing is shown on the guest's screen.
  */
 final class AppUpdater {
-    /** The only file the update is written to (shared storage of this app, readable by the TV's own ADB shell). */
-    static final String FILE_NAME = "corali-update.apk";
+    /** 1.20–1.23 wrote the update here (shared storage); 1.24 keeps it in memory and only deletes a leftover. */
+    static final String FILE_NAME = "corali-update.apk"; // 1.20–1.23 only; deleted if left over
     private static final Pattern APK = Pattern.compile("[a-z0-9][a-z0-9.-]{0,60}\\.apk");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
-    private static final long MAX_BYTES = 30L * 1024 * 1024;
+    static final int MAX_BYTES = SelfAdbProbe.MAX_INSTALL_BYTES;
 
     private AppUpdater() {}
 
@@ -38,8 +39,50 @@ final class AppUpdater {
         return "https://" + u.getAuthority() + "/downloads/" + file;
     }
 
-    /** The install command for the file at {@code path}; it must be one SelfAdbProbe allows. */
-    static String installCommand(String path) { return "shell:pm install -r " + path; }
+    /**
+     * 1.24: the checks before installing, pure (JVM-tested): the file must be THIS app, exactly the target versionCode,
+     * newer than the running one, and — when Android could read the certificates — signed with exactly the same ones.
+     * null = go on; otherwise the short code reported to the PMS. Android checks the same again when installing.
+     */
+    static String precheck(String archivePackage, String ownPackage, long archiveVersion, int target, int running,
+                           java.util.Set<String> archiveCerts, java.util.Set<String> installedCerts) {
+        if (archivePackage == null) return "APK_UNREADABLE";
+        if (!archivePackage.equals(ownPackage)) return "APK_PACKAGE_MISMATCH";
+        if (archiveVersion != target) return "APK_VERSION_MISMATCH";
+        if (archiveVersion <= running) return "APK_NOT_NEWER";
+        if (archiveCerts != null && !archiveCerts.isEmpty() && installedCerts != null && !installedCerts.isEmpty() && !archiveCerts.equals(installedCerts)) return "APK_CERT_MISMATCH";
+        return null;
+    }
+
+    /** SHA-256 of each signing certificate (hex), for {@link #precheck}. */
+    @SuppressWarnings("deprecation")
+    static java.util.Set<String> certs(android.content.pm.Signature[] sigs) {
+        java.util.Set<String> out = new java.util.TreeSet<String>();
+        if (sigs == null) return out;
+        try {
+            for (android.content.pm.Signature s : sigs) out.add(hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray())));
+        } catch (Exception e) { out.clear(); }
+        return out;
+    }
+
+    /** Android's view of the downloaded bytes vs the installed app (a private temporary copy, deleted at once). */
+    @SuppressWarnings("deprecation")
+    static String precheck(Context c, byte[] apk, int target, int running) {
+        File tmp = new File(c.getCacheDir(), "corali-update-check.apk");
+        try {
+            FileOutputStream fo = new FileOutputStream(tmp);
+            try { fo.write(apk); } finally { fo.close(); }
+            android.content.pm.PackageManager pm = c.getPackageManager();
+            android.content.pm.PackageInfo a = pm.getPackageArchiveInfo(tmp.getAbsolutePath(), android.content.pm.PackageManager.GET_SIGNATURES);
+            android.content.pm.PackageInfo own = pm.getPackageInfo(c.getPackageName(), android.content.pm.PackageManager.GET_SIGNATURES);
+            return precheck(a == null ? null : a.packageName, c.getPackageName(), a == null ? -1 : a.versionCode, target, running,
+                    a == null ? null : certs(a.signatures), certs(own.signatures));
+        } catch (Exception e) {
+            return "APK_UNREADABLE";
+        } finally {
+            tmp.delete();
+        }
+    }
 
     static String hex(byte[] b) {
         StringBuilder sb = new StringBuilder();
@@ -47,40 +90,43 @@ final class AppUpdater {
         return sb.toString();
     }
 
-    /** Download to the app's shared files directory and check the hash. Returns the file, or throws with a short code. */
-    static File download(Context c, String url, String sha) throws Exception {
+    /**
+     * 1.24: download into MEMORY (no file another process reads) and check the hash; the same bytes are then pre-checked
+     * and streamed, so what is installed is exactly what was hashed. Returns the bytes, or throws with a short code.
+     */
+    static byte[] download(Context c, String url, String sha) throws Exception {
+        // the 1.20–1.23 shared file is no longer used: remove a leftover
         File dir = c.getExternalFilesDir(null);
-        if (dir == null) throw new Exception("NO_STORAGE");
-        File out = new File(dir, FILE_NAME);
-        if (out.exists() && !out.delete()) throw new Exception("OLD_FILE_LOCKED");
+        if (dir != null) new File(dir, FILE_NAME).delete();
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
         http.setConnectTimeout(20_000);
         http.setReadTimeout(60_000);
         http.setInstanceFollowRedirects(false);
         try {
             if (http.getResponseCode() != 200) throw new Exception("HTTP_" + http.getResponseCode());
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            InputStream in = http.getInputStream();
-            FileOutputStream fo = new FileOutputStream(out);
-            long total = 0;
-            try {
-                byte[] buf = new byte[16 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    total += n;
-                    if (total > MAX_BYTES) throw new Exception("TOO_LARGE");
-                    md.update(buf, 0, n);
-                    fo.write(buf, 0, n);
-                }
-            } finally {
-                fo.close();
-                in.close();
-            }
-            if (!hex(md.digest()).equals(sha)) { out.delete(); throw new Exception("HASH_MISMATCH"); }
-            out.setReadable(true, false);
-            return out;
+            return readChecked(http.getInputStream(), sha);
         } finally {
             http.disconnect();
         }
+    }
+
+    /** Pure (JVM-tested): read at most MAX_BYTES and check the SHA-256 of exactly these bytes. */
+    static byte[] readChecked(InputStream in, String sha) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (bo.size() + n > MAX_BYTES) throw new Exception("TOO_LARGE");
+                md.update(buf, 0, n);
+                bo.write(buf, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        if (bo.size() == 0) throw new Exception("EMPTY_FILE");
+        if (!hex(md.digest()).equals(sha)) throw new Exception("HASH_MISMATCH");
+        return bo.toByteArray();
     }
 }

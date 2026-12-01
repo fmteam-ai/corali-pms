@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 24;
+    static final int VERSION_CODE = 25;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -502,19 +502,21 @@ public class WakeService extends Service {
             public void run() {
                 try {
                     BootLog.add(WakeService.this, "update " + id + ": download " + file + " (→ " + target + ")");
-                    java.io.File apk = AppUpdater.download(WakeService.this, url, sha);
-                    String cmd = AppUpdater.installCommand(apk.getAbsolutePath());
-                    if (!SelfAdbProbe.allowed(cmd)) { updateReport(id, false, pm, "PATH_NOT_ALLOWED", apk.getAbsolutePath()); return; }
+                    byte[] apk = AppUpdater.download(WakeService.this, url, sha);
+                    // 1.24: this app, exactly the target version, newer, same certificate — before anything is installed
+                    String pre = AppUpdater.precheck(WakeService.this, apk, target, VERSION_CODE);
+                    if (pre != null) { BootLog.add(WakeService.this, "update " + id + ": " + pre); updateReport(id, false, pm, pre, "bytes " + apk.length); return; }
                     // Saved before installing: the install replaces (and restarts) this app; the new one reports.
                     new Prefs(WakeService.this).setUpdate(id, target);
-                    BootLog.add(WakeService.this, "update " + id + ": installing");
-                    SelfAdbProbe.Result r = SelfAdbProbe.shell(getFilesDir(), cmd);
+                    BootLog.add(WakeService.this, "update " + id + ": streaming " + apk.length + " bytes");
+                    SelfAdbProbe.Result r = SelfAdbProbe.installStream(getFilesDir(), apk);
                     String out = r.detail == null ? "" : r.detail.trim().replaceAll("\\s+", " ");
                     BootLog.add(WakeService.this, "update " + id + ": " + r.status.name() + " " + out);
+                    String code = UpdateOutcome.code(r.status.name(), out);
                     // «Success»: Android is replacing the app right now; the restarted app reports its versionCode.
-                    if (r.status == SelfAdbProbe.Status.PASS && PrivacyParse.success(out)) return;
+                    if (code == null) return;
                     new Prefs(WakeService.this).setUpdate(0, 0);
-                    updateReport(id, false, pm, r.status == SelfAdbProbe.Status.PASS ? "INSTALL_FAILED" : "SELF_ADB_" + r.status.name(), out.length() > 300 ? out.substring(0, 300) : out);
+                    updateReport(id, false, pm, code, out.length() > 300 ? out.substring(0, 300) : out);
                 } catch (Exception e) {
                     String code = e.getMessage() != null && e.getMessage().matches("[A-Z0-9_]{2,40}") ? e.getMessage() : "DOWNLOAD_FAILED";
                     BootLog.add(WakeService.this, "update " + id + ": " + code + " " + e.getClass().getSimpleName());

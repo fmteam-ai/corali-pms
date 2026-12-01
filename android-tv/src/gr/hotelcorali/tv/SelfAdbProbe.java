@@ -56,8 +56,15 @@ public final class SelfAdbProbe {
     // 1.13 (v162): the check-out clearing. A closed list of command shapes, each argument checked; nothing else can
     // be sent. Never the hotel's or Android's own packages, never user 0, never Wi-Fi / settings / accounts commands.
     private static final String PKG = "[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+";
-    /** 1.20: «pm install -r» of exactly the update file in this app's shared files directory; no other path, no flags. */
-    static final Pattern APP_INSTALL = Pattern.compile("shell:pm install -r (/sdcard|/storage/emulated/[0-9]{1,3}|/storage/self/primary)/Android/data/gr\\.hotelcorali\\.tv/files/corali-update\\.apk");
+    /**
+     * 1.24 (v207): the app's own update, STREAMED: «cmd package install -r -S <size>» reads the APK from this ADB stream
+     * (what the official «adb install» sends to Android 7+ devices). No file path: the 1.20–1.23 «pm install -r <path>»
+     * failed on the Xiaomi 113 because system_server may not read app storage on FUSE (SELinux). No other flag
+     * (no -d downgrade, no -t, no --user): Android still refuses a lower versionCode or another certificate.
+     */
+    static final Pattern APP_STREAM_INSTALL = Pattern.compile("exec:cmd package install -r -S [1-9][0-9]{0,7}");
+    /** Largest update streamed (the PMS's file is ~120 KB; the same cap as the download). */
+    static final int MAX_INSTALL_BYTES = 30 * 1024 * 1024;
     private static final Pattern[] ALLOWED = {
         Pattern.compile("shell:pm list packages( -3)?"),
         Pattern.compile("shell:pm list users"),
@@ -88,8 +95,7 @@ public final class SelfAdbProbe {
         // 1.15 (v164): read-only power / foreground state, and the TV's own sleep / wake keys (what the remote sends).
         if (DUMP_ACTIVITIES.equals(command) || DUMP_POWER.equals(command) || KEY_WAKEUP.equals(command) || KEY_SLEEP.equals(command)) return true;
         if (SETTINGS_DISABLE.equals(command) || SETTINGS_ENABLE.equals(command) || STORE_DISABLE.equals(command) || STORE_ENABLE.equals(command)) return true;
-        // 1.20 (v172): install this app's own update file (hash checked first; Android requires the same signature).
-        if (APP_INSTALL.matcher(command).matches()) return true;
+        // 1.24: the app's own update is streamed (installStream); the 1.20–1.23 path form is no longer allowed.
         for (Pattern pattern : ALLOWED) {
             java.util.regex.Matcher m = pattern.matcher(command);
             if (!m.matches()) continue;
@@ -169,8 +175,30 @@ public final class SelfAdbProbe {
                 (first.length() > 120 ? first.substring(0, 120) : first));
     }
 
-    /** Runs one of the two constant commands above; on PASS {@code detail} holds the raw output. */
+    /**
+     * 1.24: install this app's update by streaming {@code apk} (already hash- and pre-checked by the caller) into
+     * «cmd package install -r -S <size>». PASS means the stream completed and {@code detail} holds Android's answer
+     * («Success» or «Failure [INSTALL_FAILED_…]»): the caller decides; a stream that stopped early is never PASS.
+     */
+    public static Result installStream(File privateDir, byte[] apk) {
+        return installStream(privateDir, HOST, PORT, apk);
+    }
+
+    static Result installStream(File privateDir, String host, int port, byte[] apk) {
+        if (apk == null || apk.length == 0 || apk.length > MAX_INSTALL_BYTES)
+            return new Result(Status.COMMAND_FAILED, false, Collections.<String>emptyList(), "BAD_SIZE");
+        String command = "exec:cmd package install -r -S " + apk.length;
+        if (!APP_STREAM_INSTALL.matcher(command).matches())
+            return new Result(Status.COMMAND_FAILED, false, Collections.<String>emptyList(), "NOT_ALLOWED");
+        return exec(privateDir, host, port, 5000, command, apk);
+    }
+
     private static Result exec(File privateDir, String host, int port, int authWaitMs, String command) {
+        return exec(privateDir, host, port, authWaitMs, command, null);
+    }
+
+    /** Runs one allowed command; with {@code stdin} its bytes are streamed first (flow control: one WRTE per OKAY). */
+    private static Result exec(File privateDir, String host, int port, int authWaitMs, String command, byte[] stdin) {
         List<String> none = Collections.emptyList();
         Socket socket = new Socket();
         boolean trusted = false;
@@ -187,12 +215,13 @@ public final class SelfAdbProbe {
             socket.setSoTimeout(1000);
             write(out, A_CNXN, VERSION, MAX_DATA, "host::\0".getBytes(StandardCharsets.UTF_8));
             boolean sentSignature = false, sentKey = false;
+            int deviceMax = 0;
             while (true) {
                 Msg m = read(in, deadline, socket);
                 if (m == null) return new Result(Status.TIMEOUT, false, none, sentKey
                         ? "Δεν εγκρίθηκε εγκαίρως το «Να επιτρέπεται ο εντοπισμός σφαλμάτων;» στην TV"
                         : "Η TV δεν απάντησε στη σύνδεση ADB");
-                if (m.cmd == A_CNXN) { trusted = sentSignature && !sentKey; break; }
+                if (m.cmd == A_CNXN) { trusted = sentSignature && !sentKey; deviceMax = m.arg1; break; }
                 if (m.cmd == A_STLS) return new Result(Status.TLS_REQUIRED, false, none, "Η TV ζητά ασύρματο εντοπισμό σφαλμάτων με TLS (δεν υποστηρίζεται στο pilot)");
                 if (m.cmd != A_AUTH || m.arg0 != AUTH_TOKEN) return new Result(Status.PROTOCOL_ERROR, false, none, "Απρόσμενη απάντηση ADB");
                 if (!sentSignature) {
@@ -206,10 +235,34 @@ public final class SelfAdbProbe {
                     return new Result(Status.AUTH_REJECTED, false, none, "Η TV απέρριψε το κλειδί της εφαρμογής");
                 }
             }
-            if (!allowed(command)) throw new IllegalArgumentException("command");
+            boolean streamed = stdin != null && APP_STREAM_INSTALL.matcher(command).matches() && command.endsWith(" -S " + stdin.length);
+            if (!allowed(command) && !streamed) throw new IllegalArgumentException("command");
             write(out, A_OPEN, 1, 0, (command + "\0").getBytes(StandardCharsets.UTF_8));
             ByteArrayOutputStream output = new ByteArrayOutputStream();
-            deadline = System.currentTimeMillis() + 10000;
+            if (streamed) {
+                // the device's OKAY gives its stream id; then each chunk waits for its OKAY (ADB flow control)
+                int chunk = Math.max(1024, Math.min(deviceMax > 0 ? deviceMax : 4096, 64 * 1024));
+                int remote = 0, sent = 0;
+                boolean waiting = true; // waiting for the OKAY of OPEN, then of each chunk
+                while (sent < stdin.length || waiting) {
+                    if (!waiting) {
+                        int n = Math.min(chunk, stdin.length - sent);
+                        byte[] part = new byte[n];
+                        System.arraycopy(stdin, sent, part, 0, n);
+                        write(out, A_WRTE, 1, remote, part);
+                        sent += n;
+                        waiting = true;
+                    }
+                    Msg m = read(in, System.currentTimeMillis() + 30000, socket);
+                    if (m == null) return new Result(Status.TIMEOUT, trusted, none, "STREAM_TIMEOUT sent=" + sent + "/" + stdin.length);
+                    if (m.cmd == A_OKAY) { remote = m.arg0; waiting = false; continue; }
+                    if (m.cmd == A_WRTE) { output.write(m.data); write(out, A_OKAY, 1, m.arg0, new byte[0]); continue; }
+                    if (m.cmd == A_CLSE) return new Result(Status.COMMAND_FAILED, trusted, none, "STREAM_CLOSED sent=" + sent + "/" + stdin.length + " " + new String(output.toByteArray(), StandardCharsets.UTF_8));
+                    return new Result(Status.PROTOCOL_ERROR, trusted, none, "Απρόσμενη απάντηση ADB στη ροή");
+                }
+            }
+            // a streamed install can take a while (Android verifies and installs after the last byte)
+            deadline = System.currentTimeMillis() + (streamed ? 120000 : 10000);
             while (true) {
                 Msg m = read(in, deadline, socket);
                 if (m == null) return new Result(Status.TIMEOUT, trusted, none, "Η εντολή δεν ολοκληρώθηκε εγκαίρως");

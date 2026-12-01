@@ -1,4 +1,4 @@
-# Corali TV APK — v207 TEST BUILD (1.23 / versionCode 24). Development / test only.
+# Corali TV APK — v207 TEST BUILD (1.24 / versionCode 25: streamed self-update). Development / test only.
 #
 # • Runs ONLY for the development branch claude/v207-tv-zero-touch (or by hand). No environment, NO secrets: the
 #   hotel's signing key (environment «corali-tv-signing») is never touched — the production workflow
@@ -7,7 +7,9 @@
 #   as an update of the hotel's installed app (different certificate), so it cannot replace 1.20/1.21 on a TV.
 # • Static verification (manifest, identity, permissions, signature, secrets, debug flags), JVM tests, and an Android
 #   TV EMULATOR check with no network (install, start, Keystore / attestation / signature / WebView probe verified
-#   with the PMS's own code). Artifacts are kept 3 days, are not published and nothing is deployed.
+#   with the PMS's own code) and the 1.24 STREAMED self-update (emulator-update-check.sh: the 1.23 path install
+#   refused as on the Xiaomi 113, the stream installs 1.24 → test builds 26 → 27, interrupted / corrupt / other
+#   certificate / downgrade refused, nothing else changed). The test builds 26/27 exist only in the runner. Artifacts are kept 3 days, are not published and nothing is deployed.
 name: Corali TV APK (v207 test build)
 
 on:
@@ -63,6 +65,11 @@ jobs:
           fi
           cp ~/android-all-cache/android-all.jar "$RUNNER_TEMP/android-all.jar"
           echo "62f577ca49f62f0da5d6a2a839d80ef377054b9ccd14811035593bf351295b31  $RUNNER_TEMP/android-all.jar" | sha256sum -c -
+          # 1.24 streamed self-update: pre-checks / outcome / download, then the stream against a fake adbd
+          javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls:$J" android-tv/test/UpdateTest.java
+          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.UpdateTest | tail -1
+          bash android-tv/test/stream-tests.sh "$RUNNER_TEMP/cls:$J" | tee "$RUNNER_TEMP/stream.txt"
+          grep -q "^STREAM TESTS: PASS" "$RUNNER_TEMP/stream.txt"
           CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
           grep -q "^# fail 0" "$RUNNER_TEMP/interop.txt" && grep -qx "# pass 1" "$RUNNER_TEMP/interop.txt"
       - name: Build (unsigned) and sign with an ephemeral TEST key
@@ -78,6 +85,20 @@ jobs:
             -validity 7 -dname "CN=Corali TV TEST BUILD - not for hotel TVs, O=Hotel Corali dev" > /dev/null 2>&1
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/corali-tv-TEST-SIGNED.apk" "$O/corali-tv-UNSIGNED.apk"
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe-UNSIGNED.apk"
+          # update-test builds (runner only, never uploaded outside this run's 3-day artifact): versionCode 26 and 27 with
+          # the same test key, and 27 with ANOTHER key (Android must refuse it)
+          for v in 26 27; do
+            W="$RUNNER_TEMP/v$v"; mkdir -p "$W/scripts"; cp -r android-tv "$W/"; cp scripts/build-tv-app.sh "$W/scripts/"
+            sed -i "s/android:versionCode=\"25\"/android:versionCode=\"$v\"/; s/android:versionName=\"1.24\"/android:versionName=\"1.$((v - 1))\"/" "$W/android-tv/AndroidManifest.xml"
+            sed -i "s/static final int VERSION_CODE = 25;/static final int VERSION_CODE = $v;/" "$W/android-tv/src/gr/hotelcorali/tv/WakeService.java"
+            CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/v$v-UNSIGNED.apk" bash "$W/scripts/build-tv-app.sh" > /dev/null
+            "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/v$v.apk" "$O/v$v-UNSIGNED.apk"
+          done
+          K2="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/other.jks" -storetype PKCS12 -storepass "$K2" -alias other -keyalg EC -groupname secp256r1 \
+            -validity 7 -dname "CN=Corali TV OTHER TEST KEY - must be refused" > /dev/null 2>&1
+          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/other.jks" --ks-pass "pass:$K2" --out "$O/v27-otherkey.apk" "$O/v27-UNSIGNED.apk"
+          rm -f "$RUNNER_TEMP/other.jks" "$O"/v2?-UNSIGNED.apk
           rm -f "$RUNNER_TEMP/test-only.jks" "$O/probe-UNSIGNED.apk"
           (cd "$O" && sha256sum corali-tv-TEST-SIGNED.apk corali-tv-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Static verification
@@ -89,9 +110,9 @@ jobs:
             echo "commit: $GITHUB_SHA  ·  branch: $GITHUB_REF_NAME  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "signing: EPHEMERAL TEST KEY (generated in this run, deleted) — NOT the hotel key; cannot update an installed hotel app"
             echo; echo "== Signed test APK =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-TEST-SIGNED.apk" 24 1.23
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-TEST-SIGNED.apk" 25 1.24
             echo; echo "== Unsigned APK (the exact bytes the hotel key would sign later) =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 24 1.23
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 25 1.24
             echo; echo "Interop:"; grep -E "^# (pass|fail)" "$RUNNER_TEMP/interop.txt"
           } 2>&1 | tee "$O/VERIFICATION.txt"
           { echo '```'; cat "$O/VERIFICATION.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -102,6 +123,9 @@ jobs:
             ${{ runner.temp }}/out/corali-tv-TEST-SIGNED.apk
             ${{ runner.temp }}/out/corali-tv-UNSIGNED.apk
             ${{ runner.temp }}/out/probe-TEST.apk
+            ${{ runner.temp }}/out/v26.apk
+            ${{ runner.temp }}/out/v27.apk
+            ${{ runner.temp }}/out/v27-otherkey.apk
             ${{ runner.temp }}/out/SHA256SUMS.txt
             ${{ runner.temp }}/out/VERIFICATION.txt
             ${{ runner.temp }}/out/build.txt
@@ -109,7 +133,7 @@ jobs:
           if-no-files-found: error
 
   emulator:
-    name: Android TV emulator (offline) — install, start, Keystore/WebView probe
+    name: Android TV emulator (offline) — install, start, Keystore/WebView probe, streamed self-update
     needs: build-verify
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -135,11 +159,11 @@ jobs:
           arch: x86
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
-          script: bash android-tv/test/emulator-check.sh "${{ runner.temp }}/apk" "${{ runner.temp }}/emu"
+          script: bash android-tv/test/emulator-check.sh "${{ runner.temp }}/apk" "${{ runner.temp }}/emu"; a=$?; bash android-tv/test/emulator-update-check.sh "${{ runner.temp }}/apk" "${{ runner.temp }}/emu"; b=$?; exit $((a | b))
       - name: Summary
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/emu/emulator.txt" "$RUNNER_TEMP/emu/probe-report.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/emu/emulator.txt" "$RUNNER_TEMP/emu/probe-report.txt" "$RUNNER_TEMP/emu/update.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

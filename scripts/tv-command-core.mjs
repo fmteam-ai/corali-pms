@@ -51,6 +51,12 @@ export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-p
  * hotel-signed build exists; then the pilot is offered only where the file is present with exactly this hash and the
  * database is marked as a Corali TEST environment (lib/tv-pilot.ts).
  */
+/**
+ * v207 (1/12/2026, Xiaomi 113): the 1.20–1.23 apps install their update with «pm install -r <path>», which this
+ * firmware refuses (system_server may not read app storage on FUSE — SELinux). Only an app at or above this version
+ * streams its update (1.24). The pilot is offered only FROM such a version: never again to a 1.21–1.23 TV.
+ */
+export const STREAM_INSTALL_MIN_VERSION = 25;
 export const TV_APP_PILOT = { versionCode: 24, name: "1.23", file: "corali-tv-1.23.apk", sha256: "740afca72f989e671def426e44f536417e3842375ecd3dd3da600e5653622902", fromVersion: 22 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */

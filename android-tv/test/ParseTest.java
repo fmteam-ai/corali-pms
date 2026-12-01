@@ -45,8 +45,11 @@ public class ParseTest {
     List<String> kept = BootLog.recent(Arrays.asList((now - 25 * hr) + "|old", "19/11 14:02:23  no time", (now - 23 * hr) + "|day", now + "|now", "x|bad"), now);
     check(kept.equals(Arrays.asList((now - 23 * hr) + "|day", now + "|now")), "boot log: last 24 h only");
     check(BootLog.text(now + "|19/11 15:39:42  MainActivity created").equals("19/11 15:39:42  MainActivity created") && BootLog.text("plain").equals("plain"), "boot log: shown without the ms");
-    // 1.20: self-update — only the update file in this app's shared files directory, only «pm install -r».
-    for (String c : new String[]{AppUpdater.installCommand("/storage/emulated/0/Android/data/gr.hotelcorali.tv/files/corali-update.apk"), AppUpdater.installCommand("/sdcard/Android/data/gr.hotelcorali.tv/files/corali-update.apk")}) check(SelfAdbProbe.allowed(c), "allowed: " + c);
+    // 1.24: the 1.20–1.23 path install is refused (system_server cannot read FUSE on the Xiaomi 113); only the stream.
+    for (String c : new String[]{"shell:pm install -r /storage/emulated/0/Android/data/gr.hotelcorali.tv/files/corali-update.apk", "shell:pm install -r /sdcard/Android/data/gr.hotelcorali.tv/files/corali-update.apk"}) check(!SelfAdbProbe.allowed(c), "1.24 refuses the old path install: " + c);
+    // the stream command is never a general allowed() command: only installStream() sends it, with its own byte count
+    for (String c : new String[]{"exec:cmd package install -r -S 115344", "exec:cmd package install -r -S 0", "exec:cmd package install -r -d -S 5", "exec:cmd package install -S 5", "exec:cmd package install -r -S 5; reboot", "exec:cmd package install -r -S 123456789"}) check(!SelfAdbProbe.allowed(c), "not a plain command: " + c);
+    check(SelfAdbProbe.APP_STREAM_INSTALL.matcher("exec:cmd package install -r -S 115344").matches() && !SelfAdbProbe.APP_STREAM_INSTALL.matcher("exec:cmd package install -r -S 0").matches() && !SelfAdbProbe.APP_STREAM_INSTALL.matcher("exec:cmd package install -r -S 123456789").matches(), "stream command shape");
     for (String c : new String[]{"shell:pm install -r /sdcard/Download/x.apk", "shell:pm install -r -d /sdcard/Android/data/gr.hotelcorali.tv/files/corali-update.apk",
         "shell:pm install /sdcard/Android/data/gr.hotelcorali.tv/files/corali-update.apk", "shell:pm install -r /sdcard/Android/data/gr.hotelcorali.tv/files/corali-update.apk; reboot",
         "shell:pm install -r /sdcard/Android/data/gr.hotelcorali.tv/files/../../com.x/files/corali-update.apk", "shell:pm install -r /data/local/tmp/corali-update.apk"}) check(!SelfAdbProbe.allowed(c), "refused: " + c);

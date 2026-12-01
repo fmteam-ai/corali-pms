@@ -289,9 +289,11 @@ test("no TV is told to update (TV_APP_LATEST stays 1.20; the 1.22 source of v207
   // v206 (Phase 1+2) builds Corali TV 1.21 (versionCode 22) in the source, but NO TV is told to update:
   // TV_APP_LATEST stays 1.20 until an approved, tested roll-out.
   const manifest = readFileSync("android-tv/AndroidManifest.xml", "utf8");
-  // v207: the source is Corali TV 1.23 (versionCode 24, the pilot 1.22 + review fixes) — never offered to a TV by TV_APP_LATEST.
-  assert.match(manifest, /android:versionCode="24"/);
-  assert.match(manifest, /android:versionName="1\.23"/);
+  // v207: the source is Corali TV 1.24 (versionCode 25: the streamed self-update after the 1.23 pilot failed on the
+  // Xiaomi 113) — never offered to a TV by TV_APP_LATEST; a different build than the signed 1.23 (versionCode 24).
+  assert.match(manifest, /android:versionCode="25"/);
+  assert.match(manifest, /android:versionName="1\.24"/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /static final int VERSION_CODE = 25;/);
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));
@@ -406,4 +408,19 @@ test("v207 PILOT: 1.22 only to ONE room by owner / admin, only in a TEST databas
   assert.match(deliver, /cmd\.value === TV_APP_PILOT\.versionCode\) \{[\s\S]{0,300}if \(!\(await pilotAvailable\(ownerId\)\) \|\| app === null[\s\S]{0,120}!== TV_APP_PILOT\.fromVersion \|\| \(await pilotRoomTaken\(ownerId, roomId, false\)\)\)/, "re-checked at hand-out: test DB, file, TV still on 1.21, no other room delivered");
   assert.match(block, /pilotRoomTaken\(u\.ownerId, x\.roomId\)/, "one room only");
   assert.match(pilot, /to_regclass\('public\.corali_test_environment'\)/, "no error in the production database log");
+  // v207 §13.4: the 1.21 → 1.23 pilot failed on the Xiaomi 113 (path install / FUSE). Off: only from a streaming app.
+  assert.match(core, /export const STREAM_INSTALL_MIN_VERSION = 25;/);
+  assert.match(pilot, /if \(TV_APP_PILOT\.fromVersion < STREAM_INSTALL_MIN_VERSION\) return false;\n  return \(await isTestEnvironment/, "checked first in pilotAvailable (button, API and hand-out all use it)");
+});
+
+test("v207 1.24: the update is streamed — the 1.20–1.23 path install is gone from the app", () => {
+  const src = (f: string) => readFileSync(`android-tv/src/gr/hotelcorali/tv/${f}`, "utf8");
+  const probe = src("SelfAdbProbe.java"), upd = src("AppUpdater.java"), wake = src("WakeService.java");
+  assert.doesNotMatch(probe, /shell:pm install/, "no «pm install <path>» command shape left");
+  assert.match(probe, /APP_STREAM_INSTALL = Pattern\.compile\("exec:cmd package install -r -S \[1-9\]\[0-9\]\{0,7\}"\)/, "no -d, -t, --user or path");
+  assert.doesNotMatch(upd, /installCommand/);
+  assert.match(upd, /static byte\[\] download\(/, "downloaded into memory: the bytes hashed are the bytes installed");
+  assert.match(wake, /AppUpdater\.precheck\(WakeService\.this, apk, target, VERSION_CODE\)[\s\S]{0,900}SelfAdbProbe\.installStream\(getFilesDir\(\), apk\)/, "pre-checked before streaming");
+  assert.match(wake, /String code = UpdateOutcome\.code\(r\.status\.name\(\), out\);[\s\S]{0,200}if \(code == null\) return;/, "only Android's «Success» is not reported as a failure; EXECUTED comes from the restarted app's versionCode");
+  assert.match(src("Tv2Client.java"), /put\("app_update", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_stream"\)\)/);
 });

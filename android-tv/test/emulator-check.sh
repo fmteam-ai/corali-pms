@@ -21,7 +21,7 @@ if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then bad "emulator still ha
 
 adb install -r "$IN/corali-tv-TEST-SIGNED.apk" > "$OUT/install.txt" 2>&1 && ok "APK installs (package manager accepts structure + signature)" || bad "install: $(tail -1 "$OUT/install.txt")"
 adb shell dumpsys package gr.hotelcorali.tv | tr -d '\r' | grep -E "versionCode=|versionName=|targetSdk|android.permission.*granted=" > "$OUT/package.txt" || true
-grep -q "versionCode=24" "$OUT/package.txt" && grep -q "versionName=1.23" "$OUT/package.txt" && ok "installed as 1.23 / versionCode 24" || bad "installed version"
+grep -q "versionCode=25" "$OUT/package.txt" && grep -q "versionName=1.24" "$OUT/package.txt" && ok "installed as 1.24 / versionCode 25" || bad "installed version"
 adb logcat -c
 adb shell am start -W -n gr.hotelcorali.tv/.MainActivity > "$OUT/start.txt" 2>&1
 sleep 25

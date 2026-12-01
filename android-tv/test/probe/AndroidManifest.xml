@@ -14,5 +14,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- v207 1.24: the shipped streamed self-update code against the emulator's own adbd (emulator-check.sh) -->
+        <activity android:name="gr.hotelcorali.tv.StreamProbeActivity" android:exported="true" />
     </application>
 </manifest>

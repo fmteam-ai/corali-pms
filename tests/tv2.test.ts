@@ -285,11 +285,14 @@ test("T13: 1.21 → 1.22 upgrade keeps the room only with proof of the APPROVED 
   assert.equal((await up("b2".repeat(32))).error, "OLD_IDENTITY_INVALID", "wrong 1.21 key");
   assert.equal((await up(key, "7d444840-9dc0-41e2-b0a1-0123456789ab")).error, "OLD_IDENTITY_INVALID");
   // the pilot app update that brought it here (DELIVERED, its report lost) and an unrelated waiting command
-  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'APP_UPDATE','manual','DELIVERED',$3,$4,23),($1,$2,'SCREEN_OFF','manual','PENDING',$3,$4,NULL)`, [o, r.id, Date.now(), Date.now() + 600_000]);
+  // v207 fix: plus a waiting update to a HIGHER version than the one upgrading (23) — never marked EXECUTED by it
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'APP_UPDATE','manual','DELIVERED',$3,$4,23),($1,$2,'SCREEN_OFF','manual','PENDING',$3,$4,NULL),($1,$2,'APP_UPDATE','manual','PENDING',$3,$4,26)`, [o, r.id, Date.now(), Date.now() + 600_000]);
   const ok = await up(key, iid.toUpperCase());
   assert.equal(ok.ok, true, "installation id compared case-insensitively");
-  const cmds = Object.fromEntries((await db.query(`SELECT command,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [x.command, x.status]));
-  assert.deepEqual(cmds, { APP_UPDATE: "EXECUTED", SCREEN_OFF: "FAILED" }, "the upgrade proves the app update; other commands are cancelled with the new binding");
+  const cmds = Object.fromEntries((await db.query(`SELECT command,value,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [`${x.command}${x.value ?? ""}`, x.status]));
+  assert.equal(cmds.APP_UPDATE23, "EXECUTED", "the upgrade (app version 23) proves the update to 23");
+  assert.notEqual(cmds.APP_UPDATE26, "EXECUTED", "…but never an update to 26: no false EXECUTED");
+  assert.equal(cmds.SCREEN_OFF, "FAILED", "other commands are cancelled with the new binding");
   assert.equal((await db.query(`SELECT status FROM tv_installations WHERE install_id=$1`, [iid])).rows[0].status, "SUPERSEDED");
   assert.equal((await session(db, tv)).room, "113");
   assert.equal((await up(key)).error, "OLD_IDENTITY_INVALID", "the 1.21 identity cannot be used twice");
@@ -387,4 +390,15 @@ test("app_update: the 1.22 app's real mechanism (self_adb) can be verified per f
   assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [pass] }).app_update.state, "SUPPORTED_VERIFIED");
   assert.equal(commandAllowed("APP_UPDATE", effectiveCapabilities({ device, profileMatched: true, evidence: [pass] })), true);
   assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [{ ...pass, build_fingerprint: "other" }] }).app_update.state, "NEEDS_STAFF");
+});
+
+test("app_update 1.24: the streamed install (self_adb_stream) is a NEW mechanism — evidence for the failed path install never carries over", () => {
+  const fp = "xiaomi/fw/1";
+  const device = { caps: { app_update: { mechanisms: ["self_adb_stream"], permission: true } }, buildFingerprint: fp };
+  const oldPass = { id: 1, capability: "app_update", mechanism: "self_adb", build_fingerprint: fp, result: "PASS", at: 1, by_user: "1", approved_by: "2", approved_at: 2 };
+  assert.notEqual(effectiveCapabilities({ device, profileMatched: true, evidence: [oldPass] }).app_update.state, "SUPPORTED_VERIFIED", "a 1.2x «self_adb» PASS does not verify the stream");
+  assert.equal(commandAllowed("APP_UPDATE", effectiveCapabilities({ device, profileMatched: true, evidence: [oldPass] })), false);
+  const streamPass = { ...oldPass, id: 2, mechanism: "self_adb_stream" };
+  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [streamPass] }).app_update.state, "SUPPORTED_VERIFIED", "verified only by its own evidence, per firmware, two people");
+  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [{ ...streamPass, approved_by: null, approved_at: null }] }).app_update.state === "SUPPORTED_VERIFIED", false, "one person is not enough");
 });

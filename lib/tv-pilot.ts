@@ -1,9 +1,9 @@
-// v207 PILOT: Corali TV 1.23 to ONE room, test environment only (owner approval 1/12/2026). See TV_APP_PILOT.
+// v207 PILOT: one Corali TV build to ONE room (1.21 → 1.23 failed on the Xiaomi 113 and is OFF; next: from 1.24), test environment only (owner approval 1/12/2026). See TV_APP_PILOT.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { db } from "@/lib/db";
-import { TV_APP_PILOT } from "../scripts/tv-command-core.mjs";
+import { STREAM_INSTALL_MIN_VERSION, TV_APP_PILOT } from "../scripts/tv-command-core.mjs";
 
 let fileOk: { at: number; ok: boolean } | null = null;
 /** The signed pilot file is in public/downloads with exactly the pinned SHA-256 (checked at most every 5 minutes). */
@@ -25,6 +25,8 @@ async function isTestEnvironment(ownerId: string): Promise<boolean> {
 }
 /** May the pilot be offered / delivered here? */
 export async function pilotAvailable(ownerId: string): Promise<boolean> {
+  // v207: only from an app that streams its update (1.24+) — the 1.21 → 1.23 pilot failed on the Xiaomi 113 (§13.4)
+  if (TV_APP_PILOT.fromVersion < STREAM_INSTALL_MIN_VERSION) return false;
   return (await isTestEnvironment(ownerId)) && (await pilotFileOk());
 }
 export { TV_APP_PILOT };

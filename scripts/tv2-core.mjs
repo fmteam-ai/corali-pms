@@ -33,7 +33,9 @@ export const CAPABILITIES = {
   wake: { critical: true, mechanisms: ["wakelock", "ir"] },
   power_control: { critical: true, mechanisms: ["ir", "plug"] },
   privacy_cleanup: { critical: true, mechanisms: ["self_adb", "gateway"] },
-  app_update: { critical: true, mechanisms: ["self_adb", "package_installer"] },
+  // v207 1.24: «self_adb_stream» (streamed install) is a NEW mechanism — evidence for the 1.20–1.23 path install
+  // («self_adb», failed on the Xiaomi 113: system_server cannot read FUSE) never carries over to it.
+  app_update: { critical: true, mechanisms: ["self_adb_stream", "self_adb", "package_installer"] },
 };
 export const CAPABILITY_NAMES = Object.keys(CAPABILITIES);
 export const STATES = ["SUPPORTED_VERIFIED", "SUPPORTED_UNVERIFIED", "UNSUPPORTED", "NEEDS_STAFF"];

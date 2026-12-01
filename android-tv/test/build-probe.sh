@@ -9,7 +9,7 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 "$BT/aapt2" compile --dir "$ROOT/android-tv/res" -o "$W/res.zip"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$ROOT/android-tv/AndroidManifest.xml" --java "$W/gen" -o "$W/ignored.apk" "$W/res.zip"
 mkdir -p "$W/cls"
-javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$W/cls" $(find "$ROOT/android-tv/src" "$W/gen" -name '*.java') "$ROOT/android-tv/test/probe/Tv2ProbeActivity.java"
+javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$W/cls" $(find "$ROOT/android-tv/src" "$W/gen" -name '*.java') "$ROOT/android-tv/test/probe/Tv2ProbeActivity.java" "$ROOT/android-tv/test/probe/StreamProbeActivity.java"
 "$BT/d8" --min-api 24 --release --lib "$ANDROID_JAR" --output "$W" $(find "$W/cls" -name '*.class')
 (cd "$W" && zip -q -j u.apk classes.dex)
 "$BT/zipalign" -f -p 4 "$W/u.apk" "$OUT"

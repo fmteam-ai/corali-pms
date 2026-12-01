@@ -21,6 +21,7 @@ export declare const APP_UPDATE_APP: number;
 export declare const APP_UPDATE_ACK_MS: number;
 export declare const TV_APP_LATEST: { versionCode: number; name: string; file: string; sha256: string };
 export declare const TV_APP_PILOT: { versionCode: number; name: string; file: string; sha256: string; fromVersion: number };
+export declare const STREAM_INSTALL_MIN_VERSION: number;
 export declare const ALL_COMMANDS: TvCommand[];
 export declare const VOLUME_TOLERANCE: number;
 export declare const COMMAND_STATUSES: CommandStatus[];
