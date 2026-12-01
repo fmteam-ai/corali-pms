@@ -41,6 +41,11 @@ jobs:
           node-version: "22"
       - name: Android SDK packages (platform 30, build-tools)
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-30" "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+      - name: Cache the Robolectric runtime jar (Maven Central rate-limits repeated downloads)
+        uses: actions/cache@v4
+        with:
+          path: ~/android-all-cache
+          key: android-all-11-robolectric-6757853
       - name: JVM tests + Java ↔ PMS crypto interop
         run: |
           mkdir -p "$RUNNER_TEMP/cls"
@@ -51,8 +56,12 @@ jobs:
           java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tail -1
           # the SDK android.jar is stubs only (Base64 / JSON throw): the interop test needs a runtime jar
           AA=org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/android-all.jar" "https://repo.maven.apache.org/maven2/$AA" \
-            || curl -fsSL --retry 3 -o "$RUNNER_TEMP/android-all.jar" "https://repo1.maven.org/maven2/$AA"
+          mkdir -p ~/android-all-cache
+          if [ ! -s ~/android-all-cache/android-all.jar ]; then
+            curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o ~/android-all-cache/android-all.jar "https://repo.maven.apache.org/maven2/$AA" \
+              || curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o ~/android-all-cache/android-all.jar "https://repo1.maven.org/maven2/$AA"
+          fi
+          cp ~/android-all-cache/android-all.jar "$RUNNER_TEMP/android-all.jar"
           echo "android-all SHA-256: $(sha256sum "$RUNNER_TEMP/android-all.jar" | cut -d' ' -f1)"
           CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
           grep -q "^# fail 0" "$RUNNER_TEMP/interop.txt" && grep -q "^# pass 1" "$RUNNER_TEMP/interop.txt"
