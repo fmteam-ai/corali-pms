@@ -374,3 +374,13 @@ test("firmware change alert: a firmware / model change of an ACTIVE 1.22 TV is l
   await db.tx((c) => tv2.revoke(c, { owner: o, deviceId: tv.deviceId, by: "1" }));
   assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
 });
+
+test("app_update: the 1.22 app's real mechanism (self_adb) can be verified per firmware like any other capability", () => {
+  const fp = "xiaomi/fw/1";
+  const device = { caps: { app_update: { mechanisms: ["self_adb"], permission: true } }, buildFingerprint: fp };
+  const pass = { id: 1, capability: "app_update", mechanism: "self_adb", build_fingerprint: fp, result: "PASS", at: 1, by_user: "1", approved_by: "2", approved_at: 2 };
+  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [] }).app_update.state, "NEEDS_STAFF");
+  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [pass] }).app_update.state, "SUPPORTED_VERIFIED");
+  assert.equal(commandAllowed("APP_UPDATE", effectiveCapabilities({ device, profileMatched: true, evidence: [pass] })), true);
+  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [{ ...pass, build_fingerprint: "other" }] }).app_update.state, "NEEDS_STAFF");
+});

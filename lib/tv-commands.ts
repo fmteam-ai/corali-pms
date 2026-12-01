@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
-import { pilotAvailable } from "@/lib/tv-pilot";
+import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
 import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, normalizeSoundPolicy, parseCapabilities, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
@@ -134,7 +134,7 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   // v207 PILOT: the 1.22 build only for a command queued for it AND only while the pilot is available (test DB, file)
   if (cmd.value === TV_APP_PILOT.versionCode) {
     const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0]?.app_version;
-    if (!(await pilotAvailable(ownerId)) || app === null || app === undefined || Number(app) !== TV_APP_PILOT.fromVersion) {
+    if (!(await pilotAvailable(ownerId)) || app === null || app === undefined || Number(app) !== TV_APP_PILOT.fromVersion || (await pilotRoomTaken(ownerId, roomId, false))) {
       await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='PILOT_NOT_AVAILABLE',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
       return null;
     }

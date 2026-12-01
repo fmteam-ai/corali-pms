@@ -20,7 +20,7 @@ async function isTestEnvironment(ownerId: string): Promise<boolean> {
   try {
     // the table exists only in TEST databases (checked first: no error line in the production database log)
     if (!(await db().query(`SELECT to_regclass('public.corali_test_environment') AS t`)).rows[0]?.t) return false;
-    return Boolean((await db().query(`SELECT 1 FROM corali_test_environment WHERE owner_id=$1`, [ownerId])).rowCount);
+    return Boolean((await db().query(`SELECT 1 FROM public.corali_test_environment WHERE owner_id=$1`, [ownerId])).rowCount);
   } catch { return false; }
 }
 /** May the 1.22 pilot be offered / delivered here? */
@@ -30,11 +30,13 @@ export async function pilotAvailable(ownerId: string): Promise<boolean> {
 export { TV_APP_PILOT };
 
 /** The pilot is for ONE room: another room already has a waiting / delivered / successful 1.22 pilot command. */
-export async function pilotRoomTaken(ownerId: string, roomId: number): Promise<string | null> {
+export async function pilotRoomTaken(ownerId: string, roomId: number, includePending = true): Promise<string | null> {
+  // at hand-out (includePending=false): two rooms queued at the same moment → the first one delivered wins
+  const statuses = includePending ? ["PENDING", "DELIVERED", "EXECUTED", "UNVERIFIED"] : ["DELIVERED", "EXECUTED", "UNVERIFIED"];
   const r = (await db().query(
     `SELECT r.code FROM tv_screen_commands c JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
-      WHERE c.owner_id=$1 AND c.command='APP_UPDATE' AND c.value=$2 AND c.room_id<>$3 AND c.status IN ('PENDING','DELIVERED','EXECUTED','UNVERIFIED') LIMIT 1`,
-    [ownerId, TV_APP_PILOT.versionCode, roomId],
+      WHERE c.owner_id=$1 AND c.command='APP_UPDATE' AND c.value=$2 AND c.room_id<>$3 AND c.status = ANY($4::text[]) LIMIT 1`,
+    [ownerId, TV_APP_PILOT.versionCode, roomId, statuses],
   )).rows[0];
   return r ? String(r.code) : null;
 }

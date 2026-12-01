@@ -243,8 +243,7 @@ public class WakeService extends Service {
     /** POST /api/public/tv/<token>/command {id, status, interactive, error}; the server decides EXECUTED / FAILED. */
     private boolean report(long id, boolean done, boolean interactive, String error) { return report(id, done, interactive, error, null); }
 
-    /** As report(), with the sound state read back after a sound command. */
-    /** True when the PMS answered 2xx (1.22: the update result is kept and sent again until then). */
+    /** As report(), with the sound state read back after a sound command. True when no retry is needed: 2xx, or a 4xx that will never change (1.22: the update result is sent again until then). */
     private boolean report(long id, boolean done, boolean interactive, String error, JSONObject sound) {
         Prefs prefs = new Prefs(this);
         Uri screen = Uri.parse(prefs.screenUrl());
@@ -279,7 +278,8 @@ public class WakeService extends Service {
             out.close();
             int code = http.getResponseCode();
             Log.i(TAG, "report " + id + " → HTTP " + code);
-            return code >= 200 && code < 300;
+            // done = the PMS has it (2xx) or will never take it (4xx other than 408 / 429: unknown / final / not ours)
+            return (code >= 200 && code < 300) || (code >= 400 && code < 500 && code != 408 && code != 429);
         } catch (Exception e) {
             // The PMS marks it UNVERIFIED after two minutes without a report.
             Log.w(TAG, "report " + id + " failed: " + e);
@@ -535,10 +535,12 @@ public class WakeService extends Service {
         BootLog.add(this, "update " + id + ": now " + VERSION_CODE + " (target " + target + ")");
         // 1.22: kept until the PMS has it (the network may not be up yet right after the restart): every minute, ≤ 30×
         if (updateReport(id, VERSION_CODE >= target, pm, VERSION_CODE >= target ? "" : "VERSION_NOT_CHANGED", "versionCode " + VERSION_CODE) || ++updateResultTries >= 30) {
-            prefs.setUpdate(0, 0);
+            // only if no newer update was started meanwhile (its own result must not be cleared or reported here)
+            if (prefs.updateId() == id) prefs.setUpdate(0, 0);
             return;
         }
-        background.postDelayed(new Runnable() { @Override public void run() { updateResult(); } }, 60_000);
+        final long pending = id;
+        background.postDelayed(new Runnable() { @Override public void run() { if (new Prefs(WakeService.this).updateId() == pending) updateResult(); } }, 60_000);
     }
 
     private boolean updateReport(long id, boolean ok, PowerManager pm, String error, String detail) {
