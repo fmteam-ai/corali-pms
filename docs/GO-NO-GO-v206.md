@@ -1,9 +1,9 @@
 # Corali PMS v206: Τελική αναφορά GO / NO-GO για την παραγωγή
 
 Ημερομηνία: 1/12/2026 (μετά τα τελικά ευρήματα του red team, §9) · Τελικό πακέτο: `corali-pms-cpanel-v206-root.tar.gz`
-**SHA-256: `b8a45aee58fda134ec8b35832097a8bda6b8df50aa1bde1a746ae2bf30a18fb4`** (commit `dbfdf06`, QA 23/23 PASS, 602/602 tests, πρόβα τοπικά 36/36, εγκατάσταση/επαναφορά SELF-TEST PASS)
+**SHA-256: `276c1b0246f4ce2095fe3fd65859ee7842a7bbc3c8e13914dbe00d8a05b3a5d9`** (commit `e0b36ae`, QA 23/23 PASS, 603/603 tests, πρόβα τοπικά 36/36, εγκατάσταση/επαναφορά SELF-TEST PASS)
 
-> **Ιστορικό πακέτου:** `f0ea6a6e…`, `139ed7df…`, `84dc95fb…`, `41a023cd…`, `7ae138f4…`, `e4a0d210…`, `6032eeac…`, `743a2a6f…` και `55c27a3b…` **αποσύρθηκαν**. Το `2c6faf48…` αποσύρθηκε μετά τα ευρήματα του red team (§9): τα A και B πέρασαν με αυτό, αλλά επαναλαμβάνονται με το `b8a45aee…`.
+> **Ιστορικό πακέτου:** `f0ea6a6e…`, `139ed7df…`, `84dc95fb…`, `41a023cd…`, `7ae138f4…`, `e4a0d210…`, `6032eeac…`, `743a2a6f…` και `55c27a3b…` **αποσύρθηκαν**. Το `2c6faf48…` αποσύρθηκε μετά τα ευρήματα του red team (§9): τα A και B πέρασαν με αυτό, αλλά επαναλαμβάνονται. Το ενδιάμεσο `b8a45aee…` (διόρθωση P1) αποσύρθηκε μετά την επανεξέταση (§9.7) για μικρές βελτιώσεις της ζεύξης.
 > - Η πρόβα του `139ed7df…` στο πραγματικό αντίγραφο (30/11, 15:03) πέρασε όλους τους ελέγχους δεδομένων: 151 → 0 διπλότυπα CHECK, καμία γραμμή χαμένη, καμία τιμή αλλαγμένη, PASS/PASS.
 > - Οι ανεξάρτητες ανασκοπήσεις 2 και 3 βρήκαν όμως τρόπους με τους οποίους ο λογαριασμός cPanel (ή η σύνδεσή του στη βάση) θα μπορούσε να τρέξει εντολές ως root μέσω των εργαλείων εγκατάστασης και πρόβας.
 > - Στο `2c6faf48…`: τα εργαλεία ξαναγράφτηκαν, ώστε ο root να τρέχει μόνο κώδικα του πακέτου και καθετί του χρήστη να τρέχει ως ο χρήστης. Η πρόβα γίνεται σε ιδιωτικό προσωρινό cluster και τίποτα δεν δημιουργείται στην παραγωγή. Ο web installer αποσύρθηκε.
@@ -11,11 +11,11 @@
 
 ## Απόφαση: **NO-GO (PRODUCTION HOLD)**, προς το παρόν
 
-Προϋποθέσεις (το πακέτο άλλαξε μετά το red team, §9, οπότε τα **0**, **A** και **B** ξανατρέχουν με το `b8a45aee…`):
-- **0.** Ανεξάρτητη ανασκόπηση — **για το `b8a45aee…`: §9.7.** Για το `2c6faf48…` **ΟΛΟΚΛΗΡΩΘΗΚΕ (1/12/2026):** γύρος 9, τρεις ανεξάρτητοι ελεγκτές (εγκατάσταση/rollback, πρόβα, πακέτο/δοκιμές/οδηγίες), και οι τρεις «APPROVE FOR PRODUCTION» με τον κανόνα του ιδιοκτήτη (κανένα σοβαρό θέμα ή θέμα που μπορεί πραγματικά να συμβεί). Τα υπόλοιπα: §8.
-- **A.** Πρόβα σε αντίγραφο της παραγωγής (PostgreSQL 10.23) με αυτό ακριβώς το πακέτο — **ΞΑΝΑ, με `b8a45aee…`** (§3 βήματα 1–2). Προηγούμενο: **PASS (1/12/2026) με `2c6faf48…`** στον server: `UPGRADE REHEARSAL PASS — v206 (2c6faf48…)`. 151 → 0 διπλότυπα CHECK · 182 πίνακες, καμία γραμμή χαμένη, καμία τιμή αλλαγμένη · σχήμα = καθαρή v206 (3084 αντικείμενα) · μετάβαση PASS, PASS (0,1 s, κατώτερο όριο) · TV 112 LEGACY + UNLOCKED, κανένα νέο READY · παραγωγή ανέγγιχτη (3163 αντικείμενα), προσωρινός χρήστης σβήστηκε.
-- **B.** Άσκηση εγκατάστασης και επαναφοράς στο περιβάλλον δοκιμών με αυτό ακριβώς το πακέτο — **ΞΑΝΑ, με `b8a45aee…`** (§6). Προηγούμενο: **PASS (1/12/2026) με `2c6faf48…`** στον server, `apps-test`: `INSTALLATION COMPLETE — v206` (όλα τα βήματα ως `corali`, backup βάσης στο `/home/corali/backups-test`) → `ROLLBACK VERIFIED` με επιβεβαίωση από browser → επανεγκατάσταση `INSTALLATION COMPLETE — v206` (migration run 2, επαναλήψιμη). Πριν: ο φάκελος `/home/corali/apps-test` ανήκε στον root (ο installer σταμάτησε χωρίς αλλαγή) → `chown corali:corali` μόνο του φακέλου. Έλεγχος: κανένα αρχείο άλλου ιδιοκτήτη στις εφαρμογές παραγωγής και δοκιμών· το `/home/corali/apps` της παραγωγής ανήκει στον `corali`.
-- **C.** ~~Επίλυση της βλάβης του δωματίου 113 πριν την εγκατάσταση~~ — **ΑΠΟΦΑΣΗ ΙΔΙΟΚΤΗΤΗ (1/12/2026): μεταφέρεται μετά την εγκατάσταση.** Η βλάβη (George, 29/11, «temp») δεν μπλοκάρει την εγκατάσταση. Το 113 μένει «Εκτός λειτουργίας» και δεν πωλείται μέχρι τότε. Μετά την εγκατάσταση, ο George (διαχειριστής) την κλείνει με «Παράκαμψη από διαχειριστή» και γραπτό λόγο (§3 βήμα 4.5, §4). Η δυνατότητα υπάρχει στα πακέτα `2c6faf48` και `b8a45aee` (commit `ea9dfd7`, ελέγχθηκε στο αρχείο).
+Προϋποθέσεις (το πακέτο άλλαξε μετά το red team, §9, οπότε τα **0**, **A** και **B** ξανατρέχουν με το `276c1b02…`):
+- **0.** Ανεξάρτητη ανασκόπηση — **για το `276c1b02…`: §9.7.** Για το `2c6faf48…` **ΟΛΟΚΛΗΡΩΘΗΚΕ (1/12/2026):** γύρος 9, τρεις ανεξάρτητοι ελεγκτές (εγκατάσταση/rollback, πρόβα, πακέτο/δοκιμές/οδηγίες), και οι τρεις «APPROVE FOR PRODUCTION» με τον κανόνα του ιδιοκτήτη (κανένα σοβαρό θέμα ή θέμα που μπορεί πραγματικά να συμβεί). Τα υπόλοιπα: §8.
+- **A.** Πρόβα σε αντίγραφο της παραγωγής (PostgreSQL 10.23) με αυτό ακριβώς το πακέτο — **ΞΑΝΑ, με `276c1b02…`** (§3 βήματα 1–2). Προηγούμενο: **PASS (1/12/2026) με `2c6faf48…`** στον server: `UPGRADE REHEARSAL PASS — v206 (2c6faf48…)`. 151 → 0 διπλότυπα CHECK · 182 πίνακες, καμία γραμμή χαμένη, καμία τιμή αλλαγμένη · σχήμα = καθαρή v206 (3084 αντικείμενα) · μετάβαση PASS, PASS (0,1 s, κατώτερο όριο) · TV 112 LEGACY + UNLOCKED, κανένα νέο READY · παραγωγή ανέγγιχτη (3163 αντικείμενα), προσωρινός χρήστης σβήστηκε.
+- **B.** Άσκηση εγκατάστασης και επαναφοράς στο περιβάλλον δοκιμών με αυτό ακριβώς το πακέτο — **ΞΑΝΑ, με `276c1b02…`** (§6). Προηγούμενο: **PASS (1/12/2026) με `2c6faf48…`** στον server, `apps-test`: `INSTALLATION COMPLETE — v206` (όλα τα βήματα ως `corali`, backup βάσης στο `/home/corali/backups-test`) → `ROLLBACK VERIFIED` με επιβεβαίωση από browser → επανεγκατάσταση `INSTALLATION COMPLETE — v206` (migration run 2, επαναλήψιμη). Πριν: ο φάκελος `/home/corali/apps-test` ανήκε στον root (ο installer σταμάτησε χωρίς αλλαγή) → `chown corali:corali` μόνο του φακέλου. Έλεγχος: κανένα αρχείο άλλου ιδιοκτήτη στις εφαρμογές παραγωγής και δοκιμών· το `/home/corali/apps` της παραγωγής ανήκει στον `corali`.
+- **C.** ~~Επίλυση της βλάβης του δωματίου 113 πριν την εγκατάσταση~~ — **ΑΠΟΦΑΣΗ ΙΔΙΟΚΤΗΤΗ (1/12/2026): μεταφέρεται μετά την εγκατάσταση.** Η βλάβη (George, 29/11, «temp») δεν μπλοκάρει την εγκατάσταση. Το 113 μένει «Εκτός λειτουργίας» και δεν πωλείται μέχρι τότε. Μετά την εγκατάσταση, ο George (διαχειριστής) την κλείνει με «Παράκαμψη από διαχειριστή» και γραπτό λόγο (§3 βήμα 4.5, §4). Η δυνατότητα υπάρχει στα πακέτα `2c6faf48` και `276c1b02` (commit `ea9dfd7`, ελέγχθηκε στο αρχείο).
 - **D.** Ρητή έγκριση του ιδιοκτήτη.
 
 Όταν ολοκληρωθούν όλες, η απόφαση γίνεται **GO** για εγκατάσταση με τη διαδικασία §3, σε ήσυχη ώρα.
@@ -61,25 +61,25 @@
 
 Ανεβάστε από τον File Manager στο `/home/corali/` **μόνο** το `corali-pms-cpanel-v206-root.tar.gz`. Το SHA-256 είναι αυτό εδώ, όχι κάποιο αρχείο στον server. Μετά, ένα-ένα:
 ```bash
-mkdir -p -m 755 /opt/corali-release/v206-b8a45aee
+mkdir -p -m 755 /opt/corali-release/v206-276c1b02
 ```
 ```bash
-setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-b8a45aee/corali-pms-cpanel-v206-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v206-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v206-276c1b02/corali-pms-cpanel-v206-root.tar.gz
 ```
 ```bash
-cd /opt/corali-release/v206-b8a45aee && echo "b8a45aee58fda134ec8b35832097a8bda6b8df50aa1bde1a746ae2bf30a18fb4  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "b8a45aee58fda134ec8b35832097a8bda6b8df50aa1bde1a746ae2bf30a18fb4  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
+cd /opt/corali-release/v206-276c1b02 && echo "276c1b0246f4ce2095fe3fd65859ee7842a7bbc3c8e13914dbe00d8a05b3a5d9  corali-pms-cpanel-v206-root.tar.gz" | sha256sum -c - && echo "276c1b0246f4ce2095fe3fd65859ee7842a7bbc3c8e13914dbe00d8a05b3a5d9  corali-pms-cpanel-v206-root.tar.gz" > corali-pms-cpanel-v206-root.tar.gz.sha256 && tar --no-same-owner -xzf corali-pms-cpanel-v206-root.tar.gz && chown -R root:root . && chmod -R go-w . && echo READY
 ```
 Πρέπει να δείτε `OK` και `READY`. Αν δείτε `FAILED`, **σταματάτε**: είναι άλλο αρχείο.
 
 **Βήμα 2. Πρόβα αμέσως πριν.** Η παραγωγή μόνο διαβάζεται. Το αντίγραφο ζει σε ιδιωτικό προσωρινό cluster ενός **προσωρινού χρήστη συστήματος** `corali_rh…`, που σβήνεται στο τέλος. Αν έχετε CSF, μπορεί να έρθει email για τον νέο χρήστη: είναι αναμενόμενο.
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-b8a45aee/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 b8a45aee58fda134ec8b35832097a8bda6b8df50aa1bde1a746ae2bf30a18fb4
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-276c1b02/scripts/rehearse-upgrade.sh --prod-env /home/corali/apps/corali-pms/runtime.env --expect-sha256 276c1b0246f4ce2095fe3fd65859ee7842a7bbc3c8e13914dbe00d8a05b3a5d9
 ```
-Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (b8a45aee…)`. Οτιδήποτε άλλο: **σταματάτε**.
+Πρέπει να δείτε `UPGRADE REHEARSAL PASS — v206 (276c1b02…)`. Οτιδήποτε άλλο: **σταματάτε**.
 
 **Βήμα 3. Εγκατάσταση.** Ο installer παίρνει μόνος του backup της βάσης (ως `corali`) και κρατά τις δύο εφαρμογές ως backup.
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-b8a45aee/INSTALL-CPANEL.sh --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-276c1b02/INSTALL-CPANEL.sh --accept-uncertified-providers
 ```
 1. Ελέγξτε τις διαδρομές που εμφανίζονται (`/home/corali/apps/corali-pms`, `/home/corali/apps/corali-booking`) και πληκτρολογήστε `INSTALL`.
 2. Στο τέλος πρέπει να δείτε `INSTALLATION COMPLETE — v206`.
@@ -157,7 +157,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 - **B. Άσκηση στο περιβάλλον δοκιμών, με το ίδιο αρχείο** (από τον ίδιο φάκελο `/opt/corali-release/...`). Στο περιβάλλον δοκιμών τρέχει ήδη μια παλιότερη v206, άρα **πριν και μετά το rollback τα URL δείχνουν v206**. Αυτό είναι αναμενόμενο: στο `--confirm-in-browser` πληκτρολογείτε `OK` όταν δείχνουν την έκδοση που γράφει το script (v206). Η άσκηση αποδεικνύει ότι εναλλαγή, αναίρεση και επιβεβαίωση δουλεύουν, και το backup της βάσης δοκιμών μπαίνει στο `/home/corali/backups-test`.
   1. εγκατάσταση στο `apps-test`:
      ```bash
-     export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-b8a45aee/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+     export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v206-276c1b02/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
      ```
   2. η εντολή rollback που τύπωσε (με `--confirm-in-browser`), `ROLLBACK`, και `OK` όταν τα `https://pms-test.hotelcorali.gr/api/health` και `https://booking-test.hotelcorali.gr/api/health` δείχνουν `"ok":true` → `ROLLBACK VERIFIED`·
   3. επανεγκατάσταση: ξανά η εντολή του βήματος 1 → `INSTALLATION COMPLETE — v206`.
@@ -195,7 +195,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 
 ## 9. Τελικά ευρήματα red team (1/12/2026) και απαντήσεις
 
-Το red team εξέτασε το `2c6faf48…`. Ζήτησε 6 σημεία πριν από την έγκριση του ιδιοκτήτη. Το σημείο 1 χρειάστηκε **αλλαγή κώδικα**, άρα **νέο πακέτο** (`b8a45aee…`, commit `dbfdf06`). Το `2c6faf48…` **αποσύρεται**.
+Το red team εξέτασε το `2c6faf48…`. Ζήτησε 6 σημεία πριν από την έγκριση του ιδιοκτήτη. Το σημείο 1 χρειάστηκε **αλλαγή κώδικα**, άρα **νέο πακέτο** (`276c1b02…`, commit `dbfdf06`). Το `2c6faf48…` **αποσύρεται**.
 
 ### 9.1 Ιδιωτικότητα επισκέπτη (P1): σύνδεσμος TV χωρίς εγγραφή — ΔΙΟΡΘΩΘΗΚΕ
 
@@ -288,7 +288,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 ### 9.6 Αλλαγές μετά το εγκεκριμένο SHA-256
 
 - Το `2c6faf48…` **δεν άλλαξε**. Το αρχείο στο `release-artifacts/v206-2c6faf48-WITHDRAWN/` είναι ίδιο με το αρχικό (SHA-256 ελέγχθηκε ξανά).
-- Το σημείο 9.1 **χρειάστηκε αλλαγή**, οπότε φτιάχτηκε νέο πακέτο `b8a45aee…` με πλήρες build:
+- Το σημείο 9.1 **χρειάστηκε αλλαγή**, οπότε φτιάχτηκε νέο πακέτο `276c1b02…` με πλήρες build (603/603 tests):
   - QA 23/23·
   - όλα τα unit tests·
   - install/rollback integration πάνω στο τελικό αρχείο·
@@ -302,4 +302,19 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /var/lib/corali-rollback/R
 
 ### 9.7 Ανεξάρτητη επανεξέταση και πλήρη tests (sub-agents)
 
-_Σε εξέλιξη._ Τα αποτελέσματα γράφονται εδώ.
+**Γύρος 10** (1/12/2026), τρεις ανεξάρτητοι ελεγκτές στο ενδιάμεσο πακέτο `b8a45aee…`:
+1. **Ασφάλεια της ζεύξης** (επιθέσεις σε κάθε endpoint με token TV, δικές του δοκιμές PGlite) — **APPROVE FOR PRODUCTION**. Κανένας τρόπος να ληφθούν στοιχεία επισκέπτη χωρίς τη ζευγμένη TV. Βρήκε:
+   - παράκαμψη του ορίου αιτημάτων με πλαστό cookie (μόνο εμπόδιο στη ζεύξη)·
+   - μια έγκριση που μπορούσε να απαντήσει «ΟΚ» χωρίς αποτέλεσμα·
+   - Secure από λάθος origin.
+
+   **Και τα τρία διορθώθηκαν** στο `276c1b02…` (commit `e0b36ae`, με tests). Τα υπόλοιπα: §8 γραμμές 11–15.
+2. **Πλήρη tests στο τελικό αρχείο** — **APPROVE FOR PRODUCTION**:
+   - SHA και αποδεικτικά ταιριάζουν·
+   - diff με το `2c6faf48…`: μόνο οι αναμενόμενες αλλαγές (4 scripts/σχήμα + τα αντίστοιχα compiled chunks), χωρίς cross-spawn, .env ή web installer·
+   - 602/602 tests, typecheck, σχήμα PGlite OK (187 πίνακες)·
+   - εγκατάσταση/επαναφορά στο αρχείο 54 PASS, πρόβα 36/36·
+   - PG10: κανένα `ADD COLUMN … CHECK`.
+3. **Αναφορά έναντι red team** — όλα τα σημεία ANSWERED μετά από διορθώσεις κειμένου (εφαρμόστηκαν): προειδοποίηση για την επαναφορά (§5), πλήρης λίστα παρόχων (§9.4), τι κάνετε αν η ζεύξη δεν «πιάσει» (§3 βήμα 4, §9.2), όρια, `404` για φωτογραφία.
+
+**Τελικό build `276c1b02…`:** QA 23/23, 603/603 tests, εγκατάσταση/επαναφορά SELF-TEST PASS, πρόβα 36/36, RELEASE HASH OK. Η επιβεβαίωση των διορθώσεων στο τελικό αρχείο: παρακάτω.
