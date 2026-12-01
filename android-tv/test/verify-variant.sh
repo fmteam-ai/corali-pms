@@ -19,13 +19,18 @@ md="$(diff "$W/ma" "$W/mb" | grep '^[<>]' | grep -vE 'versionCode|versionName' |
 [[ -z "$md" && -s "$W/ma" ]] && ok "manifest: only versionCode / versionName differ ($(diff "$W/ma" "$W/mb" | grep -c '^>') lines)" || bad "manifest differs beyond the version: $md"
 diff <(grep -v -E "versionCode|versionName" "$W/ba") <(grep -v -E "versionCode|versionName" "$W/bb") >/dev/null && ok "badging (permissions, features, sdk, launchable) identical apart from the version" || bad "badging differs: $(diff "$W/ba" "$W/bb" | head -5 | tr '\n' ' ')"
 unzip -p "$A" classes.dex > "$W/a.dex"; unzip -p "$B" classes.dex > "$W/b.dex"
-"$BT/dexdump" -d "$W/a.dex" 2>/dev/null | grep -vE '^\s*(checksum|signature)\s*:|^Processing ' > "$W/da"
-"$BT/dexdump" -d "$W/b.dex" 2>/dev/null | grep -vE '^\s*(checksum|signature)\s*:|^Processing ' > "$W/db"
 ha="$(printf '%x' "$CA")"; hb="$(printf '%x' "$CB")"
-n="$(grep -c "#int $CB // #$hb" "$W/db" || true)"
-sed "s|#int $CB // #$hb|#int $CA // #$ha|g" "$W/db" > "$W/db2"
-# the instruction bytes of those same loads differ by the literal: compare without the address / hex-bytes column
-other="$(diff <(sed -E 's/^[0-9a-f]{6}: [0-9a-f ]+\|/XXXX|/' "$W/da") <(sed -E 's/^[0-9a-f]{6}: [0-9a-f ]+\|/XXXX|/' "$W/db2") | grep '^[<>]' || true)"
-[[ -s "$W/da" && "$n" -ge 1 && -z "$other" ]] && ok "dex: identical except $n load(s) of the version constant $CA → $CB" || bad "dex differs beyond the version constant (loads found: $n): $(echo "$other" | head -6 | tr '\n' ' ')"
+# dexdump without the file path, header checksum / signature, addresses / hex bytes and string-pool indexes
+norm() { "$BT/dexdump" -d "$1" 2>/dev/null | grep -a -vE "^Opened '|^Processing '|^\s*(checksum|signature)\s*:" | sed -E 's/^[0-9a-f]{6}: [0-9a-f ]+\|/|/; s/(string|type|field|method)@[0-9a-f]+/\1@N/g'; }
+norm "$W/a.dex" > "$W/da"; norm "$W/b.dex" > "$W/db"
+# the version is a compile-time constant: javac inlines it (int loads, the field's value, and string concatenations
+# such as "already 25" / "&v=25"). Every differing line must become identical when the version token alone is put back.
+n="$(diff "$W/da" "$W/db" | grep -c '^>' || true)"
+sed -E "s/(^|[^0-9])$CB([^0-9]|\$)/\1$CA\2/g; s/#$hb([^0-9a-f]|\$)/#$ha\1/g" "$W/db" > "$W/db2"
+other="$(diff "$W/da" "$W/db2" | grep '^[<>]' || true)"
+[[ -s "$W/da" && "$(wc -l < "$W/da")" == "$(wc -l < "$W/db")" && "$n" -ge 1 && -z "$other" ]] \
+  && ok "dex: same code; $n line(s) differ, all only by the version $CA → $CB (int loads, field value, inlined strings)" \
+  || bad "dex differs beyond the version (lines differing: $n): $(echo "$other" | head -6 | tr '\n' ' ')"
+diff "$W/da" "$W/db" | grep '^[<>]' | cut -c1-160 | sed 's/^/      /' | head -24
 [[ $fails == 0 ]] && echo "VARIANT CHECK: PASS (only the version differs)" || echo "VARIANT CHECK: FAIL ($fails)"
 exit $((fails > 0))
