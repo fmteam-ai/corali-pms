@@ -50,7 +50,7 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
 export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null };
 export type AgentAnswer = { command: { id: number; command: string; value: number | null; cap: number | null; file?: string; sha256?: string } | null; policy: (SoundPolicy & { rev: number }) | null; standby?: { network: boolean; offMode: string } | null };
 
-export async function agentCheck(ownerId: string, roomId: number, report: AgentReport): Promise<AgentAnswer> {
+export async function agentCheck(ownerId: string, roomId: number, report: AgentReport, gate: ((command: string) => boolean) | null = null): Promise<AgentAnswer> {
   const now = Date.now();
   const b = (v: boolean | null | undefined) => (v === null || v === undefined ? null : v ? 1 : 0);
   // v164: what the PMS knew before this check — to record silences (TV / Wi-Fi asleep) and screen changes.
@@ -77,7 +77,8 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     await db().query(`UPDATE tv_screens SET menu_lock_raw=$3,menu_lock_state=$4,menu_lock_seen_at=$5 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.menuLock, menuLockState(report.menuLock), now]);
   }
   // Sound policy for apps that apply it (≥ 1.9), whatever the power method.
-  const policy = row && report.version !== null && report.version >= 10 ? (await soundPolicies(ownerId))[roomId] ?? null : null;
+  // v207: a 1.22 device applies the sound policy only with volume_control SUPPORTED & VERIFIED.
+  const policy = row && report.version !== null && report.version >= 10 && (!gate || gate("SET_VOLUME")) ? (await soundPolicies(ownerId))[roomId] ?? null : null;
   // v164 (≥ 1.15): keep CPU / Wi-Fi awake in standby or not, and how PMS OFF is done in this room.
   const standby = row && report.version !== null && report.version >= 16 ? { network: Number(row.network_standby) !== 0, offMode: String(row.power_off_mode ?? "device_admin") } : null;
   // Only apps that report their state (≥ 1.8) take commands; older apps keep working without remote control.
@@ -85,7 +86,7 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
   if (row.method !== "android_agent") {
     // Sound commands work in any room with an app ≥ 1.9; screen on / off only with the «android_agent» method.
     await expire(ownerId, roomId, now);
-    return { command: await deliver(ownerId, roomId, now, true), policy, standby };
+    return { command: await deliver(ownerId, roomId, now, true, gate), policy, standby };
   }
   const { settings } = await loadPowerSettings(ownerId);
   if (settings.enabled) {
@@ -97,11 +98,17 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     if (auto.command) await queueCommand(ownerId, roomId, auto.command, "auto", null);
   }
   await expire(ownerId, roomId, now);
-  return { command: await deliver(ownerId, roomId, now, false), policy, standby };
+  return { command: await deliver(ownerId, roomId, now, false, gate), policy, standby };
 }
 
 /** Hand over the newest waiting command once (atomic). soundOnly: rooms not run by the app keep screen commands back. */
-async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean) {
+async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean, gate: ((command: string) => boolean) | null = null) {
+  // v207: a 1.22 device never receives a command whose capability is not SUPPORTED & VERIFIED for its model + firmware
+  // (unknown commands included) — such commands end FAILED · CAPABILITY_NOT_VERIFIED instead of waiting.
+  if (gate) {
+    const waiting = (await db().query(`SELECT id,command FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING'`, [ownerId, roomId])).rows;
+    for (const w of waiting) if (!gate(String(w.command))) await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [ownerId, w.id, now]);
+  }
   // v206 (Phase 2): an unlock queued before a guest checked in is not handed out any more (settings stay locked
   // while the room is occupied) — it ends FAILED · ROOM_OCCUPIED instead. A MAINTENANCE unlock (owner / admin, with a
   // reason and a scheduled re-lock) is meant for an occupied room and is handed out.

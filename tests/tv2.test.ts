@@ -43,7 +43,7 @@ function makeTv(info = INFO, caps: Row = CAPS) {
   return { spki, deviceId, privateKey, info, caps, signFor };
 }
 type Tv = ReturnType<typeof makeTv>;
-const ch = async (db: DB, tv: Tv, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: tv.deviceId, purpose })) as { nonce: string }).nonce;
+const ch = async (db: DB, tv: Tv, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: tv.deviceId, purpose })) as unknown as { nonce: string }).nonce;
 async function registerTv(db: DB, tv: Tv, extra: Row = {}) {
   const nonce = await ch(db, tv, "register"); const ts = Date.now();
   const body = { spki: tv.spki, device: tv.info, caps: tv.caps, attestation: null };
@@ -215,7 +215,7 @@ test("T03/T11/T22/T28/T29: capabilities are fail-closed — unknown model, a TV'
   eff = effectiveCapabilities({ device: dev, profileMatched: false, evidence: [] });
   assert.ok(Object.values(eff).every((x) => x.state !== "SUPPORTED_VERIFIED"));
   // PASS recorded but not approved → inactive; approved by the same person → refused
-  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as { id: number }).id);
+  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
   eff = effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() });
   assert.equal(eff.volume_control.state, "SUPPORTED_UNVERIFIED");
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1" })).error, "SECOND_ADMIN_REQUIRED", "T29");
@@ -245,7 +245,7 @@ test("T10/T26/T12: a firmware or permission change drops capabilities at once, c
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
   const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
   for (const [cap, mech] of [["volume_control", "audiomanager"], ["privacy_cleanup", "self_adb"]]) {
-    const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as { id: number }).id);
+    const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
     await tv2.approveEvidence(db.c, { owner: o, id, by: "2" });
   }
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_VOLUME"), true);

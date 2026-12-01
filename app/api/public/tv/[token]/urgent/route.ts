@@ -1,6 +1,6 @@
 import { agentCheck } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
-import { agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
+import { agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tvIdentity } from "@/lib/tv-privacy";
 import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
 import { parseStandbyDiag } from "../../../../../../scripts/tv-command-core.mjs";
 
@@ -45,7 +45,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       menuLock: /^s[0-4x]a[0-4x]h[0-4x](p[0-4x])?$/.test(q.get("lk") ?? "") ? `${q.get("lk")}${/^g[0-9x]e[0-9x]$/.test(q.get("mk") ?? "") ? q.get("mk") : ""}` : null,
       // ≥ 1.15 (v164): Network Standby Manager state — locks held, Low Power Standby, idle, validated network.
       standby: q.has("ns") ? parseStandbyDiag(Object.fromEntries(q.entries())) : null,
-    }) : { command: null, policy: null, standby: null };
+    }, room ? await tv2CommandGate(room.ownerId, identity) : null) : { command: null, policy: null, standby: null };
     let privacy = null;
     if (room) {
       const bl = Number(q.get("bl"));

@@ -1,0 +1,51 @@
+import { z } from "zod";
+import { audited } from "@/lib/audit";
+import { requireApiUser } from "@/lib/auth";
+import { withTransaction } from "@/lib/db";
+import { assertTrustedOrigin } from "@/lib/security/origin";
+import { tv2Overview } from "@/lib/tv2-admin";
+import { approve, closeWindow, confirmMatch, move, openWindow, reject, requestIdentify, revoke } from "../../../../scripts/tv2.mjs";
+
+const dev = z.string().regex(/^[a-z2-7]{20}$/);
+const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("open_window"), minutes: z.number().int().min(5).max(120), maxDevices: z.number().int().min(1).max(10) }),
+  z.object({ action: z.literal("close_window") }),
+  z.object({ action: z.literal("identify"), deviceId: dev }),
+  z.object({ action: z.literal("confirm_match"), deviceId: dev }),
+  z.object({ action: z.literal("approve"), deviceId: dev, screenId: z.number().int().positive(), replace: z.boolean().optional() }),
+  z.object({ action: z.literal("reject"), deviceId: dev }),
+  z.object({ action: z.literal("move"), deviceId: dev, screenId: z.number().int().positive() }),
+  z.object({ action: z.literal("revoke"), deviceId: dev }),
+]);
+const noStore = { "Cache-Control": "no-store" };
+
+/** v207: PMS → Corali TV → Τηλεοράσεις (1.22 devices). */
+export async function GET() {
+  const u = await requireApiUser("reservations.read");
+  if (u instanceof Response) return u;
+  return Response.json({ ok: true, ...(await tv2Overview(u.ownerId)) }, { headers: noStore });
+}
+
+async function handlePOST(request: Request) {
+  const u = await requireApiUser("integrations.write");
+  if (u instanceof Response) return u;
+  try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  const parsed = input.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
+  const x = parsed.data, owner = u.ownerId, by = String(u.id);
+  const res = await withTransaction((c) => {
+    switch (x.action) {
+      case "open_window": return openWindow(c, { owner, minutes: x.minutes, maxDevices: x.maxDevices, by });
+      case "close_window": return closeWindow(c, { owner });
+      case "identify": return requestIdentify(c, { owner, deviceId: x.deviceId, by });
+      case "confirm_match": return confirmMatch(c, { owner, deviceId: x.deviceId, by });
+      case "approve": return approve(c, { owner, deviceId: x.deviceId, screenId: x.screenId, replace: x.replace === true, by });
+      case "reject": return reject(c, { owner, deviceId: x.deviceId, by });
+      case "move": return move(c, { owner, deviceId: x.deviceId, screenId: x.screenId, by });
+      case "revoke": return revoke(c, { owner, deviceId: x.deviceId, by });
+    }
+  });
+  if (!res.ok) return Response.json(res, { status: 409, headers: noStore });
+  return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: noStore });
+}
+export const POST = audited("tv_device", handlePOST);

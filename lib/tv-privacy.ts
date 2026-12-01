@@ -11,6 +11,8 @@ import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom,
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
+import { deviceAllows, deviceCapabilities, sessionAccess } from "../scripts/tv2.mjs";
+import { commandAllowed } from "../scripts/tv2-core.mjs";
 
 type Job = Record<string, unknown> & { id: string | number; owner_id: string; booking_id: string | number; room_id: string | number; tv_screen_id: string | number; checkout_at_ms: string | number };
 
@@ -144,11 +146,36 @@ export type { AgentPrivacyTask };
 
 /** v206: the identity of a client using a screen token (records the installation as seen, and any mismatch). */
 export async function tvIdentity(ownerId: string, screenId: number, installId: unknown, binding: unknown, version: number | null, deviceKey: unknown = null): Promise<TvIdentity> {
+  // v207: a Corali TV 1.22 device authenticates every native request with its session (Authorization: CoraliTV2 …).
+  // It counts only while the device is ACTIVE on THIS screen with the binding the session was made for.
+  if (typeof installId === "string" && installId.startsWith(TV2_SESSION_PREFIX)) {
+    const a = await sessionAccess(db(), { owner: ownerId, session: installId.slice(TV2_SESSION_PREFIX.length) });
+    if (!a || a.screenId !== screenId) return { state: "MISMATCH", code: a ? "WRONG_ROOM" : "TV2_SESSION_INVALID", installId: null, binding: null, screenId: null, roomCode: null };
+    return { state: "VERIFIED", code: "", installId: `tv2:${a.deviceId}`, binding: a.binding, screenId: a.screenId, roomCode: a.roomCode };
+  }
   return checkIdentity(db(), { owner: ownerId, screenId, installId, binding, version, deviceKey });
 }
+const TV2_SESSION_PREFIX = "tv2session:";
+const isTv2 = (identity: TvIdentity | null) => Boolean(identity?.installId?.startsWith("tv2:"));
+/** v207: may this v207 device run the command / the clearing now (fail-closed per verified capability)? */
+export async function tv2Allows(ownerId: string, identity: TvIdentity | null, what: string): Promise<boolean> {
+  if (!isTv2(identity)) return true;
+  return deviceAllows(db(), ownerId, identity!.installId!.slice(4), what);
+}
+export const identityIsTv2 = isTv2;
+/** v207: for a 1.22 device, the commands it may receive now (null: not a v207 device — v206 rules apply). */
+export async function tv2CommandGate(ownerId: string, identity: TvIdentity | null): Promise<((command: string) => boolean) | null> {
+  if (!isTv2(identity)) return null;
+  const d = (await db().query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE'`, [ownerId, identity!.installId!.slice(4)])).rows[0];
+  if (!d) return () => false;
+  const eff = await deviceCapabilities(db(), ownerId, d);
+  return (command: string) => commandAllowed(command, eff);
+}
 
-/** v206: the installation id and device key the app sends in request headers (never in a URL). */
+/** v206: the installation id and device key the app sends in request headers (never in a URL). v207: or a session. */
 export function deviceHeaders(request: Request): { installId: string | null; deviceKey: string | null } {
+  const auth = /^CoraliTV2 ([0-9a-f]{64})$/.exec(request.headers.get("authorization") ?? "");
+  if (auth) return { installId: `${TV2_SESSION_PREFIX}${auth[1]}`, deviceKey: null };
   return { installId: request.headers.get("x-corali-install"), deviceKey: request.headers.get("x-corali-device-key") };
 }
 
@@ -167,6 +194,8 @@ export async function tvLegacySeen(access: TvAccess) {
 
 /** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */
 export async function agentPrivacyClaim(ownerId: string, roomId: number, version: number | null, identity: TvIdentity | null = null): Promise<AgentPrivacyTask | null> {
+  // v207: a 1.22 device clears only with privacy_cleanup SUPPORTED & VERIFIED for its model + firmware (else NEEDS STAFF).
+  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return null;
   const client = await db().connect();
   try { return await claimAgentJob(client, { owner: ownerId, roomId, version, identity }); } finally { client.release(); }
 }
@@ -178,6 +207,7 @@ export async function agentPrivacyLeaseHeld(ownerId: string, roomId: number, dat
 }
 
 export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string }> {
+  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return { allowed: false, error: "CAPABILITY_NOT_VERIFIED" };
   const client = await db().connect();
   try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }
 }

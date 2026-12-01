@@ -1,0 +1,37 @@
+import { z } from "zod";
+import { audited } from "@/lib/audit";
+import { requireApiUser } from "@/lib/auth";
+import { withTransaction } from "@/lib/db";
+import { assertTrustedOrigin } from "@/lib/security/origin";
+import { tv2Overview } from "@/lib/tv2-admin";
+import { approveEvidence, createProfile, recordEvidence, revokeCapability } from "../../../../scripts/tv2.mjs";
+
+const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
+const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("create_profile"), manufacturer: z.string().min(1).max(60), model: z.string().min(1).max(80), label: z.string().max(120).optional(), limits: z.object({ volume: z.object({ min: z.number().int().min(0).max(100), max: z.number().int().min(0).max(100), defaultOn: z.number().int().min(0).max(100) }).optional() }).optional() }),
+  // a controlled test on a real TV of this model + firmware (PASS counts only after a SECOND admin approves it)
+  z.object({ action: z.literal("record_evidence"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, result: z.enum(["PASS", "FAIL"]), method: z.string().min(3).max(80), evidence: z.record(z.string(), z.unknown()).optional(), deviceId: z.string().regex(/^[a-z2-7]{20}$/).optional() }),
+  z.object({ action: z.literal("approve_evidence"), id: z.number().int().positive() }),
+  z.object({ action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
+]);
+
+/** v207: TV model profiles and their per-firmware capability evidence (fail-closed). */
+async function handlePOST(request: Request) {
+  const u = await requireApiUser("integrations.write");
+  if (u instanceof Response) return u;
+  try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  const parsed = input.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
+  const x = parsed.data, owner = u.ownerId, by = String(u.id);
+  const res = await withTransaction((c) => {
+    switch (x.action) {
+      case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
+      case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
+      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by });
+      case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
+    }
+  });
+  if (!res.ok) return Response.json(res, { status: 409, headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
+}
+export const POST = audited("tv_profile", handlePOST);
