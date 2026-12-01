@@ -24,6 +24,10 @@ final class Tv2Client {
     static final String COOKIE = "corali_tv2";
     private Tv2Client() {}
 
+    /** Server clock − TV clock (from the challenge answer's Date header): a TV with a wrong clock still signs valid times. */
+    private static volatile long clockOffset = 0;
+    static long now() { return System.currentTimeMillis() + clockOffset; }
+
     static final class Answer { int status; JSONObject body; Answer(int s, JSONObject b) { status = s; body = b; } String error() { return body.optString("error"); } boolean ok() { return body.optBoolean("ok"); } }
 
     private static Answer call(String method, String url, String json, String authorizeInstall, String authorizeKey) throws Exception {
@@ -41,6 +45,8 @@ final class Tv2Client {
                 out.close();
             }
             int code = http.getResponseCode();
+            long date = http.getDate();
+            if (date > 0 && "GET".equals(method)) clockOffset = date - System.currentTimeMillis();
             InputStream in = code >= 400 ? http.getErrorStream() : http.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             if (in != null) { byte[] chunk = new byte[2048]; for (int n; (n = in.read(chunk)) > 0 && buf.size() < 65536; ) buf.write(chunk, 0, n); }
@@ -91,13 +97,14 @@ final class Tv2Client {
         JSONObject ch = challenge(server, pre, "register");
         if (ch == null) return "NO_CHALLENGE";
         String nonce = ch.getString("nonce"), owner = ch.getString("owner");
-        Tv2Identity.create(nonce.getBytes("UTF-8"));
+        Tv2Identity.create(prefs.tv2NoAttestation() ? null : nonce.getBytes("UTF-8"));
         String spki = Tv2Identity.spki(), id = Tv2Identity.deviceId(spki);
-        org.json.JSONArray chain = Tv2Identity.attestationChain();
+        org.json.JSONArray chain = prefs.tv2NoAttestation() ? new org.json.JSONArray() : Tv2Identity.attestationChain();
         String payload = new JSONObject().put("spki", spki).put("device", device(c)).put("caps", caps(c)).put("attestation", chain.length() > 0 ? chain : JSONObject.NULL).toString();
-        long ts = System.currentTimeMillis();
+        long ts = now();
         String sig = Tv2Identity.sign(Tv2Identity.message(owner, server, id, "register", nonce, ts, payload));
         Answer a = call("POST", server + "/api/public/tv2/register", new JSONObject().put("payload", payload).put("challengeId", pre).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), null, null);
+        if ("ATTESTATION_INVALID".equals(a.error())) prefs.setTv2NoAttestation(true);
         if (!a.ok()) return a.error().isEmpty() ? "HTTP_" + a.status : a.error();
         prefs.setTv2(id, owner);
         return "";
@@ -108,7 +115,7 @@ final class Tv2Client {
         JSONObject ch = challenge(server, id, purpose);
         if (ch == null) return new Answer(0, new JSONObject().put("ok", false).put("error", "NO_CHALLENGE"));
         String nonce = ch.getString("nonce");
-        long ts = System.currentTimeMillis();
+        long ts = now();
         String sig = Tv2Identity.sign(Tv2Identity.message(prefs.tv2Owner(), server, id, purpose, nonce, ts, payload));
         JSONObject body = new JSONObject().put("deviceId", id).put("nonce", nonce).put("ts", ts).put("sig", sig);
         if (payload != null) body.put("payload", payload);
@@ -121,7 +128,7 @@ final class Tv2Client {
      */
     static String session(Context c, Prefs prefs) throws Exception {
         Answer a = signed(c, prefs, "/api/public/tv2/session", "session", null);
-        if (!a.ok()) return "PENDING".equals(a.error()) ? (a.body.optBoolean("identify") ? "IDENTIFY" : "PENDING") : a.error();
+        if (!a.ok()) return "PENDING".equals(a.error()) ? (a.body.optBoolean("identify") ? "IDENTIFY:" + a.body.optString("identifyNonce") : "PENDING") : a.error();
         String session = a.body.getString("session");
         if (!session.matches("[0-9a-f]{64}")) return "INVALID";
         long until = a.body.getLong("expiresAt");
@@ -142,7 +149,14 @@ final class Tv2Client {
     /** Model / firmware / capability report (the PMS drops capabilities at once on a relevant change). */
     static boolean report(Context c, Prefs prefs) throws Exception {
         String payload = new JSONObject().put("device", device(c)).put("caps", caps(c)).toString();
-        return signed(c, prefs, "/api/public/tv2/report", "report", payload).ok();
+        boolean ok = signed(c, prefs, "/api/public/tv2/report", "report", payload).ok();
+        if (ok) prefs.setTv2ReportedHash(reportHash(c));
+        return ok;
+    }
+    /** What a report says (firmware, model, capabilities, permissions) — compared to report a change at once. */
+    static String reportHash(Context c) throws Exception {
+        byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest((device(c).toString() + caps(c).toString()).getBytes("UTF-8"));
+        return android.util.Base64.encodeToString(h, android.util.Base64.NO_WRAP);
     }
 
     /**
@@ -151,16 +165,34 @@ final class Tv2Client {
      */
     static String upgrade(Context c, Prefs prefs) throws Exception {
         String server = prefs.server();
+        // An earlier upgrade whose answer was lost: the key is the one the PMS may already have bound — ask first.
+        String pending = prefs.tv2Pending();
+        if (!pending.isEmpty() && Tv2Identity.exists() && Tv2Identity.deviceId(Tv2Identity.spki()).equals(pending)) {
+            prefs.setTv2(pending, prefs.tv2PendingOwner());
+            String s = session(c, prefs);
+            if (s.isEmpty() || s.startsWith("IDENTIFY") || "PENDING".equals(s)) { prefs.setTv2Pending("", ""); return ""; }
+            prefs.setTv2("", "");
+            if (!"NOT_FOUND".equals(s) && !"NO_CHALLENGE".equals(s)) return s;
+            prefs.setTv2Pending("", "");
+        }
         Tv2Identity.create(null);
         String spki = Tv2Identity.spki(), id = Tv2Identity.deviceId(spki);
         JSONObject ch = challenge(server, id, "upgrade");
         if (ch == null) return "NO_CHALLENGE";
         String nonce = ch.getString("nonce"), owner = ch.getString("owner");
         String payload = new JSONObject().put("installId", prefs.installId()).put("spki", spki).put("device", device(c)).put("caps", caps(c)).toString();
-        long ts = System.currentTimeMillis();
+        long ts = now();
         String sig = Tv2Identity.sign(Tv2Identity.message(owner, server, id, "upgrade", nonce, ts, payload));
+        prefs.setTv2Pending(id, owner);
         Answer a = call("POST", server + "/api/public/tv2/upgrade", new JSONObject().put("payload", payload).put("nonce", nonce).put("ts", ts).put("sig", sig).toString(), prefs.installId(), prefs.deviceKey());
-        if (!a.ok()) return a.error().isEmpty() ? "HTTP_" + a.status : a.error();
+        if (!a.ok()) {
+            String e = a.error().isEmpty() ? "HTTP_" + a.status : a.error();
+            // refused for sure: nothing was bound, so the pending id is dropped (a lost answer keeps it for the retry)
+            if (a.status >= 400 && a.status < 500) prefs.setTv2Pending("", "");
+            if ("OLD_IDENTITY_INVALID".equals(e)) prefs.setTv2UpgradeFailed(true);
+            return e;
+        }
+        prefs.setTv2Pending("", "");
         prefs.setTv2(id, owner);
         return "";
     }

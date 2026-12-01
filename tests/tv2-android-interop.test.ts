@@ -22,6 +22,6 @@ test("v207 interop: Java Tv2Identity ≡ scripts/tv2-core.mjs", { skip: !jar || 
     const msg = signedMessage({ owner: "hotel-corali", origin: "https://booking.example", deviceId: r.deviceId, purpose: "report", nonce: "n".repeat(43), ts: 1764590000000, body: r.payload });
     assert.equal(r.message, msg);
     assert.equal(verifySignature(parseSpki(r.spki), msg, r.sig), true);
-    assert.deepEqual(r.fp.map(([s, c]: number[]) => ({ shape: SHAPES[s], colour: COLOURS[c].key })), fingerprint(r.spki));
+    assert.deepEqual(r.fp.map(([s, c]: number[]) => ({ shape: SHAPES[s], colour: COLOURS[c].key })), fingerprint(r.spki, "Nonce_123"));
   } finally { rmSync(out, { recursive: true, force: true }); }
 });

@@ -79,7 +79,7 @@ final class PrivacyAgent {
             long at = System.currentTimeMillis();
             JSONObject b = new JSONObject().put("at", at).put("packages", new JSONArray(pk)).put("accounts", new JSONArray(acc))
                     .put("users", new JSONArray(u)).put("bluetooth", new JSONArray(bt))
-                    .put("installId", prefs.installId()).put("bindingVersion", prefs.bindingVersion()).put("screenId", prefs.screenId()).put("room", prefs.room())
+                    .put("installId", prefs.identityId()).put("bindingVersion", prefs.bindingVersion()).put("screenId", prefs.screenId()).put("room", prefs.room())
                     .put("protectedApps", new JSONArray(protectedApps(PrivacyParse.packages(all.detail))));
             if (lock != null) b.put("lock", lock);
             if (net != null) b.put("network", net);
@@ -120,7 +120,7 @@ final class PrivacyAgent {
         String lease = task.getString("leaseToken");
         Prefs prefs = new Prefs(c);
         File dir = c.getFilesDir();
-        String iid = prefs.installId();
+        String iid = prefs.identityId();
         long binding = prefs.bindingVersion();
         JSONObject report = new JSONObject().put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding);
         BootLog.add(c, "privacy job " + id + ": start");

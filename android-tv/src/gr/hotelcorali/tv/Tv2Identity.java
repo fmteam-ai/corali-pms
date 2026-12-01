@@ -40,6 +40,14 @@ final class Tv2Identity {
      * attestation certificate proves THIS request (null: no attestation, e.g. the 1.21 → 1.22 upgrade).
      */
     static void create(byte[] attestationChallenge) throws Exception {
+        // Some TV chips cannot attest: a key without attestation is created instead (attestation grants nothing).
+        if (attestationChallenge != null) {
+            try { createKey(attestationChallenge); return; } catch (Exception attestationFailed) { /* below, without */ }
+        }
+        createKey(null);
+    }
+
+    private static void createKey(byte[] attestationChallenge) throws Exception {
         KeyStore ks = KeyStore.getInstance(STORE);
         ks.load(null);
         if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
@@ -129,12 +137,13 @@ final class Tv2Identity {
     /** The visual fingerprint (same rule as the PMS): 4 × (shape, colour) from SHA-256("corali-tv2-visual:" + SPKI). */
     static final String[] SHAPES = {"●", "■", "▲", "★", "◆", "♥", "✚", "☀", "☾", "♣", "♠", "⬟", "⬢", "✿", "⚑", "⌂"};
     static final int[] COLOURS = {0xffd62828, 0xff1d4ed8, 0xff15803d, 0xffeab308, 0xff7e22ce, 0xffea580c, 0xfff8fafc, 0xff06b6d4};
-    static int[][] fingerprint(String spkiB64) throws Exception {
+    static int[][] fingerprint(String spkiB64, String identifyNonce) throws Exception {
+        // 6 × (shape, colour) from SHA-256("corali-tv2-visual:" + the PMS's nonce of this identify request + ":" + SPKI)
         MessageDigest md = MessageDigest.getInstance("SHA-256");
-        md.update("corali-tv2-visual:".getBytes(StandardCharsets.UTF_8));
+        md.update(("corali-tv2-visual:" + identifyNonce + ":").getBytes(StandardCharsets.UTF_8));
         byte[] h = md.digest(Base64.decode(spkiB64, Base64.NO_WRAP));
-        int[][] out = new int[4][2];
-        for (int i = 0; i < 4; i++) { out[i][0] = (h[i] & 0xff) % 16; out[i][1] = (h[i + 4] & 0xff) % 8; }
+        int[][] out = new int[6][2];
+        for (int i = 0; i < 6; i++) { out[i][0] = (h[i] & 0xff) % 16; out[i][1] = (h[i + 8] & 0xff) % 8; }
         return out;
     }
 }

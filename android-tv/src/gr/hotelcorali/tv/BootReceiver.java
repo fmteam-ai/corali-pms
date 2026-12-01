@@ -18,7 +18,16 @@ public class BootReceiver extends BroadcastReceiver {
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         BootLog.add(context, "RECEIVER " + action.replace("android.intent.action.", "") + " · room=" + (prefs.configured() ? prefs.room() : "-")
                 + " · overlay=" + (Prefs.canAutoStart(context) ? "yes" : "NO") + " · screen=" + (pm != null && pm.isInteractive() ? "on" : "off"));
-        if (!prefs.configured()) { BootLog.add(context, "not set up → nothing to show"); return; }
+        if (!prefs.configured()) {
+            // 1.22 (zero-touch): an unregistered TV opens the app at start-up — logo only — and registers itself
+            // while staff have an install window open in the PMS.
+            BootLog.add(context, "not set up → zero-touch registration");
+            if (Prefs.canAutoStart(context)) {
+                Intent i = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { context.startActivity(i); } catch (RuntimeException e) { BootLog.add(context, "start failed: " + e.getClass().getSimpleName()); }
+            }
+            return;
+        }
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             WakeService.start(context);
             return;

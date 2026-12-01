@@ -910,9 +910,52 @@ try {
     must((await fetch(`${B}/api/public/tv/${token}`, { headers: { Cookie: `corali_tv2=${s1.body.session}` } })).status === 401, "σελίδα μετά την ανάκληση");
     const ur2 = await (await fetch(`${B}/api/public/tv/${token}/urgent?s=1&v=23`, { headers: { Authorization: `CoraliTV2 ${s1.body.session}` } })).json();
     must(ur2.identity?.state === "MISMATCH" && ur2.command === null, `native μετά την ανάκληση: ${JSON.stringify(ur2.identity)}`);
+    // 9. real PostgreSQL concurrency (requirement 5)
+    await tx((c) => T2.openWindow(c, { owner, minutes: 30, maxDevices: 2, by: "qa" }));
+    const same = mkTv();
+    const sameRes = await Promise.all([0, 1, 2, 3].map(() => register(same)));
+    must(sameRes.every((x) => x.body.ok && x.body.status === "PENDING") && Number((await q(`SELECT count(*)::int AS n FROM tv_devices WHERE device_id=$1`, [same.id])).rows[0].n) === 1, `ίδιο κλειδί ταυτόχρονα: ${JSON.stringify(sameRes.map((x) => x.body.error ?? x.body.status))}`);
+    const others = [mkTv(), mkTv(), mkTv()];
+    const raceRes = await Promise.all(others.map((t) => register(t)));
+    must(raceRes.filter((x) => x.body.ok).length === 1 && raceRes.filter((x) => x.body.error === "INSTALL_WINDOW_FULL").length === 2, `αγώνας για το παράθυρο (1 θέση): ${JSON.stringify(raceRes.map((x) => x.body.error ?? x.body.status))}`);
+    // replay of one signed session request in parallel → exactly one accepted
+    const one = await (async () => { const ch = await challenge(same.id, "session"); const ts = Date.now(); return { deviceId: same.id, nonce: ch.nonce, ts, sig: sigOf(same, ch.owner, same.id, "session", ch.nonce, ts, null) }; })();
+    const par = await Promise.all([0, 1, 2, 3].map(() => j(`${B}/api/public/tv2/session`, one).then((r) => r.status)));
+    must(par.filter((x) => x === 403).length === 1 && par.filter((x) => x === 401).length === 3, `παράλληλο replay: ${par}`);
+    // two approvals of two devices for one room in parallel (separate connections) → exactly one
+    const r2 = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA24B','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
+    const s2 = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active) VALUES($1,$2,$3,$4,1) RETURNING id`, [owner, r2, `qa24b${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, ""), Date.now()])).rows[0].id);
+    const pendingIds = [same.id, others[raceRes.findIndex((x) => x.body.ok)].id];
+    for (const id of pendingIds) {
+      const t = id === same.id ? same : others[raceRes.findIndex((x) => x.body.ok)];
+      await tx((c) => T2.requestIdentify(c, { owner, deviceId: id, by: "qa" }));
+      await signedPost(t, "/api/public/tv2/identify-ack", "identify-ack");
+      await tx((c) => T2.confirmMatch(c, { owner, deviceId: id, by: "qa" }));
+    }
+    const apr = await Promise.all(pendingIds.map((id) => tx((c) => T2.approve(c, { owner, deviceId: id, screenId: s2, by: "qa" })).catch((e) => ({ ok: false, error: String(e?.code ?? e) }))));
+    must(apr.filter((x) => x.ok).length === 1 && Number((await q(`SELECT count(*)::int AS n FROM tv_devices WHERE status='ACTIVE' AND tv_screen_id=$1`, [s2])).rows[0].n) === 1, `δύο εγκρίσεις για ένα δωμάτιο: ${JSON.stringify(apr)}`);
+    // many TVs behind ONE hotel address: 80 PENDING polls do not lock out an ACTIVE TV
+    const won = String((await q(`SELECT device_id FROM tv_devices WHERE status='ACTIVE' AND tv_screen_id=$1`, [s2])).rows[0].device_id);
+    const cand = [same, others[raceRes.findIndex((x) => x.body.ok)]];
+    const activeTv = cand.find((t) => t.id === won), pend = cand.find((t) => t.id !== won);
+    for (let i = 0; i < 80; i++) await signedPost(pend, "/api/public/tv2/session", "session");
+    const after = await signedPost(activeTv, "/api/public/tv2/session", "session");
+    must(after.status === 200, `ενεργή TV μετά από 80 αιτήματα αναμονής από την ίδια IP: ${after.status} ${JSON.stringify(after.body).slice(0, 80)}`);
+    // concurrent 1.21 → 1.22 upgrades of one installation → exactly one
+    const r3 = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'QA24C','qa-tv',2,1,10000,'clean') RETURNING id`, [owner])).rows[0].id);
+    const s3 = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id,binding_version) VALUES($1,$2,$3,$4,1,$5,1) RETURNING id`, [owner, r3, `qa24c${rnd(16)}`.replace(/[^A-Za-z0-9_-]/g, ""), Date.now(), "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d"])).rows[0].id);
+    const oldKey = "c3".repeat(32);
+    await q(`INSERT INTO tv_installations(owner_id,install_id,tv_screen_id,room_id,status,binding_version,first_seen_at,last_seen_at,device_key_hash) VALUES($1,$2,$3,$4,'APPROVED',1,1,1,$5)`, [owner, "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", s3, r3, (await import("node:crypto")).createHash("sha256").update(`corali-tv-device:${oldKey}`).digest("hex")]);
+    const ups = await Promise.all([mkTv(), mkTv(), mkTv()].map(async (t) => {
+      const ch = await challenge(t.id, "upgrade"); const ts = Date.now();
+      const payload = JSON.stringify({ installId: "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", spki: t.spki, device, caps });
+      const r = await j(`${B}/api/public/tv2/upgrade`, { payload, nonce: ch.nonce, ts, sig: sigOf(t, ch.owner, t.id, "upgrade", ch.nonce, ts, payload) }, { "X-Corali-Install": "5d1e7b3f-9c2a-4f8b-a6d0-1e3f5a7b9c2d", "X-Corali-Device-Key": oldKey });
+      return (await r.json());
+    }));
+    must(ups.filter((x) => x.ok).length === 1 && Number((await q(`SELECT count(*)::int AS n FROM tv_devices WHERE status='ACTIVE' AND tv_screen_id=$1`, [s3])).rows[0].n) === 1, `ταυτόχρονες αναβαθμίσεις 1.21: ${JSON.stringify(ups.map((x) => x.error ?? "OK"))}`);
     await tx((c) => T2.closeWindow(c, { owner }));
     await q(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE reference='QA24-STAY' AND owner_id=$1`, [owner, Date.now()]);
-    return "χωρίς παράθυρο → 403 · πλαστή υπογραφή / replay → απόρριψη · αναμονή χωρίς στοιχεία · χωρίς συσχέτιση δεν εγκρίνεται · αναγνώριση + ack + «Ταιριάζει» → καταχώριση · σελίδα (cookie) και native (Authorization) → OK · αντιγραμμένος σύνδεσμος → 401 · εντολή χωρίς επαληθευμένη δυνατότητα → FAILED · αλλαγή firmware καταγράφεται · ανάκληση → 401 / MISMATCH";
+    return "χωρίς παράθυρο → 403 · πλαστή υπογραφή / replay → απόρριψη · αναμονή χωρίς στοιχεία · χωρίς συσχέτιση δεν εγκρίνεται · αναγνώριση + ack + «Ταιριάζει» → καταχώριση · σελίδα (cookie) και native (Authorization) → OK · αντιγραμμένος σύνδεσμος → 401 · εντολή χωρίς επαληθευμένη δυνατότητα → FAILED · αλλαγή firmware καταγράφεται · ανάκληση → 401 / MISMATCH · ταυτόχρονα (πραγματική PostgreSQL): ίδιο κλειδί → 1 εγγραφή, παράθυρο 1 θέσης → 1, παράλληλο replay → 1, δύο εγκρίσεις ενός δωματίου → 1, αναβαθμίσεις 1.21 → 1 · 80 αιτήματα αναμονής από την ίδια IP δεν μπλοκάρουν ενεργή TV";
   });
 
   await flow("F20", "Corali Sentinel (μόνο ανάγνωση) + Fly.io watchdog: συμβάν με αποδεικτικά και αναφορά, επιβεβαιωμένη αποκατάσταση, υπογεγραμμένο heartbeat, ειδοποίηση σε διακοπή", async () => {

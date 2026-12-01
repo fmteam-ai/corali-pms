@@ -699,6 +699,9 @@ public class WakeService extends Service {
         }
         // A new binding (approval / reassignment) invalidates the page's device session: get a new one now.
         if (own && binding != prefs.bindingVersion()) prefs.setSessionUntil(0);
+        // 1.22: the PMS does not accept this TV's session for this room (moved / replaced / revoked): renew now —
+        // the renewal answers the new room, or that the device is closed (then it registers again).
+        if (!prefs.tv2DeviceId().isEmpty() && !own) { prefs.setTv2Session("", 0); return; }
         prefs.setBinding(own ? binding : -1, screen, state);
     }
 

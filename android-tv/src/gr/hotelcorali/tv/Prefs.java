@@ -101,6 +101,26 @@ final class Prefs {
     String tv2Session() { return p.getString("tv2_session", ""); }
     long tv2SessionUntil() { return p.getLong("tv2_session_until", 0); }
     void setTv2Session(String session, long until) { p.edit().putString("tv2_session", session).putLong("tv2_session_until", until).commit(); }
+    /** The identity this TV runs clearing / baselines under: "tv2:<deviceId>" once registered (1.22), else the 1.21 id. */
+    String identityId() { return tv2DeviceId().isEmpty() ? installId() : "tv2:" + tv2DeviceId(); }
+    /** 1.22: an upgrade whose answer may have been lost (the new key's id), so a retry tries the session first. */
+    String tv2Pending() { return p.getString("tv2_pending", ""); }
+    String tv2PendingOwner() { return p.getString("tv2_pending_owner", ""); }
+    void setTv2Pending(String id, String owner) { p.edit().putString("tv2_pending", id).putString("tv2_pending_owner", owner).commit(); }
+    /** 1.22: the 1.21 identity cannot be upgraded (not approved / released): register as a new TV instead. */
+    boolean tv2UpgradeFailed() { return p.getBoolean("tv2_upgrade_failed", false); }
+    void setTv2UpgradeFailed(boolean v) { p.edit().putBoolean("tv2_upgrade_failed", v).commit(); }
+    /** 1.22: send no attestation (the TV's attestation failed or the PMS refused it — attestation grants nothing anyway). */
+    boolean tv2NoAttestation() { return p.getBoolean("tv2_no_attestation", false); }
+    void setTv2NoAttestation(boolean v) { p.edit().putBoolean("tv2_no_attestation", v).commit(); }
+    /** 1.22: what was last reported (hash of model / firmware / capabilities) — a change is reported at once. */
+    String tv2ReportedHash() { return p.getString("tv2_reported_hash", ""); }
+    void setTv2ReportedHash(String h) { p.edit().putString("tv2_reported_hash", h).apply(); }
+    /** 1.22: the device was revoked / replaced / is unknown — forget the room and register again (install window). */
+    void clearTv2() {
+        p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
+                .remove("tv2_pending").remove("tv2_pending_owner").putString(LinkHistory.URL, "").putLong("binding_version", -1).putString("identity_state", "").commit();
+    }
     long tv2ReportedAt() { return p.getLong("tv2_reported_at", 0); }
     void setTv2ReportedAt(long t) { p.edit().putLong("tv2_reported_at", t).apply(); }
     /** 1.21: until when the welcome page's device session (HttpOnly cookie in the WebView) is valid. */

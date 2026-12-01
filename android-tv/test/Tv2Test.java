@@ -23,7 +23,7 @@ public class Tv2Test {
         s.initSign(kp.getPrivate());
         s.update(msg.getBytes("UTF-8"));
         String sig = java.util.Base64.getEncoder().encodeToString(s.sign());
-        int[][] fp = Tv2Identity.fingerprint(spki);
+        int[][] fp = Tv2Identity.fingerprint(spki, "Nonce_123");
         StringBuilder f = new StringBuilder("[");
         for (int i = 0; i < fp.length; i++) f.append(i == 0 ? "" : ",").append("[").append(fp[i][0]).append(",").append(fp[i][1]).append("]");
         f.append("]");

@@ -79,13 +79,17 @@ public class MainActivity extends Activity {
 
     private TextView fingerprint;
     private final Tv2Bootstrap.Ui tv2Ui = new Tv2Bootstrap.Ui() {
-        @Override public void showFingerprint(final int[][] fp) {
+        @Override public boolean showFingerprint(final int[][] fp) {
+            if (!visible) return false; // shown (and acknowledged) only while the screen is in front
             runOnUiThread(new Runnable() { @Override public void run() { showFingerprintNow(fp); } });
+            return true;
         }
         @Override public void ready() {
             runOnUiThread(new Runnable() { @Override public void run() { recreate(); } });
         }
     };
+
+    private final Runnable hideFingerprint = new Runnable() { @Override public void run() { fingerprint.setVisibility(View.GONE); } };
 
     /** Logo only (the welcome page is not loaded until the TV has a room). */
     private void showWaiting() {
@@ -103,7 +107,8 @@ public class MainActivity extends Activity {
         }
         fingerprint.setText(sb);
         fingerprint.setVisibility(View.VISIBLE);
-        fingerprint.postDelayed(new Runnable() { @Override public void run() { fingerprint.setVisibility(View.GONE); } }, 60_000);
+        fingerprint.removeCallbacks(hideFingerprint);
+        fingerprint.postDelayed(hideFingerprint, 60_000);
     }
 
     @Override
@@ -222,11 +227,13 @@ public class MainActivity extends Activity {
             // 1.22 (zero-touch): no set-up screen and nothing to type — the TV registers itself while staff have an
             // install window open in the PMS and shows only the hotel logo until it is registered to a room.
             showWaiting();
-            Tv2Bootstrap.start(getApplicationContext(), tv2Ui);
+            Tv2Bootstrap.setUi(tv2Ui);
+            Tv2Bootstrap.start(getApplicationContext());
             return;
         }
+        Tv2Bootstrap.setUi(tv2Ui);
         // 1.22: a verified 1.21 installation moves to its Keystore key once (same room, no staff action).
-        if (prefs.tv2DeviceId().isEmpty() && prefs.bindingVersion() >= 1) Tv2Bootstrap.start(getApplicationContext(), tv2Ui);
+        if (prefs.tv2DeviceId().isEmpty() && prefs.bindingVersion() >= 1 && !prefs.tv2UpgradeFailed()) Tv2Bootstrap.start(getApplicationContext());
         WakeService.start(this);
         web.onResume();
         // 1.21: the page's device session (after a reboot / restart / new binding); the page loads again once it is set.
@@ -256,6 +263,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         visible = false;
+        Tv2Bootstrap.setUi(null);
         web.onPause();
         handler.removeCallbacks(retry);
         super.onPause();
