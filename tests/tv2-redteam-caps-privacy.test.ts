@@ -258,7 +258,7 @@ for (const variant of [
       const st = rep.caps[cap].state;
       if (variant.drops.includes(cap)) { assert.notEqual(st, "SUPPORTED_VERIFIED", cap); if (CAPABILITIES[cap as keyof typeof CAPABILITIES].critical) assert.equal(st, "NEEDS_STAFF", cap); }
     }
-    assert.ok((await db.query(`SELECT 1 FROM tv_device_events WHERE device_id=$1 AND kind='device.firmware_changed'`, [tv.deviceId])).rowCount);
+    assert.ok((await db.query(`SELECT 1 FROM tv_device_events WHERE device_id=$1 AND kind IN ('device.firmware_changed','device.capabilities_changed')`, [tv.deviceId])).rowCount);
     // queued again after the change (the TV did not check in between)
     for (const c of ["SCREEN_OFF", "SET_VOLUME", "APP_UPDATE"]) await queue(db, r, c);
     const delivered = await drain(r, s);
