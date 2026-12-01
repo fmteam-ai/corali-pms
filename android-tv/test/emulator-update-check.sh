@@ -117,24 +117,6 @@ t6="$(stream_text "$IN/corali-tv-TEST-SIGNED.apk")"
 stream "$IN/v27.apk" > "$OUT/t7.txt" 2>&1; sleep 10
 [[ "$(ver)" == 27 ]] && ok "T7 next streamed update: 26 → 27" || bad "T7: version $(ver) · $(cat "$OUT/t7.txt")"
 
-# T8 — the shipped app code over the in-device TCP adbd (when the emulator offers one)
-if adb shell "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null" | tr -d '\r' | awk '$4=="0A"{print $2}' | grep -qi ':15B3$'; then
-  adb push "$IN/v27.apk" "$D/v27.apk" >/dev/null 2>&1
-  adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode key >/dev/null 2>&1; sleep 4
-  adb pull "$D/adbkey.pub" "$OUT/probe-adbkey.pub" >/dev/null 2>&1
-  if [[ $has_root == 1 && -s "$OUT/probe-adbkey.pub" ]] && root_on; then
-    adb push "$OUT/probe-adbkey.pub" /data/local/tmp/k.pub >/dev/null && adb shell "cat /data/local/tmp/k.pub >> /data/misc/adb/adb_keys; rm /data/local/tmp/k.pub"
-    root_off
-  fi
-  adb logcat -c
-  adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode install --es file v27.apk >/dev/null 2>&1
-  for i in $(seq 1 60); do l="$(adb logcat -d -s CoraliStream:I | grep -m1 RESULT)"; [[ -n "$l" ]] && break; sleep 2; done
-  echo "      app code: ${l#*CoraliStream: }" | tee -a "$R"
-  [[ "$l" == *" PASS null :: Success"* ]] && ok "T8 shipped SelfAdbProbe.installStream over the TV-style TCP adbd: Success" || bad "T8 shipped code: ${l:-no result}"
-else
-  info "T8 the emulator serves adbd over the QEMU pipe only (no in-device TCP 5555): the app's own TCP leg is covered by the fake-adbd JVM tests; on the TV 113 the same leg already runs the Settings lock and privacy commands"
-fi
-
 # after everything: nothing else changed
 snapshot after
 # the running app rewrites its own preferences (boot log, last check) → app data: every file still there + the marker
@@ -150,6 +132,43 @@ for f in package.txt users.txt packages.txt accounts.txt settings-global.txt set
 done
 [[ -f "$OUT/snap-after/marker.txt" ]] && { [[ -s "$OUT/snap-after/marker.txt" ]] && ok "app data kept: the marker in the app's private storage is byte-identical" || bad "marker file missing after the updates"; }
 [[ -f "$OUT/snap-after/keystore.txt" ]] && info "Keystore entries of the app uid: $(wc -l < "$OUT/snap-after/keystore.txt") (same before and after: see diff above)"
+
+# T8 — the SHIPPED app code (StreamProbeActivity → SelfAdbProbe.installStream) over the device's own TCP adbd, as on a
+# TV. Run last: «adb tcpip» restarts adbd. The emulator normally serves adbd over the QEMU pipe; when it then also
+# listens on 127.0.0.1:5555 the probe's key is accepted through the real «Allow debugging?» dialog (uiautomator).
+tap_text() { # tap the centre of the first UI node whose text matches $1
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  local b; b="$(adb shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -iE "text=\"($1)\"" | head -1 | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
+  [[ -n "$b" ]] || return 1
+  set -- $b; adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); return 0
+}
+adb tcpip 5555 >/dev/null 2>&1; sleep 6
+timeout 90 adb wait-for-device || info "T8 adb reconnect after tcpip took long"
+if adb shell "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null" | tr -d '\r' | awk '$4=="0A"{print $2}' | grep -qi ':15B3$'; then
+  ok "T8 the emulator's adbd listens on TCP 5555 (as on the TV)"
+  adb shell am force-stop $PR >/dev/null 2>&1
+  adb logcat -c
+  adb shell am start -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode trust >/dev/null 2>&1
+  accepted=0
+  for i in $(seq 1 25); do
+    sleep 2
+    if tap_text "Always allow from this computer|Always allow"; then sleep 1; tap_text "Allow|OK" && { accepted=1; break; }; fi
+    adb logcat -d -s CoraliStream:I | grep -q "RESULT trust" && break
+  done
+  sleep 3; tr8="$(adb logcat -d -s CoraliStream:I | grep -m1 'RESULT trust')"
+  echo "      trust: ${tr8#*CoraliStream: } (dialog accepted: $accepted)" | tee -a "$R"
+  # the shipped installStream re-installs the probe from its own APK through the real adbd
+  t0="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"
+  adb shell am force-stop $PR >/dev/null 2>&1; adb logcat -c; sleep 1
+  adb shell am start -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode self >/dev/null 2>&1
+  l=""; for i in $(seq 1 60); do sleep 2; l="$(adb logcat -d -s CoraliStream:I | grep -m1 'RESULT self')"; t1="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"; [[ -n "$l" || "$t1" != "$t0" ]] && break; done
+  sleep 3; t1="$(adb shell dumpsys package $PR | tr -d '\r' | sed -n 's/.*lastUpdateTime=//p' | head -1)"
+  echo "      app code: $(adb logcat -d -s CoraliStream:I | grep -m1 STREAMING | sed 's/.*CoraliStream: //') · ${l#*CoraliStream: } · probe lastUpdateTime $t0 → $t1" | tee -a "$R"
+  if [[ "$t1" != "$t0" && "$l" != *FAIL* && "$l" != *SELF_ADB* ]]; then ok "T8 the shipped SelfAdbProbe.installStream installed through the real adbd over TCP (Android replaced the package)"
+  else bad "T8 shipped code over the real adbd: ${l:-no result} (lastUpdateTime $t0 → $t1)"; fi
+else
+  info "T8 the emulator serves adbd over the QEMU pipe only, even after «adb tcpip» (no in-device TCP 5555): the app's own TCP leg is covered by the fake-adbd JVM tests (15 cases) and must be proven on the real TV (physical test)"
+fi
 if [[ -s "$OUT/ext-marker.txt" ]] && adb shell ls "$E/update-test-marker" >/dev/null 2>&1; then
   [[ "$(adb shell cat "$E/update-test-marker" | tr -d '\r')" == corali-marker ]] && ok "app storage kept: the marker in the app's external storage survived the updates" || bad "app storage marker changed"
 fi

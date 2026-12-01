@@ -140,6 +140,12 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
     }
     return { ...cmd, file: TV_APP_PILOT.file, sha256: TV_APP_PILOT.sha256 };
   }
+  // v207 review: only an update to exactly TV_APP_LATEST gets its file; any other target (an old pilot value after a
+  // bump) ends FAILED instead of being handed another build.
+  if (cmd.value !== TV_APP_LATEST.versionCode) {
+    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='UPDATE_TARGET_UNKNOWN',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
+    return null;
+  }
   return { ...cmd, file: TV_APP_LATEST.file, sha256: TV_APP_LATEST.sha256 };
 }
 
@@ -168,6 +174,8 @@ export async function saveSoundPolicy(ownerId: string, roomIds: number[], raw: u
 
 /** The app's report for a delivered command; applied once. */
 export async function agentReport(ownerId: string, roomId: number, id: number, report: { status?: string; interactive?: boolean; error?: string; volume?: number; muted?: boolean; fixed?: boolean; opened?: boolean; detail?: string; menuLock?: string; version?: number }): Promise<string | null> {
+  // v207 review: a report that arrives after the ack window is judged after expiry (UNVERIFIED / TIMEOUT), never EXECUTED
+  await expire(ownerId, roomId, Date.now());
   const r = (await db().query(`SELECT id,command,status,value,cap,created_at FROM tv_screen_commands WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [id, ownerId, roomId])).rows[0];
   if (!r) return null;
   let next = reportStatus({ status: String(r.status), command: String(r.command), value: num(r.value), cap: num(r.cap) }, report);

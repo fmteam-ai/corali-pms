@@ -44,6 +44,18 @@ public class UpdateTest {
     for (String st : new String[]{"TIMEOUT", "COMMAND_FAILED", "PROTOCOL_ERROR", "PORT_CLOSED", "AUTH_REJECTED", "TLS_REQUIRED"})
       check(("SELF_ADB_" + st).equals(UpdateOutcome.code(st, "Success")), "outcome: " + st + " is never a success, even with «Success» text");
     check("SELF_ADB_ERROR".equals(UpdateOutcome.code("bad status;", "")), "outcome: odd status → SELF_ADB_ERROR");
+    // review: a warning line before «Success» is still a success; «Successfully…» or «Success» + Failure is not
+    check(UpdateOutcome.code("PASS", "WARNING: linker: unused DT entry Success") == null, "outcome: warning line, then Success");
+    check(UpdateOutcome.code("PASS", "WARNING: x\nSuccess\n") == null, "outcome: warning line (newline), then Success");
+    check("INSTALL_FAILED".equals(UpdateOutcome.code("PASS", "Successfully faked")), "outcome: «Successfully…» is not Android's answer");
+    // review: the connection lost AFTER the last byte → wait for a restart, never FAILED at once, never success
+    check(UpdateOutcome.WAIT_FOR_RESTART.equals(UpdateOutcome.code("PROTOCOL_ERROR", SelfAdbProbe.NO_ANSWER_AFTER_STREAM + "IOException")), "outcome: lost after the last byte → wait for the restart");
+    check(UpdateOutcome.WAIT_FOR_RESTART.equals(UpdateOutcome.code("TIMEOUT", SelfAdbProbe.NO_ANSWER_AFTER_STREAM + "timeout Success")), "outcome: «Success» seen but no close → still wait (the restart decides)");
+    check("SELF_ADB_TIMEOUT".equals(UpdateOutcome.code("TIMEOUT", "STREAM_TIMEOUT sent=1/2")), "outcome: stalled before the last byte → failure");
+    // the restarted app: decided by the version Android reports for the installed app
+    check(UpdateOutcome.onStart(0, 26, 26) == null && UpdateOutcome.onStart(-1, 26, 26) == null, "onStart: nothing pending → no report");
+    check("".equals(UpdateOutcome.onStart(99, 26, 26)) && "".equals(UpdateOutcome.onStart(99, 26, 27)), "onStart: installed ≥ target → reached");
+    check("VERSION_NOT_CHANGED".equals(UpdateOutcome.onStart(99, 26, 25)), "onStart: still the old version (power cut, refused, crash) → VERSION_NOT_CHANGED");
     // ---- download: exactly the hashed bytes, size cap, empty file
     byte[] b = apk(5000);
     check(Arrays.equals(AppUpdater.readChecked(new ByteArrayInputStream(b), sha(b)), b), "download: bytes returned = bytes hashed");

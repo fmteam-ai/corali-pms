@@ -13,6 +13,7 @@ import {
   normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
+import { APP_UPDATE_ACK_MS } from "./tv-command-core.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 export const TV2_PREFIX = "tv2:";
@@ -401,10 +402,10 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
   await c.query(`UPDATE tv_installations SET status='SUPERSEDED',status_code='UPGRADED_1_22',decided_at=$3,decided_by='upgrade' WHERE owner_id=$1 AND id=$2`, [owner, inst.id, now]);
   // The app update that brought this TV to 1.22 (e.g. the PMS pilot) is proven by this very request: EXECUTED, not
   // cancelled with the room's other commands (its own result report may not have reached the PMS after the restart).
-  // Only an update whose target this request's REAL version reaches (v207 fix: a 1.23 TV upgrading must not mark a
+  // Only a DELIVERED update (handed to this TV, within its ack window) whose target this request's REAL version reaches (v207 fix: a 1.23 TV upgrading must not mark a
   // pending 1.24 update EXECUTED); without a reported version nothing is marked.
   if (Number.isInteger(info.appVersion)) {
-    await c.query(`UPDATE tv_screen_commands SET status='EXECUTED',error='',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status IN ('PENDING','DELIVERED') AND value IS NOT NULL AND value>=23 AND value<=$4`, [owner, screen.room_id, now, info.appVersion]);
+    await c.query(`UPDATE tv_screen_commands SET status='EXECUTED',error='',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='DELIVERED' AND delivered_at>=$5 AND value IS NOT NULL AND value>=23 AND value<=$4`, [owner, screen.room_id, now, info.appVersion, now - APP_UPDATE_ACK_MS]);
   }
   const binding = await bindDevice(c, owner, screen, deviceId, "upgrade", now);
   await event(c, owner, deviceId, "device.upgraded", { from: String(inst.install_id).slice(0, 8), room: String(screen.room_code), binding }, "upgrade", now);

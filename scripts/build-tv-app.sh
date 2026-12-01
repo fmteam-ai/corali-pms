@@ -66,5 +66,8 @@ echo "$badging"
 want_code="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
 want_name="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP/AndroidManifest.xml")"
 [[ "$badging" == *"versionCode='$want_code'"* ]] || { rm -f "$OUT"; echo "REFUSED: could not confirm versionCode $want_code in the APK (${badging:-no badging output})" >&2; exit 1; }
+# v207 1.24: the version the app reports (WakeService.VERSION_CODE) must be the manifest's versionCode
+code_const="$(sed -n 's/.*static final int VERSION_CODE = \([0-9]*\);.*/\1/p' "$APP/src/gr/hotelcorali/tv/WakeService.java")"
+[[ "$code_const" == "$want_code" ]] || { rm -f "$OUT"; echo "REFUSED: WakeService.VERSION_CODE=$code_const but the manifest says $want_code" >&2; exit 1; }
 (cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" | tee "$(basename "$OUT").sha256")
 echo "Built $OUT ($(du -h "$OUT" | cut -f1)) · gr.hotelcorali.tv $want_name (versionCode $want_code) · certificate SHA-256 $cert"

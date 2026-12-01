@@ -68,7 +68,7 @@ final class AppUpdater {
     /** Android's view of the downloaded bytes vs the installed app (a private temporary copy, deleted at once). */
     @SuppressWarnings("deprecation")
     static String precheck(Context c, byte[] apk, int target, int running) {
-        File tmp = new File(c.getCacheDir(), "corali-update-check.apk");
+        File tmp = new File(c.getCacheDir(), "corali-update-check-" + target + "-" + System.nanoTime() + ".apk");
         try {
             FileOutputStream fo = new FileOutputStream(tmp);
             try { fo.write(apk); } finally { fo.close(); }

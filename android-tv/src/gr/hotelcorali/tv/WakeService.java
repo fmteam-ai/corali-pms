@@ -491,12 +491,16 @@ public class WakeService extends Service {
 
     // ---- 1.20 (v172): the app updates itself from the PMS (see AppUpdater).
 
+    private static final java.util.concurrent.atomic.AtomicBoolean UPDATING = new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private void appUpdate(final long id, final JSONObject c, final PowerManager pm) {
         final int target = c.optInt("value", 0);
         final String file = c.optString("file", ""), sha = c.optString("sha256", "");
         if (target <= VERSION_CODE) { updateReport(id, true, pm, "", "already " + VERSION_CODE); return; }
         final String url = AppUpdater.downloadUrl(new Prefs(this).screenUrl(), file);
         if (url == null || !AppUpdater.validSha(sha)) { updateReport(id, false, pm, "BAD_REQUEST", "file=" + file); return; }
+        // 1.24 review: one update at a time (a second command while one streams ends FAILED, the first goes on)
+        if (!UPDATING.compareAndSet(false, true)) { updateReport(id, false, pm, "UPDATE_IN_PROGRESS", "another update is running"); return; }
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -515,15 +519,37 @@ public class WakeService extends Service {
                     String code = UpdateOutcome.code(r.status.name(), out);
                     // «Success»: Android is replacing the app right now; the restarted app reports its versionCode.
                     if (code == null) return;
+                    // the answer was lost after the last byte: Android may still be installing. If this process is still
+                    // alive (not replaced) after 10 minutes, nothing was installed: then FAILED.
+                    if (code.equals(UpdateOutcome.WAIT_FOR_RESTART)) {
+                        background.postDelayed(new Runnable() { @Override public void run() {
+                            Prefs p = new Prefs(WakeService.this);
+                            if (p.updateId() != id) return;
+                            String now = UpdateOutcome.onStart(id, target, installedVersion(WakeService.this));
+                            if ("".equals(now)) return; // installed meanwhile (the new process reports)
+                            p.setUpdate(0, 0);
+                            updateReport(id, false, pm, "SELF_ADB_NO_ANSWER", "no answer after the last byte; still " + installedVersion(WakeService.this));
+                        } }, 600_000);
+                        return;
+                    }
                     new Prefs(WakeService.this).setUpdate(0, 0);
                     updateReport(id, false, pm, code, out.length() > 300 ? out.substring(0, 300) : out);
-                } catch (Exception e) {
-                    String code = e.getMessage() != null && e.getMessage().matches("[A-Z0-9_]{2,40}") ? e.getMessage() : "DOWNLOAD_FAILED";
+                } catch (Throwable e) { // OutOfMemoryError included: a report, never a crash mid-update
+                    String code = e instanceof OutOfMemoryError ? "TOO_LARGE" : e.getMessage() != null && e.getMessage().matches("[A-Z0-9_]{2,40}") ? e.getMessage() : "DOWNLOAD_FAILED";
                     BootLog.add(WakeService.this, "update " + id + ": " + code + " " + e.getClass().getSimpleName());
+                    if (new Prefs(WakeService.this).updateId() == id) new Prefs(WakeService.this).setUpdate(0, 0);
                     updateReport(id, false, pm, code, e.getClass().getSimpleName());
+                } finally {
+                    UPDATING.set(false);
                 }
             }
         }, "corali-update").start();
+    }
+
+    /** 1.24: Android's versionCode of the installed app (VERSION_CODE if it cannot be read; the build checks they match). */
+    @SuppressWarnings("deprecation")
+    static int installedVersion(Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode; } catch (Exception e) { return VERSION_CODE; }
     }
 
     /** At start: the result of an update that replaced the app (the new versionCode decides it on the PMS). */
@@ -534,9 +560,12 @@ public class WakeService extends Service {
         if (id <= 0) return;
         int target = prefs.updateTarget();
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        BootLog.add(this, "update " + id + ": now " + VERSION_CODE + " (target " + target + ")");
+        // 1.24: the version Android reports for the installed app (not only this build's constant)
+        int installed = installedVersion(this);
+        String verdict = UpdateOutcome.onStart(id, target, installed);
+        BootLog.add(this, "update " + id + ": now " + installed + " (target " + target + ")");
         // 1.22: kept until the PMS has it (the network may not be up yet right after the restart): every minute, ≤ 30×
-        if (updateReport(id, VERSION_CODE >= target, pm, VERSION_CODE >= target ? "" : "VERSION_NOT_CHANGED", "versionCode " + VERSION_CODE) || ++updateResultTries >= 30) {
+        if (updateReport(id, "".equals(verdict), pm, verdict == null ? "" : verdict, "versionCode " + installed) || ++updateResultTries >= 30) {
             // only if no newer update was started meanwhile (its own result must not be cleared or reported here)
             if (prefs.updateId() == id) prefs.setUpdate(0, 0);
             return;
@@ -547,7 +576,7 @@ public class WakeService extends Service {
 
     private boolean updateReport(long id, boolean ok, PowerManager pm, String error, String detail) {
         try {
-            return report(id, ok, pm.isInteractive(), error, new JSONObject().put("version", VERSION_CODE).put("detail", detail));
+            return report(id, ok, pm.isInteractive(), error, new JSONObject().put("version", installedVersion(this)).put("detail", detail));
         } catch (Exception e) {
             return report(id, ok, pm.isInteractive(), error.isEmpty() ? "REPORT_ERROR" : error);
         }

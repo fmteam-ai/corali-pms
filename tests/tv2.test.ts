@@ -270,6 +270,25 @@ test("T10/T26/T12: a firmware or permission change drops capabilities at once, c
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_VOLUME"), false);
 });
 
+test("T13b (1.24): an app update with the SAME key keeps the device, its room and its session — no new registration, no firmware alert", async () => {
+  const db = await fresh(); const r = await room(db.query, "113"); const tv = makeTv();
+  await open(db);
+  assert.equal((await registerTv(db, tv)).ok, true);
+  assert.equal((await enroll(db, tv, r.screen)).ok, true);
+  const before = await session(db, tv);
+  assert.equal(before.room, "113");
+  const devBefore = (await db.query(`SELECT device_id,status,public_key_spki,created_at FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  // the restarted 1.25 app (versionCode 26) reports with the same Keystore key
+  const rep = await reportTv(db, tv, { ...INFO, appVersion: 26 }, { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } });
+  assert.equal(rep.ok, true);
+  const dev = (await db.query(`SELECT device_id,status,public_key_spki,created_at,app_version FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  assert.deepEqual({ ...dev, app_version: undefined }, { ...devBefore, app_version: undefined }, "same device id, key, status ACTIVE, created_at");
+  assert.equal(Number(dev.app_version), 26, "the real version is recorded");
+  assert.equal(Number((await db.query(`SELECT count(*)::int AS n FROM tv_devices`)).rows[0].n), 1, "no second (PENDING) device");
+  assert.equal((await db.query(`SELECT 1 FROM tv_device_events WHERE kind='device.firmware_changed'`)).rowCount, 0, "an app update is not a firmware change");
+  assert.equal((await session(db, tv)).room, "113", "the session still opens for room 113 (no re-enrolment)");
+});
+
 test("T13: 1.21 → 1.22 upgrade keeps the room only with proof of the APPROVED 1.21 identity and of the new key; the old key is dead afterwards", async () => {
   const db = await fresh(); const r = await room(db.query, "113");
   const iid = "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f", key = "a1".repeat(32);
@@ -286,12 +305,15 @@ test("T13: 1.21 → 1.22 upgrade keeps the room only with proof of the APPROVED 
   assert.equal((await up(key, "7d444840-9dc0-41e2-b0a1-0123456789ab")).error, "OLD_IDENTITY_INVALID");
   // the pilot app update that brought it here (DELIVERED, its report lost) and an unrelated waiting command
   // v207 fix: plus a waiting update to a HIGHER version than the one upgrading (23) — never marked EXECUTED by it
-  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'APP_UPDATE','manual','DELIVERED',$3,$4,23),($1,$2,'SCREEN_OFF','manual','PENDING',$3,$4,NULL),($1,$2,'APP_UPDATE','manual','PENDING',$3,$4,26)`, [o, r.id, Date.now(), Date.now() + 600_000]);
+  // review: and two that were NOT proven by this TV — one never handed out (PENDING), one delivered 6 h ago
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value,delivered_at) VALUES($1,$2,'APP_UPDATE','manual','DELIVERED',$3,$4,23,$3),($1,$2,'SCREEN_OFF','manual','PENDING',$3,$4,NULL,NULL),($1,$2,'APP_UPDATE','manual','PENDING',$3,$4,26,NULL),($1,$2,'APP_UPDATE','manual','PENDING',$3,$4,22,NULL),($1,$2,'APP_UPDATE','manual','DELIVERED',$5,$4,21,$5)`, [o, r.id, Date.now(), Date.now() + 600_000, Date.now() - 6 * 3_600_000]);
   const ok = await up(key, iid.toUpperCase());
   assert.equal(ok.ok, true, "installation id compared case-insensitively");
   const cmds = Object.fromEntries((await db.query(`SELECT command,value,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [`${x.command}${x.value ?? ""}`, x.status]));
   assert.equal(cmds.APP_UPDATE23, "EXECUTED", "the upgrade (app version 23) proves the update to 23");
   assert.notEqual(cmds.APP_UPDATE26, "EXECUTED", "…but never an update to 26: no false EXECUTED");
+  assert.notEqual(cmds.APP_UPDATE22, "EXECUTED", "a PENDING update was never handed out: not proven by this TV");
+  assert.notEqual(cmds.APP_UPDATE21, "EXECUTED", "a delivery 6 h old is past its ack window: not proven by this request");
   assert.equal(cmds.SCREEN_OFF, "FAILED", "other commands are cancelled with the new binding");
   assert.equal((await db.query(`SELECT status FROM tv_installations WHERE install_id=$1`, [iid])).rows[0].status, "SUPERSEDED");
   assert.equal((await session(db, tv)).room, "113");
@@ -382,14 +404,14 @@ test("firmware change alert: a firmware / model change of an ACTIVE 1.22 TV is l
   assert.deepEqual(await tv2.firmwareChanges(db.c, o), []);
 });
 
-test("app_update: the 1.22 app's real mechanism (self_adb) can be verified per firmware like any other capability", () => {
+test("app_update: the 1.22/1.23 path install (self_adb) is no longer a mechanism — even an approved PASS never verifies it (failed on the Xiaomi 113)", () => {
   const fp = "xiaomi/fw/1";
-  const device = { caps: { app_update: { mechanisms: ["self_adb"], permission: true } }, buildFingerprint: fp };
   const pass = { id: 1, capability: "app_update", mechanism: "self_adb", build_fingerprint: fp, result: "PASS", at: 1, by_user: "1", approved_by: "2", approved_at: 2 };
-  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [] }).app_update.state, "NEEDS_STAFF");
-  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [pass] }).app_update.state, "SUPPORTED_VERIFIED");
-  assert.equal(commandAllowed("APP_UPDATE", effectiveCapabilities({ device, profileMatched: true, evidence: [pass] })), true);
-  assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [{ ...pass, build_fingerprint: "other" }] }).app_update.state, "NEEDS_STAFF");
+  for (const mechanisms of [["self_adb"], ["self_adb_stream", "self_adb"]]) {
+    const device = { caps: { app_update: { mechanisms, permission: true } }, buildFingerprint: fp };
+    assert.notEqual(effectiveCapabilities({ device, profileMatched: true, evidence: [pass] }).app_update.state, "SUPPORTED_VERIFIED", mechanisms.join("+"));
+    assert.equal(commandAllowed("APP_UPDATE", effectiveCapabilities({ device, profileMatched: true, evidence: [pass] })), false);
+  }
 });
 
 test("app_update 1.24: the streamed install (self_adb_stream) is a NEW mechanism — evidence for the failed path install never carries over", () => {

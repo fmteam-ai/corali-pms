@@ -3,7 +3,7 @@
 #   bash android-tv/test/stream-tests.sh <java classpath with the compiled app + UpdateTest>
 set -uo pipefail
 CP="$1"; HERE="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-fails=0; port=5700
+fails=0; port=${PORTBASE:-5700}
 run() { # mode bytes expected-RESULT-prefix expected-fake-line
   port=$((port + 1))
   node "$HERE/fake-adbd-install.mjs" $port "$1" "$2" > "$T/fake.txt" 2>&1 & local fp=$!
@@ -26,5 +26,12 @@ run downgrade 9000 "RESULT PASS INSTALL_FAILED_VERSION_DOWNGRADE" "RECEIVED 9000
 run partial 115344 "RESULT COMMAND_FAILED SELF_ADB_COMMAND_FAILED :: STREAM_CLOSED" "CLOSED_HALF_WAY"
 run drop 115344    "RESULT PROTOCOL_ERROR SELF_ADB_PROTOCOL_ERROR"               "DROPPED_HALF_WAY"
 run stall 20000    "RESULT TIMEOUT SELF_ADB_TIMEOUT :: STREAM_TIMEOUT"           "STALLED_HALF_WAY"
+# review additions
+run dropafter 115344 "RESULT PROTOCOL_ERROR WAIT_FOR_RESTART :: NO_ANSWER_AFTER_STREAM" "DROPPED_AFTER_LAST_BYTE"  # Android may still install: wait, never FAILED at once
+run bigmax 300000  "RESULT PASS null :: Success"                     "MAXCHUNK 65536"             # a real adbd's max → 64 KB chunks
+run smallmax 3000  "RESULT PASS null :: Success"                     "MAXCHUNK 512"               # never above the device's max
+run warn 5000      "RESULT PASS null :: WARNING"                     "RECEIVED 5000 BYTES_OK"     # a warning line before «Success»
+run badokay 20000  "RESULT PROTOCOL_ERROR SELF_ADB_PROTOCOL_ERROR :: STREAM_BAD_OKAY" "OPEN"  # OKAY for another stream
+run chatty 20000   "RESULT TIMEOUT SELF_ADB_TIMEOUT :: STREAM_TIMEOUT" "CHATTY_HALF_WAY"           # output does not extend the deadline
 [[ $fails == 0 ]] && echo "STREAM TESTS: PASS" || echo "STREAM TESTS: FAIL ($fails)"
 exit $((fails > 0))

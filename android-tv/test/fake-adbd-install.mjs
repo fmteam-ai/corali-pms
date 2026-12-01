@@ -2,11 +2,14 @@
 // real adbd + «cmd package install -S» would: the exact command, the ADB flow control (never a second WRTE before
 // the OKAY of the first), payloads ≤ the announced max, the byte count and the bytes themselves (same generator as
 // UpdateTest.apk). Modes: ok | fail | partial (device closes the stream half way) | drop (connection lost half way)
-//   | stall (no more OKAY half way) | downgrade
+//   | stall (no more OKAY half way) | downgrade | dropafter (all bytes, then the connection is lost before the answer)
+//   | bigmax (device max 1 MB → 64 KB chunks) | smallmax (device max 512) | chatty (device output every second, no OKAY)
+//   | badokay (an OKAY for another stream) | warn (a warning line before «Success»)
 //   node android-tv/test/fake-adbd-install.mjs <port> <mode> <bytes>
 import net from 'node:net'; import crypto from 'node:crypto';
 const port = Number(process.argv[2]); const mode = process.argv[3] || 'ok'; const N = Number(process.argv[4] || 0);
-const MAXDATA = 4096;
+const MAXDATA = mode === 'bigmax' ? 1048576 : mode === 'smallmax' ? 512 : 4096;
+let maxSeen = 0;
 const C = {CNXN:0x4e584e43,AUTH:0x48545541,OPEN:0x4e45504f,OKAY:0x59414b4f,CLSE:0x45534c43,WRTE:0x45545257};
 const msg=(cmd,a0,a1,data=Buffer.alloc(0))=>{const h=Buffer.alloc(24);let s=0;for(const b of data)s+=b;h.writeUInt32LE(cmd,0);h.writeUInt32LE(a0>>>0,4);h.writeUInt32LE(a1>>>0,8);h.writeUInt32LE(data.length,12);h.writeUInt32LE(s>>>0,16);h.writeUInt32LE((~cmd)>>>0,20);return Buffer.concat([h,data]);};
 const expected = Buffer.alloc(N); for (let i = 0; i < N; i++) expected[i] = (i * 31 + 7) & 0xff;
@@ -28,13 +31,16 @@ net.createServer(sock=>{let buf=Buffer.alloc(0);const token=crypto.randomBytes(2
       if(outstanding) die('FLOW_CONTROL_VIOLATION',6);
       if(data.length>MAXDATA) die('PAYLOAD_TOO_LARGE',7);
       if(total+data.length>N) die('MORE_THAN_DECLARED',8);
-      got.push(data);total+=data.length;outstanding=true;
+      got.push(data);total+=data.length;outstanding=true;maxSeen=Math.max(maxSeen,data.length);
+      if(total>=N/2&&mode==='chatty'){if(!sock.chat){sock.chat=setInterval(()=>send(C.WRTE,77,1,Buffer.from('still working\n')),1000);console.log('CHATTY_HALF_WAY',total);}return;}
+      if(mode==='badokay'&&total>=N/2){setTimeout(()=>{outstanding=false;send(C.OKAY,77,999);},3);return;}
       if(total>=N/2&&mode==='partial'){send(C.WRTE,77,1,Buffer.from('Error: stream closed early\n'));send(C.CLSE,77,1);console.log('CLOSED_HALF_WAY',total);return;}
       if(total>=N/2&&mode==='drop'){console.log('DROPPED_HALF_WAY',total);sock.destroy();return;}
       if(total>=N/2&&mode==='stall'){if(!stalled)console.log('STALLED_HALF_WAY',total);stalled=true;return;}
       setTimeout(()=>{outstanding=false;send(C.OKAY,77,1);
-        if(total===N){const all=Buffer.concat(got);const same=all.equals(expected);console.log('RECEIVED',total,same?'BYTES_OK':'BYTES_DIFFER');
-          const answer=!same?'Failure [INSTALL_PARSE_FAILED_NOT_APK: corrupt]\n':mode==='fail'?'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package gr.hotelcorali.tv signatures do not match previously installed version]\n':mode==='downgrade'?'Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n':'Success\n';
+        if(total===N){const all=Buffer.concat(got);const same=all.equals(expected);console.log('RECEIVED',total,same?'BYTES_OK':'BYTES_DIFFER','MAXCHUNK',maxSeen);
+          if(mode==='dropafter'){console.log('DROPPED_AFTER_LAST_BYTE');setTimeout(()=>sock.destroy(),20);return;}
+          const answer=!same?'Failure [INSTALL_PARSE_FAILED_NOT_APK: corrupt]\n':mode==='fail'?'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package gr.hotelcorali.tv signatures do not match previously installed version]\n':mode==='downgrade'?'Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n':mode==='warn'?'WARNING: linker: unused DT entry\nSuccess\n':'Success\n';
           setTimeout(()=>{send(C.WRTE,77,1,Buffer.from(answer));},50);}},3);}
     else if(cmd===C.OKAY){ if(total===N) send(C.CLSE,77,1); }
     else if(cmd===C.CLSE){}

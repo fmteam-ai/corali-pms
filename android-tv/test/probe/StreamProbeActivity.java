@@ -19,7 +19,9 @@ import java.nio.charset.StandardCharsets;
  * UpdateOutcome) against the emulator's own adbd (127.0.0.1:5555), exactly as the app does on a TV, and logs the
  * result (tag CoraliStream). Modes (extra «mode»): key — write this probe's ADB public key for the test script ·
  * install — stream the file (extra «file», pushed into this probe's files dir) · partial — open the same install
- * stream, send HALF of the bytes, then drop the connection (an interrupted update).
+ * stream, send HALF of the bytes, then drop the connection (an interrupted update) · trust — connect once with a
+ * 60 s wait so the test script can accept «Allow debugging?» for this probe's key · self — stream this probe's own
+ * APK into «cmd package install» through the real adbd (the shipped installStream, end to end).
  */
 public class StreamProbeActivity extends Activity {
     static final String TAG = "CoraliStream";
@@ -36,6 +38,19 @@ public class StreamProbeActivity extends Activity {
                         OutputStream o = new FileOutputStream(new File(getExternalFilesDir(null), "adbkey.pub"));
                         try { o.write((pub + "\n").getBytes(StandardCharsets.UTF_8)); } finally { o.close(); }
                         Log.i(TAG, "KEY_WRITTEN");
+                    } else if (mode.equals("self")) {
+                        // the shipped stream code, through the real adbd, re-installing THIS probe from its own APK
+                        // (no file has to be placed): Android replaces the probe on «Success», so the script checks
+                        // the probe's lastUpdateTime; a failure is logged here
+                        byte[] apk = readAll(new File(getPackageCodePath()));
+                        Log.i(TAG, "STREAMING " + apk.length);
+                        SelfAdbProbe.Result r = SelfAdbProbe.installStream(getFilesDir(), apk);
+                        String out = r.detail == null ? "" : r.detail.trim().replaceAll("\\s+", " ");
+                        Log.i(TAG, "RESULT self " + r.status + " " + UpdateOutcome.code(r.status.name(), out) + " :: " + out);
+                    } else if (mode.equals("trust")) {
+                        // the read-only probe with a 60 s wait for «Allow debugging?» (the test script accepts it)
+                        SelfAdbProbe.Result r = SelfAdbProbe.run(getFilesDir(), 60000);
+                        Log.i(TAG, "RESULT trust " + r.status + " :: " + r.detail);
                     } else {
                         byte[] apk = readAll(new File(getExternalFilesDir(null), file));
                         if (mode.equals("install")) {

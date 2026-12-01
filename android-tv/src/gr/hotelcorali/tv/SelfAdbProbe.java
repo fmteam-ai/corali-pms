@@ -63,6 +63,11 @@ public final class SelfAdbProbe {
      * (no -d downgrade, no -t, no --user): Android still refuses a lower versionCode or another certificate.
      */
     static final Pattern APP_STREAM_INSTALL = Pattern.compile("exec:cmd package install -r -S [1-9][0-9]{0,7}");
+    /**
+     * 1.24: the connection ended AFTER all bytes were acknowledged and BEFORE Android answered — the install may still
+     * complete (and restart the app). The caller must not report a failure at once (see UpdateOutcome).
+     */
+    static final String NO_ANSWER_AFTER_STREAM = "NO_ANSWER_AFTER_STREAM ";
     /** Largest update streamed (the PMS's file is ~120 KB; the same cap as the download). */
     static final int MAX_INSTALL_BYTES = 30 * 1024 * 1024;
     private static final Pattern[] ALLOWED = {
@@ -202,6 +207,7 @@ public final class SelfAdbProbe {
         List<String> none = Collections.emptyList();
         Socket socket = new Socket();
         boolean trusted = false;
+        boolean sentAll = false; // 1.24: every byte of the stream was acknowledged — Android may still be installing
         try {
             try {
                 socket.connect(new InetSocketAddress(host, port), 2500);
@@ -240,10 +246,13 @@ public final class SelfAdbProbe {
             write(out, A_OPEN, 1, 0, (command + "\0").getBytes(StandardCharsets.UTF_8));
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             if (streamed) {
-                // the device's OKAY gives its stream id; then each chunk waits for its OKAY (ADB flow control)
-                int chunk = Math.max(1024, Math.min(deviceMax > 0 ? deviceMax : 4096, 64 * 1024));
-                int remote = 0, sent = 0;
+                // the device's OKAY gives its stream id; then each chunk waits for its OKAY (ADB flow control). Review
+                // fixes: chunks never exceed the device's maximum; OKAYs must be for OUR stream (local id 1) and keep
+                // the remote id; one deadline per chunk that device output cannot extend; output capped here too.
+                int chunk = deviceMax > 0 ? Math.min(deviceMax, 64 * 1024) : 4096;
+                int remote = -1, sent = 0;
                 boolean waiting = true; // waiting for the OKAY of OPEN, then of each chunk
+                long chunkDeadline = System.currentTimeMillis() + 30000;
                 while (sent < stdin.length || waiting) {
                     if (!waiting) {
                         int n = Math.min(chunk, stdin.length - sent);
@@ -252,20 +261,29 @@ public final class SelfAdbProbe {
                         write(out, A_WRTE, 1, remote, part);
                         sent += n;
                         waiting = true;
+                        chunkDeadline = System.currentTimeMillis() + 30000;
                     }
-                    Msg m = read(in, System.currentTimeMillis() + 30000, socket);
+                    Msg m = read(in, chunkDeadline, socket);
                     if (m == null) return new Result(Status.TIMEOUT, trusted, none, "STREAM_TIMEOUT sent=" + sent + "/" + stdin.length);
-                    if (m.cmd == A_OKAY) { remote = m.arg0; waiting = false; continue; }
-                    if (m.cmd == A_WRTE) { output.write(m.data); write(out, A_OKAY, 1, m.arg0, new byte[0]); continue; }
+                    if (m.cmd == A_OKAY) {
+                        if (m.arg1 != 1 || !waiting || (remote != -1 && m.arg0 != remote)) return new Result(Status.PROTOCOL_ERROR, trusted, none, "STREAM_BAD_OKAY sent=" + sent);
+                        remote = m.arg0; waiting = false; continue;
+                    }
+                    if (m.cmd == A_WRTE) {
+                        if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, "Υπερβολικά μεγάλη απάντηση");
+                        output.write(m.data); write(out, A_OKAY, 1, m.arg0, new byte[0]); continue;
+                    }
                     if (m.cmd == A_CLSE) return new Result(Status.COMMAND_FAILED, trusted, none, "STREAM_CLOSED sent=" + sent + "/" + stdin.length + " " + new String(output.toByteArray(), StandardCharsets.UTF_8));
                     return new Result(Status.PROTOCOL_ERROR, trusted, none, "Απρόσμενη απάντηση ADB στη ροή");
                 }
             }
-            // a streamed install can take a while (Android verifies and installs after the last byte)
-            deadline = System.currentTimeMillis() + (streamed ? 120000 : 10000);
+            sentAll = streamed;
+            // a streamed install can take a while (Android verifies and installs after the last byte; Play Protect may
+            // check an ADB install): up to 5 minutes; after that the caller waits for a restart instead of failing
+            deadline = System.currentTimeMillis() + (streamed ? 300000 : 10000);
             while (true) {
                 Msg m = read(in, deadline, socket);
-                if (m == null) return new Result(Status.TIMEOUT, trusted, none, "Η εντολή δεν ολοκληρώθηκε εγκαίρως");
+                if (m == null) return new Result(Status.TIMEOUT, trusted, none, sentAll ? NO_ANSWER_AFTER_STREAM + "timeout " + new String(output.toByteArray(), StandardCharsets.UTF_8) : "Η εντολή δεν ολοκληρώθηκε εγκαίρως");
                 if (m.cmd == A_OKAY) continue;
                 if (m.cmd == A_WRTE) {
                     if (output.size() + m.data.length > 1024 * 1024) return new Result(Status.COMMAND_FAILED, trusted, none, "Υπερβολικά μεγάλη απάντηση");
@@ -278,6 +296,7 @@ public final class SelfAdbProbe {
             }
             return new Result(Status.PASS, trusted, none, new String(output.toByteArray(), StandardCharsets.UTF_8));
         } catch (Exception e) {
+            if (sentAll) return new Result(Status.PROTOCOL_ERROR, trusted, none, NO_ANSWER_AFTER_STREAM + e.getClass().getSimpleName());
             return new Result(Status.PROTOCOL_ERROR, trusted, none, "Σφάλμα: " + e.getClass().getSimpleName());
         } finally {
             try { socket.close(); } catch (IOException ignored) { }

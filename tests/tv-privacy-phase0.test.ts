@@ -423,4 +423,8 @@ test("v207 1.24: the update is streamed — the 1.20–1.23 path install is gone
   assert.match(wake, /AppUpdater\.precheck\(WakeService\.this, apk, target, VERSION_CODE\)[\s\S]{0,900}SelfAdbProbe\.installStream\(getFilesDir\(\), apk\)/, "pre-checked before streaming");
   assert.match(wake, /String code = UpdateOutcome\.code\(r\.status\.name\(\), out\);[\s\S]{0,200}if \(code == null\) return;/, "only Android's «Success» is not reported as a failure; EXECUTED comes from the restarted app's versionCode");
   assert.match(src("Tv2Client.java"), /put\("app_update", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_stream"\)\)/);
+  // server (review): a late report is judged after expiry; only an update to exactly TV_APP_LATEST gets its file
+  const cmds = readFileSync("lib/tv-commands.ts", "utf8");
+  assert.match(cmds, /export async function agentReport[^\n]*\n[\s\S]{0,200}await expire\(ownerId, roomId, Date\.now\(\)\);/);
+  assert.match(cmds, /if \(cmd\.value !== TV_APP_LATEST\.versionCode\) \{[\s\S]{0,200}UPDATE_TARGET_UNKNOWN/);
 });
