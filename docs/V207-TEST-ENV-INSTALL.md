@@ -34,6 +34,22 @@ curl -s -A "Mozilla/5.0" https://pms-test.hotelcorali.gr/api/health; echo
 ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali/' | grep -v awk || echo CHECKED
 ```
 
+5. Το `apps-test` χρησιμοποιεί τη **βάση δοκιμών**, όχι της παραγωγής. Ο έλεγχος μόνο διαβάζει και τρέχει ως `corali`, με τον έλεγχο που είναι ήδη εγκατεστημένος στο test.
+
+   Πρώτα η βάση. Πρέπει να γράψει `test database OK — «corali_pmstest» … already a Corali TEST environment`:
+
+```bash
+cd /home/corali/apps-test/corali-pms && runuser -u corali -- /opt/cpanel/ea-nodejs22/bin/node --env-file=/home/corali/apps-test/corali-pms/runtime.env scripts/test-env-check.mjs database
+```
+
+   Μετά οι ρυθμίσεις των δύο εφαρμογών του test: δεν πρέπει να είναι ίδιες με της παραγωγής και δεν πρέπει να έχουν integrations. Δεν πρέπει να τυπωθεί `REFUSED`:
+
+```bash
+cd /home/corali/apps-test/corali-pms && for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/corali-booking/runtime.env; do runuser -u corali -- /opt/cpanel/ea-nodejs22/bin/node scripts/test-env-check.mjs envfile $f /home/corali/apps/corali-pms/runtime.env /home/corali/apps/corali-booking/runtime.env && echo "OK $f"; done
+```
+
+   Αν εμφανιστεί `REFUSED`, **σταματήστε** και στείλτε μου το μήνυμα.
+
 ## 1. Ανέβασμα και έλεγχος του πακέτου
 
 Ανεβάστε το `corali-pms-cpanel-v207-root.tar.gz` στο `/home/corali/` με τον File Manager.
@@ -53,7 +69,7 @@ cd /opt/corali-release/v207-c2a8bcfb && echo "c2a8bcfb1ac4089a2ed084098991ef6179
 Πρέπει να γράψει `OK`. Αν όχι, σταματήστε.
 
 ```bash
-tar --no-same-owner -xzf corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-c2a8bcfb && chown -R root:root /opt/corali-release/v207-c2a8bcfb && chmod -R go-w /opt/corali-release/v207-c2a8bcfb
+tar --no-same-owner -xzf /opt/corali-release/v207-c2a8bcfb/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-c2a8bcfb && chown -R root:root /opt/corali-release/v207-c2a8bcfb && chmod -R go-w /opt/corali-release/v207-c2a8bcfb
 ```
 
 ## 2. Εγκατάσταση στο `apps-test` (όλες οι διαδρομές είναι του test)
@@ -61,6 +77,14 @@ tar --no-same-owner -xzf corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-relea
 ```bash
 export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-c2a8bcfb/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
+
+Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
+- `PMS root` = `/home/corali/apps-test/corali-pms`
+- `Booking root` = `/home/corali/apps-test/corali-booking`
+- `PMS URL` / `Booking URL` = `https://pms-test…` / `https://booking-test…`
+- `Backup path` = `/home/corali/backups-test`
+
+Μόνο αν είναι **όλα** του test, πληκτρολογήστε `INSTALL` (κεφαλαία) και Enter. Αλλιώς πατήστε Enter χωρίς τίποτα και η εγκατάσταση ακυρώνεται.
 
 Πρέπει να τελειώσει με `INSTALLATION COMPLETE — v207`. Αντιγράψτε μου την **εντολή rollback** που τυπώνει στο τέλος (κρατήστε την).
 
@@ -72,7 +96,7 @@ export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-c
 for u in pms-test booking-test pms booking; do printf '%s: ' $u; curl -s -A "Mozilla/5.0" https://$u.hotelcorali.gr/api/health; echo; done
 ```
 
-2. Τα νέα endpoints απαντούν στο test μέσω πραγματικού HTTPS. Δεν αποθηκεύεται τίποτα εκτός από ένα challenge μίας χρήσης, που λήγει σε 60″. Αναμένεται `{"ok":true,"nonce":…}`:
+2. Τα νέα endpoints απαντούν στο test μέσω πραγματικού HTTPS. Αποθηκεύονται μόνο ένα challenge μίας χρήσης, που λήγει σε 60″, και ένας μετρητής ορίου αιτημάτων. Αναμένεται `{"ok":true,"nonce":…}`:
 
 ```bash
 curl -s -A "Mozilla/5.0" "https://booking-test.hotelcorali.gr/api/public/tv2/challenge?device=aaaaaaaaaaaaaaaaaaaa&purpose=register"; echo
@@ -99,7 +123,7 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 4. Στο **pms-test** (browser), με τον `testowner`:
    - Corali TV → ενότητα «Τηλεοράσεις (Corali TV 1.22)»:
      - η σελίδα ανοίγει·
-     - «Νέα εγκατάσταση TV» → ανοίγει παράθυρο → «Κλείσιμο»·
+     - «Νέα εγκατάσταση TV»: ανοίγει **πραγματικό** παράθυρο εγγραφής 30′ για 2 TV στο `booking-test`. Πατήστε **αμέσως «Κλείσιμο»** και ελέγξτε ότι γράφει «Κλειστό»·
      - τα 2 προφίλ (Xiaomi / HORIZON) φαίνονται **χωρίς** καμία επαληθευμένη δυνατότητα.
    - «Ταυτότητα TV»: οι υπάρχουσες αντιστοιχίσεις (π.χ. T998) δεν άλλαξαν.
    - Μια κράτηση και το folio της ανοίγουν κανονικά.
@@ -113,3 +137,8 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 - σε νέα εγκατάσταση της v207 γίνεται αυτόματη εναρμόνιση.
 
 Η παραγωγή δεν επηρεάζεται.
+
+**Σημαντικό:** installer και rollback, του test **και** της παραγωγής, μοιράζονται τον ίδιο φάκελο ασφαλείας `/var/lib/corali-rollback`.
+- Όσο τρέχει η εγκατάσταση στο test, ένα rollback της παραγωγής περιμένει.
+- Αν η εγκατάσταση του test διακοπεί και μείνει μισή, μπλοκάρει κάθε rollback και κάθε εγκατάσταση, και της παραγωγής, μέχρι να ολοκληρωθεί. Σε αυτή την περίπτωση τρέξτε την εντολή rollback του test (ή στείλτε μου την έξοδο), **πριν** κάνετε οτιδήποτε στην παραγωγή.
+- Μην κάνετε την εγκατάσταση την ώρα που μπορεί να χρειαστεί επέμβαση στην παραγωγή.
