@@ -465,7 +465,12 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
   // (a registered device — the measured path), or it carries the reference of the physical evidence the approver
   // reviewed (photos / logs of the test on the real TV); anything else cannot be approved
   const evj = safeJsonParse(e.evidence_json);
-  const realDevice = Boolean(e.device_id) && (await c.query(`SELECT 1 FROM tv_devices WHERE owner_id=$1 AND device_id=$2`, [owner, e.device_id])).rowCount > 0;
+  // «real TV» only for a PASS the TV itself measured (confirmTest) on a registered TV of the same model + firmware —
+  // a typed device id proves nothing (security review 2/12/2026)
+  const prof = (await c.query(`SELECT match_manufacturer,match_model FROM tv_profiles WHERE owner_id=$1 AND id=$2`, [owner, e.profile_id])).rows[0];
+  const dev = e.device_id ? (await c.query(`SELECT manufacturer,model,build_fingerprint FROM tv_devices WHERE owner_id=$1 AND device_id=$2`, [owner, e.device_id])).rows[0] : null;
+  const realDevice = evj.measuredProof === true && Boolean(dev) && Boolean(prof)
+    && normalizeModelKey(dev.manufacturer) === prof.match_manufacturer && normalizeModelKey(dev.model) === prof.match_model && String(dev.build_fingerprint) === String(e.build_fingerprint);
   if (!realDevice && !(typeof evj.evidenceRef === "string" && evj.evidenceRef.trim().length >= 10)) return fail("PHYSICAL_EVIDENCE_REQUIRED");
   const self = String(e.by_user) === String(by);
   if (self && !(String(role) === "owner" && ownerVerified === true)) return fail("SECOND_ADMIN_REQUIRED");
@@ -477,7 +482,7 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
   const review = {
     by: String(by), role: String(role), at: now, mode: self ? "owner_verified" : "two_person",
     checks: { measuredByTv: ev.measuredProof === true, physicalTest: String(e.method) === "physical_test", realDevice, evidenceRef: typeof ev.evidenceRef === "string" ? ev.evidenceRef.slice(0, 300) : null },
-    proofCommands: Array.isArray(ev.proof?.commands) ? ev.proof.commands.map((x) => x.id) : [],
+    proofCommands: ev.measuredProof === true && Array.isArray(ev.proof?.commands) ? ev.proof.commands.filter((x) => x && Number.isInteger(Number(x.id))).map((x) => Number(x.id)) : [],
     note: String(note ?? "").slice(0, 500),
   };
   await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5,review_json=$6 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), review.mode, JSON.stringify(review)]);

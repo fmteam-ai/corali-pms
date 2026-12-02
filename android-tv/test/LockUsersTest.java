@@ -99,6 +99,13 @@ public final class LockUsersTest {
     check(ul.error.isEmpty() && ul.code() == 'U', "unlock read back U although user 10's Play Store stays disabled: " + ul.error + " " + ul.after);
     check(k.users.get(10)[1] == 'd' && k.users.get(10)[0] == 'e' && k.users.get(0)[0] == 'e' && k.users.get(0)[1] == 'e', "user 10's Play Store left as its owner set it; Settings back; user 0 unlocked");
     check(ours.isEmpty(), "forgotten after the unlock: " + ours);
+    // the record is saved BEFORE each disable: a refused / interrupted disable still leaves it on record (fails safe)
+    FakeTv k2 = new FakeTv(); k2.users.put(0, new char[]{'d', 'd'}); k2.users.put(10, new char[]{'e', 'e'});
+    final java.util.List<String> saved = new java.util.ArrayList<String>();
+    java.util.Set<String> ours2 = new java.util.TreeSet<String>();
+    k2.refuse = true;
+    LockWatch.enforce(k2, true, 0, ours2, new LockWatch.Persist() { public void save(java.util.Set<String> o) { saved.add(o.toString()); } });
+    check(!saved.isEmpty() && saved.get(0).contains("10:com.android.tv.settings"), "persisted before the disable: " + saved);
     check(LockUsers.usersCode("0:sepe,10:sepd", null) == 'M' && LockUsers.usersCode("0:sepe,10:sepd", new java.util.TreeSet<String>()) == 'U', "without the record the old rule applies (M); with it, not ours = neutral (U)");
     // the wanted state the TV keeps by itself (wall clock, monotonic clock of the same boot, 24 h ceiling)
     long now = 10_000_000_000L, H = 3_600_000L;

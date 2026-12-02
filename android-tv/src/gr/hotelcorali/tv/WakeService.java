@@ -619,9 +619,9 @@ public class WakeService extends Service {
         synchronized (LockWatch.class) {
             if (lock) setWanted(1, 0);
             else setWanted(0, LockWatch.unlockUntil(System.currentTimeMillis(), unlockMinutes) - System.currentTimeMillis());
-            Prefs pp = new Prefs(this);
+            final Prefs pp = new Prefs(this);
             java.util.Set<String> ours = pp.lockOurs();
-            o = LockWatch.enforce(shell(), lock, 1_500, ours);
+            o = LockWatch.enforce(shell(), lock, 1_500, ours, persistOurs(pp));
             pp.setLockOurs(ours);
             noteWatch(o.after, o.error, ours);
         }
@@ -654,6 +654,9 @@ public class WakeService extends Service {
     private LockWatch.Shell shell() {
         final java.io.File dir = getFilesDir();
         return new LockWatch.Shell() { @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(dir, command); } };
+    }
+    private static LockWatch.Persist persistOurs(final Prefs pp) {
+        return new LockWatch.Persist() { @Override public void save(java.util.Set<String> ours) { pp.setLockOurs(ours); } };
     }
     private LockWatch.Shell quietShell() {
         final java.io.File dir = getFilesDir();
@@ -714,9 +717,9 @@ public class WakeService extends Service {
             String users = LockWatch.userIds(quietShell());
             if (users == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
             if (!LockWatch.fullNeeded(users, lastUsers, usersCode, lastFullAt, mono(), MenuLock.lockIs(this, true))) { watchOkAt = mono(); watchError = ""; return; }
-            Prefs pp = new Prefs(this);
+            final Prefs pp = new Prefs(this);
             java.util.Set<String> ours = pp.lockOurs();
-            LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500, ours);
+            LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500, ours, persistOurs(pp));
             pp.setLockOurs(ours);
             lastUsers = users;
             noteWatch(o.after, o.error, ours);

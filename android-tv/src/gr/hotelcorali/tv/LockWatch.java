@@ -25,6 +25,8 @@ final class LockWatch {
     static final long MAX_UNLOCK_MS = 24 * 60 * 60_000L;
 
     interface Shell { SelfAdbProbe.Result run(String command); }
+    /** Persist the record of what the app disabled — called BEFORE each disable (a crash in between never loses it). */
+    interface Persist { void save(java.util.Set<String> ours); }
 
     /** One enforcement: the users before / after ("0:sdpd,10:sepe"), how many per-user changes, and an error code ("" = ok). */
     static final class Outcome {
@@ -114,7 +116,9 @@ final class LockWatch {
      * (persisted by the caller): a lock records each "user:package" it disabled; an unlock re-enables ONLY those (and
      * user 0) and forgets them — what the app did not lock is never changed.
      */
-    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours) {
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours) { return enforce(sh, lock, settleMs, ours, null); }
+
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours, Persist persist) {
         StringBuilder why = new StringBuilder();
         String before = readUsers(sh, why);
         if (before == null) return withOurs(new Outcome(null, null, 0, why.toString()), ours);
@@ -123,12 +127,15 @@ final class LockWatch {
         int changed = 0;
         String refused = "";
         for (String[] a : actions(before, lock, ours)) {
+            // lock: record the entry as ours FIRST and persist it (security review 2/12/2026) — if the app dies right
+            // after the disable, the later unlock still knows to re-enable it
+            if (lock && ours != null && !"0".equals(a[0]) && ours.add(a[0] + ":" + a[1]) && persist != null) persist.save(ours);
             SelfAdbProbe.Result r = sh.run(SelfAdbProbe.lockUser(lock, Integer.parseInt(a[0]), a[1]));
             if (r.status != SelfAdbProbe.Status.PASS) return withOurs(new Outcome(before, null, changed, "SELF_ADB_" + r.status.name()), ours);
             // pm prints «Package … new state: …» on success; anything else (e.g. no access to that user) is a failure —
             // noted, and the other users are still locked
             if (r.detail == null || !r.detail.contains("new state")) { if (refused.isEmpty()) refused = "USER_COMMAND_REFUSED"; continue; }
-            if (ours != null && !"0".equals(a[0])) { if (lock) ours.add(a[0] + ":" + a[1]); else ours.remove(a[0] + ":" + a[1]); }
+            if (ours != null && !"0".equals(a[0]) && !lock) { ours.remove(a[0] + ":" + a[1]); if (persist != null) persist.save(ours); }
             changed++;
         }
         if (settleMs > 0) { try { Thread.sleep(settleMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }

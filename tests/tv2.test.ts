@@ -442,6 +442,11 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   assert.deepEqual([r.ok, r.mode], [true, "owner_verified"]);
   assert.equal((await db.query(`SELECT approval_mode FROM tv_capability_evidence WHERE id=$1`, [id])).rows[0].approval_mode, "owner_verified");
   assert.equal(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED", "verified only for this model + firmware + mechanism");
+  // a TYPED device id of a registered TV proves nothing (only a measured PASS counts as «real TV»)
+  const tvX = makeTv(); await registerTv(db, tvX);
+  const typedDev = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "typed", deviceId: tvX.deviceId, by: "1" }) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: typedDev, by: "2", role: "admin" })).error, "PHYSICAL_EVIDENCE_REQUIRED");
+  await db.query(`DELETE FROM tv_capability_evidence WHERE id=$1`, [typedDev]);
   // never VERIFIED from an emulator or a bare statement: no registered TV and no physical evidence reference → refused,
   // whoever approves; the review record keeps who / how / when / what was checked
   const bare = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "emulator", by: "1" }) as unknown as { id: number }).id);

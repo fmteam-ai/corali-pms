@@ -19,7 +19,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("confirm_test"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap, note: z.string().max(300).optional() }),
   // a 15-minute test of ONE capability on ONE TV (central administrator, verified): its commands may reach that TV
   z.object({ stepUp, action: z.literal("start_trial"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap }),
-  z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive() }),
+  z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive(), note: z.string().max(500).optional() }),
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
 
@@ -42,7 +42,7 @@ async function handlePOST(request: Request) {
     switch (x.action) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
-      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified }).then(async (t) => {
+      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified, note: x.note ?? "" }).then(async (t) => {
         if (t.ok && (t as { mode?: string }).mode === "owner_verified") await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: x.id, after: { mode: "owner_verified", verified: true, via: "approve_evidence" } }, c);
         return t;
       });

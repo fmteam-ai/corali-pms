@@ -681,7 +681,7 @@ test("v206 amendment: maintenance unlock with a guest in — owner / admin, one 
   // On the real schema: the supersede rule of queueCommand keeps the scheduled re-lock; the delivery picks it up only
   // when due; the «last command» list ignores it until then.
   const lib = readFileSync("lib/tv-commands.ts", "utf8");
-  const supersede = /`(UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*source<>'relock')`/.exec(lib)![1];
+  const supersede = /`(UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*source<>'relock' AND command<>'MENU_LOCK')`/.exec(lib)![1];
   const pick = /SELECT id FROM tv_screen_commands WHERE owner_id=\$1 AND room_id=\$2 AND status='PENDING' AND COALESCE\(not_before,0\)<=\$3 /.test(lib);
   assert.ok(pick, "delivery waits for not_before");
   const latest = /`(SELECT DISTINCT ON \(room_id\) \* FROM tv_screen_commands WHERE owner_id=\$1 AND NOT \(status='PENDING' AND COALESCE\(not_before,0\)>\$2\) ORDER BY room_id, id DESC)`/.exec(lib)![1];
