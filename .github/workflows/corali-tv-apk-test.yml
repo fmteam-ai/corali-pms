@@ -1,4 +1,4 @@
-# Corali TV APK — v207 TEST BUILD (1.24 / versionCode 25: streamed self-update). Development / test only.
+# Corali TV APK — v207 TEST BUILD (1.26 / versionCode 27: settings lock for every Android user; streamed self-update). Development / test only.
 #
 # • Runs ONLY for the development branch claude/v207-tv-zero-touch (or by hand). No environment, NO secrets: the
 #   hotel's signing key (environment «corali-tv-signing») is never touched — the production workflow
@@ -8,8 +8,8 @@
 # • Static verification (manifest, identity, permissions, signature, secrets, debug flags), JVM tests, and an Android
 #   TV EMULATOR check with no network (install, start, Keystore / attestation / signature / WebView probe verified
 #   with the PMS's own code) and the 1.24 STREAMED self-update (emulator-update-check.sh: the 1.23 path install
-#   refused as on the Xiaomi 113, the stream installs 1.24 → test builds 26 → 27, interrupted / corrupt / other
-#   certificate / downgrade refused, nothing else changed). The test builds 26/27 exist only in the runner. Artifacts are kept 3 days, are not published and nothing is deployed.
+#   refused as on the Xiaomi 113, the stream installs 1.26 → test builds 28 → 29, interrupted / corrupt / other
+#   certificate / downgrade refused, nothing else changed). The test builds 28/29/30 exist only in the runner. Artifacts are kept 3 days, are not published and nothing is deployed.
 name: Corali TV APK (v207 test build)
 
 on:
@@ -55,6 +55,10 @@ jobs:
           javac -nowarn --release 8 -encoding UTF-8 -classpath "$J" -d "$RUNNER_TEMP/cls" android-tv/src/gr/hotelcorali/tv/*.java
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/ParseTest.java android-tv/test/LinkHistoryTest.java
           java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.ParseTest | tail -1
+          # 1.26: the Settings lock per Android user (pure parts + the ADB allow-list)
+          javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/LockUsersTest.java
+          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.LockUsersTest | tee "$RUNNER_TEMP/lockusers.txt" | tail -1
+          grep -q "^LockUsersTest: PASS" "$RUNNER_TEMP/lockusers.txt"
           java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tail -1
           # the SDK android.jar is stubs only (Base64 / JSON throw): the interop test needs a runtime jar
           AA=org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
@@ -85,27 +89,26 @@ jobs:
             -validity 7 -dname "CN=Corali TV TEST BUILD - not for hotel TVs, O=Hotel Corali dev" > /dev/null 2>&1
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/corali-tv-TEST-SIGNED.apk" "$O/corali-tv-UNSIGNED.apk"
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe-UNSIGNED.apk"
-          # update-test builds (runner only, never uploaded outside this run's 3-day artifact): versionCode 26 and 27 with
-          # the same test key, and 27 with ANOTHER key (Android must refuse it)
-          for v in 26 27 28; do
+          # update-test builds (runner only, never uploaded outside this run's 3-day artifact): versionCode 28, 29, 30 with
+          # the same test key, and 29 with ANOTHER key (Android must refuse it)
+          for v in 28 29 30; do
             bash scripts/make-tv-version-variant.sh "$RUNNER_TEMP/v$v" "$v" "1.$((v - 1))"
             CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$O/v$v-UNSIGNED.apk" bash "$RUNNER_TEMP/v$v/scripts/build-tv-app.sh" > /dev/null
             "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/v$v.apk" "$O/v$v-UNSIGNED.apk"
           done
-          # v207 pilot: the 1.25 test update differs from 1.24 ONLY in its version (unsigned APKs, entry by entry, dex code)
-          ANDROID_BUILD_TOOLS="$BT" bash android-tv/test/verify-variant.sh "$O/corali-tv-UNSIGNED.apk" "$O/v26-UNSIGNED.apk" 25 26 | tee "$O/VARIANT-1.25.txt"
-          grep -q "^VARIANT CHECK: PASS" "$O/VARIANT-1.25.txt"
-          cp "$O/v26-UNSIGNED.apk" "$O/corali-tv-1.25-UNSIGNED.apk"
+          # the version-only variant tool still proves «only the version differs» (1.26 → test build 28)
+          ANDROID_BUILD_TOOLS="$BT" bash android-tv/test/verify-variant.sh "$O/corali-tv-UNSIGNED.apk" "$O/v28-UNSIGNED.apk" 27 28 | tee "$O/VARIANT-NEXT.txt"
+          grep -q "^VARIANT CHECK: PASS" "$O/VARIANT-NEXT.txt"
           K2="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/other.jks" -storetype PKCS12 -storepass "$K2" -alias other -keyalg EC -groupname secp256r1 \
             -validity 7 -dname "CN=Corali TV OTHER TEST KEY - must be refused" > /dev/null 2>&1
-          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/other.jks" --ks-pass "pass:$K2" --out "$O/v27-otherkey.apk" "$O/v27-UNSIGNED.apk"
+          "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/other.jks" --ks-pass "pass:$K2" --out "$O/v29-otherkey.apk" "$O/v29-UNSIGNED.apk"
           # the probe again, now with the test APKs as assets (on-device pre-check of the shipped AppUpdater.precheck)
-          head -c 50000 "$O/v27.apk" > "$O/corrupt.apk"
-          CORALI_PROBE_ASSETS="$O/v26.apk $O/v27-otherkey.apk $O/corrupt.apk $O/corali-tv-TEST-SIGNED.apk" ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/test/build-probe.sh "$O/probe2-UNSIGNED.apk"
+          head -c 50000 "$O/v29.apk" > "$O/corrupt.apk"
+          CORALI_PROBE_ASSETS="$O/v28.apk $O/v29-otherkey.apk $O/corrupt.apk $O/corali-tv-TEST-SIGNED.apk" ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/test/build-probe.sh "$O/probe2-UNSIGNED.apk"
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/test-only.jks" --ks-pass "pass:$KP" --out "$O/probe-TEST.apk" "$O/probe2-UNSIGNED.apk"
           rm -f "$O/probe2-UNSIGNED.apk"
-          rm -f "$RUNNER_TEMP/other.jks" "$O"/v2?-UNSIGNED.apk
+          rm -f "$RUNNER_TEMP/other.jks" "$O"/v2?-UNSIGNED.apk "$O"/v3?-UNSIGNED.apk
           rm -f "$RUNNER_TEMP/test-only.jks" "$O/probe-UNSIGNED.apk"
           (cd "$O" && sha256sum corali-tv-TEST-SIGNED.apk corali-tv-UNSIGNED.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Static verification
@@ -117,19 +120,19 @@ jobs:
             echo "commit: $GITHUB_SHA  ·  branch: $GITHUB_REF_NAME  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "signing: EPHEMERAL TEST KEY (generated in this run, deleted) — NOT the hotel key; cannot update an installed hotel app"
             echo; echo "== Signed test APK =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-TEST-SIGNED.apk" 25 1.24
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-TEST-SIGNED.apk" 27 1.26
             echo; echo "== Unsigned APK (the exact bytes the hotel key would sign later) =="
-            bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 25 1.24
+            bash android-tv/test/verify-apk.sh "$O/corali-tv-UNSIGNED.apk" 27 1.26
             echo; echo "Interop:"; grep -E "^# (pass|fail)" "$RUNNER_TEMP/interop.txt"
-            echo; echo "== 1.25 (pilot test update of 1.24): only the version differs =="; cat "$O/VARIANT-1.25.txt"
-            echo; echo "== Unsigned 1.25 =="; bash android-tv/test/verify-apk.sh "$O/corali-tv-1.25-UNSIGNED.apk" 26 1.25
+            echo; echo "== variant tool (1.26 → test build 28): only the version differs =="; cat "$O/VARIANT-NEXT.txt"
+            echo; echo "== 1.26 JVM: lock per Android user =="; tail -1 "$RUNNER_TEMP/lockusers.txt"
           } 2>&1 | tee "$O/VERIFICATION.txt"
           { echo '```'; cat "$O/VERIFICATION.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # release record: source commit, unsigned SHA-256 (the hotel key signs exactly these bytes, after approval)
           {
             echo "source commit: $GITHUB_SHA"; echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            (cd "$O" && sha256sum corali-tv-UNSIGNED.apk corali-tv-1.25-UNSIGNED.apk)
-            for f in corali-tv-UNSIGNED.apk corali-tv-1.25-UNSIGNED.apk; do echo "== $f"; "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$O/$f" | grep -E "^package:|^sdkVersion|^targetSdkVersion|^uses-permission|^uses-feature|^leanback"; done
+            (cd "$O" && sha256sum corali-tv-UNSIGNED.apk)
+            for f in corali-tv-UNSIGNED.apk; do echo "== $f"; "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$O/$f" | grep -E "^package:|^sdkVersion|^targetSdkVersion|^uses-permission|^uses-feature|^leanback"; done
           } | tee "$O/RELEASE-RECORD.txt"
       - uses: actions/upload-artifact@v4
         with:
@@ -138,12 +141,11 @@ jobs:
             ${{ runner.temp }}/out/corali-tv-TEST-SIGNED.apk
             ${{ runner.temp }}/out/corali-tv-UNSIGNED.apk
             ${{ runner.temp }}/out/probe-TEST.apk
-            ${{ runner.temp }}/out/v26.apk
-            ${{ runner.temp }}/out/v27.apk
-            ${{ runner.temp }}/out/v27-otherkey.apk
             ${{ runner.temp }}/out/v28.apk
-            ${{ runner.temp }}/out/corali-tv-1.25-UNSIGNED.apk
-            ${{ runner.temp }}/out/VARIANT-1.25.txt
+            ${{ runner.temp }}/out/v29.apk
+            ${{ runner.temp }}/out/v29-otherkey.apk
+            ${{ runner.temp }}/out/v30.apk
+            ${{ runner.temp }}/out/VARIANT-NEXT.txt
             ${{ runner.temp }}/out/RELEASE-RECORD.txt
             ${{ runner.temp }}/out/SHA256SUMS.txt
             ${{ runner.temp }}/out/VERIFICATION.txt

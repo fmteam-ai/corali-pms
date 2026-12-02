@@ -88,6 +88,15 @@ final class MenuLock {
 
     private static String digit(int v) { return v >= 0 && v <= 4 ? String.valueOf(v) : "x"; }
 
+    /** 1.26: is the known factory menu activity on this TV (resolved, never started)? */
+    static boolean factoryMenuPresent(Context c) {
+        try {
+            return c.getPackageManager().resolveActivity(new Intent(FACTORY_ACTION).setComponent(FACTORY_MENU), 0) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Opens the Factory Menu (exported activity, no permission). False if Android refused or it is not on this TV. */
     static boolean openFactoryMenu(Context c) {
         Intent i = new Intent(FACTORY_ACTION).setComponent(FACTORY_MENU).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

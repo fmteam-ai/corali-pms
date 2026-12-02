@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 25;
+    static final int VERSION_CODE = 27;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -467,6 +467,9 @@ public class WakeService extends Service {
      */
     private void factoryMenu(final long id, final PowerManager pm) {
         if (!pm.isInteractive()) { report(id, false, false, "SCREEN_IS_OFF"); return; }
+        // 1.26 (review 2/12/2026): only the factory menu this app KNOWS (HORIZON / Realtek); anything else — e.g. the
+        // Xiaomi — is reported as not supported BEFORE touching the screen. No other service command is ever tried.
+        if (!MenuLock.factoryMenuPresent(this)) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_SUPPORTED"); return; }
         MainActivity.bringToFront(this, false, false, "factory-menu");
         background.postDelayed(new Runnable() {
             @Override
@@ -603,32 +606,77 @@ public class WakeService extends Service {
      * reads the target state afterwards and Hotel Status (hotel_enable) is 0; the PMS checks the reported values again.
      */
     private void menuLock(final long id, final boolean lock, final PowerManager pm) {
-        final String before = MenuLock.readFull(this);
         final String want = lock ? "lock" : "unlock";
-        BootLog.add(this, "settings " + want + " " + id + ": before " + before);
-        if (MenuLock.globalInt(this, "hotel_enable") != 0) { lockReport(id, false, pm, "HOTEL_MODE_ON", before, "before=" + before); return; }
-        if (MenuLock.lockIs(this, lock)) { lockReport(id, true, pm, "", before, "already " + (lock ? "locked" : "unlocked") + " · " + before); return; }
-        // Settings first, then the Play Store (no app installs by guests); on unlock the other way round.
-        String[] cmds = lock ? new String[]{SelfAdbProbe.SETTINGS_DISABLE, SelfAdbProbe.STORE_DISABLE} : new String[]{SelfAdbProbe.STORE_ENABLE, SelfAdbProbe.SETTINGS_ENABLE};
+        if (MenuLock.globalInt(this, "hotel_enable") != 0) { String b = MenuLock.readFull(this); lockReport(id, false, pm, "HOTEL_MODE_ON", b, "before=" + b); return; }
+        // 1.26: every Android user of the TV (the Xiaomi 113 has a user 10) — read through the TV's own ADB, per user
+        final StringBuilder why = new StringBuilder();
+        final String usersBefore = readUsers(why);
+        final String before = MenuLock.readFull(this) + "u" + LockUsers.usersCode(usersBefore);
+        BootLog.add(this, "settings " + want + " " + id + ": before " + before + " users " + usersBefore);
+        if (usersBefore == null) { lockReport(id, false, pm, why.length() > 0 ? why.toString() : "USERS_UNREADABLE", before, "before=" + before); return; }
+        if (MenuLock.lockIs(this, lock) && LockUsers.usersCode(usersBefore) == (lock ? 'L' : 'U')) {
+            lockReport(id, true, pm, "", before, "already " + (lock ? "locked" : "unlocked") + " · " + before + " users=" + usersBefore); return;
+        }
+        // per user: Settings first, then the Play Store (no app installs by guests); on unlock the other way round. Only
+        // what is installed for that user and not already in the wanted state.
+        String[] pkgs = lock ? new String[]{MenuLock.SETTINGS, MenuLock.STORE} : new String[]{MenuLock.STORE, MenuLock.SETTINGS};
         StringBuilder out = new StringBuilder();
-        for (String cmd : cmds) {
-            if (cmd.contains("com.android.vending") && MenuLock.disabled(this, MenuLock.STORE) == null) continue; // no Play Store on this TV
-            SelfAdbProbe.Result r = SelfAdbProbe.shell(getFilesDir(), cmd);
-            out.append(r.status.name()).append(r.detail == null ? "" : " " + r.detail.trim().replaceAll("\\s+", " ")).append(" | ");
-            if (r.status != SelfAdbProbe.Status.PASS) { lockReport(id, false, pm, "SELF_ADB_" + r.status.name(), MenuLock.readFull(this), "before=" + before + " adb=" + out); return; }
+        for (String u : usersBefore.split(",")) {
+            int c = u.indexOf(':');
+            int user = Integer.parseInt(u.substring(0, c));
+            for (String pkg : pkgs) {
+                char now = MenuLock.SETTINGS.equals(pkg) ? u.charAt(c + 2) : u.charAt(c + 4);
+                if (now == 'x' || now == (lock ? 'd' : 'e')) continue;
+                SelfAdbProbe.Result r = SelfAdbProbe.shell(getFilesDir(), SelfAdbProbe.lockUser(lock, user, pkg));
+                String text = r.detail == null ? "" : r.detail.trim().replaceAll("\\s+", " ");
+                out.append("u").append(user).append(' ').append(r.status.name()).append(' ').append(text).append(" | ");
+                if (r.status != SelfAdbProbe.Status.PASS) { lockReport(id, false, pm, "SELF_ADB_" + r.status.name(), before, "before=" + before + " adb=" + out); return; }
+                // pm prints «Package … new state: …» on success; anything else (e.g. no permission for that user) is a failure
+                if (!text.contains("new state")) { lockReport(id, false, pm, "USER_COMMAND_REFUSED", before, "before=" + before + " adb=" + out); return; }
+            }
         }
         final String adb = out.toString();
         background.postDelayed(new Runnable() {
             @Override
             public void run() {
-                String after = MenuLock.readFull(WakeService.this);
-                String detail = "before=" + before + " after=" + after + " adb=" + (adb.length() > 200 ? adb.substring(0, 200) : adb);
+                StringBuilder why2 = new StringBuilder();
+                String usersAfter = readUsers(why2);
+                String after = MenuLock.readFull(WakeService.this) + "u" + LockUsers.usersCode(usersAfter);
+                String detail = "before=" + before + " after=" + after + " users_before=" + usersBefore + " users_after=" + usersAfter
+                        + " adb=" + (adb.length() > 300 ? adb.substring(0, 300) : adb);
                 BootLog.add(WakeService.this, "settings " + want + " " + id + ": " + detail);
                 String err = MenuLock.globalInt(WakeService.this, "hotel_enable") != 0 ? "HOTEL_MODE_CHANGED"
-                        : MenuLock.lockIs(WakeService.this, lock) ? "" : "STATE_NOT_CONFIRMED";
+                        : usersAfter == null ? (why2.length() > 0 ? why2.toString() : "USERS_UNREADABLE")
+                        : MenuLock.lockIs(WakeService.this, lock) && LockUsers.usersCode(usersAfter) == (lock ? 'L' : 'U') ? "" : "STATE_NOT_CONFIRMED";
                 lockReport(id, err.isEmpty(), pm, err, after, detail);
             }
         }, 1_500);
+    }
+
+    /** 1.26: the last per-user lock state the app read ("0:sdpd,10:sepe" → 'L' / 'U' / 'M' / '?'), sent with every check. */
+    private volatile char usersCode = '?';
+    private volatile long usersReadAt = 0;
+    private static final long USERS_EVERY_MS = 30 * 60_000L;
+
+    /** 1.26: every user's Settings / Play Store state through the TV's own ADB; null (and why) if any user cannot be read. */
+    private String readUsers(StringBuilder why) {
+        SelfAdbProbe.Result list = SelfAdbProbe.shell(getFilesDir(), "shell:pm list users");
+        if (list.status != SelfAdbProbe.Status.PASS || list.detail == null) { why.append("SELF_ADB_").append(list.status.name()); return null; }
+        java.util.List<Integer> users = PrivacyParse.users(list.detail);
+        if (users.isEmpty()) { why.append("USERS_UNREADABLE"); return null; }
+        StringBuilder all = new StringBuilder();
+        for (int user : users) {
+            SelfAdbProbe.Result inst = SelfAdbProbe.shell(getFilesDir(), SelfAdbProbe.listUser(false, user));
+            SelfAdbProbe.Result dis = SelfAdbProbe.shell(getFilesDir(), SelfAdbProbe.listUser(true, user));
+            if (inst.status != SelfAdbProbe.Status.PASS || dis.status != SelfAdbProbe.Status.PASS) { why.append("SELF_ADB_").append((inst.status != SelfAdbProbe.Status.PASS ? inst : dis).status.name()); return null; }
+            String st = LockUsers.userState(inst.detail, dis.detail);
+            if (st == null) { why.append("USER_NOT_READABLE_").append(user); return null; }
+            if (all.length() > 0) all.append(',');
+            all.append(user).append(':').append(st);
+        }
+        usersCode = LockUsers.usersCode(all.toString());
+        usersReadAt = System.currentTimeMillis();
+        return all.toString();
     }
 
     private void lockReport(long id, boolean ok, PowerManager pm, String error, String raw, String detail) {
@@ -783,6 +831,12 @@ public class WakeService extends Service {
         } catch (Exception ignored) { }
         // 1.14: the factory menu lock as it really is (enabled states, read without ADB).
         state += "&lk=" + MenuLock.read(this) + "&mk=" + MenuLock.flags(this);
+        // 1.26: the lock of EVERY Android user (read through ADB at most every 30 min, and at each lock / unlock)
+        if (System.currentTimeMillis() - usersReadAt > USERS_EVERY_MS && background != null) {
+            usersReadAt = System.currentTimeMillis();
+            background.post(new Runnable() { @Override public void run() { readUsers(new StringBuilder()); } });
+        }
+        state += "&lu=" + usersCode;
         state += NetworkStandbyManager.get(this).query();
         long bl = PrivacyAgent.baselineAt(this);
         if (bl > 0) state += "&bl=" + bl + "&bb=" + PrivacyAgent.baselineBinding(this);

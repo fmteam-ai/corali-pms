@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACK_TIMEOUT_MS, AGENT_ONLINE_MS, agentState, autoCommand, expiredStatus, reportStatus, validPowerMethod, menuLockState, menuLockVerdict, parseMenuLockRaw, powerState, parseStandbyDiag, standbyVerdict } from "../scripts/tv-command-core.mjs";
@@ -91,6 +92,18 @@ test("v163: Factory Menu is EXECUTED only when the TV saw it come to the front",
 });
 
 test("v163: menu lock state from the TV's enabled states", () => {
+  // 1.26: «u» = every Android user — LOCKED / UNLOCKED only if ALL users agree (Xiaomi 113: user 10 open → PARTIAL)
+  assert.equal(menuLockState("s3a0h0p3g0e0uL"), "LOCKED");
+  assert.equal(menuLockState("s3a0h0p3g0e0uM"), "PARTIAL", "user 0 locked, another user open");
+  assert.equal(menuLockState("s3a0h0p3g0e0uU"), "PARTIAL");
+  assert.equal(menuLockState("s1a0h0p1g0e0uU"), "UNLOCKED");
+  assert.equal(menuLockState("s1a0h0p1g0e0uL"), "PARTIAL");
+  assert.equal(menuLockState("s3a0h0p3g0e0u?"), "UNKNOWN", "a user that cannot be read is never LOCKED");
+  assert.equal(parseMenuLockRaw("s3a0h0p3g0e0uL")?.users, "L"); assert.equal(parseMenuLockRaw("s3a0h0p3g0e0")?.users, null);
+  assert.equal(parseMenuLockRaw("s3a0h0p3g0e0uX"), null);
+  assert.equal(menuLockVerdict("MENU_LOCK", { status: "EXECUTED", menuLock: "s3a0h0p3g0e0uM" }).status, "FAILED", "lock not EXECUTED while a user is open");
+  assert.equal(menuLockVerdict("MENU_LOCK", { status: "EXECUTED", menuLock: "s3a0h0p3g0e0uL" }).status, "EXECUTED");
+  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /\/\^\[LUM\?\]\$\/\.test\(q\.get\("lu"\)/);
   assert.equal(menuLockState("s2a2h2"), "LOCKED");
   assert.equal(menuLockState("s0a0h0"), "UNLOCKED");
   assert.equal(menuLockState("s1a1h1"), "UNLOCKED");
@@ -164,7 +177,7 @@ test("v168: MENU_LOCK / MENU_UNLOCK (Settings app off / on) are EXECUTED only wi
   assert.equal(reportStatus({ status: "EXECUTED", command: "MENU_LOCK" }, ok("s3a0h0g0e0")), null);
   assert.equal(menuLockState("s3a0h0g0e0"), "LOCKED");
   assert.equal(menuLockState("s1a2h2"), "PARTIAL");
-  assert.deepEqual(parseMenuLockRaw("s1a0h0g0e0"), { settings: 1, dashboardActivity: 0, dashboardHandler: 0, playStore: null, menuKeyLock: 0, hotelEnable: 0 });
+  assert.deepEqual(parseMenuLockRaw("s1a0h0g0e0"), { settings: 1, dashboardActivity: 0, dashboardHandler: 0, playStore: null, menuKeyLock: 0, hotelEnable: 0, users: null });
   assert.equal(parseMenuLockRaw("s2a2h2g1"), null);
   // 1.18 with the Play Store: locked only when it is disabled too (guests cannot install apps).
   assert.equal(reportStatus(d("MENU_LOCK"), ok("s3a0h0p3g0e0")), "EXECUTED");
@@ -174,7 +187,7 @@ test("v168: MENU_LOCK / MENU_UNLOCK (Settings app off / on) are EXECUTED only wi
   assert.equal(menuLockState("s3a0h0p3"), "LOCKED");
   assert.equal(menuLockState("s3a0h0p0"), "PARTIAL");
   assert.equal(menuLockState("s0a0h0px"), "UNLOCKED");
-  assert.deepEqual(parseMenuLockRaw("s3a0h0p3g0e0"), { settings: 3, dashboardActivity: 0, dashboardHandler: 0, playStore: 3, menuKeyLock: 0, hotelEnable: 0 });
+  assert.deepEqual(parseMenuLockRaw("s3a0h0p3g0e0"), { settings: 3, dashboardActivity: 0, dashboardHandler: 0, playStore: 3, menuKeyLock: 0, hotelEnable: 0, users: null });
 });
 
 test("v167: SCREEN_OFF in the black-screen mode is EXECUTED when the app reports the black screen in front", () => {

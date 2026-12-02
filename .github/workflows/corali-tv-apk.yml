@@ -46,6 +46,8 @@ jobs:
           javac -nowarn --release 8 -encoding UTF-8 -classpath "$ANDROID_HOME/platforms/android-30/android.jar" -d "$RUNNER_TEMP/cls" android-tv/src/gr/hotelcorali/tv/*.java
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/ParseTest.java android-tv/test/LinkHistoryTest.java
           java -cp "$RUNNER_TEMP/cls:$ANDROID_HOME/platforms/android-30/android.jar" gr.hotelcorali.tv.ParseTest | tail -1
+          javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/LockUsersTest.java
+          java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LockUsersTest | tail -1
           java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tail -1
       - name: Unsigned build test
         env:

@@ -226,10 +226,11 @@ export const MENU_LOCK_STATES = ["LOCKED", "UNLOCKED", "PARTIAL", "UNKNOWN"];
 // 1.16 adds "g<n>e<n>": Settings.Global hotel_menu_key_lock and hotel_enable (Hotel Status), 0..9 or x.
 // 1.18 adds "p<n>" after h: the Play Store's enabled state (disabled with the lock: no app installs by guests).
 export function parseMenuLockRaw(raw) {
-  const m = /^s([0-4x])a([0-4x])h([0-4x])(?:p([0-4x]))?(?:g([0-9x])e([0-9x]))?$/.exec(String(raw ?? ""));
+  const m = /^s([0-4x])a([0-4x])h([0-4x])(?:p([0-4x]))?(?:g([0-9x])e([0-9x]))?(?:u([LUM?]))?$/.exec(String(raw ?? ""));
   if (!m) return null;
   const n = (v) => (v === undefined || v === "x" ? null : Number(v));
-  return { settings: n(m[1]), dashboardActivity: n(m[2]), dashboardHandler: n(m[3]), playStore: n(m[4]), menuKeyLock: n(m[5]), hotelEnable: n(m[6]) };
+  // 1.26: «u» = every Android user of the TV (L all locked · U all unlocked · M mixed · ? unreadable); absent before 1.26
+  return { settings: n(m[1]), dashboardActivity: n(m[2]), dashboardHandler: n(m[3]), playStore: n(m[4]), menuKeyLock: n(m[5]), hotelEnable: n(m[6]), users: m[7] ?? null };
 }
 /**
  * v168 (Corali TV 1.18): LOCKED = the TV's Settings app is disabled (by the PMS lock, user state 3, or by the factory
@@ -241,7 +242,11 @@ export function menuLockState(raw) {
   const p = parseMenuLockRaw(raw);
   if (!p || p.settings === null) return "UNKNOWN";
   const off = (v) => v === 2 || v === 3 || v === 4;
-  if (off(p.settings)) return p.playStore === null || off(p.playStore) ? "LOCKED" : "PARTIAL";
+  // 1.26: LOCKED / UNLOCKED only when EVERY Android user agrees; another user left open (Xiaomi 113: user 10) = PARTIAL
+  if (p.users === "?") return "UNKNOWN";
+  if (p.users === "M") return "PARTIAL";
+  if (off(p.settings)) return (p.playStore === null || off(p.playStore)) && p.users !== "U" ? "LOCKED" : "PARTIAL";
+  if (p.users === "L") return "PARTIAL";
   if (p.settings !== 0 && p.settings !== 1) return "UNKNOWN";
   return [p.dashboardActivity, p.dashboardHandler, p.playStore].some((v) => v !== null && off(v)) ? "PARTIAL" : "UNLOCKED";
 }

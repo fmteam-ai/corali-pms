@@ -42,7 +42,7 @@ public class StreamProbeActivity extends Activity {
                         // the SHIPPED AppUpdater.precheck on real Android 11 (getPackageArchiveInfo + certificates) for
                         // the test APKs packed as assets, against the installed gr.hotelcorali.tv
                         int running = getPackageManager().getPackageInfo("gr.hotelcorali.tv", 0).versionCode;
-                        String[][] cases = {{"v26.apk", "26"}, {"v27-otherkey.apk", "27"}, {"corrupt.apk", "27"}, {"corali-tv-TEST-SIGNED.apk", "25"}};
+                        String[][] cases = {{"v28.apk", "28"}, {"v29-otherkey.apk", "29"}, {"corrupt.apk", "29"}, {"corali-tv-TEST-SIGNED.apk", "27"}};
                         for (String[] k : cases) {
                             byte[] apk = readAsset(k[0]);
                             android.content.pm.PackageInfo ai = null;

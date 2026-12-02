@@ -540,6 +540,9 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   assert.deepEqual([ok.ok, ok.approved, ok.mechanism], [true, true, "menulock"]);
   assert.equal(((await session(db, tv)).caps as Record<string, { state: string }>).settings_lock.state, "SUPPORTED_VERIFIED");
   assert.equal((await start("settings_lock")).error, "ALREADY_VERIFIED");
+  // 1.26: with every Android user in the read-back, a lock that leaves another user open is no proof
+  assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uM adb=` }]), false);
+  assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uL adb=` }]), true);
   // volume: two different measured volumes
   assert.equal(tv2.trialProof("volume_control", [{ command: "SET_VOLUME", result_volume: 10 }, { command: "SET_VOLUME", result_volume: 10 }]), false);
   assert.equal(tv2.trialProof("volume_control", [{ command: "SET_VOLUME", result_volume: 10 }, { command: "VOLUME_UP", result_volume: 12 }]), true);
