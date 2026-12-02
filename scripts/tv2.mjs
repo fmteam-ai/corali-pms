@@ -592,10 +592,23 @@ export function trialAllows(trials, command, offMode = null) {
 /** Did the TV's own read-backs show a real change (see confirmTest)? rows: EXECUTED commands of the trial, in order. */
 export function trialProof(capability, rows) {
   if (capability === "settings_lock") {
+    // physical test 2/12/2026 (Xiaomi 113, 1.26): the app reads «before=»'s Settings digits AFTER the change — only its
+    // «u» code (every Android user, read before) and users_before= are the real before-state. With a «u» code the
+    // before-state comes from them; the after-state is read after the change as before.
+    const userState = (list, st) => list.split(",").every((u) => (st === "LOCKED" ? /^\d+:s[dx]p[dx]$/ : /^\d+:s[ex]p[ex]$/).test(u));
+    const beforeState = (raw, usersBefore) => {
+      const u = /u([LUM?])$/.exec(raw)?.[1];
+      if (!u) return menuLockState(raw);
+      const st = u === "L" ? "LOCKED" : u === "U" ? "UNLOCKED" : u === "M" ? "PARTIAL" : "UNKNOWN";
+      return usersBefore === undefined || userState(usersBefore, st) ? st : "UNKNOWN";
+    };
     const changed = (cmd, from, to) => rows.some((r) => {
       if (r.command !== cmd) return false;
-      const m = /^before=(\S+) after=(\S+)/.exec(String(r.result_text ?? ""));
-      return Boolean(m) && menuLockState(m[1]) === from && menuLockState(m[2]) === to;
+      const t = String(r.result_text ?? "");
+      const m = /^before=(\S+) after=(\S+)/.exec(t);
+      if (!m) return false;
+      const ub = / users_before=(\S+)/.exec(t)?.[1], ua = / users_after=(\S+)/.exec(t)?.[1];
+      return beforeState(m[1], ub) === from && menuLockState(m[2]) === to && (ua === undefined || userState(ua, to));
     });
     return changed("MENU_UNLOCK", "LOCKED", "UNLOCKED") && changed("MENU_LOCK", "UNLOCKED", "LOCKED");
   }

@@ -4,6 +4,7 @@ import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
+import { tv2CommandGate } from "@/lib/tv-privacy";
 import { ackFirmware, approve, closeWindow, confirmMatch, move, openWindow, reject, requestIdentify, revoke } from "../../../../scripts/tv2.mjs";
 
 const dev = z.string().regex(/^[a-z2-7]{20}$/);
@@ -24,8 +25,17 @@ const noStore = { "Cache-Control": "no-store" };
 export async function GET() {
   const u = await requireApiUser("integrations.read");
   if (u instanceof Response) return u;
-  return Response.json({ ok: true, ...(await tv2Overview(u.ownerId)) }, { headers: noStore });
+  const o = await tv2Overview(u.ownerId);
+  // review 2/12/2026: the room screen enables a button only when the SAME gate the TV's command delivery uses allows it
+  // (verified capability with the room's off mode, a running trial, the relock rule) — never a button the server refuses
+  const devices = await Promise.all(o.devices.map(async (d) => {
+    if (d.status !== "ACTIVE" || d.screenId === null) return d;
+    const gate = await tv2CommandGate(u.ownerId, { state: "VERIFIED", installId: `tv2:${d.deviceId}`, screenId: d.screenId } as Parameters<typeof tv2CommandGate>[1]);
+    return gate ? { ...d, allow: Object.fromEntries(GATED.map((cmd) => [cmd, gate(cmd)])) } : d;
+  }));
+  return Response.json({ ok: true, ...o, devices }, { headers: noStore });
 }
+const GATED = ["SCREEN_ON", "SCREEN_OFF", "VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE", "MENU_LOCK", "MENU_UNLOCK"];
 
 async function handlePOST(request: Request) {
   const u = await requireApiUser("integrations.write");

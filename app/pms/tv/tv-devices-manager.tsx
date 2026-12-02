@@ -127,7 +127,7 @@ export function TvDevicesManager({ canAdmin, isOwner = false, roomCode }: { canA
     const mine = installed.filter((d) => d.room === roomCode);
     if (!mine.length) return <p className="muted">Καμία TV v207 καταχωρισμένη σε αυτό το δωμάτιο.</p>;
     return <div>{msg && <p className="debit">{msg}</p>}{deviceFolds(mine)}
-      <Fold title={T.profiles} count={data.profiles.filter((p) => mine.some((d) => d.profile === p.label)).length}>{profileBoxes(data.profiles.filter((p) => mine.some((d) => d.profile === p.label)))}</Fold></div>;
+      <Fold title={T.profiles} count={data.profiles.filter((p) => mine.some((d) => d.profile === p.label)).length}><p className="debit"><small>⚠ Τα αποδεικτικά, οι εγκρίσεις και οι ανακλήσεις εδώ αφορούν το ΜΟΝΤΕΛΟ — επηρεάζουν όλες τις TV αυτού του μοντέλου / firmware σε όλα τα δωμάτια.</small></p>{profileBoxes(data.profiles.filter((p) => mine.some((d) => d.profile === p.label)))}</Fold></div>;
   }
   return (
     <Fold card title={T.title} anchor="tv-devices" count={pending.length || undefined}>

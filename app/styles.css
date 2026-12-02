@@ -996,7 +996,7 @@ details.tvFold.tvFoldCard.hubCard{padding:0;gap:0;margin:12px 0}.tvFold.tvFoldCa
 .rtvSection h4{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:15px;color:#173e47}
 .rtvSection h4 small{font-weight:500;color:#718399;font-size:12px;margin-left:auto}
 .rtvRow,.rtvTrial{display:grid;grid-template-columns:minmax(120px,170px) 1fr auto;gap:10px;align-items:start;padding:8px 0;border-bottom:1px solid #efe9df;font-size:14px}
-.rtvRow:last-of-type{border-bottom:0}
+.rtvSection>.rtvRow{border-bottom:0;border-top:1px solid #efe9df}.rtvSection>h4+.rtvRow{border-top:0}
 .rtvLabel{color:#61788a;font-size:13px}.rtvValue{color:#173e47;overflow-wrap:anywhere}
 .rtvPill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;white-space:nowrap;background:#eef0f1;color:#55666f}
 .rtvPill.ok{background:#dcf5e8;color:#08734b}.rtvPill.warn{background:#fff1d6;color:#8a5a00}.rtvPill.bad{background:#fde4df;color:#a12828}.rtvPill.test{background:#dbeafe;color:#1d4ed8}.rtvPill.off{background:#eef0f1;color:#55666f}

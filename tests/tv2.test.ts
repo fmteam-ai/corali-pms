@@ -570,6 +570,13 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   // 1.26: with every Android user in the read-back, a lock that leaves another user open is no proof
   assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uM adb=` }]), false);
   assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uL adb=` }]), true);
+  // physical test 2/12/2026: EXACTLY what the 1.26 TV sent (logcat) — «before=»'s digits are read after the change; the
+  // «u» code and users_before= carry the real before-state
+  const realUnlock = "before=s1a0h0p1g0e0uL after=s1a0h0p1g0e0uU users_before=0:sdpd,10:sdpd users_after=0:sepe,10:sepe changed=4";
+  const realLock = "before=s3a0h0p3g0e0uU after=s3a0h0p3g0e0uL users_before=0:sepe,10:sepe users_after=0:sdpd,10:sdpd changed=4";
+  assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: realUnlock }, { command: "MENU_LOCK", result_text: realLock }]), true, "the real 1.26 reports prove the trial");
+  assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: realUnlock.replace("users_before=0:sdpd,10:sdpd", "users_before=0:sdpd,10:sepe") }, { command: "MENU_LOCK", result_text: realLock }]), false, "a user that was not locked before is no proof");
+  assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: realUnlock }, { command: "MENU_LOCK", result_text: realLock.replace("users_after=0:sdpd,10:sdpd", "users_after=0:sdpd,10:sepe") }]), false, "a user left open after the lock is no proof");
   // standby / wake: «EXECUTED» is not enough — the screen event tied to THAT command (a real on → off change) is the proof
   const st = await start("standby", { now }) as unknown as { ok: boolean; mechanism: string };
   assert.deepEqual([st.ok, st.mechanism], [true, "device_admin"]);
@@ -593,7 +600,12 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
 
 test("P6 (owner 2/12/2026): one card per room — commands only where the TV's capability is verified or under test, failures with cause and next step", () => {
   const src = readFileSync("app/pms/tv/room-tv-cards.tsx", "utf8");
-  assert.match(src, /const allowed = \(cap: string\) => !d \|\| d\.caps\.find\(\(c\) => c\.name === cap\)\?\.state === "SUPPORTED_VERIFIED" \|\| \(d\.trials\?\.\[cap\] \?\? 0\) > now;/);
+  // review 2/12/2026: the button follows the server's own delivery gate per command (d.allow from GET /api/pms/tv-devices)
+  assert.match(src, /const allowed = \(cap: string\) => !d \|\| \(d\.allow \? Boolean\(d\.allow\[CMD_OF\[cap\] \?\? cap\]\)/);
+  assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /const gate = await tv2CommandGate\(u\.ownerId/);
+  assert.match(src, /disabled=\{busy \|\| !canLock \|\| !online \|\| !lockAllowed\}/, "Lock only where the server lets MENU_LOCK through");
+  assert.match(src, /startsWith\("δηλώνεται από την TV"\)/, "tests only for capabilities the TV reports");
+  assert.match(src, /err !== "ROOM_OCCUPIED"[\s\S]{0,400}maintenance: true, reason/, "guest in the room → maintenance unlock with a reason");
   assert.match(src, /disabled=\{busy \|\| !need \|\| !online \|\| !allowed\(cap\)\}/);
   for (const code of ["CAPABILITY_NOT_VERIFIED", "ROOM_OCCUPIED", "SELF_ADB_PORT_CLOSED", "STATE_PARTIAL", "USERS_UNREADABLE", "FACTORY_MENU_NOT_SUPPORTED"]) assert.match(src, new RegExp(`${code}: ".*Επόμενο|${code}: "`), code);
   // owner 2/12/2026: one room per line with an arrow (details / summary); everything for its TV inside, in sections

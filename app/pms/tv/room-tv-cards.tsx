@@ -22,7 +22,7 @@ export type RoomEmbed = {
 };
 
 type Cap = { name: string; state: string; mechanism: string | null; reason?: string };
-type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; allow?: Record<string, boolean>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null; id?: number; delivered_at?: number | null; result_volume?: number | null; result_muted?: number | null; result_text?: string; by?: string | null };
 
@@ -107,7 +107,10 @@ const TRIAL_DO: Record<string, string> = {
   standby: "με την οθόνη αναμμένη πατήστε «Σβήσιμο» → «✓ εκτελέστηκε»",
   wake: "με την οθόνη σβηστή από το PMS πατήστε «Άναμμα» → «✓ εκτελέστηκε»",
 };
+/** A test is offered only where the server can start it: not verified, reported by the TV with permission (review 2/12/2026). */
+const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reason ?? "").startsWith("δηλώνεται από την TV")) || (d.trials?.[cap] ?? 0) > Date.now(); };
 const TRIAL_ERR: Record<string, string> = {
+  TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται σε αυτή την TV / με αυτό τον τρόπο σβησίματος.", NOT_ACTIVE: "Η TV δεν είναι ενεργή.", BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα.", NETWORK: "Δεν στάλθηκε (δίκτυο).",
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο.", STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης.", STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.", OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής.",
@@ -118,11 +121,12 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   const [screens, setScreens] = useState<Screen[]>([]);
   const [commands, setCommands] = useState<Record<number, Command>>({});
   const [relocks, setRelocks] = useState<Record<number, number>>({});
+  const [subs, setSubs] = useState<Record<string, boolean>>({});
   const [openRooms, setOpenRooms] = useState<Record<number, boolean>>({});
   const [history, setHistory] = useState<Record<number, Command[]>>({});
   const [step, setStep] = useState<{ key: string; password: string; code: string }>({ key: "", password: "", code: "" });
   const [devices, setDevices] = useState<Device[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busyRoom, setBusyRoom] = useState<number | null>(null);
   const [msg, setMsg] = useState<Record<number, string>>({});
   const [now, setNow] = useState(0);
   const load = useCallback(async () => {
@@ -135,24 +139,33 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   }, []);
   useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 8000); return () => window.clearInterval(id); }, [load]);
 
-  async function send(roomId: number, url: string, body: unknown) {
-    setBusy(true); setMsg((m) => ({ ...m, [roomId]: "" }));
+  async function send(roomId: number, url: string, body: unknown): Promise<string> {
+    setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
       const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
       const err = d.ok === false ? String(d.error ?? "") : d.results?.[roomId]?.error ? String(d.results[roomId].error) : "";
       setMsg((m) => ({ ...m, [roomId]: err ? why(err, "FAILED") || err : "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV." }));
       void load();
-    } finally { setBusy(false); }
+      return err;
+    } catch { setMsg((m) => ({ ...m, [roomId]: "Δεν στάλθηκε (δίκτυο). Δοκιμάστε ξανά." })); return "NETWORK"; } finally { setBusyRoom(null); }
+  }
+  /** Unlock; with a guest in the room the server asks for a MAINTENANCE unlock with a written reason (relocks by itself). */
+  async function unlock(roomId: number, code: string) {
+    if (!window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) return;
+    const err = await send(roomId, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [roomId], lock: false, confirm: true });
+    if (err !== "ROOM_OCCUPIED") return;
+    const reason = window.prompt(`Υπάρχει επισκέπτης στο ${code}. Ξεκλείδωμα ΣΥΝΤΗΡΗΣΗΣ (καταγράφεται, ξανακλειδώνει αυτόματα) — γράψτε την αιτία:`);
+    if (reason && reason.trim()) await send(roomId, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [roomId], lock: false, confirm: true, maintenance: true, reason: reason.trim() });
   }
 
   /** Start / confirm a physical test from the card (central administrator, with password + 2FA; recorded). */
   async function trial(roomId: number, action: "start_trial" | "confirm_test", d: Device, capability: string) {
-    setBusy(true); setMsg((m) => ({ ...m, [roomId]: "" }));
+    setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
       const r = await (await fetch("/api/pms/tv-profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, deviceId: d.deviceId, capability, ...(action === "confirm_test" ? { note: `app v${d.app ?? "?"}` } : {}), stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
       setMsg((m) => ({ ...m, [roomId]: r.ok ? (action === "start_trial" ? `Δοκιμή «${TRIAL_LABEL[capability]}» ξεκίνησε (15′): ${TRIAL_DO[capability]}.` : `✓ Καταγράφηκε η απόδειξη για «${TRIAL_LABEL[capability]}» (μετρημένη από την TV).`) : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
-    } finally { setBusy(false); setStep({ key: "", password: "", code: "" }); } // the password never stays in state, even on a network error
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); setStep({ key: "", password: "", code: "" }); } // the password never stays in state, even on a network error
   }
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
@@ -165,7 +178,12 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
           const d = devices.find((x) => x.room === s.room_code) ?? null;
           const online = s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
           // allowed: a v207 TV only with the capability VERIFIED or in a running test; a v206 TV (no v207 identity) as before
-          const allowed = (cap: string) => !d || d.caps.find((c) => c.name === cap)?.state === "SUPPORTED_VERIFIED" || (d.trials?.[cap] ?? 0) > now;
+          // review 2/12/2026: the server's own delivery gate per command (verified + the room's off mode, a trial, the relock
+          // rule) — a button is never enabled for a command the server would refuse; older PMS data: the capability rule
+          const CMD_OF: Record<string, string> = { wake: "SCREEN_ON", standby: "SCREEN_OFF", volume_control: "VOLUME_UP", settings_lock: "MENU_UNLOCK" };
+          const allowed = (cap: string) => !d || (d.allow ? Boolean(d.allow[CMD_OF[cap] ?? cap]) : d.caps.find((c) => c.name === cap)?.state === "SUPPORTED_VERIFIED" || (d.trials?.[cap] ?? 0) > now);
+          const lockAllowed = !d || !d.allow || Boolean(d.allow.MENU_LOCK);
+          const busy = busyRoom === s.room_id;
           const lock = s.menu_lock_state === "LOCKED" ? "🔒 κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "🔓 ξεκλείδωτες" : s.menu_lock_state === "PARTIAL" ? "⚠ μερικώς κλειδωμένες" : "άγνωστο";
           const rows: Row[] = [
             { label: "Οθόνη", cap: "standby", value: !online ? "εκτός σύνδεσης" : s.screen_interactive === 1 ? "αναμμένη" : "σβηστή / standby" },
@@ -232,9 +250,9 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {btn("wake", "⏻", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }), "primary")}
                     {btn("standby", "⏾", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}</>,
                     embed ? <>
-                      <details className="rtvSub"><summary>Σύνδεση και ρυθμίσεις της TV <small>σύνδεσμος · Wi-Fi · ρεύμα · εφαρμογή</small></summary><TvManager {...embed.tv} room={s.room_id} /></details>
+                      <details className="rtvSub" onToggle={(e) => { const o = e.currentTarget.open; setSubs((x) => ({ ...x, [`tv${s.room_id}`]: o })); }}><summary>Σύνδεση και ρυθμίσεις της TV <small>σύνδεσμος · Wi-Fi · εφαρμογή</small></summary>{subs[`tv${s.room_id}`] && <TvManager {...embed.tv} room={s.room_id} />}</details>
                       {embed.ir && <TvIr {...embed.ir} rooms={[{ id: s.room_id, code: s.room_code }]} bare />}
-                      <details className="rtvSub"><summary>Συσκευή <small>μοντέλο · λειτουργίες · αποδεικτικά · αλλαγή δωματίου</small></summary><TvDevicesManager {...embed.devices} roomCode={s.room_code} /></details>
+                      <details className="rtvSub" onToggle={(e) => { const o = e.currentTarget.open; setSubs((x) => ({ ...x, [`dev${s.room_id}`]: o })); }}><summary>Συσκευή <small>μοντέλο · λειτουργίες · αποδεικτικά · αλλαγή δωματίου</small></summary>{subs[`dev${s.room_id}`] && <TvDevicesManager {...embed.devices} roomCode={s.room_code} />}</details>
                     </> : null)}
                   {section("🔊", "Ήχος", ["Ένταση"], <>
                     {btn("volume_control", "−", "Ένταση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
@@ -242,17 +260,17 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {btn("volume_control", s.volume_muted ? "🔊" : "🔇", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}</>,
                     embed ? <SoundManager {...embed.sound} room={s.room_id} /> : null)}
                   {section("🔒", "Κλειδώματα", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
-                    {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
-                    <button key="lock" type="button" className="rtvBtn primary" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}><span aria-hidden>🔒</span>Κλείδωμα</button>
-                    {btn("settings_lock", "🔓", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); }, "warn")}</>,
+                    {/* locking only restores protection: enabled whenever the server lets MENU_LOCK through (relock rule), only online */}
+                    <button key="lock" type="button" className="rtvBtn primary" disabled={busy || !canLock || !online || !lockAllowed} title={!canLock ? "Δεν έχετε δικαίωμα" : !lockAllowed ? "Η TV δεν δηλώνει κλείδωμα — δοκιμή πρώτα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}><span aria-hidden>🔒</span>Κλείδωμα</button>
+                    {btn("settings_lock", "🔓", "Ξεκλείδωμα", canLock, () => void unlock(s.room_id, s.room_code), "warn")}</>,
                     undefined, relock ? <div className="rtvNote">⏱ Αυτόματο ξανακλείδωμα στις {at(relock)}</div> : null)}
                   {section("🧹", "Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null)}
                 </div>
                 {/* owner 2/12/2026: the physical tests on the same screen — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
-                {isOwner && d && (d.trialCaps ?? []).some((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }) && (
+                {isOwner && d && (d.trialCaps ?? []).some((cap) => trialable(d, cap)) && (
                   <section className="rtvSection wide">
                     <h4><span aria-hidden>🧪</span>Δοκιμές σε αυτή την TV <small>κεντρικός διαχειριστής · κωδικός + 2FA · καταγράφεται</small></h4>
-                    {(d.trialCaps ?? []).filter((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }).map((cap) => {
+                    {(d.trialCaps ?? []).filter((cap) => trialable(d, cap)).map((cap) => {
                       const until = d.trials?.[cap] ?? 0;
                       const running = until > now;
                       const key = `${s.room_id}:${cap}:${running ? "confirm" : "start"}`;
