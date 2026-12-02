@@ -605,6 +605,8 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /const gate = await tv2CommandGate\(u\.ownerId/);
   assert.match(src, /disabled=\{busy \|\| !canLock \|\| !online \|\| !lockAllowed\}/, "Lock only where the server lets MENU_LOCK through");
   assert.match(src, /startsWith\("δηλώνεται από την TV"\)/, "tests only for capabilities the TV reports");
+  // owner 2/12/2026: the result appears where the button was pressed (section / test row), not only at the top
+  assert.match(src, /const inline = \(area: string\) =>/); assert.match(src, /where\[s\.room_id\] === `trial:\$\{cap\}` && msg\[s\.room_id\]/);
   assert.match(src, /err !== "ROOM_OCCUPIED"[\s\S]{0,400}maintenance: true, reason/, "guest in the room → maintenance unlock with a reason");
   assert.match(src, /disabled=\{busy \|\| !need \|\| !online \|\| !allowed\(cap\)\}/);
   for (const code of ["CAPABILITY_NOT_VERIFIED", "ROOM_OCCUPIED", "SELF_ADB_PORT_CLOSED", "STATE_PARTIAL", "USERS_UNREADABLE", "FACTORY_MENU_NOT_SUPPORTED"]) assert.match(src, new RegExp(`${code}: ".*Επόμενο|${code}: "`), code);
