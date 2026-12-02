@@ -61,10 +61,11 @@ export const TV_APP_LATEST = { versionCode: 21, name: "1.20", file: "corali-tv-p
  * streams its update (1.24). The pilot is offered only FROM such a version: never again to a 1.21–1.23 TV.
  */
 export const STREAM_INSTALL_MIN_VERSION = 25;
-// v207 (owner 2/12/2026): the next pilot is 1.25 (versionCode 26, a TEST update that differs from 1.24 only in its
-// version) to ONE room whose TV runs 1.24 (25). Signed with the hotel key after the owner's approval (run 46829938589,
-// certificate CE:E3…DB:81); the pilot is offered only in a TEST database with exactly this file (lib/tv-pilot.ts).
-export const TV_APP_PILOT = { versionCode: 26, name: "1.25", file: "corali-tv-1.25-pilot.apk", sha256: "32cb6c45defca92cbbafb5269be18c04794cc6cbf6537b676a4e33105f313f50", fromVersion: 25 };
+// v207 (owner 2/12/2026, approvals E1 + E2): the pilot is Corali TV 1.26 (versionCode 27: Settings / Play Store lock of
+// EVERY Android user + the TV's own lock watch) to ONE room whose TV runs 1.25 (26). Signed with the hotel key (run
+// 46933158068, commit bf08edd, certificate CE:E3…DB:81); offered only in a TEST database with exactly this file
+// (lib/tv-pilot.ts). Earlier pilot: 1.25 from 1.24 (run 46829938589) — done, its file removed.
+export const TV_APP_PILOT = { versionCode: 27, name: "1.26", file: "corali-tv-1.26-pilot.apk", sha256: "4aba41db2730993e0047efcede41cf222812f43a6fd1a08297c32bc0089d045e", fromVersion: 26 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;

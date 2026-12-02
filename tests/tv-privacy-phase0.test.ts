@@ -393,7 +393,7 @@ test("review 3 P2: a NEWER automatic result replaces an earlier manual staff che
 test("v207 PILOT: the pilot build only to ONE room by owner / admin, only in a TEST database, only with the pinned signed file — TV_APP_LATEST untouched", () => {
   const core = readFileSync("scripts/tv-command-core.mjs", "utf8");
   assert.match(core, /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
-  assert.match(core, /TV_APP_PILOT = \{ versionCode: 26, name: "1\.25", file: "corali-tv-1\.25-pilot\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 25 \}/);
+  assert.match(core, /TV_APP_PILOT = \{ versionCode: 27, name: "1\.26", file: "corali-tv-1\.26-pilot\.apk", sha256: "([0-9a-f]{64})?", fromVersion: 26 \}/);
   // the gate exception for the physical test: only the pilot APP_UPDATE, only reported self_adb_stream, never after a FAIL
   const gate = readFileSync("lib/tv-privacy.ts", "utf8");
   assert.match(gate, /\|\| \(command === "APP_UPDATE" && pilotUpdate\)/);

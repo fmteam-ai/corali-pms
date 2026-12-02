@@ -10,7 +10,7 @@ test("the latest Corali TV build named by the PMS is the file in public/download
 });
 
 test("v207 PILOT 1.25: a test update of 1.24 only (26 from 25); no hash and no file until the hotel-signed build is approved; never TV_APP_LATEST", () => {
-  assert.deepEqual({ v: TV_APP_PILOT.versionCode, from: TV_APP_PILOT.fromVersion, name: TV_APP_PILOT.name }, { v: 26, from: 25, name: "1.25" });
+  assert.deepEqual({ v: TV_APP_PILOT.versionCode, from: TV_APP_PILOT.fromVersion, name: TV_APP_PILOT.name }, { v: 27, from: 26, name: "1.26" });
   if (TV_APP_PILOT.sha256 === "") {
     assert.equal(existsSync(`public/downloads/${TV_APP_PILOT.file}`), false, "no unsigned / unapproved pilot file is published");
   } else {

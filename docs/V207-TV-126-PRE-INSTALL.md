@@ -16,10 +16,10 @@
 |---|---|---|
 | Έκδοση | `versionName 1.26` · `versionCode 27` (`android-tv/AndroidManifest.xml`) | ✓ επιβεβαιωμένο |
 | User-Agent της εφαρμογής | `CoraliTV2/1.26` · `VERSION_CODE = 27` (WakeService) | ✓ επιβεβαιωμένο |
-| Source commit (τελευταία αλλαγή στο `android-tv/`) | `d3e3f19af4a644833c5d416f6e499aaec50c70fa` (κλάδος `claude/v207-tv-zero-touch`) | ✓ από τότε **καμία** αλλαγή στον κώδικα της TV (`git diff d3e3f19..HEAD -- android-tv` κενό) |
+| Source commit (τελευταία αλλαγή στο `android-tv/`) | `d3e3f19af4a644833c5d416f6e499aaec50c70fa`· υπογράφηκε από το `bf08edd` (χωρίς αλλαγές στο `android-tv/` μετά το d3e3f19), `aapt`: `versionCode='27' versionName='1.26'` | ✓ από τότε **καμία** αλλαγή στον κώδικα της TV (`git diff d3e3f19..HEAD -- android-tv` κενό) |
 | Build + JVM tests + emulator (W1–W4) | CI run **46914856681** — success, στο commit d3e3f19 | ✓ PASS |
-| Υπογραφή | κλειδί του ξενοδοχείου, `CN=Corali TV, O=Hotel Corali, C=GR`, πιστοποιητικό SHA-256 `CE:E3:7A:B0:0D:56:3E:52:1B:86:B2:F1:A6:7E:E5:DA:41:3E:4E:91:69:A9:19:06:CF:34:9B:B3:53:9B:DB:81` (το ίδιο με 1.20–1.25) | **εκκρεμεί — Ε1 δεν έχει εγκριθεί** |
-| SHA-256 του υπογεγραμμένου APK | παράγεται **μόνο** από το job «sign» (`corali-tv-apk.yml`) μετά την Ε1, μαζί με `apksigner verify --print-certs` | **εκκρεμεί — Ε1** |
+| Υπογραφή | κλειδί του ξενοδοχείου, `CN=Corali TV, O=Hotel Corali, C=GR`, πιστοποιητικό SHA-256 `CE:E3:7A:B0:0D:56:3E:52:1B:86:B2:F1:A6:7E:E5:DA:41:3E:4E:91:69:A9:19:06:CF:34:9B:B3:53:9B:DB:81` (το ίδιο με 1.20–1.25) | ✓ **υπογράφηκε** (Ε1, 2/12/2026) — run 46933158068, `apksigner`: v2 + v3, `CN=Corali TV, O=Hotel Corali, C=GR`, `cee37ab0…3539bdb81` |
+| SHA-256 του υπογεγραμμένου APK | `4aba41db2730993e0047efcede41cf222812f43a6fd1a08297c32bc0089d045e` (127 632 bytes) — ίδιο με το `.sha256` του job υπογραφής (hand-off run 46933662276: `corali-tv-1.26.apk: OK`) και με το αρχείο `public/downloads/corali-tv-1.26-pilot.apk` | ✓ |
 
 **Γιατί δεν υπάρχει ακόμη SHA-256 APK:** το SHA ενός APK περιλαμβάνει την υπογραφή του. Χωρίς υπογραφή δεν υπάρχει εγκαταστάσιμο αρχείο, ούτε τελικό SHA.
 
