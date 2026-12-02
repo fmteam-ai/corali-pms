@@ -171,6 +171,24 @@ done
 if [[ -s "$OUT/ext-marker.txt" ]] && adb shell ls "$E/update-test-marker" >/dev/null 2>&1; then
   [[ "$(adb shell cat "$E/update-test-marker" | tr -d '\r')" == corali-marker ]] && ok "app storage kept: the marker in the app's external storage survived the updates" || bad "app storage marker changed"
 fi
+# 1.26 L — the per-user lock commands the app sends (the shell's uid 2000, as through the TV's own ADB) on a SECOND Android
+# user created only for this test (the Xiaomi 113 has a user 10 whose Settings stayed enabled); removed afterwards.
+LU="$(adb shell pm create-user corali-lock-test 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
+if [[ -n "$LU" ]]; then
+  info "L test user $LU created"
+  if adb shell pm list packages --user "$LU" 2>/dev/null | tr -d '\r' | grep -qx "package:com.android.tv.settings"; then
+    o="$(adb shell pm disable-user --user "$LU" com.android.tv.settings 2>&1 | tr -d '\r')"
+    [[ "$o" == *"new state"* ]] && adb shell pm list packages -d --user "$LU" | tr -d '\r' | grep -qx "package:com.android.tv.settings" && ok "L lock of another Android user: disabled and read back per user ($o)" || bad "L per-user lock: $o"
+    adb shell pm list packages -d --user 0 | tr -d '\r' | grep -qx "package:com.android.tv.settings" && bad "L user 0 changed by the per-user lock" || ok "L user 0 untouched by the per-user lock"
+    o="$(adb shell pm enable --user "$LU" com.android.tv.settings 2>&1 | tr -d '\r')"
+    [[ "$o" == *"new state"* ]] && ! adb shell pm list packages -d --user "$LU" | tr -d '\r' | grep -qx "package:com.android.tv.settings" && ok "L unlock of that user read back" || bad "L per-user unlock: $o"
+  else
+    info "L no TV Settings package for the new user on this emulator image — per-user lock not exercised"
+  fi
+  adb shell pm remove-user "$LU" >/dev/null 2>&1 && ok "L test user removed" || bad "L test user $LU could not be removed"
+else
+  info "L could not create a second user on this emulator — per-user lock not exercised"
+fi
 adb shell rm -f "$F1" >/dev/null 2>&1 || true
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
 [[ $fails -eq 0 ]] && echo "UPDATE CHECK: PASS" | tee -a "$R" || echo "UPDATE CHECK: FAIL ($fails)" | tee -a "$R"
