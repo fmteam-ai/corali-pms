@@ -461,6 +461,31 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
   await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), self ? "owner_verified" : "two_person"]);
   return ok({ mode: self ? "owner_verified" : "two_person" });
 }
+/**
+ * v207 (owner request 2/12/2026: «much simpler»): «tested on THIS TV and it worked» in one step from the device's
+ * own card — the model profile, firmware and mechanism come from what the TV reports (nothing typed). Records a
+ * PASS; the central administrator after a verified step-up also approves it in the same transaction
+ * (approval_mode owner_verified), anyone else leaves it for a second admin.
+ */
+export async function confirmTest(c, { owner, deviceId, capability, note = "", by, role = "admin", ownerVerified = false, now = Date.now() }) {
+  if (!CAPABILITY_NAMES.includes(capability)) return fail("INVALID_CAPABILITY");
+  const d = await deviceRow(c, owner, deviceId);
+  if (!d || d.status !== "ACTIVE") return fail("NOT_ACTIVE");
+  const p = await profileFor(c, owner, d);
+  if (!p) return fail("NO_PROFILE");
+  const r = parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
+  const mechanism = r && r.permission === true ? r.mechanisms.find((m) => CAPABILITIES[capability].mechanisms.includes(m)) : null;
+  if (!mechanism) return fail("NOT_REPORTED");
+  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now });
+  if (!rec.ok) return rec;
+  if (String(role) === "owner" && ownerVerified === true) {
+    const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, now });
+    if (!ap.ok) return ap;
+    return ok({ id: rec.id, mechanism, approved: true, mode: "owner_verified" });
+  }
+  return ok({ id: rec.id, mechanism, approved: false });
+}
+const safeJsonParse = (s) => { try { return JSON.parse(String(s)); } catch { return {}; } };
 /** Revoke a capability (mechanism, firmware) — immediate, no second approval needed to switch something OFF. */
 export async function revokeCapability(c, { owner, profileId, capability, mechanism, buildFingerprint, reason = "", by, now = Date.now() }) {
   if (!CAPABILITY_NAMES.includes(capability) || !CAPABILITIES[capability].mechanisms.includes(mechanism)) return fail("INVALID_CAPABILITY");

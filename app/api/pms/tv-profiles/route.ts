@@ -6,7 +6,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
 import { recordAudit } from "@/lib/audit";
 import { verifyStepUp } from "@/lib/step-up";
-import { approveEvidence, createProfile, recordEvidence, revokeCapability } from "../../../../scripts/tv2.mjs";
+import { approveEvidence, confirmTest, createProfile, recordEvidence, revokeCapability } from "../../../../scripts/tv2.mjs";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
 // v207 (owner decision 2/12/2026): the central administrator verifies EVERY action here (password + 2FA code)
@@ -15,6 +15,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("create_profile"), manufacturer: z.string().min(1).max(60), model: z.string().min(1).max(80), label: z.string().max(120).optional(), limits: z.object({ volume: z.object({ min: z.number().int().min(0).max(100), max: z.number().int().min(0).max(100), defaultOn: z.number().int().min(0).max(100) }).optional() }).optional() }),
   // a controlled test on a real TV of this model + firmware (PASS counts only after a SECOND admin approves it)
   z.object({ stepUp, action: z.literal("record_evidence"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, result: z.enum(["PASS", "FAIL"]), method: z.string().min(3).max(80), evidence: z.record(z.string(), z.unknown()).optional(), deviceId: z.string().regex(/^[a-z2-7]{20}$/).optional() }),
+  // one step from the device card: «tested on this TV and it worked» (profile, firmware, mechanism from the TV itself)
+  z.object({ stepUp, action: z.literal("confirm_test"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap, note: z.string().max(300).optional() }),
   z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive() }),
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
@@ -39,12 +41,14 @@ async function handlePOST(request: Request) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
       case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified });
+      case "confirm_test": return confirmTest(c, { owner, deviceId: x.deviceId, capability: x.capability, note: x.note ?? "", by, role: u.role, ownerVerified });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
     }
   });
   if (!res.ok) return Response.json(res, { status: 409, headers: { "Cache-Control": "no-store" } });
-  if (x.action === "approve_evidence" && (res as { mode?: string }).mode === "owner_verified") {
-    await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: x.id, after: { mode: "owner_verified", verified: true } });
+  if ((x.action === "approve_evidence" || x.action === "confirm_test") && (res as { mode?: string }).mode === "owner_verified") {
+    const eid = x.action === "approve_evidence" ? x.id : (res as { id?: number }).id;
+    await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: eid ?? null, after: { mode: "owner_verified", verified: true, via: x.action } });
   }
   return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
 }

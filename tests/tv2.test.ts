@@ -449,3 +449,22 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   const step = readFileSync("lib/step-up.ts", "utf8");
   assert.match(step, /security\.step_up_failed/); assert.match(step, /STEP_UP_LOCKED/); assert.match(step, /totp_confirmed_at/);
 });
+
+test("owner request 2/12/2026: «tested on this TV and it worked» in one step — profile, firmware and mechanism from the TV itself; approved only for the verified owner", async () => {
+  const db = await fresh(); const r = await room(db.query, "113"); await open(db); await tv2.ensureDefaultProfiles(db.c, o);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
+  await reportTv(db, tv, INFO, { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } });
+  const caps = async () => (await session(db, tv)).caps as Record<string, { state: string }>;
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true })).error, "NOT_REPORTED", "only what the TV reports");
+  // an admin (or an unverified owner): recorded, waits for a second person
+  const a = await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "2", role: "admin" }) as unknown as { ok: boolean; approved: boolean; mechanism: string };
+  assert.deepEqual([a.ok, a.approved, a.mechanism], [true, false, "self_adb_stream"]);
+  assert.notEqual((await caps()).app_update.state, "SUPPORTED_VERIFIED");
+  const row = (await db.query(`SELECT build_fingerprint,mechanism,method,result FROM tv_capability_evidence WHERE by_user='2'`)).rows[0];
+  assert.deepEqual(row, { build_fingerprint: INFO.buildFingerprint, mechanism: "self_adb_stream", method: "physical_test", result: "PASS" }, "firmware and mechanism taken from the TV");
+  // the verified owner: recorded AND approved in one step (owner_verified)
+  const b = await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true }) as unknown as { ok: boolean; approved: boolean; mode: string };
+  assert.deepEqual([b.ok, b.approved, b.mode], [true, true, "owner_verified"]);
+  assert.equal((await caps()).app_update.state, "SUPPORTED_VERIFIED");
+  assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /case "confirm_test": return confirmTest\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, note: x\.note \?\? "", by, role: u\.role, ownerVerified \}\);/);
+});

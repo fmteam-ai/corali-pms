@@ -31,6 +31,8 @@ const T = {
   record: "Καταγραφή αποτελέσματος δοκιμής", approve: "Έγκριση (δεύτερος admin ή κεντρικός διαχειριστής με επαλήθευση)",
   stepUp: "Επαλήθευση κεντρικού διαχειριστή (ζητείται σε κάθε ενέργεια εδώ και καταγράφεται)", stepPw: "Κωδικός σύνδεσης", stepCode: "Κωδικός 2FA (αν έχετε)",
   ownerVerified: "κεντρικός διαχειριστής με επαλήθευση",
+  testedBtn: "✓ Δοκιμάστηκε σε αυτή την TV και δούλεψε", testedHelp: "Επιβεβαίωση με τον κωδικό σας (καταγράφεται):", testedOk: "Επιβεβαίωση", cancel: "Άκυρο",
+  testedDone: "Καταχωρίστηκε", testedPending: "Καταχωρίστηκε — περιμένει έγκριση από δεύτερο διαχειριστή",
   e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης για επαλήθευση", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA", e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA",
   e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά", e_SECOND_ADMIN_REQUIRED: "Χρειάζεται δεύτερος διαχειριστής (ή ο κεντρικός διαχειριστής με επαλήθευση)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
   failed: "Δεν έγινε", unknownModel: "άγνωστο μοντέλο — ασφαλείς προεπιλογές",
@@ -52,6 +54,7 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
   const [win, setWin] = useState({ minutes: 30, maxDevices: 2 });
   // v207: the central administrator's verification — sent with ONE profile / evidence action and then cleared
   const [step, setStep] = useState({ password: "", code: "" });
+  const [tested, setTested] = useState<{ deviceId: string; capability: string } | null>(null);
   const postProfile = async (url: string, body: unknown) => { const d = await post(url, { ...(body as object), stepUp: step.password ? step : undefined }); setStep({ password: "", code: "" }); return d; };
   const load = useCallback(async () => { try { const d = await (await fetch("/api/pms/tv-devices", { cache: "no-store" })).json(); if (d.ok) setData(d); } catch { /* next tick */ } }, []);
   useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 5000); return () => window.clearInterval(id); }, [load]);
@@ -119,7 +122,15 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
             {canAdmin && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId })}>{T.fwAck}</button></>}</p>}
           <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
           <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
-            <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small></td></tr>)}</tbody>
+            <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small>
+              {/* v207: one step for the physical test of the app update — profile, firmware and mechanism come from this TV */}
+              {canAdmin && c.name === "app_update" && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (tested?.deviceId === d.deviceId && tested.capability === c.name
+                ? <div className="inline"><small>{T.testedHelp}</small>{" "}
+                    <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
+                    <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />{" "}
+                    <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
+                    <button type="button" className="secondaryButton" onClick={() => { setTested(null); setStep({ password: "", code: "" }); }}>{T.cancel}</button></div>
+                : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.testedBtn}</button></>)}</td></tr>)}</tbody>
           </table></div>
           {canAdmin && <p className="inline">
             <select value={room[d.deviceId] ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>
