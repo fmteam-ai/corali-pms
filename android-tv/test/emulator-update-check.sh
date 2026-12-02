@@ -203,6 +203,8 @@ if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "
   WU="$(adb shell pm create-user corali-profile-test 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
   if [[ -n "$WU" ]]; then
     info "W new Android user $WU added (Settings open there)"
+    # its «owner» had turned the Play Store off in that profile: an unlock must leave it off (W4)
+    adb shell pm disable-user --user "$WU" com.android.vending >/dev/null 2>&1 && WV=1 || WV=0
     w2="$(hw watch "$ids1")"; echo "      W2 $w2" | tee -a "$R"
     [[ "$w2" == *"full=true"* && "$w2" == *"code=L"* && "$w2" == *"error= "* && "$w2" == *"UserInfo{$WU:"* ]] && ok "W2 the next watch run found the new user and locked it, read back L ($(echo "$w2" | grep -o 'ms=[0-9]*') for the run; window ≤ one 60 s period + the run)" || bad "W2 new user not locked: $w2"
     adb shell pm list packages -d --user "$WU" | tr -d '\r' | grep -qx "package:com.android.tv.settings" && ok "W2 Settings disabled in the new user (independent read)" || bad "W2 Settings still enabled in user $WU"
@@ -213,7 +215,13 @@ if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "
     info "W could not add a second user on this emulator — new-profile lock not exercised"
   fi
   w4="$(hw unlock)"; echo "      W4 $w4" | tee -a "$R"
-  [[ "$w4" == *"code=U"* ]] && ok "W4 restored: every user unlocked again" || bad "W4 restore: $w4"
+  [[ "$w4" == *"code=U"* ]] && ok "W4 unlocked (read back U)" || bad "W4 restore: $w4"
+  if [[ -n "$WU" ]]; then
+    adb shell pm list packages -d --user "$WU" | tr -d '\r' | grep -qx "package:com.android.tv.settings" && bad "W4 Settings still disabled in user $WU" || ok "W4 Settings of user $WU enabled again (the app had locked them)"
+    if [[ "$WV" == 1 ]]; then
+      adb shell pm list packages -d --user "$WU" | tr -d '\r' | grep -qx "package:com.android.vending" && ok "W4 the Play Store of user $WU stays OFF as its owner set it — the unlock changed only what the app locked" || bad "W4 the unlock re-enabled a Play Store the app had not disabled"
+    fi
+  fi
   [[ -n "$WU" ]] && { adb shell pm remove-user "$WU" >/dev/null 2>&1 && ok "W test user removed" || bad "W test user $WU not removed"; }
   rm -rf "$HK"
 else

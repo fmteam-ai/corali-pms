@@ -36,6 +36,9 @@ final class Prefs {
     long lastCommand() { return p.getLong("last_command", 0); }
     void setLastCommand(long id) { p.edit().putLong("last_command", id).apply(); }
     /** 1.26: the Settings lock the TV keeps by itself (1 locked, 0 unlocked, -1 unknown) and the end of an unlock window. */
+    /** 1.26: the "user:package" entries the app itself disabled (an unlock re-enables only these, and user 0). */
+    java.util.Set<String> lockOurs() { return new java.util.TreeSet<String>(p.getStringSet("lock_ours", java.util.Collections.<String>emptySet())); }
+    void setLockOurs(java.util.Set<String> ours) { p.edit().putStringSet("lock_ours", new java.util.TreeSet<String>(ours)).commit(); }
     int lockWanted() { return p.getInt("lock_wanted", -1); }
     long unlockUntil() { return p.getLong("unlock_until", 0); }
     /** The unlock window's end on the monotonic clock of the boot it was set in (a changed date cannot stretch it). */

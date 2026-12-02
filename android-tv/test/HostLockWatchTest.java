@@ -16,15 +16,24 @@ public class HostLockWatchTest {
     final int port = Integer.parseInt(a[1]);
     LockWatch.Shell sh = new LockWatch.Shell() { public SelfAdbProbe.Result run(String c) { return SelfAdbProbe.shell(dir, "127.0.0.1", port, c); } };
     long t0 = System.currentTimeMillis();
+    // the "user:package" entries this app disabled, kept between runs (as Prefs.lock_ours on the TV)
+    final File oursFile = new File(dir, "ours.txt");
+    java.util.Set<String> ours = new java.util.TreeSet<String>();
+    try { for (String l : new String(java.nio.file.Files.readAllBytes(oursFile.toPath()), "UTF-8").split("\n")) if (!l.trim().isEmpty()) ours.add(l.trim()); } catch (Exception ignored) { }
     if (a[2].equals("ids")) { System.out.println("IDS " + LockWatch.userIds(sh)); return; }
-    if (a[2].equals("unlock")) { LockWatch.Outcome o = LockWatch.enforce(sh, false, 1500); System.out.println("UNLOCK code=" + o.code() + " error=" + o.error + " after=" + o.after); return; }
+    if (a[2].equals("unlock")) { LockWatch.Outcome o = LockWatch.enforce(sh, false, 1500, ours); save(oursFile, ours); System.out.println("UNLOCK code=" + o.code() + " error=" + o.error + " after=" + o.after + " ours=" + ours); return; }
     // one run of the TV's own watch with the lock wanted (WakeService.watchOnce without its Android-only parts:
     // the stored wanted state, Hotel Mode and the user-0 read-back are unit-tested / read by the app itself)
     String ids = LockWatch.userIds(sh);
     if (ids != null) ids = ids.replace(' ', '_');
     boolean full = LockWatch.fullNeeded(ids, a.length > 3 ? a[3] : null, 'L', 1, 2, true);
     if (!full) { System.out.println("WATCH full=false ids=" + ids + " ms=" + (System.currentTimeMillis() - t0)); return; }
-    LockWatch.Outcome o = LockWatch.enforce(sh, true, 1500);
-    System.out.println("WATCH full=true ids=" + ids + " code=" + o.code() + " changed=" + o.changed + " error=" + o.error + " before=" + o.before + " after=" + o.after + " ms=" + (System.currentTimeMillis() - t0));
+    LockWatch.Outcome o = LockWatch.enforce(sh, true, 1500, ours);
+    save(oursFile, ours);
+    System.out.println("WATCH full=true ids=" + ids + " code=" + o.code() + " changed=" + o.changed + " error=" + o.error + " before=" + o.before + " after=" + o.after + " ours=" + ours.toString().replace(' ', '_') + " ms=" + (System.currentTimeMillis() - t0));
+  }
+  static void save(File f, java.util.Set<String> ours) {
+    StringBuilder b = new StringBuilder(); for (String x : ours) b.append(x).append('\n');
+    try { java.nio.file.Files.write(f.toPath(), b.toString().getBytes("UTF-8")); } catch (Exception e) { System.out.println("SAVE_FAILED " + e); }
   }
 }

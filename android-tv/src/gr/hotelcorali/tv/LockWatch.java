@@ -31,7 +31,8 @@ final class LockWatch {
         final String before, after, error;
         final int changed;
         Outcome(String before, String after, int changed, String error) { this.before = before; this.after = after; this.changed = changed; this.error = error; }
-        char code() { return LockUsers.usersCode(after); }
+        java.util.Set<String> ours;
+        char code() { return LockUsers.usersCode(after, ours); }
     }
 
     private LockWatch() {}
@@ -81,7 +82,10 @@ final class LockWatch {
     }
 
     /** What has to change for {@code lock} ("user pkg" pairs, Settings first on lock, the Play Store first on unlock). */
-    static List<String[]> actions(String users, boolean lock) {
+    static List<String[]> actions(String users, boolean lock) { return actions(users, lock, null); }
+
+    /** As above; an unlock only touches what the app itself locked ({@code ours}; user 0 always). */
+    static List<String[]> actions(String users, boolean lock, java.util.Set<String> ours) {
         List<String[]> out = new ArrayList<String[]>();
         if (users == null || users.isEmpty()) return out;
         String[] pkgs = lock ? new String[]{LockUsers.SETTINGS, LockUsers.STORE} : new String[]{LockUsers.STORE, LockUsers.SETTINGS};
@@ -91,6 +95,7 @@ final class LockWatch {
             for (String pkg : pkgs) {
                 char now = LockUsers.SETTINGS.equals(pkg) ? u.charAt(c + 2) : u.charAt(c + 4);
                 if (now == 'x' || now == '?' || now == (lock ? 'd' : 'e')) continue; // unreadable: nothing blind
+                if (!lock && !LockUsers.managed(u.substring(0, c), pkg, ours)) continue; // not ours: left as it was
                 out.add(new String[]{u.substring(0, c), pkg});
             }
         }
@@ -101,29 +106,39 @@ final class LockWatch {
      * Lock (or unlock) every user and read every user again. One at a time for the whole app (the PMS command and the
      * watch never interleave). EXECUTED only when the read-back shows every user in the wanted state.
      */
-    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs) {
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs) { return enforce(sh, lock, settleMs, null); }
+
+    /**
+     * Lock (or unlock) every user and read every user again. One at a time for the whole app (the PMS command and the
+     * watch never interleave). EXECUTED only when the read-back shows every user in the wanted state. With {@code ours}
+     * (persisted by the caller): a lock records each "user:package" it disabled; an unlock re-enables ONLY those (and
+     * user 0) and forgets them — what the app did not lock is never changed.
+     */
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours) {
         StringBuilder why = new StringBuilder();
         String before = readUsers(sh, why);
-        if (before == null) return new Outcome(null, null, 0, why.toString());
-        if (LockUsers.usersCode(before) == (lock ? 'L' : 'U')) return new Outcome(before, before, 0, "");
+        if (before == null) return withOurs(new Outcome(null, null, 0, why.toString()), ours);
+        if (LockUsers.usersCode(before, ours) == (lock ? 'L' : 'U')) return withOurs(new Outcome(before, before, 0, ""), ours);
         // users that could be read are locked / unlocked even when another user could not be read
         int changed = 0;
         String refused = "";
-        for (String[] a : actions(before, lock)) {
+        for (String[] a : actions(before, lock, ours)) {
             SelfAdbProbe.Result r = sh.run(SelfAdbProbe.lockUser(lock, Integer.parseInt(a[0]), a[1]));
-            if (r.status != SelfAdbProbe.Status.PASS) return new Outcome(before, null, changed, "SELF_ADB_" + r.status.name());
+            if (r.status != SelfAdbProbe.Status.PASS) return withOurs(new Outcome(before, null, changed, "SELF_ADB_" + r.status.name()), ours);
             // pm prints «Package … new state: …» on success; anything else (e.g. no access to that user) is a failure —
             // noted, and the other users are still locked
             if (r.detail == null || !r.detail.contains("new state")) { if (refused.isEmpty()) refused = "USER_COMMAND_REFUSED"; continue; }
+            if (ours != null && !"0".equals(a[0])) { if (lock) ours.add(a[0] + ":" + a[1]); else ours.remove(a[0] + ":" + a[1]); }
             changed++;
         }
         if (settleMs > 0) { try { Thread.sleep(settleMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
         StringBuilder why2 = new StringBuilder();
         String after = readUsers(sh, why2);
-        if (after == null) return new Outcome(before, null, changed, why2.toString());
-        char code = LockUsers.usersCode(after);
-        return new Outcome(before, after, changed, code == (lock ? 'L' : 'U') ? "" : !refused.isEmpty() ? refused : code == '?' && why2.length() > 0 ? why2.toString() : "STATE_NOT_CONFIRMED");
+        if (after == null) return withOurs(new Outcome(before, null, changed, why2.toString()), ours);
+        char code = LockUsers.usersCode(after, ours);
+        return withOurs(new Outcome(before, after, changed, code == (lock ? 'L' : 'U') ? "" : !refused.isEmpty() ? refused : code == '?' && why2.length() > 0 ? why2.toString() : "STATE_NOT_CONFIRMED"), ours);
     }
+    private static Outcome withOurs(Outcome o, java.util.Set<String> ours) { o.ours = ours; return o; }
 
     /**
      * The lock the TV keeps by itself: wanted (1), not wanted (0) or unknown (-1, before the first lock state is known).

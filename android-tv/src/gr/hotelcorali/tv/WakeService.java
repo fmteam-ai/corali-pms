@@ -619,11 +619,14 @@ public class WakeService extends Service {
         synchronized (LockWatch.class) {
             if (lock) setWanted(1, 0);
             else setWanted(0, LockWatch.unlockUntil(System.currentTimeMillis(), unlockMinutes) - System.currentTimeMillis());
-            o = LockWatch.enforce(shell(), lock, 1_500);
-            noteWatch(o.after, o.error);
+            Prefs pp = new Prefs(this);
+            java.util.Set<String> ours = pp.lockOurs();
+            o = LockWatch.enforce(shell(), lock, 1_500, ours);
+            pp.setLockOurs(ours);
+            noteWatch(o.after, o.error, ours);
         }
-        final String before = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.before);
-        String after = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.after);
+        final String before = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.before, o.ours);
+        String after = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.after, o.ours);
         String detail = (o.changed == 0 && o.error.isEmpty() ? "already " + (lock ? "locked" : "unlocked") + " · " : "")
                 + "before=" + before + " after=" + after + " users_before=" + o.before + " users_after=" + o.after + " changed=" + o.changed;
         BootLog.add(this, "settings " + want + " " + id + ": " + detail + (o.error.isEmpty() ? "" : " error=" + o.error));
@@ -679,8 +682,8 @@ public class WakeService extends Service {
         return want;
     }
 
-    private void noteWatch(String users, String error) {
-        usersCode = LockUsers.usersCode(users);
+    private void noteWatch(String users, String error, java.util.Set<String> ours) {
+        usersCode = LockUsers.usersCode(users, ours);
         watchError = error == null ? "" : error;
         if (watchError.isEmpty() && users != null) { watchOkAt = mono(); lastFullAt = mono(); }
     }
@@ -704,16 +707,19 @@ public class WakeService extends Service {
         synchronized (LockWatch.class) {
             int want = currentWanted();
             if (want != 1) { // unlocked on purpose (inside its window): only read, never lock
-                if (lastFullAt <= 0 || mono() - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(quietShell(), why), why.toString()); }
+                if (lastFullAt <= 0 || mono() - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(quietShell(), why), why.toString(), new Prefs(this).lockOurs()); }
                 return;
             }
             if (MenuLock.globalInt(this, "hotel_enable") != 0) { watchError = "HOTEL_MODE_ON"; return; }
             String users = LockWatch.userIds(quietShell());
             if (users == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
             if (!LockWatch.fullNeeded(users, lastUsers, usersCode, lastFullAt, mono(), MenuLock.lockIs(this, true))) { watchOkAt = mono(); watchError = ""; return; }
-            LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500);
+            Prefs pp = new Prefs(this);
+            java.util.Set<String> ours = pp.lockOurs();
+            LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500, ours);
+            pp.setLockOurs(ours);
             lastUsers = users;
-            noteWatch(o.after, o.error);
+            noteWatch(o.after, o.error, ours);
             if (o.changed > 0 || !o.error.isEmpty())
                 BootLog.add(this, "lock watch: users " + o.before + " → " + o.after + " changed=" + o.changed + (o.error.isEmpty() ? "" : " error=" + o.error));
         }

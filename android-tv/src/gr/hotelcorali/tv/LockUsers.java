@@ -42,7 +42,14 @@ final class LockUsers {
      * The whole TV: 'L' every user locked (Settings and Play Store each disabled or not installed for that user), 'U'
      * every user unlocked, 'M' mixed, '?' unknown (a user unreadable / no users). users: "0:sdpd,10:sepe".
      */
-    static char usersCode(String users) {
+    static char usersCode(String users) { return usersCode(users, null); }
+
+    /**
+     * 1.26 (owner review 2/12/2026: an unlock must not change what the app did not lock): with {@code ours} (the
+     * "user:package" entries this app disabled; user 0 is always the PMS's), an entry that is disabled but NOT ours —
+     * e.g. a kids profile whose Play Store its owner turned off — is left alone and does not count against «unlocked».
+     */
+    static char usersCode(String users, java.util.Set<String> ours) {
         if (users == null || users.isEmpty()) return '?';
         boolean allLocked = true, allOpen = true;
         for (String u : users.split(",")) {
@@ -51,9 +58,16 @@ final class LockUsers {
             char st = u.charAt(c + 2), ps = u.charAt(c + 4);
             if (st == '?' || ps == '?') return '?';
             if (!(st == 'd' || st == 'x') || !(ps == 'd' || ps == 'x')) allLocked = false;
-            if (!(st == 'e' || st == 'x') || !(ps == 'e' || ps == 'x')) allOpen = false;
+            String id = u.substring(0, c);
+            if (!(st == 'e' || st == 'x' || (st == 'd' && !managed(id, SETTINGS, ours)))
+                || !(ps == 'e' || ps == 'x' || (ps == 'd' && !managed(id, STORE, ours)))) allOpen = false;
         }
         return allLocked ? 'L' : allOpen ? 'U' : 'M';
     }
 
+
+    /** Is this entry the app's to unlock? User 0 always (the PMS lock); other users only what the app itself disabled. */
+    static boolean managed(String user, String pkg, java.util.Set<String> ours) {
+        return ours == null || "0".equals(user) || ours.contains(user + ":" + pkg);
+    }
 }

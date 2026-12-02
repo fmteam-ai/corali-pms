@@ -89,6 +89,17 @@ public final class LockUsersTest {
     // unlock: every user open, read back U
     o = LockWatch.enforce(tv, false, 0);
     check(o.error.isEmpty() && o.code() == 'U', "unlock all users: " + o.after);
+    // an unlock changes ONLY what the app locked: a profile whose Play Store its owner had disabled keeps it disabled
+    FakeTv k = new FakeTv();
+    k.users.put(0, new char[]{'e', 'e'}); k.users.put(10, new char[]{'e', 'd'});
+    java.util.Set<String> ours = new java.util.TreeSet<String>();
+    LockWatch.Outcome lk = LockWatch.enforce(k, true, 0, ours);
+    check(lk.code() == 'L' && ours.toString().equals("[10:com.android.tv.settings]"), "lock records only what it disabled (user 0 is always the PMS's): " + ours);
+    LockWatch.Outcome ul = LockWatch.enforce(k, false, 0, ours);
+    check(ul.error.isEmpty() && ul.code() == 'U', "unlock read back U although user 10's Play Store stays disabled: " + ul.error + " " + ul.after);
+    check(k.users.get(10)[1] == 'd' && k.users.get(10)[0] == 'e' && k.users.get(0)[0] == 'e' && k.users.get(0)[1] == 'e', "user 10's Play Store left as its owner set it; Settings back; user 0 unlocked");
+    check(ours.isEmpty(), "forgotten after the unlock: " + ours);
+    check(LockUsers.usersCode("0:sepe,10:sepd", null) == 'M' && LockUsers.usersCode("0:sepe,10:sepd", new java.util.TreeSet<String>()) == 'U', "without the record the old rule applies (M); with it, not ours = neutral (U)");
     // the wanted state the TV keeps by itself (wall clock, monotonic clock of the same boot, 24 h ceiling)
     long now = 10_000_000_000L, H = 3_600_000L;
     check(LockWatch.wanted(0, now + H, now, 500 + H, 500, true) == 0, "inside the unlock window: stays unlocked");
