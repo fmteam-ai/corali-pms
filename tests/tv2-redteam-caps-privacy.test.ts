@@ -529,7 +529,7 @@ test("RT-UPD (v207 1.24) the real lib/tv-commands.ts: APP_UPDATE never EXECUTED 
   const scr = (await cur.query(`SELECT app_version,volume_percent FROM tv_screens WHERE room_id=$1`, [r.id])).rows[0] as Row;
   assert.deepEqual([Number(scr.app_version), Number(scr.volume_percent)], [26, 12], "a late report's readings are kept");
   // an update to a target that is neither the pilot nor exactly TV_APP_LATEST → FAILED at hand-out, no file given
-  const d = await ins(27, null, "PENDING"); // 27: neither the pilot (26) nor TV_APP_LATEST (21)
+  const d = await ins(28, null, "PENDING"); // 28: neither the pilot (27) nor TV_APP_LATEST (21)
   const ans = await commands.agentCheck(o, r.id, { interactive: true, version: 25, admin: true });
   assert.equal(ans.command, null, "no other build is handed out");
   assert.deepEqual(await st(d), { status: "FAILED", error: "UPDATE_TARGET_UNKNOWN" });
