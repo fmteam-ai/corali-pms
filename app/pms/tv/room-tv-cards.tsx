@@ -1,0 +1,132 @@
+"use client";
+// v207 P6 (owner 2/12/2026): ONE card per room for daily TV management — works on a phone. It shows what the TV really
+// reported (online, version, firmware, lock / volume / screen) and offers only the simple commands that are allowed for
+// THAT TV: verified on its model + firmware, or in a running owner test. Every failure is shown with its cause and the
+// next step — never a bare code. Nothing new on the server: the same routes as the detailed sections below.
+import { useCallback, useEffect, useState } from "react";
+import { Fold } from "./fold";
+
+type Cap = { name: string; state: string; mechanism: string | null };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number> };
+type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null };
+type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string };
+
+const ONLINE_MS = 90_000;
+const app = (v: number | null) => (v === null ? "—" : v >= 11 ? `1.${v - 1}` : `v${v}`);
+const at = (ms: number | null) => (ms ? new Date(ms).toLocaleString("el-GR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }) : "—");
+
+const CMD: Record<string, string> = {
+  SCREEN_ON: "Άναμμα οθόνης", SCREEN_OFF: "Σβήσιμο οθόνης", SHOW_WELCOME: "Καλωσόρισμα", MENU_LOCK: "Κλείδωμα ρυθμίσεων", MENU_UNLOCK: "Ξεκλείδωμα ρυθμίσεων",
+  VOLUME_UP: "Ένταση +", VOLUME_DOWN: "Ένταση −", SET_VOLUME: "Ένταση", MUTE: "Σίγαση", UNMUTE: "Ήχος", OPEN_FACTORY_MENU: "Factory Menu", APP_UPDATE: "Ενημέρωση εφαρμογής", NETWORK_DIAGNOSTICS: "Διάγνωση δικτύου",
+};
+const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
+/** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
+const WHY: Record<string, string> = {
+  CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV 1.22)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
+  ROOM_OCCUPIED: "Υπάρχει επισκέπτης — δεν ξεκλειδώνεται. Επόμενο: ξεκλείδωμα συντήρησης με αιτιολογία στην ενότητα «Ήχος και ρυθμίσεις».",
+  SELF_ADB_PORT_CLOSED: "Το ADB της TV είναι κλειστό (π.χ. μετά από επανεκκίνηση). Επόμενο: ειδοποιήστε τον τεχνικό — δεν διορθώνεται από το PMS.",
+  SELF_ADB_AUTH_REJECTED: "Η TV δεν έχει εγκρίνει το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
+  SELF_ADB_TIMEOUT: "Το ADB της TV δεν απάντησε. Επόμενο: δοκιμάστε ξανά σε 1′· αν επαναληφθεί, τεχνικός.",
+  STATE_NOT_CONFIRMED: "Η TV δεν επιβεβαίωσε τη νέα κατάσταση. Επόμενο: δοκιμάστε ξανά· αν επαναληφθεί, τεχνικός.",
+  STATE_PARTIAL: "Κλειδώθηκε μόνο εν μέρει (π.χ. άλλος χρήστης Android ανοιχτός). Επόμενο: δεν θεωρείται κλειδωμένη — τεχνικός.",
+  USERS_UNREADABLE: "Δεν διαβάστηκαν όλοι οι χρήστες Android της TV. Επόμενο: δεν θεωρείται κλειδωμένη — τεχνικός.",
+  USER_COMMAND_REFUSED: "Το Android αρνήθηκε την εντολή για κάποιον χρήστη. Επόμενο: τεχνικός.",
+  HOTEL_MODE_ON: "Το εργοστασιακό Hotel Mode είναι ενεργό — δεν έγινε τίποτα. Επόμενο: τεχνικός.",
+  HOTEL_MODE_CHANGED: "Άλλαξε το εργοστασιακό Hotel Mode — ελέγξτε αμέσως την TV.",
+  FACTORY_MENU_NOT_SUPPORTED: "Αυτό το μοντέλο δεν έχει γνωστό Factory Menu που ανοίγει από το PMS.",
+  SCREEN_IS_OFF: "Η οθόνη είναι σβηστή. Επόμενο: «Άναμμα» και ξανά.",
+  TURNED_ON_BY_REMOTE: "Δεν την άναψε το PMS: άναψε από το τηλεχειριστήριο / Cast.",
+  SUPERSEDED: "Αντικαταστάθηκε από νεότερη εντολή.",
+  DEVICE_UNBOUND: "Η TV αποσυνδέθηκε από το δωμάτιο.",
+};
+const why = (code: string, status: string) => WHY[code] ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
+
+type Row = { label: string; cap: string | null; value: string };
+
+export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolean; canScreen: boolean; canLock: boolean }) {
+  const [screens, setScreens] = useState<Screen[]>([]);
+  const [commands, setCommands] = useState<Record<number, Command>>({});
+  const [relocks, setRelocks] = useState<Record<number, number>>({});
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Record<number, string>>({});
+  const [now, setNow] = useState(0);
+  const load = useCallback(async () => {
+    try {
+      const [s, d] = await Promise.all([fetch("/api/pms/tv/sound", { cache: "no-store" }).then((r) => r.json()), fetch("/api/pms/tv-devices", { cache: "no-store" }).then((r) => r.json())]);
+      if (s.ok) { setScreens(s.screens ?? []); setCommands(s.commands ?? {}); setRelocks(s.relocks ?? {}); }
+      if (d.ok) setDevices((d.devices ?? []).filter((x: Device) => x.status === "ACTIVE"));
+      setNow(Date.now());
+    } catch { /* next tick */ }
+  }, []);
+  useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 8000); return () => window.clearInterval(id); }, [load]);
+
+  async function send(roomId: number, url: string, body: unknown) {
+    setBusy(true); setMsg((m) => ({ ...m, [roomId]: "" }));
+    try {
+      const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
+      const err = d.ok === false ? String(d.error ?? "") : d.results?.[roomId]?.error ? String(d.results[roomId].error) : "";
+      setMsg((m) => ({ ...m, [roomId]: err ? why(err, "FAILED") || err : "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV." }));
+      void load();
+    } finally { setBusy(false); }
+  }
+
+  const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
+  return (
+    <Fold card title="Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο" anchor="tv-rooms" count={visible.length || undefined}>
+      <small className="muted">Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες στο μοντέλο / firmware της ή σε δοκιμή). Οι λεπτομέρειες και οι ρυθμίσεις είναι στις ενότητες πιο κάτω.</small>
+      {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))", gap: 12, marginTop: 8 }}>
+        {visible.map((s) => {
+          const d = devices.find((x) => x.room === s.room_code) ?? null;
+          const online = s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
+          // allowed: a v207 TV only with the capability VERIFIED or in a running test; a v206 TV (no v207 identity) as before
+          const allowed = (cap: string) => !d || d.caps.find((c) => c.name === cap)?.state === "SUPPORTED_VERIFIED" || (d.trials?.[cap] ?? 0) > now;
+          const capText = (cap: string | null) => {
+            if (!cap || !d) return "";
+            const c = d.caps.find((x) => x.name === cap);
+            if ((d.trials?.[cap] ?? 0) > now) return "δοκιμή σε εξέλιξη";
+            return c?.state === "SUPPORTED_VERIFIED" ? "✓ επαληθευμένη" : c?.state === "UNSUPPORTED" ? "δεν υποστηρίζεται" : "μη επαληθευμένη";
+          };
+          const lock = s.menu_lock_state === "LOCKED" ? "🔒 κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "🔓 ξεκλείδωτες" : s.menu_lock_state === "PARTIAL" ? "⚠ μερικώς κλειδωμένες" : "άγνωστο";
+          const rows: Row[] = [
+            { label: "Οθόνη", cap: "standby", value: !online ? "εκτός σύνδεσης" : s.screen_interactive === 1 ? "αναμμένη" : "σβηστή / standby" },
+            { label: "Ρυθμίσεις", cap: "settings_lock", value: lock },
+            { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
+            { label: "Factory Menu", cap: null, value: d ? "δεν υποστηρίζεται από το PMS σε αυτή την TV" : "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" },
+            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος" : "χειροκίνητος έλεγχος από προσωπικό" },
+          ];
+          const c = commands[s.room_id];
+          const relock = relocks[s.room_id];
+          const btn = (cap: string, label: string, need: boolean, onClick: () => void) =>
+            <button key={label} type="button" className="secondaryButton" disabled={busy || !need || !online || !allowed(cap)} title={!need ? "Δεν έχετε δικαίωμα" : !allowed(cap) ? "Δεν έχει επαληθευτεί σε αυτή την TV" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={onClick}>{label}</button>;
+          return (
+            <div key={s.room_id} className="card" style={{ padding: 12, minWidth: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: "1.15em" }}>{s.room_code}</strong>
+                <small className={online ? "credit" : "debit"}>{online ? "● σε σύνδεση" : "● εκτός σύνδεσης"} · {at(s.screen_seen_at)}</small>
+              </div>
+              <small className="muted" style={{ display: "block", overflowWrap: "anywhere" }}>{d ? d.model : "TV (χωρίς ταυτότητα v207)"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-22)}` : ""}</small>
+              <table style={{ width: "100%", marginTop: 6 }}><tbody>{rows.map((r) => (
+                <tr key={r.label}><td style={{ paddingRight: 6 }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr>
+              ))}</tbody></table>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                {btn("wake", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
+                {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
+                {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
+                {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                {btn("settings_lock", "Κλείδωμα", canLock, () => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }))}
+                {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}
+              </div>
+              {relock && <small className="muted" style={{ display: "block", marginTop: 4 }}>Αυτόματο ξανακλείδωμα στις {at(relock)}</small>}
+              {c && <div style={{ marginTop: 6 }}><small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>
+                Τελευταία εντολή: {CMD[c.command] ?? c.command} ({at(c.created_at)}) → <b>{STATUS[c.status] ?? c.status}</b></small>
+                {["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) && <small className="debit" style={{ display: "block" }}>{why(c.error, c.status)}</small>}</div>}
+              {msg[s.room_id] && <small style={{ display: "block", marginTop: 4 }}>{msg[s.room_id]}</small>}
+            </div>
+          );
+        })}
+      </div>
+    </Fold>
+  );
+}
