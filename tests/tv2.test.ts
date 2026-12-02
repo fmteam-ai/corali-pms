@@ -599,4 +599,10 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   assert.match(src, /gridTemplateColumns: "repeat\(auto-fit, minmax\(min\(100%, 460px\), 1fr\)\)"/, "one column on a phone");
   assert.doesNotMatch(src, /OPEN_FACTORY_MENU", |action: "factory_menu"/, "no Factory Menu button on the card");
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards canSound=/);
+  // owner 2/12/2026: EVERYTHING for a TV on the one card — lock / unlock, sound + mute, on / off, the tests and the record
+  for (const label of ["Κλείδωμα", "Ξεκλείδωμα", "Ένταση +", "Ένταση −", "Σίγαση", "Άναμμα", "Σβήσιμο", "▶ Δοκιμή 15′", "✓ Δοκιμάστηκε και δούλεψε", "Ιστορικό εντολών"]) assert.ok(src.includes(label), label);
+  assert.match(src, /action, deviceId: d\.deviceId, capability/, "start_trial / confirm_test sent from the card");
+  assert.match(src, /isOwner && d && /, "tests only for the central administrator");
+  assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards [^>]*isOwner=\{u\.role === "owner"\}/);
+  assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /history: await recentCommands\(u\.ownerId\)/);
 });

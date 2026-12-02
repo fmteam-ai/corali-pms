@@ -6,8 +6,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Fold } from "./fold";
 
-type Cap = { name: string; state: string; mechanism: string | null };
-type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
+type Cap = { name: string; state: string; mechanism: string | null; reason?: string };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null };
 
@@ -84,10 +84,27 @@ function integrity(s: Screen, d: Device | null, online: boolean): string {
 }
 const DEGRADED: Record<string, string> = { TV_OFFLINE: "η TV δεν επικοινωνεί (οθόνη αναμμένη)", WATCH_STALE: "ο έλεγχος της TV δεν έτρεξε πρόσφατα", USER_UNLOCKED: "ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", STATE_UNKNOWN: "άγνωστη κατάσταση κλειδώματος", UNEXPECTED_UNLOCK: "ξεκλείδωτη χωρίς εντολή από το PMS", USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", ADB_NOT_TRUSTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", SELF_ADB_COMMAND_FAILED: "το Android απέρριψε εντολή" };
 
-export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolean; canScreen: boolean; canLock: boolean }) {
+/** The physical test of one function, started and confirmed on the same card (owner 2/12/2026: one screen for everything). */
+const TRIAL_LABEL: Record<string, string> = { settings_lock: "Κλείδωμα ρυθμίσεων", volume_control: "Ένταση", standby: "Σβήσιμο οθόνης", wake: "Άναμμα οθόνης" };
+const TRIAL_DO: Record<string, string> = {
+  settings_lock: "πατήστε «Ξεκλείδωμα» → «✓ εκτελέστηκε», μετά «Κλείδωμα» → «✓ εκτελέστηκε»",
+  volume_control: "αλλάξτε την ένταση δύο φορές («Ένταση +» / «−») → «✓ εκτελέστηκε»",
+  standby: "με την οθόνη αναμμένη πατήστε «Σβήσιμο» → «✓ εκτελέστηκε»",
+  wake: "με την οθόνη σβηστή από το PMS πατήστε «Άναμμα» → «✓ εκτελέστηκε»",
+};
+const TRIAL_ERR: Record<string, string> = {
+  NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
+  ROOM_OCCUPIED: "Υπάρχει επισκέπτης — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο.", STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης.", STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
+  SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.", OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής.",
+  ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη.", NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία.", UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο.",
+};
+
+export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false }: { canSound: boolean; canScreen: boolean; canLock: boolean; isOwner?: boolean }) {
   const [screens, setScreens] = useState<Screen[]>([]);
   const [commands, setCommands] = useState<Record<number, Command>>({});
   const [relocks, setRelocks] = useState<Record<number, number>>({});
+  const [history, setHistory] = useState<Record<number, Command[]>>({});
+  const [step, setStep] = useState<{ key: string; password: string; code: string }>({ key: "", password: "", code: "" });
   const [devices, setDevices] = useState<Device[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Record<number, string>>({});
@@ -95,7 +112,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
   const load = useCallback(async () => {
     try {
       const [s, d] = await Promise.all([fetch("/api/pms/tv/sound", { cache: "no-store" }).then((r) => r.json()), fetch("/api/pms/tv-devices", { cache: "no-store" }).then((r) => r.json())]);
-      if (s.ok) { setScreens(s.screens ?? []); setCommands(s.commands ?? {}); setRelocks(s.relocks ?? {}); }
+      if (s.ok) { setScreens(s.screens ?? []); setCommands(s.commands ?? {}); setRelocks(s.relocks ?? {}); setHistory(s.history ?? {}); }
       if (d.ok) setDevices((d.devices ?? []).filter((x: Device) => x.status === "ACTIVE"));
       setNow(Date.now());
     } catch { /* next tick */ }
@@ -108,6 +125,17 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
       const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
       const err = d.ok === false ? String(d.error ?? "") : d.results?.[roomId]?.error ? String(d.results[roomId].error) : "";
       setMsg((m) => ({ ...m, [roomId]: err ? why(err, "FAILED") || err : "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV." }));
+      void load();
+    } finally { setBusy(false); }
+  }
+
+  /** Start / confirm a physical test from the card (central administrator, with password + 2FA; recorded). */
+  async function trial(roomId: number, action: "start_trial" | "confirm_test", d: Device, capability: string) {
+    setBusy(true); setMsg((m) => ({ ...m, [roomId]: "" }));
+    try {
+      const r = await (await fetch("/api/pms/tv-profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, deviceId: d.deviceId, capability, ...(action === "confirm_test" ? { note: `app v${d.app ?? "?"}` } : {}), stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
+      setStep({ key: "", password: "", code: "" });
+      setMsg((m) => ({ ...m, [roomId]: r.ok ? (action === "start_trial" ? `Δοκιμή «${TRIAL_LABEL[capability]}» ξεκίνησε (15′): ${TRIAL_DO[capability]}.` : `✓ Καταγράφηκε η απόδειξη για «${TRIAL_LABEL[capability]}» (μετρημένη από την TV).`) : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
     } finally { setBusy(false); }
   }
@@ -159,6 +187,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
                 {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
                 {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
                 {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                {btn("volume_control", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}
                 {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
                 <button key="lock" type="button" className="secondaryButton" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}>Κλείδωμα</button>
                 {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}
@@ -168,6 +197,41 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
                 Τελευταία εντολή: {CMD[c.command] ?? c.command} ({at(c.created_at)}) → <b>{STATUS[c.status] ?? c.status}</b></small>
                 {["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) && <small className="debit" style={{ display: "block" }}>{why(c.error, c.status)}</small>}</div>}
               {msg[s.room_id] && <small style={{ display: "block", marginTop: 4 }}>{msg[s.room_id]}</small>}
+              {/* owner 2/12/2026: the physical tests on the same card — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
+              {isOwner && d && (d.trialCaps ?? []).some((cap) => d.caps.find((x) => x.name === cap)?.state !== "SUPPORTED_VERIFIED") && (
+                <div style={{ marginTop: 10, borderTop: "1px solid var(--line, #e5e7eb)", paddingTop: 8 }}>
+                  <strong style={{ fontSize: ".95em" }}>Δοκιμές σε αυτή την TV (κεντρικός διαχειριστής)</strong>
+                  {(d.trialCaps ?? []).filter((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }).map((cap) => {
+                    const until = d.trials?.[cap] ?? 0;
+                    const running = until > now;
+                    const key = `${s.room_id}:${cap}:${running ? "confirm" : "start"}`;
+                    return (
+                      <div key={cap} style={{ marginTop: 6 }}>
+                        <span>{TRIAL_LABEL[cap] ?? cap}: </span>
+                        {running ? <small className="credit">δοκιμή έως {at(until)} — {TRIAL_DO[cap]} </small> : <small className="muted">UNKNOWN — μη επαληθευμένη </small>}
+                        {step.key === key
+                          ? <span className="inline">
+                              <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} style={{ width: "11em" }} />{" "}
+                              <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} style={{ width: "6em" }} />{" "}
+                              <button type="button" disabled={busy || !step.password} onClick={() => void trial(s.room_id, running ? "confirm_test" : "start_trial", d, cap)}>{running ? "Επιβεβαίωση" : "Έναρξη"}</button>{" "}
+                              <button type="button" className="secondaryButton" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
+                            </span>
+                          : <button type="button" className="secondaryButton" disabled={busy || (!running && !online)} onClick={() => setStep({ key, password: "", code: "" })}>{running ? "✓ Δοκιμάστηκε και δούλεψε" : "▶ Δοκιμή 15′"}</button>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {/* owner 2/12/2026: the record of this TV's commands on the same card */}
+              {(history[s.room_id] ?? []).length > 0 && (
+                <details style={{ marginTop: 10 }}>
+                  <summary style={{ cursor: "pointer" }}>Ιστορικό εντολών ({(history[s.room_id] ?? []).length})</summary>
+                  <table style={{ width: "100%", marginTop: 4 }}><tbody>{(history[s.room_id] ?? []).map((h) => (
+                    <tr key={h.created_at + h.command}><td style={{ whiteSpace: "nowrap", paddingRight: 8, verticalAlign: "top" }}><small>{at(h.created_at)}</small></td>
+                      <td><small>{CMD[h.command] ?? h.command}{h.source === "relock" ? " (αυτόματο)" : ""} → <b className={h.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : ""}>{STATUS[h.status] ?? h.status}</b>{h.error ? ` · ${why(h.error, h.status) || h.error}` : ""}</small></td></tr>
+                  ))}</tbody></table>
+                </details>
+              )}
             </div>
           );
         })}

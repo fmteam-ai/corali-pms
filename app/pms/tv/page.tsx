@@ -24,7 +24,7 @@ export default async function TvPage() {
   return (
     <section>
       <div className="pageTitle"><div><h1>{t("tv.title")}</h1><p>{t("tv.subtitle")}</p></div><Link className="secondaryLink" href="/pms/tv/cards">{t("tv.printCards")}</Link></div>
-      {can(u.role, "reservations.read", u.permissions) && <RoomTvCards canSound={can(u.role, "reservations.write", u.permissions)} canScreen={can(u.role, "integrations.write", u.permissions)} canLock={u.role === "owner" || u.role === "admin"} />}
+      {can(u.role, "reservations.read", u.permissions) && <RoomTvCards canSound={can(u.role, "reservations.write", u.permissions)} canScreen={can(u.role, "integrations.write", u.permissions)} canLock={u.role === "owner" || u.role === "admin"} isOwner={u.role === "owner"} />}
       <TvManager lang={lang} initialSettings={settings} initialScreens={screens} initialPower={power} places={{ google: Boolean(google?.active && google.secrets.apiKey), ...usage }} canEdit={can(u.role, "integrations.write", u.permissions)} pilot={pilot} />
       <SoundManager lang={lang} canCommand={can(u.role, "reservations.write", u.permissions)} canPolicy={can(u.role, "integrations.write", u.permissions)} />
       <StandbyManager lang={lang} canAdmin={can(u.role, "integrations.write", u.permissions)} canDiag={can(u.role, "reservations.write", u.permissions)} />

@@ -4,7 +4,7 @@ import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
-import { latestCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
+import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
 import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
@@ -37,7 +37,7 @@ export async function GET() {
   if (u instanceof Response) return u;
   maybeSweepSilentLockWatch(u.ownerId);
   const { settings } = await loadPowerSettings(u.ownerId);
-  return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), history: await recentCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
 }
 
 async function handlePOST(request: Request) {

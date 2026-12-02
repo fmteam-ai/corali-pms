@@ -241,6 +241,17 @@ export async function latestCommands(ownerId: string): Promise<Record<number, Co
   return Object.fromEntries(rows.map((x) => [Number(x.room_id), toRow(x)]));
 }
 
+/** v207 (owner 2/12/2026: everything for a TV on ONE card): the last commands of every room, newest first. */
+export async function recentCommands(ownerId: string, perRoom = 8): Promise<Record<number, CommandRow[]>> {
+  const rows = (await db().query(
+    `SELECT * FROM (SELECT c.*, row_number() OVER (PARTITION BY room_id ORDER BY id DESC) AS rn FROM tv_screen_commands c WHERE owner_id=$1) x WHERE rn <= $2 ORDER BY room_id, id DESC`,
+    [ownerId, perRoom],
+  )).rows;
+  const out: Record<number, CommandRow[]> = {};
+  for (const x of rows) (out[Number(x.room_id)] ??= []).push(toRow(x));
+  return out;
+}
+
 /** v206: rooms with a re-lock waiting after a maintenance unlock → when it is due (for the PMS screen). */
 export async function pendingRelocks(ownerId: string): Promise<Record<number, number>> {
   const rows = (await db().query(`SELECT room_id,min(not_before) AS due FROM tv_screen_commands WHERE owner_id=$1 AND source='relock' AND status='PENDING' GROUP BY room_id`, [ownerId])).rows;
