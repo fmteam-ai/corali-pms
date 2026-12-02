@@ -4,7 +4,8 @@
 
 **Αποδοχή έκδοσης: ⛔ NOT ACCEPTED** — Stripe test: card payment succeeds and the amount matches: NOT RUN · Stripe test: the same request twice (idempotency key) creates one payment: NOT RUN · Stripe test: refund and reconciliation of the balance: NOT RUN · Stripe test: declined card is reported, not booked: NOT RUN · Viva demo: OAuth token: NOT RUN · Channex staging: properties and room types readable: NOT RUN · WhatsApp Cloud API: test phone number reachable: NOT RUN (απαιτεί PASS και στους εξωτερικούς παρόχους σε sandbox)
 
-- Πακέτο: `corali-pms-cpanel-v207-root.tar.gz` · SHA-256 `a2eba190d62b50faee453c1842074593dae59340e1aa502209920e9ae9a7e942`
+- **Τελικό πακέτο προς εγκατάσταση:** `corali-pms-cpanel-v207-root.tar.gz` · SHA-256 `b1ae8e7140e5ff3c1322caa074be33284c764d552369cae9444c0c6f9059ad7f`
+  - Ελέγχθηκε το archive SHA-256 `a2eba190d62b50faee453c1842074593dae59340e1aa502209920e9ae9a7e942` (6204 αρχεία, contentHash `079ea69e75bf7327…`); το τελικό είναι τα ίδια αρχεία + `RELEASE-EVIDENCE.json` (το αποδεικτικό αυτού του ελέγχου). Ο έλεγχος μετά την εγκατάσταση επαληθεύει κάθε αρχείο.
 - Κώδικας: commit `90ab0d9` · Node v22.23.5 · PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)
 - Αναπαραγωγή: `node scripts/release-qa.mjs corali-pms-cpanel-v207-root.tar.gz v207` (νέα βάση PostgreSQL, οι εφαρμογές του πακέτου σε λειτουργία, πραγματικά αιτήματα HTTP και το cron του πακέτου).
 

@@ -17,7 +17,21 @@
   "durationMs": 361137,
   "package": {
     "file": "corali-pms-cpanel-v207-root.tar.gz",
-    "sha256": "a2eba190d62b50faee453c1842074593dae59340e1aa502209920e9ae9a7e942"
+    "sha256": "a2eba190d62b50faee453c1842074593dae59340e1aa502209920e9ae9a7e942",
+    "tested": {
+      "file": "corali-pms-cpanel-v207-root.tar.gz",
+      "sha256": "a2eba190d62b50faee453c1842074593dae59340e1aa502209920e9ae9a7e942"
+    },
+    "final": {
+      "file": "corali-pms-cpanel-v207-root.tar.gz",
+      "sha256": "b1ae8e7140e5ff3c1322caa074be33284c764d552369cae9444c0c6f9059ad7f",
+      "contentHash": "079ea69e75bf7327f52509e0e923e777ed5ad1b3cdca0efd0c679335ee0eeb09",
+      "files": 6204,
+      "addedAfterQa": [
+        "RELEASE-EVIDENCE.json"
+      ],
+      "finalizedAt": "2026-12-02T16:52:00.692Z"
+    }
   },
   "commit": "90ab0d9",
   "node": "v22.23.5",
