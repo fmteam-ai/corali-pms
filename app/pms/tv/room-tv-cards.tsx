@@ -112,7 +112,7 @@ const TRIAL_DO: Record<string, string> = {
   wake: "με την οθόνη σβηστή από το PMS πατήστε «Άναμμα» → «✓ εκτελέστηκε»",
 };
 /** A test is offered only where the server can start it: not verified, reported by the TV with permission (review 2/12/2026). */
-const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reason ?? "").startsWith("δηλώνεται από την TV")) || (d.trials?.[cap] ?? 0) > Date.now(); };
+const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); if (!x || x.state === "SUPPORTED_VERIFIED" || x.state === "UNSUPPORTED") return false; return (x.reason ?? "").startsWith("δηλώνεται από την TV") || (d.trials?.[cap] ?? 0) > Date.now(); };
 const TRIAL_ERR: Record<string, string> = {
   TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται σε αυτή την TV / με αυτό τον τρόπο σβησίματος.", NOT_ACTIVE: "Η TV δεν είναι ενεργή.", BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα.", NETWORK: "Δεν στάλθηκε (δίκτυο).",
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
@@ -210,7 +210,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
           const pill = (cap: string | null) => {
             if (!cap || !d) return null;
             const st = d.caps.find((x) => x.name === cap)?.state;
-            if ((d.trials?.[cap] ?? 0) > now) return <span className="rtvPill test" title="Δοκιμή 15′ σε εξέλιξη">ΣΕ ΔΟΚΙΜΗ</span>;
+            // VERIFIED wins over a test still running: once the proof is recorded the function IS verified
+            if (st !== "SUPPORTED_VERIFIED" && (d.trials?.[cap] ?? 0) > now) return <span className="rtvPill test" title="Δοκιμή 15′ σε εξέλιξη">ΣΕ ΔΟΚΙΜΗ</span>;
             return st === "SUPPORTED_VERIFIED" ? <span className="rtvPill ok" title="Μετρημένη απόδειξη στη φυσική TV">VERIFIED</span>
               : st === "UNSUPPORTED" ? <span className="rtvPill off" title="Δεν υποστηρίζεται σε αυτό το μοντέλο">UNSUPPORTED</span>
               : <span className="rtvPill warn" title="Δεν έχει αποδειχθεί στη φυσική TV">UNKNOWN</span>;
