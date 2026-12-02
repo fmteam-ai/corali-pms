@@ -546,6 +546,19 @@ export async function relockAllowed(c, owner, d, now = Date.now()) {
   const rows = (await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at<=$3`, [owner, d.device_id, now])).rows;
   return rows.some((r) => safeJsonParse(r.detail_json).capability === "settings_lock");
 }
+/**
+ * The room's TV can be unlocked ONLY because of a running settings_lock trial (the lock is not verified): the end of
+ * that trial, so the caller schedules the automatic re-lock then — a test never leaves a TV unlocked (owner priority 1,
+ * 2/12/2026). null: no such trial (a verified lock follows the normal rules).
+ */
+export async function trialUnlockEndsAt(c, owner, roomId, now = Date.now()) {
+  const s = (await c.query(`SELECT id,install_id FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 ORDER BY id LIMIT 1`, [owner, roomId])).rows[0];
+  if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return null;
+  const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length));
+  if (!d || d.status !== "ACTIVE" || Number(d.tv_screen_id) !== Number(s.id)) return null;
+  if ((await deviceCapabilities(c, owner, d)).settings_lock?.state === "SUPPORTED_VERIFIED") return null;
+  return (await activeTrials(c, owner, d, now)).settings_lock?.until ?? null;
+}
 /** May the device run `command` now because of a running trial (and, for SCREEN_OFF, with the trial's off mode)? */
 export function trialAllows(trials, command) {
   const cap = Object.prototype.hasOwnProperty.call(COMMAND_CAPABILITY, command) ? COMMAND_CAPABILITY[command] : null;

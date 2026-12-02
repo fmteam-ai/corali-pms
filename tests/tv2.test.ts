@@ -505,6 +505,11 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   assert.equal(tv2.trialAllows(trials, "SET_VOLUME"), false, "only the capability under test"); assert.equal(tv2.trialAllows(trials, "APP_UPDATE"), false);
   assert.equal(tv2.trialAllows(trials, "NOT_A_COMMAND"), false);
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "MENU_UNLOCK"), true, "the gate opens for this TV during the trial");
+  // an unlock during the trial gets an automatic re-lock at the trial's end (route: app/api/pms/tv/sound/route.ts)
+  assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r.id, now + 1000), now + tv2.TRIAL_MS);
+  assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r2.id, now + 1000), null, "another room");
+  assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r.id, now + tv2.TRIAL_MS + 1), null, "after the trial");
+  assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /const trialEnd = !x\.lock && cmd \? await trialUnlockEndsAt\(db\(\), u\.ownerId, roomId\) : null;\s*if \(trialEnd\) \{[\s\S]*?queueCommand\(u\.ownerId, roomId, "MENU_LOCK", "relock", u\.id, null, \{ supersede: false, notBefore: trialEnd, ttlMs: RELOCK_TTL_MS \}\);/);
   // the trial ends by itself; another firmware, room or binding ends it too
   assert.deepEqual(await tv2.activeTrials(db.c, o, await d(), now + tv2.TRIAL_MS + 1), {});
   assert.deepEqual(await tv2.activeTrials(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), {});

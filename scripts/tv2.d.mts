@@ -35,6 +35,7 @@ export type Trial = { start: number; until: number; mechanism: string };
 export declare function startTrial(c: Q, x: { owner: string; deviceId: string; capability: string; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
 export declare function activeTrials(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<Record<string, Trial>>;
 export declare function relockAllowed(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<boolean>;
+export declare function trialUnlockEndsAt(c: Q, owner: string, roomId: number, now?: number): Promise<number | null>;
 export declare function trialAllows(trials: Record<string, Trial> | null | undefined, command: string): boolean;
 export declare function trialProof(capability: string, rows: { command: string; result_text?: string | null; result_volume?: number | null }[]): boolean;
 export declare function deviceAllows(c: Q, owner: string, deviceId: string, what: string): Promise<boolean>;

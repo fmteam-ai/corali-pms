@@ -8,6 +8,7 @@ import { latestCommands, pendingRelocks, queueCommand, resetResults, runReset, s
 import { allowAttempt } from "@/lib/request-limit";
 import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
+import { trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 
 const rooms = z.array(z.number().int().positive()).min(1).max(200);
 /** Corali TV 1.14 (versionCode 15): reads the menu lock and opens the Factory Menu. */
@@ -84,7 +85,14 @@ async function handlePOST(request: Request) {
         continue;
       }
       const cmd = await queueCommand(u.ownerId, roomId, x.lock ? "MENU_LOCK" : "MENU_UNLOCK", "manual", u.id, null, { ttlMs: 5 * 60_000 });
-      results[roomId] = cmd ? { queued: true, id: cmd.id } : { queued: false, error: "NO_SCREEN" };
+      // v207: an unlock that passes only because of a settings_lock TEST (not verified) is always followed by an automatic
+      // re-lock when the test ends — delivered whenever the TV is back (24 h TTL), never cancelled for a capability reason
+      const trialEnd = !x.lock && cmd ? await trialUnlockEndsAt(db(), u.ownerId, roomId) : null;
+      if (trialEnd) {
+        await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source='relock'`, [u.ownerId, roomId, Date.now()]);
+        await queueCommand(u.ownerId, roomId, "MENU_LOCK", "relock", u.id, null, { supersede: false, notBefore: trialEnd, ttlMs: RELOCK_TTL_MS });
+      }
+      results[roomId] = cmd ? { queued: true, id: cmd.id, relockAt: trialEnd ?? undefined } : { queued: false, error: "NO_SCREEN" };
     }
     return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId), relocks: await pendingRelocks(u.ownerId) });
   }
