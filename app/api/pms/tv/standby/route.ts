@@ -1,3 +1,4 @@
+import { timedPowerAllowed } from "@/lib/tv-privacy";
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
@@ -78,7 +79,7 @@ async function handlePOST(request: Request) {
   const u = await requireApiUser(x.action === "diagnostics" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
-  const screen = (await db().query(`SELECT app_version,COALESCE(power_method,'manual') AS method FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [u.ownerId, x.roomId])).rows[0];
+  const screen = (await db().query(`SELECT id,app_version,COALESCE(power_method,'manual') AS method FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [u.ownerId, x.roomId])).rows[0];
   if (!screen) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
   if (x.action === "settings") {
     await db().query(`UPDATE tv_screens SET network_standby=$3,power_off_mode=$4 WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId, x.networkStandby ? 1 : 0, x.offMode]);
@@ -91,6 +92,8 @@ async function handlePOST(request: Request) {
   }
   // Standby test: only for rooms whose screen the app switches («android_agent»); one test at a time per room.
   if (String(screen.method) !== "android_agent") return Response.json({ ok: false, error: "NOT_ANDROID_AGENT" }, { status: 409 });
+  // a v207 TV: OFF and ON must both be VERIFIED (not only a running trial), or the TV could be left off
+  if ((await timedPowerAllowed(u.ownerId, Number(screen.id))) === false) return Response.json({ ok: false, error: "CAPABILITY_NOT_VERIFIED" }, { status: 409 });
   const now = Date.now();
   const off = await queueCommand(u.ownerId, x.roomId, "SCREEN_OFF", "manual", u.id, null, { ttlMs: 2 * 60_000 });
   // ON is handed over only after the wait, at the app's first check from then on; if the app never checks in within

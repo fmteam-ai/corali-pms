@@ -681,7 +681,7 @@ test("v206 amendment: maintenance unlock with a guest in — owner / admin, one 
   // On the real schema: the supersede rule of queueCommand keeps the scheduled re-lock; the delivery picks it up only
   // when due; the «last command» list ignores it until then.
   const lib = readFileSync("lib/tv-commands.ts", "utf8");
-  const supersede = /`(UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*source<>'relock' AND command<>'MENU_LOCK')`/.exec(lib)![1];
+  const supersede = /`(UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*source<>'relock' AND command<>'MENU_LOCK' AND COALESCE\(not_before,0\)<=\$3)`/.exec(lib)![1];
   const pick = /SELECT id FROM tv_screen_commands WHERE owner_id=\$1 AND room_id=\$2 AND status='PENDING' AND COALESCE\(not_before,0\)<=\$3 /.test(lib);
   assert.ok(pick, "delivery waits for not_before");
   const latest = /`(SELECT DISTINCT ON \(room_id\) \* FROM tv_screen_commands WHERE owner_id=\$1 AND NOT \(status='PENDING' AND COALESCE\(not_before,0\)>\$2\) ORDER BY room_id, id DESC)`/.exec(lib)![1];
@@ -690,11 +690,14 @@ test("v206 amendment: maintenance unlock with a guest in — owner / admin, one 
   const now = Date.now();
   const ins = async (command: string, source: string, notBefore: number | null) => Number((await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,not_before) VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7) RETURNING id`, [o, r.id, command, source, now, now + 86_400_000, notBefore])).rows[0].id);
   const unlock = await ins("MENU_UNLOCK", "maintenance", null), relock = await ins("MENU_LOCK", "relock", now + core.MAINTENANCE_UNLOCK_MS);
+  // 2/12: the wake of «Σβήσιμο → άναμμα» (SCREEN_ON scheduled for later) is not cancelled by a later volume press
+  const wake = await ins("SCREEN_ON", "manual", now + 60 * 60_000);
   const latestRows = (await query(latest, [o, now])).rows;
   assert.equal(Number(latestRows[0].id), unlock, "the scheduled re-lock is not shown as the last command");
   await query(supersede, [o, r.id, now]);
   const st = Object.fromEntries((await query(`SELECT id,status FROM tv_screen_commands WHERE id IN ($1,$2)`, [unlock, relock])).rows.map((x) => [Number(x.id), x.status]));
   assert.deepEqual([st[unlock], st[relock]], ["CANCELLED", "PENDING"], "a new command (e.g. volume) never cancels the re-lock");
+  assert.equal((await query(`SELECT status FROM tv_screen_commands WHERE id=$1`, [wake])).rows[0].status, "PENDING", "nor a wake scheduled for later");
   // UI: the refusal offers the maintenance unlock with a reason prompt and shows the re-lock time.
   const ui = readFileSync("app/pms/tv/sound-manager.tsx", "utf8");
   assert.match(ui, /error === "ROOM_OCCUPIED"[\s\S]*window\.prompt\(T\.maintPrompt[\s\S]*maintenance: true, reason/);

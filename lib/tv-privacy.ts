@@ -188,6 +188,19 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
     || (command === "MENU_LOCK" && relock);
 }
 
+/**
+ * «Σβήσιμο → άναμμα μετά από…» (standby test): the scheduled SCREEN_ON is handed out minutes to hours later, so both
+ * SCREEN_OFF and SCREEN_ON must be VERIFIED for this TV itself — a running 15′ trial is not enough (it would expire
+ * before the wake and leave the TV off). null = no v207 device on the screen (legacy rules apply).
+ */
+export async function timedPowerAllowed(ownerId: string, screenId: number): Promise<boolean | null> {
+  const d = (await db().query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND tv_screen_id=$2 AND status='ACTIVE' LIMIT 1`, [ownerId, screenId])).rows[0];
+  if (!d) return null;
+  const eff = await deviceCapabilities(db(), ownerId, d);
+  const offMode = String((await db().query(`SELECT power_off_mode FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, screenId])).rows[0]?.power_off_mode ?? "device_admin");
+  return commandAllowed("SCREEN_ON", eff) && commandAllowed("SCREEN_OFF", eff) && (eff.standby?.mechanisms ?? []).includes(offMode);
+}
+
 async function pilotUpdateAllowed(ownerId: string, d: Record<string, unknown>): Promise<boolean> {
   let caps: unknown = null;
   try { caps = typeof d.caps_json === "string" ? JSON.parse(d.caps_json) : d.caps_json; } catch { caps = null; }

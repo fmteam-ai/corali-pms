@@ -35,7 +35,8 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // its steps together (supersede only before the first), delivered oldest first, one per check.
   // v206: a scheduled re-lock after a maintenance unlock is never replaced by other commands of the room.
   // v207 / 1.26: nor a waiting MENU_LOCK (locking only restores protection — a volume press must not cancel it)
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK'`, [ownerId, roomId, now]);
+  // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(

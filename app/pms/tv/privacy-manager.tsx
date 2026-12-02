@@ -111,7 +111,9 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
           const last = data.jobs.find((j) => j.room_id === r.room_id);
           // a «ready» from an older install / binding (baseline no longer valid) is history, not today's state
           const idr = data.identity?.screens.find((x) => x.roomId === r.room_id);
-          const stale = r.executor === "tv_agent" && Boolean(!r.baseline_at || (idr && !idr.baselineValid));
+          // only a FINISHED automatic result of the TV is history; a staff check or a job running now keeps its own state
+          const finished = Boolean(last && (last.ready_at_ms || last.finished_at_ms));
+          const stale = Boolean(last && finished && r.executor === "tv_agent" && last.executor === "tv_agent" && !last.staff_checked_at_ms && (!r.baseline_at || (idr && !idr.baselineValid)));
           const ready = last && proven(last) && !stale;
           const pendingNow = last && last.executor === "tv_agent" && !ready && !stale;
           return (
