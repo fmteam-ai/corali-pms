@@ -184,7 +184,7 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   const relock = await relockAllowed(db(), ownerId, d);
   return (command: string) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
     || (command === "APP_UPDATE" && pilotUpdate)
-    || trialAllows(trials, command, offMode)
+    || trialAllows(trials, command)
     || (command === "MENU_LOCK" && relock);
 }
 

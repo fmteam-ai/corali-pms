@@ -13,7 +13,7 @@ import {
   normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
-import { APP_UPDATE_ACK_MS } from "./tv-command-core.mjs";
+import { APP_UPDATE_ACK_MS, menuLockState } from "./tv-command-core.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 export const TV2_PREFIX = "tv2:";
@@ -470,9 +470,13 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
 // ───────────── v207 (owner 2/12/2026): a short, owner-verified TEST of one capability on one TV ─────────────
 // While a trial runs, the PMS may send THIS TV the commands of THIS capability although it is not verified yet, so the
 // owner can try them for real; «✓ δούλεψε» then needs a command of it that the TV reported EXECUTED during the trial.
-// Never for privacy_cleanup (it deletes data on the TV) nor app_update (the pinned pilot handles that one).
+// Never for privacy_cleanup (it deletes data on the TV) nor app_update (the pinned pilot handles that one). Not for
+// wake / standby either (red team 2/12/2026): their EXECUTED only says the screen IS on / off — a screen that already was
+// would «prove» nothing; they need their own proof of a state change first.
 export const TRIAL_MS = 15 * 60_000;
-export const TRIAL_CAPABILITIES = ["volume_control", "standby", "wake", "settings_lock"];
+export const TRIAL_CAPABILITIES = ["volume_control", "settings_lock"];
+/** Commands a trial lets through (the Factory Menu is NOT part of a settings-lock test). */
+const TRIAL_COMMANDS = { volume_control: ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"], settings_lock: ["MENU_LOCK", "MENU_UNLOCK"] };
 const reportedOf = (d, capability) => parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
 /** The mechanism a test of `capability` on this TV is about (standby: the off mode the room really uses). */
 async function testedMechanism(c, owner, d, capability) {
@@ -490,11 +494,17 @@ export async function startTrial(c, { owner, deviceId, capability, by, role = "a
   if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
   const d = await deviceRow(c, owner, deviceId, true);
   if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return fail("NOT_ACTIVE");
-  if ((await deviceCapabilities(c, owner, d))[capability]?.state === "SUPPORTED_VERIFIED") return fail("ALREADY_VERIFIED");
+  const state = (await deviceCapabilities(c, owner, d))[capability]?.state;
+  if (state === "SUPPORTED_VERIFIED") return fail("ALREADY_VERIFIED");
+  if (state === "UNSUPPORTED") return fail("UNSUPPORTED");
   const mechanism = await testedMechanism(c, owner, d, capability);
   if (!mechanism) return fail("NOT_REPORTED");
+  const s = await screenRow(c, owner, d.tv_screen_id);
+  if (!s || s.install_id !== boundId(deviceId) || Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
+  // never while a guest is in the room
+  if ((await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [owner, s.room_id])).rowCount) return fail("ROOM_OCCUPIED");
   const until = now + TRIAL_MS;
-  await event(c, owner, deviceId, "capability.trial", { capability, mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(d.tv_screen_id) }, String(by), now);
+  await event(c, owner, deviceId, "capability.trial", { capability, mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(d.tv_screen_id), binding: Number(d.binding_version) }, String(by), now);
   return ok({ capability, mechanism, until });
 }
 /** The device's running trials: capability → { start, until, mechanism } (same firmware and room only). */
@@ -504,27 +514,42 @@ export async function activeTrials(c, owner, d, now = Date.now()) {
   const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4 ORDER BY at`, [owner, d.device_id, now - TRIAL_MS, now])).rows;
   for (const r of rows) {
     const x = safeJsonParse(r.detail_json);
-    if (!TRIAL_CAPABILITIES.includes(x.capability) || !(Number(x.until) > now) || String(x.firmware) !== String(d.build_fingerprint) || Number(x.screenId) !== Number(d.tv_screen_id)) continue;
+    if (!TRIAL_CAPABILITIES.includes(x.capability) || !(Number(x.until) > now) || String(x.firmware) !== String(d.build_fingerprint)
+      || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)) continue;
     out[x.capability] = { start: Number(r.at), until: Number(x.until), mechanism: String(x.mechanism) };
   }
   return out;
 }
 /**
  * After a settings_lock trial the TV must always be LOCKABLE again (the automatic re-lock comes 15′ after an unlock,
- * when the trial may have ended): MENU_LOCK — and only MENU_LOCK — stays allowed for 24 h after a trial of it on this
- * TV (same firmware, same room). Locking only restores the protection; it never opens anything.
+ * when the trial may have ended): MENU_LOCK — and only MENU_LOCK — stays allowed for this TV from then on. Locking only
+ * restores the protection; it never opens anything.
  */
 export async function relockAllowed(c, owner, d, now = Date.now()) {
+  // red team 2/12/2026: no time limit and no firmware / room condition — a TV that was ever unlocked in a test must
+  // stay lockable (a firmware change or a move right after an unlock must not leave it open)
   if (!d || d.status !== "ACTIVE") return false;
-  const rows = (await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4`, [owner, d.device_id, now - 24 * 3_600_000, now])).rows;
-  return rows.some((r) => { const x = safeJsonParse(r.detail_json); return x.capability === "settings_lock" && String(x.firmware) === String(d.build_fingerprint) && Number(x.screenId) === Number(d.tv_screen_id); });
+  const rows = (await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at<=$3`, [owner, d.device_id, now])).rows;
+  return rows.some((r) => safeJsonParse(r.detail_json).capability === "settings_lock");
 }
 /** May the device run `command` now because of a running trial (and, for SCREEN_OFF, with the trial's off mode)? */
-export function trialAllows(trials, command, offMode = null) {
+export function trialAllows(trials, command) {
   const cap = Object.prototype.hasOwnProperty.call(COMMAND_CAPABILITY, command) ? COMMAND_CAPABILITY[command] : null;
-  const t = cap ? trials?.[cap] : null;
-  if (!t) return false;
-  return command !== "SCREEN_OFF" || String(offMode ?? "device_admin") === t.mechanism;
+  return Boolean(cap && trials?.[cap] && (TRIAL_COMMANDS[cap] ?? []).includes(command));
+}
+
+/** Did the TV's own read-backs show a real change (see confirmTest)? rows: EXECUTED commands of the trial, in order. */
+export function trialProof(capability, rows) {
+  if (capability === "settings_lock") {
+    const changed = (cmd, from, to) => rows.some((r) => {
+      if (r.command !== cmd) return false;
+      const m = /^before=(\S+) after=(\S+)/.exec(String(r.result_text ?? ""));
+      return Boolean(m) && menuLockState(m[1]) === from && menuLockState(m[2]) === to;
+    });
+    return changed("MENU_UNLOCK", "LOCKED", "UNLOCKED") && changed("MENU_LOCK", "UNLOCKED", "LOCKED");
+  }
+  if (capability === "volume_control") return new Set(rows.map((r) => r.result_volume).filter((v) => v !== null && v !== undefined).map(Number)).size >= 2;
+  return false;
 }
 
 export async function confirmTest(c, { owner, deviceId, capability, note = "", by, role = "admin", ownerVerified = false, now = Date.now() }) {
@@ -536,13 +561,15 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
   const mechanism = await testedMechanism(c, owner, d, capability);
   if (!mechanism) return fail("NOT_REPORTED");
   if (TRIAL_CAPABILITIES.includes(capability)) {
-    // «it worked» only with proof from the TV: a command of this capability EXECUTED in this room during the trial
+    // «it worked» only with proof of a REAL change measured by the TV, in this room, during the trial (red team
+    // 2/12/2026: an EXECUTED that only confirms the state it already had proves nothing):
+    //  · settings_lock: an UNLOCK whose read-back went LOCKED → UNLOCKED AND a LOCK that went UNLOCKED → LOCKED;
+    //  · volume_control: two EXECUTED volume commands that left the TV at two different measured volumes.
     const t = (await activeTrials(c, owner, d, now))[capability];
     if (!t || t.mechanism !== mechanism) return fail("NO_TRIAL");
     const s = await screenRow(c, owner, d.tv_screen_id);
-    const cmds = Object.keys(COMMAND_CAPABILITY).filter((k) => COMMAND_CAPABILITY[k] === capability);
-    const done = s ? (await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 LIMIT 1`, [owner, s.room_id, cmds, t.start, now])).rowCount : 0;
-    if (!done) return fail("NO_EXECUTED_COMMAND");
+    const rows = s ? (await c.query(`SELECT command,result_text,result_volume FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 ORDER BY id`, [owner, s.room_id, TRIAL_COMMANDS[capability], t.start, now])).rows : [];
+    if (!trialProof(capability, rows)) return fail("NO_EXECUTED_COMMAND");
   }
   const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now });
   if (!rec.ok) return rec;

@@ -43,7 +43,11 @@ async function handlePOST(request: Request) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
       case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified });
-      case "start_trial": return startTrial(c, { owner, deviceId: x.deviceId, capability: x.capability, by, role: u.role, ownerVerified });
+      // the audit row is written in the SAME transaction: no running trial without its record
+      case "start_trial": return startTrial(c, { owner, deviceId: x.deviceId, capability: x.capability, by, role: u.role, ownerVerified }).then(async (t) => {
+        if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: t.capability, mechanism: t.mechanism, until: t.until } }, c);
+        return t;
+      });
       case "confirm_test": return confirmTest(c, { owner, deviceId: x.deviceId, capability: x.capability, note: x.note ?? "", by, role: u.role, ownerVerified });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
     }
@@ -52,10 +56,6 @@ async function handlePOST(request: Request) {
   if ((x.action === "approve_evidence" || x.action === "confirm_test") && (res as { mode?: string }).mode === "owner_verified") {
     const eid = x.action === "approve_evidence" ? x.id : (res as { id?: number }).id;
     await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: eid ?? null, after: { mode: "owner_verified", verified: true, via: x.action } });
-  }
-  if (x.action === "start_trial") {
-    const t = res as { capability?: string; mechanism?: string; until?: number };
-    await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: t.capability, mechanism: t.mechanism, until: t.until } });
   }
   return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
 }

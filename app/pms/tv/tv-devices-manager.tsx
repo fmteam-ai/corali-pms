@@ -34,8 +34,8 @@ const T = {
   ownerVerified: "κεντρικός διαχειριστής με επαλήθευση",
   testedBtn: "✓ Δοκιμάστηκε σε αυτή την TV και δούλεψε", testedHelp: "Επιβεβαίωση με τον κωδικό σας (καταγράφεται):", testedOk: "Επιβεβαίωση", cancel: "Άκυρο",
   trialBtn: "▶ Δοκιμή σε αυτή την TV (15′)", trialHelp: "Έναρξη δοκιμής 15 λεπτών μόνο για αυτή την TV — επαλήθευση με τον κωδικό σας (καταγράφεται):", trialStart: "Έναρξη",
-  trialOn: "Δοκιμή ενεργή έως {t}: στείλτε την εντολή από τον πίνακα των δωματίων και περιμένετε «✓ εκτελέστηκε». Μετά πατήστε:",
-  e_NO_TRIAL: "Δεν τρέχει δοκιμή για αυτή τη λειτουργία — πατήστε πρώτα «Δοκιμή»", e_NO_EXECUTED_COMMAND: "Η TV δεν έχει επιβεβαιώσει ακόμη εντολή αυτής της λειτουργίας στη δοκιμή — στείλτε την και περιμένετε «✓ εκτελέστηκε»",
+  trialOn: "Δοκιμή ενεργή έως {t}. Στον πίνακα των δωματίων: {what}. Μετά πατήστε:", trialWhat_settings_lock: "πατήστε «Ξεκλείδωμα», περιμένετε «✓ εκτελέστηκε», μετά «Κλείδωμα» και ξανά «✓ εκτελέστηκε»", trialWhat_volume_control: "αλλάξτε την ένταση δύο φορές σε διαφορετική τιμή και περιμένετε «✓ εκτελέστηκε»",
+  e_NO_TRIAL: "Δεν τρέχει δοκιμή για αυτή τη λειτουργία — πατήστε πρώτα «Δοκιμή»", e_NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη πραγματική αλλαγή στη δοκιμή (π.χ. ξεκλείδωμα ΚΑΙ κλείδωμα) — ακολουθήστε τις οδηγίες της δοκιμής", e_ROOM_OCCUPIED: "Υπάρχει επισκέπτης στο δωμάτιο — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο", e_UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο", e_BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα",
   e_TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται από εδώ", e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής με επαλήθευση", e_NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία με δικαίωμα (π.χ. λείπει άδεια στην TV)", e_ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη",
   testedDone: "Καταχωρίστηκε", testedPending: "Καταχωρίστηκε — περιμένει έγκριση από δεύτερο διαχειριστή",
   e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης για επαλήθευση", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA", e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA",
@@ -143,7 +143,7 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
                       <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "start_trial", deviceId: d.deviceId, capability: c.name }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.trialStart}</button>{" "}
                       <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
                   : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.trialBtn}</button></>;
-                return <>{trialUntil > Date.now() && <div><small className="credit">{T.trialOn.replace("{t}", at(trialUntil))}</small></div>}
+                return <>{trialUntil > Date.now() && <div><small className="credit">{T.trialOn.replace("{t}", at(trialUntil)).replace("{what}", T[`trialWhat_${c.name}`] ?? "")}</small></div>}
                   {open
                     ? <div className="inline"><small>{T.testedHelp}</small>{" "}{stepInputs}
                         <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
