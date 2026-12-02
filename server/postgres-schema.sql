@@ -3371,3 +3371,5 @@ DELETE FROM tv_device_sessions2 x WHERE NOT EXISTS (SELECT 1 FROM tv_devices d W
 -- v207 (owner decision 2/12/2026): how a capability PASS was approved — «two_person» (a second admin) or
 -- «owner_verified» (the central administrator alone, after a fresh password / 2FA verification, audit-logged).
 ALTER TABLE tv_capability_evidence ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'two_person';
+-- the review record of an approval (who, how, when, what was confirmed, which proof commands) — owner review 2/12/2026
+ALTER TABLE tv_capability_evidence ADD COLUMN IF NOT EXISTS review_json TEXT;

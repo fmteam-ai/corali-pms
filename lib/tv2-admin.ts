@@ -51,8 +51,22 @@ export async function tv2Overview(ownerId: string) {
         WHERE e.owner_id=$1 AND e.profile_id=$2 ORDER BY e.at DESC LIMIT 100`, [ownerId, p.id])).rows;
     profiles.push({
       id: Number(p.id), label: String(p.label), match: `${p.match_manufacturer} / ${p.match_model}`, limits: JSON.parse(String(p.limits_json || "{}")),
-      evidence: ev.map((e) => ({ id: Number(e.id), capability: String(e.capability), mechanism: String(e.mechanism), firmware: String(e.build_fingerprint), result: String(e.result), method: String(e.method), at: Number(e.at), by: e.by_name ? String(e.by_name) : String(e.by_user), byId: String(e.by_user), approvedAt: num(e.approved_at), approvedBy: e.approved_name ? String(e.approved_name) : null, approvalMode: String(e.approval_mode ?? "two_person") })),
+      evidence: ev.map((e) => ({ id: Number(e.id), capability: String(e.capability), mechanism: String(e.mechanism), firmware: String(e.build_fingerprint), result: String(e.result), method: String(e.method), at: Number(e.at), by: e.by_name ? String(e.by_name) : String(e.by_user), byId: String(e.by_user), approvedAt: num(e.approved_at), approvedBy: e.approved_name ? String(e.approved_name) : null, approvalMode: String(e.approval_mode ?? "two_person"), ...evidenceDetail(e) })),
     });
   }
   return { window, screens, devices, profiles, capabilities: CAPABILITY_NAMES.map((n) => ({ name: n, mechanisms: CAPABILITIES[n].mechanisms, critical: CAPABILITIES[n].critical })) };
+}
+
+/** v207 (owner review 2/12/2026): what the evidence rests on and who reviewed it — shown with every PASS. */
+function evidenceDetail(e: Record<string, unknown>): { proof: string; review: string } {
+  let ev: Record<string, unknown> = {}, rv: Record<string, unknown> = {};
+  try { ev = JSON.parse(String(e.evidence_json ?? "{}")); } catch { ev = {}; }
+  try { rv = e.review_json ? JSON.parse(String(e.review_json)) : {}; } catch { rv = {}; }
+  const p = ev.proof as { kind?: string; room?: string; commands?: { id: number; command: string; result: string }[] } | undefined;
+  const proof = ev.measuredProof === true && p
+    ? `μετρημένο από την TV${p.room ? ` (δωμάτιο ${p.room})` : ""}: ${(p.commands ?? []).map((c) => `#${c.id} ${c.command}${c.result ? ` [${c.result.slice(0, 60)}]` : ""}`).join(" · ")}`
+    : typeof ev.evidenceRef === "string" ? `αποδεικτικά: ${ev.evidenceRef.slice(0, 200)}` : "χωρίς αποδεικτικά (δεν εγκρίνεται)";
+  const checks = (rv.checks ?? {}) as Record<string, unknown>;
+  const review = rv.at ? `έλεγχος: ${rv.mode === "owner_verified" ? "κεντρικός διαχειριστής με επαλήθευση" : "δεύτερος διαχειριστής"} · ${checks.measuredByTv ? "μέτρηση TV ✓" : "χωρίς μέτρηση TV"} · ${checks.realDevice ? "πραγματική TV ✓" : "χωρίς συσκευή"}${rv.note ? ` · «${String(rv.note).slice(0, 120)}»` : ""}` : "";
+  return { proof, review };
 }

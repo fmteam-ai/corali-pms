@@ -454,20 +454,34 @@ export async function recordEvidence(c, { owner, profileId, capability, mechanis
   return ok({ id });
 }
 /** A second admin approves a PASS (never the person who recorded it). */
-export async function approveEvidence(c, { owner, id, by, role = "admin", ownerVerified = false, now = Date.now() }) {
+export async function approveEvidence(c, { owner, id, by, role = "admin", ownerVerified = false, note = "", now = Date.now() }) {
   // the approver is an owner / admin — and never the person who recorded the result, except (owner decision
   // 2/12/2026) the central administrator «owner» after a fresh verification for THIS action (lib/step-up.ts), which
   // is stored as approval_mode «owner_verified» and audit-logged.
   if (!["owner", "admin"].includes(String(role))) return fail("ADMIN_REQUIRED");
   const e = (await c.query(`SELECT * FROM tv_capability_evidence WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, id])).rows[0];
   if (!e || e.result !== "PASS" || e.approved_at) return fail("NOT_APPROVABLE");
+  // never VERIFIED from an emulator or a bare statement (owner review 2/12/2026): the PASS names a real TV of this hotel
+  // (a registered device — the measured path), or it carries the reference of the physical evidence the approver
+  // reviewed (photos / logs of the test on the real TV); anything else cannot be approved
+  const evj = safeJsonParse(e.evidence_json);
+  const realDevice = Boolean(e.device_id) && (await c.query(`SELECT 1 FROM tv_devices WHERE owner_id=$1 AND device_id=$2`, [owner, e.device_id])).rowCount > 0;
+  if (!realDevice && !(typeof evj.evidenceRef === "string" && evj.evidenceRef.trim().length >= 10)) return fail("PHYSICAL_EVIDENCE_REQUIRED");
   const self = String(e.by_user) === String(by);
   if (self && !(String(role) === "owner" && ownerVerified === true)) return fail("SECOND_ADMIN_REQUIRED");
   // owner decision (confirmed 2/12/2026): self-approval ONLY for a result the TV itself measured — a typed PASS always
   // needs a second person
   if (self && safeJsonParse(e.evidence_json).measuredProof !== true) return fail("SECOND_ADMIN_REQUIRED");
-  await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), self ? "owner_verified" : "two_person"]);
-  return ok({ mode: self ? "owner_verified" : "two_person" });
+  // the review record (owner review 2/12/2026): who approved, how, when, what they confirmed and what the proof was
+  const ev = safeJsonParse(e.evidence_json);
+  const review = {
+    by: String(by), role: String(role), at: now, mode: self ? "owner_verified" : "two_person",
+    checks: { measuredByTv: ev.measuredProof === true, physicalTest: String(e.method) === "physical_test", realDevice, evidenceRef: typeof ev.evidenceRef === "string" ? ev.evidenceRef.slice(0, 300) : null },
+    proofCommands: Array.isArray(ev.proof?.commands) ? ev.proof.commands.map((x) => x.id) : [],
+    note: String(note ?? "").slice(0, 500),
+  };
+  await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5,review_json=$6 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), review.mode, JSON.stringify(review)]);
+  return ok({ mode: review.mode });
 }
 /**
  * v207 (owner request 2/12/2026: «much simpler»): «tested on THIS TV and it worked» in one step from the device's
@@ -596,6 +610,8 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
   if (!p) return fail("NO_PROFILE");
   const mechanism = await testedMechanism(c, owner, d, capability);
   if (!mechanism) return fail("NOT_REPORTED");
+  // the measured proof is kept with the evidence (which commands, what the TV read before / after) — reviewable later
+  let proof = null;
   if (TRIAL_CAPABILITIES.includes(capability)) {
     // «it worked» only with proof of a REAL change measured by the TV, in this room, during the trial (red team
     // 2/12/2026: an EXECUTED that only confirms the state it already had proves nothing):
@@ -604,16 +620,18 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
     const t = (await activeTrials(c, owner, d, now))[capability];
     if (!t || t.mechanism !== mechanism) return fail("NO_TRIAL");
     const s = await screenRow(c, owner, d.tv_screen_id);
-    const rows = s ? (await c.query(`SELECT command,result_text,result_volume FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 ORDER BY id`, [owner, s.room_id, TRIAL_COMMANDS[capability], t.start, now])).rows : [];
+    const rows = s ? (await c.query(`SELECT id,command,result_text,result_volume,finished_at FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 ORDER BY id`, [owner, s.room_id, TRIAL_COMMANDS[capability], t.start, now])).rows : [];
     if (!trialProof(capability, rows)) return fail("NO_EXECUTED_COMMAND");
+    proof = { kind: "trial", trialStart: t.start, room: s?.room_code ?? null, commands: rows.map((r) => ({ id: Number(r.id), command: String(r.command), finishedAt: num(r.finished_at), result: String(r.result_text ?? "").slice(0, 300), volume: num(r.result_volume) })) };
     if (capability === "settings_lock" && !(Number(d.app_version) >= SETTINGS_LOCK_ALL_USERS_MIN_VERSION)) return fail("ALL_USERS_CHECK_REQUIRED");
   } else {
     // app_update: an APP_UPDATE the TV reported EXECUTED in its room, and the TV now runs at least that version
     const s = await screenRow(c, owner, d.tv_screen_id);
-    const u = s ? (await c.query(`SELECT value FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='EXECUTED' AND value IS NOT NULL ORDER BY id DESC LIMIT 1`, [owner, s.room_id])).rows[0] : null;
+    const u = s ? (await c.query(`SELECT id,value,finished_at FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='EXECUTED' AND value IS NOT NULL ORDER BY id DESC LIMIT 1`, [owner, s.room_id])).rows[0] : null;
     if (!u || !(Number(d.app_version) >= Number(u.value))) return fail("NO_EXECUTED_COMMAND");
+    proof = { kind: "app_update", room: s?.room_code ?? null, commands: [{ id: Number(u.id), command: "APP_UPDATE", finishedAt: num(u.finished_at), result: `versionCode ${u.value}`, volume: null }] };
   }
-  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now, measured: true });
+  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version, firmware: String(d.build_fingerprint), model: `${d.manufacturer} ${d.model}`, proof }, deviceId, by, now, measured: true });
   if (!rec.ok) return rec;
   if (String(role) === "owner" && ownerVerified === true) {
     const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, now });

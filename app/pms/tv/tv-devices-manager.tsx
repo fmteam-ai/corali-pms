@@ -15,7 +15,7 @@ type Device = {
   firmwareChange: { from: string; to: string; at: number } | null;
   trials?: Record<string, number>; trialCaps?: string[];
 };
-type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null; approvalMode?: string };
+type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null; approvalMode?: string; proof?: string; review?: string };
 type Profile = { id: number; label: string; match: string; evidence: Evidence[] };
 type Data = { window: { expiresAt: number; maxDevices: number; registered: number } | null; screens: { screenId: number; room: string; hasTv: boolean; tvKind: string | null }[]; devices: Device[]; profiles: Profile[]; capabilities: { name: string; mechanisms: string[] }[] };
 
@@ -39,7 +39,7 @@ const T = {
   e_TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται από εδώ", e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής με επαλήθευση", e_NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία με δικαίωμα (π.χ. λείπει άδεια στην TV)", e_ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη", e_ALL_USERS_CHECK_REQUIRED: "Η δοκιμή πέτυχε, αλλά η εφαρμογή της TV (έως 1.25) κλειδώνει μόνο τον χρήστη Android 0 — η επαλήθευση θα γίνει με την 1.26 που ελέγχει όλους τους χρήστες", e_NOT_ACTIVE: "Η TV δεν είναι ενεργή", e_NO_PROFILE: "Δεν υπάρχει προφίλ για αυτό το μοντέλο", e_INVALID_INPUT: "Μη έγκυρα στοιχεία",
   testedDone: "Καταχωρίστηκε", testedPending: "Καταχωρίστηκε — περιμένει έγκριση από δεύτερο διαχειριστή",
   e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης για επαλήθευση", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA", e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA",
-  e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά", e_SECOND_ADMIN_REQUIRED: "Χρειάζεται δεύτερος διαχειριστής (ή ο κεντρικός διαχειριστής με επαλήθευση)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
+  e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά", e_SECOND_ADMIN_REQUIRED: "Χρειάζεται δεύτερος διαχειριστής (ή ο κεντρικός διαχειριστής με επαλήθευση)", e_PHYSICAL_EVIDENCE_REQUIRED: "Δεν εγκρίνεται: χωρίς πραγματική TV ή αναφορά στα φυσικά αποδεικτικά (ποτέ VERIFIED από emulator ή δήλωση)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
   failed: "Δεν έγινε", unknownModel: "άγνωστο μοντέλο — ασφαλείς προεπιλογές",
   s_SUPPORTED_VERIFIED: "✓ Επαληθευμένη", s_SUPPORTED_UNVERIFIED: "Ανεπιβεβαίωτη", s_UNSUPPORTED: "Δεν υποστηρίζεται", s_NEEDS_STAFF: "Χειροκίνητα (προσωπικό)",
   a_HARDWARE_VERIFIED: "✓ υλικό (Google)", a_SOFTWARE: "λογισμικό", a_NONE: "δεν παρέχεται", a_INVALID: "⚠ άκυρη",
@@ -174,7 +174,7 @@ export function TvDevicesManager({ canAdmin, isOwner = false }: { canAdmin: bool
 }
 
 function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; caps: { name: string; mechanisms: string[] }[]; canAdmin: boolean; busy: boolean; post: (u: string, b: unknown) => Promise<unknown>; capLabel: (n: string) => string }) {
-  const [f, setF] = useState({ capability: caps[0]?.name ?? "", mechanism: caps[0]?.mechanisms[0] ?? "", buildFingerprint: "", result: "PASS", method: "" });
+  const [f, setF] = useState({ capability: caps[0]?.name ?? "", mechanism: caps[0]?.mechanisms[0] ?? "", buildFingerprint: "", result: "PASS", method: "", evidenceRef: "" });
   const mechs = caps.find((c) => c.name === f.capability)?.mechanisms ?? [];
   return (
     <div className="tv2Card">
@@ -183,6 +183,7 @@ function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; c
         <div className="tableWrap"><table><tbody>{p.evidence.map((e) => (
           <tr key={e.id}><td>{capLabel(e.capability)} · {e.mechanism}</td><td><small>{e.firmware}</small></td><td className={e.result === "PASS" ? "credit" : "debit"}>{e.result}</td>
             <td><small>{e.method} · {e.by} · {at(e.at)}{e.approvedAt ? ` · ✓ ${e.approvedBy ?? ""} ${at(e.approvedAt)}${e.approvalMode === "owner_verified" ? ` (${T.ownerVerified})` : ""}` : ""}</small>
+              {e.proof && <><br /><small className="muted">{e.proof}</small></>}{e.review && <><br /><small className="muted">{e.review}</small></>}
               {canAdmin && e.result === "PASS" && !e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "approve_evidence", id: e.id })}>{T.approve}</button></>}
               {canAdmin && e.result === "PASS" && e.approvedAt && caps.some((c) => c.name === e.capability && c.mechanisms.includes(e.mechanism)) && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "revoke_capability", profileId: p.id, capability: e.capability, mechanism: e.mechanism, buildFingerprint: e.firmware })}>{T.revokeCap}</button></>}</td></tr>
         ))}</tbody></table></div>
@@ -193,7 +194,8 @@ function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; c
         <input placeholder={T.firmware} value={f.buildFingerprint} onChange={(e) => setF({ ...f, buildFingerprint: e.target.value })} />{" "}
         <select value={f.result} onChange={(e) => setF({ ...f, result: e.target.value })} aria-label={T.result}><option>PASS</option><option>FAIL</option></select>{" "}
         <input placeholder={T.method} value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })} />{" "}
-        <button type="button" disabled={busy || !f.buildFingerprint || f.method.length < 3} onClick={() => void post("/api/pms/tv-profiles", { action: "record_evidence", profileId: p.id, ...f })}>{T.record}</button>
+        <input placeholder="Αποδεικτικά της φυσικής δοκιμής (φωτογραφίες / logs — πού βρίσκονται)" value={f.evidenceRef} onChange={(e) => setF({ ...f, evidenceRef: e.target.value })} />{" "}
+        <button type="button" disabled={busy || !f.buildFingerprint || f.method.length < 3 || (f.result === "PASS" && f.evidenceRef.trim().length < 10)} onClick={() => { const { evidenceRef, ...rest } = f; void post("/api/pms/tv-profiles", { action: "record_evidence", profileId: p.id, ...rest, evidence: { evidenceRef } }); }}>{T.record}</button>
       </div></details>}
     </div>
   );

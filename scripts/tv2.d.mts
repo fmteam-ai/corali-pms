@@ -26,7 +26,7 @@ export declare function ensureDefaultProfiles(c: Q, owner: string, now?: number)
 export declare function createProfile(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function recordEvidence(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function confirmTest(c: Q, x: { owner: string; deviceId: string; capability: string; note?: string; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
-export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
+export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; role?: string; ownerVerified?: boolean; note?: string; now?: number }): Promise<R>;
 export declare function revokeCapability(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare const TRIAL_MS: number;
 export declare const SETTINGS_LOCK_ALL_USERS_MIN_VERSION: number;

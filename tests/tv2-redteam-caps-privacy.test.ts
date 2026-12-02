@@ -121,7 +121,7 @@ async function enroll(db: DB, tv: Tv, screen: number, replace = false) {
 const horizonProfile = async (db: DB) => { await tv2.ensureDefaultProfiles(db.c, o); return Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='horizon'`, [o])).rows[0].id); };
 /** PASS recorded by user 1 and approved by admin 2, for (capability, mechanism, firmware). */
 async function verify(db: DB, pid: number, cap: string, fw = FW_A, mech = MECH[cap]) {
-  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1" })) as Any).id);
+  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1" })) as Any).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "admin" })).ok, true);
   return id;
 }
@@ -297,16 +297,16 @@ test("RT-2b evidence for another firmware / model / mechanism / hotel never appl
   // another hotel: its own HORIZON profile with approved PASS for the same firmware, and a row pointing at OUR profile id
   await tv2.ensureDefaultProfiles(db.c, other);
   const opid = Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='horizon'`, [other])).rows[0].id);
-  const oid = Number(((await tv2.recordEvidence(db.c, { owner: other, profileId: opid, capability: "app_update", mechanism: "package_installer", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
+  const oid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: other, profileId: opid, capability: "app_update", mechanism: "package_installer", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: other, id: oid, by: "2" })).ok, true);
-  assert.equal((await tv2.recordEvidence(db.c, { owner: other, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })).error, "NO_PROFILE", "cross-hotel profile id refused");
+  assert.equal((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: other, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })).error, "NO_PROFILE", "cross-hotel profile id refused");
   await db.query(`INSERT INTO tv_capability_evidence(owner_id,profile_id,capability,mechanism,build_fingerprint,result,method,at,by_user,approved_at,approved_by) VALUES($1,$2,'settings_lock','menulock',$3,'PASS','t',1,'1',2,'2')`, [other, pid, FW_A]);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: oid, by: "3" })).error, "NOT_APPROVABLE", "another hotel's evidence cannot be approved here");
   const eff = await caps();
   for (const cap of CAPABILITY_NAMES) assert.notEqual(eff[cap].state, "SUPPORTED_VERIFIED", cap);
   assert.match(eff.volume_control.reason, /άλλο firmware/);
   // approval rules: the recorder never; only owner / admin
-  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "7" })) as Any).id);
+  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_A, result: "PASS", method: "t", by: "7" })) as Any).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "7", role: "owner" })).error, "SECOND_ADMIN_REQUIRED");
   for (const role of ["reception", "manager", "housekeeping", "staff", "", "Admin"]) assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "8", role })).error, "ADMIN_REQUIRED", role);
   assert.equal((await caps()).settings_lock.state, "NEEDS_STAFF", "unapproved PASS enables nothing");
@@ -391,7 +391,7 @@ test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFI
     assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
   };
   await tryClaim("no evidence");
-  const eid = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
+  const eid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
   await tryClaim("PASS not approved");
   await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [eid]);
   await tryClaim("PASS self-approved");
@@ -404,7 +404,7 @@ test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFI
   await reportTv(db, tv, INFO, { ...CAPS, privacy_cleanup: { mechanisms: ["self_adb"], permission: false } });
   await tryClaim("PASS, but the TV lost the permission");
   await reportTv(db, tv, INFO, CAPS);
-  await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "FAIL", method: "t", by: "3" });
+  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "FAIL", method: "t", by: "3" });
   await tryClaim("later FAIL");
   await verify(db, pid, "privacy_cleanup", FW_A);
   // control: full evidence → a lease; then a firmware change mid-run → NEEDS_STAFF, authorize refused, no READY
@@ -429,7 +429,7 @@ test("RT-4b capability no longer verified between authorize and report (a re-tes
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
   assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)), { allowed: true });
   // a new (re-test) PASS for the same model/firmware/mechanism, recorded but not approved: the capability is no longer verified
-  await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5" });
+  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5" });
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
   const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
   assert.notEqual(rep.status, "READY", "READY accepted while privacy_cleanup is not SUPPORTED_VERIFIED");
@@ -558,10 +558,10 @@ test("RT-PILOT (v207 owner 2/12) the physical-test exception: only APP_UPDATE, o
     await reportTv(db, tv, INFO, caps);
     assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), true);
     // a FAIL recorded for self_adb_stream on this firmware → no more pilot updates (staff decide the next step)
-    await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: FW_A, result: "FAIL", method: "physical_test", by: "1" });
+    await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: FW_A, result: "FAIL", method: "physical_test", by: "1" });
     assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "after a FAIL the exception is closed");
     // the old path install can never come back through old evidence
-    assert.equal(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).error, "INVALID_CAPABILITY");
+    assert.equal(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).error, "INVALID_CAPABILITY");
     await db.query(`INSERT INTO tv_capability_evidence(owner_id,profile_id,capability,mechanism,build_fingerprint,result,method,at,by_user,approved_at,approved_by) VALUES($1,$2,'app_update','self_adb',$3,'PASS','legacy',1,'1',2,'2')`, [o, pid, FW_A]);
     await reportTv(db, tv, INFO, { ...caps, app_update: { mechanisms: ["self_adb_stream", "self_adb"], permission: true } });
     assert.notEqual(((await session(db, tv)) as Any).caps.app_update.state, "SUPPORTED_VERIFIED", "an old approved self_adb row verifies nothing");

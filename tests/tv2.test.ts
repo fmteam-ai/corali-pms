@@ -215,7 +215,7 @@ test("T03/T11/T22/T28/T29: capabilities are fail-closed — unknown model, a TV'
   eff = effectiveCapabilities({ device: dev, profileMatched: false, evidence: [] });
   assert.ok(Object.values(eff).every((x) => x.state !== "SUPPORTED_VERIFIED"));
   // PASS recorded but not approved → inactive; approved by the same person → refused
-  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
+  const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
   eff = effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() });
   assert.equal(eff.volume_control.state, "SUPPORTED_UNVERIFIED");
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1" })).error, "SECOND_ADMIN_REQUIRED", "T29");
@@ -245,7 +245,7 @@ test("T10/T26/T12: a firmware or permission change drops capabilities at once, c
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
   const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
   for (const [cap, mech] of [["volume_control", "audiomanager"], ["privacy_cleanup", "self_adb"]]) {
-    const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
+    const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
     await tv2.approveEvidence(db.c, { owner: o, id, by: "2" });
   }
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_VOLUME"), true);
@@ -353,7 +353,7 @@ test("red team round 1: v206 actions on a 1.22 room retire the device; challenge
   // evidence: approval only by an owner / admin
   await tv2.ensureDefaultProfiles(db.c, o);
   const pid = Number((await db.query(`SELECT id FROM tv_profiles LIMIT 1`)).rows[0].id);
-  const id = Number(((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: "x", result: "PASS", method: "test", by: "1" })) as unknown as { id: number }).id);
+  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: "x", result: "PASS", method: "test", by: "1" })) as unknown as { id: number }).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "reception" })).error, "ADMIN_REQUIRED");
   assert.equal((await tv2.revokeCapability(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "ir", buildFingerprint: "x", by: "1" })).error, "INVALID_CAPABILITY");
   // the fingerprint depends on the identify request's nonce (not precomputable)
@@ -431,10 +431,10 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   const dev = { caps: { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } }, buildFingerprint: INFO.buildFingerprint };
   const ev = async () => (await db.query(`SELECT * FROM tv_capability_evidence WHERE profile_id=$1`, [pid])).rows;
   // a TYPED PASS (no measurement by the TV) can never be self-approved, not even by the verified owner (decision confirmed 2/12/2026)
-  const typed = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", evidence: { measuredProof: true }, by: "1" }) as unknown as { id: number }).id);
+  const typed = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", evidence: { measuredProof: true, evidenceRef: "QA: photos + logs of the physical test" }, by: "1" }) as unknown as { id: number }).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: typed, by: "1", role: "owner", ownerVerified: true })).error, "SECOND_ADMIN_REQUIRED", "typed «measuredProof» is stripped");
   await db.query(`DELETE FROM tv_capability_evidence WHERE id=$1`, [typed]);
-  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", by: "1", measured: true }) as unknown as { id: number }).id);
+  const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", by: "1", measured: true }) as unknown as { id: number }).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "owner" })).error, "SECOND_ADMIN_REQUIRED", "owner without verification");
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "admin", ownerVerified: true })).error, "SECOND_ADMIN_REQUIRED", "an admin cannot use the owner path");
   assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED");
@@ -442,8 +442,15 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   assert.deepEqual([r.ok, r.mode], [true, "owner_verified"]);
   assert.equal((await db.query(`SELECT approval_mode FROM tv_capability_evidence WHERE id=$1`, [id])).rows[0].approval_mode, "owner_verified");
   assert.equal(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED", "verified only for this model + firmware + mechanism");
+  // never VERIFIED from an emulator or a bare statement: no registered TV and no physical evidence reference → refused,
+  // whoever approves; the review record keeps who / how / when / what was checked
+  const bare = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "emulator", by: "1" }) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: bare, by: "2", role: "admin" })).error, "PHYSICAL_EVIDENCE_REQUIRED");
+  await db.query(`DELETE FROM tv_capability_evidence WHERE id=$1`, [bare]);
+  const review = JSON.parse(String((await db.query(`SELECT review_json FROM tv_capability_evidence WHERE id=$1`, [id])).rows[0].review_json));
+  assert.deepEqual([review.by, review.mode, review.checks.measuredByTv, review.checks.evidenceRef], ["1", "owner_verified", true, "QA: photos + logs of the physical test"]);
   // a self-approved row written straight into the database (no owner_verified mode) still verifies nothing
-  const id2 = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "t", by: "1", measured: true }) as unknown as { id: number }).id);
+  const id2 = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "t", by: "1", measured: true }) as unknown as { id: number }).id);
   await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [id2]);
   assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).volume_control.state, "SUPPORTED_VERIFIED");
   // the route: every action of the owner is verified (password + 2FA) and logged
@@ -543,6 +550,11 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   await db.query(`UPDATE tv_devices SET app_version=$2 WHERE device_id=$1`, [tv.deviceId, tv2.SETTINGS_LOCK_ALL_USERS_MIN_VERSION]);
   const ok = await confirm("settings_lock", now + 2000) as unknown as { ok: boolean; approved: boolean; mechanism: string };
   assert.deepEqual([ok.ok, ok.approved, ok.mechanism], [true, true, "menulock"]);
+  // the measured proof is stored with the evidence (which commands, what the TV read) and the review record with it
+  const evRow = (await db.query(`SELECT evidence_json,review_json FROM tv_capability_evidence WHERE capability='settings_lock' ORDER BY id DESC LIMIT 1`)).rows[0];
+  const proof = JSON.parse(String(evRow.evidence_json)).proof;
+  assert.deepEqual([proof.kind, proof.room, proof.commands.map((x: { command: string }) => x.command)], ["trial", "113", ["MENU_UNLOCK", "MENU_UNLOCK", "MENU_LOCK"]]);
+  assert.equal(JSON.parse(String(evRow.review_json)).checks.realDevice, true);
   assert.equal(((await session(db, tv)).caps as Record<string, { state: string }>).settings_lock.state, "SUPPORTED_VERIFIED");
   assert.equal((await start("settings_lock")).error, "ALREADY_VERIFIED");
   // 1.26: with every Android user in the read-back, a lock that leaves another user open is no proof
