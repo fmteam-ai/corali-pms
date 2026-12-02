@@ -12,9 +12,9 @@ name: Corali TV APK
 on:
   push:
     # v207: the pilot builds were signed once each from claude/v207-tv-zero-touch with the owner's approval
-    # (1.22: run 46682142806; 1.23: run 46711362318). 2/12/2026: the owner approved signing 1.24 (25) and its test
-    # update 1.25 (26) — the v207 branch is a trigger for THIS run only and is removed again right after.
-    branches: [claude/hotel-pms-booking-engine-hw69hr, claude/v207-tv-zero-touch]
+    # (1.22: run 46682142806; 1.23: run 46711362318; 1.24 + its 1.25 test update: run 46829938589, owner approval
+    # 2/12/2026). That branch is no longer a trigger.
+    branches: [claude/hotel-pms-booking-engine-hw69hr]
     paths: [android-tv/**, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, .github/workflows/corali-tv-apk.yml]
   workflow_dispatch:
 

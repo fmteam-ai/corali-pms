@@ -1,8 +1,9 @@
-# v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.23 (artifact of the approved run 46711362318) to the
-# development session, whose network cannot reach GitHub's artifact storage. No secret, no environment, no signing,
-# no deploy: it downloads that artifact (read-only), checks its pinned SHA-256 and prints it base64 between markers in
-# this log. The APK is not a secret (it is what TVs download). Runs only on this branch, only when this file changes.
-name: Corali TV APK — hand-off of the signed 1.23 (pilot)
+# v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.24 and its 1.25 test update (artifact «corali-tv-1.24» of the
+# approved run 46829938589) to the development session, whose network cannot reach GitHub's artifact storage. No
+# secret, no environment, no signing, no deploy: it downloads that artifact (read-only), checks the pinned SHA-256 of
+# each file and prints them base64 between markers in this log. APKs are not secrets (they are what TVs download).
+# Runs only on this branch, only when this file changes.
+name: Corali TV APK — hand-off of the signed 1.24 / 1.25 (pilot)
 
 on:
   push:
@@ -19,16 +20,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: corali-tv-1.23
-          run-id: 46711362318
+          name: corali-tv-1.24
+          run-id: 46829938589
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk
-      - name: Check the pinned SHA-256 and print the APK (base64) between markers
+      - name: Check the pinned SHA-256 and print each APK (base64) between markers
         run: |
           set -euo pipefail
-          f="$RUNNER_TEMP/apk/corali-tv-1.23.apk"
-          echo "740afca72f989e671def426e44f536417e3842375ecd3dd3da600e5653622902  $f" | sha256sum -c -
-          echo "=====BEGIN CORALI APK BASE64====="
-          base64 -w 0 "$f" | fold -w 76
-          echo
-          echo "=====END CORALI APK BASE64====="
+          cd "$RUNNER_TEMP/apk"
+          printf '%s\n' "1c210691bf79523e7cca4d49826d8874502bc74c583318bbf1199177bf466688  corali-tv-1.24.apk" \
+                        "32cb6c45defca92cbbafb5269be18c04794cc6cbf6537b676a4e33105f313f50  corali-tv-1.25-pilot.apk" | sha256sum -c -
+          for f in corali-tv-1.24.apk corali-tv-1.25-pilot.apk; do
+            echo "=====BEGIN $f BASE64====="
+            base64 -w 0 "$f" | fold -w 76
+            echo
+            echo "=====END $f BASE64====="
+          done
