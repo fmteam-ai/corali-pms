@@ -468,3 +468,61 @@ test("owner request 2/12/2026: «tested on this TV and it worked» in one step �
   assert.equal((await caps()).app_update.state, "SUPPORTED_VERIFIED");
   assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /case "confirm_test": return confirmTest\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, note: x\.note \?\? "", by, role: u\.role, ownerVerified \}\);/);
 });
+
+test("owner request 2/12/2026: a 15-minute owner-verified TRIAL lets ONE TV run the commands of ONE unverified capability; «✓ δούλεψε» needs a command it EXECUTED during the trial", async () => {
+  const db = await fresh(); const r = await room(db.query, "113"); const r2 = await room(db.query, "114"); await open(db); await tv2.ensureDefaultProfiles(db.c, o);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
+  await reportTv(db, tv, INFO, { ...CAPS, standby: { mechanisms: ["device_admin", "black_screen"], permission: true }, app_update: { mechanisms: ["self_adb_stream"], permission: true } });
+  const d = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  const now = Date.now();
+  // nothing runs without a trial (the gate stays closed)
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "MENU_UNLOCK"), false);
+  // only the verified central administrator; never privacy_cleanup or app_update; only what the TV reports
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "2", role: "admin", ownerVerified: true })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner" })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "privacy_cleanup", by: "1", role: "owner", ownerVerified: true })).error, "TRIAL_NOT_ALLOWED");
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true })).error, "TRIAL_NOT_ALLOWED");
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "wake", by: "1", role: "owner", ownerVerified: true })).error, "NOT_REPORTED");
+  // «✓ δούλεψε» without a trial is refused
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true })).error, "NO_TRIAL");
+  const t = await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now }) as unknown as { ok: boolean; until: number; mechanism: string };
+  assert.deepEqual([t.ok, t.mechanism, t.until], [true, "menulock", now + tv2.TRIAL_MS]);
+  const trials = await tv2.activeTrials(db.c, o, await d(), now + 1000);
+  assert.equal(tv2.trialAllows(trials, "MENU_UNLOCK"), true); assert.equal(tv2.trialAllows(trials, "OPEN_FACTORY_MENU"), true);
+  assert.equal(tv2.trialAllows(trials, "SET_VOLUME"), false, "only the capability under test"); assert.equal(tv2.trialAllows(trials, "APP_UPDATE"), false);
+  assert.equal(tv2.trialAllows(trials, "NOT_A_COMMAND"), false);
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "MENU_UNLOCK"), true, "the gate opens for this TV during the trial");
+  // the trial ends by itself; another firmware or another room ends it too
+  assert.deepEqual(await tv2.activeTrials(db.c, o, await d(), now + tv2.TRIAL_MS + 1), {});
+  assert.deepEqual(await tv2.activeTrials(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), {});
+  assert.deepEqual(await tv2.activeTrials(db.c, o, { ...(await d()), tv_screen_id: r2.screen }, now + 1000), {});
+  // after the trial the TV stays LOCKABLE (the automatic re-lock comes 15′ after an unlock) — only MENU_LOCK, 24 h
+  assert.equal(await tv2.relockAllowed(db.c, o, await d(), now + tv2.TRIAL_MS + 60_000), true);
+  assert.equal(await tv2.relockAllowed(db.c, o, await d(), now + 25 * 3_600_000), false);
+  assert.equal(await tv2.relockAllowed(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), false);
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| \(command === "MENU_LOCK" && relock\);/);
+  // standby: the trial is about the off mode the room really uses
+  await db.query(`UPDATE tv_screens SET power_off_mode='black_screen' WHERE id=$1`, [r.screen]);
+  const s = await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true, now }) as unknown as { mechanism: string };
+  assert.equal(s.mechanism, "black_screen");
+  const st = await tv2.activeTrials(db.c, o, await d(), now + 1000);
+  assert.equal(tv2.trialAllows(st, "SCREEN_OFF", "black_screen"), true); assert.equal(tv2.trialAllows(st, "SCREEN_OFF", "device_admin"), false);
+  // «✓ δούλεψε»: refused until the TV reported a command of this capability EXECUTED during the trial (in this room)
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now: now + 2000 })).error, "NO_EXECUTED_COMMAND");
+  const cmd = async (roomId: number, command: string, status: string, at: number) => db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at,finished_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, [o, roomId, command, status, at, at + 60_000, at + 500]);
+  await cmd(r.id, "MENU_UNLOCK", "EXECUTED", now - 60_000);   // before the trial
+  await cmd(r.id, "MENU_UNLOCK", "FAILED", now + 500);         // failed
+  await cmd(r2.id, "MENU_UNLOCK", "EXECUTED", now + 500);      // another room
+  await cmd(r.id, "SET_VOLUME", "EXECUTED", now + 500);        // another capability
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now: now + 2000 })).error, "NO_EXECUTED_COMMAND");
+  await cmd(r.id, "MENU_UNLOCK", "EXECUTED", now + 600);
+  const ok = await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now: now + 2000 }) as unknown as { ok: boolean; approved: boolean; mechanism: string };
+  assert.deepEqual([ok.ok, ok.approved, ok.mechanism], [true, true, "menulock"]);
+  assert.equal(((await session(db, tv)).caps as Record<string, { state: string }>).settings_lock.state, "SUPPORTED_VERIFIED");
+  assert.equal((await tv2.startTrial(db.c, { owner: o, deviceId: tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true })).error, "ALREADY_VERIFIED");
+  // wiring: the TV gate and the route
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| trialAllows\(trials, command, offMode\)\n/);
+  const route = readFileSync("app/api/pms/tv-profiles/route.ts", "utf8");
+  assert.match(route, /case "start_trial": return startTrial\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, by, role: u\.role, ownerVerified \}\);/);
+  assert.match(route, /tv\.capability\.trial_started/);
+});

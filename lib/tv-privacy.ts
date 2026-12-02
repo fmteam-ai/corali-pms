@@ -11,7 +11,7 @@ import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom,
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
-import { deviceAllows, deviceCapabilities, sessionAccess } from "../scripts/tv2.mjs";
+import { activeTrials, deviceAllows, deviceCapabilities, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
 import { commandAllowed, parseReportedCaps } from "../scripts/tv2-core.mjs";
 import { pilotAvailable } from "@/lib/tv-pilot";
 
@@ -179,8 +179,13 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   // recorded for it on this firmware. The capability itself stays unverified (evidence + a second approver after the
   // test); the hand-out re-checks the pilot (version, one room) in lib/tv-commands.ts.
   const pilotUpdate = await pilotUpdateAllowed(ownerId, d);
+  // v207 (owner 2/12/2026): a running owner-verified trial of one capability on this TV (see startTrial)
+  const trials = await activeTrials(db(), ownerId, d);
+  const relock = await relockAllowed(db(), ownerId, d);
   return (command: string) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
-    || (command === "APP_UPDATE" && pilotUpdate);
+    || (command === "APP_UPDATE" && pilotUpdate)
+    || trialAllows(trials, command, offMode)
+    || (command === "MENU_LOCK" && relock);
 }
 
 async function pilotUpdateAllowed(ownerId: string, d: Record<string, unknown>): Promise<boolean> {

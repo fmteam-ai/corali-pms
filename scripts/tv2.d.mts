@@ -28,6 +28,13 @@ export declare function recordEvidence(c: Q, x: Record<string, unknown>): Promis
 export declare function confirmTest(c: Q, x: { owner: string; deviceId: string; capability: string; note?: string; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
 export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
 export declare function revokeCapability(c: Q, x: Record<string, unknown>): Promise<R>;
+export declare const TRIAL_MS: number;
+export declare const TRIAL_CAPABILITIES: string[];
+export type Trial = { start: number; until: number; mechanism: string };
+export declare function startTrial(c: Q, x: { owner: string; deviceId: string; capability: string; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
+export declare function activeTrials(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<Record<string, Trial>>;
+export declare function relockAllowed(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<boolean>;
+export declare function trialAllows(trials: Record<string, Trial> | null | undefined, command: string, offMode?: string | null): boolean;
 export declare function deviceAllows(c: Q, owner: string, deviceId: string, what: string): Promise<boolean>;
 export declare const COMMAND_CAPABILITY: Record<string, string | null>;
 export declare function fingerprintHash(s: string): string;

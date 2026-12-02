@@ -6,7 +6,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
 import { recordAudit } from "@/lib/audit";
 import { verifyStepUp } from "@/lib/step-up";
-import { approveEvidence, confirmTest, createProfile, recordEvidence, revokeCapability } from "../../../../scripts/tv2.mjs";
+import { approveEvidence, confirmTest, createProfile, recordEvidence, revokeCapability, startTrial } from "../../../../scripts/tv2.mjs";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
 // v207 (owner decision 2/12/2026): the central administrator verifies EVERY action here (password + 2FA code)
@@ -17,6 +17,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("record_evidence"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, result: z.enum(["PASS", "FAIL"]), method: z.string().min(3).max(80), evidence: z.record(z.string(), z.unknown()).optional(), deviceId: z.string().regex(/^[a-z2-7]{20}$/).optional() }),
   // one step from the device card: «tested on this TV and it worked» (profile, firmware, mechanism from the TV itself)
   z.object({ stepUp, action: z.literal("confirm_test"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap, note: z.string().max(300).optional() }),
+  // a 15-minute test of ONE capability on ONE TV (central administrator, verified): its commands may reach that TV
+  z.object({ stepUp, action: z.literal("start_trial"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap }),
   z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive() }),
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
@@ -41,6 +43,7 @@ async function handlePOST(request: Request) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
       case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified });
+      case "start_trial": return startTrial(c, { owner, deviceId: x.deviceId, capability: x.capability, by, role: u.role, ownerVerified });
       case "confirm_test": return confirmTest(c, { owner, deviceId: x.deviceId, capability: x.capability, note: x.note ?? "", by, role: u.role, ownerVerified });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
     }
@@ -49,6 +52,10 @@ async function handlePOST(request: Request) {
   if ((x.action === "approve_evidence" || x.action === "confirm_test") && (res as { mode?: string }).mode === "owner_verified") {
     const eid = x.action === "approve_evidence" ? x.id : (res as { id?: number }).id;
     await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: eid ?? null, after: { mode: "owner_verified", verified: true, via: x.action } });
+  }
+  if (x.action === "start_trial") {
+    const t = res as { capability?: string; mechanism?: string; until?: number };
+    await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: t.capability, mechanism: t.mechanism, until: t.until } });
   }
   return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
 }

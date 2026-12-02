@@ -13,6 +13,7 @@ type Device = {
   identifyRequestedAt: number | null; identifyAckAt: number | null; correlation: string | null; correlatedAt: number | null; maybeReinstallOf: string[];
   events: { kind: string; at: number; who: string | null; detail: string }[];
   firmwareChange: { from: string; to: string; at: number } | null;
+  trials?: Record<string, number>; trialCaps?: string[];
 };
 type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null; approvalMode?: string };
 type Profile = { id: number; label: string; match: string; evidence: Evidence[] };
@@ -32,6 +33,10 @@ const T = {
   stepUp: "Επαλήθευση κεντρικού διαχειριστή (ζητείται σε κάθε ενέργεια εδώ και καταγράφεται)", stepPw: "Κωδικός σύνδεσης", stepCode: "Κωδικός 2FA (αν έχετε)",
   ownerVerified: "κεντρικός διαχειριστής με επαλήθευση",
   testedBtn: "✓ Δοκιμάστηκε σε αυτή την TV και δούλεψε", testedHelp: "Επιβεβαίωση με τον κωδικό σας (καταγράφεται):", testedOk: "Επιβεβαίωση", cancel: "Άκυρο",
+  trialBtn: "▶ Δοκιμή σε αυτή την TV (15′)", trialHelp: "Έναρξη δοκιμής 15 λεπτών μόνο για αυτή την TV — επαλήθευση με τον κωδικό σας (καταγράφεται):", trialStart: "Έναρξη",
+  trialOn: "Δοκιμή ενεργή έως {t}: στείλτε την εντολή από τον πίνακα των δωματίων και περιμένετε «✓ εκτελέστηκε». Μετά πατήστε:",
+  e_NO_TRIAL: "Δεν τρέχει δοκιμή για αυτή τη λειτουργία — πατήστε πρώτα «Δοκιμή»", e_NO_EXECUTED_COMMAND: "Η TV δεν έχει επιβεβαιώσει ακόμη εντολή αυτής της λειτουργίας στη δοκιμή — στείλτε την και περιμένετε «✓ εκτελέστηκε»",
+  e_TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται από εδώ", e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής με επαλήθευση", e_NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία με δικαίωμα (π.χ. λείπει άδεια στην TV)", e_ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη",
   testedDone: "Καταχωρίστηκε", testedPending: "Καταχωρίστηκε — περιμένει έγκριση από δεύτερο διαχειριστή",
   e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης για επαλήθευση", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA", e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA",
   e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά", e_SECOND_ADMIN_REQUIRED: "Χρειάζεται δεύτερος διαχειριστής (ή ο κεντρικός διαχειριστής με επαλήθευση)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
@@ -123,14 +128,28 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
           <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
           <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
             <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small>
-              {/* v207: one step for the physical test of the app update — profile, firmware and mechanism come from this TV */}
-              {canAdmin && c.name === "app_update" && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (tested?.deviceId === d.deviceId && tested.capability === c.name
-                ? <div className="inline"><small>{T.testedHelp}</small>{" "}
-                    <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
-                    <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />{" "}
-                    <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
-                    <button type="button" className="secondaryButton" onClick={() => { setTested(null); setStep({ password: "", code: "" }); }}>{T.cancel}</button></div>
-                : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.testedBtn}</button></>)}</td></tr>)}</tbody>
+              {/* v207: the physical test from the device card — app_update (already run by the pilot) is confirmed at once; volume /
+                  standby / wake / settings lock first get a 15′ owner-verified trial, «✓ δούλεψε» needs a command the TV EXECUTED */}
+              {canAdmin && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
+                const trialUntil = d.trials?.[c.name] ?? 0;
+                const needsTrial = c.name !== "app_update" && !(trialUntil > Date.now());
+                const open = tested?.deviceId === d.deviceId && tested.capability === c.name;
+                const close = () => { setTested(null); setStep({ password: "", code: "" }); };
+                const stepInputs = <>
+                  <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
+                  <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />{" "}</>;
+                if (needsTrial) return open
+                  ? <div className="inline"><small>{T.trialHelp}</small>{" "}{stepInputs}
+                      <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "start_trial", deviceId: d.deviceId, capability: c.name }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.trialStart}</button>{" "}
+                      <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
+                  : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.trialBtn}</button></>;
+                return <>{trialUntil > Date.now() && <div><small className="credit">{T.trialOn.replace("{t}", at(trialUntil))}</small></div>}
+                  {open
+                    ? <div className="inline"><small>{T.testedHelp}</small>{" "}{stepInputs}
+                        <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
+                        <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
+                    : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.testedBtn}</button></>}</>;
+              })()}</td></tr>)}</tbody>
           </table></div>
           {canAdmin && <p className="inline">
             <select value={room[d.deviceId] ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>

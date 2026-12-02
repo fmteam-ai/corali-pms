@@ -467,15 +467,83 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
  * PASS; the central administrator after a verified step-up also approves it in the same transaction
  * (approval_mode owner_verified), anyone else leaves it for a second admin.
  */
+// ───────────── v207 (owner 2/12/2026): a short, owner-verified TEST of one capability on one TV ─────────────
+// While a trial runs, the PMS may send THIS TV the commands of THIS capability although it is not verified yet, so the
+// owner can try them for real; «✓ δούλεψε» then needs a command of it that the TV reported EXECUTED during the trial.
+// Never for privacy_cleanup (it deletes data on the TV) nor app_update (the pinned pilot handles that one).
+export const TRIAL_MS = 15 * 60_000;
+export const TRIAL_CAPABILITIES = ["volume_control", "standby", "wake", "settings_lock"];
+const reportedOf = (d, capability) => parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
+/** The mechanism a test of `capability` on this TV is about (standby: the off mode the room really uses). */
+async function testedMechanism(c, owner, d, capability) {
+  const r = reportedOf(d, capability);
+  if (!r || r.permission !== true) return null;
+  const known = r.mechanisms.filter((m) => CAPABILITIES[capability].mechanisms.includes(m));
+  if (capability !== "standby") return known[0] ?? null;
+  const s = d.tv_screen_id ? await screenRow(c, owner, d.tv_screen_id) : null;
+  const mode = String(s?.power_off_mode ?? "device_admin");
+  return known.includes(mode) ? mode : null;
+}
+/** Start (or restart) a 15-minute trial — the central administrator only, after a fresh verification. */
+export async function startTrial(c, { owner, deviceId, capability, by, role = "admin", ownerVerified = false, now = Date.now() }) {
+  if (!TRIAL_CAPABILITIES.includes(capability)) return fail("TRIAL_NOT_ALLOWED");
+  if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
+  const d = await deviceRow(c, owner, deviceId, true);
+  if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return fail("NOT_ACTIVE");
+  if ((await deviceCapabilities(c, owner, d))[capability]?.state === "SUPPORTED_VERIFIED") return fail("ALREADY_VERIFIED");
+  const mechanism = await testedMechanism(c, owner, d, capability);
+  if (!mechanism) return fail("NOT_REPORTED");
+  const until = now + TRIAL_MS;
+  await event(c, owner, deviceId, "capability.trial", { capability, mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(d.tv_screen_id) }, String(by), now);
+  return ok({ capability, mechanism, until });
+}
+/** The device's running trials: capability → { start, until, mechanism } (same firmware and room only). */
+export async function activeTrials(c, owner, d, now = Date.now()) {
+  const out = {};
+  if (!d || d.status !== "ACTIVE") return out;
+  const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4 ORDER BY at`, [owner, d.device_id, now - TRIAL_MS, now])).rows;
+  for (const r of rows) {
+    const x = safeJsonParse(r.detail_json);
+    if (!TRIAL_CAPABILITIES.includes(x.capability) || !(Number(x.until) > now) || String(x.firmware) !== String(d.build_fingerprint) || Number(x.screenId) !== Number(d.tv_screen_id)) continue;
+    out[x.capability] = { start: Number(r.at), until: Number(x.until), mechanism: String(x.mechanism) };
+  }
+  return out;
+}
+/**
+ * After a settings_lock trial the TV must always be LOCKABLE again (the automatic re-lock comes 15′ after an unlock,
+ * when the trial may have ended): MENU_LOCK — and only MENU_LOCK — stays allowed for 24 h after a trial of it on this
+ * TV (same firmware, same room). Locking only restores the protection; it never opens anything.
+ */
+export async function relockAllowed(c, owner, d, now = Date.now()) {
+  if (!d || d.status !== "ACTIVE") return false;
+  const rows = (await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4`, [owner, d.device_id, now - 24 * 3_600_000, now])).rows;
+  return rows.some((r) => { const x = safeJsonParse(r.detail_json); return x.capability === "settings_lock" && String(x.firmware) === String(d.build_fingerprint) && Number(x.screenId) === Number(d.tv_screen_id); });
+}
+/** May the device run `command` now because of a running trial (and, for SCREEN_OFF, with the trial's off mode)? */
+export function trialAllows(trials, command, offMode = null) {
+  const cap = Object.prototype.hasOwnProperty.call(COMMAND_CAPABILITY, command) ? COMMAND_CAPABILITY[command] : null;
+  const t = cap ? trials?.[cap] : null;
+  if (!t) return false;
+  return command !== "SCREEN_OFF" || String(offMode ?? "device_admin") === t.mechanism;
+}
+
 export async function confirmTest(c, { owner, deviceId, capability, note = "", by, role = "admin", ownerVerified = false, now = Date.now() }) {
   if (!CAPABILITY_NAMES.includes(capability)) return fail("INVALID_CAPABILITY");
   const d = await deviceRow(c, owner, deviceId);
   if (!d || d.status !== "ACTIVE") return fail("NOT_ACTIVE");
   const p = await profileFor(c, owner, d);
   if (!p) return fail("NO_PROFILE");
-  const r = parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
-  const mechanism = r && r.permission === true ? r.mechanisms.find((m) => CAPABILITIES[capability].mechanisms.includes(m)) : null;
+  const mechanism = await testedMechanism(c, owner, d, capability);
   if (!mechanism) return fail("NOT_REPORTED");
+  if (TRIAL_CAPABILITIES.includes(capability)) {
+    // «it worked» only with proof from the TV: a command of this capability EXECUTED in this room during the trial
+    const t = (await activeTrials(c, owner, d, now))[capability];
+    if (!t || t.mechanism !== mechanism) return fail("NO_TRIAL");
+    const s = await screenRow(c, owner, d.tv_screen_id);
+    const cmds = Object.keys(COMMAND_CAPABILITY).filter((k) => COMMAND_CAPABILITY[k] === capability);
+    const done = s ? (await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 LIMIT 1`, [owner, s.room_id, cmds, t.start, now])).rowCount : 0;
+    if (!done) return fail("NO_EXECUTED_COMMAND");
+  }
   const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now });
   if (!rec.ok) return rec;
   if (String(role) === "owner" && ownerVerified === true) {
@@ -508,7 +576,8 @@ export async function deviceAllows(c, owner, deviceId, what) {
   if (!d || d.status !== "ACTIVE") return false;
   const eff = await deviceCapabilities(c, owner, d);
   if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED";
-  return commandAllowed(what, eff);
+  return commandAllowed(what, eff) || (what !== "SCREEN_OFF" && trialAllows(await activeTrials(c, owner, d), what))
+    || (what === "MENU_LOCK" && await relockAllowed(c, owner, d));
 }
 export { COMMAND_CAPABILITY };
 export const fingerprintHash = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 12);
