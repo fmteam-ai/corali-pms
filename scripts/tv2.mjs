@@ -417,9 +417,11 @@ export async function upgrade(c, { owner, origin, installId, deviceKey, payload,
 // ───────────────────────────── profiles and evidence ─────────────────────────────
 export const DEFAULT_PROFILES = [
   { manufacturer: "Xiaomi", model: "TV A Pro 43", label: "Xiaomi TV A Pro 43\"", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
+  // v207 (physical test 2/12/2026): the Xiaomi test TV «113» reports ro.product.model «MiTV-MZTU0» (Android 14)
+  { manufacturer: "Xiaomi", model: "MiTV-MZTU0", label: "Xiaomi MiTV-MZTU0 (Android 14)", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
   { manufacturer: "HORIZON", model: "43HQ8590U/D", label: "HORIZON 43HQ8590U/D", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
 ];
-/** The two known models — match and limits only; NO evidence (every capability starts inactive). */
+/** The known models — match and limits only; NO evidence (every capability starts inactive). */
 export async function ensureDefaultProfiles(c, owner, now = Date.now()) {
   for (const p of DEFAULT_PROFILES) {
     await c.query(`INSERT INTO tv_profiles(owner_id,match_manufacturer,match_model,label,limits_json,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,'system') ON CONFLICT(owner_id,match_manufacturer,match_model) DO NOTHING`,
