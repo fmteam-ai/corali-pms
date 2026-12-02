@@ -1033,3 +1033,4 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .rtvRow>.rtvPill,.rtvTrial>.rtvPill{justify-self:start}
 @media(max-width:640px){.rtvRoom>summary{gap:10px}.rtvChips{flex-basis:100%;order:3}.rtvSeen{order:2;width:auto;margin-left:auto}}
 .rtvInline{margin-top:10px;border-radius:10px;padding:8px 12px;font-size:13px;background:#f4f6f7;border-left:4px solid #9fb1b7}.rtvInline.ok{background:#effaf4;border-left-color:#16a34a}.rtvInline.bad{background:#fdf0ed;border-left-color:#dc2626}.rtvInline.wait{background:#f4f6f7;border-left-color:#9fb1b7}
+.rtvSection.full{grid-column:1/-1}.rtvExtra{min-width:0;overflow-x:auto}.rtvExtra .tableWrap{max-width:100%}

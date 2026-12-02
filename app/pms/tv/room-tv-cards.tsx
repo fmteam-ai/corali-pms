@@ -224,8 +224,10 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                 {msg[s.room_id] && <div className="rtvMsg">{msg[s.room_id]}</div>}
               </div>);
           };
+          // a section whose detail panel (link / device) is open takes the whole row — its tables never squeeze or overlap
+          const wideTv = Boolean(subs[`tv${s.room_id}`] || subs[`dev${s.room_id}`]);
           const section = (icon: string, title: string, labels: string[], buttons?: React.ReactNode, extra?: React.ReactNode, note?: React.ReactNode, area = "") => (
-            <section className="rtvSection">
+            <section className={`rtvSection${area === "tv" && wideTv ? " full" : ""}`}>
               <h4><span aria-hidden>{icon}</span>{title}</h4>
               {labels.map(row)}
               {note}
