@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lockSecurity, LOCK_WATCH_OFFLINE_MS, ACK_TIMEOUT_MS, AGENT_ONLINE_MS, agentState, autoCommand, expiredStatus, reportStatus, validPowerMethod, menuLockState, menuLockVerdict, parseMenuLockRaw, powerState, parseStandbyDiag, standbyVerdict } from "../scripts/tv-command-core.mjs";
+import { lockSecurity, LOCK_WATCH_OFFLINE_MS, ACK_TIMEOUT_MS, AGENT_ONLINE_MS, agentState, autoCommand, expiredStatus, reportStatus, validPowerMethod, menuLockState, menuLockVerdict, parseMenuLockRaw, MENU_LOCK_REPORT_RE, powerState, parseStandbyDiag, standbyVerdict } from "../scripts/tv-command-core.mjs";
 
 test("commands expire: not delivered → TIMEOUT, delivered without report → UNVERIFIED, final never changes", () => {
   const now = 1_000_000;
@@ -211,4 +211,18 @@ test("1.26: lockSecurity — never PROTECTED without every user locked and a rec
   assert.deepEqual(lockSecurity({ ...base, watchError: "SELF_ADB_PORT_CLOSED" }), { state: "SECURITY_DEGRADED", reason: "SELF_ADB_PORT_CLOSED" });
   assert.deepEqual(lockSecurity({ ...base, watchSeenAt: now - LOCK_WATCH_OFFLINE_MS - 1 }), { state: "SECURITY_DEGRADED", reason: "TV_OFFLINE" });
   assert.equal(lockSecurity({ ...base, lockState: "UNLOCKED" }).state, "UNLOCKED");
+});
+
+test("physical test 2/12/2026 (Xiaomi 113, 1.26): the command route accepts the lock report the TV really sent, and the verdict reads it", () => {
+  // exactly what the TV sent (logcat: «settings unlock 18: … after=s1a0h0p1g0e0uU») — refused with HTTP 400 before the fix
+  for (const raw of ["s1a0h0p1g0e0uU", "s3a0h0p3g0e0uL", "s3a0h0p3g0e0uM", "s3a0h0p3g0e0u?", "s3a0h0p3g0e0", "s3a0h0g0e0", "s1a0h0"]) {
+    assert.ok(MENU_LOCK_REPORT_RE.test(raw), raw);
+    assert.ok(parseMenuLockRaw(raw), `parsed: ${raw}`);
+  }
+  for (const bad of ["s1a0h0p1g0e0uX", "s1a0h0p1g0e0uU;", "x", "s9a0h0", ""]) assert.equal(MENU_LOCK_REPORT_RE.test(bad), false, bad);
+  assert.equal(menuLockState("s1a0h0p1g0e0uU"), "UNLOCKED");
+  assert.equal(menuLockState("s3a0h0p3g0e0uL"), "LOCKED");
+  // the route uses this pattern (not its own copy)
+  const route = readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8");
+  assert.match(route, /menuLock: z\.string\(\)\.regex\(MENU_LOCK_REPORT_RE\)/);
 });

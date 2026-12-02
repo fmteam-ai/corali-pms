@@ -3,6 +3,7 @@ import { agentReport } from "@/lib/tv-commands";
 import { screenRoom } from "@/lib/tv-messages";
 import { deviceHeaders, tvIdentity } from "@/lib/tv-privacy";
 import { mayUseScreen } from "../../../../../../scripts/tv-identity-core.mjs";
+import { MENU_LOCK_REPORT_RE } from "../../../../../../scripts/tv-command-core.mjs";
 
 const input = z.object({
   id: z.number().int().positive(),
@@ -16,8 +17,8 @@ const input = z.object({
   opened: z.boolean().optional(),
   // ≥ 1.15: the TV's own text — which wake / sleep method was used, or the power & network diagnostics.
   detail: z.string().max(4000).optional(),
-  // ≥ 1.16: MENU_LOCK / MENU_UNLOCK — the lock state read after the change ("s<n>a<n>h<n>g<n>e<n>").
-  menuLock: z.string().regex(/^s[0-4x]a[0-4x]h[0-4x](p[0-4x])?g[0-9x]e[0-9x]$/).optional(),
+  // ≥ 1.16: MENU_LOCK / MENU_UNLOCK — the lock state read after the change ("s<n>a<n>h<n>p<n>g<n>e<n>", 1.26: + "u<L|U|M|?>").
+  menuLock: z.string().regex(MENU_LOCK_REPORT_RE).optional(),
   // ≥ 1.16: SCREEN_OFF in the black-screen mode — the black screen is in front (the TV itself stays on).
   blank: z.boolean().optional(),
   // ≥ 1.20: APP_UPDATE — the versionCode the app runs after the update (reported by the restarted app).

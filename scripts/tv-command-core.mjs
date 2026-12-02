@@ -226,6 +226,12 @@ export function resetRoomStatus({ appVersion, online, commands, policyRev, appli
 export const MENU_LOCK_STATES = ["LOCKED", "UNLOCKED", "PARTIAL", "UNKNOWN"];
 // 1.16 adds "g<n>e<n>": Settings.Global hotel_menu_key_lock and hotel_enable (Hotel Status), 0..9 or x.
 // 1.18 adds "p<n>" after h: the Play Store's enabled state (disabled with the lock: no app installs by guests).
+/**
+ * The «menuLock» a TV reports with a MENU_LOCK / MENU_UNLOCK result — exactly what parseMenuLockRaw reads. Physical
+ * test 2/12/2026 (Xiaomi 113, 1.26): the report «s1a0h0p1g0e0uU» was refused (HTTP 400) because the command route
+ * still had the 1.18 pattern without the 1.26 «u» (every Android user); the TV had unlocked, the PMS showed UNVERIFIED.
+ */
+export const MENU_LOCK_REPORT_RE = /^s[0-4x]a[0-4x]h[0-4x](?:p[0-4x])?(?:g[0-9x]e[0-9x])?(?:u[LUM?])?$/;
 export function parseMenuLockRaw(raw) {
   const m = /^s([0-4x])a([0-4x])h([0-4x])(?:p([0-4x]))?(?:g([0-9x])e([0-9x]))?(?:u([LUM?]))?$/.exec(String(raw ?? ""));
   if (!m) return null;

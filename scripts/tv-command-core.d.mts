@@ -66,3 +66,5 @@ export declare const LOCK_WATCH_OFFLINE_MS: number;
 export declare function lockSecurity(x: { appVersion: number | null; lockState: string | null; watchAge: number | null; watchError: string | null; watchSeenAt: number | null; now: number }): { state: "NOT_MONITORED" | "SECURITY_DEGRADED" | "UNLOCKED" | "PROTECTED"; reason: string };
 export declare const UNLOCK_LOCAL_RELOCK_MIN: number;
 export declare const LOCK_DEGRADED_NOTIFY_MS: number;
+
+export const MENU_LOCK_REPORT_RE: RegExp;
