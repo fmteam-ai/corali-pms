@@ -101,7 +101,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
     <Fold card title="Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο" anchor="tv-rooms" count={visible.length || undefined}>
       <small className="muted">Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες στο μοντέλο / firmware της ή σε δοκιμή). Οι λεπτομέρειες και οι ρυθμίσεις είναι στις ενότητες πιο κάτω («Τηλεοράσεις (Corali TV v207)»).</small>
       {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 460px), 1fr))", gap: 14, marginTop: 8 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 460px), 1fr))", gap: 14, marginTop: 8 }}>
         {visible.map((s) => {
           const d = devices.find((x) => x.room === s.room_code) ?? null;
           const online = s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
@@ -135,7 +135,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
               </div>
               <small className="muted" style={{ display: "block", overflowWrap: "anywhere" }}>{d ? d.model : "TV (χωρίς ταυτότητα v207)"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-22)}` : ""}</small>
               <table style={{ width: "100%", marginTop: 6 }}><tbody>{rows.map((r) => (
-                <tr key={r.label}><td style={{ paddingRight: 10, width: "34%", whiteSpace: "nowrap", verticalAlign: "top" }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr>
+                <tr key={r.label}><td style={{ paddingRight: 10, width: 200, whiteSpace: "nowrap", verticalAlign: "top" }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr>
               ))}</tbody></table>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
                 {btn("wake", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
