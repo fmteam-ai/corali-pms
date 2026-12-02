@@ -114,7 +114,7 @@ const EN: typeof EL = {
 /** Corali TV versionCode → version name (versionCode 11 = 1.10, 12 = 1.11, …). */
 const appName = (v: number) => (v >= 11 ? `1.${v - 1}` : v >= 9 ? "1.8+" : `v${v}`);
 
-export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; canCommand: boolean; canPolicy: boolean }) {
+export function SoundManager({ lang, canCommand, canPolicy, room }: { lang: string; canCommand: boolean; canPolicy: boolean; room?: number }) {
   const T = lang === "en" ? EN : EL;
   const tx = (k: string) => (T as Record<string, string>)[k] ?? k;
   const [data, setData] = useState<Data | null>(null);
@@ -229,6 +229,36 @@ export function SoundManager({ lang, canCommand, canPolicy }: { lang: string; ca
     <input type="number" min={0} max={100} style={{ width: "4.5em" }} value={v ?? ""} disabled={disabled} onChange={(e) => on(e.target.value === "" ? null : Math.max(0, Math.min(100, Number(e.target.value))))} />
   );
   const selected = [...sel];
+
+  // owner 2/12/2026: inside a room's own TV screen — exact volume, the room's sound policy (power-on / maximum) and its state
+  if (room) {
+    const s = screens.find((x) => x.room_id === room);
+    if (!s) return null;
+    const old = s.app_version === null || s.app_version < data.soundApp;
+    const p = edit[s.room_id] ?? data.policies[s.room_id] ?? { defaultVolume: null, maxVolume: null, enforceMax: false };
+    const v = vol[s.room_id] ?? s.volume_percent ?? 30;
+    return (
+      <div>
+        {s.volume_fixed === 1 && <small className="debit">{T.fixed}</small>}
+        {s.policy_clamped_at && <small className="muted">{T.clamped} {at(s.policy_clamped_at)}</small>}
+        {canCommand && !old && <div className="apRow">
+          <span>{T.volume}:</span>
+          <input type="range" min={0} max={100} value={v} disabled={busy} onChange={(e) => setVol({ ...vol, [s.room_id]: Number(e.target.value) })} aria-label={T.volume} />
+          <span>{v}%</span>
+          <button type="button" className="secondaryButton" disabled={busy} onClick={() => void command([s.room_id], "SET_VOLUME", v)}>{T.set}</button>
+        </div>}
+        <div className="apRow">
+          <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, defaultVolume: n } }), !canPolicy || busy)}</label>
+          <label className="inline">{T.max} {pctInput(p.maxVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, maxVolume: n } }), !canPolicy || busy)}</label>
+          <label className="inline"><input type="checkbox" checked={p.enforceMax} disabled={!canPolicy || busy} onChange={(e) => setEdit({ ...edit, [s.room_id]: { ...p, enforceMax: e.target.checked } })} /> {T.enforce}</label>
+          {canPolicy && edit[s.room_id] && <button type="button" className="secondaryButton" disabled={busy} onClick={() => void savePolicy([s.room_id], p)}>{T.save}</button>}
+        </div>
+        <small className="muted">Όριο έντασης: όριο λογισμικού της εφαρμογής (παρακολούθηση και επαναφορά) — όχι HARD LIMIT της TV.</small>
+        {data.policies[s.room_id] && !old && <><br /><small className={s.policy_rev_applied !== null && data.policies[s.room_id].rev !== undefined && s.policy_rev_applied >= Number(data.policies[s.room_id].rev) ? "credit" : "muted"}>{s.app_version !== null && s.app_version < 11 ? T.policyUnknown : s.policy_rev_applied !== null && s.policy_rev_applied >= Number(data.policies[s.room_id].rev) ? T.policyApplied : T.policyWaiting}</small></>}
+        {msg && <p className="notice" role="status">{msg}</p>}
+      </div>
+    );
+  }
 
   return (
     <Fold card title={T.title} anchor="tv-sound">

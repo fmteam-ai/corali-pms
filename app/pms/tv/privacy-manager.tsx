@@ -63,7 +63,7 @@ const EL: Record<string, string> = {
 };
 const APP: Record<string, string> = { "com.google.android.youtube.tv": "YouTube", "com.netflix.ninja": "Netflix", "com.amazon.amazonvideo.livingroom": "Prime Video", "com.disney.disneyplus": "Disney+", "com.google.android.youtube.tvmusic": "YouTube Music" };
 
-export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; canAdmin: boolean; canReview: boolean }) {
+export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: string; canAdmin: boolean; canReview: boolean; roomId?: number }) {
   const T = EL;
   const tx = (k: string) => T[k] ?? k;
   const [data, setData] = useState<Data | null>(null);
@@ -103,25 +103,11 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
     );
   };
 
-  return (
-    <Fold card title={T.title} anchor="tv-privacy">
-      <small>{T.help}</small>
-      <small> {T.help2}</small>
-      {!data.bridgeConfigured && data.rooms.some((r) => r.enabled && r.executor === "gateway") && <p className="notice">{T.notConfigured}</p>}
-      {data.rooms.some((r) => r.executor === "gateway" && r.enabled) && <p><b>{T.gateway}:</b> {!data.gateway ? <span className="debit">{T.gwNever}</span> : gwOnline ? <span className="credit">● {T.gwOnline}</span> : <span className="debit">{T.gwOffline} {at(data.gateway.lastSeenAt)}</span>}
-        {data.gateway?.dryRun !== null && data.gateway?.dryRun !== undefined && <small className="muted"> · {data.gateway.dryRun ? T.dry : T.live}</small>}</p>}
-
-      <Fold title={T.rooms} anchor="tv-privacy-rooms" count={data.rooms.filter((r) => r.enabled).length}>
-      <small className="muted">{T.roomsHelp}</small>
-      {canAdmin && data.rooms.length > 0 && <div className="tvAdminChecks">
-        <b>{T.allRooms} ({data.rooms.length}):</b>
-        {([[T.allOn, { enabled: true }], [T.allOff, { enabled: false }], [T.allTv, { executor: "tv_agent" }], [T.allGw, { executor: "gateway" }]] as const).map(([label, patch]) => (
-          <button key={label} type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.bulkConfirm.replace("{a}", label).replace("{n}", String(data.rooms.length)))) void post({ action: "rooms", roomIds: data.rooms.map((r) => r.room_id), ...patch }); }}>{label}</button>
-        ))}
-      </div>}
+  const jobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
+  const roomsTable = (
       <div className="tableWrap"><table>
         <thead><tr><th>{T.room}</th><th>{T.executor}</th><th>{T.status}</th></tr></thead>
-        <tbody>{data.rooms.map((r) => {
+        <tbody>{(roomId ? data.rooms.filter((x) => x.room_id === roomId) : data.rooms).map((r) => {
           const last = data.jobs.find((j) => j.room_id === r.room_id);
           const ready = last && proven(last);
           const pendingNow = last && last.executor === "tv_agent" && !ready;
@@ -139,6 +125,53 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
           );
         })}</tbody>
       </table></div>
+  );
+  const jobsTable = (<>
+      {!jobs.length ? <p className="muted">{T.noJobs}</p> : (
+        <div className="tableWrap"><table>
+          <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.status}</th><th>{T.apps}</th><th>{T.guestApps}</th><th>{T.review}</th></tr></thead>
+          <tbody>{jobs.map((j) => (
+            <tr key={j.id}>
+              <td><b>{j.room_code}</b></td>
+              <td>{j.booking_ref}</td>
+              <td>{at(j.checkout_at_ms)}</td>
+              <td>{j.executor === "tv_agent" ? agentStatus(j) : <span className={j.status === "CLEARED_LOCAL_NEEDS_REVIEW" ? "credit" : ["FAILED", "PARTIAL", "UNVERIFIED"].includes(j.status) || j.status.startsWith("BLOCKED") ? "debit" : ""}>{tx(`s_${j.status}`)}</span>}
+                {j.executor !== "tv_agent" && j.attempt_count > 0 && <small className="muted"> · {j.attempt_count}×</small>}{j.finished_at_ms ? <small className="muted"> · {at(j.finished_at_ms)}</small> : null}
+                {j.executor !== "tv_agent" && j.error_code && !["CLEARED_LOCAL_NEEDS_REVIEW", "ACCOUNT_REVIEW_REQUIRED"].includes(j.error_code) && <><br /><small className="muted">{j.error_code}</small></>}
+                {canAdmin && ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_SECURITY"].includes(j.status) && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "retry", jobId: j.id })}>{T.retry}</button></>}
+                {canAdmin && j.executor === "tv_agent" && ["RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "retry", jobId: j.id })}>{T.recheck}</button></>}</td>
+              <td>{j.package_results.length ? <small>{j.package_results.map((r) => `${APP[r.package] ?? r.package}: ${tx(`a_${r.status}`)}`).join(" · ")}</small> : T.none}</td>
+              <td>{!j.added_packages.length && !j.uninstalls.length ? T.none : <ul className="plainList">{j.added_packages.map((p) => {
+                const u = j.uninstalls.find((x) => x.package === p);
+                return <li key={p}><code>{p}</code> {u ? <small className={u.status === "REMOVED" ? "credit" : u.status.startsWith("BLOCKED") || u.status === "FAILED" ? "debit" : ""}>{tx(`u_${u.status}`)}{u.error_code ? ` · ${u.error_code}` : ""}</small> : canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.removeConfirm.replace("{p}", p).replace("{r}", j.room_code))) void post({ action: "approve_uninstall", jobId: j.id, package: p }); }}>{T.remove}</button>}</li>;
+              })}</ul>}</td>
+              <td>{j.staff_checked_at_ms ? <small className="credit">✓ {at(j.staff_checked_at_ms)}{j.staff_checked_by ? ` · ${j.staff_checked_by}` : ""}</small>
+                : canReview && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+  </>);
+  // owner 2/12/2026: inside a room's own TV screen — this room's check-out cleanup setting and its history
+  if (roomId) return <div>{roomsTable}<div style={{ marginTop: 8 }}><b>{T.history}</b></div>{jobsTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
+
+  return (
+    <Fold card title={T.title} anchor="tv-privacy">
+      <small>{T.help}</small>
+      <small> {T.help2}</small>
+      {!data.bridgeConfigured && data.rooms.some((r) => r.enabled && r.executor === "gateway") && <p className="notice">{T.notConfigured}</p>}
+      {data.rooms.some((r) => r.executor === "gateway" && r.enabled) && <p><b>{T.gateway}:</b> {!data.gateway ? <span className="debit">{T.gwNever}</span> : gwOnline ? <span className="credit">● {T.gwOnline}</span> : <span className="debit">{T.gwOffline} {at(data.gateway.lastSeenAt)}</span>}
+        {data.gateway?.dryRun !== null && data.gateway?.dryRun !== undefined && <small className="muted"> · {data.gateway.dryRun ? T.dry : T.live}</small>}</p>}
+
+      <Fold title={T.rooms} anchor="tv-privacy-rooms" count={data.rooms.filter((r) => r.enabled).length}>
+      <small className="muted">{T.roomsHelp}</small>
+      {canAdmin && data.rooms.length > 0 && <div className="tvAdminChecks">
+        <b>{T.allRooms} ({data.rooms.length}):</b>
+        {([[T.allOn, { enabled: true }], [T.allOff, { enabled: false }], [T.allTv, { executor: "tv_agent" }], [T.allGw, { executor: "gateway" }]] as const).map(([label, patch]) => (
+          <button key={label} type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.bulkConfirm.replace("{a}", label).replace("{n}", String(data.rooms.length)))) void post({ action: "rooms", roomIds: data.rooms.map((r) => r.room_id), ...patch }); }}>{label}</button>
+        ))}
+      </div>}
+      {roomsTable}
       </Fold>
 
       {data.identity && <Fold title={T.idTitle} anchor="tv-identity" count={data.identity.screens.filter((x) => x.mismatchAt).length || undefined}>
@@ -198,30 +231,7 @@ export function PrivacyManager({ lang, canAdmin, canReview }: { lang: string; ca
       </Fold>}
 
       <Fold title={T.history} anchor="tv-privacy-history" count={data.jobs.length}>
-      {!data.jobs.length ? <p className="muted">{T.noJobs}</p> : (
-        <div className="tableWrap"><table>
-          <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.status}</th><th>{T.apps}</th><th>{T.guestApps}</th><th>{T.review}</th></tr></thead>
-          <tbody>{data.jobs.map((j) => (
-            <tr key={j.id}>
-              <td><b>{j.room_code}</b></td>
-              <td>{j.booking_ref}</td>
-              <td>{at(j.checkout_at_ms)}</td>
-              <td>{j.executor === "tv_agent" ? agentStatus(j) : <span className={j.status === "CLEARED_LOCAL_NEEDS_REVIEW" ? "credit" : ["FAILED", "PARTIAL", "UNVERIFIED"].includes(j.status) || j.status.startsWith("BLOCKED") ? "debit" : ""}>{tx(`s_${j.status}`)}</span>}
-                {j.executor !== "tv_agent" && j.attempt_count > 0 && <small className="muted"> · {j.attempt_count}×</small>}{j.finished_at_ms ? <small className="muted"> · {at(j.finished_at_ms)}</small> : null}
-                {j.executor !== "tv_agent" && j.error_code && !["CLEARED_LOCAL_NEEDS_REVIEW", "ACCOUNT_REVIEW_REQUIRED"].includes(j.error_code) && <><br /><small className="muted">{j.error_code}</small></>}
-                {canAdmin && ["FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_SECURITY"].includes(j.status) && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "retry", jobId: j.id })}>{T.retry}</button></>}
-                {canAdmin && j.executor === "tv_agent" && ["RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) && <><br /><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "retry", jobId: j.id })}>{T.recheck}</button></>}</td>
-              <td>{j.package_results.length ? <small>{j.package_results.map((r) => `${APP[r.package] ?? r.package}: ${tx(`a_${r.status}`)}`).join(" · ")}</small> : T.none}</td>
-              <td>{!j.added_packages.length && !j.uninstalls.length ? T.none : <ul className="plainList">{j.added_packages.map((p) => {
-                const u = j.uninstalls.find((x) => x.package === p);
-                return <li key={p}><code>{p}</code> {u ? <small className={u.status === "REMOVED" ? "credit" : u.status.startsWith("BLOCKED") || u.status === "FAILED" ? "debit" : ""}>{tx(`u_${u.status}`)}{u.error_code ? ` · ${u.error_code}` : ""}</small> : canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.removeConfirm.replace("{p}", p).replace("{r}", j.room_code))) void post({ action: "approve_uninstall", jobId: j.id, package: p }); }}>{T.remove}</button>}</li>;
-              })}</ul>}</td>
-              <td>{j.staff_checked_at_ms ? <small className="credit">✓ {at(j.staff_checked_at_ms)}{j.staff_checked_by ? ` · ${j.staff_checked_by}` : ""}</small>
-                : canReview && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
-            </tr>
-          ))}</tbody>
-        </table></div>
-      )}
+      {jobsTable}
       </Fold>
 
       <details>

@@ -599,6 +599,9 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   // owner 2/12/2026: one room per line with an arrow (details / summary); everything for its TV inside, in sections
   assert.match(src, /<details key=\{s\.room_id\} className="card"/, "one collapsible line per room");
   for (const sec of ["📺 Τηλεόραση", "🔊 Ήχος", "🔒 Κλειδώματα", "🧹 Καθαρισμός στο check-out"]) assert.ok(src.includes(sec), sec);
+  // owner 2/12/2026: each room's TV screen also holds every per-room system (link / Wi-Fi / power, sound policy, device +
+  // evidence, check-out cleanup, IR) — the same components, limited to that room
+  for (const c of ["<TvManager {...embed.tv} room={s.room_id} />", "<SoundManager {...embed.sound} room={s.room_id} />", "<TvDevicesManager {...embed.devices} roomCode={s.room_code} />", "<PrivacyManager {...embed.privacy} roomId={s.room_id} />", "rooms={[{ id: s.room_id, code: s.room_code }]} bare"]) assert.ok(src.includes(c), c);
   assert.doesNotMatch(src, /OPEN_FACTORY_MENU", |action: "factory_menu"/, "no Factory Menu button on the card");
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards canSound=/);
   // owner 2/12/2026: EVERYTHING for a TV on the one card — lock / unlock, sound + mute, on / off, the tests and the record

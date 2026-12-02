@@ -18,7 +18,7 @@ import { agentState, AVAILABLE_POWER_METHODS, FINAL_STATUSES, POWER_METHODS, APP
 const langNames: Record<TvLanguage, string> = { el: "Ελληνικά", en: "English", fr: "Français", de: "Deutsch", it: "Italiano", es: "Español" };
 const ONLINE_MS = 10 * 60_000;
 
-export function TvManager({ lang, initialSettings, initialScreens, initialPower, places, canEdit, pilot = null }: { places: { google: boolean; today: number; month: number }; lang: PmsLang; initialSettings: TvSettings; initialScreens: TvScreenRow[]; initialPower: { settings: PowerSettings; hasKey: boolean }; canEdit: boolean; pilot?: { name: string; fromVersion: number } | null }) {
+export function TvManager({ lang, initialSettings, initialScreens, initialPower, places, canEdit, pilot = null, room }: { room?: number; places: { google: boolean; today: number; month: number }; lang: PmsLang; initialSettings: TvSettings; initialScreens: TvScreenRow[]; initialPower: { settings: PowerSettings; hasKey: boolean }; canEdit: boolean; pilot?: { name: string; fromVersion: number } | null }) {
   const t = pmsT(lang);
   const [settings, setSettings] = useState(initialSettings);
   const [screens, setScreens] = useState(initialScreens);
@@ -180,6 +180,58 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
   const saveScreen = (s: TvScreenRow, patch: Partial<TvScreenRow>) => { const n = { ...s, ...patch }; return post({ action: "screen", roomId: s.room_id, wifiSsid: n.wifi_ssid, wifiPassword: n.wifi_password, active: n.active === 1 }, t("tv.saved")); };
   const editRow = (roomId: number, patch: Partial<TvScreenRow>) => setScreens((v) => v.map((x) => (x.room_id === roomId ? { ...x, ...patch } : x)));
 
+  const screensTable = (
+      <div className="tableWrap"><table><thead><tr><th>{t("tv.room")}</th><th>{t("tv.link")}</th><th>{t("tv.status")}</th><th>{t("tv.roomWifi")}</th><th>{t("tv.powerColumn")}</th><th>{t("tv.active")}</th><th /></tr></thead>
+        <tbody>{(room ? screens.filter((x) => x.room_id === room) : screens).map((s) => {
+          const online = s.last_seen_at !== null && checkedAt - s.last_seen_at < ONLINE_MS;
+          return (
+            <tr key={s.room_id}>
+              <td><b>{s.room_code}</b><small>{s.room_type}</small></td>
+              <td className="tvLinkCell"><a href={s.url} target="_blank" rel="noopener noreferrer">{t("tv.open")}</a> · <button type="button" className="linkButton" onClick={() => { void navigator.clipboard?.writeText(s.url); setMsg(t("tv.copied")); }}>{t("tv.copy")}</button></td>
+              <td>{online ? <span className="credit">● {t("tv.online")}</span> : s.last_seen_at ? <small>{t("tv.lastSeen")} {new Date(s.last_seen_at).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens" })}</small> : <small>{t("tv.never")}</small>}</td>
+              <td className="tvRoomWifi"><input placeholder={t("tv.useGeneral")} value={s.wifi_ssid} maxLength={64} disabled={!canEdit} onChange={(e) => editRow(s.room_id, { wifi_ssid: e.target.value })} /><input placeholder={t("tv.wifiPassword")} value={s.wifi_password} maxLength={64} disabled={!canEdit || !s.wifi_ssid} onChange={(e) => editRow(s.room_id, { wifi_password: e.target.value })} /></td>
+              <td><div className="tvPlug">
+                <label className="inline"><span className="muted">{t("tv.method")}</span> <select value={s.power_method} disabled={!canEdit || busy} onChange={(e) => void setMethod(s, e.target.value)}>
+                  {POWER_METHODS.map((m) => <option key={m} value={m} disabled={!AVAILABLE_POWER_METHODS.includes(m)}>{t(`tv.method_${m}` as Parameters<typeof t>[0])}{AVAILABLE_POWER_METHODS.includes(m) ? "" : ` (${t("tv.methodSoon")})`}</option>)}
+                </select></label>
+                {s.power_method === "shelly" && power.plugUse !== "fridge" && plugCell(s)}
+                {s.power_method !== "shelly" && power.plugUse !== "fridge" && s.power_device_id && <small className="muted">{t("tv.plugIdle")}</small>}
+                {s.power_method !== "android_agent" && <small className="muted">{t("tv.agentHint")}</small>}
+                {s.power_method === "android_agent" && (() => {
+                  const st = agentState(s.screen_seen_at, s.screen_interactive, now);
+                  const c = commands[s.room_id];
+                  const at = (ms: number | null) => (ms ? new Date(ms).toLocaleTimeString(pmsLocale(lang), { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }) : "");
+                  return (
+                    <span className="tvPlugState">
+                      <small className={st === "screen_on" || st === "online" ? "credit" : st === "screen_off" ? "" : "debit"}>📺 {t((st === "offline" && s.screen_interactive === 0 ? "tv.agent_offline_off" : `tv.agent_${st}`) as Parameters<typeof t>[0])}{s.screen_seen_at ? ` · ${t("tv.lastCheck")} ${at(s.screen_seen_at)}` : ""}</small>
+                      {s.app_version !== null && <small className="muted">Corali TV {s.app_version >= 11 ? `1.${s.app_version - 1}` : s.app_version >= 9 ? "1.8+" : `v${s.app_version}`} · {s.app_admin === 1 ? t("tv.adminYes") : t("tv.adminNo")}</small>}
+                      {(s.app_version === null || s.app_version < 9) && s.screen_seen_at && <small className="debit">{t("tv.agentOld")}</small>}
+                      {s.app_version !== null && s.app_version < TV_APP_LATEST.versionCode && (s.app_version >= APP_UPDATE_APP
+                        ? canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdate(s)}>{t("tv.appUpdate").replace("{v}", TV_APP_LATEST.name)}</button></span>
+                        : <small className="muted">{t("tv.appUpdateManual").replace("{v}", TV_APP_LATEST.name)}</small>)}
+                      {pilot && canEdit && s.app_version === pilot.fromVersion && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdatePilot(s)}>Πιλοτική ενημέρωση → {pilot.name} (μόνο test)</button></span>}
+                      {canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_ON")}>{t("tv.screenOn")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_OFF")}>{t("tv.screenOff")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SHOW_WELCOME")}>{t("tv.showWelcome")}</button></span>}
+                      {c && <small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>{t("tv.lastCmd")}: {t(`tv.cmd_${c.command}` as Parameters<typeof t>[0])} ({t(c.source === "auto" ? "tv.cmdAuto" : "tv.cmdManual")}, {at(c.created_at)}) → <b>{t(`tv.cmdStatus_${c.status}` as Parameters<typeof t>[0])}</b>{c.finished_at ? ` ${at(c.finished_at)}` : ""}{c.error ? ` · ${c.error === "TURNED_ON_BY_REMOTE" ? t("tv.err_TURNED_ON_BY_REMOTE") : c.error === "CAPABILITY_NOT_VERIFIED" ? t("tv.err_CAPABILITY_NOT_VERIFIED") : c.error}` : ""}</small>}
+                    </span>
+                  );
+                })()}
+              </div></td>
+              <td><input type="checkbox" aria-label={t("tv.active")} checked={s.active === 1} disabled={!canEdit} onChange={(e) => void saveScreen(s, { active: e.target.checked ? 1 : 0 })} /></td>
+              <td className="rowActions">{canEdit && <><button type="button" disabled={busy} onClick={() => saveScreen(s, {})}>{t("tv.save")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => confirm(t("tv.regenerateConfirm")) && post({ action: "regenerate", roomId: s.room_id }, t("tv.regenerated"))}>{t("tv.regenerate")}</button><button type="button" className="secondaryButton" disabled={busy || s.active !== 1} onClick={() => void makeAppCode(s)}>{t("tv.appCode")}</button></>}
+                {appCode?.roomId === s.room_id && (
+                  <div className="tvAppCode" role="status">
+                    <span>{t("tv.appCodeFor").replace("{room}", appCode.room)}</span>
+                    <b>{appCode.code.slice(0, 3)} {appCode.code.slice(3)}</b>
+                    <small>{t("tv.appCodeValid").replace("{time}", new Date(appCode.expiresAt).toLocaleTimeString(pmsLocale(lang), { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }))}</small>
+                  </div>
+                )}</td>
+            </tr>
+          );
+        })}</tbody></table></div>
+  );
+  // owner 2/12/2026: inside a room's own TV screen — only this room's row (link, Wi-Fi, power method, app, code)
+  if (room) return <div className="tvAdmin">{screensTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
+
   return (
     <div className="tvAdmin">
       <Fold card title={t("tv.general")}>
@@ -340,53 +392,7 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
 
       <Fold title={t("tv.screens")} count={screens.length} big anchor="tv-screens">
       <p className="muted">{t("tv.screensHelp")}</p>
-      <div className="tableWrap"><table><thead><tr><th>{t("tv.room")}</th><th>{t("tv.link")}</th><th>{t("tv.status")}</th><th>{t("tv.roomWifi")}</th><th>{t("tv.powerColumn")}</th><th>{t("tv.active")}</th><th /></tr></thead>
-        <tbody>{screens.map((s) => {
-          const online = s.last_seen_at !== null && checkedAt - s.last_seen_at < ONLINE_MS;
-          return (
-            <tr key={s.room_id}>
-              <td><b>{s.room_code}</b><small>{s.room_type}</small></td>
-              <td className="tvLinkCell"><a href={s.url} target="_blank" rel="noopener noreferrer">{t("tv.open")}</a> · <button type="button" className="linkButton" onClick={() => { void navigator.clipboard?.writeText(s.url); setMsg(t("tv.copied")); }}>{t("tv.copy")}</button></td>
-              <td>{online ? <span className="credit">● {t("tv.online")}</span> : s.last_seen_at ? <small>{t("tv.lastSeen")} {new Date(s.last_seen_at).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens" })}</small> : <small>{t("tv.never")}</small>}</td>
-              <td className="tvRoomWifi"><input placeholder={t("tv.useGeneral")} value={s.wifi_ssid} maxLength={64} disabled={!canEdit} onChange={(e) => editRow(s.room_id, { wifi_ssid: e.target.value })} /><input placeholder={t("tv.wifiPassword")} value={s.wifi_password} maxLength={64} disabled={!canEdit || !s.wifi_ssid} onChange={(e) => editRow(s.room_id, { wifi_password: e.target.value })} /></td>
-              <td><div className="tvPlug">
-                <label className="inline"><span className="muted">{t("tv.method")}</span> <select value={s.power_method} disabled={!canEdit || busy} onChange={(e) => void setMethod(s, e.target.value)}>
-                  {POWER_METHODS.map((m) => <option key={m} value={m} disabled={!AVAILABLE_POWER_METHODS.includes(m)}>{t(`tv.method_${m}` as Parameters<typeof t>[0])}{AVAILABLE_POWER_METHODS.includes(m) ? "" : ` (${t("tv.methodSoon")})`}</option>)}
-                </select></label>
-                {s.power_method === "shelly" && power.plugUse !== "fridge" && plugCell(s)}
-                {s.power_method !== "shelly" && power.plugUse !== "fridge" && s.power_device_id && <small className="muted">{t("tv.plugIdle")}</small>}
-                {s.power_method !== "android_agent" && <small className="muted">{t("tv.agentHint")}</small>}
-                {s.power_method === "android_agent" && (() => {
-                  const st = agentState(s.screen_seen_at, s.screen_interactive, now);
-                  const c = commands[s.room_id];
-                  const at = (ms: number | null) => (ms ? new Date(ms).toLocaleTimeString(pmsLocale(lang), { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }) : "");
-                  return (
-                    <span className="tvPlugState">
-                      <small className={st === "screen_on" || st === "online" ? "credit" : st === "screen_off" ? "" : "debit"}>📺 {t((st === "offline" && s.screen_interactive === 0 ? "tv.agent_offline_off" : `tv.agent_${st}`) as Parameters<typeof t>[0])}{s.screen_seen_at ? ` · ${t("tv.lastCheck")} ${at(s.screen_seen_at)}` : ""}</small>
-                      {s.app_version !== null && <small className="muted">Corali TV {s.app_version >= 11 ? `1.${s.app_version - 1}` : s.app_version >= 9 ? "1.8+" : `v${s.app_version}`} · {s.app_admin === 1 ? t("tv.adminYes") : t("tv.adminNo")}</small>}
-                      {(s.app_version === null || s.app_version < 9) && s.screen_seen_at && <small className="debit">{t("tv.agentOld")}</small>}
-                      {s.app_version !== null && s.app_version < TV_APP_LATEST.versionCode && (s.app_version >= APP_UPDATE_APP
-                        ? canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdate(s)}>{t("tv.appUpdate").replace("{v}", TV_APP_LATEST.name)}</button></span>
-                        : <small className="muted">{t("tv.appUpdateManual").replace("{v}", TV_APP_LATEST.name)}</small>)}
-                      {pilot && canEdit && s.app_version === pilot.fromVersion && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void appUpdatePilot(s)}>Πιλοτική ενημέρωση → {pilot.name} (μόνο test)</button></span>}
-                      {canEdit && <span><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_ON")}>{t("tv.screenOn")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SCREEN_OFF")}>{t("tv.screenOff")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => void sendScreen(s, "SHOW_WELCOME")}>{t("tv.showWelcome")}</button></span>}
-                      {c && <small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>{t("tv.lastCmd")}: {t(`tv.cmd_${c.command}` as Parameters<typeof t>[0])} ({t(c.source === "auto" ? "tv.cmdAuto" : "tv.cmdManual")}, {at(c.created_at)}) → <b>{t(`tv.cmdStatus_${c.status}` as Parameters<typeof t>[0])}</b>{c.finished_at ? ` ${at(c.finished_at)}` : ""}{c.error ? ` · ${c.error === "TURNED_ON_BY_REMOTE" ? t("tv.err_TURNED_ON_BY_REMOTE") : c.error === "CAPABILITY_NOT_VERIFIED" ? t("tv.err_CAPABILITY_NOT_VERIFIED") : c.error}` : ""}</small>}
-                    </span>
-                  );
-                })()}
-              </div></td>
-              <td><input type="checkbox" aria-label={t("tv.active")} checked={s.active === 1} disabled={!canEdit} onChange={(e) => void saveScreen(s, { active: e.target.checked ? 1 : 0 })} /></td>
-              <td className="rowActions">{canEdit && <><button type="button" disabled={busy} onClick={() => saveScreen(s, {})}>{t("tv.save")}</button><button type="button" className="secondaryButton" disabled={busy} onClick={() => confirm(t("tv.regenerateConfirm")) && post({ action: "regenerate", roomId: s.room_id }, t("tv.regenerated"))}>{t("tv.regenerate")}</button><button type="button" className="secondaryButton" disabled={busy || s.active !== 1} onClick={() => void makeAppCode(s)}>{t("tv.appCode")}</button></>}
-                {appCode?.roomId === s.room_id && (
-                  <div className="tvAppCode" role="status">
-                    <span>{t("tv.appCodeFor").replace("{room}", appCode.room)}</span>
-                    <b>{appCode.code.slice(0, 3)} {appCode.code.slice(3)}</b>
-                    <small>{t("tv.appCodeValid").replace("{time}", new Date(appCode.expiresAt).toLocaleTimeString(pmsLocale(lang), { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }))}</small>
-                  </div>
-                )}</td>
-            </tr>
-          );
-        })}</tbody></table></div>
+      {screensTable}
       </Fold>
       {msg && <p className="notice" role="status">{msg}</p>}
       {canEdit && (dirty || msg === t("tv.saved")) && (

@@ -51,7 +51,7 @@ function Fingerprint({ fp }: { fp: Fp[] }) {
   return <div className="tv2Fp" aria-label={fp.map((f) => `${f.shape} ${f.el}`).join(", ")}>{fp.map((f, i) => <span key={i} style={{ color: f.hex }} title={f.el}>{f.shape}</span>)}</div>;
 }
 
-export function TvDevicesManager({ canAdmin, isOwner = false }: { canAdmin: boolean; isOwner?: boolean }) {
+export function TvDevicesManager({ canAdmin, isOwner = false, roomCode }: { canAdmin: boolean; isOwner?: boolean; roomCode?: string }) {
   const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -75,6 +75,60 @@ export function TvDevicesManager({ canAdmin, isOwner = false }: { canAdmin: bool
   const pending = data.devices.filter((d) => d.status === "PENDING");
   const installed = data.devices.filter((d) => d.status === "ACTIVE");
   const capLabel = (n: string) => T[`c_${n}`] ?? n;
+  const deviceFolds = (list: typeof installed) => list.map((d) => (
+        <Fold key={d.deviceId} title={`${d.room ?? "?"} · ${d.model}${d.firmwareChange ? " · ⚠ firmware" : ""}`}>
+          {d.firmwareChange && <p className="debit">{T.fwChanged.replace("{t}", at(d.firmwareChange.at)).replace("{a}", d.firmwareChange.from.slice(-40) || "—").replace("{b}", d.firmwareChange.to.slice(-40) || "—")}
+            {canAdmin && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId })}>{T.fwAck}</button></>}</p>}
+          <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
+          <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
+            <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small>
+              {/* v207: the physical test from the device card (central administrator only) — app_update (already run by the pilot)
+                  is confirmed at once; volume / settings lock / standby / wake first get a 15′ owner-verified trial and «✓ δούλεψε»
+                  needs a real change measured by the TV (scripts/tv2.mjs trialProof). Cleanup has no trial. */}
+              {canAdmin && isOwner && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
+                const trialUntil = d.trials?.[c.name] ?? 0;
+                const needsTrial = c.name !== "app_update" && !(trialUntil > Date.now());
+                const open = tested?.deviceId === d.deviceId && tested.capability === c.name;
+                const close = () => { setTested(null); setStep({ password: "", code: "" }); };
+                const stepInputs = <>
+                  <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
+                  <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />{" "}</>;
+                if (needsTrial) return open
+                  ? <div className="inline"><small>{T.trialHelp}</small>{" "}{stepInputs}
+                      <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "start_trial", deviceId: d.deviceId, capability: c.name }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.trialStart}</button>{" "}
+                      <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
+                  : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.trialBtn}</button></>;
+                return <>{trialUntil > Date.now() && <div><small className="credit">{T.trialOn.replace("{t}", at(trialUntil)).replace("{what}", T[`trialWhat_${c.name}`] ?? "")}</small></div>}
+                  {open
+                    ? <div className="inline"><small>{T.testedHelp}</small>{" "}{stepInputs}
+                        <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
+                        <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
+                    : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.testedBtn}</button></>}</>;
+              })()}</td></tr>)}</tbody>
+          </table></div>
+          {canAdmin && <p className="inline">
+            <select value={room[d.deviceId] ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>
+              <option value="">{T.room}…</option>{data.screens.filter((s) => !s.hasTv).map((s) => <option key={s.screenId} value={s.screenId}>{s.room}</option>)}
+            </select>{" "}
+            <button type="button" className="secondaryButton" disabled={busy || !room[d.deviceId]} onClick={() => void post("/api/pms/tv-devices", { action: "move", deviceId: d.deviceId, screenId: room[d.deviceId] })}>{T.move}</button>{" "}
+            <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.disconnectQ.replace("{d}", d.model).replace("{r}", d.room ?? "?"))) void post("/api/pms/tv-devices", { action: "revoke", deviceId: d.deviceId }); }}>{T.disconnect}</button>
+          </p>}
+          <Fold title={T.history}><ul>{d.events.map((e, i) => <li key={i}><small>{at(e.at)} · {e.kind}{e.who ? ` · ${e.who}` : ""}</small></li>)}</ul></Fold>
+        </Fold>
+      ));
+  const profileBoxes = (list: Profile[]) => <>
+    {canAdmin && <p className="inline"><small>{T.stepUp}</small>{" "}
+      <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
+      <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} /></p>}
+    {list.map((p) => <ProfileBox key={p.id} p={p} caps={data.capabilities} canAdmin={canAdmin} busy={busy} post={postProfile} capLabel={capLabel} />)}</>;
+  // owner 2/12/2026: inside a room's own TV screen — only this room's TV (identity, capabilities, tests, move / disconnect,
+  // history) and the evidence of its model
+  if (roomCode) {
+    const mine = installed.filter((d) => d.room === roomCode);
+    if (!mine.length) return <p className="muted">Καμία TV v207 καταχωρισμένη σε αυτό το δωμάτιο.</p>;
+    return <div>{msg && <p className="debit">{msg}</p>}{deviceFolds(mine)}
+      <Fold title={T.profiles} count={data.profiles.filter((p) => mine.some((d) => d.profile === p.label)).length}>{profileBoxes(data.profiles.filter((p) => mine.some((d) => d.profile === p.label)))}</Fold></div>;
+  }
   return (
     <Fold card title={T.title} anchor="tv-devices" count={pending.length || undefined}>
       <small className="muted">{T.help}</small>
@@ -121,54 +175,9 @@ export function TvDevicesManager({ canAdmin, isOwner = false }: { canAdmin: bool
 
       <h3>{T.installed}</h3>
       {installed.length === 0 && <p className="muted">{T.none}</p>}
-      {installed.map((d) => (
-        <Fold key={d.deviceId} title={`${d.room ?? "?"} · ${d.model}${d.firmwareChange ? " · ⚠ firmware" : ""}`}>
-          {d.firmwareChange && <p className="debit">{T.fwChanged.replace("{t}", at(d.firmwareChange.at)).replace("{a}", d.firmwareChange.from.slice(-40) || "—").replace("{b}", d.firmwareChange.to.slice(-40) || "—")}
-            {canAdmin && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId })}>{T.fwAck}</button></>}</p>}
-          <small className="muted">{d.firmware} · Android {d.android} · v{d.app ?? "?"} · {T.seen} {at(d.lastSeenAt)} · {T.attestation}: {T[`a_${d.attestation}`] ?? d.attestation} · {d.profile ?? T.unknownModel}</small>
-          <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
-            <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small>
-              {/* v207: the physical test from the device card (central administrator only) — app_update (already run by the pilot)
-                  is confirmed at once; volume / settings lock / standby / wake first get a 15′ owner-verified trial and «✓ δούλεψε»
-                  needs a real change measured by the TV (scripts/tv2.mjs trialProof). Cleanup has no trial. */}
-              {canAdmin && isOwner && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
-                const trialUntil = d.trials?.[c.name] ?? 0;
-                const needsTrial = c.name !== "app_update" && !(trialUntil > Date.now());
-                const open = tested?.deviceId === d.deviceId && tested.capability === c.name;
-                const close = () => { setTested(null); setStep({ password: "", code: "" }); };
-                const stepInputs = <>
-                  <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
-                  <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />{" "}</>;
-                if (needsTrial) return open
-                  ? <div className="inline"><small>{T.trialHelp}</small>{" "}{stepInputs}
-                      <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "start_trial", deviceId: d.deviceId, capability: c.name }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.trialStart}</button>{" "}
-                      <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
-                  : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.trialBtn}</button></>;
-                return <>{trialUntil > Date.now() && <div><small className="credit">{T.trialOn.replace("{t}", at(trialUntil)).replace("{what}", T[`trialWhat_${c.name}`] ?? "")}</small></div>}
-                  {open
-                    ? <div className="inline"><small>{T.testedHelp}</small>{" "}{stepInputs}
-                        <button type="button" disabled={busy || !step.password} onClick={async () => { const r = await postProfile("/api/pms/tv-profiles", { action: "confirm_test", deviceId: d.deviceId, capability: c.name, note: `app v${d.app ?? "?"}` }) as { ok?: boolean }; if (r?.ok) setTested(null); }}>{T.testedOk}</button>{" "}
-                        <button type="button" className="secondaryButton" onClick={close}>{T.cancel}</button>{msg && <>{" "}<small className="debit">{msg}</small></>}</div>
-                    : <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => setTested({ deviceId: d.deviceId, capability: c.name })}>{T.testedBtn}</button></>}</>;
-              })()}</td></tr>)}</tbody>
-          </table></div>
-          {canAdmin && <p className="inline">
-            <select value={room[d.deviceId] ?? ""} onChange={(e) => setRoom({ ...room, [d.deviceId]: Number(e.target.value) })} aria-label={T.room}>
-              <option value="">{T.room}…</option>{data.screens.filter((s) => !s.hasTv).map((s) => <option key={s.screenId} value={s.screenId}>{s.room}</option>)}
-            </select>{" "}
-            <button type="button" className="secondaryButton" disabled={busy || !room[d.deviceId]} onClick={() => void post("/api/pms/tv-devices", { action: "move", deviceId: d.deviceId, screenId: room[d.deviceId] })}>{T.move}</button>{" "}
-            <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.disconnectQ.replace("{d}", d.model).replace("{r}", d.room ?? "?"))) void post("/api/pms/tv-devices", { action: "revoke", deviceId: d.deviceId }); }}>{T.disconnect}</button>
-          </p>}
-          <Fold title={T.history}><ul>{d.events.map((e, i) => <li key={i}><small>{at(e.at)} · {e.kind}{e.who ? ` · ${e.who}` : ""}</small></li>)}</ul></Fold>
-        </Fold>
-      ))}
+      {deviceFolds(installed)}
 
-      <Fold title={T.profiles} count={data.profiles.length}>
-        {canAdmin && <p className="inline"><small>{T.stepUp}</small>{" "}
-          <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
-          <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} /></p>}
-        {data.profiles.map((p) => <ProfileBox key={p.id} p={p} caps={data.capabilities} canAdmin={canAdmin} busy={busy} post={postProfile} capLabel={capLabel} />)}
-      </Fold>
+      <Fold title={T.profiles} count={data.profiles.length}>{profileBoxes(data.profiles)}</Fold>
     </Fold>
   );
 }

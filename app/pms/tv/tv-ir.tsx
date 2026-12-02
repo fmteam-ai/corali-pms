@@ -6,7 +6,7 @@ import type { IrRoom } from "@/lib/room-ir";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { Fold } from "./fold";
 
-export function TvIr({ lang, rooms, canSetup, canSwitch }: { lang: PmsLang; rooms: { id: number; code: string }[]; canSetup: boolean; canSwitch: boolean }) {
+export function TvIr({ lang, rooms, canSetup, canSwitch, bare = false }: { lang: PmsLang; rooms: { id: number; code: string }[]; canSetup: boolean; canSwitch: boolean; bare?: boolean }) {
   const t = pmsT(lang);
   const [saved, setSaved] = useState<Record<number, IrRoom> | null>(null);
   const [ids, setIds] = useState<Record<number, string>>({});
@@ -34,10 +34,7 @@ export function TvIr({ lang, rooms, canSetup, canSwitch }: { lang: PmsLang; room
   }
   // Hidden for users who cannot read the A/C set-up, and when no room has an IR hub.
   if (!saved || !Object.values(saved).some((r) => r.hubId)) return null;
-  return (
-    <Fold card anchor="tv-ir" title={`📺 ${t("ir.tvTitle")}`}>
-      <small className="muted">{t("ir.tvHelp")}</small>
-      {msg && <p className="muted" role="status">{msg}</p>}
+  const table = (
       <div className="tableWrap"><table className="dataTable">
         <thead><tr><th>{t("ac.room")}</th><th>{t("ir.tvRemote")}</th><th>{t("ir.last")}</th>{canSwitch && <th />}</tr></thead>
         <tbody>{rooms.map((room) => { const s = saved[room.id], v = ids[room.id] ?? ""; return (
@@ -52,6 +49,14 @@ export function TvIr({ lang, rooms, canSetup, canSwitch }: { lang: PmsLang; room
           </tr>
         ); })}</tbody>
       </table></div>
+  );
+  // owner 2/12/2026: inside a room's own TV screen (IR remote of this room only)
+  if (bare) return rooms.some((room) => saved[room.id]?.hubId) ? <div>{msg && <p className="muted" role="status">{msg}</p>}{table}</div> : null;
+  return (
+    <Fold card anchor="tv-ir" title={`📺 ${t("ir.tvTitle")}`}>
+      <small className="muted">{t("ir.tvHelp")}</small>
+      {msg && <p className="muted" role="status">{msg}</p>}
+      {table}
     </Fold>
   );
 }
