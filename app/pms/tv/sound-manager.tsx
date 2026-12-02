@@ -114,7 +114,7 @@ const EN: typeof EL = {
 /** Corali TV versionCode → version name (versionCode 11 = 1.10, 12 = 1.11, …). */
 const appName = (v: number) => (v >= 11 ? `1.${v - 1}` : v >= 9 ? "1.8+" : `v${v}`);
 
-export function SoundManager({ lang, canCommand, canPolicy, room }: { lang: string; canCommand: boolean; canPolicy: boolean; room?: number }) {
+export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = true }: { lang: string; canCommand: boolean; canPolicy: boolean; room?: number; allowSet?: boolean }) {
   const T = lang === "en" ? EN : EL;
   const tx = (k: string) => (T as Record<string, string>)[k] ?? k;
   const [data, setData] = useState<Data | null>(null);
@@ -245,7 +245,7 @@ export function SoundManager({ lang, canCommand, canPolicy, room }: { lang: stri
           <span>{T.volume}:</span>
           <input type="range" min={0} max={100} value={v} disabled={busy} onChange={(e) => setVol({ ...vol, [s.room_id]: Number(e.target.value) })} aria-label={T.volume} />
           <span>{v}%</span>
-          <button type="button" className="secondaryButton" disabled={busy} onClick={() => void command([s.room_id], "SET_VOLUME", v)}>{T.set}</button>
+          <button type="button" className="secondaryButton" disabled={busy || !allowSet} title={allowSet ? undefined : "Δεν έχει επαληθευτεί σε αυτή την TV — κάντε πρώτα «▶ Δοκιμή»"} onClick={() => void command([s.room_id], "SET_VOLUME", v)}>{T.set}</button>
         </div>}
         <div className="apRow">
           <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, defaultVolume: n } }), !canPolicy || busy)}</label>

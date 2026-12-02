@@ -258,8 +258,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {btn("volume_control", "−", "Ένταση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
                     {btn("volume_control", "+", "Ένταση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
                     {btn("volume_control", s.volume_muted ? "🔊" : "🔇", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}</>,
-                    embed ? <SoundManager {...embed.sound} room={s.room_id} /> : null)}
-                  {section("🔒", "Κλειδώματα", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
+                    embed ? <SoundManager {...embed.sound} room={s.room_id} allowSet={online && allowed("volume_control")} /> : null)}
+                  {section("🔒", "Κλείδωμα μενού", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
                     {/* locking only restores protection: enabled whenever the server lets MENU_LOCK through (relock rule), only online */}
                     <button key="lock" type="button" className="rtvBtn primary" disabled={busy || !canLock || !online || !lockAllowed} title={!canLock ? "Δεν έχετε δικαίωμα" : !lockAllowed ? "Η TV δεν δηλώνει κλείδωμα — δοκιμή πρώτα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}><span aria-hidden>🔒</span>Κλείδωμα</button>
                     {btn("settings_lock", "🔓", "Ξεκλείδωμα", canLock, () => void unlock(s.room_id, s.room_code), "warn")}</>,
