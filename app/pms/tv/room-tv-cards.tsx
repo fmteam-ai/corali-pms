@@ -161,18 +161,12 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     <Fold card title="Τηλεοράσεις δωματίων" anchor="tv-rooms" count={visible.length || undefined}>
       <small className="muted">Ένα δωμάτιο ανά γραμμή: πατήστε το βελάκι και όλες οι λειτουργίες της TV του δωματίου είναι μέσα — τηλεόραση, ήχος, κλειδώματα, καθαρισμός, δοκιμές, ιστορικό. Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες ή σε δοκιμή).</small>
       {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
-      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
+      <div className="rtvList">
         {visible.map((s) => {
           const d = devices.find((x) => x.room === s.room_code) ?? null;
           const online = s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
           // allowed: a v207 TV only with the capability VERIFIED or in a running test; a v206 TV (no v207 identity) as before
           const allowed = (cap: string) => !d || d.caps.find((c) => c.name === cap)?.state === "SUPPORTED_VERIFIED" || (d.trials?.[cap] ?? 0) > now;
-          const capText = (cap: string | null) => {
-            if (!cap || !d) return "";
-            const c = d.caps.find((x) => x.name === cap);
-            if ((d.trials?.[cap] ?? 0) > now) return "δοκιμή σε εξέλιξη";
-            return c?.state === "SUPPORTED_VERIFIED" ? "✓ VERIFIED (μετρημένη απόδειξη στην TV)" : c?.state === "UNSUPPORTED" ? "UNSUPPORTED — δεν υποστηρίζεται" : "UNKNOWN — μη επαληθευμένη στην TV";
-          };
           const lock = s.menu_lock_state === "LOCKED" ? "🔒 κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "🔓 ξεκλείδωτες" : s.menu_lock_state === "PARTIAL" ? "⚠ μερικώς κλειδωμένες" : "άγνωστο";
           const rows: Row[] = [
             { label: "Οθόνη", cap: "standby", value: !online ? "εκτός σύνδεσης" : s.screen_interactive === 1 ? "αναμμένη" : "σβηστή / standby" },
@@ -186,101 +180,122 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
           ];
           const c = commands[s.room_id];
           const relock = relocks[s.room_id];
-          const btn = (cap: string, label: string, need: boolean, onClick: () => void) =>
-            <button key={label} type="button" className="secondaryButton" disabled={busy || !need || !online || !allowed(cap)} title={!need ? "Δεν έχετε δικαίωμα" : !allowed(cap) ? "Δεν έχει επαληθευτεί σε αυτή την TV" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={onClick}>{label}</button>;
+          // a capability's state as a coloured pill: VERIFIED / UNKNOWN / UNSUPPORTED / under test
+          const pill = (cap: string | null) => {
+            if (!cap || !d) return null;
+            const st = d.caps.find((x) => x.name === cap)?.state;
+            if ((d.trials?.[cap] ?? 0) > now) return <span className="rtvPill test" title="Δοκιμή 15′ σε εξέλιξη">ΣΕ ΔΟΚΙΜΗ</span>;
+            return st === "SUPPORTED_VERIFIED" ? <span className="rtvPill ok" title="Μετρημένη απόδειξη στη φυσική TV">VERIFIED</span>
+              : st === "UNSUPPORTED" ? <span className="rtvPill off" title="Δεν υποστηρίζεται σε αυτό το μοντέλο">UNSUPPORTED</span>
+              : <span className="rtvPill warn" title="Δεν έχει αποδειχθεί στη φυσική TV">UNKNOWN</span>;
+          };
+          const btn = (cap: string, icon: string, label: string, need: boolean, onClick: () => void, kind = "") =>
+            <button key={`${icon}${label}`} type="button" className={`rtvBtn ${kind}`} disabled={busy || !need || !online || !allowed(cap)} title={!need ? "Δεν έχετε δικαίωμα" : !allowed(cap) ? "Δεν έχει επαληθευτεί σε αυτή την TV — κάντε πρώτα «▶ Δοκιμή»" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={onClick}><span aria-hidden>{icon}</span>{label}</button>;
+          const open = openRooms[s.room_id] ?? false;
+          const bad = (st: string) => ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(st);
+          const row = (label: string) => { const r = rows.find((x) => x.label === label); return r ? <div key={label} className="rtvRow"><span className="rtvLabel">{r.label}</span><span className="rtvValue">{r.value}</span>{pill(r.cap)}</div> : null; };
+          const section = (icon: string, title: string, labels: string[], buttons?: React.ReactNode, extra?: React.ReactNode, note?: React.ReactNode) => (
+            <section className="rtvSection">
+              <h4><span aria-hidden>{icon}</span>{title}</h4>
+              {labels.map(row)}
+              {note}
+              {buttons && <div className="rtvActions">{buttons}</div>}
+              {open && extra ? <div className="rtvExtra">{extra}</div> : null}
+            </section>);
+          const degraded = s.lock_security_state === "SECURITY_DEGRADED";
           return (
-            <details key={s.room_id} className="card" style={{ padding: "10px 14px", minWidth: 0 }} open={openRooms[s.room_id] ?? false} onToggle={(e) => { const o = e.currentTarget.open; setOpenRooms((x) => (x[s.room_id] === o ? x : { ...x, [s.room_id]: o })); }}>
+            <details key={s.room_id} className={`rtvRoom${degraded || (c && bad(c.status)) ? " alert" : ""}`} open={open} onToggle={(e) => { const o = e.currentTarget.open; setOpenRooms((x) => (x[s.room_id] === o ? x : { ...x, [s.room_id]: o })); }}>
               {/* owner 2/12/2026: each room is one line with an arrow; everything for its TV is inside */}
-              <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", listStyle: "revert" }}>
-                <strong style={{ fontSize: "1.15em" }}>{s.room_code}</strong>
-                <small className={online ? "credit" : "debit"}>{online ? "● σε σύνδεση" : "● εκτός σύνδεσης"} · {at(s.screen_seen_at)}</small>
-                <small>{s.menu_lock_state === "LOCKED" ? "🔒" : s.menu_lock_state === "UNLOCKED" ? "🔓" : "?"} · {online ? (s.screen_interactive === 1 ? "οθόνη αναμμένη" : "οθόνη σβηστή") : "—"} · ήχος {s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}`}</small>
-                {s.lock_security_state === "SECURITY_DEGRADED" && <small className="debit">⚠ SECURITY DEGRADED</small>}
-                {c && ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) && <small className="debit">⚠ τελευταία εντολή: {STATUS[c.status]}</small>}
+              <summary>
+                <span className="rtvChevron" aria-hidden />
+                <span className="rtvRoomNo">{s.room_code}</span>
+                <span className="rtvChips">
+                  <span className={`rtvChip ${online ? "ok" : "bad"}`}><i />{online ? "Σε σύνδεση" : "Εκτός σύνδεσης"}</span>
+                  <span className={`rtvChip ${s.menu_lock_state === "LOCKED" ? "ok" : s.menu_lock_state === "UNLOCKED" ? "warn" : "bad"}`}>{s.menu_lock_state === "LOCKED" ? "🔒 Κλειδωμένη" : s.menu_lock_state === "UNLOCKED" ? "🔓 Ξεκλείδωτη" : s.menu_lock_state === "PARTIAL" ? "⚠ Μερικώς" : "? Κλείδωμα"}</span>
+                  <span className="rtvChip">{online ? (s.screen_interactive === 1 ? "📺 Αναμμένη" : "📺 Σβηστή") : "📺 —"}</span>
+                  <span className="rtvChip">🔊 {s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " · σίγαση" : ""}`}</span>
+                  {degraded && <span className="rtvChip bad">⚠ SECURITY DEGRADED</span>}
+                  {c && bad(c.status) && <span className="rtvChip bad">⚠ {CMD[c.command] ?? c.command}: {STATUS[c.status]}</span>}
+                </span>
+                <span className="rtvSeen">{at(s.screen_seen_at)}</span>
               </summary>
-              <small className="muted" style={{ display: "block", overflowWrap: "anywhere" }}>{d ? d.model : "TV (χωρίς ταυτότητα v207)"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-22)}` : ""}</small>
-              {(() => {
-                const row = (label: string) => { const r = rows.find((x) => x.label === label); return r ? <tr key={label}><td style={{ paddingRight: 10, width: 200, whiteSpace: "nowrap", verticalAlign: "top" }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr> : null; };
-                const open = openRooms[s.room_id] ?? false;
-                const section = (title: string, labels: string[], buttons?: React.ReactNode, extra?: React.ReactNode) => (
-                  <div style={{ marginTop: 12 }}>
-                    <div style={{ fontWeight: 600, borderBottom: "1px solid var(--line, #e5e7eb)", paddingBottom: 2 }}>{title}</div>
-                    <table style={{ width: "100%", marginTop: 4 }}><tbody>{labels.map(row)}</tbody></table>
-                    {buttons && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>{buttons}</div>}
-                    {open && extra ? <div style={{ marginTop: 8 }}>{extra}</div> : null}
-                  </div>);
-                return <>
-                  {section("📺 Τηλεόραση", ["Οθόνη", "Factory Menu"], <>
-                    {btn("wake", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
-                    {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}</>,
+              <div className="rtvBody">
+                <div className="rtvDevice">{d ? d.model : "TV χωρίς ταυτότητα v207"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-26)}` : ""}</div>
+                {(c || msg[s.room_id]) && (
+                  <div className={`rtvLast ${msg[s.room_id] && !c ? "" : c && c.status === "EXECUTED" ? "ok" : c && bad(c.status) ? "bad" : "wait"}`}>
+                    {c && <div><b>Τελευταία εντολή:</b> {CMD[c.command] ?? c.command} · {at(c.created_at)} → <b>{STATUS[c.status] ?? c.status}</b></div>}
+                    {c && bad(c.status) && <div className="rtvWhy">{why(c.error, c.status)}</div>}
+                    {msg[s.room_id] && <div className="rtvMsg">{msg[s.room_id]}</div>}
+                  </div>
+                )}
+                <div className="rtvGrid">
+                  {section("📺", "Τηλεόραση", ["Οθόνη", "Factory Menu"], <>
+                    {btn("wake", "⏻", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }), "primary")}
+                    {btn("standby", "⏾", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}</>,
                     embed ? <>
-                      <details><summary style={{ cursor: "pointer" }}>Σύνδεση και ρυθμίσεις της TV (σύνδεσμος, Wi-Fi, ρεύμα, εφαρμογή)</summary><TvManager {...embed.tv} room={s.room_id} /></details>
+                      <details className="rtvSub"><summary>Σύνδεση και ρυθμίσεις της TV <small>σύνδεσμος · Wi-Fi · ρεύμα · εφαρμογή</small></summary><TvManager {...embed.tv} room={s.room_id} /></details>
                       {embed.ir && <TvIr {...embed.ir} rooms={[{ id: s.room_id, code: s.room_code }]} bare />}
-                      <details><summary style={{ cursor: "pointer" }}>Συσκευή (μοντέλο, λειτουργίες, αποδεικτικά, αλλαγή δωματίου / αποσύνδεση)</summary><TvDevicesManager {...embed.devices} roomCode={s.room_code} /></details>
+                      <details className="rtvSub"><summary>Συσκευή <small>μοντέλο · λειτουργίες · αποδεικτικά · αλλαγή δωματίου</small></summary><TvDevicesManager {...embed.devices} roomCode={s.room_code} /></details>
                     </> : null)}
-                  {section("🔊 Ήχος", ["Ένταση"], <>
-                    {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
-                    {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
-                    {btn("volume_control", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}</>,
+                  {section("🔊", "Ήχος", ["Ένταση"], <>
+                    {btn("volume_control", "−", "Ένταση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
+                    {btn("volume_control", "+", "Ένταση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                    {btn("volume_control", s.volume_muted ? "🔊" : "🔇", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}</>,
                     embed ? <SoundManager {...embed.sound} room={s.room_id} /> : null)}
-                  {section("🔒 Κλειδώματα", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
+                  {section("🔒", "Κλειδώματα", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
                     {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
-                    <button key="lock" type="button" className="secondaryButton" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}>Κλείδωμα</button>
-                    {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}</>)}
-                  {section("🧹 Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null)}
-                </>;
-              })()}
-              {relock && <small className="muted" style={{ display: "block", marginTop: 4 }}>Αυτόματο ξανακλείδωμα στις {at(relock)}</small>}
-              {c && <div style={{ marginTop: 6 }}><small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>
-                Τελευταία εντολή: {CMD[c.command] ?? c.command} ({at(c.created_at)}) → <b>{STATUS[c.status] ?? c.status}</b></small>
-                {["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) && <small className="debit" style={{ display: "block" }}>{why(c.error, c.status)}</small>}</div>}
-              {msg[s.room_id] && <small style={{ display: "block", marginTop: 4 }}>{msg[s.room_id]}</small>}
-              {/* owner 2/12/2026: the physical tests on the same card — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
-              {isOwner && d && (d.trialCaps ?? []).some((cap) => d.caps.find((x) => x.name === cap)?.state !== "SUPPORTED_VERIFIED") && (
-                <div style={{ marginTop: 10, borderTop: "1px solid var(--line, #e5e7eb)", paddingTop: 8 }}>
-                  <strong style={{ fontSize: ".95em" }}>Δοκιμές σε αυτή την TV (κεντρικός διαχειριστής)</strong>
-                  {(d.trialCaps ?? []).filter((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }).map((cap) => {
-                    const until = d.trials?.[cap] ?? 0;
-                    const running = until > now;
-                    const key = `${s.room_id}:${cap}:${running ? "confirm" : "start"}`;
-                    return (
-                      <div key={cap} style={{ marginTop: 6 }}>
-                        <span>{TRIAL_LABEL[cap] ?? cap}: </span>
-                        {running ? <small className="credit">δοκιμή έως {at(until)} — {TRIAL_DO[cap]} </small> : <small className="muted">UNKNOWN — μη επαληθευμένη </small>}
-                        {step.key === key
-                          ? <span className="inline">
-                              <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} style={{ width: "11em" }} />{" "}
-                              <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} style={{ width: "6em" }} />{" "}
-                              <button type="button" disabled={busy || !step.password} onClick={() => void trial(s.room_id, running ? "confirm_test" : "start_trial", d, cap)}>{running ? "Επιβεβαίωση" : "Έναρξη"}</button>{" "}
-                              <button type="button" className="secondaryButton" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
-                            </span>
-                          : <button type="button" className="secondaryButton" disabled={busy || (!running && !online)} onClick={() => setStep({ key, password: "", code: "" })}>{running ? "✓ Δοκιμάστηκε και δούλεψε" : "▶ Δοκιμή 15′"}</button>}
-                      </div>
-                    );
-                  })}
+                    <button key="lock" type="button" className="rtvBtn primary" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}><span aria-hidden>🔒</span>Κλείδωμα</button>
+                    {btn("settings_lock", "🔓", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); }, "warn")}</>,
+                    undefined, relock ? <div className="rtvNote">⏱ Αυτόματο ξανακλείδωμα στις {at(relock)}</div> : null)}
+                  {section("🧹", "Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null)}
                 </div>
-              )}
-              {/* owner 2/12/2026: the report of every command with its confirmation, on the room's own screen —
-                  who sent it, when it reached the TV, what the TV measured afterwards, and the cause of a failure */}
-              {(history[s.room_id] ?? []).length > 0 && (
-                <details style={{ marginTop: 10 }}>
-                  <summary style={{ cursor: "pointer" }}>Αναφορές εντολών και επιβεβαιώσεις ({(history[s.room_id] ?? []).length})</summary>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>{(history[s.room_id] ?? []).map((h) => (
-                    <div key={h.id ?? h.created_at + h.command} style={{ borderLeft: `3px solid ${h.status === "EXECUTED" ? "#16a34a" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "#dc2626" : "#9ca3af"}`, paddingLeft: 8 }}>
-                      <div><b>{CMD[h.command] ?? h.command}</b>{h.value !== null && h.value !== undefined && ["SET_VOLUME"].includes(h.command) ? ` ${h.value}%` : ""} → <b className={h.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : ""}>{STATUS[h.status] ?? h.status}</b></div>
-                      <small className="muted">
-                        {h.source === "relock" ? "αυτόματο ξανακλείδωμα" : h.source === "auto" ? "αυτόματο" : h.source === "maintenance" ? "συντήρηση" : `από ${h.by ?? "χρήστη PMS"}`} · στάλθηκε {at(h.created_at)}
-                        {h.not_before && h.not_before > h.created_at ? ` · για ${at(h.not_before)}` : ""}
-                        {h.delivered_at ? ` · έφτασε στην TV ${at(h.delivered_at)}` : ""}
-                        {h.finished_at ? ` · απάντηση ${at(h.finished_at)}` : ""}
-                      </small>
-                      {(h.result_volume !== null && h.result_volume !== undefined) || h.result_muted === 1 ? <div><small>Μέτρηση TV: ένταση {h.result_volume ?? "—"}%{h.result_muted === 1 ? " · σίγαση" : ""}</small></div> : null}
-                      {h.result_text ? <div><small className="muted" style={{ overflowWrap: "anywhere" }}>Αναφορά TV: {h.result_text}</small></div> : null}
-                      {h.error ? <div><small className={["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : "muted"}>{why(h.error, h.status) || h.error}</small></div> : ["TIMEOUT", "UNVERIFIED"].includes(h.status) ? <div><small className="debit">{why("", h.status)}</small></div> : null}
-                    </div>
-                  ))}</div>
-                </details>
-              )}
+                {/* owner 2/12/2026: the physical tests on the same screen — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
+                {isOwner && d && (d.trialCaps ?? []).some((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }) && (
+                  <section className="rtvSection wide">
+                    <h4><span aria-hidden>🧪</span>Δοκιμές σε αυτή την TV <small>κεντρικός διαχειριστής · κωδικός + 2FA · καταγράφεται</small></h4>
+                    {(d.trialCaps ?? []).filter((cap) => { const x = d.caps.find((y) => y.name === cap); return x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED"; }).map((cap) => {
+                      const until = d.trials?.[cap] ?? 0;
+                      const running = until > now;
+                      const key = `${s.room_id}:${cap}:${running ? "confirm" : "start"}`;
+                      return (
+                        <div key={cap} className="rtvTrial">
+                          <span className="rtvLabel">{TRIAL_LABEL[cap] ?? cap}</span>
+                          <span className="rtvValue">{running ? <><span className="rtvPill test">ΣΕ ΔΟΚΙΜΗ έως {at(until)}</span> <small>{TRIAL_DO[cap]}</small></> : <span className="rtvPill warn">UNKNOWN</span>}</span>
+                          {step.key === key
+                            ? <span className="rtvStep">
+                                <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />
+                                <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />
+                                <button type="button" className="rtvBtn primary" disabled={busy || !step.password} onClick={() => void trial(s.room_id, running ? "confirm_test" : "start_trial", d, cap)}>{running ? "Επιβεβαίωση" : "Έναρξη"}</button>
+                                <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
+                              </span>
+                            : <button type="button" className={`rtvBtn ${running ? "primary" : ""}`} disabled={busy || (!running && !online)} onClick={() => setStep({ key, password: "", code: "" })}>{running ? "✓ Δοκιμάστηκε και δούλεψε" : "▶ Δοκιμή 15′"}</button>}
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+                {/* owner 2/12/2026: the report of every command with its confirmation, on the room's own screen —
+                    who sent it, when it reached the TV, what the TV measured afterwards, and the cause of a failure */}
+                {(history[s.room_id] ?? []).length > 0 && (
+                  <section className="rtvSection wide">
+                    <h4><span aria-hidden>📋</span>Αναφορές εντολών και επιβεβαιώσεις <small>τελευταίες {(history[s.room_id] ?? []).length}</small></h4>
+                    <ol className="rtvTimeline">{(history[s.room_id] ?? []).map((h) => (
+                      <li key={h.id ?? h.created_at + h.command} className={h.status === "EXECUTED" ? "ok" : bad(h.status) ? "bad" : "wait"}>
+                        <div className="rtvTlHead"><b>{CMD[h.command] ?? h.command}{h.value !== null && h.value !== undefined && h.command === "SET_VOLUME" ? ` ${h.value}%` : ""}</b><span className={`rtvPill ${h.status === "EXECUTED" ? "ok" : bad(h.status) ? "bad" : "off"}`}>{STATUS[h.status] ?? h.status}</span><span className="rtvTlTime">{at(h.created_at)}</span></div>
+                        <div className="rtvTlMeta">
+                          {h.source === "relock" ? "αυτόματο ξανακλείδωμα" : h.source === "auto" ? "αυτόματο" : h.source === "maintenance" ? "συντήρηση" : `από ${h.by ?? "χρήστη PMS"}`}
+                          {h.not_before && h.not_before > h.created_at ? ` · για ${at(h.not_before)}` : ""}
+                          {h.delivered_at ? ` · έφτασε στην TV ${at(h.delivered_at)}` : " · δεν έφτασε ακόμη στην TV"}
+                          {h.finished_at ? ` · απάντηση ${at(h.finished_at)}` : ""}
+                        </div>
+                        {(h.result_volume !== null && h.result_volume !== undefined) || h.result_muted === 1 ? <div className="rtvTlProof">Μέτρηση TV: ένταση {h.result_volume ?? "—"}%{h.result_muted === 1 ? " · σίγαση" : ""}</div> : null}
+                        {h.result_text ? <div className="rtvTlProof">Αναφορά TV: <code>{h.result_text}</code></div> : null}
+                        {h.error ? <div className={bad(h.status) ? "rtvWhy" : "rtvTlMeta"}>{why(h.error, h.status) || h.error}</div> : bad(h.status) ? <div className="rtvWhy">{why("", h.status)}</div> : null}
+                      </li>
+                    ))}</ol>
+                  </section>
+                )}
+              </div>
             </details>
           );
         })}
