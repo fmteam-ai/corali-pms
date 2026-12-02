@@ -88,6 +88,20 @@ final class MenuLock {
 
     private static String digit(int v) { return v >= 0 && v <= 4 ? String.valueOf(v) : "x"; }
 
+    /** 1.27: the Xiaomi (MediaTek) service menu package — opened through the TV's own ADB, exactly like the manual command. */
+    static final String MTK_FACTORY_PACKAGE = "mediatek.factorymenu.ui";
+
+    /** 1.27: which service menu this TV has: "realtek_factory" (HORIZON), "mediatek_factory" (Xiaomi) or "" (none known). */
+    static String factoryKind(Context c) {
+        if (factoryMenuPresent(c)) return "realtek_factory";
+        try {
+            c.getPackageManager().getPackageInfo(MTK_FACTORY_PACKAGE, 0);
+            return "mediatek_factory";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     /** 1.26: is the known factory menu activity on this TV (resolved, never started)? */
     static boolean factoryMenuPresent(Context c) {
         try {

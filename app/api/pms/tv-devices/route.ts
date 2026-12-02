@@ -35,7 +35,7 @@ export async function GET() {
   }));
   return Response.json({ ok: true, ...o, devices }, { headers: noStore });
 }
-const GATED = ["SCREEN_ON", "SCREEN_OFF", "VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE", "MENU_LOCK", "MENU_UNLOCK"];
+const GATED = ["SCREEN_ON", "SCREEN_OFF", "VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE", "MENU_LOCK", "MENU_UNLOCK", "OPEN_FACTORY_MENU"];
 
 async function handlePOST(request: Request) {
   const u = await requireApiUser("integrations.write");

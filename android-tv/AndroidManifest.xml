@@ -2,8 +2,8 @@
 <!-- Corali TV: shows a room's welcome screen (booking.hotelcorali.gr/tv/…) full screen on Google TV / Android TV. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="gr.hotelcorali.tv"
-    android:versionCode="27"
-    android:versionName="1.26">
+    android:versionCode="28"
+    android:versionName="1.27">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30" />
 
@@ -13,6 +13,8 @@
     <queries>
         <!-- Read-only capability report: is the factory (Hotel Mode) app installed? -->
         <package android:name="com.expressluck.tvfactory" />
+        <!-- 1.27: the Xiaomi (MediaTek) service menu package — only read whether it is installed -->
+        <package android:name="mediatek.factorymenu.ui" />
         <!-- 1.14: read whether the factory «Lock Menu Key» is on (Settings app / Google TV side panel enabled or not). -->
         <package android:name="com.android.tv.settings" />
         <package android:name="com.google.android.apps.tv.launcherx" />

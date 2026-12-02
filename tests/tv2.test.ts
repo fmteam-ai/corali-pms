@@ -617,7 +617,10 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   // owner 2/12/2026: each room's TV screen also holds every per-room system (link / Wi-Fi / power, sound policy, device +
   // evidence, check-out cleanup, IR) — the same components, limited to that room
   for (const c of ["<TvManager {...embed.tv} room={s.room_id} />", "<SoundManager {...embed.sound} room={s.room_id} allowSet={online && allowed(\"volume_control\")} />", "<TvDevicesManager {...embed.devices} roomCode={s.room_code} />", "<PrivacyManager {...embed.privacy} roomId={s.room_id} />", "rooms={[{ id: s.room_id, code: s.room_code }]} bare"]) assert.ok(src.includes(c), c);
-  assert.doesNotMatch(src, /OPEN_FACTORY_MENU", |action: "factory_menu"/, "no Factory Menu button on the card");
+  // 1.27 (owner 2/12/2026): Factory / Design Menu on the room screen — owner only, only where the server allows OPEN_FACTORY_MENU
+  assert.match(src, /isOwner && d && fm && btn\("factory_menu", "🛠", "Factory Menu"/);
+  assert.match(src, /isOwner && d && fm === "mediatek_factory" && btn\("factory_menu", "🧩", "Design Menu"/);
+  assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU"\];/);
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards canSound=/);
   // owner 2/12/2026: EVERYTHING for a TV on the one card — lock / unlock, sound + mute, on / off, the tests and the record
   for (const label of ["Κλείδωμα", "Ξεκλείδωμα", '"+", "Ένταση"', '"−", "Ένταση"', "Σίγαση", "Άναμμα", "Σβήσιμο", "▶ Δοκιμή 15′", "✓ Δοκιμάστηκε και δούλεψε", "Αναφορές εντολών και επιβεβαιώσεις", "έφτασε στην TV", "Μέτρηση TV", "Αναφορά TV"]) assert.ok(src.includes(label), label);
@@ -625,4 +628,20 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   assert.match(src, /isOwner && d && /, "tests only for the central administrator");
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards [^>]*isOwner=\{u\.role === "owner"\}/);
   assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /history: await recentCommands\(u\.ownerId\)/);
+});
+
+test("1.27 (owner 2/12/2026): the Factory / Design Menu is its own capability — exact MediaTek commands, a test proves it (the menu came to the front), Design only on MediaTek", () => {
+  const core = readFileSync("scripts/tv2-core.mjs", "utf8");
+  assert.match(core, /factory_menu: \{ critical: true, mechanisms: \["realtek_factory", "mediatek_factory"\] \}/);
+  assert.ok(tv2.TRIAL_CAPABILITIES.includes("factory_menu"));
+  assert.equal(tv2.trialProof("factory_menu", [{ command: "OPEN_FACTORY_MENU" }]), true, "an EXECUTED open (the TV saw the menu in front)");
+  assert.equal(tv2.trialProof("factory_menu", []), false);
+  assert.equal(tv2.trialAllows({ factory_menu: { until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "OPEN_FACTORY_MENU"), true);
+  assert.equal(tv2.trialAllows({ factory_menu: { until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "MENU_UNLOCK"), false, "a factory-menu test opens nothing else");
+  const java = readFileSync("android-tv/src/gr/hotelcorali/tv/SelfAdbProbe.java", "utf8");
+  assert.match(java, /MTK_FACTORY_MENU = "shell:am start -n mediatek\.factorymenu\.ui\/mediatek\.tvsetting\.factory\.ui\.factorymenu\.FactoryMenuActivity";/);
+  assert.match(java, /MTK_DESIGN_MENU = "shell:am start -n mediatek\.factorymenu\.ui\/mediatek\.tvsetting\.factory\.ui\.designmenu\.DesignMenuActivity";/);
+  const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
+  assert.match(ws, /design && !"mediatek_factory"\.equals\(kind\)\)\) \{ report\(id, false, pm\.isInteractive\(\), "FACTORY_MENU_NOT_SUPPORTED"\)/);
+  assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /x\.menu === "design" \? 1 : null/);
 });

@@ -36,6 +36,10 @@ export const CAPABILITIES = {
   // v207 1.24: only the streamed install. The 1.20–1.23 path install («self_adb») failed on the Xiaomi 113
   // (system_server cannot read FUSE): it is no longer a mechanism, so no evidence can ever verify it again.
   app_update: { critical: true, mechanisms: ["self_adb_stream", "package_installer"] },
+  // v207 / Corali TV 1.27 (owner 2/12/2026): open the TV maker's service menu for a technician — it only OPENS the menu
+  // (changes nothing by itself). HORIZON: the Realtek / Expressluck activity; Xiaomi MiTV-MZTU0: the MediaTek
+  // mediatek.factorymenu.ui activities (Factory / Design Menu), started through the TV's own ADB like the manual command.
+  factory_menu: { critical: true, mechanisms: ["realtek_factory", "mediatek_factory"] },
 };
 export const CAPABILITY_NAMES = Object.keys(CAPABILITIES);
 export const STATES = ["SUPPORTED_VERIFIED", "SUPPORTED_UNVERIFIED", "UNSUPPORTED", "NEEDS_STAFF"];
@@ -46,8 +50,8 @@ export const COMMAND_CAPABILITY = {
   SCREEN_ON: "wake", SCREEN_OFF: "standby",
   SET_VOLUME: "volume_control", VOLUME_UP: "volume_control", VOLUME_DOWN: "volume_control", MUTE: "volume_control", UNMUTE: "volume_control",
   MENU_LOCK: "settings_lock", MENU_UNLOCK: "settings_lock",
-  // review 2/12/2026: the Factory Menu is its OWN capability, never carried by the settings lock. "factory_menu" has no
-  // profile / evidence type yet, so it is never allowed on a v207 device (fail-closed) until it gets its own proof.
+  // review 2/12/2026: the Factory Menu is its OWN capability, never carried by the settings lock; allowed on a v207
+  // device only when VERIFIED for its model + firmware (a test proved the menu really came to the front) or in a test.
   OPEN_FACTORY_MENU: "factory_menu",
   APP_UPDATE: "app_update",
 };
@@ -192,7 +196,7 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
       if (!CAPABILITIES[name].critical && failed) state = "UNSUPPORTED";
     }
     // every verified mechanism (a TV may have more than one, e.g. device_admin AND black_screen for standby)
-    out[name] = { state, mechanism: verifiedMechanism, mechanisms: verifiedMechanisms, reason };
+    out[name] = { state, mechanism: verifiedMechanism, mechanisms: verifiedMechanisms, reported: r?.mechanisms ?? [], reason };
   }
   return out;
 }

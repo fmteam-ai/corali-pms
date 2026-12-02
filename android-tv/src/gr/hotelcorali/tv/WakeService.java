@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 27;
+    static final int VERSION_CODE = 28;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -133,7 +133,7 @@ public class WakeService extends Service {
             return;
         }
         if ("OPEN_FACTORY_MENU".equals(type)) {
-            factoryMenu(id, pm);
+            factoryMenu(id, c.optInt("value", 0) == 1, pm);
             return;
         }
         if ("MENU_LOCK".equals(type) || "MENU_UNLOCK".equals(type)) {
@@ -469,17 +469,25 @@ public class WakeService extends Service {
      * 1.14: open the Factory Menu for a technician. Evidence: the welcome screen is brought to the front first, then the
      * Factory Menu is started; «opened» only if the welcome screen then left the foreground. Changes no setting.
      */
-    private void factoryMenu(final long id, final PowerManager pm) {
+    private void factoryMenu(final long id, final boolean design, final PowerManager pm) {
         if (!pm.isInteractive()) { report(id, false, false, "SCREEN_IS_OFF"); return; }
-        // 1.26 (review 2/12/2026): only the factory menu this app KNOWS (HORIZON / Realtek); anything else — e.g. the
-        // Xiaomi — is reported as not supported BEFORE touching the screen. No other service command is ever tried.
-        if (!MenuLock.factoryMenuPresent(this)) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_SUPPORTED"); return; }
+        // 1.27 (owner 2/12/2026): only the service menu this app KNOWS for this TV — Realtek / Expressluck (HORIZON) or
+        // MediaTek mediatek.factorymenu.ui (Xiaomi MiTV-MZTU0, Factory or Design Menu). Anything else is not supported,
+        // reported BEFORE touching the screen; no other service command is ever tried.
+        final String kind = MenuLock.factoryKind(this);
+        if (kind.isEmpty() || (design && !"mediatek_factory".equals(kind))) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_SUPPORTED"); return; }
         MainActivity.bringToFront(this, false, false, "factory-menu");
         background.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (!MainActivity.visible) { report(id, true, pm.isInteractive(), "WELCOME_NOT_IN_FRONT"); return; } // → UNVERIFIED
-                if (!MenuLock.openFactoryMenu(WakeService.this)) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_AVAILABLE"); return; }
+                if ("mediatek_factory".equals(kind)) {
+                    // the exact manual command, through the TV's own ADB (one allow-listed string per menu)
+                    SelfAdbProbe.Result r = SelfAdbProbe.shell(getFilesDir(), design ? SelfAdbProbe.MTK_DESIGN_MENU : SelfAdbProbe.MTK_FACTORY_MENU);
+                    String out = r.detail == null ? "" : r.detail;
+                    BootLog.add(WakeService.this, (design ? "design" : "factory") + " menu (MediaTek): " + r.status.name() + " " + out.replace('\n', ' ').trim());
+                    if (r.status != SelfAdbProbe.Status.PASS || out.contains("Error") || out.contains("Exception")) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_AVAILABLE"); return; }
+                } else if (!MenuLock.openFactoryMenu(WakeService.this)) { report(id, false, pm.isInteractive(), "FACTORY_MENU_NOT_AVAILABLE"); return; }
                 background.postDelayed(new Runnable() {
                     @Override
                     public void run() {

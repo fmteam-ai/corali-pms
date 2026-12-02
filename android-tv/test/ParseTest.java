@@ -36,6 +36,10 @@ public class ParseTest {
     for (String c : new String[]{"shell:input keyevent KEYCODE_HOME", "shell:input keyevent 26", "shell:input text x", "shell:dumpsys wifi", "shell:cmd power set-low-power-standby-enabled false", "shell:svc power stayon true"}) check(!SelfAdbProbe.allowed(c), "refused: " + c);
     // 1.18: Settings lock — exactly two fixed commands; no other package, no other user, no settings writes.
     for (String c : new String[]{SelfAdbProbe.SETTINGS_DISABLE, SelfAdbProbe.SETTINGS_ENABLE, SelfAdbProbe.STORE_DISABLE, SelfAdbProbe.STORE_ENABLE}) check(SelfAdbProbe.allowed(c), "allowed: " + c);
+    // 1.27 (owner 2/12/2026): the Xiaomi (MediaTek) Factory / Design Menu — exactly the two manual commands, nothing else
+    for (String c : new String[]{SelfAdbProbe.MTK_FACTORY_MENU, SelfAdbProbe.MTK_DESIGN_MENU}) check(SelfAdbProbe.allowed(c), "allowed: " + c);
+    for (String c : new String[]{"shell:am start -n mediatek.factorymenu.ui/.Other", "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.factorymenu.FactoryMenuActivity --es x y",
+        "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.factorymenu.FactoryMenuActivity; reboot", "shell:pm clear mediatek.factorymenu.ui"}) check(!SelfAdbProbe.allowed(c), "refused: " + c);
     for (String c : new String[]{"shell:pm disable com.android.tv.settings", "shell:pm disable-user --user 10 com.google.android.apps.tv.launcherx",
         "shell:pm disable-user --user 0 com.android.tv.settings; reboot", "shell:pm enable --user 0 com.google.android.apps.tv.launcherx", "shell:settings put secure accessibility_enabled 1",
         "shell:appops set gr.hotelcorali.tv ACCESS_RESTRICTED_SETTINGS allow", "shell:settings put global hotel_menu_key_lock 1", "shell:settings put global hotel_enable 1",

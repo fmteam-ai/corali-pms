@@ -46,6 +46,12 @@ public final class SelfAdbProbe {
     static final String DUMP_POWER = "shell:dumpsys power";
     static final String KEY_WAKEUP = "shell:input keyevent KEYCODE_WAKEUP";
     static final String KEY_SLEEP = "shell:input keyevent KEYCODE_SLEEP";
+    /**
+     * 1.27 (owner 2/12/2026): the Xiaomi MiTV-MZTU0 (MediaTek) service menus — EXACTLY the commands the owner ran by ADB.
+     * They only OPEN the menu; nothing in it is changed by the app.
+     */
+    static final String MTK_FACTORY_MENU = "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.factorymenu.FactoryMenuActivity";
+    static final String MTK_DESIGN_MENU = "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.designmenu.DesignMenuActivity";
     /** 1.18: Settings lock from the PMS — the TV's Settings app off / on for user 0. Two fixed commands, nothing else. */
     static final String SETTINGS_DISABLE = "shell:pm disable-user --user 0 com.android.tv.settings";
     static final String SETTINGS_ENABLE = "shell:pm enable --user 0 com.android.tv.settings";
@@ -99,7 +105,7 @@ public final class SelfAdbProbe {
      * Xiaomi: com.xiaomi.* / com.mitv.*; com.netflix.tokenmanager and com.mediatek.browservice are never cleared.
      */
     static final String[] PROTECTED_PREFIXES = {"gr.hotelcorali.", "com.google.", "com.android.", "android", "com.realtek.", "com.expressluck.",
-        "com.mediatek.", "com.amlogic.", "com.xiaomi.", "com.mitv."};
+        "com.mediatek.", "com.amlogic.", "com.xiaomi.", "com.mitv.", "mediatek."};
     static final String[] PROTECTED_EXACT = {"gr.hotelcorali.tv", "com.netflix.tokenmanager", "com.google.android.gms", "com.google.android.gsf",
         "com.android.vending", "com.android.tv.settings", "com.google.android.apps.tv.launcherx"};
     /** Packages no command may clear or remove: this app, Google's / Android's / the TV maker's (except the two YouTube apps). */
@@ -113,6 +119,7 @@ public final class SelfAdbProbe {
         if (COMMAND.equals(command) || START_WELCOME.equals(command) || START_HOME.equals(command)) return true;
         // 1.15 (v164): read-only power / foreground state, and the TV's own sleep / wake keys (what the remote sends).
         if (DUMP_ACTIVITIES.equals(command) || DUMP_POWER.equals(command) || KEY_WAKEUP.equals(command) || KEY_SLEEP.equals(command)) return true;
+        if (MTK_FACTORY_MENU.equals(command) || MTK_DESIGN_MENU.equals(command)) return true;
         if (SETTINGS_DISABLE.equals(command) || SETTINGS_ENABLE.equals(command) || STORE_DISABLE.equals(command) || STORE_ENABLE.equals(command)) return true;
         if (LOCK_USER.matcher(command).matches() || LIST_USER.matcher(command).matches()) return true;
         // 1.24: the app's own update is streamed (installStream); the 1.20–1.23 path form is no longer allowed.

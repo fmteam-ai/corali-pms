@@ -502,9 +502,9 @@ export const TRIAL_MS = 15 * 60_000;
 // v207 (owner review 2/12/2026): standby / wake join the trials, with a proof of a REAL state change — the PMS records
 // a screen event tied to the command only when the screen state it reports differs from the one before
 // (lib/tv-commands.ts agentReport → tv_power_events {commandId, on}); «the screen IS off» alone proves nothing.
-export const TRIAL_CAPABILITIES = ["volume_control", "settings_lock", "standby", "wake"];
+export const TRIAL_CAPABILITIES = ["volume_control", "settings_lock", "standby", "wake", "factory_menu"];
 /** Commands a trial lets through (the Factory Menu is NOT part of a settings-lock test). */
-const TRIAL_COMMANDS = { volume_control: ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"], settings_lock: ["MENU_LOCK", "MENU_UNLOCK"], standby: ["SCREEN_OFF"], wake: ["SCREEN_ON"] };
+const TRIAL_COMMANDS = { volume_control: ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"], settings_lock: ["MENU_LOCK", "MENU_UNLOCK"], standby: ["SCREEN_OFF"], wake: ["SCREEN_ON"], factory_menu: ["OPEN_FACTORY_MENU"] };
 const reportedOf = (d, capability) => parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
 /** The mechanism a test of `capability` on this TV is about (standby: the off mode the room really uses). */
 async function testedMechanism(c, owner, d, capability) {
@@ -616,6 +616,8 @@ export function trialProof(capability, rows) {
   // a screen event tied to the command shows the state really changed (rows carry `changed` from tv_power_events)
   if (capability === "standby") return rows.some((r) => r.command === "SCREEN_OFF" && r.changed === true);
   if (capability === "wake") return rows.some((r) => r.command === "SCREEN_ON" && r.changed === true);
+  // an OPEN_FACTORY_MENU is EXECUTED only when the TV saw the menu come to the front (reportStatus: opened === true)
+  if (capability === "factory_menu") return rows.some((r) => r.command === "OPEN_FACTORY_MENU");
   return false;
 }
 

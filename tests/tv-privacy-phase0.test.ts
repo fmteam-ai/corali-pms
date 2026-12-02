@@ -289,11 +289,11 @@ test("no TV is told to update (TV_APP_LATEST stays 1.20; the 1.22 source of v207
   // v206 (Phase 1+2) builds Corali TV 1.21 (versionCode 22) in the source, but NO TV is told to update:
   // TV_APP_LATEST stays 1.20 until an approved, tested roll-out.
   const manifest = readFileSync("android-tv/AndroidManifest.xml", "utf8");
-  // v207: the source is Corali TV 1.26 (versionCode 27: the settings lock for every Android user, after the review of
+  // v207: the source is Corali TV 1.27 (versionCode 28: 1.26 + the Xiaomi Factory / Design Menu, owner 2/12/2026; the settings lock for every Android user, after the review of
   // the Xiaomi 113) — never offered to a TV by TV_APP_LATEST; the signed 1.24 / 1.25 (25 / 26) stay as they are.
-  assert.match(manifest, /android:versionCode="27"/);
-  assert.match(manifest, /android:versionName="1\.26"/);
-  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /static final int VERSION_CODE = 27;/);
+  assert.match(manifest, /android:versionCode="28"/);
+  assert.match(manifest, /android:versionName="1\.27"/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /static final int VERSION_CODE = 28;/);
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));

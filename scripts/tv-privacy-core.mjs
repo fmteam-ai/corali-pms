@@ -96,7 +96,7 @@ export const PACKAGE_NAME = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 // com.mitv.*). The two YouTube apps of the streaming allowlist are cleared by name only (never as «guest apps»).
 export const PROTECTED_PREFIXES = Object.freeze([
   'gr.hotelcorali.', 'com.google.', 'com.android.', 'android', 'com.realtek.', 'com.expressluck.',
-  'com.mediatek.', 'com.amlogic.', 'com.xiaomi.', 'com.mitv.',
+  'com.mediatek.', 'com.amlogic.', 'com.xiaomi.', 'com.mitv.', 'mediatek.',
 ]);
 export function isProtectedPackage(pkg) {
   return typeof pkg !== 'string' || PROTECTED_PACKAGES.includes(pkg) || PROTECTED_PREFIXES.some((x) => pkg.startsWith(x));

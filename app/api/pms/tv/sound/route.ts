@@ -24,7 +24,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("restore_sound"), roomIds: rooms, idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,64}$/) }),
   z.object({ action: z.literal("reset_status"), requestId: z.number().int().positive() }),
   // v163: open the Factory Menu on ONE room's TV for a technician there (owner only, confirmed in the browser).
-  z.object({ action: z.literal("factory_menu"), roomId: z.number().int().positive(), confirm: z.literal(true) }),
+  z.object({ action: z.literal("factory_menu"), roomId: z.number().int().positive(), confirm: z.literal(true), menu: z.enum(["factory", "design"]).optional() }),
   // v167: «Lock Menu Key» on / off through Corali TV 1.16, one room or several (owner / admin, confirmed in the browser).
   z.object({ action: z.literal("menu_lock"), roomIds: rooms, lock: z.boolean(), confirm: z.literal(true), maintenance: z.boolean().optional(), reason: z.string().max(400).optional() }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
@@ -57,7 +57,8 @@ async function handlePOST(request: Request) {
     const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [u.ownerId, x.roomId])).rows[0];
     if (!app) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
     if (app.app_version === null || Number(app.app_version) < FACTORY_MENU_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
-    const cmd = await queueCommand(u.ownerId, x.roomId, "OPEN_FACTORY_MENU", "manual", u.id, null, { ttlMs: 2 * 60_000 });
+    // 1.27: value 1 = the Design Menu (Xiaomi / MediaTek only); 0 / none = the Factory Menu of the TV's own maker
+    const cmd = await queueCommand(u.ownerId, x.roomId, "OPEN_FACTORY_MENU", "manual", u.id, x.menu === "design" ? 1 : null, { ttlMs: 2 * 60_000 });
     return Response.json({ ok: Boolean(cmd), id: cmd?.id, commands: await latestCommands(u.ownerId) });
   }
   if (x.action === "menu_lock") {

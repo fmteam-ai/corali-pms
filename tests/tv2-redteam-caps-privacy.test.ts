@@ -73,10 +73,10 @@ const CAPS: Row = {
   volume_control: { mechanisms: ["audiomanager"], permission: true }, settings_lock: { mechanisms: ["menulock"], permission: true },
   standby: { mechanisms: ["device_admin", "black_screen"], permission: true }, wake: { mechanisms: ["wakelock"], permission: true },
   power_control: { mechanisms: ["ir"], permission: true }, privacy_cleanup: { mechanisms: ["self_adb"], permission: true },
-  app_update: { mechanisms: ["package_installer"], permission: true },
+  app_update: { mechanisms: ["package_installer"], permission: true }, factory_menu: { mechanisms: ["mediatek_factory"], permission: true },
 };
 /** The mechanism each capability is verified with in these tests. */
-const MECH: Record<string, string> = { volume_control: "audiomanager", settings_lock: "menulock", standby: "device_admin", wake: "wakelock", power_control: "ir", privacy_cleanup: "self_adb", app_update: "package_installer" };
+const MECH: Record<string, string> = { volume_control: "audiomanager", settings_lock: "menulock", standby: "device_admin", wake: "wakelock", power_control: "ir", privacy_cleanup: "self_adb", app_update: "package_installer", factory_menu: "mediatek_factory" };
 
 function makeTv(info: Row = INFO, caps: Row = CAPS) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
