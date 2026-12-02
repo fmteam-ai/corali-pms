@@ -24,7 +24,7 @@ export type RoomEmbed = {
 type Cap = { name: string; state: string; mechanism: string | null; reason?: string };
 type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
-type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null };
+type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null; id?: number; delivered_at?: number | null; result_volume?: number | null; result_muted?: number | null; result_text?: string; by?: string | null };
 
 const ONLINE_MS = 90_000;
 const app = (v: number | null) => (v === null ? "—" : v >= 11 ? `1.${v - 1}` : `v${v}`);
@@ -260,14 +260,25 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                   })}
                 </div>
               )}
-              {/* owner 2/12/2026: the record of this TV's commands on the same card */}
+              {/* owner 2/12/2026: the report of every command with its confirmation, on the room's own screen —
+                  who sent it, when it reached the TV, what the TV measured afterwards, and the cause of a failure */}
               {(history[s.room_id] ?? []).length > 0 && (
                 <details style={{ marginTop: 10 }}>
-                  <summary style={{ cursor: "pointer" }}>Ιστορικό εντολών ({(history[s.room_id] ?? []).length})</summary>
-                  <table style={{ width: "100%", marginTop: 4 }}><tbody>{(history[s.room_id] ?? []).map((h) => (
-                    <tr key={h.created_at + h.command}><td style={{ whiteSpace: "nowrap", paddingRight: 8, verticalAlign: "top" }}><small>{at(h.created_at)}</small></td>
-                      <td><small>{CMD[h.command] ?? h.command}{h.source === "relock" ? " (αυτόματο)" : ""} → <b className={h.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : ""}>{STATUS[h.status] ?? h.status}</b>{h.error ? ` · ${why(h.error, h.status) || h.error}` : ""}</small></td></tr>
-                  ))}</tbody></table>
+                  <summary style={{ cursor: "pointer" }}>Αναφορές εντολών και επιβεβαιώσεις ({(history[s.room_id] ?? []).length})</summary>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>{(history[s.room_id] ?? []).map((h) => (
+                    <div key={h.id ?? h.created_at + h.command} style={{ borderLeft: `3px solid ${h.status === "EXECUTED" ? "#16a34a" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "#dc2626" : "#9ca3af"}`, paddingLeft: 8 }}>
+                      <div><b>{CMD[h.command] ?? h.command}</b>{h.value !== null && h.value !== undefined && ["SET_VOLUME"].includes(h.command) ? ` ${h.value}%` : ""} → <b className={h.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : ""}>{STATUS[h.status] ?? h.status}</b></div>
+                      <small className="muted">
+                        {h.source === "relock" ? "αυτόματο ξανακλείδωμα" : h.source === "auto" ? "αυτόματο" : h.source === "maintenance" ? "συντήρηση" : `από ${h.by ?? "χρήστη PMS"}`} · στάλθηκε {at(h.created_at)}
+                        {h.not_before && h.not_before > h.created_at ? ` · για ${at(h.not_before)}` : ""}
+                        {h.delivered_at ? ` · έφτασε στην TV ${at(h.delivered_at)}` : ""}
+                        {h.finished_at ? ` · απάντηση ${at(h.finished_at)}` : ""}
+                      </small>
+                      {(h.result_volume !== null && h.result_volume !== undefined) || h.result_muted === 1 ? <div><small>Μέτρηση TV: ένταση {h.result_volume ?? "—"}%{h.result_muted === 1 ? " · σίγαση" : ""}</small></div> : null}
+                      {h.result_text ? <div><small className="muted" style={{ overflowWrap: "anywhere" }}>Αναφορά TV: {h.result_text}</small></div> : null}
+                      {h.error ? <div><small className={["FAILED", "TIMEOUT", "UNVERIFIED"].includes(h.status) ? "debit" : "muted"}>{why(h.error, h.status) || h.error}</small></div> : ["TIMEOUT", "UNVERIFIED"].includes(h.status) ? <div><small className="debit">{why("", h.status)}</small></div> : null}
+                    </div>
+                  ))}</div>
                 </details>
               )}
             </details>

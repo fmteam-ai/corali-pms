@@ -242,13 +242,16 @@ export async function latestCommands(ownerId: string): Promise<Record<number, Co
 }
 
 /** v207 (owner 2/12/2026: everything for a TV on ONE card): the last commands of every room, newest first. */
-export async function recentCommands(ownerId: string, perRoom = 8): Promise<Record<number, CommandRow[]>> {
+export async function recentCommands(ownerId: string, perRoom = 20): Promise<Record<number, (CommandRow & { by: string | null })[]>> {
+  // with who sent it: the report of every command (sent → delivered → the TV's measured result) on the room's own screen
   const rows = (await db().query(
-    `SELECT * FROM (SELECT c.*, row_number() OVER (PARTITION BY room_id ORDER BY id DESC) AS rn FROM tv_screen_commands c WHERE owner_id=$1) x WHERE rn <= $2 ORDER BY room_id, id DESC`,
+    `SELECT x.*, u.display_name AS by_name FROM (SELECT c.*, row_number() OVER (PARTITION BY room_id ORDER BY id DESC) AS rn FROM tv_screen_commands c WHERE owner_id=$1) x
+       LEFT JOIN pms_staff_users u ON u.owner_id=x.owner_id AND u.id::text = x.created_by::text
+      WHERE x.rn <= $2 ORDER BY x.room_id, x.id DESC`,
     [ownerId, perRoom],
   )).rows;
-  const out: Record<number, CommandRow[]> = {};
-  for (const x of rows) (out[Number(x.room_id)] ??= []).push(toRow(x));
+  const out: Record<number, (CommandRow & { by: string | null })[]> = {};
+  for (const x of rows) (out[Number(x.room_id)] ??= []).push({ ...toRow(x), by: x.by_name ? String(x.by_name) : null });
   return out;
 }
 
