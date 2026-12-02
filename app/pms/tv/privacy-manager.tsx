@@ -44,7 +44,7 @@ const EL: Record<string, string> = {
   reviewed: "Ελέγχθηκε", markReviewed: "Ελέγχθηκε", retry: "Επανάληψη", remove: "Αφαίρεση", removeConfirm: "Αφαίρεση της εφαρμογής «{p}» από την τηλεόραση του δωματίου {r};\n\nΘα αφαιρεθεί μόνο αυτή η εφαρμογή, μόνο αν δεν έχει κάνει check-in νέος επισκέπτης. Τα δεδομένα της θα χαθούν.",
   none: "—", noJobs: "Δεν υπάρχουν ακόμα check-out με καθαρισμό.", caps: "Κατάσταση δυνατοτήτων τηλεόρασης (όπως έχει τεκμηριωθεί)", failed: "Η ενέργεια δεν επιτράπηκε ή απέτυχε.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
-  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
+  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",
   a_RUNNING: "εκτελείται τώρα στην τηλεόραση", a_RETRY_PENDING: "νέα προσπάθεια αυτόματα", a_NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού",
   s_READY: "✓ έτοιμη για τον επόμενο επισκέπτη", s_RETRY_PENDING: "⏳ εκκρεμεί — νέα προσπάθεια", s_NEEDS_STAFF: "⚠ εκκρεμεί — ενέργεια προσωπικού",
@@ -109,8 +109,11 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
         <thead><tr><th>{T.room}</th><th>{T.executor}</th><th>{T.status}</th></tr></thead>
         <tbody>{(roomId ? data.rooms.filter((x) => x.room_id === roomId) : data.rooms).map((r) => {
           const last = data.jobs.find((j) => j.room_id === r.room_id);
-          const ready = last && proven(last);
-          const pendingNow = last && last.executor === "tv_agent" && !ready;
+          // a «ready» from an older install / binding (baseline no longer valid) is history, not today's state
+          const idr = data.identity?.screens.find((x) => x.roomId === r.room_id);
+          const stale = r.executor === "tv_agent" && Boolean(!r.baseline_at || (idr && !idr.baselineValid));
+          const ready = last && proven(last) && !stale;
+          const pendingNow = last && last.executor === "tv_agent" && !ready && !stale;
           return (
             <tr key={r.room_id}>
               <td><label className="inline"><input type="checkbox" checked={r.enabled} disabled={!canAdmin || busy} onChange={(e) => void post({ action: "room", roomId: r.room_id, enabled: e.target.checked })} /> <b>{r.room_code}</b></label></td>
@@ -120,7 +123,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
                 {r.executor === "tv_agent" && <>
                   {(r.app_version === null || r.app_version < 14) && <small className="debit"> · {T.oldApp}</small>}
                   {data.identity && !data.identity.screens.find((x) => x.roomId === r.room_id)?.installShort && <><br /><small className="debit">{T.notEnrolled}</small></>}</>}</td>
-              <td>{!last ? T.none : ready ? <span className="credit">{autoReady(last) ? T.readyTitle : T.staffChecked}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>
+              <td>{last && stale ? <small className="debit">{T.staleResult.replace("{d}", at(last.ready_at_ms ?? last.finished_at_ms ?? 0))}</small> : !last ? T.none : ready ? <span className="credit">{autoReady(last) ? T.readyTitle : T.staffChecked}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>
             </tr>
           );
         })}</tbody>

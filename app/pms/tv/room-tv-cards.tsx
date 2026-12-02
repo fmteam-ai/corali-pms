@@ -241,9 +241,9 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
               </div>);
           };
           // a section whose detail panel (link / device) is open takes the whole row — its tables never squeeze or overlap
-          const wideTv = Boolean(subs[`tv${s.room_id}`] || subs[`dev${s.room_id}`]);
+          const wideTv = Boolean(subs[`tv${s.room_id}`] || subs[`dev${s.room_id}`] || subs[`sb${s.room_id}`]);
           const section = (icon: string, title: string, labels: string[], buttons?: React.ReactNode, extra?: React.ReactNode, note?: React.ReactNode, area = "") => (
-            <section className={`rtvSection${area === "tv" && wideTv ? " full" : ""}`}>
+            <section className={`rtvSection${(area === "tv" && wideTv) || area === "privacy" ? " full" : ""}`}>
               <h4><span aria-hidden>{icon}</span>{title}</h4>
               {labels.map(row)}
               {note}
@@ -302,7 +302,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     <button key="lock" type="button" className="rtvBtn primary" disabled={busy || !canLock || !online || !lockAllowed} title={!canLock ? "Δεν έχετε δικαίωμα" : !lockAllowed ? "Η TV δεν δηλώνει κλείδωμα — δοκιμή πρώτα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }, "lock")}><span aria-hidden>🔒</span>Κλείδωμα</button>
                     {btn("settings_lock", "🔓", "Ξεκλείδωμα", canLock, () => void unlock(s.room_id, s.room_code), "warn")}</>,
                     undefined, relock ? <div className="rtvNote">⏱ Αυτόματο ξανακλείδωμα στις {at(relock)}</div> : null, "lock")}
-                  {section("🧹", "Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null)}
+                  {section("🧹", "Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null, undefined, "privacy")}
                 </div>
                 {/* owner 2/12/2026: the physical tests on the same screen — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
                 {isOwner && d && (d.trialCaps ?? []).some((cap) => trialable(d, cap)) && (
