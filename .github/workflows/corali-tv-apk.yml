@@ -12,9 +12,10 @@ name: Corali TV APK
 on:
   push:
     # v207: the pilot builds were signed once each from claude/v207-tv-zero-touch with the owner's approval
-    # (1.22: run 46682142806; 1.23: run 46711362318). That branch is no longer a trigger.
-    branches: [claude/hotel-pms-booking-engine-hw69hr]
-    paths: [android-tv/**, scripts/build-tv-app.sh, .github/workflows/corali-tv-apk.yml]
+    # (1.22: run 46682142806; 1.23: run 46711362318). 2/12/2026: the owner approved signing 1.24 (25) and its test
+    # update 1.25 (26) — the v207 branch is a trigger for THIS run only and is removed again right after.
+    branches: [claude/hotel-pms-booking-engine-hw69hr, claude/v207-tv-zero-touch]
+    paths: [android-tv/**, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, .github/workflows/corali-tv-apk.yml]
   workflow_dispatch:
 
 permissions:
@@ -88,6 +89,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" \
           CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk" bash scripts/build-tv-app.sh
+      - name: v207 — the 1.25 test update of 1.24 (only the version differs; proven unsigned, then signed)
+        if: env.TV_VER == '1.24'
+        env:
+          CORALI_TV_KEYSTORE_PASS: ${{ secrets.CORALI_TV_KEYSTORE_PASS }}
+          CORALI_TV_KEY_ALIAS: ${{ secrets.CORALI_TV_KEY_ALIAS }}
+          CORALI_TV_KEY_PASS: ${{ secrets.CORALI_TV_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; J="$ANDROID_HOME/platforms/android-30/android.jar"; O="$RUNNER_TEMP/out"; U="$RUNNER_TEMP/unsigned"
+          mkdir -p "$U"
+          bash scripts/make-tv-version-variant.sh "$RUNNER_TEMP/v126" 26 1.25
+          CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$U/a.apk" bash scripts/build-tv-app.sh > /dev/null
+          CORALI_TV_UNSIGNED=1 ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_OUT="$U/b.apk" bash "$RUNNER_TEMP/v126/scripts/build-tv-app.sh" > /dev/null
+          ANDROID_BUILD_TOOLS="$BT" bash android-tv/test/verify-variant.sh "$U/a.apk" "$U/b.apk" 25 26 | tee "$O/VARIANT-1.25.txt"
+          grep -q "^VARIANT CHECK: PASS" "$O/VARIANT-1.25.txt"
+          ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$O/corali-tv-1.25-pilot.apk" bash "$RUNNER_TEMP/v126/scripts/build-tv-app.sh"
+          rm -rf "$U" "$RUNNER_TEMP/v126"
       - name: Verification report
         run: |
           BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; APK="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk"
@@ -100,6 +118,13 @@ jobs:
             "$BT/apksigner" verify --verbose --print-certs "$APK" | grep -E "Verified using|certificate DN|certificate SHA-256"
             echo
             echo "APK SHA-256:"; (cd "$RUNNER_TEMP/out" && sha256sum "corali-tv-$TV_VER.apk")
+            if [ -f "$RUNNER_TEMP/out/corali-tv-1.25-pilot.apk" ]; then
+              echo; echo "== 1.25 pilot (test update of 1.24) =="
+              "$BT/aapt2" dump badging "$RUNNER_TEMP/out/corali-tv-1.25-pilot.apk" | head -1
+              "$BT/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/out/corali-tv-1.25-pilot.apk" | grep -E "Verified using|certificate DN|certificate SHA-256"
+              (cd "$RUNNER_TEMP/out" && sha256sum corali-tv-1.25-pilot.apk)
+              echo; cat "$RUNNER_TEMP/out/VARIANT-1.25.txt"
+            fi
             echo
             echo "Expected certificate SHA-256: ce:e3:7a:b0:0d:56:3e:52:1b:86:b2:f1:a6:7e:e5:da:41:3e:4e:91:69:a9:19:06:cf:34:9b:b3:53:9b:db:81 (same as 1.20)"
             echo "Pilot only: one TV, as an UPDATE from the PMS (never uninstall first). Not published; TV_APP_LATEST stays 1.20."
@@ -115,5 +140,7 @@ jobs:
             ${{ runner.temp }}/out/corali-tv-${{ env.TV_VER }}.apk
             ${{ runner.temp }}/out/corali-tv-${{ env.TV_VER }}.apk.sha256
             ${{ runner.temp }}/out/VERIFICATION.txt
+            ${{ runner.temp }}/out/corali-tv-1.25-pilot.apk*
+            ${{ runner.temp }}/out/VARIANT-1.25.txt
           retention-days: 3
           if-no-files-found: error
