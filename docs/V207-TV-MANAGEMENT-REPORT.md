@@ -187,8 +187,8 @@
 | tests/tv2-redteam-caps-privacy.test.ts | 13/13 |
 | tests/tv-command.test.ts (κλείδωμα όλων των χρηστών L/U/M/?) | 14/14 |
 | tests/tv-privacy-phase0, tv-app-update, v207-migration-compat, rbac-audit, pms-i18n | 20 / 4 / 11 / 6 / 2 — όλα PASS |
-| Android JVM `LockUsersTest` (κατάσταση ανά χρήστη, λίστα επιτρεπόμενων εντολών) | PASS (τοπικά) |
-| CI 1.26 (μεταγλώττιση, όλα τα JVM, emulator: εγκατάσταση, αναβαθμίσεις 27 → 28 → 29 → 30, **κλείδωμα / ξεκλείδωμα δεύτερου χρήστη Android**) | βλ. §7 |
+| Android JVM `LockUsersTest` (κατάσταση ανά χρήστη, λίστα επιτρεπόμενων εντολών) | PASS (τοπικά και CI) |
+| CI 1.26 (μεταγλώττιση, όλα τα JVM, emulator: εγκατάσταση, αναβαθμίσεις 27 → 28 → 29 → 30, **κλείδωμα / ξεκλείδωμα δεύτερου χρήστη Android**) | **PASS** (run 46887872485, §7) |
 
 ## 6. Κίνδυνοι και περιορισμοί υλικού / firmware
 
@@ -205,7 +205,15 @@
 
 ## 7. Αποτελέσματα CI (1.26)
 
-_Συμπληρώνεται με τον αριθμό του run μόλις ολοκληρωθεί._
+**GitHub Actions run 46887872485** (commit 42408b1, κώδικας 1.26 = 86ae230): **SUCCESS**.
+
+- **Έλεγχοι JVM:** `LockUsersTest` PASS · `ParseTest` PASS · STREAM TESTS PASS · VARIANT CHECK PASS.
+- **Emulator** (Android TV 11, SELinux enforcing): EMULATOR CHECK PASS · UPDATE CHECK PASS. Αναλυτικά:
+  - εγκατάσταση 1.26 (versionCode 27)·
+  - αναβαθμίσεις 27 → 28 → 29 → 30 με τον κώδικα της εφαρμογής (T8 μέσω του πραγματικού adbd)·
+  - **κλείδωμα δεύτερου χρήστη Android (10)**: «Package com.android.tv.settings new state: disabled-user», έλεγχος ανά χρήστη· **ο χρήστης 0 δεν άλλαξε**· ξεκλείδωμα ελέγχθηκε· ο δοκιμαστικός χρήστης αφαιρέθηκε.
+
+**Περιορισμός:** ο emulator είναι Android 11. Η συμπεριφορά στη Xiaomi (Android 14) επιβεβαιώνεται μόνο με τη φυσική δοκιμή T1.
 
 ## 8. Προτεινόμενη αρχιτεκτονική απομόνωσης δικτύου TV (μόνο πρόταση — **καμία αλλαγή στο πραγματικό δίκτυο**)
 
