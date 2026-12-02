@@ -636,8 +636,8 @@ test("1.27 (owner 2/12/2026): the Factory / Design Menu is its own capability â€
   assert.ok(tv2.TRIAL_CAPABILITIES.includes("factory_menu"));
   assert.equal(tv2.trialProof("factory_menu", [{ command: "OPEN_FACTORY_MENU" }]), true, "an EXECUTED open (the TV saw the menu in front)");
   assert.equal(tv2.trialProof("factory_menu", []), false);
-  assert.equal(tv2.trialAllows({ factory_menu: { until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "OPEN_FACTORY_MENU"), true);
-  assert.equal(tv2.trialAllows({ factory_menu: { until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "MENU_UNLOCK"), false, "a factory-menu test opens nothing else");
+  assert.equal(tv2.trialAllows({ factory_menu: { start: Date.now(), until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "OPEN_FACTORY_MENU"), true);
+  assert.equal(tv2.trialAllows({ factory_menu: { start: Date.now(), until: Date.now() + 60_000, mechanism: "mediatek_factory" } }, "MENU_UNLOCK"), false, "a factory-menu test opens nothing else");
   const java = readFileSync("android-tv/src/gr/hotelcorali/tv/SelfAdbProbe.java", "utf8");
   assert.match(java, /MTK_FACTORY_MENU = "shell:am start -n mediatek\.factorymenu\.ui\/mediatek\.tvsetting\.factory\.ui\.factorymenu\.FactoryMenuActivity";/);
   assert.match(java, /MTK_DESIGN_MENU = "shell:am start -n mediatek\.factorymenu\.ui\/mediatek\.tvsetting\.factory\.ui\.designmenu\.DesignMenuActivity";/);
