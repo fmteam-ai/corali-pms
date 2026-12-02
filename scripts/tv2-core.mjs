@@ -45,7 +45,10 @@ export const COMMAND_CAPABILITY = {
   SHOW_WELCOME: null, NETWORK_DIAGNOSTICS: null,
   SCREEN_ON: "wake", SCREEN_OFF: "standby",
   SET_VOLUME: "volume_control", VOLUME_UP: "volume_control", VOLUME_DOWN: "volume_control", MUTE: "volume_control", UNMUTE: "volume_control",
-  MENU_LOCK: "settings_lock", MENU_UNLOCK: "settings_lock", OPEN_FACTORY_MENU: "settings_lock",
+  MENU_LOCK: "settings_lock", MENU_UNLOCK: "settings_lock",
+  // review 2/12/2026: the Factory Menu is its OWN capability, never carried by the settings lock. "factory_menu" has no
+  // profile / evidence type yet, so it is never allowed on a v207 device (fail-closed) until it gets its own proof.
+  OPEN_FACTORY_MENU: "factory_menu",
   APP_UPDATE: "app_update",
 };
 

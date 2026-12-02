@@ -430,7 +430,11 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
   const dev = { caps: { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } }, buildFingerprint: INFO.buildFingerprint };
   const ev = async () => (await db.query(`SELECT * FROM tv_capability_evidence WHERE profile_id=$1`, [pid])).rows;
-  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", by: "1" }) as unknown as { id: number }).id);
+  // a TYPED PASS (no measurement by the TV) can never be self-approved, not even by the verified owner (decision confirmed 2/12/2026)
+  const typed = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", evidence: { measuredProof: true }, by: "1" }) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: typed, by: "1", role: "owner", ownerVerified: true })).error, "SECOND_ADMIN_REQUIRED", "typed «measuredProof» is stripped");
+  await db.query(`DELETE FROM tv_capability_evidence WHERE id=$1`, [typed]);
+  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", by: "1", measured: true }) as unknown as { id: number }).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "owner" })).error, "SECOND_ADMIN_REQUIRED", "owner without verification");
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "admin", ownerVerified: true })).error, "SECOND_ADMIN_REQUIRED", "an admin cannot use the owner path");
   assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED");
@@ -439,7 +443,7 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   assert.equal((await db.query(`SELECT approval_mode FROM tv_capability_evidence WHERE id=$1`, [id])).rows[0].approval_mode, "owner_verified");
   assert.equal(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED", "verified only for this model + firmware + mechanism");
   // a self-approved row written straight into the database (no owner_verified mode) still verifies nothing
-  const id2 = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "t", by: "1" }) as unknown as { id: number }).id);
+  const id2 = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "t", by: "1", measured: true }) as unknown as { id: number }).id);
   await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [id2]);
   assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).volume_control.state, "SUPPORTED_VERIFIED");
   // the route: every action of the owner is verified (password + 2FA) and logged
@@ -455,7 +459,13 @@ test("owner request 2/12/2026: «tested on this TV and it worked» in one step �
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
   await reportTv(db, tv, INFO, { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } });
   const caps = async () => (await session(db, tv)).caps as Record<string, { state: string }>;
-  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true })).error, "NOT_REPORTED", "only what the TV reports");
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true })).error, "TRIAL_NOT_ALLOWED", "standby has no proof path here");
+  // app_update: only after an APP_UPDATE the TV reported EXECUTED in its room, and the TV runs at least that version
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true })).error, "NO_EXECUTED_COMMAND");
+  const upd = Date.now();
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,value,created_at,expires_at,finished_at) VALUES($1,$2,'APP_UPDATE','EXECUTED',$3,$4,$5,$4)`, [o, r.id, INFO.appVersion + 1, upd, upd + 60_000]);
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true })).error, "NO_EXECUTED_COMMAND", "the TV must run that version now");
+  await db.query(`UPDATE tv_screen_commands SET value=$2 WHERE room_id=$1 AND command='APP_UPDATE'`, [r.id, INFO.appVersion]);
   // an admin (or an unverified owner): recorded, waits for a second person
   const a = await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "2", role: "admin" }) as unknown as { ok: boolean; approved: boolean; mechanism: string };
   assert.deepEqual([a.ok, a.approved, a.mechanism], [true, false, "self_adb_stream"]);
@@ -466,7 +476,7 @@ test("owner request 2/12/2026: «tested on this TV and it worked» in one step �
   const b = await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true }) as unknown as { ok: boolean; approved: boolean; mode: string };
   assert.deepEqual([b.ok, b.approved, b.mode], [true, true, "owner_verified"]);
   assert.equal((await caps()).app_update.state, "SUPPORTED_VERIFIED");
-  assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /case "confirm_test": return confirmTest\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, note: x\.note \?\? "", by, role: u\.role, ownerVerified \}\);/);
+  assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /case "confirm_test": return confirmTest\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, note: x\.note \?\? "", by, role: u\.role, ownerVerified \}\)\.then\(async \(t\) => \{\s*if \(t\.ok && \(t as \{ mode\?: string \}\)\.mode === "owner_verified"\) await recordAudit\([\s\S]*?tv\.evidence\.owner_self_approved[\s\S]*?\}, c\);/);
 });
 
 test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets ONE TV run the commands of ONE unverified capability; «✓ δούλεψε» needs a REAL change the TV measured", async () => {
@@ -504,6 +514,8 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   assert.equal(await tv2.relockAllowed(db.c, o, await d(), now + 30 * 86_400_000), true);
   assert.equal(await tv2.relockAllowed(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), true);
   assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| \(command === "MENU_LOCK" && relock\);/);
+  // wake / standby / cleanup cannot be «confirmed» at all (no proof path), even when the TV reports them
+  for (const c of ["wake", "standby", "privacy_cleanup"]) assert.equal((await confirm(c, now + 1000)).error, "TRIAL_NOT_ALLOWED", c);
   // «✓ δούλεψε»: a real UNLOCK (LOCKED → UNLOCKED) AND a real LOCK (UNLOCKED → LOCKED), measured by the TV, here, now
   const L = "s3a0h0p3g0e0", U = "s1a0h0p1g0e0";
   const cmd = (roomId: number, command: string, status: string, at: number, text: string | null = null, vol: number | null = null) =>
@@ -516,6 +528,9 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   await cmd(r.id, "MENU_UNLOCK", "EXECUTED", now + 600, `before=${L} after=${U} adb=PASS | `);
   assert.equal((await confirm("settings_lock", now + 2000)).error, "NO_EXECUTED_COMMAND", "the lock direction must be proven too");
   await cmd(r.id, "MENU_LOCK", "EXECUTED", now + 700, `before=${U} after=${L} adb=PASS | `);
+  // up to 1.25 the app locks / checks Android user 0 only → the lock can be tried but NOT verified
+  assert.equal((await confirm("settings_lock", now + 2000)).error, "ALL_USERS_CHECK_REQUIRED");
+  await db.query(`UPDATE tv_devices SET app_version=$2 WHERE device_id=$1`, [tv.deviceId, tv2.SETTINGS_LOCK_ALL_USERS_MIN_VERSION]);
   const ok = await confirm("settings_lock", now + 2000) as unknown as { ok: boolean; approved: boolean; mechanism: string };
   assert.deepEqual([ok.ok, ok.approved, ok.mechanism], [true, true, "menulock"]);
   assert.equal(((await session(db, tv)).caps as Record<string, { state: string }>).settings_lock.state, "SUPPORTED_VERIFIED");

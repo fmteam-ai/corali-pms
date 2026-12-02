@@ -1,6 +1,6 @@
 // Pure helpers for audit payloads, kept separate so they can be unit tested.
 
-const SENSITIVE = /pass(word)?|secret|token|totp|recovery|api_?key|private|hash|cvc|card|document_?number|passport|date_?of_?birth|dob|birth_?date/i;
+const SENSITIVE = /pass(word)?|step_?up|secret|token|totp|recovery|api_?key|private|hash|cvc|card|document_?number|passport|date_?of_?birth|dob|birth_?date/i;
 const MAX_STRING = 2000;
 const MAX_DEPTH = 6;
 

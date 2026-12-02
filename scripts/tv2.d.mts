@@ -29,6 +29,7 @@ export declare function confirmTest(c: Q, x: { owner: string; deviceId: string; 
 export declare function approveEvidence(c: Q, x: { owner: string; id: number; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
 export declare function revokeCapability(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare const TRIAL_MS: number;
+export declare const SETTINGS_LOCK_ALL_USERS_MIN_VERSION: number;
 export declare const TRIAL_CAPABILITIES: string[];
 export type Trial = { start: number; until: number; mechanism: string };
 export declare function startTrial(c: Q, x: { owner: string; deviceId: string; capability: string; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;

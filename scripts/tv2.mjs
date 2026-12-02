@@ -328,7 +328,8 @@ async function enforceCapabilities(c, owner, d, now, reason) {
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return;
   const eff = await deviceCapabilities(c, owner, d);
-  await cancelRoomCommands(c, owner, s.room_id, now, reason, (cmd) => commandAllowed(cmd, eff));
+  // a waiting MENU_LOCK (e.g. the automatic re-lock) is never cancelled here: locking only restores protection
+  await cancelRoomCommands(c, owner, s.room_id, now, reason, (cmd) => commandAllowed(cmd, eff) || cmd === "MENU_LOCK");
   if (eff.privacy_cleanup.state !== "SUPPORTED_VERIFIED") {
     await c.query(
       `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code=$3,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND tv_screen_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RUNNING','RETRY_PENDING')`,
@@ -436,8 +437,12 @@ export async function createProfile(c, { owner, manufacturer, model, label, limi
   return r.rowCount ? ok({ id: Number(r.rows[0].id) }) : fail("EXISTS");
 }
 /** Record one controlled test result for (profile, capability, mechanism, firmware). PASS counts only once approved. */
-export async function recordEvidence(c, { owner, profileId, capability, mechanism, buildFingerprint, result, method, evidence = {}, deviceId = null, by, now = Date.now() }) {
+export async function recordEvidence(c, { owner, profileId, capability, mechanism, buildFingerprint, result, method, evidence = {}, deviceId = null, by, now = Date.now(), measured = false }) {
   if (!CAPABILITY_NAMES.includes(capability) || !CAPABILITIES[capability].mechanisms.includes(mechanism)) return fail("INVALID_CAPABILITY");
+  // «measuredProof» marks a PASS backed by what the TV itself measured (confirmTest) — never accepted from typed input
+  evidence = { ...(evidence && typeof evidence === "object" ? evidence : {}) };
+  delete evidence.measuredProof;
+  if (measured === true) evidence.measuredProof = true;
   if (!["PASS", "FAIL"].includes(result) || typeof buildFingerprint !== "string" || !buildFingerprint || buildFingerprint.length > 200) return fail("INVALID");
   if (!(await c.query(`SELECT 1 FROM tv_profiles WHERE owner_id=$1 AND id=$2`, [owner, profileId])).rowCount) return fail("NO_PROFILE");
   const id = Number((await c.query(
@@ -458,6 +463,9 @@ export async function approveEvidence(c, { owner, id, by, role = "admin", ownerV
   if (!e || e.result !== "PASS" || e.approved_at) return fail("NOT_APPROVABLE");
   const self = String(e.by_user) === String(by);
   if (self && !(String(role) === "owner" && ownerVerified === true)) return fail("SECOND_ADMIN_REQUIRED");
+  // owner decision (confirmed 2/12/2026): self-approval ONLY for a result the TV itself measured — a typed PASS always
+  // needs a second person
+  if (self && safeJsonParse(e.evidence_json).measuredProof !== true) return fail("SECOND_ADMIN_REQUIRED");
   await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), self ? "owner_verified" : "two_person"]);
   return ok({ mode: self ? "owner_verified" : "two_person" });
 }
@@ -512,6 +520,9 @@ export async function activeTrials(c, owner, d, now = Date.now()) {
   const out = {};
   if (!d || d.status !== "ACTIVE") return out;
   const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4 ORDER BY at`, [owner, d.device_id, now - TRIAL_MS, now])).rows;
+  if (!rows.length) return out;
+  // a guest who checks in during a trial ends it at once
+  if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in' WHERE s.owner_id=$1 AND s.id=$2 LIMIT 1`, [owner, d.tv_screen_id])).rowCount) return out;
   for (const r of rows) {
     const x = safeJsonParse(r.detail_json);
     if (!TRIAL_CAPABILITIES.includes(x.capability) || !(Number(x.until) > now) || String(x.firmware) !== String(d.build_fingerprint)
@@ -529,6 +540,9 @@ export async function relockAllowed(c, owner, d, now = Date.now()) {
   // red team 2/12/2026: no time limit and no firmware / room condition — a TV that was ever unlocked in a test must
   // stay lockable (a firmware change or a move right after an unlock must not leave it open)
   if (!d || d.status !== "ACTIVE") return false;
+  // server review 2/12/2026: a TV that HAS the lock mechanism can always be locked again (an OTA, a lost permission, a
+  // FAIL or a revoke must never leave a guest's TV unlocked); MENU_LOCK only restores protection
+  if ((reportedOf(d, "settings_lock")?.mechanisms ?? []).includes("menulock")) return true;
   const rows = (await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at<=$3`, [owner, d.device_id, now])).rows;
   return rows.some((r) => safeJsonParse(r.detail_json).capability === "settings_lock");
 }
@@ -552,8 +566,17 @@ export function trialProof(capability, rows) {
   return false;
 }
 
+/**
+ * The settings lock may be VERIFIED only by an app that locks and checks EVERY Android user of the TV (review 2/12/2026:
+ * on the Xiaomi 113 user 10 keeps Settings enabled while user 0 is locked). Up to 1.25 the app handles user 0 only, so
+ * a trial can lock / unlock it but cannot verify it.
+ */
+export const SETTINGS_LOCK_ALL_USERS_MIN_VERSION = 27;
 export async function confirmTest(c, { owner, deviceId, capability, note = "", by, role = "admin", ownerVerified = false, now = Date.now() }) {
   if (!CAPABILITY_NAMES.includes(capability)) return fail("INVALID_CAPABILITY");
+  // only what has a proof path: app_update (the pinned pilot) or a trial capability (a measured change). Wake / standby /
+  // privacy_cleanup cannot be «confirmed» from here at all.
+  if (capability !== "app_update" && !TRIAL_CAPABILITIES.includes(capability)) return fail("TRIAL_NOT_ALLOWED");
   const d = await deviceRow(c, owner, deviceId);
   if (!d || d.status !== "ACTIVE") return fail("NOT_ACTIVE");
   const p = await profileFor(c, owner, d);
@@ -570,8 +593,14 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
     const s = await screenRow(c, owner, d.tv_screen_id);
     const rows = s ? (await c.query(`SELECT command,result_text,result_volume FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command = ANY($3::text[]) AND status='EXECUTED' AND created_at>=$4 AND finished_at<=$5 ORDER BY id`, [owner, s.room_id, TRIAL_COMMANDS[capability], t.start, now])).rows : [];
     if (!trialProof(capability, rows)) return fail("NO_EXECUTED_COMMAND");
+    if (capability === "settings_lock" && !(Number(d.app_version) >= SETTINGS_LOCK_ALL_USERS_MIN_VERSION)) return fail("ALL_USERS_CHECK_REQUIRED");
+  } else {
+    // app_update: an APP_UPDATE the TV reported EXECUTED in its room, and the TV now runs at least that version
+    const s = await screenRow(c, owner, d.tv_screen_id);
+    const u = s ? (await c.query(`SELECT value FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='APP_UPDATE' AND status='EXECUTED' AND value IS NOT NULL ORDER BY id DESC LIMIT 1`, [owner, s.room_id])).rows[0] : null;
+    if (!u || !(Number(d.app_version) >= Number(u.value))) return fail("NO_EXECUTED_COMMAND");
   }
-  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now });
+  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability, mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test", evidence: { deviceId, note: String(note).slice(0, 300), appVersion: d.app_version }, deviceId, by, now, measured: true });
   if (!rec.ok) return rec;
   if (String(role) === "owner" && ownerVerified === true) {
     const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, now });

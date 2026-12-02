@@ -263,9 +263,12 @@ for (const variant of [
     // queued again after the change (the TV did not check in between)
     for (const c of ["SCREEN_OFF", "SET_VOLUME", "APP_UPDATE"]) await queue(db, r, c);
     const delivered = await drain(r, s);
-    const forbidden = variant.drops.includes("volume_control") ? ["SCREEN_OFF", "SCREEN_ON", "SET_VOLUME", "APP_UPDATE", "MENU_LOCK"] : ["SCREEN_OFF", "SCREEN_ON"];
+    // MENU_LOCK is NOT forbidden (server review 2/12/2026): a TV that still has the lock mechanism stays lockable —
+    // an OTA / model change must never leave a guest's TV unlocked; locking only restores protection
+    const forbidden = variant.drops.includes("volume_control") ? ["SCREEN_OFF", "SCREEN_ON", "SET_VOLUME", "APP_UPDATE"] : ["SCREEN_OFF", "SCREEN_ON"];
     for (const c of forbidden) assert.ok(!delivered.includes(c), `${c} delivered after ${variant.name}: ${delivered}`);
     const rows = await cmdStatus(db, r);
+    if (((variant.caps as Any).settings_lock?.mechanisms ?? []).includes("menulock")) for (const x of rows) if (x.command === "MENU_LOCK") assert.ok(!/^CAPABILITY_/.test(String(x.error ?? "")), `the lock is never cancelled for a capability reason after ${variant.name}: ${x.error}`);
     for (const x of rows.slice(1)) if (forbidden.includes(String(x.command))) assert.equal(x.status, "FAILED", `${x.command}`);
     const a = await urgent(r, s);
     assert.equal(a.wake, false, "urgent message does not wake the screen without a verified wake");
@@ -543,7 +546,7 @@ test("RT-PILOT (v207 owner 2/12) the physical-test exception: only APP_UPDATE, o
     assert.equal((await privacy.tv2CommandGate(o, id))("APP_UPDATE"), false, "no pilot (no TEST db / no signed file) → no APP_UPDATE");
     pilotOn = true;
     const g = await privacy.tv2CommandGate(o, id);
-    assert.deepEqual(["APP_UPDATE", "SET_VOLUME", "MENU_LOCK", "MENU_UNLOCK", "SCREEN_OFF", "FACTORY_RESET"].map((c) => g(c)), [true, false, false, false, false, false], "only APP_UPDATE is opened; lock / sound / power stay closed");
+    assert.deepEqual(["APP_UPDATE", "SET_VOLUME", "MENU_LOCK", "MENU_UNLOCK", "SCREEN_OFF", "FACTORY_RESET"].map((c) => g(c)), [true, false, true, false, false, false], "only APP_UPDATE is opened (plus MENU_LOCK, which is always allowed to a TV with the lock mechanism); unlock / sound / power stay closed");
     assert.notEqual(s.caps.app_update.state, "SUPPORTED_VERIFIED", "the exception never verifies the capability");
     assert.notEqual(((await session(db, tv)) as Any).caps.app_update.state, "SUPPORTED_VERIFIED");
     // a TV that reports only another mechanism (or none, or no permission) → closed
