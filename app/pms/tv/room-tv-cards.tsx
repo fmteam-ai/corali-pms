@@ -37,6 +37,8 @@ const CMD: Record<string, string> = {
 const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
 /** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
 const WHY: Record<string, string> = {
+  NOT_ANDROID_AGENT: "Το «σβήσιμο και άναμμα μετά από…» θέλει μέθοδο ρεύματος «Corali TV (android_agent)». Επόμενο: «Σύνδεση και ρυθμίσεις της TV».",
+  APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά για αυτή τη λειτουργία. Επόμενο: ενημέρωση εφαρμογής.",
   CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV v207)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — δεν ξεκλειδώνεται. Επόμενο: ξεκλείδωμα συντήρησης με αιτιολογία στην ενότητα «Ήχος και ρυθμίσεις».",
   SELF_ADB_PORT_CLOSED: "Το ADB της TV είναι κλειστό (π.χ. μετά από επανεκκίνηση). Επόμενο: ειδοποιήστε τον τεχνικό — δεν διορθώνεται από το PMS.",
@@ -66,6 +68,8 @@ const WHY: Record<string, string> = {
   ADB_NOT_TRUSTED: "Η TV δεν εμπιστεύεται πια το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
   DEVICE_UNBOUND: "Η TV αποσυνδέθηκε από το δωμάτιο.",
 };
+/** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
+const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
 const why = (code: string, status: string) => WHY[code] ?? (/^USER_NOT_READABLE_\d+$/.test(code) ? "Ένας χρήστης / προφίλ Android δεν διαβάζεται. Επόμενο: τεχνικός." : undefined) ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
 
 type Row = { label: string; cap: string | null; value: string };
@@ -134,6 +138,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   const [devices, setDevices] = useState<Device[]>([]);
   const [busyRoom, setBusyRoom] = useState<number | null>(null);
   const [msg, setMsg] = useState<Record<number, string>>({});
+  // v164 standby test, now in the room screen: OFF now, ON from the PMS after the chosen time (10′ – 24 h)
+  const [offFor, setOffFor] = useState<Record<number, number>>({});
   const [now, setNow] = useState(0);
   const load = useCallback(async () => {
     try {
@@ -273,6 +279,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                   {section("📺", "Τηλεόραση", ["Οθόνη", "Factory Menu"], <>
                     {btn("wake", "⏻", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }, "tv"), "primary")}
                     {btn("standby", "⏾", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }, "tv"))}
+                    {isOwner && d && <span key="offon" className="rtvTimed"><select aria-label="Σβηστή για" value={offFor[s.room_id] ?? 60} disabled={busy} onChange={(e) => { const v = Number(e.target.value); setOffFor((x) => ({ ...x, [s.room_id]: v })); }}>{OFF_FOR.map((m) => <option key={m} value={m}>{m < 60 ? `${m}′` : `${m / 60} ώρ.`}</option>)}</select>
+                      {btn("standby", "⏱", "Σβήσιμο → άναμμα", canScreen && allowed("wake"), () => { const m = offFor[s.room_id] ?? 60; if (window.confirm(`Η TV του ${s.room_code} σβήνει ΤΩΡΑ και το PMS την ανάβει μετά από ${m < 60 ? `${m}′` : `${m / 60} ώρ.`} Συνέχεια;`)) void send(s.room_id, "/api/pms/tv/standby", { action: "start_test", roomId: s.room_id, minutes: m }, "tv"); })}</span>}
                     {/* 1.27 (owner 2/12/2026): the service menus — owner only, only where the server allows OPEN_FACTORY_MENU */}
                     {isOwner && d && fm && btn("factory_menu", "🛠", "Factory Menu", true, () => { if (window.confirm(`Άνοιγμα Factory Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "factory" }, "tv"); })}
                     {isOwner && d && fm === "mediatek_factory" && btn("factory_menu", "🧩", "Design Menu", true, () => { if (window.confirm(`Άνοιγμα Design Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "design" }, "tv"); })}</>,
