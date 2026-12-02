@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Fold } from "./fold";
 
 type Cap = { name: string; state: string; mechanism: string | null };
-type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number> };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null };
 
@@ -62,9 +62,25 @@ function protection(s: Screen, now: number): string {
   if (!st || st === "NOT_MONITORED") return "δεν παρακολουθείται (χρειάζεται Corali TV 1.26)";
   if (st === "SECURITY_DEGRADED") return `⚠ SECURITY DEGRADED — ${DEGRADED[s.lock_degraded_reason ?? ""] ?? DEGRADED[s.lock_watch_error ?? ""] ?? "η προστασία δεν επιβεβαιώνεται"}. Επόμενο: τεχνικός· η TV συνεχίζει να κλειδώνει μόνη της όταν μπορεί.`;
   if (now > 0 && s.lock_watch_seen_at && now - s.lock_watch_seen_at > 5 * 60_000) return `δεν επιβεβαιώνεται τώρα (TV σε αναμονή ή εκτός σύνδεσης) · τελευταία επιβεβαίωση ${at(s.lock_watch_seen_at)}`;
-  if (st === "PROTECTED") return "✓ όλοι οι χρήστες / προφίλ κλειδωμένοι (έλεγχος από την TV κάθε λεπτό)";
+  if (st === "PROTECTED") return "✓ όλοι οι χρήστες Android (προφίλ Google TV) κλειδωμένοι — έλεγχος από την TV κάθε λεπτό. Οι λογαριασμοί Google είναι χωριστό θέμα: μετρώνται στον έλεγχο check-out";
   if (st === "UNLOCKED") return "ξεκλείδωτη μετά από εντολή του PMS — κλειδώνει ξανά μόνη της στη λήξη";
   return st;
+}
+/**
+ * Directive 2/12/2026 E (configuration integrity), from what the PMS already knows — nothing new on the TV:
+ * UNKNOWN when the TV does not answer; DRIFT after a firmware / model change (OTA: the TV's verified capabilities are
+ * already off until checked) or when the lock is not what Corali TV set; otherwise unchanged since verification.
+ * Restoring touches only Corali TV's own changes: «Κλείδωμα» re-applies the lock; an unlock gives back only what the
+ * app itself locked.
+ */
+function integrity(s: Screen, d: Device | null, online: boolean): string {
+  if (!online) return "UNKNOWN — η TV δεν απαντά· δεν θεωρείται ούτε σωστή ούτε λάθος";
+  if (!d) return "UNKNOWN — TV χωρίς ταυτότητα v207 (δεν συγκρίνεται)";
+  if (d.firmwareChange) return `⚠ DRIFT — άλλαξε ${d.firmwareChange.model ? "μοντέλο / " : ""}firmware (ενημέρωση OTA, ${at(d.firmwareChange.at)}): οι επαληθευμένες λειτουργίες της απενεργοποιήθηκαν. Επόμενο: «Ελέγχθηκε» στις «Εγκατεστημένες TV» και νέα δοκιμή.`;
+  if (s.lock_security_state === "SECURITY_DEGRADED") return "⚠ DRIFT — το κλείδωμα δεν είναι όπως το έβαλε η Corali TV (βλ. «Προστασία προφίλ»). Επαναφορά: «Κλείδωμα».";
+  if (s.menu_lock_state === "PARTIAL") return "⚠ DRIFT — μερικώς κλειδωμένη. Επαναφορά: «Κλείδωμα» (επαναφέρει μόνο ό,τι αλλάζει η Corali TV).";
+  if (!s.menu_lock_state || s.menu_lock_state === "UNKNOWN") return "UNKNOWN — η κατάσταση κλειδώματος δεν διαβάστηκε";
+  return `✓ χωρίς αλλαγή — ίδιο μοντέλο και firmware (…${d.firmware.slice(-22)}), κλείδωμα όπως το έβαλε η Corali TV`;
 }
 const DEGRADED: Record<string, string> = { TV_OFFLINE: "η TV δεν επικοινωνεί (οθόνη αναμμένη)", WATCH_STALE: "ο έλεγχος της TV δεν έτρεξε πρόσφατα", USER_UNLOCKED: "ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", STATE_UNKNOWN: "άγνωστη κατάσταση κλειδώματος", UNEXPECTED_UNLOCK: "ξεκλείδωτη χωρίς εντολή από το PMS", USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", ADB_NOT_TRUSTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", SELF_ADB_COMMAND_FAILED: "το Android απέρριψε εντολή" };
 
@@ -111,7 +127,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
             if (!cap || !d) return "";
             const c = d.caps.find((x) => x.name === cap);
             if ((d.trials?.[cap] ?? 0) > now) return "δοκιμή σε εξέλιξη";
-            return c?.state === "SUPPORTED_VERIFIED" ? "✓ επαληθευμένη" : c?.state === "UNSUPPORTED" ? "δεν υποστηρίζεται" : "μη επαληθευμένη";
+            return c?.state === "SUPPORTED_VERIFIED" ? "✓ VERIFIED (μετρημένη απόδειξη στην TV)" : c?.state === "UNSUPPORTED" ? "UNSUPPORTED — δεν υποστηρίζεται" : "UNKNOWN — μη επαληθευμένη στην TV";
           };
           const lock = s.menu_lock_state === "LOCKED" ? "🔒 κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "🔓 ξεκλείδωτες" : s.menu_lock_state === "PARTIAL" ? "⚠ μερικώς κλειδωμένες" : "άγνωστο";
           const rows: Row[] = [
@@ -119,9 +135,10 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
             { label: "Ρυθμίσεις", cap: "settings_lock", value: !s.lock_security_state || s.lock_security_state === "NOT_MONITORED" ? `${lock} (μόνο ο κύριος χρήστης Android)`
               : s.lock_security_state === "SECURITY_DEGRADED" ? "⚠ δεν επιβεβαιώνεται (βλ. «Προστασία προφίλ»)" : `${lock}${relockText(s, commands[s.room_id])}` },
             { label: "Προστασία προφίλ", cap: null, value: protection(s, now) },
+            { label: "Ακεραιότητα ρυθμίσεων", cap: null, value: integrity(s, d, online) },
             { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
             { label: "Factory Menu", cap: null, value: d ? "δεν υποστηρίζεται από το PMS σε αυτή την TV" : "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" },
-            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος" : "χειροκίνητος έλεγχος από προσωπικό" },
+            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος (επιβεβαιωμένος από την TV)" : "MANUAL CLEANUP REQUIRED — έλεγχος από το προσωπικό· η αποσύνδεση λογαριασμών δεν επιβεβαιώνεται αυτόματα" },
           ];
           const c = commands[s.room_id];
           const relock = relocks[s.room_id];
