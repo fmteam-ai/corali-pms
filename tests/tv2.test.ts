@@ -466,7 +466,7 @@ test("owner request 2/12/2026: «tested on this TV and it worked» in one step �
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
   await reportTv(db, tv, INFO, { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } });
   const caps = async () => (await session(db, tv)).caps as Record<string, { state: string }>;
-  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true })).error, "TRIAL_NOT_ALLOWED", "standby has no proof path here");
+  assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "standby", by: "1", role: "owner", ownerVerified: true })).error, "NOT_REPORTED", "only what the TV reports");
   // app_update: only after an APP_UPDATE the TV reported EXECUTED in its room, and the TV runs at least that version
   assert.equal((await tv2.confirmTest(db.c, { owner: o, deviceId: tv.deviceId, capability: "app_update", by: "1", role: "owner", ownerVerified: true })).error, "NO_EXECUTED_COMMAND");
   const upd = Date.now();
@@ -498,7 +498,11 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   // only the verified central administrator; never cleanup / app update / wake / standby; only what the TV reports
   assert.equal((await start("settings_lock", { by: "2", role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
   assert.equal((await start("settings_lock", { ownerVerified: false })).error, "OWNER_VERIFICATION_REQUIRED");
-  for (const c of ["privacy_cleanup", "app_update", "wake", "standby"]) assert.equal((await start(c)).error, "TRIAL_NOT_ALLOWED", c);
+  for (const c of ["privacy_cleanup", "app_update"]) assert.equal((await start(c)).error, "TRIAL_NOT_ALLOWED", c);
+  // standby: only with the device-admin off (a black screen keeps the TV «interactive»: no measurable change)
+  await db.query(`UPDATE tv_screens SET power_off_mode='black_screen' WHERE id=$1`, [r.screen]);
+  assert.equal((await start("standby")).error, "TRIAL_NOT_ALLOWED", "black screen");
+  await db.query(`UPDATE tv_screens SET power_off_mode='device_admin' WHERE id=$1`, [r.screen]);
   // never while a guest is in the room
   const b = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'TRIAL-1','G','2026-12-01','2026-12-05','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, r.id, now])).rows[0].id);
   assert.equal((await start("settings_lock")).error, "ROOM_OCCUPIED");
@@ -532,7 +536,8 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   assert.equal(await tv2.relockAllowed(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), true);
   assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| \(command === "MENU_LOCK" && relock\);/);
   // wake / standby / cleanup cannot be «confirmed» at all (no proof path), even when the TV reports them
-  for (const c of ["wake", "standby", "privacy_cleanup"]) assert.equal((await confirm(c, now + 1000)).error, "TRIAL_NOT_ALLOWED", c);
+  assert.equal((await confirm("privacy_cleanup", now + 1000)).error, "TRIAL_NOT_ALLOWED", "cleanup can never be confirmed here");
+  for (const c of ["wake", "standby"]) assert.equal((await confirm(c, now + 1000)).error, "NO_TRIAL", c);
   // «✓ δούλεψε»: a real UNLOCK (LOCKED → UNLOCKED) AND a real LOCK (UNLOCKED → LOCKED), measured by the TV, here, now
   const L = "s3a0h0p3g0e0", U = "s1a0h0p1g0e0";
   const cmd = (roomId: number, command: string, status: string, at: number, text: string | null = null, vol: number | null = null) =>
@@ -560,11 +565,23 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   // 1.26: with every Android user in the read-back, a lock that leaves another user open is no proof
   assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uM adb=` }]), false);
   assert.equal(tv2.trialProof("settings_lock", [{ command: "MENU_UNLOCK", result_text: `before=${L}uL after=${U}uU adb=` }, { command: "MENU_LOCK", result_text: `before=${U}uU after=${L}uL adb=` }]), true);
+  // standby / wake: «EXECUTED» is not enough — the screen event tied to THAT command (a real on → off change) is the proof
+  const st = await start("standby", { now }) as unknown as { ok: boolean; mechanism: string };
+  assert.deepEqual([st.ok, st.mechanism], [true, "device_admin"]);
+  const trialsNow = await tv2.activeTrials(db.c, o, await d(), now + 1000);
+  assert.equal(tv2.trialAllows(trialsNow, "SCREEN_OFF", "device_admin"), true); assert.equal(tv2.trialAllows(trialsNow, "SCREEN_OFF", "black_screen"), false);
+  assert.equal(tv2.trialAllows(trialsNow, "SCREEN_ON"), false, "standby's trial is not wake's");
+  const off1 = Number((await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at,finished_at) VALUES($1,$2,'SCREEN_OFF','EXECUTED',$3,$4,$5) RETURNING id`, [o, r.id, now + 800, now + 60_800, now + 1300])).rows[0].id);
+  assert.equal((await confirm("standby", now + 2000)).error, "NO_EXECUTED_COMMAND", "screen already off: no change recorded → no proof");
+  await db.query(`INSERT INTO tv_power_events(owner_id,room_id,at,kind,detail) VALUES($1,$2,$3,'SCREEN',$4::jsonb)`, [o, r.id, now + 1300, JSON.stringify({ on: false, command: "SCREEN_OFF", commandId: off1 })]);
+  const sOk = await confirm("standby", now + 2000) as unknown as { ok: boolean; mechanism: string };
+  assert.deepEqual([sOk.ok, sOk.mechanism], [true, "device_admin"]);
+  assert.equal(tv2.trialProof("wake", [{ command: "SCREEN_ON", changed: false }]), false); assert.equal(tv2.trialProof("wake", [{ command: "SCREEN_ON", changed: true }]), true);
   // volume: two different measured volumes
   assert.equal(tv2.trialProof("volume_control", [{ command: "SET_VOLUME", result_volume: 10 }, { command: "SET_VOLUME", result_volume: 10 }]), false);
   assert.equal(tv2.trialProof("volume_control", [{ command: "SET_VOLUME", result_volume: 10 }, { command: "VOLUME_UP", result_volume: 12 }]), true);
   // wiring: the TV gate and the route (audit in the same transaction)
-  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| trialAllows\(trials, command\)\n/);
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /\|\| trialAllows\(trials, command, offMode\)\n/);
   const route = readFileSync("app/api/pms/tv-profiles/route.ts", "utf8");
   assert.match(route, /case "start_trial": return startTrial\(c, \{ owner, deviceId: x\.deviceId, capability: x\.capability, by, role: u\.role, ownerVerified \}\)\.then\(async \(t\) => \{\s*if \(t\.ok\) await recordAudit\(\{[^}]*tv\.capability\.trial_started[\s\S]*?\}, c\);/);
 });

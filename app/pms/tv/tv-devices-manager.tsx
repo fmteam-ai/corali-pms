@@ -34,7 +34,7 @@ const T = {
   ownerVerified: "κεντρικός διαχειριστής με επαλήθευση",
   testedBtn: "✓ Δοκιμάστηκε σε αυτή την TV και δούλεψε", testedHelp: "Επιβεβαίωση με τον κωδικό σας (καταγράφεται):", testedOk: "Επιβεβαίωση", cancel: "Άκυρο",
   trialBtn: "▶ Δοκιμή σε αυτή την TV (15′)", trialHelp: "Έναρξη δοκιμής 15 λεπτών μόνο για αυτή την TV — επαλήθευση με τον κωδικό σας (καταγράφεται):", trialStart: "Έναρξη",
-  trialOn: "Δοκιμή ενεργή έως {t}. Στον πίνακα των δωματίων: {what}. Μετά πατήστε:", trialWhat_settings_lock: "πατήστε «Ξεκλείδωμα», περιμένετε «✓ εκτελέστηκε», μετά «Κλείδωμα» και ξανά «✓ εκτελέστηκε»", trialWhat_volume_control: "αλλάξτε την ένταση δύο φορές σε διαφορετική τιμή και περιμένετε «✓ εκτελέστηκε»",
+  trialOn: "Δοκιμή ενεργή έως {t}. Στον πίνακα των δωματίων: {what}. Μετά πατήστε:", trialWhat_settings_lock: "πατήστε «Ξεκλείδωμα», περιμένετε «✓ εκτελέστηκε», μετά «Κλείδωμα» και ξανά «✓ εκτελέστηκε»", trialWhat_volume_control: "αλλάξτε την ένταση δύο φορές σε διαφορετική τιμή και περιμένετε «✓ εκτελέστηκε»", trialWhat_standby: "με την οθόνη ΑΝΑΜΜΕΝΗ πατήστε «Σβήσιμο» και περιμένετε «✓ εκτελέστηκε» (χρειάζεται μετρημένη αλλαγή αναμμένη → σβηστή)", trialWhat_wake: "με την οθόνη ΣΒΗΣΤΗ (από το PMS) πατήστε «Άναμμα» και περιμένετε «✓ εκτελέστηκε» (χρειάζεται μετρημένη αλλαγή σβηστή → αναμμένη)",
   e_NO_TRIAL: "Δεν τρέχει δοκιμή για αυτή τη λειτουργία — πατήστε πρώτα «Δοκιμή»", e_NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη πραγματική αλλαγή στη δοκιμή (π.χ. ξεκλείδωμα ΚΑΙ κλείδωμα) — ακολουθήστε τις οδηγίες της δοκιμής", e_ROOM_OCCUPIED: "Υπάρχει επισκέπτης στο δωμάτιο — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο", e_UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο", e_BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα",
   e_TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται από εδώ", e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής με επαλήθευση", e_NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία με δικαίωμα (π.χ. λείπει άδεια στην TV)", e_ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη", e_ALL_USERS_CHECK_REQUIRED: "Η δοκιμή πέτυχε, αλλά η εφαρμογή της TV (έως 1.25) κλειδώνει μόνο τον χρήστη Android 0 — η επαλήθευση θα γίνει με την 1.26 που ελέγχει όλους τους χρήστες", e_NOT_ACTIVE: "Η TV δεν είναι ενεργή", e_NO_PROFILE: "Δεν υπάρχει προφίλ για αυτό το μοντέλο", e_INVALID_INPUT: "Μη έγκυρα στοιχεία",
   testedDone: "Καταχωρίστηκε", testedPending: "Καταχωρίστηκε — περιμένει έγκριση από δεύτερο διαχειριστή",
@@ -129,8 +129,8 @@ export function TvDevicesManager({ canAdmin, isOwner = false }: { canAdmin: bool
           <div className="tableWrap"><table><thead><tr><th>{T.caps}</th><th></th><th></th></tr></thead>
             <tbody>{d.caps.map((c) => <tr key={c.name}><td>{capLabel(c.name)}</td><td className={c.state === "SUPPORTED_VERIFIED" ? "credit" : "muted"}>{T[`s_${c.state}`] ?? c.state}{c.mechanism ? ` · ${c.mechanism}` : ""}</td><td><small className="muted">{c.reason}</small>
               {/* v207: the physical test from the device card (central administrator only) — app_update (already run by the pilot)
-                  is confirmed at once; volume / settings lock first get a 15′ owner-verified trial and «✓ δούλεψε» needs a real
-                  change measured by the TV (scripts/tv2.mjs trialProof). Wake / standby / cleanup have no trial. */}
+                  is confirmed at once; volume / settings lock / standby / wake first get a 15′ owner-verified trial and «✓ δούλεψε»
+                  needs a real change measured by the TV (scripts/tv2.mjs trialProof). Cleanup has no trial. */}
               {canAdmin && isOwner && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
                 const trialUntil = d.trials?.[c.name] ?? 0;
                 const needsTrial = c.name !== "app_update" && !(trialUntil > Date.now());
