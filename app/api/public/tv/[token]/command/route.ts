@@ -18,7 +18,7 @@ const input = z.object({
   // ≥ 1.15: the TV's own text — which wake / sleep method was used, or the power & network diagnostics.
   detail: z.string().max(4000).optional(),
   // ≥ 1.16: MENU_LOCK / MENU_UNLOCK — the lock state read after the change ("s<n>a<n>h<n>p<n>g<n>e<n>", 1.26: + "u<L|U|M|?>").
-  menuLock: z.string().regex(MENU_LOCK_REPORT_RE).optional(),
+  menuLock: z.string().max(32).regex(MENU_LOCK_REPORT_RE).optional(),
   // ≥ 1.16: SCREEN_OFF in the black-screen mode — the black screen is in front (the TV itself stays on).
   blank: z.boolean().optional(),
   // ≥ 1.20: APP_UPDATE — the versionCode the app runs after the update (reported by the restarted app).

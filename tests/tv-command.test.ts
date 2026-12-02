@@ -224,5 +224,14 @@ test("physical test 2/12/2026 (Xiaomi 113, 1.26): the command route accepts the 
   assert.equal(menuLockState("s3a0h0p3g0e0uL"), "LOCKED");
   // the route uses this pattern (not its own copy)
   const route = readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8");
-  assert.match(route, /menuLock: z\.string\(\)\.regex\(MENU_LOCK_REPORT_RE\)/);
+  assert.match(route, /menuLock: z\.string\(\)\.max\(32\)\.regex\(MENU_LOCK_REPORT_RE\)/);
+});
+
+test("security review 2/12/2026: the sound GET (reception) carries no TV link / token, Wi-Fi password or plug id; history bounded; step-up cleared always", () => {
+  const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
+  for (const f of ["token", "url", "wifi_ssid", "wifi_password", "power_device_id"]) assert.match(route, new RegExp(`delete y\\.${f};`), f);
+  assert.match(route, /ok: true, screens,/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /created_at > \$3\) x/);
+  assert.match(readFileSync("app/pms/tv/room-tv-cards.tsx", "utf8"), /finally \{ setBusy\(false\); setStep\(\{ key: "", password: "", code: "" \}\); \}/);
+  assert.match(readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8"), /z\.string\(\)\.max\(32\)\.regex\(MENU_LOCK_REPORT_RE\)/);
 });

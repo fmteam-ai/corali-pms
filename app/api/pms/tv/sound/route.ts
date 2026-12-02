@@ -37,7 +37,9 @@ export async function GET() {
   if (u instanceof Response) return u;
   maybeSweepSilentLockWatch(u.ownerId);
   const { settings } = await loadPowerSettings(u.ownerId);
-  return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), history: await recentCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
+  // security review 2/12/2026: reception (reservations.read) gets no TV links / tokens, Wi-Fi passwords or plug ids
+  const screens = (await listScreens(u.ownerId)).map((x) => { const y: Partial<typeof x> = { ...x }; delete y.token; delete y.url; delete y.wifi_ssid; delete y.wifi_password; delete y.power_device_id; return y; });
+  return Response.json({ ok: true, screens, policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), history: await recentCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
 }
 
 async function handlePOST(request: Request) {

@@ -150,10 +150,9 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     setBusy(true); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
       const r = await (await fetch("/api/pms/tv-profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, deviceId: d.deviceId, capability, ...(action === "confirm_test" ? { note: `app v${d.app ?? "?"}` } : {}), stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
-      setStep({ key: "", password: "", code: "" });
       setMsg((m) => ({ ...m, [roomId]: r.ok ? (action === "start_trial" ? `Δοκιμή «${TRIAL_LABEL[capability]}» ξεκίνησε (15′): ${TRIAL_DO[capability]}.` : `✓ Καταγράφηκε η απόδειξη για «${TRIAL_LABEL[capability]}» (μετρημένη από την TV).`) : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setStep({ key: "", password: "", code: "" }); } // the password never stays in state, even on a network error
   }
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
