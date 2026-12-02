@@ -8,8 +8,8 @@ import { Fold } from "./fold";
 
 type Cap = { name: string; state: string; mechanism: string | null };
 type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number> };
-type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null };
-type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string };
+type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
+type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null };
 
 const ONLINE_MS = 90_000;
 const app = (v: number | null) => (v === null ? "—" : v >= 11 ? `1.${v - 1}` : `v${v}`);
@@ -22,7 +22,7 @@ const CMD: Record<string, string> = {
 const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
 /** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
 const WHY: Record<string, string> = {
-  CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV 1.22)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
+  CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV v207)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — δεν ξεκλειδώνεται. Επόμενο: ξεκλείδωμα συντήρησης με αιτιολογία στην ενότητα «Ήχος και ρυθμίσεις».",
   SELF_ADB_PORT_CLOSED: "Το ADB της TV είναι κλειστό (π.χ. μετά από επανεκκίνηση). Επόμενο: ειδοποιήστε τον τεχνικό — δεν διορθώνεται από το PMS.",
   SELF_ADB_AUTH_REJECTED: "Η TV δεν έχει εγκρίνει το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
@@ -37,12 +37,36 @@ const WHY: Record<string, string> = {
   SCREEN_IS_OFF: "Η οθόνη είναι σβηστή. Επόμενο: «Άναμμα» και ξανά.",
   TURNED_ON_BY_REMOTE: "Δεν την άναψε το PMS: άναψε από το τηλεχειριστήριο / Cast.",
   SUPERSEDED: "Αντικαταστάθηκε από νεότερη εντολή.",
+  LOCK_APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά για κλείδωμα. Επόμενο: ενημέρωση εφαρμογής.",
+  NO_SCREEN: "Δεν υπάρχει TV συνδεδεμένη σε αυτό το δωμάτιο.",
+  TOO_MANY_ATTEMPTS: "Πολλές προσπάθειες — δοκιμάστε ξανά σε 15′.",
+  ONE_ROOM_ONLY: "Το ξεκλείδωμα συντήρησης γίνεται σε ένα δωμάτιο τη φορά.",
+  REASON_REQUIRED: "Χρειάζεται αιτιολογία για το ξεκλείδωμα συντήρησης (ενότητα «Ήχος και ρυθμίσεις»).",
+  SELF_ADB_COMMAND_FAILED: "Το Android απέρριψε την εντολή. Επόμενο: τεχνικός.",
+  SELF_ADB_TLS_REQUIRED: "Η TV ζητά άλλο είδος ADB. Επόμενο: τεχνικός.",
+  SELF_ADB_PROTOCOL_ERROR: "Απρόσμενη απάντηση του ADB της TV. Επόμενο: δοκιμάστε ξανά· αν επαναληφθεί, τεχνικός.",
+  ADB_NOT_TRUSTED: "Η TV δεν εμπιστεύεται πια το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
   DEVICE_UNBOUND: "Η TV αποσυνδέθηκε από το δωμάτιο.",
 };
-const why = (code: string, status: string) => WHY[code] ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
+const why = (code: string, status: string) => WHY[code] ?? (/^USER_NOT_READABLE_\d+$/.test(code) ? "Ένας χρήστης / προφίλ Android δεν διαβάζεται. Επόμενο: τεχνικός." : undefined) ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
 
 type Row = { label: string; cap: string | null; value: string };
-const DEGRADED: Record<string, string> = { USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής" };
+/** An unlock the PMS executed: the TV locks again by itself at the end of its window (the unlock's minutes). */
+function relockText(s: Screen, c: Command | undefined): string {
+  if (s.menu_lock_state !== "UNLOCKED" || !c || c.command !== "MENU_UNLOCK" || c.status !== "EXECUTED" || !c.finished_at) return "";
+  return ` · κλειδώνει ξανά μόνη της έως ${at(c.finished_at + Math.min(c.value ?? 60, 1440) * 60_000)}`;
+}
+/** The profile protection as the card may show it: never «✓» from an old reading (5 min without a report = not confirmed now). */
+function protection(s: Screen, now: number): string {
+  const st = s.lock_security_state;
+  if (!st || st === "NOT_MONITORED") return "δεν παρακολουθείται (χρειάζεται Corali TV 1.26)";
+  if (st === "SECURITY_DEGRADED") return `⚠ SECURITY DEGRADED — ${DEGRADED[s.lock_degraded_reason ?? ""] ?? DEGRADED[s.lock_watch_error ?? ""] ?? "η προστασία δεν επιβεβαιώνεται"}. Επόμενο: τεχνικός· η TV συνεχίζει να κλειδώνει μόνη της όταν μπορεί.`;
+  if (now > 0 && s.lock_watch_seen_at && now - s.lock_watch_seen_at > 5 * 60_000) return `δεν επιβεβαιώνεται τώρα (TV σε αναμονή ή εκτός σύνδεσης) · τελευταία επιβεβαίωση ${at(s.lock_watch_seen_at)}`;
+  if (st === "PROTECTED") return "✓ όλοι οι χρήστες / προφίλ κλειδωμένοι (έλεγχος από την TV κάθε λεπτό)";
+  if (st === "UNLOCKED") return "ξεκλείδωτη μετά από εντολή του PMS — κλειδώνει ξανά μόνη της στη λήξη";
+  return st;
+}
+const DEGRADED: Record<string, string> = { TV_OFFLINE: "η TV δεν επικοινωνεί (οθόνη αναμμένη)", WATCH_STALE: "ο έλεγχος της TV δεν έτρεξε πρόσφατα", USER_UNLOCKED: "ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", STATE_UNKNOWN: "άγνωστη κατάσταση κλειδώματος", UNEXPECTED_UNLOCK: "ξεκλείδωτη χωρίς εντολή από το PMS", USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", ADB_NOT_TRUSTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", SELF_ADB_COMMAND_FAILED: "το Android απέρριψε εντολή" };
 
 export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolean; canScreen: boolean; canLock: boolean }) {
   const [screens, setScreens] = useState<Screen[]>([]);
@@ -75,7 +99,7 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
   return (
     <Fold card title="Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο" anchor="tv-rooms" count={visible.length || undefined}>
-      <small className="muted">Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες στο μοντέλο / firmware της ή σε δοκιμή). Οι λεπτομέρειες και οι ρυθμίσεις είναι στις ενότητες πιο κάτω.</small>
+      <small className="muted">Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες στο μοντέλο / firmware της ή σε δοκιμή). Οι λεπτομέρειες και οι ρυθμίσεις είναι στις ενότητες πιο κάτω («Τηλεοράσεις (Corali TV v207)»).</small>
       {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))", gap: 12, marginTop: 8 }}>
         {visible.map((s) => {
@@ -92,10 +116,9 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
           const lock = s.menu_lock_state === "LOCKED" ? "🔒 κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "🔓 ξεκλείδωτες" : s.menu_lock_state === "PARTIAL" ? "⚠ μερικώς κλειδωμένες" : "άγνωστο";
           const rows: Row[] = [
             { label: "Οθόνη", cap: "standby", value: !online ? "εκτός σύνδεσης" : s.screen_interactive === 1 ? "αναμμένη" : "σβηστή / standby" },
-            { label: "Ρυθμίσεις", cap: "settings_lock", value: lock },
-            { label: "Προστασία προφίλ", cap: null, value: s.lock_security_state === "PROTECTED" ? "✓ όλοι οι χρήστες / προφίλ κλειδωμένοι (έλεγχος από την TV κάθε λεπτό)"
-              : s.lock_security_state === "SECURITY_DEGRADED" ? `⚠ SECURITY DEGRADED — ${DEGRADED[s.lock_watch_error ?? ""] ?? "η προστασία δεν επιβεβαιώνεται"}. Επόμενο: τεχνικός· η TV συνεχίζει να κλειδώνει μόνη της όταν μπορεί.`
-              : s.lock_security_state === "UNLOCKED" ? "ξεκλείδωτη σκόπιμα — κλειδώνει ξανά μόνη της στη λήξη" : "δεν παρακολουθείται (χρειάζεται Corali TV 1.26)" },
+            { label: "Ρυθμίσεις", cap: "settings_lock", value: !s.lock_security_state || s.lock_security_state === "NOT_MONITORED" ? `${lock} (μόνο ο κύριος χρήστης Android)`
+              : s.lock_security_state === "SECURITY_DEGRADED" ? "⚠ δεν επιβεβαιώνεται (βλ. «Προστασία προφίλ»)" : `${lock}${relockText(s, commands[s.room_id])}` },
+            { label: "Προστασία προφίλ", cap: null, value: protection(s, now) },
             { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
             { label: "Factory Menu", cap: null, value: d ? "δεν υποστηρίζεται από το PMS σε αυτή την TV" : "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" },
             { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος" : "χειροκίνητος έλεγχος από προσωπικό" },
@@ -119,7 +142,8 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
                 {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
                 {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
                 {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
-                {btn("settings_lock", "Κλείδωμα", canLock, () => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }))}
+                {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
+                <button key="lock" type="button" className="secondaryButton" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}>Κλείδωμα</button>
                 {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}
               </div>
               {relock && <small className="muted" style={{ display: "block", marginTop: 4 }}>Αυτόματο ξανακλείδωμα στις {at(relock)}</small>}

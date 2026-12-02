@@ -20,7 +20,7 @@ type Profile = { id: number; label: string; match: string; evidence: Evidence[] 
 type Data = { window: { expiresAt: number; maxDevices: number; registered: number } | null; screens: { screenId: number; room: string; hasTv: boolean; tvKind: string | null }[]; devices: Device[]; profiles: Profile[]; capabilities: { name: string; mechanisms: string[] }[] };
 
 const T = {
-  title: "Τηλεοράσεις (Corali TV 1.22)",
+  title: "Τηλεοράσεις (Corali TV v207)",
   help: "Η TV κατεβάζει την εφαρμογή από τον κοινό σύνδεσμο του ξενοδοχείου και δηλώνεται μόνη της — μόνο όσο είναι ανοιχτό ένα παράθυρο εγκατάστασης. Καμία πληκτρολόγηση στην TV, κανένας κωδικός στην οθόνη του πελάτη. Η καταχώριση σε δωμάτιο γίνεται μόνο εδώ, αφού επιβεβαιώσετε μπροστά στην ίδια την TV ότι τα σύμβολα ταιριάζουν.",
   window: "Παράθυρο εγκατάστασης", windowOpen: "Ανοιχτό έως {t} · {n}/{m} TV", windowClosed: "Κλειστό — καμία νέα TV δεν μπορεί να δηλωθεί", open: "Νέα εγκατάσταση TV", close: "Κλείσιμο", minutes: "λεπτά", devices: "TV",
   pending: "Νέες TV σε αναμονή", none: "Καμία", identify: "Αναγνώριση", identifyHelp: "Πατήστε «Αναγνώριση»: η TV δείχνει για 60″ τα σύμβολα. Αν είναι ίδια με αυτά εδώ, πατήστε «Ταιριάζει».",

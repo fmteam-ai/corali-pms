@@ -21,6 +21,9 @@ final class LockUsers {
      */
     static String userState(String installed, String disabled) {
         if (!isPackageList(installed) || !isPackageList(disabled)) return null;
+        // a user always has packages installed: an empty list means the user could not really be read (missing / being
+        // created / removed) — never «locked» because nothing was listed
+        if (installed == null || installed.trim().isEmpty()) return null;
         List<String> inst = PrivacyParse.packages(installed), dis = PrivacyParse.packages(disabled);
         return "s" + one(inst, dis, SETTINGS) + "p" + one(inst, dis, STORE);
     }

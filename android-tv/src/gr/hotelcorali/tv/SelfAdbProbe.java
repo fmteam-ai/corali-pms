@@ -130,6 +130,12 @@ public final class SelfAdbProbe {
         return exec(privateDir, HOST, PORT, 5000, command);
     }
 
+    /** 1.26: like {@link #shell(File, String)} but never shows «Allow debugging?» (untrusted → AUTH_REJECTED at once). */
+    public static Result shellQuiet(File privateDir, String command) {
+        if (!allowed(command)) return new Result(Status.COMMAND_FAILED, false, Collections.<String>emptyList(), "NOT_ALLOWED");
+        return exec(privateDir, HOST, PORT, -1, command);
+    }
+
     static Result shell(File privateDir, String host, int port, String command) {
         if (!allowed(command)) return new Result(Status.COMMAND_FAILED, false, Collections.<String>emptyList(), "NOT_ALLOWED");
         return exec(privateDir, host, port, 5000, command);
@@ -258,6 +264,9 @@ public final class SelfAdbProbe {
                     write(out, A_AUTH, AUTH_SIGNATURE, 0, key.sign(m.data));
                     sentSignature = true;
                 } else if (!sentKey) {
+                    // 1.26: background calls (the lock watch) never offer the key — no «Allow debugging?» on a guest's
+                    // screen every minute if the TV no longer trusts this app
+                    if (authWaitMs < 0) return new Result(Status.AUTH_REJECTED, false, none, "ADB_NOT_TRUSTED");
                     write(out, A_AUTH, AUTH_RSAPUBLICKEY, 0, key.adbPublicKey());
                     sentKey = true;
                     deadline = System.currentTimeMillis() + authWaitMs; // the TV now shows "Allow debugging?"

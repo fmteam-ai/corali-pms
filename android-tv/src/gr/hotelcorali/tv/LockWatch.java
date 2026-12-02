@@ -36,20 +36,37 @@ final class LockWatch {
 
     private LockWatch() {}
 
-    /** Every user's Settings / Play Store state; null (and why) if any user cannot be read — never guessed. */
+    /** «UserInfo{id:» only at the start of a line of «pm list users» (a profile NAME cannot plant another id). */
+    private static final java.util.regex.Pattern USER_LINE = java.util.regex.Pattern.compile("(?m)^\\s*(UserInfo\\{(\\d{1,9}):[^\\r\\n]*?\\})");
+
+    static List<Integer> userIdsOf(String pmListUsers) {
+        List<Integer> out = new ArrayList<Integer>();
+        if (pmListUsers == null) return out;
+        java.util.regex.Matcher m = USER_LINE.matcher(pmListUsers);
+        while (m.find()) { try { out.add(Integer.parseInt(m.group(2))); } catch (NumberFormatException e) { out.add(-1); } }
+        return out;
+    }
+
+    /**
+     * Every user's Settings / Play Store state ("0:sdpd,10:s?p?"); a user that cannot be read is "s?p?" (never guessed,
+     * and it never stops the OTHER users from being locked). null (and why) only when the user list itself fails.
+     */
     static String readUsers(Shell sh, StringBuilder why) {
         SelfAdbProbe.Result list = sh.run("shell:pm list users");
         if (list.status != SelfAdbProbe.Status.PASS || list.detail == null) { why.append("SELF_ADB_").append(list.status.name()); return null; }
-        List<Integer> users = PrivacyParse.users(list.detail);
+        List<Integer> users = userIdsOf(list.detail);
         if (users.isEmpty()) { why.append("USERS_UNREADABLE"); return null; }
         StringBuilder all = new StringBuilder();
         for (int user : users) {
-            SelfAdbProbe.Result inst = sh.run(SelfAdbProbe.listUser(false, user));
-            SelfAdbProbe.Result dis = sh.run(SelfAdbProbe.listUser(true, user));
-            if (inst.status != SelfAdbProbe.Status.PASS) { why.append("SELF_ADB_").append(inst.status.name()); return null; }
-            if (dis.status != SelfAdbProbe.Status.PASS) { why.append("SELF_ADB_").append(dis.status.name()); return null; }
-            String st = LockUsers.userState(inst.detail, dis.detail);
-            if (st == null) { why.append("USER_NOT_READABLE_").append(user); return null; }
+            String st = null;
+            if (user >= 0 && user <= 999) {
+                SelfAdbProbe.Result inst = sh.run(SelfAdbProbe.listUser(false, user));
+                SelfAdbProbe.Result dis = sh.run(SelfAdbProbe.listUser(true, user));
+                if (inst.status != SelfAdbProbe.Status.PASS) { why.append("SELF_ADB_").append(inst.status.name()); return null; }
+                if (dis.status != SelfAdbProbe.Status.PASS) { why.append("SELF_ADB_").append(dis.status.name()); return null; }
+                st = LockUsers.userState(inst.detail, dis.detail);
+            }
+            if (st == null) { st = "s?p?"; if (why.length() == 0) why.append("USER_NOT_READABLE_").append(user); }
             if (all.length() > 0) all.append(',');
             all.append(user).append(':').append(st);
         }
@@ -73,7 +90,7 @@ final class LockWatch {
             if (c <= 0 || u.length() != c + 5) continue;
             for (String pkg : pkgs) {
                 char now = LockUsers.SETTINGS.equals(pkg) ? u.charAt(c + 2) : u.charAt(c + 4);
-                if (now == 'x' || now == (lock ? 'd' : 'e')) continue;
+                if (now == 'x' || now == '?' || now == (lock ? 'd' : 'e')) continue; // unreadable: nothing blind
                 out.add(new String[]{u.substring(0, c), pkg});
             }
         }
@@ -89,19 +106,23 @@ final class LockWatch {
         String before = readUsers(sh, why);
         if (before == null) return new Outcome(null, null, 0, why.toString());
         if (LockUsers.usersCode(before) == (lock ? 'L' : 'U')) return new Outcome(before, before, 0, "");
+        // users that could be read are locked / unlocked even when another user could not be read
         int changed = 0;
+        String refused = "";
         for (String[] a : actions(before, lock)) {
             SelfAdbProbe.Result r = sh.run(SelfAdbProbe.lockUser(lock, Integer.parseInt(a[0]), a[1]));
             if (r.status != SelfAdbProbe.Status.PASS) return new Outcome(before, null, changed, "SELF_ADB_" + r.status.name());
-            // pm prints «Package … new state: …» on success; anything else (e.g. no access to that user) is a failure
-            if (r.detail == null || !r.detail.contains("new state")) return new Outcome(before, null, changed, "USER_COMMAND_REFUSED");
+            // pm prints «Package … new state: …» on success; anything else (e.g. no access to that user) is a failure —
+            // noted, and the other users are still locked
+            if (r.detail == null || !r.detail.contains("new state")) { if (refused.isEmpty()) refused = "USER_COMMAND_REFUSED"; continue; }
             changed++;
         }
         if (settleMs > 0) { try { Thread.sleep(settleMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
         StringBuilder why2 = new StringBuilder();
         String after = readUsers(sh, why2);
         if (after == null) return new Outcome(before, null, changed, why2.toString());
-        return new Outcome(before, after, changed, LockUsers.usersCode(after) == (lock ? 'L' : 'U') ? "" : "STATE_NOT_CONFIRMED");
+        char code = LockUsers.usersCode(after);
+        return new Outcome(before, after, changed, code == (lock ? 'L' : 'U') ? "" : !refused.isEmpty() ? refused : code == '?' && why2.length() > 0 ? why2.toString() : "STATE_NOT_CONFIRMED");
     }
 
     /**
@@ -113,7 +134,9 @@ final class LockWatch {
     static int wanted(int stored, long unlockUntil, long now, long elapsedEnd, long elapsedNow, boolean sameBoot) {
         if (stored != 0) return stored;
         if (unlockUntil <= 0 || now >= unlockUntil || unlockUntil - now > MAX_UNLOCK_MS) return 1;
-        if (sameBoot && elapsedEnd > 0 && elapsedNow >= elapsedEnd) return 1;
+        // a REBOOT during an unlock ends it (review 2/12/2026: date set back + reboot would otherwise reset the
+        // monotonic clock); the monotonic end of this boot ends it too
+        if (!sameBoot || elapsedEnd <= 0 || elapsedNow >= elapsedEnd) return 1;
         return 0;
     }
 
@@ -136,8 +159,8 @@ final class LockWatch {
     static String usersFingerprint(String pmListUsers) {
         if (pmListUsers == null) return null;
         StringBuilder b = new StringBuilder();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("UserInfo\\{[^}]*\\}").matcher(pmListUsers);
-        while (m.find()) { if (b.length() > 0) b.append('|'); b.append(m.group()); }
+        java.util.regex.Matcher m = USER_LINE.matcher(pmListUsers);
+        while (m.find()) { if (b.length() > 0) b.append('|'); b.append(m.group(1)); }
         return b.length() == 0 ? null : b.toString();
     }
 }

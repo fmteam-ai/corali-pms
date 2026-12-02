@@ -23,7 +23,8 @@ public final class LockUsersTest {
       java.util.regex.Matcher m = java.util.regex.Pattern.compile("shell:pm list packages( -d)? --user ([0-9]+)").matcher(c);
       if (m.matches()) {
         int u = Integer.parseInt(m.group(2));
-        if (denied.contains(u) || !users.containsKey(u)) return new SelfAdbProbe.Result(SelfAdbProbe.Status.PASS, true, none, "Exception occurred while executing 'list':\njava.lang.SecurityException: Shell does not have permission to access user " + u);
+        if (!users.containsKey(u)) return new SelfAdbProbe.Result(SelfAdbProbe.Status.PASS, true, none, "");
+        if (denied.contains(u)) return new SelfAdbProbe.Result(SelfAdbProbe.Status.PASS, true, none, "Exception occurred while executing 'list':\njava.lang.SecurityException: Shell does not have permission to access user " + u);
         char[] st = users.get(u); StringBuilder b = new StringBuilder("package:gr.hotelcorali.tv\n");
         boolean d = m.group(1) != null;
         if (st[0] != 'x' && (!d || st[0] == 'd')) b.append("package:com.android.tv.settings\n");
@@ -69,17 +70,21 @@ public final class LockUsersTest {
     check(o.code() == 'L' && o.changed == 1 && "0:sdpd,10:sdpd,11:sdpx".equals(o.after), "new profile locked (no Play Store there): " + o.after);
     // the longest a new profile stays open: one watch period (+ the run itself)
     check(LockWatch.WATCH_MS == 60_000L, "watch every 60 s");
-    // a user the shell may not read → never «locked»: unknown, with the reason
-    tv.denied.add(11); o = LockWatch.enforce(tv, true, 0);
+    // a user the shell may not read → never «locked»: unknown, with the reason — and the OTHER users are still locked
+    tv.users.get(10)[0] = 'e'; tv.denied.add(11); o = LockWatch.enforce(tv, true, 0);
     check(o.code() == '?' && o.error.equals("USER_NOT_READABLE_11"), "unreadable user → ? / USER_NOT_READABLE_11: " + o.error);
+    check(tv.users.get(10)[0] == 'd' && o.after.contains("10:sdpd") && o.after.contains("11:s?p?"), "user 10 locked although user 11 is unreadable: " + o.after);
     tv.denied.clear();
+    // a profile NAME cannot plant another user id; an empty package list is «unreadable», never «locked»
+    check(LockWatch.userIdsOf("Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{12:x UserInfo{55:y:0}:1010}\n").toString().equals("[0, 12]"), "ids only at line start: " + LockWatch.userIdsOf("Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{12:x UserInfo{55:y:0}:1010}\n"));
+    check(LockUsers.userState("", "") == null, "empty installed list → unreadable");
     // ADB lost → unknown with the ADB reason; nothing claimed
     tv.down = SelfAdbProbe.Status.PORT_CLOSED; o = LockWatch.enforce(tv, true, 0);
     check(o.code() == '?' && o.error.equals("SELF_ADB_PORT_CLOSED") && LockWatch.userIds(tv) == null, "ADB closed: " + o.error);
     tv.down = null;
     // Android refuses the per-user command → error, not EXECUTED
     tv.users.put(12, new char[]{'e', 'e'}); tv.refuse = true; o = LockWatch.enforce(tv, true, 0);
-    check(o.error.equals("USER_COMMAND_REFUSED") && o.after == null, "refused: " + o.error);
+    check(o.error.equals("USER_COMMAND_REFUSED") && o.code() == 'M', "refused: " + o.error + " " + o.after);
     tv.refuse = false;
     // unlock: every user open, read back U
     o = LockWatch.enforce(tv, false, 0);
@@ -90,7 +95,7 @@ public final class LockUsersTest {
     check(LockWatch.wanted(0, now, now, 500 + H, 500, true) == 1, "the unlock window ended (wall clock) → locked again, no PMS needed");
     check(LockWatch.wanted(0, now + H, now - 2 * H, 500 + H, 500 + H, true) == 1, "date set BACK by a guest: the monotonic clock of the same boot still ends it");
     check(LockWatch.wanted(0, now + H, now - 48 * H, 500 + H, 500, false) == 1, "date set back more than 24 h (after a reboot): the window claims > 24 h → ended");
-    check(LockWatch.wanted(0, now + H, now, 500 + H, 500 + 2 * H, false) == 0, "another boot: the monotonic end of the old boot is not used");
+    check(LockWatch.wanted(0, now + H, now, 500 + H, 500, false) == 1, "a REBOOT during an unlock ends it (date set back + reboot cannot stretch it)");
     check(LockWatch.wanted(0, 0, now, 0, 500, true) == 1, "an unlock with no end is treated as ended");
     check(LockWatch.wanted(1, 0, now, 0, 0, true) == 1 && LockWatch.wanted(-1, 0, now, 0, 0, true) == -1, "locked stays locked; unknown stays unknown");
     check(LockWatch.unlockUntil(now, 15) == now + 15 * 60_000L, "the PMS's relock time");

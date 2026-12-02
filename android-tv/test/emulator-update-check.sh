@@ -195,7 +195,7 @@ fi
 #   the users (one command) · W4 restore (unlock all, remove the test user). Worst case open window = one watch period.
 HK="$OUT/hostkey2"; HC="$OUT/hostcls2"; mkdir -p "$HK" "$HC"
 if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
-   && javac -nowarn -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/test/HostLockWatchTest.java" 2>"$OUT/w-javac.txt"; then
+   && javac -nowarn --release 8 -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/test/HostLockWatchTest.java" 2>"$OUT/w-javac.txt"; then
   hw() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 120 java -cp "$HC" gr.hotelcorali.tv.HostLockWatchTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|WATCH|UNLOCK)'; adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 5; }
   w1="$(hw watch)"; echo "      W1 $w1" | tee -a "$R"
   ids1="$(echo "$w1" | sed -n 's/.* ids=\([^ ]*\).*/\1/p')"

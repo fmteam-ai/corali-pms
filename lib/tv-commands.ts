@@ -5,7 +5,7 @@ import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
-import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, normalizeSoundPolicy, parseCapabilities, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
@@ -34,7 +34,8 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // Only one command waits per room: a newer one replaces it (a quick double press never runs twice). A reset queues
   // its steps together (supersede only before the first), delivered oldest first, one per check.
   // v206: a scheduled re-lock after a maintenance unlock is never replaced by other commands of the room.
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock'`, [ownerId, roomId, now]);
+  // v207 / 1.26: nor a waiting MENU_LOCK (locking only restores protection — a volume press must not cancel it)
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK'`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(
@@ -328,7 +329,15 @@ async function recordLockWatch(ownerId: string, roomId: number, report: AgentRep
   const lw = report.lockWatch!;
   const parsed = report.menuLock ? parseMenuLockRaw(report.menuLock) : null;
   const lockState = parsed && parsed.users ? menuLockState(report.menuLock) : "UNKNOWN";
-  const sec = lockSecurity({ appVersion: report.version ?? null, lockState, watchAge: lw.age, watchError: lw.error, watchSeenAt: now, now });
+  let sec = lockSecurity({ appVersion: report.version ?? null, lockState, watchAge: lw.age, watchError: lw.error, watchSeenAt: now, now });
+  if (sec.state === "UNLOCKED") {
+    // «unlocked on purpose» only inside the window of an unlock the PMS really executed (its relock minutes, + 2 min);
+    // any other open state (the TV's watch failed, something re-enabled Settings) is an alarm
+    const ok = (await db().query(
+      `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='MENU_UNLOCK' AND status='EXECUTED'
+         AND finished_at >= $3::bigint - (LEAST(COALESCE(value, $4::int), 1440)::bigint * 60000 + 120000) LIMIT 1`, [ownerId, roomId, now, UNLOCK_LOCAL_RELOCK_MIN])).rowCount;
+    if (!ok) sec = { state: "SECURITY_DEGRADED", reason: "UNEXPECTED_UNLOCK" };
+  }
   await upsertLockWatch(ownerId, roomId, now, sec.state, sec.reason, { age: lw.age, error: lw.error });
 }
 async function upsertLockWatch(ownerId: string, roomId: number, now: number, state: string, reason: string, seen: { age: number | null; error: string | null } | null): Promise<void> {
@@ -356,6 +365,7 @@ const DEGRADED_TEXT: Record<string, [string, string]> = {
   WATCH_STALE: ["ο τοπικός έλεγχος της TV δεν έχει τρέξει πρόσφατα", "the TV's own lock check has not run recently"],
   USER_UNLOCKED: ["ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", "an Android user / profile is unlocked"],
   STATE_UNKNOWN: ["η κατάσταση κλειδώματος είναι άγνωστη", "the lock state is unknown"],
+  UNEXPECTED_UNLOCK: ["η TV είναι ξεκλείδωτη χωρίς εντολή ξεκλειδώματος από το PMS", "the TV is unlocked without an unlock from the PMS"],
   USERS_UNREADABLE: ["δεν διαβάζονται οι χρήστες Android (ADB)", "the Android users cannot be read (ADB)"],
 };
 /** One staff notification when a room's TV protection becomes SECURITY DEGRADED. */
@@ -378,14 +388,23 @@ export function maybeSweepSilentLockWatch(ownerId: string, now = Date.now()): vo
  * frequent requests (a TV's check, the PMS TV page) and from the external watchdog's heartbeat (scheduled).
  */
 export async function sweepSilentLockWatch(ownerId: string, now = Date.now()): Promise<number> {
-  const rows = (await db().query(
-    `SELECT w.room_id FROM tv_lock_watch w JOIN tv_screens s ON s.owner_id=w.owner_id AND s.room_id=w.room_id
-      WHERE w.owner_id=$1 AND s.active=1 AND w.seen_at < $2 AND COALESCE(s.screen_interactive,0)=1 AND COALESCE(w.security_state,'') <> 'SECURITY_DEGRADED'`,
+  let n = 0;
+  // (a) silent for 5 min with the screen ON at its last report (a TV asleep in standby is not an alarm); the UPDATE is
+  //     guarded so a report that arrived in between wins, and only the request that changed the row notifies
+  const silent = (await db().query(
+    `SELECT w.room_id FROM tv_lock_watch w JOIN tv_screens s ON s.owner_id=w.owner_id AND s.room_id=w.room_id JOIN rooms r ON r.owner_id=s.owner_id AND r.id=s.room_id
+      WHERE w.owner_id=$1 AND s.active=1 AND r.active=1 AND w.seen_at < $2 AND COALESCE(s.screen_interactive,0)=1 AND COALESCE(w.security_state,'') <> 'SECURITY_DEGRADED'`,
     [ownerId, now - LOCK_WATCH_OFFLINE_MS])).rows;
-  for (const r of rows) {
-    // a silent TV is already silent for 5 min: degraded since it stopped answering, notified now
-    await db().query(`UPDATE tv_lock_watch SET security_state='SECURITY_DEGRADED',degraded_since=seen_at,degraded_reason='TV_OFFLINE',notified_at=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, Number(r.room_id), now]);
-    await notifyDegraded(ownerId, Number(r.room_id), "TV_OFFLINE");
+  for (const r of silent) {
+    const upd = await db().query(
+      `UPDATE tv_lock_watch SET security_state='SECURITY_DEGRADED',degraded_since=seen_at,degraded_reason='TV_OFFLINE',notified_at=$3
+        WHERE owner_id=$1 AND room_id=$2 AND seen_at < $4 AND security_state IS DISTINCT FROM 'SECURITY_DEGRADED'`, [ownerId, Number(r.room_id), now, now - LOCK_WATCH_OFFLINE_MS]);
+    if (upd.rowCount) { await notifyDegraded(ownerId, Number(r.room_id), "TV_OFFLINE"); n++; }
   }
-  return rows.length;
+  // (b) already DEGRADED, never notified, lasting 3 min, and no report since (the TV went silent right after): notify now
+  const pending = (await db().query(
+    `UPDATE tv_lock_watch SET notified_at=$2 WHERE owner_id=$1 AND security_state='SECURITY_DEGRADED' AND notified_at IS NULL AND degraded_since <= $3
+       RETURNING room_id,degraded_reason`, [ownerId, now, now - LOCK_DEGRADED_NOTIFY_MS])).rows;
+  for (const r of pending) { await notifyDegraded(ownerId, Number(r.room_id), String(r.degraded_reason ?? "STATE_UNKNOWN")); n++; }
+  return n;
 }

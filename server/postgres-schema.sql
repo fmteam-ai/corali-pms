@@ -3320,6 +3320,10 @@ CREATE TABLE IF NOT EXISTS tv_lock_watch (
  notified_at BIGINT,
  PRIMARY KEY (owner_id, room_id)
 );
+-- (a test database created before these three columns existed gets them here; idempotent)
+ALTER TABLE tv_lock_watch ADD COLUMN IF NOT EXISTS degraded_since BIGINT;
+ALTER TABLE tv_lock_watch ADD COLUMN IF NOT EXISTS degraded_reason TEXT;
+ALTER TABLE tv_lock_watch ADD COLUMN IF NOT EXISTS notified_at BIGINT;
 CREATE TABLE IF NOT EXISTS tv_device_events (
  id BIGSERIAL PRIMARY KEY,
  owner_id TEXT NOT NULL,

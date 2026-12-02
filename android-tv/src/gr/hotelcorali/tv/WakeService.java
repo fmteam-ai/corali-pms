@@ -647,9 +647,14 @@ public class WakeService extends Service {
     private static long mono() { return android.os.SystemClock.elapsedRealtime(); }
     private int bootCount() { return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1); }
 
+    /** The PMS's lock command may ask «Allow debugging?» (staff are at work); the background watch never does. */
     private LockWatch.Shell shell() {
         final java.io.File dir = getFilesDir();
         return new LockWatch.Shell() { @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(dir, command); } };
+    }
+    private LockWatch.Shell quietShell() {
+        final java.io.File dir = getFilesDir();
+        return new LockWatch.Shell() { @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shellQuiet(dir, command); } };
     }
 
     /** Store the wanted lock (call under LockWatch.class). Unlock: its end on the wall clock and on this boot's monotonic clock. */
@@ -694,17 +699,19 @@ public class WakeService extends Service {
     };
 
     private void watchOnce() {
+        // not paired yet (no room): nothing to keep — a TV being set up by a technician is never locked by itself
+        if (!new Prefs(this).configured()) return;
         synchronized (LockWatch.class) {
             int want = currentWanted();
             if (want != 1) { // unlocked on purpose (inside its window): only read, never lock
-                if (lastFullAt <= 0 || mono() - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(shell(), why), why.toString()); }
+                if (lastFullAt <= 0 || mono() - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(quietShell(), why), why.toString()); }
                 return;
             }
             if (MenuLock.globalInt(this, "hotel_enable") != 0) { watchError = "HOTEL_MODE_ON"; return; }
-            String users = LockWatch.userIds(shell());
+            String users = LockWatch.userIds(quietShell());
             if (users == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
             if (!LockWatch.fullNeeded(users, lastUsers, usersCode, lastFullAt, mono(), MenuLock.lockIs(this, true))) { watchOkAt = mono(); watchError = ""; return; }
-            LockWatch.Outcome o = LockWatch.enforce(shell(), true, 1_500);
+            LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500);
             lastUsers = users;
             noteWatch(o.after, o.error);
             if (o.changed > 0 || !o.error.isEmpty())
@@ -973,6 +980,7 @@ public class WakeService extends Service {
         background.removeCallbacks(powerOn);
         if (lockThread != null) lockThread.removeCallbacks(lockWatch);
         if (lockWorker != null) lockWorker.quit();
+        lockThread = null;
         worker.quit();
         super.onDestroy();
     }

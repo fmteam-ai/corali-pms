@@ -607,9 +607,17 @@ test("1.26 profile security: PROTECTED only with every Android user locked in TH
   await check("s3a0h0p3g0e0uL", 600);
   await ago(3 * 60_000 + 1); await check("s3a0h0p3g0e0uL", 600);
   assert.equal(notes.length, 2, "a stale watch is a new episode");
-  // unlocked on purpose → UNLOCKED (not an alarm)
+  // all users open WITHOUT an unlock from the PMS → an alarm (UNEXPECTED_UNLOCK), never «unlocked on purpose»
+  await check("s1a0h0p1g0e0uU", 5);
+  assert.deepEqual([(await sec()).security_state, (await sec()).degraded_reason], ["SECURITY_DEGRADED", "UNEXPECTED_UNLOCK"]);
+  // inside the window of an unlock the PMS executed (its relock minutes) → UNLOCKED (not an alarm)
+  const t = Date.now();
+  await cur.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,finished_at,value) VALUES($1,$2,'MENU_UNLOCK','manual','EXECUTED',$3,$4,$3,15)`, [o, r.id, t, t + 60_000]);
   await check("s1a0h0p1g0e0uU", 5);
   assert.equal((await sec()).security_state, "UNLOCKED");
+  await cur.query(`UPDATE tv_screen_commands SET finished_at=finished_at-$2 WHERE room_id=$1 AND command='MENU_UNLOCK'`, [r.id, 18 * 60_000]);
+  await check("s1a0h0p1g0e0uU", 5);
+  assert.equal((await sec()).degraded_reason, "UNEXPECTED_UNLOCK", "after its window (15 min + 2) it is unexpected again");
   // the TV goes silent with its screen OFF (standby, Wi-Fi asleep): never an alarm
   await check("s3a0h0p3g0e0uL", 5, null, 27, false);
   await ago(10 * 60_000);
@@ -623,6 +631,19 @@ test("1.26 profile security: PROTECTED only with every Android user locked in TH
   assert.equal(await commands.sweepSilentLockWatch(o), 0, "once");
   assert.equal((await sec()).security_state, "SECURITY_DEGRADED");
   assert.match(notes.at(-1)!.titleEl, /η TV δεν επικοινωνεί/);
+  // DEGRADED, then silent before its 3 min passed: the sweep still notifies once (never lost)
+  await check("s3a0h0p3g0e0uL", 5);
+  await check("s3a0h0p3g0e0uM", 5);
+  const before = notes.length;
+  assert.equal(await commands.sweepSilentLockWatch(o), 0, "not 3 min yet");
+  await ago(3 * 60_000 + 1);
+  assert.equal(await commands.sweepSilentLockWatch(o), 1);
+  assert.equal(notes.length, before + 1); assert.match(notes.at(-1)!.titleEl, /ένας χρήστης \/ προφίλ Android είναι ξεκλείδωτος/);
+  assert.equal(await commands.sweepSilentLockWatch(o), 0, "once");
+  // a waiting MENU_LOCK is never cancelled by a later command of the room (locking only restores protection)
+  const lockCmd = await commands.queueCommand(o, r.id, "MENU_LOCK", "manual", null);
+  await commands.queueCommand(o, r.id, "VOLUME_UP", "manual", null);
+  assert.equal((await cur.query(`SELECT status FROM tv_screen_commands WHERE id=$1`, [lockCmd.id])).rows[0].status, "PENDING");
   // the route reads lw / le strictly (no free text); the watchdog heartbeat runs the sweep
   const route = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
   assert.match(route, /lockWatch: \/\^-\?\\d\{1,7\}\$\/\.test\(q\.get\("lw"\)/);
