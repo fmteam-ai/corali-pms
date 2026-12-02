@@ -314,6 +314,8 @@ export const LOCK_WATCH_STALE_S = 180;
 export const UNLOCK_LOCAL_RELOCK_MIN = 60;
 /** No check from the TV for this long: the protection cannot be confirmed (the TV keeps it locally). */
 export const LOCK_WATCH_OFFLINE_MS = 5 * 60_000;
+/** SECURITY DEGRADED is notified only after it has lasted this long (a restart / one ADB timeout is not an alarm). */
+export const LOCK_DEGRADED_NOTIFY_MS = 3 * 60_000;
 /**
  * The settings protection of a room's TV as the PMS may show it. PROTECTED only when every Android user is locked AND
  * the TV's own watch confirmed it recently; UNLOCKED when it was opened on purpose; NOT_MONITORED for an app without the

@@ -56,15 +56,11 @@ final class LockWatch {
         return all.toString();
     }
 
-    /** The user ids only ("0,10") — the cheap check of every watch run (one ADB command); null if unreadable. */
+    /** The users' fingerprint (id, name, flags of every «UserInfo{…}») — the cheap check of every watch run (one ADB command); null if unreadable. */
     static String userIds(Shell sh) {
         SelfAdbProbe.Result list = sh.run("shell:pm list users");
         if (list.status != SelfAdbProbe.Status.PASS || list.detail == null) return null;
-        List<Integer> users = PrivacyParse.users(list.detail);
-        if (users.isEmpty()) return null;
-        StringBuilder b = new StringBuilder();
-        for (int u : users) { if (b.length() > 0) b.append(','); b.append(u); }
-        return b.toString();
+        return usersFingerprint(list.detail);
     }
 
     /** What has to change for {@code lock} ("user pkg" pairs, Settings first on lock, the Play Store first on unlock). */
@@ -108,10 +104,17 @@ final class LockWatch {
         return new Outcome(before, after, changed, LockUsers.usersCode(after) == (lock ? 'L' : 'U') ? "" : "STATE_NOT_CONFIRMED");
     }
 
-    /** The lock the TV keeps by itself: wanted (1), not wanted (0) or unknown (-1, before the first lock state is known). */
-    static int wanted(int stored, long unlockUntil, long now) {
-        if (stored == 0 && unlockUntil > 0 && now >= unlockUntil) return 1; // the unlock window ended: lock again, PMS or not
-        return stored;
+    /**
+     * The lock the TV keeps by itself: wanted (1), not wanted (0) or unknown (-1, before the first lock state is known).
+     * An unlock window ends by the wall clock, by the monotonic clock of the same boot (a guest who sets the date back
+     * cannot stretch it), or if it claims more than 24 h from now (date moved back further). An unlock with no end
+     * (0) is treated as ended: every unlock of 1.26 has an end.
+     */
+    static int wanted(int stored, long unlockUntil, long now, long elapsedEnd, long elapsedNow, boolean sameBoot) {
+        if (stored != 0) return stored;
+        if (unlockUntil <= 0 || now >= unlockUntil || unlockUntil - now > MAX_UNLOCK_MS) return 1;
+        if (sameBoot && elapsedEnd > 0 && elapsedNow >= elapsedEnd) return 1;
+        return 0;
     }
 
     /** The unlock window the TV keeps (the PMS's relock time, else the default; never longer than 24 h). */
@@ -120,8 +123,21 @@ final class LockWatch {
         return now + Math.min(ms, MAX_UNLOCK_MS);
     }
 
-    /** Should this watch run do the full per-user read (and lock what is open)? */
-    static boolean fullNeeded(String ids, String lastIds, char lastCode, long lastFullAt, long now) {
-        return ids == null || !ids.equals(lastIds) || lastCode != 'L' || now - lastFullAt >= FULL_EVERY_MS;
+    /**
+     * Should this watch run do the full per-user read (and lock what is open)? Times are MONOTONIC (elapsedRealtime);
+     * a user-0 lock that is not in place any more (read without ADB) forces it too. {@code users} is the full
+     * «pm list users» fingerprint (a profile removed and re-created with the same id differs).
+     */
+    static boolean fullNeeded(String users, String lastUsers, char lastCode, long lastFullAt, long now, boolean ownUserLocked) {
+        return users == null || !users.equals(lastUsers) || lastCode != 'L' || !ownUserLocked || lastFullAt <= 0 || now - lastFullAt >= FULL_EVERY_MS || now < lastFullAt;
+    }
+
+    /** The «pm list users» lines that identify the users (id, name, flags) — the watch's cheap fingerprint. */
+    static String usersFingerprint(String pmListUsers) {
+        if (pmListUsers == null) return null;
+        StringBuilder b = new StringBuilder();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("UserInfo\\{[^}]*\\}").matcher(pmListUsers);
+        while (m.find()) { if (b.length() > 0) b.append('|'); b.append(m.group()); }
+        return b.length() == 0 ? null : b.toString();
     }
 }

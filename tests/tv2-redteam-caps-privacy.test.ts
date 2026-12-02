@@ -570,45 +570,62 @@ test("RT-PILOT (v207 owner 2/12) the physical-test exception: only APP_UPDATE, o
   }
 });
 
-test("1.26 profile security: PROTECTED only with every Android user locked AND the TV's own watch recent; SECURITY DEGRADED notified once per change; a silent TV is swept to DEGRADED", async () => {
+test("1.26 profile security: PROTECTED only with every Android user locked in THIS report AND the TV's own watch recent; SECURITY DEGRADED notified once per episode after 3 min; a silent TV with its screen on is swept to DEGRADED, a TV asleep is not", async () => {
   cur = await fresh(); const r = await room(cur.query, "113");
   notes.length = 0;
-  const sec = async () => (await cur.query(`SELECT security_state AS lock_security_state,error AS lock_watch_error FROM tv_lock_watch WHERE room_id=$1`, [r.id])).rows[0] as Row;
-  const check = (menuLock: string, age: number | null, error: string | null = null, version = 27) => commands.agentCheck(o, r.id, { interactive: true, version, admin: true, menuLock, lockWatch: { age, error } });
+  const sec = async () => (await cur.query(`SELECT security_state,error,degraded_reason FROM tv_lock_watch WHERE room_id=$1`, [r.id])).rows[0] as Row;
+  // time passes: move the stored episode start / last report back (no clock tricks)
+  const ago = (ms: number) => cur.query(`UPDATE tv_lock_watch SET degraded_since=degraded_since-$2, seen_at=seen_at-$2 WHERE room_id=$1`, [r.id, ms]);
+  const check = (menuLock: string | null, age: number | null, error: string | null = null, version = 27, interactive = true) =>
+    commands.agentCheck(o, r.id, { interactive, version, admin: true, menuLock, lockWatch: { age, error } });
   // an app without the watch (< 1.26): not monitored, never «protected»
   await check("s3a0h0p3g0e0", 10, null, 26);
-  assert.equal((await sec()).lock_security_state, "NOT_MONITORED");
+  assert.equal((await sec()).security_state, "NOT_MONITORED");
   await check("s3a0h0p3g0e0uL", 30);
-  assert.equal((await sec()).lock_security_state, "PROTECTED");
-  assert.equal(notes.length, 0);
-  // a guest added a profile (user open) → DEGRADED, one notification for the room, with the next step's link
+  assert.equal((await sec()).security_state, "PROTECTED");
+  // a 1.26 report WITHOUT the users code is no lock state (never the older state from the database)
+  await check("s3a0h0p3g0e0", 30);
+  assert.deepEqual([(await sec()).security_state, (await sec()).degraded_reason], ["SECURITY_DEGRADED", "STATE_UNKNOWN"]);
+  await check(null, 30);
+  assert.equal((await sec()).security_state, "SECURITY_DEGRADED", "no lock reading at all → not confirmed");
+  await check("s3a0h0p3g0e0uL", 30);
+  assert.equal((await sec()).security_state, "PROTECTED");
+  assert.equal(notes.length, 0, "short episodes (a restart, one missing reading) do not notify");
+  // a guest added a profile (user open): DEGRADED at once, notified only once it lasted 3 min
   await check("s3a0h0p3g0e0uM", 20);
-  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
+  assert.equal((await sec()).security_state, "SECURITY_DEGRADED");
+  await ago(2 * 60_000); await check("s3a0h0p3g0e0uM", 20);
+  assert.equal(notes.length, 0);
+  await ago(61_000); await check("s3a0h0p3g0e0uM", 20);
   assert.equal(notes.length, 1); assert.match(notes[0].titleEl, /TV 113: SECURITY DEGRADED — ένας χρήστης \/ προφίλ Android είναι ξεκλείδωτος/); assert.equal(notes[0].link, "/pms/tv#tv-rooms");
-  await check("s3a0h0p3g0e0uM", 80);
-  await check("s3a0h0p3g0e0u?", 10, "USERS_UNREADABLE");
-  assert.equal(notes.length, 1, "no repeat while it stays degraded");
-  assert.equal((await sec()).lock_watch_error, "USERS_UNREADABLE");
-  // the TV's watch locked the new profile → PROTECTED again
+  await ago(60_000); await check("s3a0h0p3g0e0u?", 10, "USERS_UNREADABLE");
+  assert.equal(notes.length, 1, "one notification per episode");
+  assert.equal((await sec()).error, "USERS_UNREADABLE");
+  // the TV's own watch locked the new profile → PROTECTED; a new episode notifies again after 3 min
   await check("s3a0h0p3g0e0uL", 5);
-  assert.equal((await sec()).lock_security_state, "PROTECTED");
-  // a stale watch (> 180 s) is not a confirmation
+  assert.equal((await sec()).security_state, "PROTECTED");
   await check("s3a0h0p3g0e0uL", 600);
-  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
-  assert.equal(notes.length, 2);
-  await check("s3a0h0p3g0e0uL", 5);
+  await ago(3 * 60_000 + 1); await check("s3a0h0p3g0e0uL", 600);
+  assert.equal(notes.length, 2, "a stale watch is a new episode");
   // unlocked on purpose → UNLOCKED (not an alarm)
   await check("s1a0h0p1g0e0uU", 5);
-  assert.equal((await sec()).lock_security_state, "UNLOCKED");
-  await check("s3a0h0p3g0e0uL", 5);
-  // the TV goes silent → after 5 min the sweep marks it DEGRADED (TV_OFFLINE) and notifies once
-  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 2 * 60_000), 0, "not yet");
-  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 6 * 60_000), 1);
-  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 7 * 60_000), 0, "once");
-  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
+  assert.equal((await sec()).security_state, "UNLOCKED");
+  // the TV goes silent with its screen OFF (standby, Wi-Fi asleep): never an alarm
+  await check("s3a0h0p3g0e0uL", 5, null, 27, false);
+  await ago(10 * 60_000);
+  assert.equal(await commands.sweepSilentLockWatch(o), 0, "asleep in standby");
+  // silent with its screen ON → after 5 min the sweep marks it DEGRADED (TV_OFFLINE) and notifies once
+  await check("s3a0h0p3g0e0uL", 5, null, 27, true);
+  await ago(2 * 60_000);
+  assert.equal(await commands.sweepSilentLockWatch(o), 0, "not yet");
+  await ago(4 * 60_000);
+  assert.equal(await commands.sweepSilentLockWatch(o), 1);
+  assert.equal(await commands.sweepSilentLockWatch(o), 0, "once");
+  assert.equal((await sec()).security_state, "SECURITY_DEGRADED");
   assert.match(notes.at(-1)!.titleEl, /η TV δεν επικοινωνεί/);
-  // the route reads lw / le strictly (no free text)
+  // the route reads lw / le strictly (no free text); the watchdog heartbeat runs the sweep
   const route = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
   assert.match(route, /lockWatch: \/\^-\?\\d\{1,7\}\$\/\.test\(q\.get\("lw"\)/);
   assert.match(route, /\/\^\[A-Z0-9_\]\{1,40\}\$\/\.test\(q\.get\("le"\)/);
+  assert.match(readFileSync("app/api/monitoring/heartbeat/route.ts", "utf8"), /maybeSweepSilentLockWatch\(process\.env\.PMS_OWNER_ID/);
 });

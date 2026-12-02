@@ -38,7 +38,12 @@ final class Prefs {
     /** 1.26: the Settings lock the TV keeps by itself (1 locked, 0 unlocked, -1 unknown) and the end of an unlock window. */
     int lockWanted() { return p.getInt("lock_wanted", -1); }
     long unlockUntil() { return p.getLong("unlock_until", 0); }
-    void setLockWanted(int wanted, long until) { p.edit().putInt("lock_wanted", wanted).putLong("unlock_until", until).commit(); }
+    /** The unlock window's end on the monotonic clock of the boot it was set in (a changed date cannot stretch it). */
+    long unlockElapsedEnd() { return p.getLong("unlock_elapsed_end", 0); }
+    int unlockBoot() { return p.getInt("unlock_boot", -1); }
+    void setLockWanted(int wanted, long until, long elapsedEnd, int boot) {
+        p.edit().putInt("lock_wanted", wanted).putLong("unlock_until", until).putLong("unlock_elapsed_end", elapsedEnd).putInt("unlock_boot", boot).commit();
+    }
     /** 1.20: an APP_UPDATE that was installing when the app was replaced (reported by the restarted app). */
     long updateId() { return p.getLong("update_id", 0); }
     int updateTarget() { return p.getInt("update_target", 0); }

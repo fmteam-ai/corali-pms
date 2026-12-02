@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { maybeSweepSilentLockWatch } from "@/lib/tv-commands";
 import { deepHealth, heartbeatPayload, signHeartbeat } from "../../../../scripts/health-core.mjs";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +13,8 @@ export async function GET(): Promise<Response> {
   const secret = process.env.MONITORING_SECRET ?? "";
   if (secret.length < 32) return Response.json({ ok: false, error: "MONITORING_NOT_CONFIGURED" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   const service = process.env.APP_ROLE === "booking" ? "corali-booking" : "corali-pms";
+  // v207 / Corali TV 1.26: the external watchdog calls this regularly — the scheduled check for silent TVs
+  if (service === "corali-pms") maybeSweepSilentLockWatch(process.env.PMS_OWNER_ID ?? "hotel-corali");
   const deep = await deepHealth({ pool: db(), owner: process.env.PMS_OWNER_ID ?? "hotel-corali" });
   const body = JSON.stringify(heartbeatPayload(deep, { service, version: "v207" }));
   const at = Date.now();

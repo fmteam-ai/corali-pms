@@ -18,9 +18,11 @@ public class HostLockWatchTest {
     long t0 = System.currentTimeMillis();
     if (a[2].equals("ids")) { System.out.println("IDS " + LockWatch.userIds(sh)); return; }
     if (a[2].equals("unlock")) { LockWatch.Outcome o = LockWatch.enforce(sh, false, 1500); System.out.println("UNLOCK code=" + o.code() + " error=" + o.error + " after=" + o.after); return; }
-    // one run of the TV's own watch, exactly as WakeService.watchOnce (lock wanted)
+    // one run of the TV's own watch with the lock wanted (WakeService.watchOnce without its Android-only parts:
+    // the stored wanted state, Hotel Mode and the user-0 read-back are unit-tested / read by the app itself)
     String ids = LockWatch.userIds(sh);
-    boolean full = LockWatch.fullNeeded(ids, a.length > 3 ? a[3] : null, 'L', t0, t0);
+    if (ids != null) ids = ids.replace(' ', '_');
+    boolean full = LockWatch.fullNeeded(ids, a.length > 3 ? a[3] : null, 'L', 1, 2, true);
     if (!full) { System.out.println("WATCH full=false ids=" + ids + " ms=" + (System.currentTimeMillis() - t0)); return; }
     LockWatch.Outcome o = LockWatch.enforce(sh, true, 1500);
     System.out.println("WATCH full=true ids=" + ids + " code=" + o.code() + " changed=" + o.changed + " error=" + o.error + " before=" + o.before + " after=" + o.after + " ms=" + (System.currentTimeMillis() - t0));

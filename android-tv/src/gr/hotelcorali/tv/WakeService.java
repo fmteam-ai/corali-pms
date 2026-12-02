@@ -137,7 +137,11 @@ public class WakeService extends Service {
             return;
         }
         if ("MENU_LOCK".equals(type) || "MENU_UNLOCK".equals(type)) {
-            menuLock(id, "MENU_LOCK".equals(type), c.optLong("value", 0), pm);
+            final boolean lockIt = "MENU_LOCK".equals(type);
+            final long minutes = c.optLong("value", 0);
+            // 1.26: on the lock watch's own thread — the per-user ADB calls never delay the 20-second check
+            Handler h = lockThread != null ? lockThread : background;
+            h.post(new Runnable() { @Override public void run() { menuLock(id, lockIt, minutes, pm); } });
             return;
         }
         if ("APP_UPDATE".equals(type)) {
@@ -609,15 +613,15 @@ public class WakeService extends Service {
         final String want = lock ? "lock" : "unlock";
         if (MenuLock.globalInt(this, "hotel_enable") != 0) { String b = MenuLock.readFull(this); lockReport(id, false, pm, "HOTEL_MODE_ON", b, "before=" + b); return; }
         // 1.26: every Android user of the TV (the Xiaomi 113 has a Google TV profile, user 10), through the TV's own ADB.
-        // The wanted state is stored FIRST: the TV's own watch keeps it even if the PMS goes offline (unlock: with an end).
-        Prefs prefs = new Prefs(this);
-        long now = System.currentTimeMillis();
+        // The wanted state is stored FIRST, under the same lock as the watch: the TV keeps it even if the PMS goes
+        // offline (an unlock always with an end, wall clock AND monotonic clock).
         LockWatch.Outcome o;
         synchronized (LockWatch.class) {
-            prefs.setLockWanted(lock ? 1 : 0, lock ? 0 : LockWatch.unlockUntil(now, unlockMinutes));
+            if (lock) setWanted(1, 0);
+            else setWanted(0, LockWatch.unlockUntil(System.currentTimeMillis(), unlockMinutes) - System.currentTimeMillis());
             o = LockWatch.enforce(shell(), lock, 1_500);
+            noteWatch(o.after, o.error);
         }
-        noteWatch(o.after, o.error, now);
         final String before = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.before);
         String after = MenuLock.readFull(this) + "u" + LockUsers.usersCode(o.after);
         String detail = (o.changed == 0 && o.error.isEmpty() ? "already " + (lock ? "locked" : "unlocked") + " · " : "")
@@ -631,30 +635,55 @@ public class WakeService extends Service {
 
     // ---- 1.26: the TV's own lock watch (also with the PMS offline) ----
 
-    /** The last per-user state the app read: code L / U / M / ?, when the last watch run succeeded, its last error. */
+    /** The last per-user state the app read: code L / U / M / ?, when the last watch run succeeded (monotonic), its last error. */
     private volatile char usersCode = '?';
     private volatile long watchOkAt = 0;
     private volatile String watchError = "";
-    private volatile String lastIds = null;
+    private volatile String lastUsers = null;
     private volatile long lastFullAt = 0;
     private HandlerThread lockWorker;
     private Handler lockThread;
+
+    private static long mono() { return android.os.SystemClock.elapsedRealtime(); }
+    private int bootCount() { return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1); }
 
     private LockWatch.Shell shell() {
         final java.io.File dir = getFilesDir();
         return new LockWatch.Shell() { @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(dir, command); } };
     }
 
-    private void noteWatch(String users, String error, long now) {
+    /** Store the wanted lock (call under LockWatch.class). Unlock: its end on the wall clock and on this boot's monotonic clock. */
+    private void setWanted(int wanted, long unlockMs) {
+        new Prefs(this).setLockWanted(wanted, wanted == 0 ? System.currentTimeMillis() + unlockMs : 0, wanted == 0 ? mono() + unlockMs : 0, bootCount());
+    }
+
+    /** The wanted lock now (call under LockWatch.class); unknown at the first start of 1.26 is decided from the TV itself. */
+    private int currentWanted() {
+        Prefs prefs = new Prefs(this);
+        int stored = prefs.lockWanted();
+        if (stored == -1) {
+            // first start of 1.26: locked if the TV's own user is locked now (as the PMS left it); otherwise an unlock
+            // WITH an end (1 h) — never an unlock that lasts for ever
+            boolean locked = MenuLock.lockIs(this, true);
+            setWanted(locked ? 1 : 0, LockWatch.DEFAULT_UNLOCK_MS);
+            BootLog.add(this, "lock watch: wanted state from the TV itself: " + (locked ? "locked" : "unlocked for at most 1 h"));
+            stored = locked ? 1 : 0;
+        }
+        int want = LockWatch.wanted(stored, prefs.unlockUntil(), System.currentTimeMillis(), prefs.unlockElapsedEnd(), mono(), prefs.unlockBoot() == bootCount());
+        if (want != stored) { setWanted(want, 0); BootLog.add(this, "lock watch: unlock window ended — locking again (no PMS needed)"); }
+        return want;
+    }
+
+    private void noteWatch(String users, String error) {
         usersCode = LockUsers.usersCode(users);
         watchError = error == null ? "" : error;
-        if (watchError.isEmpty() && users != null) { watchOkAt = now; lastFullAt = now; }
+        if (watchError.isEmpty() && users != null) { watchOkAt = mono(); lastFullAt = mono(); }
     }
 
     /**
-     * Every {@link LockWatch#WATCH_MS}: if the lock is wanted, list the users (one ADB command); when the list changed, a
-     * user was not locked at the last check, or every 30 min: read every user and lock what is open, then check again.
-     * An unlock window that has ended (the PMS's relock time, or 1 h) locks again by itself — PMS online or not.
+     * Every {@link LockWatch#WATCH_MS}: if the lock is wanted, list the users (one ADB command); when the list changed,
+     * a user was not locked at the last check, the TV's own user is not locked, or every 30 min: read every user and lock
+     * what is open, then check again. An unlock window that has ended locks again by itself — PMS online or not.
      */
     private final Runnable lockWatch = new Runnable() {
         @Override
@@ -665,35 +694,22 @@ public class WakeService extends Service {
     };
 
     private void watchOnce() {
-        Prefs prefs = new Prefs(this);
-        long now = System.currentTimeMillis();
-        int stored = prefs.lockWanted();
-        if (stored == -1) {
-            // unknown (first start of 1.26): «wanted locked» if the TV's own user is locked now (as the PMS left it)
-            stored = MenuLock.lockIs(this, true) ? 1 : 0;
-            prefs.setLockWanted(stored, 0);
-            BootLog.add(this, "lock watch: wanted state from the TV itself: " + (stored == 1 ? "locked" : "unlocked"));
-        }
-        int want = LockWatch.wanted(stored, prefs.unlockUntil(), now);
-        if (want != stored) { prefs.setLockWanted(want, 0); BootLog.add(this, "lock watch: unlock window ended — locking again (no PMS needed)"); }
-        if (want != 1) { // unlocked on purpose (inside its window): only read, never lock
-            if (now - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(shell(), why), why.toString(), now); }
-            return;
-        }
-        if (MenuLock.globalInt(this, "hotel_enable") != 0) { watchError = "HOTEL_MODE_ON"; return; }
-        String ids = LockWatch.userIds(shell());
-        if (ids == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
-        if (!LockWatch.fullNeeded(ids, lastIds, usersCode, lastFullAt, now)) { watchOkAt = now; watchError = ""; return; }
-        LockWatch.Outcome o;
         synchronized (LockWatch.class) {
-            // a PMS unlock may have arrived since the check above: never lock over it
-            if (LockWatch.wanted(new Prefs(this).lockWanted(), new Prefs(this).unlockUntil(), System.currentTimeMillis()) != 1) return;
-            o = LockWatch.enforce(shell(), true, 1_500);
+            int want = currentWanted();
+            if (want != 1) { // unlocked on purpose (inside its window): only read, never lock
+                if (lastFullAt <= 0 || mono() - lastFullAt >= LockWatch.FULL_EVERY_MS) { StringBuilder why = new StringBuilder(); noteWatch(LockWatch.readUsers(shell(), why), why.toString()); }
+                return;
+            }
+            if (MenuLock.globalInt(this, "hotel_enable") != 0) { watchError = "HOTEL_MODE_ON"; return; }
+            String users = LockWatch.userIds(shell());
+            if (users == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
+            if (!LockWatch.fullNeeded(users, lastUsers, usersCode, lastFullAt, mono(), MenuLock.lockIs(this, true))) { watchOkAt = mono(); watchError = ""; return; }
+            LockWatch.Outcome o = LockWatch.enforce(shell(), true, 1_500);
+            lastUsers = users;
+            noteWatch(o.after, o.error);
+            if (o.changed > 0 || !o.error.isEmpty())
+                BootLog.add(this, "lock watch: users " + o.before + " → " + o.after + " changed=" + o.changed + (o.error.isEmpty() ? "" : " error=" + o.error));
         }
-        lastIds = ids;
-        noteWatch(o.after, o.error, now);
-        if (o.changed > 0 || !o.error.isEmpty())
-            BootLog.add(this, "lock watch: users " + o.before + " → " + o.after + " changed=" + o.changed + (o.error.isEmpty() ? "" : " error=" + o.error));
     }
 
     private void lockReport(long id, boolean ok, PowerManager pm, String error, String raw, String detail) {
@@ -850,7 +866,7 @@ public class WakeService extends Service {
         state += "&lk=" + MenuLock.read(this) + "&mk=" + MenuLock.flags(this);
         // 1.26: the lock of EVERY Android user as the TV's own watch last read it, how long ago (s) the watch last
         // succeeded, and its last error — the PMS shows SECURITY DEGRADED when it cannot be confirmed
-        state += "&lu=" + usersCode + "&lw=" + (watchOkAt > 0 ? Math.min(999_999L, (System.currentTimeMillis() - watchOkAt) / 1000) : -1);
+        state += "&lu=" + usersCode + "&lw=" + (watchOkAt > 0 ? Math.min(999_999L, (mono() - watchOkAt) / 1000) : -1);
         if (!watchError.isEmpty()) state += "&le=" + Uri.encode(watchError.length() > 40 ? watchError.substring(0, 40) : watchError);
         state += NetworkStandbyManager.get(this).query();
         long bl = PrivacyAgent.baselineAt(this);
@@ -930,7 +946,7 @@ public class WakeService extends Service {
         lockWorker = new HandlerThread("corali-lockwatch");
         lockWorker.start();
         lockThread = new Handler(lockWorker.getLooper());
-        lockThread.postDelayed(lockWatch, 30_000);
+        lockThread.postDelayed(lockWatch, 3_000); // before the first report (10 s): no false «not confirmed» at start
         // 1.20: report an update that restarted the app (after the network is up).
         background.postDelayed(new Runnable() { @Override public void run() { updateResult(); } }, 5_000);
     }

@@ -3315,6 +3315,9 @@ CREATE TABLE IF NOT EXISTS tv_lock_watch (
  error TEXT,
  seen_at BIGINT NOT NULL,
  security_state TEXT,
+ degraded_since BIGINT,
+ degraded_reason TEXT,
+ notified_at BIGINT,
  PRIMARY KEY (owner_id, room_id)
 );
 CREATE TABLE IF NOT EXISTS tv_device_events (

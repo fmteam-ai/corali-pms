@@ -57,11 +57,14 @@ public final class LockUsersTest {
     String ids = LockWatch.userIds(tv);
     tv.users.put(11, new char[]{'e', 'x'});
     String ids2 = LockWatch.userIds(tv);
-    check("0,10".equals(ids) && "0,10,11".equals(ids2), "ids " + ids + " → " + ids2);
-    check(LockWatch.fullNeeded(ids2, ids, 'L', 1_000, 2_000), "new user → full check at once");
-    check(!LockWatch.fullNeeded(ids, ids, 'L', 1_000, 2_000), "same users, locked, recent → only the cheap check");
-    check(LockWatch.fullNeeded(ids, ids, 'M', 1_000, 2_000), "not all locked last time → full check");
-    check(LockWatch.fullNeeded(ids, ids, 'L', 0, LockWatch.FULL_EVERY_MS), "every 30 min → full check");
+    check(ids != null && ids.contains("UserInfo{10:") && !ids.contains("{11:") && ids2.contains("UserInfo{11:"), "fingerprint " + ids + " → " + ids2);
+    check(LockWatch.fullNeeded(ids2, ids, 'L', 1_000, 2_000, true), "new user → full check at once");
+    check(!LockWatch.fullNeeded(ids, ids, 'L', 1_000, 2_000, true), "same users, locked, recent → only the cheap check");
+    check(LockWatch.fullNeeded(ids, ids, 'M', 1_000, 2_000, true), "not all locked last time → full check");
+    check(LockWatch.fullNeeded(ids, ids, 'L', 1_000, 2_000, false), "the TV's own user not locked (read without ADB) → full check");
+    check(LockWatch.fullNeeded(ids, ids, 'L', 1_000, 1_000 + LockWatch.FULL_EVERY_MS, true), "every 30 min → full check");
+    check(LockWatch.fullNeeded(ids, ids, 'L', 0, 2_000, true) && LockWatch.fullNeeded(ids, ids, 'L', 5_000, 2_000, true), "never read / clock went back → full check");
+    check(!LockWatch.usersFingerprint("Users:\n\tUserInfo{11:a:1010}\n").equals(LockWatch.usersFingerprint("Users:\n\tUserInfo{11:b:1010}\n")), "a profile re-created with the same id is a change");
     o = LockWatch.enforce(tv, true, 0);
     check(o.code() == 'L' && o.changed == 1 && "0:sdpd,10:sdpd,11:sdpx".equals(o.after), "new profile locked (no Play Store there): " + o.after);
     // the longest a new profile stays open: one watch period (+ the run itself)
@@ -81,12 +84,15 @@ public final class LockUsersTest {
     // unlock: every user open, read back U
     o = LockWatch.enforce(tv, false, 0);
     check(o.error.isEmpty() && o.code() == 'U', "unlock all users: " + o.after);
-    // the wanted state the TV keeps by itself
-    long now = 10_000_000L;
-    check(LockWatch.wanted(0, now + 1, now) == 0, "inside the unlock window: stays unlocked");
-    check(LockWatch.wanted(0, now, now) == 1, "the unlock window ended → locked again (no PMS needed)");
-    check(LockWatch.wanted(1, 0, now) == 1 && LockWatch.wanted(-1, 0, now) == -1, "locked stays locked; unknown stays unknown");
-    check(LockWatch.wanted(0, 0, now) == 0, "an unlock without an end (not from 1.26) is not changed here");
+    // the wanted state the TV keeps by itself (wall clock, monotonic clock of the same boot, 24 h ceiling)
+    long now = 10_000_000_000L, H = 3_600_000L;
+    check(LockWatch.wanted(0, now + H, now, 500 + H, 500, true) == 0, "inside the unlock window: stays unlocked");
+    check(LockWatch.wanted(0, now, now, 500 + H, 500, true) == 1, "the unlock window ended (wall clock) → locked again, no PMS needed");
+    check(LockWatch.wanted(0, now + H, now - 2 * H, 500 + H, 500 + H, true) == 1, "date set BACK by a guest: the monotonic clock of the same boot still ends it");
+    check(LockWatch.wanted(0, now + H, now - 48 * H, 500 + H, 500, false) == 1, "date set back more than 24 h (after a reboot): the window claims > 24 h → ended");
+    check(LockWatch.wanted(0, now + H, now, 500 + H, 500 + 2 * H, false) == 0, "another boot: the monotonic end of the old boot is not used");
+    check(LockWatch.wanted(0, 0, now, 0, 500, true) == 1, "an unlock with no end is treated as ended");
+    check(LockWatch.wanted(1, 0, now, 0, 0, true) == 1 && LockWatch.wanted(-1, 0, now, 0, 0, true) == -1, "locked stays locked; unknown stays unknown");
     check(LockWatch.unlockUntil(now, 15) == now + 15 * 60_000L, "the PMS's relock time");
     check(LockWatch.unlockUntil(now, 0) == now + LockWatch.DEFAULT_UNLOCK_MS, "no relock time → 1 h");
     check(LockWatch.unlockUntil(now, 100_000) == now + LockWatch.MAX_UNLOCK_MS, "never more than 24 h");
