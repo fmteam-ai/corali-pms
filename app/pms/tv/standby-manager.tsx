@@ -44,7 +44,7 @@ function duration(seconds: number): string {
   return r ? `${h}ω ${r}′` : `${h}ω`;
 }
 
-export function StandbyManager({ lang, canAdmin, canDiag }: { lang: string; canAdmin: boolean; canDiag: boolean }) {
+export function StandbyManager({ lang, canAdmin, canDiag, room }: { lang: string; canAdmin: boolean; canDiag: boolean; /** room screen: only this room, no outer card */ room?: number }) {
   const tx = (k: string) => T[k] ?? k;
   const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,12 +77,13 @@ export function StandbyManager({ lang, canAdmin, canDiag }: { lang: string; canA
   const evLine = (e: Ev) => <small title={at(e.at)}>{short(e.at)} · {e.kind === "GAP" ? <span className="debit">{T.gap} {duration(e.detail.seconds ?? 0)}</span> : e.detail.on ? T.screenOn : T.screenOff}</small>;
   const flag = (v: boolean | null | undefined) => (v === true ? T.yes : v === false ? T.no : T.unk);
 
-  return (
-    <Fold card title={T.title}>
+  const rooms = room === undefined ? data.rooms : data.rooms.filter((r) => r.room_id === room);
+  const tests = room === undefined ? data.tests : data.tests.filter((t) => t.room_id === room);
+  const body = (<>
       <small>{T.help}</small>
       <div className="tableWrap"><table>
         <thead><tr><th>{T.room}</th><th>{T.state}</th><th>{T.standby}</th><th>{T.settings}</th><th>{T.events}</th></tr></thead>
-        <tbody>{data.rooms.map((r) => {
+        <tbody>{rooms.map((r) => {
           const old = r.app_version === null || r.app_version < data.standbyApp;
           const agent = r.method === "android_agent";
           return (
@@ -116,10 +117,10 @@ export function StandbyManager({ lang, canAdmin, canDiag }: { lang: string; canA
         })}</tbody>
       </table></div>
 
-      {data.tests.length > 0 && <Fold title={T.tests} count={data.tests.length}>
+      {tests.length > 0 && <Fold title={T.tests} count={tests.length}>
         <div className="tableWrap"><table>
           <thead><tr><th>{T.room}</th><th>{T.test}</th><th>{T.state}</th></tr></thead>
-          <tbody>{data.tests.map((t) => (
+          <tbody>{tests.map((t) => (
             <tr key={t.id}>
               <td><b>{data.rooms.find((r) => r.room_id === t.room_id)?.room_code ?? t.room_id}</b></td>
               <td><small>{at(t.started_at)} · {duration(t.minutes * 60)}</small></td>
@@ -131,6 +132,6 @@ export function StandbyManager({ lang, canAdmin, canDiag }: { lang: string; canA
         </table></div>
       </Fold>}
       {msg && <p className="notice" role="status">{msg}</p>}
-    </Fold>
-  );
+  </>);
+  return room === undefined ? <Fold card title={T.title}>{body}</Fold> : body;
 }

@@ -10,6 +10,7 @@ import { TvManager } from "./tv-manager";
 import { SoundManager } from "./sound-manager";
 import { TvDevicesManager } from "./tv-devices-manager";
 import { PrivacyManager } from "./privacy-manager";
+import { StandbyManager } from "./standby-manager";
 import { TvIr } from "./tv-ir";
 
 /** What the page gives so that each room's own TV screen holds every per-room Corali TV system (owner 2/12/2026). */
@@ -19,6 +20,7 @@ export type RoomEmbed = {
   devices: { canAdmin: boolean; isOwner: boolean };
   privacy: { lang: string; canAdmin: boolean; canReview: boolean } | null;
   ir: { lang: ComponentProps<typeof TvIr>["lang"]; canSetup: boolean; canSwitch: boolean } | null;
+  standby: { lang: string; canAdmin: boolean; canDiag: boolean };
 };
 
 type Cap = { name: string; state: string; mechanism: string | null; reported?: string[]; reason?: string };
@@ -286,6 +288,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {isOwner && d && fm === "mediatek_factory" && btn("factory_menu", "🧩", "Design Menu", true, () => { if (window.confirm(`Άνοιγμα Design Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "design" }, "tv"); })}</>,
                     embed ? <>
                       <details className="rtvSub" onToggle={(e) => { const o = e.currentTarget.open; setSubs((x) => ({ ...x, [`tv${s.room_id}`]: o })); }}><summary>Σύνδεση και ρυθμίσεις της TV <small>σύνδεσμος · Wi-Fi · εφαρμογή</small></summary>{subs[`tv${s.room_id}`] && <TvManager {...embed.tv} room={s.room_id} />}</details>
+                      <details className="rtvSub" onToggle={(e) => { const o = e.currentTarget.open; setSubs((x) => ({ ...x, [`sb${s.room_id}`]: o })); }}><summary>Ρεύμα & δίκτυο σε αναμονή <small>δοκιμή σβήσιμο → άναμμα · διάγνωση · συμβάντα</small></summary>{subs[`sb${s.room_id}`] && <StandbyManager {...embed.standby} room={s.room_id} />}</details>
                       {embed.ir && <TvIr {...embed.ir} rooms={[{ id: s.room_id, code: s.room_code }]} bare />}
                       <details className="rtvSub" onToggle={(e) => { const o = e.currentTarget.open; setSubs((x) => ({ ...x, [`dev${s.room_id}`]: o })); }}><summary>Συσκευή <small>μοντέλο · λειτουργίες · αποδεικτικά · αλλαγή δωματίου</small></summary>{subs[`dev${s.room_id}`] && <TvDevicesManager {...embed.devices} roomCode={s.room_code} />}</details>
                     </> : null, undefined, "tv")}
