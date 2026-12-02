@@ -1,0 +1,37 @@
+# Corali TV 1.26 — ημερολόγιο φυσικής δοκιμής (Xiaomi 113)
+
+Εγκρίσεις κατόχου **Ε1–Ε4: 2/12/2026**. Σειρά βημάτων: [V207-TV-126-PRE-INSTALL.md](V207-TV-126-PRE-INSTALL.md) §9.
+
+## Βήμα 0 — Ταυτότητα build: **PASS**
+
+| Στοιχείο | Τιμή |
+|---|---|
+| Source | `d3e3f19` (κώδικας TV)· υπογράφηκε από το `bf08edd` |
+| Υπογραφή | run 46933158068, έγκριση environment `corali-tv-signing` από τον κάτοχο |
+| Έκδοση | `versionCode='27' versionName='1.26'` (aapt) |
+| Πιστοποιητικό | `CN=Corali TV, O=Hotel Corali, C=GR`, SHA-256 `cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81` (v2 + v3) |
+| APK SHA-256 | `4aba41db2730993e0047efcede41cf222812f43a6fd1a08297c32bc0089d045e` (127 632 bytes) |
+
+Το SHA-256 είναι ίδιο σε τρία σημεία:
+- το `.sha256` του job υπογραφής·
+- τη μεταφορά, run 46933662276 (`corali-tv-1.26.apk: OK`)·
+- το `public/downloads/corali-tv-1.26-pilot.apk` (commit 54eb476).
+
+## Βήμα 1 — Baseline (μόνο ανάγνωση), 2/12/2026: **PASS**
+
+Η εντολή εκτελέστηκε από τον υπολογιστή του κατόχου. Είναι μόνο ανάγνωση και θα ξανατρέξει ίδια μετά από κάθε βήμα:
+```
+.\adb -s 192.168.10.24:5555 shell "pm list users; echo ==0; pm list packages -d --user 0; echo ==10; pm list packages -d --user 10; echo ==R; dumpsys user | grep no_; echo ==O; dumpsys device_policy | grep -i owner; echo ==A; dumpsys account | grep -c Account.{; echo ==V; dumpsys package gr.hotelcorali.tv | grep versionName"
+```
+
+| Στοιχείο | Μέτρηση | Αναμενόμενο | |
+|---|---|---|---|
+| Χρήστες | `0:Κάτοχος:4c13` (running), `10:new_user:1010` | 0 και 10 | ✓ |
+| Απενεργοποιημένα, χρήστης 0 | `com.android.tv.settings`, `com.android.vending`, `com.mediatek.dtv.tvinput.isdbtuner`, `com.mediatek.dtv.tvinput.atsctuner`, `com.iwedia.tvinput` | Ρυθμίσεις / Play Store κλειδωμένα (1.25) + 3 tuner του κατασκευαστή | ✓ |
+| Απενεργοποιημένα, χρήστης 10 | μόνο `com.xiaomi.floatingframe` | μόνο floatingframe (Ρυθμίσεις / Play Store **ανοιχτά**) | ✓ |
+| Περιορισμοί χρηστών | `no_safe_boot`, `no_sms`, `no_install_unknown_sources`, `no_config_wifi`, `no_config_credentials`, `no_outgoing_calls`, `no_wallpaper` (προεπιλογές του συστήματος) — **κανένα `no_add_user`** | κανένα `no_add_user` | ✓ |
+| Device Owner | `Device Owner Type: -1` (κανένας) | κανένας | ✓ |
+| Λογαριασμοί | 1 | — (καταγραφή) | ✓ |
+| Έκδοση εφαρμογής | `versionName=1.25` | 1.25 | ✓ |
+
+**Επιτρεπόμενη αλλαγή μετά το F1:** μόνο στο `==10` εμφανίζονται επιπλέον `com.android.tv.settings` και `com.android.vending`, και η έκδοση γίνεται 1.26. Οτιδήποτε άλλο σημαίνει STOP.
