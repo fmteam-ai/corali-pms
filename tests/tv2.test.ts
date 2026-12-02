@@ -424,3 +424,28 @@ test("app_update 1.24: the streamed install (self_adb_stream) is a NEW mechanism
   assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [streamPass] }).app_update.state, "SUPPORTED_VERIFIED", "verified only by its own evidence, per firmware, two people");
   assert.equal(effectiveCapabilities({ device, profileMatched: true, evidence: [{ ...streamPass, approved_by: null, approved_at: null }] }).app_update.state === "SUPPORTED_VERIFIED", false, "one person is not enough");
 });
+
+test("owner decision 2/12/2026: the central administrator may approve their OWN evidence only after a verified step-up — stored as owner_verified; admins and unverified owners still need a second person", async () => {
+  const db = await fresh(); await tv2.ensureDefaultProfiles(db.c, o);
+  const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
+  const dev = { caps: { ...CAPS, app_update: { mechanisms: ["self_adb_stream"], permission: true } }, buildFingerprint: INFO.buildFingerprint };
+  const ev = async () => (await db.query(`SELECT * FROM tv_capability_evidence WHERE profile_id=$1`, [pid])).rows;
+  const id = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "app_update", mechanism: "self_adb_stream", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "physical_test", by: "1" }) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "owner" })).error, "SECOND_ADMIN_REQUIRED", "owner without verification");
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "admin", ownerVerified: true })).error, "SECOND_ADMIN_REQUIRED", "an admin cannot use the owner path");
+  assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED");
+  const r = await tv2.approveEvidence(db.c, { owner: o, id, by: "1", role: "owner", ownerVerified: true }) as unknown as { ok: boolean; mode: string };
+  assert.deepEqual([r.ok, r.mode], [true, "owner_verified"]);
+  assert.equal((await db.query(`SELECT approval_mode FROM tv_capability_evidence WHERE id=$1`, [id])).rows[0].approval_mode, "owner_verified");
+  assert.equal(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).app_update.state, "SUPPORTED_VERIFIED", "verified only for this model + firmware + mechanism");
+  // a self-approved row written straight into the database (no owner_verified mode) still verifies nothing
+  const id2 = Number((await tv2.recordEvidence(db.c, { owner: o, profileId: pid, capability: "volume_control", mechanism: "audiomanager", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "t", by: "1" }) as unknown as { id: number }).id);
+  await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [id2]);
+  assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).volume_control.state, "SUPPORTED_VERIFIED");
+  // the route: every action of the owner is verified (password + 2FA) and logged
+  const route = readFileSync("app/api/pms/tv-profiles/route.ts", "utf8");
+  assert.match(route, /if \(u\.role === "owner"\) \{\s*const why = await verifyStepUp\(owner, u\.id, `tv_profiles\.\$\{x\.action\}`, x\.stepUp\);\s*if \(why\) return/);
+  assert.match(route, /tv\.evidence\.owner_self_approved/);
+  const step = readFileSync("lib/step-up.ts", "utf8");
+  assert.match(step, /security\.step_up_failed/); assert.match(step, /STEP_UP_LOCKED/); assert.match(step, /totp_confirmed_at/);
+});

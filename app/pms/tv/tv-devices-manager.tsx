@@ -14,7 +14,7 @@ type Device = {
   events: { kind: string; at: number; who: string | null; detail: string }[];
   firmwareChange: { from: string; to: string; at: number } | null;
 };
-type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null };
+type Evidence = { id: number; capability: string; mechanism: string; firmware: string; result: string; method: string; at: number; by: string; byId: string; approvedAt: number | null; approvedBy: string | null; approvalMode?: string };
 type Profile = { id: number; label: string; match: string; evidence: Evidence[] };
 type Data = { window: { expiresAt: number; maxDevices: number; registered: number } | null; screens: { screenId: number; room: string; hasTv: boolean; tvKind: string | null }[]; devices: Device[]; profiles: Profile[]; capabilities: { name: string; mechanisms: string[] }[] };
 
@@ -28,7 +28,11 @@ const T = {
   fwChanged: "⚠ Η TV άλλαξε firmware στις {t} (πιθανότατα αυτόματη ενημέρωση): {a} → {b}. Όλες οι επαληθευμένες δυνατότητες απενεργοποιήθηκαν μέχρι νέο έλεγχο/απόδειξη για το νέο firmware.", fwAck: "Ελέγχθηκε",
   installed: "Εγκατεστημένες TV", move: "Αλλαγή δωματίου", replace: "Αντικατάσταση", disconnect: "Αποσύνδεση", disconnectQ: "Η TV {d} αποσυνδέεται οριστικά: χάνει αμέσως κάθε πρόσβαση στο δωμάτιο {r}. Συνέχεια;",
   seen: "τελευταία επαφή", attestation: "Πιστοποίηση υλικού", caps: "Δυνατότητες", history: "Ιστορικό", profiles: "Προφίλ μοντέλων (αποδεικτικά ανά firmware)",
-  record: "Καταγραφή αποτελέσματος δοκιμής", approve: "Έγκριση (δεύτερος admin)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
+  record: "Καταγραφή αποτελέσματος δοκιμής", approve: "Έγκριση (δεύτερος admin ή κεντρικός διαχειριστής με επαλήθευση)",
+  stepUp: "Επαλήθευση κεντρικού διαχειριστή (ζητείται σε κάθε ενέργεια εδώ και καταγράφεται)", stepPw: "Κωδικός σύνδεσης", stepCode: "Κωδικός 2FA (αν έχετε)",
+  ownerVerified: "κεντρικός διαχειριστής με επαλήθευση",
+  e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης για επαλήθευση", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA", e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA",
+  e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά", e_SECOND_ADMIN_REQUIRED: "Χρειάζεται δεύτερος διαχειριστής (ή ο κεντρικός διαχειριστής με επαλήθευση)", revokeCap: "Ανάκληση", firmware: "Firmware (build fingerprint)", method: "Μέθοδος / τι δοκιμάστηκε", result: "Αποτέλεσμα",
   failed: "Δεν έγινε", unknownModel: "άγνωστο μοντέλο — ασφαλείς προεπιλογές",
   s_SUPPORTED_VERIFIED: "✓ Επαληθευμένη", s_SUPPORTED_UNVERIFIED: "Ανεπιβεβαίωτη", s_UNSUPPORTED: "Δεν υποστηρίζεται", s_NEEDS_STAFF: "Χειροκίνητα (προσωπικό)",
   a_HARDWARE_VERIFIED: "✓ υλικό (Google)", a_SOFTWARE: "λογισμικό", a_NONE: "δεν παρέχεται", a_INVALID: "⚠ άκυρη",
@@ -46,13 +50,16 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
   const [msg, setMsg] = useState("");
   const [room, setRoom] = useState<Record<string, number>>({});
   const [win, setWin] = useState({ minutes: 30, maxDevices: 2 });
+  // v207: the central administrator's verification — sent with ONE profile / evidence action and then cleared
+  const [step, setStep] = useState({ password: "", code: "" });
+  const postProfile = async (url: string, body: unknown) => { const d = await post(url, { ...(body as object), stepUp: step.password ? step : undefined }); setStep({ password: "", code: "" }); return d; };
   const load = useCallback(async () => { try { const d = await (await fetch("/api/pms/tv-devices", { cache: "no-store" })).json(); if (d.ok) setData(d); } catch { /* next tick */ } }, []);
   useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 5000); return () => window.clearInterval(id); }, [load]);
   async function post(url: string, body: unknown) {
     setBusy(true); setMsg("");
     try {
       const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
-      if (d.ok) setData(d); else setMsg(`${T.failed}${d.error ? ` (${d.error})` : ""}`);
+      if (d.ok) setData(d); else setMsg(T[`e_${d.error}`] ?? `${T.failed}${d.error ? ` (${d.error})` : ""}`);
       return d;
     } finally { setBusy(false); }
   }
@@ -126,7 +133,10 @@ export function TvDevicesManager({ canAdmin }: { canAdmin: boolean }) {
       ))}
 
       <Fold title={T.profiles} count={data.profiles.length}>
-        {data.profiles.map((p) => <ProfileBox key={p.id} p={p} caps={data.capabilities} canAdmin={canAdmin} busy={busy} post={post} capLabel={capLabel} />)}
+        {canAdmin && <p className="inline"><small>{T.stepUp}</small>{" "}
+          <input type="password" autoComplete="current-password" placeholder={T.stepPw} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />{" "}
+          <input inputMode="numeric" autoComplete="one-time-code" placeholder={T.stepCode} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} /></p>}
+        {data.profiles.map((p) => <ProfileBox key={p.id} p={p} caps={data.capabilities} canAdmin={canAdmin} busy={busy} post={postProfile} capLabel={capLabel} />)}
       </Fold>
     </Fold>
   );
@@ -141,7 +151,7 @@ function ProfileBox({ p, caps, canAdmin, busy, post, capLabel }: { p: Profile; c
       {p.evidence.length === 0 ? <p className="muted"><small>Καμία απόδειξη — όλες οι δυνατότητες ανενεργές.</small></p> : (
         <div className="tableWrap"><table><tbody>{p.evidence.map((e) => (
           <tr key={e.id}><td>{capLabel(e.capability)} · {e.mechanism}</td><td><small>{e.firmware}</small></td><td className={e.result === "PASS" ? "credit" : "debit"}>{e.result}</td>
-            <td><small>{e.method} · {e.by} · {at(e.at)}{e.approvedAt ? ` · ✓ ${e.approvedBy ?? ""} ${at(e.approvedAt)}` : ""}</small>
+            <td><small>{e.method} · {e.by} · {at(e.at)}{e.approvedAt ? ` · ✓ ${e.approvedBy ?? ""} ${at(e.approvedAt)}${e.approvalMode === "owner_verified" ? ` (${T.ownerVerified})` : ""}` : ""}</small>
               {canAdmin && e.result === "PASS" && !e.approvedAt && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "approve_evidence", id: e.id })}>{T.approve}</button></>}
               {canAdmin && e.result === "PASS" && e.approvedAt && caps.some((c) => c.name === e.capability && c.mechanisms.includes(e.mechanism)) && <>{" "}<button type="button" className="secondaryButton" disabled={busy} onClick={() => void post("/api/pms/tv-profiles", { action: "revoke_capability", profileId: p.id, capability: e.capability, mechanism: e.mechanism, buildFingerprint: e.firmware })}>{T.revokeCap}</button></>}</td></tr>
         ))}</tbody></table></div>

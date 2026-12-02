@@ -449,14 +449,17 @@ export async function recordEvidence(c, { owner, profileId, capability, mechanis
   return ok({ id });
 }
 /** A second admin approves a PASS (never the person who recorded it). */
-export async function approveEvidence(c, { owner, id, by, role = "admin", now = Date.now() }) {
-  // the approver is an owner / admin — and never the person who recorded the result
+export async function approveEvidence(c, { owner, id, by, role = "admin", ownerVerified = false, now = Date.now() }) {
+  // the approver is an owner / admin — and never the person who recorded the result, except (owner decision
+  // 2/12/2026) the central administrator «owner» after a fresh verification for THIS action (lib/step-up.ts), which
+  // is stored as approval_mode «owner_verified» and audit-logged.
   if (!["owner", "admin"].includes(String(role))) return fail("ADMIN_REQUIRED");
   const e = (await c.query(`SELECT * FROM tv_capability_evidence WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, id])).rows[0];
   if (!e || e.result !== "PASS" || e.approved_at) return fail("NOT_APPROVABLE");
-  if (String(e.by_user) === String(by)) return fail("SECOND_ADMIN_REQUIRED");
-  await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by)]);
-  return ok();
+  const self = String(e.by_user) === String(by);
+  if (self && !(String(role) === "owner" && ownerVerified === true)) return fail("SECOND_ADMIN_REQUIRED");
+  await c.query(`UPDATE tv_capability_evidence SET approved_at=$3,approved_by=$4,approval_mode=$5 WHERE owner_id=$1 AND id=$2`, [owner, id, now, String(by), self ? "owner_verified" : "two_person"]);
+  return ok({ mode: self ? "owner_verified" : "two_person" });
 }
 /** Revoke a capability (mechanism, firmware) — immediate, no second approval needed to switch something OFF. */
 export async function revokeCapability(c, { owner, profileId, capability, mechanism, buildFingerprint, reason = "", by, now = Date.now() }) {

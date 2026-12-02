@@ -48,7 +48,7 @@ export async function tv2Overview(ownerId: string) {
         WHERE e.owner_id=$1 AND e.profile_id=$2 ORDER BY e.at DESC LIMIT 100`, [ownerId, p.id])).rows;
     profiles.push({
       id: Number(p.id), label: String(p.label), match: `${p.match_manufacturer} / ${p.match_model}`, limits: JSON.parse(String(p.limits_json || "{}")),
-      evidence: ev.map((e) => ({ id: Number(e.id), capability: String(e.capability), mechanism: String(e.mechanism), firmware: String(e.build_fingerprint), result: String(e.result), method: String(e.method), at: Number(e.at), by: e.by_name ? String(e.by_name) : String(e.by_user), byId: String(e.by_user), approvedAt: num(e.approved_at), approvedBy: e.approved_name ? String(e.approved_name) : null })),
+      evidence: ev.map((e) => ({ id: Number(e.id), capability: String(e.capability), mechanism: String(e.mechanism), firmware: String(e.build_fingerprint), result: String(e.result), method: String(e.method), at: Number(e.at), by: e.by_name ? String(e.by_name) : String(e.by_user), byId: String(e.by_user), approvedAt: num(e.approved_at), approvedBy: e.approved_name ? String(e.approved_name) : null, approvalMode: String(e.approval_mode ?? "two_person") })),
     });
   }
   return { window, screens, devices, profiles, capabilities: CAPABILITY_NAMES.map((n) => ({ name: n, mechanisms: CAPABILITIES[n].mechanisms, critical: CAPABILITIES[n].critical })) };

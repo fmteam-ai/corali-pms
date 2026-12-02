@@ -4,15 +4,19 @@ import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
+import { recordAudit } from "@/lib/audit";
+import { verifyStepUp } from "@/lib/step-up";
 import { approveEvidence, createProfile, recordEvidence, revokeCapability } from "../../../../scripts/tv2.mjs";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
+// v207 (owner decision 2/12/2026): the central administrator verifies EVERY action here (password + 2FA code)
+const stepUp = z.object({ password: z.string().max(200).optional(), code: z.string().max(20).optional() }).optional();
 const input = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("create_profile"), manufacturer: z.string().min(1).max(60), model: z.string().min(1).max(80), label: z.string().max(120).optional(), limits: z.object({ volume: z.object({ min: z.number().int().min(0).max(100), max: z.number().int().min(0).max(100), defaultOn: z.number().int().min(0).max(100) }).optional() }).optional() }),
+  z.object({ stepUp, action: z.literal("create_profile"), manufacturer: z.string().min(1).max(60), model: z.string().min(1).max(80), label: z.string().max(120).optional(), limits: z.object({ volume: z.object({ min: z.number().int().min(0).max(100), max: z.number().int().min(0).max(100), defaultOn: z.number().int().min(0).max(100) }).optional() }).optional() }),
   // a controlled test on a real TV of this model + firmware (PASS counts only after a SECOND admin approves it)
-  z.object({ action: z.literal("record_evidence"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, result: z.enum(["PASS", "FAIL"]), method: z.string().min(3).max(80), evidence: z.record(z.string(), z.unknown()).optional(), deviceId: z.string().regex(/^[a-z2-7]{20}$/).optional() }),
-  z.object({ action: z.literal("approve_evidence"), id: z.number().int().positive() }),
-  z.object({ action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
+  z.object({ stepUp, action: z.literal("record_evidence"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, result: z.enum(["PASS", "FAIL"]), method: z.string().min(3).max(80), evidence: z.record(z.string(), z.unknown()).optional(), deviceId: z.string().regex(/^[a-z2-7]{20}$/).optional() }),
+  z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive() }),
+  z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
 
 /** v207: TV model profiles and their per-firmware capability evidence (fail-closed). */
@@ -23,15 +27,25 @@ async function handlePOST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   const x = parsed.data, owner = u.ownerId, by = String(u.id);
+  // the central administrator («owner»): a fresh verification for every action, logged (ok and failed)
+  let ownerVerified = false;
+  if (u.role === "owner") {
+    const why = await verifyStepUp(owner, u.id, `tv_profiles.${x.action}`, x.stepUp);
+    if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    ownerVerified = true;
+  }
   const res = await withTransaction((c) => {
     switch (x.action) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
       case "record_evidence": return recordEvidence(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, result: x.result, method: x.method, evidence: x.evidence ?? {}, deviceId: x.deviceId ?? null, by });
-      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role });
+      case "approve_evidence": return approveEvidence(c, { owner, id: x.id, by, role: u.role, ownerVerified });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });
     }
   });
   if (!res.ok) return Response.json(res, { status: 409, headers: { "Cache-Control": "no-store" } });
+  if (x.action === "approve_evidence" && (res as { mode?: string }).mode === "owner_verified") {
+    await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: x.id, after: { mode: "owner_verified", verified: true } });
+  }
   return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
 }
 export const POST = audited("tv_profile", handlePOST);

@@ -165,7 +165,9 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
     const verifiedMechanisms = (CAPABILITIES[name].mechanisms).filter((m) => {
       const forThis = rows.filter((e) => e.mechanism === m && e.build_fingerprint === fp).sort((a, b) => Number(b.at) - Number(a.at) || Number(b.id ?? 0) - Number(a.id ?? 0));
       const latest = forThis[0];
-      return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by && String(latest.approved_by) !== String(latest.by_user)
+      // approved by a second person — or by the owner alone after a verified step-up (approval_mode «owner_verified»)
+      return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by
+        && (String(latest.approved_by) !== String(latest.by_user) || latest.approval_mode === "owner_verified")
         && r && r.mechanisms.includes(m) && r.permission === true;
     });
     const verifiedMechanism = verifiedMechanisms[0] ?? null;
