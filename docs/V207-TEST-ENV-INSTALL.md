@@ -1,7 +1,7 @@
 # v207: εγκατάσταση ΜΟΝΟ στο περιβάλλον δοκιμών (`apps-test`)
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-**SHA-256:** `22e23dd8752d7fd17e47bb416a0602d5b245655ec4c15869e79a4f76e87609c5`
+**SHA-256:** `6d814758ab53799e7c0da5e5659f18fb92d47f23516d199f4ee38de4985ab0eb`
 **Τι έχει περάσει πριν (2/12/2026):** όλες οι διορθώσεις των reviews (1.24 εγκατάσταση με ροή, server, εξαίρεση πιλότου, προφίλ Xiaomi MiTV-MZTU0), 665 tests (664 PASS, 0 FAIL), επαλήθευση κεντρικού διαχειριστή (owner) σε κάθε ενέργεια αποδεικτικών, πρόβα αναβάθμισης 36/36, RELEASE HASH OK. Περιέχει την υπογεγραμμένη **Corali TV 1.25** (`32cb6c45…5f313f50`) για την πιλοτική ενημέρωση 1.24 → 1.25 (μόνο test).
 
 > Αφορά **μόνο** τα `/home/corali/apps-test/*`, το `pms-test.hotelcorali.gr` και το `booking-test.hotelcorali.gr`.
@@ -19,7 +19,7 @@
 **Βήμα 2.** Στο **WHM → Terminal**, επικολλήστε **αυτή τη μία εντολή** και πατήστε Enter:
 
 ```bash
-f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "4bdd25d963073627c8ddc506ab14fbdf6278ce08a72c505873fc6504adc0bfd0  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "3cfc1d4f57936b0c364e11dc8dc897e0adfec40e152ee6ee0b6465049f6a5838  $f" | sha256sum -c - && bash "$f"
 ```
 
 Η εντολή ελέγχει πρώτα ότι ο βοηθός είναι ακριβώς αυτός που σας έστειλα (`OK`), και μετά τον τρέχει. Ο βοηθός κάνει μόνος του όλα όσα περιγράφονται παρακάτω (§0–§3):
@@ -89,27 +89,27 @@ for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/co
 Ανεβάστε το `corali-pms-cpanel-v207-root.tar.gz` στο `/home/corali/` με τον File Manager.
 
 ```bash
-mkdir -p -m 755 /opt/corali-release/v207-22e23dd8
+mkdir -p -m 755 /opt/corali-release/v207-6d814758
 ```
 
 ```bash
-setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-22e23dd8/corali-pms-cpanel-v207-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-6d814758/corali-pms-cpanel-v207-root.tar.gz
 ```
 
 ```bash
-cd /opt/corali-release/v207-22e23dd8 && echo "22e23dd8752d7fd17e47bb416a0602d5b245655ec4c15869e79a4f76e87609c5  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "22e23dd8752d7fd17e47bb416a0602d5b245655ec4c15869e79a4f76e87609c5  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
+cd /opt/corali-release/v207-6d814758 && echo "6d814758ab53799e7c0da5e5659f18fb92d47f23516d199f4ee38de4985ab0eb  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "6d814758ab53799e7c0da5e5659f18fb92d47f23516d199f4ee38de4985ab0eb  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
 ```
 
 Πρέπει να γράψει `OK`. Αν όχι, σταματήστε.
 
 ```bash
-tar --no-same-owner -xzf /opt/corali-release/v207-22e23dd8/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-22e23dd8 && chown -R root:root /opt/corali-release/v207-22e23dd8 && chmod -R go-w /opt/corali-release/v207-22e23dd8
+tar --no-same-owner -xzf /opt/corali-release/v207-6d814758/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-6d814758 && chown -R root:root /opt/corali-release/v207-6d814758 && chmod -R go-w /opt/corali-release/v207-6d814758
 ```
 
 ## 2. Εγκατάσταση στο `apps-test` (όλες οι διαδρομές είναι του test)
 
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-22e23dd8/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-6d814758/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
 
 (Χειροκίνητος τρόπος, χωρίς τον βοηθό.) Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
