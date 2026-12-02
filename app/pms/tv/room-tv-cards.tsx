@@ -103,6 +103,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false }: {
   const [screens, setScreens] = useState<Screen[]>([]);
   const [commands, setCommands] = useState<Record<number, Command>>({});
   const [relocks, setRelocks] = useState<Record<number, number>>({});
+  const [openRooms, setOpenRooms] = useState<Record<number, boolean>>({});
   const [history, setHistory] = useState<Record<number, Command[]>>({});
   const [step, setStep] = useState<{ key: string; password: string; code: string }>({ key: "", password: "", code: "" });
   const [devices, setDevices] = useState<Device[]>([]);
@@ -142,10 +143,10 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false }: {
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
   return (
-    <Fold card title="Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο" anchor="tv-rooms" count={visible.length || undefined}>
-      <small className="muted">Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες στο μοντέλο / firmware της ή σε δοκιμή). Οι λεπτομέρειες και οι ρυθμίσεις είναι στις ενότητες πιο κάτω («Τηλεοράσεις (Corali TV v207)»).</small>
+    <Fold card title="Τηλεοράσεις δωματίων" anchor="tv-rooms" count={visible.length || undefined}>
+      <small className="muted">Ένα δωμάτιο ανά γραμμή: πατήστε το βελάκι και όλες οι λειτουργίες της TV του δωματίου είναι μέσα — τηλεόραση, ήχος, κλειδώματα, καθαρισμός, δοκιμές, ιστορικό. Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες ή σε δοκιμή).</small>
       {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 460px), 1fr))", gap: 14, marginTop: 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
         {visible.map((s) => {
           const d = devices.find((x) => x.room === s.room_code) ?? null;
           const online = s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
@@ -173,25 +174,39 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false }: {
           const btn = (cap: string, label: string, need: boolean, onClick: () => void) =>
             <button key={label} type="button" className="secondaryButton" disabled={busy || !need || !online || !allowed(cap)} title={!need ? "Δεν έχετε δικαίωμα" : !allowed(cap) ? "Δεν έχει επαληθευτεί σε αυτή την TV" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={onClick}>{label}</button>;
           return (
-            <div key={s.room_id} className="card" style={{ padding: 14, minWidth: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <details key={s.room_id} className="card" style={{ padding: "10px 14px", minWidth: 0 }} open={openRooms[s.room_id] ?? false} onToggle={(e) => { const o = e.currentTarget.open; setOpenRooms((x) => (x[s.room_id] === o ? x : { ...x, [s.room_id]: o })); }}>
+              {/* owner 2/12/2026: each room is one line with an arrow; everything for its TV is inside */}
+              <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", listStyle: "revert" }}>
                 <strong style={{ fontSize: "1.15em" }}>{s.room_code}</strong>
                 <small className={online ? "credit" : "debit"}>{online ? "● σε σύνδεση" : "● εκτός σύνδεσης"} · {at(s.screen_seen_at)}</small>
-              </div>
+                <small>{s.menu_lock_state === "LOCKED" ? "🔒" : s.menu_lock_state === "UNLOCKED" ? "🔓" : "?"} · {online ? (s.screen_interactive === 1 ? "οθόνη αναμμένη" : "οθόνη σβηστή") : "—"} · ήχος {s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}`}</small>
+                {s.lock_security_state === "SECURITY_DEGRADED" && <small className="debit">⚠ SECURITY DEGRADED</small>}
+                {c && ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) && <small className="debit">⚠ τελευταία εντολή: {STATUS[c.status]}</small>}
+              </summary>
               <small className="muted" style={{ display: "block", overflowWrap: "anywhere" }}>{d ? d.model : "TV (χωρίς ταυτότητα v207)"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-22)}` : ""}</small>
-              <table style={{ width: "100%", marginTop: 6 }}><tbody>{rows.map((r) => (
-                <tr key={r.label}><td style={{ paddingRight: 10, width: 200, whiteSpace: "nowrap", verticalAlign: "top" }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr>
-              ))}</tbody></table>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                {btn("wake", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
-                {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
-                {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
-                {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
-                {btn("volume_control", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}
-                {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
-                <button key="lock" type="button" className="secondaryButton" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}>Κλείδωμα</button>
-                {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}
-              </div>
+              {(() => {
+                const row = (label: string) => { const r = rows.find((x) => x.label === label); return r ? <tr key={label}><td style={{ paddingRight: 10, width: 200, whiteSpace: "nowrap", verticalAlign: "top" }}>{r.label}</td><td>{r.value}{r.cap && d ? <><br /><small className="muted">{capText(r.cap)}</small></> : null}</td></tr> : null; };
+                const section = (title: string, labels: string[], buttons?: React.ReactNode) => (
+                  <div style={{ marginTop: 12 }}>
+                    <div style={{ fontWeight: 600, borderBottom: "1px solid var(--line, #e5e7eb)", paddingBottom: 2 }}>{title}</div>
+                    <table style={{ width: "100%", marginTop: 4 }}><tbody>{labels.map(row)}</tbody></table>
+                    {buttons && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>{buttons}</div>}
+                  </div>);
+                return <>
+                  {section("📺 Τηλεόραση", ["Οθόνη", "Factory Menu"], <>
+                    {btn("wake", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
+                    {btn("standby", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}</>)}
+                  {section("🔊 Ήχος", ["Ένταση"], <>
+                    {btn("volume_control", "Ένταση −", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
+                    {btn("volume_control", "Ένταση +", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                    {btn("volume_control", s.volume_muted ? "Ήχος" : "Σίγαση", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}</>)}
+                  {section("🔒 Κλειδώματα", ["Ρυθμίσεις", "Προστασία προφίλ", "Ακεραιότητα ρυθμίσεων"], <>
+                    {/* locking only restores protection: allowed on every TV with the app (the server lets MENU_LOCK through), only online */}
+                    <button key="lock" type="button" className="secondaryButton" disabled={busy || !canLock || !online} title={!canLock ? "Δεν έχετε δικαίωμα" : !online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true })}>Κλείδωμα</button>
+                    {btn("settings_lock", "Ξεκλείδωμα", canLock, () => { if (window.confirm(`Ξεκλείδωμα ρυθμίσεων στο ${s.room_code}; Θα ξανακλειδώσει αυτόματα όταν λήξει η δοκιμή / η συντήρηση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true }); })}</>)}
+                  {section("🧹 Καθαρισμός στο check-out", ["Καθαρισμός check-out"])}
+                </>;
+              })()}
               {relock && <small className="muted" style={{ display: "block", marginTop: 4 }}>Αυτόματο ξανακλείδωμα στις {at(relock)}</small>}
               {c && <div style={{ marginTop: 6 }}><small className={c.status === "EXECUTED" ? "credit" : ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(c.status) ? "debit" : ""}>
                 Τελευταία εντολή: {CMD[c.command] ?? c.command} ({at(c.created_at)}) → <b>{STATUS[c.status] ?? c.status}</b></small>
@@ -232,7 +247,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false }: {
                   ))}</tbody></table>
                 </details>
               )}
-            </div>
+            </details>
           );
         })}
       </div>
