@@ -65,7 +65,7 @@ export const STREAM_INSTALL_MIN_VERSION = 25;
 // EVERY Android user + the TV's own lock watch) to ONE room whose TV runs 1.25 (26). Signed with the hotel key (run
 // 46933158068, commit bf08edd, certificate CE:E3…DB:81); offered only in a TEST database with exactly this file
 // (lib/tv-pilot.ts). Earlier pilot: 1.25 from 1.24 (run 46829938589) — done, its file removed.
-export const TV_APP_PILOT = { versionCode: 27, name: "1.26", file: "corali-tv-1.26-pilot.apk", sha256: "4aba41db2730993e0047efcede41cf222812f43a6fd1a08297c32bc0089d045e", fromVersion: 26 };
+export const TV_APP_PILOT = { versionCode: 28, name: "1.27", file: "corali-tv-1.27-pilot.apk", sha256: "57d5d55d19e4060e0f9df0681654294462759618681e786e7c9928e0982b02c7", fromVersion: 27 };
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;
