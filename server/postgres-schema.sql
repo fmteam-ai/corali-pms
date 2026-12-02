@@ -3306,6 +3306,17 @@ CREATE TABLE IF NOT EXISTS tv_capability_evidence (
  approved_by TEXT
 );
 CREATE INDEX IF NOT EXISTS tv_capability_evidence_idx ON tv_capability_evidence(owner_id, profile_id, capability, build_fingerprint);
+-- v207 / Corali TV 1.26: the TV's own lock watch (every Android user), per room: seconds since its last confirmed run,
+-- its last error, when the PMS last heard it, and the protection state (SECURITY_DEGRADED is notified once per change).
+CREATE TABLE IF NOT EXISTS tv_lock_watch (
+ owner_id TEXT NOT NULL,
+ room_id BIGINT NOT NULL,
+ age INTEGER,
+ error TEXT,
+ seen_at BIGINT NOT NULL,
+ security_state TEXT,
+ PRIMARY KEY (owner_id, room_id)
+);
 CREATE TABLE IF NOT EXISTS tv_device_events (
  id BIGSERIAL PRIMARY KEY,
  owner_id TEXT NOT NULL,

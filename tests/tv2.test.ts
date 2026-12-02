@@ -509,7 +509,12 @@ test("owner request 2/12/2026 + red team: a 15-minute owner-verified TRIAL lets 
   assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r.id, now + 1000), now + tv2.TRIAL_MS);
   assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r2.id, now + 1000), null, "another room");
   assert.equal(await tv2.trialUnlockEndsAt(db.c, o, r.id, now + tv2.TRIAL_MS + 1), null, "after the trial");
-  assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /const trialEnd = !x\.lock && cmd \? await trialUnlockEndsAt\(db\(\), u\.ownerId, roomId\) : null;\s*if \(trialEnd\) \{[\s\S]*?queueCommand\(u\.ownerId, roomId, "MENU_LOCK", "relock", u\.id, null, \{ supersede: false, notBefore: trialEnd, ttlMs: RELOCK_TTL_MS \}\);/);
+  const snd = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
+  assert.match(snd, /const trialEnd = !x\.lock \? await trialUnlockEndsAt\(db\(\), u\.ownerId, roomId\) : null;/);
+  assert.match(snd, /if \(trialEnd && cmd\) \{[\s\S]*?queueCommand\(u\.ownerId, roomId, "MENU_LOCK", "relock", u\.id, null, \{ supersede: false, notBefore: trialEnd, ttlMs: RELOCK_TTL_MS \}\);/);
+  // 1.26: every unlock tells the TV itself when to lock again (the test's end, else 60 min) — PMS online or not
+  assert.match(snd, /const relockMin = x\.lock \? null : trialEnd \? Math\.max\(1, Math\.ceil\(\(trialEnd - Date\.now\(\)\) \/ 60_000\)\) : UNLOCK_LOCAL_RELOCK_MIN;/);
+  assert.match(snd, /"MENU_UNLOCK", "maintenance", u\.id, Math\.round\(MAINTENANCE_UNLOCK_MS \/ 60_000\)/);
   // the trial ends by itself; another firmware, room or binding ends it too
   assert.deepEqual(await tv2.activeTrials(db.c, o, await d(), now + tv2.TRIAL_MS + 1), {});
   assert.deepEqual(await tv2.activeTrials(db.c, o, { ...(await d()), build_fingerprint: "other/fw" }, now + 1000), {});

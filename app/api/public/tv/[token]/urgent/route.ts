@@ -1,4 +1,4 @@
-import { agentCheck } from "@/lib/tv-commands";
+import { agentCheck, maybeSweepSilentLockWatch } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
 import { agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tvIdentity } from "@/lib/tv-privacy";
 import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
@@ -47,7 +47,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       menuLock: /^s[0-4x]a[0-4x]h[0-4x](p[0-4x])?$/.test(q.get("lk") ?? "") ? `${q.get("lk")}${/^g[0-9x]e[0-9x]$/.test(q.get("mk") ?? "") ? `${q.get("mk")}${/^[LUM?]$/.test(q.get("lu") ?? "") ? `u${q.get("lu")}` : ""}` : ""}` : null,
       // ≥ 1.15 (v164): Network Standby Manager state — locks held, Low Power Standby, idle, validated network.
       standby: q.has("ns") ? parseStandbyDiag(Object.fromEntries(q.entries())) : null,
+      // 1.26: the TV's own lock watch — seconds since its last confirmed run (-1: none yet) and its last error code
+      lockWatch: /^-?\d{1,7}$/.test(q.get("lw") ?? "") ? { age: Number(q.get("lw")) >= 0 ? Number(q.get("lw")) : null, error: /^[A-Z0-9_]{1,40}$/.test(q.get("le") ?? "") ? q.get("le") : null } : null,
     }, gate) : { command: null, policy: null, standby: null };
+    // 1.26: TVs of this hotel that went silent → SECURITY DEGRADED (once a minute at most)
+    if (room) maybeSweepSilentLockWatch(room.ownerId);
     let privacy = null;
     if (room) {
       const bl = Number(q.get("bl"));

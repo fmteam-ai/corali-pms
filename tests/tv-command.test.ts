@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ACK_TIMEOUT_MS, AGENT_ONLINE_MS, agentState, autoCommand, expiredStatus, reportStatus, validPowerMethod, menuLockState, menuLockVerdict, parseMenuLockRaw, powerState, parseStandbyDiag, standbyVerdict } from "../scripts/tv-command-core.mjs";
+import { lockSecurity, LOCK_WATCH_OFFLINE_MS, ACK_TIMEOUT_MS, AGENT_ONLINE_MS, agentState, autoCommand, expiredStatus, reportStatus, validPowerMethod, menuLockState, menuLockVerdict, parseMenuLockRaw, powerState, parseStandbyDiag, standbyVerdict } from "../scripts/tv-command-core.mjs";
 
 test("commands expire: not delivered → TIMEOUT, delivered without report → UNVERIFIED, final never changes", () => {
   const now = 1_000_000;
@@ -196,4 +196,19 @@ test("v167: SCREEN_OFF in the black-screen mode is EXECUTED when the app reports
   assert.equal(reportStatus(d, { status: "EXECUTED", interactive: true }), "FAILED");
   assert.equal(reportStatus(d, { status: "FAILED", interactive: true, blank: false }), "FAILED");
   assert.equal(reportStatus({ status: "DELIVERED", command: "SCREEN_ON" }, { status: "EXECUTED", interactive: true }), "EXECUTED");
+});
+
+test("1.26: lockSecurity — never PROTECTED without every user locked and a recent watch of the TV itself", () => {
+  const now = 1_000_000_000;
+  const base = { appVersion: 27, lockState: "LOCKED", watchAge: 30, watchError: null, watchSeenAt: now, now };
+  assert.deepEqual(lockSecurity(base), { state: "PROTECTED", reason: "" });
+  assert.equal(lockSecurity({ ...base, appVersion: 26 }).state, "NOT_MONITORED");
+  assert.equal(lockSecurity({ ...base, watchSeenAt: null }).state, "NOT_MONITORED");
+  assert.deepEqual(lockSecurity({ ...base, lockState: "PARTIAL" }), { state: "SECURITY_DEGRADED", reason: "USER_UNLOCKED" });
+  assert.deepEqual(lockSecurity({ ...base, lockState: "UNKNOWN" }), { state: "SECURITY_DEGRADED", reason: "STATE_UNKNOWN" });
+  assert.deepEqual(lockSecurity({ ...base, watchAge: 181 }), { state: "SECURITY_DEGRADED", reason: "WATCH_STALE" });
+  assert.deepEqual(lockSecurity({ ...base, watchAge: null }), { state: "SECURITY_DEGRADED", reason: "WATCH_STALE" });
+  assert.deepEqual(lockSecurity({ ...base, watchError: "SELF_ADB_PORT_CLOSED" }), { state: "SECURITY_DEGRADED", reason: "SELF_ADB_PORT_CLOSED" });
+  assert.deepEqual(lockSecurity({ ...base, watchSeenAt: now - LOCK_WATCH_OFFLINE_MS - 1 }), { state: "SECURITY_DEGRADED", reason: "TV_OFFLINE" });
+  assert.equal(lockSecurity({ ...base, lockState: "UNLOCKED" }).state, "UNLOCKED");
 });

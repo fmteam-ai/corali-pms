@@ -4,9 +4,9 @@ import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
-import { latestCommands, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
+import { latestCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
-import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS } from "../../../../../scripts/tv-command-core.mjs";
+import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
 import { trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 
@@ -35,6 +35,7 @@ const input = z.discriminatedUnion("action", [
 export async function GET() {
   const u = await requireApiUser("reservations.read");
   if (u instanceof Response) return u;
+  maybeSweepSilentLockWatch(u.ownerId);
   const { settings } = await loadPowerSettings(u.ownerId);
   return Response.json({ ok: true, screens: await listScreens(u.ownerId), policies: await soundPolicies(u.ownerId), commands: await latestCommands(u.ownerId), soundApp: SOUND_APP, preset: settings.soundPreset, factoryMenuApp: FACTORY_MENU_APP, menuLockApp: MENU_LOCK_APP, relocks: await pendingRelocks(u.ownerId), maintenanceMinutes: MAINTENANCE_UNLOCK_MS / 60_000, isOwner: u.role === "owner", canMenuLock: u.role === "owner" || u.role === "admin" }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -78,17 +79,21 @@ async function handlePOST(request: Request) {
         if (!maintenanceReason(x.reason)) { results[roomId] = { queued: false, error: "REASON_REQUIRED" }; continue; }
         const now = Date.now();
         await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source='relock'`, [u.ownerId, roomId, now]);
-        const cmd = await queueCommand(u.ownerId, roomId, "MENU_UNLOCK", "maintenance", u.id, null, { ttlMs: 5 * 60_000 });
+        // 1.26: the unlock carries its relock time in minutes — the TV locks again by itself then, PMS online or not
+        const cmd = await queueCommand(u.ownerId, roomId, "MENU_UNLOCK", "maintenance", u.id, Math.round(MAINTENANCE_UNLOCK_MS / 60_000), { ttlMs: 5 * 60_000 });
         if (!cmd) { results[roomId] = { queued: false, error: "NO_SCREEN" }; continue; }
         const relock = await queueCommand(u.ownerId, roomId, "MENU_LOCK", "relock", u.id, null, { supersede: false, notBefore: now + MAINTENANCE_UNLOCK_MS, ttlMs: RELOCK_TTL_MS });
         results[roomId] = { queued: true, id: cmd.id, relockAt: relock ? now + MAINTENANCE_UNLOCK_MS : undefined };
         continue;
       }
-      const cmd = await queueCommand(u.ownerId, roomId, x.lock ? "MENU_LOCK" : "MENU_UNLOCK", "manual", u.id, null, { ttlMs: 5 * 60_000 });
       // v207: an unlock that passes only because of a settings_lock TEST (not verified) is always followed by an automatic
-      // re-lock when the test ends — delivered whenever the TV is back (24 h TTL), never cancelled for a capability reason
-      const trialEnd = !x.lock && cmd ? await trialUnlockEndsAt(db(), u.ownerId, roomId) : null;
-      if (trialEnd) {
+      // re-lock when the test ends — delivered whenever the TV is back (24 h TTL), never cancelled for a capability reason.
+      // 1.26: every unlock also tells the TV itself when to lock again (minutes: the test's end, else 60), so the TV
+      // relocks even if the PMS is offline.
+      const trialEnd = !x.lock ? await trialUnlockEndsAt(db(), u.ownerId, roomId) : null;
+      const relockMin = x.lock ? null : trialEnd ? Math.max(1, Math.ceil((trialEnd - Date.now()) / 60_000)) : UNLOCK_LOCAL_RELOCK_MIN;
+      const cmd = await queueCommand(u.ownerId, roomId, x.lock ? "MENU_LOCK" : "MENU_UNLOCK", "manual", u.id, relockMin, { ttlMs: 5 * 60_000 });
+      if (trialEnd && cmd) {
         await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source='relock'`, [u.ownerId, roomId, Date.now()]);
         await queueCommand(u.ownerId, roomId, "MENU_LOCK", "relock", u.id, null, { supersede: false, notBefore: trialEnd, ttlMs: RELOCK_TTL_MS });
       }

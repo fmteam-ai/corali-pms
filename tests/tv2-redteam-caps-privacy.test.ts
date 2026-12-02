@@ -51,7 +51,8 @@ function load(path: string, deps: Record<string, unknown> = {}) {
 }
 const today = "2026-12-01";
 const commonDeps = { "@/lib/db": dbDep, "@/lib/tape-chart": { hotelToday: () => today }, "@/lib/tv": { hotelTime: () => "12:00", loadTvSettings: async () => ({}) } };
-const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/tv-pilot": { pilotAvailable: async () => false, pilotRoomTaken: async () => null }, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
+const notes: { titleEl: string; link?: string }[] = [];
+const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: string, n: { titleEl: string; link?: string }) => { notes.push(n); } }, "@/lib/tv-pilot": { pilotAvailable: async () => false, pilotRoomTaken: async () => null }, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
 let pilotOn = false; // v207: the physical-pilot switch (TEST db + hotel-signed file) as lib/tv-pilot.ts would answer
 const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands, "@/lib/tv-pilot": { pilotAvailable: async () => pilotOn } });
 const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
@@ -567,4 +568,47 @@ test("RT-PILOT (v207 owner 2/12) the physical-test exception: only APP_UPDATE, o
   } finally {
     pilotOn = false;
   }
+});
+
+test("1.26 profile security: PROTECTED only with every Android user locked AND the TV's own watch recent; SECURITY DEGRADED notified once per change; a silent TV is swept to DEGRADED", async () => {
+  cur = await fresh(); const r = await room(cur.query, "113");
+  notes.length = 0;
+  const sec = async () => (await cur.query(`SELECT security_state AS lock_security_state,error AS lock_watch_error FROM tv_lock_watch WHERE room_id=$1`, [r.id])).rows[0] as Row;
+  const check = (menuLock: string, age: number | null, error: string | null = null, version = 27) => commands.agentCheck(o, r.id, { interactive: true, version, admin: true, menuLock, lockWatch: { age, error } });
+  // an app without the watch (< 1.26): not monitored, never «protected»
+  await check("s3a0h0p3g0e0", 10, null, 26);
+  assert.equal((await sec()).lock_security_state, "NOT_MONITORED");
+  await check("s3a0h0p3g0e0uL", 30);
+  assert.equal((await sec()).lock_security_state, "PROTECTED");
+  assert.equal(notes.length, 0);
+  // a guest added a profile (user open) → DEGRADED, one notification for the room, with the next step's link
+  await check("s3a0h0p3g0e0uM", 20);
+  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
+  assert.equal(notes.length, 1); assert.match(notes[0].titleEl, /TV 113: SECURITY DEGRADED — ένας χρήστης \/ προφίλ Android είναι ξεκλείδωτος/); assert.equal(notes[0].link, "/pms/tv#tv-rooms");
+  await check("s3a0h0p3g0e0uM", 80);
+  await check("s3a0h0p3g0e0u?", 10, "USERS_UNREADABLE");
+  assert.equal(notes.length, 1, "no repeat while it stays degraded");
+  assert.equal((await sec()).lock_watch_error, "USERS_UNREADABLE");
+  // the TV's watch locked the new profile → PROTECTED again
+  await check("s3a0h0p3g0e0uL", 5);
+  assert.equal((await sec()).lock_security_state, "PROTECTED");
+  // a stale watch (> 180 s) is not a confirmation
+  await check("s3a0h0p3g0e0uL", 600);
+  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
+  assert.equal(notes.length, 2);
+  await check("s3a0h0p3g0e0uL", 5);
+  // unlocked on purpose → UNLOCKED (not an alarm)
+  await check("s1a0h0p1g0e0uU", 5);
+  assert.equal((await sec()).lock_security_state, "UNLOCKED");
+  await check("s3a0h0p3g0e0uL", 5);
+  // the TV goes silent → after 5 min the sweep marks it DEGRADED (TV_OFFLINE) and notifies once
+  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 2 * 60_000), 0, "not yet");
+  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 6 * 60_000), 1);
+  assert.equal(await commands.sweepSilentLockWatch(o, Date.now() + 7 * 60_000), 0, "once");
+  assert.equal((await sec()).lock_security_state, "SECURITY_DEGRADED");
+  assert.match(notes.at(-1)!.titleEl, /η TV δεν επικοινωνεί/);
+  // the route reads lw / le strictly (no free text)
+  const route = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
+  assert.match(route, /lockWatch: \/\^-\?\\d\{1,7\}\$\/\.test\(q\.get\("lw"\)/);
+  assert.match(route, /\/\^\[A-Z0-9_\]\{1,40\}\$\/\.test\(q\.get\("le"\)/);
 });

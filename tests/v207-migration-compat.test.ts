@@ -30,7 +30,7 @@ const { APP_UPDATE_APP, TV_APP_LATEST } = curCmd;
 type Row = Record<string, any>;
 const o = "hotel-corali", origin = "https://booking.example";
 const V206_COMMIT = "e0b36ae";
-const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events"];
+const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events", "tv_lock_watch"];
 
 // ───────────── the v206 release (schema + scripts), exactly as committed ─────────────
 const V206_DIR = mkdtempSync(join(tmpdir(), "corali-v206-"));
@@ -168,7 +168,7 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   await install(cur, db, V207, "v207");
   const once = await snapshot(db.q);
   for (const t of before.tables) assert.deepEqual(once.data[t], before.data[t], `rows of ${t} unchanged`);
-  assert.deepEqual(once.tables, [...before.tables, ...NEW_TABLES].sort(), "only the 7 new tables are added");
+  assert.deepEqual(once.tables, [...before.tables, ...NEW_TABLES].sort(), "only the 8 new tables are added");
   for (const t of NEW_TABLES) assert.deepEqual(once.data[t], [], `${t} starts empty`);
   const added = once.shape.filter((k) => !before.shape.includes(k));
   const removed = before.shape.filter((k) => !once.shape.includes(k));

@@ -35,6 +35,10 @@ final class Prefs {
     /** The last PMS screen command run (each id once, also after a restart). */
     long lastCommand() { return p.getLong("last_command", 0); }
     void setLastCommand(long id) { p.edit().putLong("last_command", id).apply(); }
+    /** 1.26: the Settings lock the TV keeps by itself (1 locked, 0 unlocked, -1 unknown) and the end of an unlock window. */
+    int lockWanted() { return p.getInt("lock_wanted", -1); }
+    long unlockUntil() { return p.getLong("unlock_until", 0); }
+    void setLockWanted(int wanted, long until) { p.edit().putInt("lock_wanted", wanted).putLong("unlock_until", until).commit(); }
     /** 1.20: an APP_UPDATE that was installing when the app was replaced (reported by the restarted app). */
     long updateId() { return p.getLong("update_id", 0); }
     int updateTarget() { return p.getInt("update_target", 0); }

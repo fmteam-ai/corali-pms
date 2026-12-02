@@ -8,7 +8,7 @@ import { Fold } from "./fold";
 
 type Cap = { name: string; state: string; mechanism: string | null };
 type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number> };
-type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null };
+type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string };
 
 const ONLINE_MS = 90_000;
@@ -42,6 +42,7 @@ const WHY: Record<string, string> = {
 const why = (code: string, status: string) => WHY[code] ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
 
 type Row = { label: string; cap: string | null; value: string };
+const DEGRADED: Record<string, string> = { USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής" };
 
 export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolean; canScreen: boolean; canLock: boolean }) {
   const [screens, setScreens] = useState<Screen[]>([]);
@@ -92,6 +93,9 @@ export function RoomTvCards({ canSound, canScreen, canLock }: { canSound: boolea
           const rows: Row[] = [
             { label: "Οθόνη", cap: "standby", value: !online ? "εκτός σύνδεσης" : s.screen_interactive === 1 ? "αναμμένη" : "σβηστή / standby" },
             { label: "Ρυθμίσεις", cap: "settings_lock", value: lock },
+            { label: "Προστασία προφίλ", cap: null, value: s.lock_security_state === "PROTECTED" ? "✓ όλοι οι χρήστες / προφίλ κλειδωμένοι (έλεγχος από την TV κάθε λεπτό)"
+              : s.lock_security_state === "SECURITY_DEGRADED" ? `⚠ SECURITY DEGRADED — ${DEGRADED[s.lock_watch_error ?? ""] ?? "η προστασία δεν επιβεβαιώνεται"}. Επόμενο: τεχνικός· η TV συνεχίζει να κλειδώνει μόνη της όταν μπορεί.`
+              : s.lock_security_state === "UNLOCKED" ? "ξεκλείδωτη σκόπιμα — κλειδώνει ξανά μόνη της στη λήξη" : "δεν παρακολουθείται (χρειάζεται Corali TV 1.26)" },
             { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
             { label: "Factory Menu", cap: null, value: d ? "δεν υποστηρίζεται από το PMS σε αυτή την TV" : "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" },
             { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος" : "χειροκίνητος έλεγχος από προσωπικό" },

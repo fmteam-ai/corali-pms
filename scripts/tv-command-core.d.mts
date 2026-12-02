@@ -61,3 +61,7 @@ export declare function powerState(x: { seenAt: number | null; interactive: numb
 export type StandbyDiag = { networkStandby: boolean | null; cpuWakeLockHeld: boolean | null; wifiLockHeld: boolean | null; lowPowerStandbyEnabled: boolean | null; lowPowerStandbyExempt: boolean | null; deviceIdle: boolean | null; networkValidated: boolean | null };
 export declare function parseStandbyDiag(q: Record<string, string | null | undefined>): StandbyDiag;
 export declare function standbyVerdict(test: unknown, off: { status: string } | null, on: { status: string; not_before?: number | null } | null, now: number): string;
+export declare const LOCK_WATCH_STALE_S: number;
+export declare const LOCK_WATCH_OFFLINE_MS: number;
+export declare function lockSecurity(x: { appVersion: number | null; lockState: string | null; watchAge: number | null; watchError: string | null; watchSeenAt: number | null; now: number }): { state: "NOT_MONITORED" | "SECURITY_DEGRADED" | "UNLOCKED" | "PROTECTED"; reason: string };
+export declare const UNLOCK_LOCAL_RELOCK_MIN: number;

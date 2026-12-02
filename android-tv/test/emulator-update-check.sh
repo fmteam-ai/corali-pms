@@ -189,6 +189,36 @@ if [[ -n "$LU" ]]; then
 else
   info "L could not create a second user on this emulator — per-user lock not exercised"
 fi
+# 1.26 W — the SHIPPED LockWatch (the TV's own profile protection) through the emulator's real adbd, runner side:
+#   W1 one watch run records the users · a second Android user is added (as a guest adding a Google TV profile would)
+#   W2 the next watch run sees the new id list and locks EVERY user, read back L · W3 a run with nothing new only lists
+#   the users (one command) · W4 restore (unlock all, remove the test user). Worst case open window = one watch period.
+HK="$OUT/hostkey2"; HC="$OUT/hostcls2"; mkdir -p "$HK" "$HC"
+if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
+   && javac -nowarn -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/test/HostLockWatchTest.java" 2>"$OUT/w-javac.txt"; then
+  hw() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 120 java -cp "$HC" gr.hotelcorali.tv.HostLockWatchTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|WATCH|UNLOCK)'; adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 5; }
+  w1="$(hw watch)"; echo "      W1 $w1" | tee -a "$R"
+  ids1="$(echo "$w1" | sed -n 's/.* ids=\([0-9,]*\).*/\1/p')"
+  [[ "$w1" == *"code=L"* && "$w1" == *"error= "* ]] && ok "W1 the shipped watch locked every user and read back L (users $ids1)" || bad "W1 watch: $w1"
+  WU="$(adb shell pm create-user corali-profile-test 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
+  if [[ -n "$WU" ]]; then
+    info "W new Android user $WU added (Settings open there)"
+    w2="$(hw watch "$ids1")"; echo "      W2 $w2" | tee -a "$R"
+    [[ "$w2" == *"full=true"* && "$w2" == *"code=L"* && "$w2" == *"error= "* && "$w2" == *",$WU"* ]] && ok "W2 the next watch run found the new user and locked it, read back L ($(echo "$w2" | grep -o 'ms=[0-9]*') for the run; window ≤ one 60 s period + the run)" || bad "W2 new user not locked: $w2"
+    adb shell pm list packages -d --user "$WU" | tr -d '\r' | grep -qx "package:com.android.tv.settings" && ok "W2 Settings disabled in the new user (independent read)" || bad "W2 Settings still enabled in user $WU"
+    ids2="$(echo "$w2" | sed -n 's/.* ids=\([0-9,]*\).*/\1/p')"
+    w3="$(hw watch "$ids2")"; echo "      W3 $w3" | tee -a "$R"
+    [[ "$w3" == *"full=false"* ]] && ok "W3 nothing new: the watch only lists the users" || bad "W3: $w3"
+  else
+    info "W could not add a second user on this emulator — new-profile lock not exercised"
+  fi
+  w4="$(hw unlock)"; echo "      W4 $w4" | tee -a "$R"
+  [[ "$w4" == *"code=U"* ]] && ok "W4 restored: every user unlocked again" || bad "W4 restore: $w4"
+  [[ -n "$WU" ]] && { adb shell pm remove-user "$WU" >/dev/null 2>&1 && ok "W test user removed" || bad "W test user $WU not removed"; }
+  rm -rf "$HK"
+else
+  bad "W could not prepare (adb key / javac): $(head -3 "$OUT/w-javac.txt" 2>/dev/null)"
+fi
 adb shell rm -f "$F1" >/dev/null 2>&1 || true
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
 [[ $fails -eq 0 ]] && echo "UPDATE CHECK: PASS" | tee -a "$R" || echo "UPDATE CHECK: FAIL ($fails)" | tee -a "$R"

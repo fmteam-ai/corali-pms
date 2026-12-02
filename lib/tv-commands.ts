@@ -5,7 +5,8 @@ import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
-import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, normalizeSoundPolicy, parseCapabilities, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 
@@ -48,7 +49,7 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
  * The app's check (every ~20 s): records what it measured (screen on/off, version, screen-off permission), applies the
  * automatic arrival / check-out rule for «android_agent» rooms, and hands over the newest waiting command (once).
  */
-export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null };
+export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null; lockWatch?: { age: number | null; error: string | null } | null };
 export type AgentAnswer = { command: { id: number; command: string; value: number | null; cap: number | null; file?: string; sha256?: string } | null; policy: (SoundPolicy & { rev: number }) | null; standby?: { network: boolean; offMode: string } | null };
 
 export async function agentCheck(ownerId: string, roomId: number, report: AgentReport, gate: ((command: string) => boolean) | null = null): Promise<AgentAnswer> {
@@ -76,6 +77,17 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
   // v163: the menu lock as the TV read it (≥ 1.14); the state is derived here, never taken from the app as text.
   if (row && report.menuLock && parseMenuLockRaw(report.menuLock)) {
     await db().query(`UPDATE tv_screens SET menu_lock_raw=$3,menu_lock_state=$4,menu_lock_seen_at=$5 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.menuLock, menuLockState(report.menuLock), now]);
+  }
+  // 1.26: the TV's own lock watch (every Android user). The protection state is derived here; a change INTO
+  // SECURITY_DEGRADED notifies the staff once (with the room and the reason), never on every check.
+  if (row && report.lockWatch) {
+    const prev = (await db().query(`SELECT s.menu_lock_state,s.app_version,w.security_state FROM tv_screens s LEFT JOIN tv_lock_watch w ON w.owner_id=s.owner_id AND w.room_id=s.room_id WHERE s.owner_id=$1 AND s.room_id=$2`, [ownerId, roomId])).rows[0];
+    const sec = lockSecurity({ appVersion: num(prev?.app_version), lockState: prev?.menu_lock_state ?? null, watchAge: report.lockWatch.age, watchError: report.lockWatch.error, watchSeenAt: now, now });
+    await db().query(
+      `INSERT INTO tv_lock_watch(owner_id,room_id,age,error,seen_at,security_state) VALUES($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (owner_id,room_id) DO UPDATE SET age=EXCLUDED.age,error=EXCLUDED.error,seen_at=EXCLUDED.seen_at,security_state=EXCLUDED.security_state`,
+      [ownerId, roomId, report.lockWatch.age, report.lockWatch.error, now, sec.state]);
+    if (sec.state === "SECURITY_DEGRADED" && prev?.security_state !== "SECURITY_DEGRADED") await notifyDegraded(ownerId, roomId, sec.reason);
   }
   // Sound policy for apps that apply it (≥ 1.9), whatever the power method.
   // v207: a 1.22 device applies the sound policy only with volume_control SUPPORTED & VERIFIED.
@@ -312,4 +324,38 @@ export async function resetResults(ownerId: string, requestId: number): Promise<
 async function powerEvent(ownerId: string, roomId: number, now: number, kind: "GAP" | "SCREEN", detail: string): Promise<void> {
   await db().query(`INSERT INTO tv_power_events(owner_id,room_id,at,kind,detail) VALUES($1,$2,$3,$4,$5::jsonb)`, [ownerId, roomId, now, kind, detail]);
   await db().query(`DELETE FROM tv_power_events WHERE owner_id=$1 AND room_id=$2 AND at<$3`, [ownerId, roomId, now - EVENT_KEEP_MS]);
+}
+
+const DEGRADED_TEXT: Record<string, [string, string]> = {
+  TV_OFFLINE: ["η TV δεν επικοινωνεί — η προστασία δεν επιβεβαιώνεται (η TV την κρατά τοπικά)", "the TV is not reporting — protection cannot be confirmed (the TV keeps it locally)"],
+  WATCH_STALE: ["ο τοπικός έλεγχος της TV δεν έχει τρέξει πρόσφατα", "the TV's own lock check has not run recently"],
+  USER_UNLOCKED: ["ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", "an Android user / profile is unlocked"],
+  STATE_UNKNOWN: ["η κατάσταση κλειδώματος είναι άγνωστη", "the lock state is unknown"],
+  USERS_UNREADABLE: ["δεν διαβάζονται οι χρήστες Android (ADB)", "the Android users cannot be read (ADB)"],
+};
+/** One staff notification when a room's TV protection becomes SECURITY DEGRADED. */
+async function notifyDegraded(ownerId: string, roomId: number, reason: string): Promise<void> {
+  const code = String((await db().query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [ownerId, roomId])).rows[0]?.code ?? roomId);
+  const [el, en] = DEGRADED_TEXT[reason] ?? (reason.startsWith("SELF_ADB_") ? ["το ADB της TV δεν απαντά", "the TV's ADB is not answering"] : [`αιτία: ${reason}`, `reason: ${reason}`]);
+  await pushNotification(db(), ownerId, { kind: "system", titleEl: `🔐 TV ${code}: SECURITY DEGRADED — ${el}`, titleEn: `🔐 TV ${code}: SECURITY DEGRADED — ${en}`, link: "/pms/tv#tv-rooms" });
+}
+
+/**
+ * 1.26: TVs whose protection could not be confirmed because they went SILENT (no report at all for 5 min) — the check
+ * above only runs when the TV reports. Marks them SECURITY_DEGRADED (TV_OFFLINE) and notifies once.
+ */
+const lastSweep = new Map<string, number>();
+/** At most once a minute per owner (called from frequent requests: a TV's check, the PMS TV page). */
+export function maybeSweepSilentLockWatch(ownerId: string, now = Date.now()): void {
+  if (now - (lastSweep.get(ownerId) ?? 0) < 60_000) return;
+  lastSweep.set(ownerId, now);
+  void sweepSilentLockWatch(ownerId, now).catch(() => { /* next time */ });
+}
+export async function sweepSilentLockWatch(ownerId: string, now = Date.now()): Promise<number> {
+  const rows = (await db().query(
+    `UPDATE tv_lock_watch w SET security_state='SECURITY_DEGRADED' FROM tv_screens s
+      WHERE w.owner_id=$1 AND s.owner_id=w.owner_id AND s.room_id=w.room_id AND s.active=1 AND w.seen_at < $2
+        AND COALESCE(w.security_state,'') <> 'SECURITY_DEGRADED' RETURNING w.room_id`, [ownerId, now - LOCK_WATCH_OFFLINE_MS])).rows;
+  for (const r of rows) await notifyDegraded(ownerId, Number(r.room_id), "TV_OFFLINE");
+  return rows.length;
 }

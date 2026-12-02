@@ -306,3 +306,25 @@ export function standbyVerdict(test, off, on, now) {
   if (on.status === "CANCELLED") return "CANCELLED";
   return "UNVERIFIED";
 }
+
+// ───────────── v207 / Corali TV 1.26 (owner approval 2/12/2026): Google TV profile security ─────────────
+/** The TV's own lock watch runs every 60 s; older than this (s) it is not confirmed any more. */
+export const LOCK_WATCH_STALE_S = 180;
+/** 1.26: an unlock without another relock time: the TV itself locks again after this many minutes. */
+export const UNLOCK_LOCAL_RELOCK_MIN = 60;
+/** No check from the TV for this long: the protection cannot be confirmed (the TV keeps it locally). */
+export const LOCK_WATCH_OFFLINE_MS = 5 * 60_000;
+/**
+ * The settings protection of a room's TV as the PMS may show it. PROTECTED only when every Android user is locked AND
+ * the TV's own watch confirmed it recently; UNLOCKED when it was opened on purpose; NOT_MONITORED for an app without the
+ * watch (< 1.26); otherwise SECURITY_DEGRADED with the reason — never «protected» without proof.
+ */
+export function lockSecurity({ appVersion, lockState, watchAge, watchError, watchSeenAt, now }) {
+  if (!(Number(appVersion) >= 27) || watchSeenAt === null || watchSeenAt === undefined) return { state: "NOT_MONITORED", reason: "" };
+  if (now - Number(watchSeenAt) > LOCK_WATCH_OFFLINE_MS) return { state: "SECURITY_DEGRADED", reason: "TV_OFFLINE" };
+  if (watchError) return { state: "SECURITY_DEGRADED", reason: String(watchError) };
+  if (lockState === "UNLOCKED") return { state: "UNLOCKED", reason: "" };
+  if (watchAge === null || watchAge === undefined || Number(watchAge) < 0 || Number(watchAge) > LOCK_WATCH_STALE_S) return { state: "SECURITY_DEGRADED", reason: "WATCH_STALE" };
+  if (lockState === "LOCKED") return { state: "PROTECTED", reason: "" };
+  return { state: "SECURITY_DEGRADED", reason: lockState === "PARTIAL" ? "USER_UNLOCKED" : "STATE_UNKNOWN" };
+}
