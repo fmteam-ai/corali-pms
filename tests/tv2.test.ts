@@ -596,7 +596,7 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   assert.match(src, /const allowed = \(cap: string\) => !d \|\| d\.caps\.find\(\(c\) => c\.name === cap\)\?\.state === "SUPPORTED_VERIFIED" \|\| \(d\.trials\?\.\[cap\] \?\? 0\) > now;/);
   assert.match(src, /disabled=\{busy \|\| !need \|\| !online \|\| !allowed\(cap\)\}/);
   for (const code of ["CAPABILITY_NOT_VERIFIED", "ROOM_OCCUPIED", "SELF_ADB_PORT_CLOSED", "STATE_PARTIAL", "USERS_UNREADABLE", "FACTORY_MENU_NOT_SUPPORTED"]) assert.match(src, new RegExp(`${code}: ".*Επόμενο|${code}: "`), code);
-  assert.match(src, /gridTemplateColumns: "repeat\(auto-fill, minmax\(min\(100%, 300px\), 1fr\)\)"/, "one column on a phone");
+  assert.match(src, /gridTemplateColumns: "repeat\(auto-fill, minmax\(min\(100%, 460px\), 1fr\)\)"/, "one column on a phone");
   assert.doesNotMatch(src, /OPEN_FACTORY_MENU", |action: "factory_menu"/, "no Factory Menu button on the card");
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards canSound=/);
 });

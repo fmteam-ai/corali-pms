@@ -19,6 +19,12 @@ $files = [ordered]@{
   'admin.txt' = 'dumpsys device_policy | grep -i hotelcorali'
   'overlay.txt' = 'appops get gr.hotelcorali.tv SYSTEM_ALERT_WINDOW | cut -d\; -f1'
   'running.txt' = 'pidof gr.hotelcorali.tv'
+  # 1.26 pre-install baseline (owner CONDITIONAL GO 2/12/2026): EVERY Android user, its disabled packages, Settings /
+  # Play Store state, the user restrictions and who owns the device — read only
+  'users-disabled.txt' = 'for u in $(pm list users | sed -n ''s/.*UserInfo{\([0-9]*\):.*/\1/p''); do echo == user $u; pm list packages -d --user $u | sort; done'
+  'users-settings-store.txt' = 'for u in $(pm list users | sed -n ''s/.*UserInfo{\([0-9]*\):.*/\1/p''); do echo == user $u; pm list packages --user $u | grep -e com.android.tv.settings -e com.android.vending; done'
+  'restrictions.txt' = 'dumpsys user | grep -e UserInfo{ -e no_ -e Restrictions'
+  'owners.txt' = 'dumpsys device_policy | grep -i -e owner -e admin'
 }
 # values that change by themselves (foreground app, minutes on, "x seconds ago"): shown, not counted as a difference
 $volatile = 'pre_package_name|running_package_name|mitv_resume_|tv_life_time|lastUpdateTime|versionCode|versionName|time=\+'

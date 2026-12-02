@@ -118,5 +118,5 @@ else
   echo "ΑΠΟΤΕΛΕΣΜΑ: ΠΡΟΣΟΧΗ — $fails έλεγχοι απέτυχαν. Μην κάνετε τίποτα άλλο· στείλτε μου το $LOG"
 fi
 echo "Η εντολή rollback του test είναι πιο πάνω (γραμμή «Rollback command»). Στείλτε μου το αρχείο: $LOG"
-echo "Επόμενο (στο browser, pms-test): Corali TV → «Τηλεοράσεις (Corali TV 1.22)» → ανοίγει· κράτηση + folio ανοίγουν."
+echo "Επόμενο (στο browser, pms-test): Corali TV → «Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο» → ανοίγει· κράτηση + folio ανοίγουν."
 exit $((fails > 0))
