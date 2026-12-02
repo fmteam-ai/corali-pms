@@ -74,11 +74,11 @@ if [[ $has_root == 0 ]]; then
     || { rm -f "$OUT/ext-marker.txt"; info "no root and no shell access to the app's storage on this image: app data contents are NOT compared here (physical test)"; }
 fi
 
-adb install -r "$IN/probe-TEST.apk" >/dev/null 2>&1 || bad "probe install"
+timeout 180 adb install -r "$IN/probe-TEST.apk" >/dev/null 2>&1 || bad "probe install"
 
 # P — the shipped pre-check on real Android (before anything is installed)
 adb logcat -c
-adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode precheck >/dev/null 2>&1
+timeout 60 adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --es mode precheck >/dev/null 2>&1
 for i in $(seq 1 30); do adb logcat -d -s CoraliStream:I | grep -q "RESULT precheck" && break; sleep 2; done
 pc="$(adb logcat -d -s CoraliStream:I | grep PRECHECK | sed 's/.*CoraliStream: //')"; echo "$pc" | sed 's/^/      /' | tee -a "$R"
 pcl() { grep "PRECHECK $1 " <<< "$pc"; }
