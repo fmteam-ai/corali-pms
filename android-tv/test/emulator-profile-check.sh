@@ -31,7 +31,9 @@ if ! { openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -o
    && javac -nowarn --release 8 -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/ProfileCleaner.java" "$SRC/test/HostProfileTest.java" 2>"$OUT/p-javac.txt"; }; then
   bad "could not prepare (adb key / javac): $(head -3 "$OUT/p-javac.txt" 2>/dev/null)"; echo "PROFILE CHECK: FAIL" | tee -a "$R"; exit 1
 fi
-hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 5; }
+# adb back online after the runner's adb server was stopped for the JVM client (Android 14 images take longer: «device offline»)
+ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back online" | tee -a "$R"; return 1; }
+hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3; }
 users() { adb shell pm list users | tr -d '\r' | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
 has() { [[ -n "$1" && " $(users) " == *" $1 "* ]]; }
 idof() { grep -o 'id [0-9]*' | grep -o '[0-9]*' | head -1; }
@@ -41,22 +43,23 @@ BASE0="$(users | tr ' ' ',' | sed 's/,$//')"   # the emulator's own users = this
 # N1 — a FULL secondary user, created right now (so «within the stay»): not a Google TV profile → never removable
 F="$(adb shell pm create-user corali-full-test 2>&1 | tr -d '\r' | idof)"
 if [[ -n "$F" ]]; then
-  n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"
+  n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready
   [[ "$n1" == *"PROFILES NONE detected=0"* ]] && has "$F" && ok "N1 full secondary user $F (0x400) created in the stay: not a Google TV profile → never a candidate, untouched" || bad "N1: $n1 / users $(users)"
-  adb shell pm remove-user "$F" >/dev/null 2>&1; sleep 3
+  ready; adb shell pm remove-user "$F" >/dev/null 2>&1; sleep 3
   has "$F" && bad "N1 cleanup: test user $F still there" || info "N1 test user $F removed by the test harness"
 else
   info "N1 not run: this image did not create a full secondary user"
 fi
 
 # A real Google TV profile, if this image defines the user type
+ready || bad "adb offline before the Google TV profile cases"
 mk="$(adb shell pm create-user --user-type com.android.tv.profile --profileOf 0 corali-guest-tvp 2>&1 | tr -d '\r')"
 U="$(echo "$mk" | idof)"
 if [[ -z "$U" ]]; then
   info "this image cannot create a com.android.tv.profile user: «$(echo "$mk" | head -2 | tr '\n' ' ')»"
   if [[ "${REQUIRE_TV_PROFILE:-0}" == 1 ]]; then bad "REQUIRED: a Google TV profile could not be created on this image"; else info "Google TV profile cases NOT RUN on this image (covered by the JVM test with Android 14 output)"; fi
 else
-  dump="$(adb shell dumpsys user | tr -d '\r' | grep -A3 "UserInfo{$U:")"
+  ready; dump="$(adb shell dumpsys user | tr -d '\r' | grep -A3 "UserInfo{$U:")"
   echo "$dump" | sed 's/^/      P0 /' | tee -a "$R"
   [[ "$dump" == *"UserInfo{$U:corali-guest-tvp:1010}"*"parentId=0"*"Type: com.android.tv.profile"* ]] && ok "P0 real Google TV profile $U: flags 1010, parentId=0, Type: com.android.tv.profile (the format the parser reads)" || bad "P0 unexpected dumpsys user format for $U"
   g1="$(hp run off "$BASE0")"; echo "      G1 $g1" | tee -a "$R"
@@ -75,7 +78,7 @@ else
   [[ "$g6" == *"PROFILES NONE detected=0"* ]] && ok "G6 nothing left: NONE" || bad "G6: $g6"
   has "$U" && adb shell pm remove-user "$U" >/dev/null 2>&1
 fi
-[[ "$(users | tr ' ' ',' | sed 's/,$//')" == "$BASE0" ]] && ok "the emulator's own users are exactly as before: $BASE0" || bad "users changed: before $BASE0 · now $(users)"
+ready; [[ "$(users | tr ' ' ',' | sed 's/,$//')" == "$BASE0" ]] && ok "the emulator's own users are exactly as before: $BASE0" || bad "users changed: before $BASE0 · now $(users)"
 rm -rf "$HK"
 [[ $fails -eq 0 ]] && echo "PROFILE CHECK: PASS" | tee -a "$R" || echo "PROFILE CHECK: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
