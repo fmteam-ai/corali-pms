@@ -303,6 +303,10 @@ test("R7. certification review: staff presence fails closed (unfinished / open e
   await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,started_at) VALUES($1,$2,'cleaning','in_progress',$3)`, [o, room, ci + 2 * HOUR]);
   assert.equal(await staffInRoom(client, win(3)), true, "unfinished started task");
   await query(`DELETE FROM housekeeping_tasks`);
+  // (a2) a clean the inspector REJECTED: back «in progress» but it keeps its old completed_at (before the window)
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,started_at,completed_at,inspected_at,inspection_status) VALUES($1,$2,'cleaning','in_progress',$3,$4,$5,'rejected')`, [o, room, ci - 2 * HOUR, ci - HOUR, ci - 30 * MIN]);
+  assert.equal(await staffInRoom(client, win(3)), true, "rejected clean: the cleaner is back, until it is finished again");
+  await query(`DELETE FROM housekeeping_tasks`);
   // (b) a maintenance notice reported before the window and still OPEN
   await query(`INSERT INTO maintenance_notices(owner_id,room_id,description,reported_at,status) VALUES($1,$2,'tv',$3,'open')`, [o, room, ci + HOUR]);
   assert.equal(await staffInRoom(client, win(3)), true, "open maintenance notice");

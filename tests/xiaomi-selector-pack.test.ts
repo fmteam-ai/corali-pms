@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makePack, parseStrings, denied, DENY, DENY_LAUNCHER } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
+import { makePack, parseStrings, denied, deniedLauncher, DENY, DENY_LAUNCHER } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
 
 const FP = "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys";
 const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
@@ -82,6 +82,12 @@ test("X4. the firmware's own whole-device phrases (Greek) are all caught by the 
   // the generator judges with EXACTLY the shipped lists (no wider list of its own)
   assert.ok(DENY.length > 8 && DENY.every((w) => java.includes(`"${w}"`)) && DENY_LAUNCHER.every((w) => DENY.includes(w)));
   assert.equal(denied("Κατάργηση λογαριασμού"), false);
+  // review: the launcher is judged with the launcher list the TV uses (deniedLauncher) — a launcher phrase only the
+  // Settings list catches is NOT caught on the TV → named as uncovered, no pack
+  const ls = `    resource 0x7f010002 string/delete_all\n      () "Delete all accounts"\n      (el) "Διαγραφή όλων των λογαριασμών"\n`;
+  assert.equal(denied("Διαγραφή όλων των λογαριασμών"), true);
+  assert.equal(deniedLauncher("Διαγραφή όλων των λογαριασμών"), false);
+  assert.equal(state(makePack(evidence(), { strings: STRINGS, launcherStrings: ls }), "P9"), "FAIL");
   assert.equal(Object.keys(parseStrings(STRINGS)).length, 4);
 });
 

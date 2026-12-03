@@ -29,6 +29,8 @@ const LAUNCHER = "com.google.android.apps.tv.launcherx";
 const SETTINGS = "com.android.tv.settings";
 
 export function denied(s) { const l = String(s ?? "").toLowerCase(); return DENY.some((d) => l.includes(d)); }
+/** The launcher dialog is judged as the TV judges it (AccountUiCleanup: deniedLauncher → DENY_LAUNCHER only). */
+export function deniedLauncher(s) { const l = String(s ?? "").toLowerCase(); return DENY_LAUNCHER.some((d) => l.includes(d)); }
 
 export function kv(text) {
   const o = {};
@@ -125,7 +127,7 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   if (!googleTv) add("P8", "PASS", "Android TV kind: TvSettings' own confirmation (android:ok + the title from P4)");
   else if (confirm) {
     const btn = confirm.filter((x) => x.pkg === LAUNCHER && x.clickable && REMOVE_WORD.test(x.text.trim()));
-    const bad = confirm.filter((x) => denied(x.text.replace(/acct#[0-9a-f]{8}/g, "")));
+    const bad = confirm.filter((x) => deniedLauncher(x.text.replace(/acct#[0-9a-f]{8}/g, "")));
     if (bad.length) add("P8", "FAIL", `the dialog shows whole-device wording (${bad.map((x) => x.text).join(" | ")}): the last-account dialog — never a pack source`);
     else { lOk = [...new Set(btn.map((x) => x.text))]; add("P8", lOk.length === 1 ? "PASS" : "FAIL", `launcher confirmation button(s) ${JSON.stringify(lOk)}`); }
   } else if (launcherStrings) {
@@ -135,12 +137,11 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   } else add("P8", "MISSING", "launcher confirmation words: neither ui-06-confirm-dialog.xml nor the launcher strings");
 
   // P9 the firmware's own whole-device words in the TV's language → the language deny list (pack-specific)
-  const denyWords = [];
-  for (const src of [S, launcherStrings ? parseStrings(launcherStrings) : null]) {
+  const denyWords = [], uncovered = [];
+  for (const [src, judge] of [[S, denied], [launcherStrings ? parseStrings(launcherStrings) : null, deniedLauncher]]) {
     if (!src) continue;
-    for (const s of Object.values(src)) { const en = s[""] ?? s.en; const v = valueOf(s, lang); if (en && v && DENY_EN.some((d) => en.toLowerCase().includes(d)) && v.length <= 60) denyWords.push(v.toLowerCase()); }
+    for (const s of Object.values(src)) { const en = s[""] ?? s.en; const v = valueOf(s, lang); if (en && v && DENY_EN.some((d) => en.toLowerCase().includes(d)) && v.length <= 60) { denyWords.push(v.toLowerCase()); if (!judge(v) && !uncovered.includes(v.toLowerCase())) uncovered.push(v.toLowerCase()); } }
   }
-  const uncovered = [...new Set(denyWords)].filter((w) => !denied(w));
   add("P9", !S ? "MISSING" : uncovered.length ? "FAIL" : "PASS", !S ? "needs the strings" : uncovered.length ? `whole-device words NOT caught by the deny list: ${JSON.stringify(uncovered)}` : `${new Set(denyWords).size} whole-device phrases of the firmware are all caught by the deny list`);
 
   const id = `xiaomi-${(fp.split("/")[1] || "x").replace(/[^a-z0-9]/gi, "")}-${sdk}-${(fp.split("/")[4] || "").split(":")[0].replace(/[^A-Za-z0-9.]/g, "").slice(-12)}-${lang}`;

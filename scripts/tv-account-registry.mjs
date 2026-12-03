@@ -193,7 +193,8 @@ export async function registryForInstall(client, { owner, installId }) {
 
 /**
  * Certification gates: were staff (plausibly) in the room between two reports (from … to)? Fail-closed, any of:
- *   a housekeeping task whose work [started … finished — an unfinished started task: until now] overlaps
+ *   a housekeeping task whose work [started … finished — a started task back «in progress» (e.g. a rejected clean,
+ *   which keeps its old completed_at) or never finished: until now] overlaps
  *   [from, to + STAFF_PRESENCE_MS], or whose inspection falls in it; a stay service done in that window (room from the booking when the row
  *   has none); a maintenance notice OPEN at any time in it (reported … resolved, or still open).
  * Unknown room → true (never «not plausible» without the room).
@@ -205,7 +206,8 @@ export async function staffInRoom(client, { owner, screenId, from, to, now = Dat
   const r = (await client.query(
     `SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2
         AND ((COALESCE(started_at,completed_at) <= $4
-              AND COALESCE(completed_at,CASE WHEN started_at IS NOT NULL THEN $5::bigint END) >= $3)
+              AND (CASE WHEN status='in_progress' AND started_at IS NOT NULL THEN $5::bigint
+                        ELSE COALESCE(completed_at,CASE WHEN started_at IS NOT NULL THEN $5::bigint END) END) >= $3)
           OR inspected_at BETWEEN $3 AND $4)
      UNION ALL SELECT 1 FROM housekeeping_service_done d WHERE d.owner_id=$1 AND d.done_at BETWEEN $3 AND $4
         AND COALESCE(d.room_id,(SELECT b.room_id FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id))=$2
@@ -312,7 +314,7 @@ export async function learnBaselineIdentities(client, { owner, screenId, idents,
   if (occ) return 0;
   let n = 0;
   for (const i of [...new Set(idents)]) {
-    if ((await identityCount(client, owner)) >= MAX_IDENTS) break;
+    // review: never dropped at the cap — an over-cap list blocks the account step (IDENTITIES_OVER_CAP), fail-closed
     n += (await client.query(`INSERT INTO tv_protected_identities(owner_id,ident,source,created_by,created_at_ms) VALUES($1,$2,'baseline',$3,$4) ON CONFLICT (owner_id,ident) DO NOTHING`,
       [owner, i, `screen:${Number(screenId)}`, now])).rowCount ?? 0;
   }

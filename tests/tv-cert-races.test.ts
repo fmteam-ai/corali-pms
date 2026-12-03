@@ -107,4 +107,6 @@ test("G2-R6. certification review: the staff route never writes the protected ad
   assert.match(route, /email: "\[protected identity — not stored\]"/);
   const audit = readFileSync("lib/audit.ts", "utf8");
   assert.match(audit, /after: options\.redact \? options\.redact\(body\) : body/);
+  // a full list is told as such (not «invalid address»)
+  assert.match(route, /identityCount\(db\(\), u\.ownerId\)\) >= MAX_IDENTS\) return Response\.json\(\{ ok: false, error: "IDENTITIES_FULL" \}/);
 });

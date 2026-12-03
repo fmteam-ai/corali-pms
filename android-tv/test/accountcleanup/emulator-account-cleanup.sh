@@ -203,7 +203,7 @@ else
     # log is opened in append mode so the injection note is never overwritten
     : > "$OUT/last-run.txt"; java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$BASE" yes on >> "$OUT/last-run.txt" 2>&1 & local pid=$!
     local i; for i in $(seq 1 1500); do grep -q '^STEP window open' "$OUT/last-run.txt" && break; kill -0 $pid 2>/dev/null || break; sleep 0.2; done
-    sleep 1; local alive=no; kill -0 $pid 2>/dev/null && alive=yes
+    sleep 1; local alive=no; kill -0 $pid 2>/dev/null && alive=yes; grep -q '^STEP window close' "$OUT/last-run.txt" && alive="$alive window_already_closed"
     echo "INJECT $1 at $(grep -c '^STEP' "$OUT/last-run.txt") steps engine_alive=$alive" >> "$OUT/last-run.txt"
     if [[ $1 == kill ]]; then kill -9 $pid 2>/dev/null; java -cp "$HC:$J" gr.hotelcorali.tv.HostAdbService "$HK" 5555 "shell:am crash gr.hotelcorali.tv" >> "$OUT/inject.txt" 2>&1
       sleep 1; kill -0 $pid 2>/dev/null && echo "ENGINE STILL ALIVE" >> "$OUT/last-run.txt"
@@ -213,7 +213,7 @@ else
 
   hx kill >/dev/null; r="$(grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1)"
   wl="$(locked && echo locked || echo UNLOCKED)"; echo "      F1 killed: result='${r:-none (process killed)}' · after the crash Settings $wl · guests $(fg)/2" | tee -a "$R"
-  grep -q '^INJECT kill .* engine_alive=yes' "$OUT/last-run.txt" && grep -q '^STEP window open' "$OUT/last-run.txt" && ! grep -q 'ENGINE STILL ALIVE' "$OUT/last-run.txt" && [[ -z "$r" ]] \
+  grep -q '^INJECT kill .* engine_alive=yes$' "$OUT/last-run.txt" && grep -q '^STEP window open' "$OUT/last-run.txt" && ! grep -q 'ENGINE STILL ALIVE' "$OUT/last-run.txt" && [[ -z "$r" ]] \
     && ok "F1 the engine was killed (-9, no result written) and the app crashed while Settings was open for the run" || bad "F1 the crash was not injected while Settings was open for the run (result '$r')"
   w="$(relock)"; echo "      F1 restart: $w" | tee -a "$R"
   has "$HH" && locked && [[ "$w" == "WATCH full=true"* ]] && ok "F1 agent killed mid-run (engine -9 + app crash): hotel account kept, a fresh agent's lock watch locks Settings again (no memory of the run needed)" || bad "F1: $w · $(state)"

@@ -705,7 +705,8 @@ try {
       const rep = await reportAgentJob(client, { owner, roomId: rid, data: report, identity: id, policy: "NONE" });
       const row = (await q(`SELECT status,checks,ready_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
       const v = privacyJobVerdict({ status: row.status, checks: row.checks, readyAt: Number(row.ready_at_ms) });
-      must(rep.status === "READY" && v.code === "READY" && row.checks.evidence === 2, `αναφορά: ${JSON.stringify(rep)} · ${JSON.stringify(v)}`);
+      // certification review: an app 1.22 report cannot confirm Ambient Mode / the internet → Room Turnover: READY_PARTIAL
+      must(rep.status === "READY" && v.code === "READY_PARTIAL" && row.checks.evidence === 2, `αναφορά: ${JSON.stringify(rep)} · ${JSON.stringify(v)}`);
       const r1 = await runReliabilityAlerts({ pool: db, owner, emails: ["qa@example.invalid"], documentKey });
       const inc = r1.incidents.find((i) => i.key === `tv-identity:${sid}`);
       must(inc && inc.priority === "high", `DEVICE_IDENTITY_MISMATCH: ${JSON.stringify(r1.incidents.map((i) => i.key))}`);
