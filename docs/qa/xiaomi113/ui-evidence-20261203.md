@@ -31,3 +31,15 @@ Emails and names are hashed (`acct#…`, `name#…`) in the dumps. The dumps the
 - On Google TV a «profile» can mean an Android user, so this is checked, not assumed.
 - The confirmation must be the plain «Να καταργηθεί ο λογαριασμός;» dialog of a second account.
   - The main/only account's dialog (reset / offline / Basic Mode) is never pressed. The component returns BLOCKED_LAST_ACCOUNT.
+
+## Pilot step 1 (disposable account added by the owner, 2026-12-03, read-only collection `pilot1`)
+- Part A: users are still `0,10` and the current user is 0. User 0 has 2 `com.google` accounts (the hotel account + the disposable one). User 10 has 0.
+  - On this firmware, Google TV's «Προσθήκη λογαριασμού» in the account chooser adds an account to user 0. It does **not** create a new Android user.
+- ui-01 (now really the Settings home): the focused entry's label is repeated as the right pane's header (`decor_title`).
+  - The TV component's `findUnique` would have stopped with ACCOUNTS_ENTRY_NOT_UNIQUE. That is fail-closed, but it would block every run.
+  - Fix: pane headers (`decor_title`) are never counted as targets, and the generator's P5 does the same. Two real rows still count as ambiguous.
+- ui-02 (list with 2 accounts): the script's «!!!» again came from the inline preview «…θα διαγραφούν…» of the focused account's pane.
+  - The script now prints the matched text.
+  - Redaction gap found: the row title (display name) and «… λογαριασμού <name>» stayed readable.
+  - Fixed: display names are collected from the original dump (row content-desc parts, texts inside an e-mail row, texts next to an e-mail text) and replaced everywhere. E-mails are hashed first.
+- Generator v3 result: **INCOMPLETE**. P1–P7 and P9 PASS. Only P8, the confirmation button of the live dialog, is still open.

@@ -120,3 +120,13 @@ test("X6. the 113's real account page: the remove row reads «Κατάργηση
   const ls2 = ls.replace(/Κατάργηση προφίλ"/, 'Κάτι άλλο"');
   assert.equal(state(makePack(d, { strings: STRINGS, launcherStrings: ls2 }), "P7"), "FAIL");
 });
+
+test("X7. two-panel Settings home: the focused entry's label repeated as the right pane's header (decor_title) is not a second entry; two real rows still FAIL", () => {
+  const d = evidence();
+  writeFileSync(join(d, "ui-01-settings-home.xml"), xml(node(S, "decor_title", "Ρυθμίσεις"), node(S, "title", "Λογαριασμοί και σύνδεση", true), node(S, "decor_title", "Λογαριασμοί και σύνδεση")));
+  assert.equal(state(makePack(d, { strings: STRINGS }), "P5"), "PASS");
+  writeFileSync(join(d, "ui-01-settings-home.xml"), xml(node(S, "title", "Λογαριασμοί και σύνδεση", true), node(S, "title", "Λογαριασμοί και σύνδεση", true)));
+  assert.equal(state(makePack(d, { strings: STRINGS }), "P5"), "FAIL");
+  const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/AccountUiCleanup.java", "utf8");
+  assert.match(java, /if \(!idIs\(n, "decor_title"\)\) hit\.add\(n\)/, "the TV skips the same header");
+});

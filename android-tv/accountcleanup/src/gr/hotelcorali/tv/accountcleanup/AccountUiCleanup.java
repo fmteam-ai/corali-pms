@@ -449,7 +449,9 @@ public class AccountUiCleanup extends Instrumentation {
     private AccessibilityNodeInfo findUnique(List<String> labels, boolean scroll) {
         for (int i = 0; i < 12; i++) {
             List<AccessibilityNodeInfo> hit = new ArrayList<AccessibilityNodeInfo>();
-            for (String l : labels) hit.addAll(exact(l));
+            // the two-panel Settings (Xiaomi 113, 2026-12-03 evidence) repeats the focused entry's label as the right
+            // pane's header (decor_title): a header, never a target — not counted. Two real rows still → ambiguous.
+            for (String l : labels) for (AccessibilityNodeInfo n : exact(l)) if (!idIs(n, "decor_title")) hit.add(n);
             if (hit.size() == 1) return hit.get(0);
             if (hit.size() > 1) { say("ambiguous label: " + hit.size() + " matches"); return null; }
             if (!scroll || !scrollForward()) return null;

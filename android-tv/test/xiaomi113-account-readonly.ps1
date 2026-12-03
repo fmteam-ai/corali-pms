@@ -131,16 +131,33 @@ if ($WithUiDump) {
   if (-not $xml) { Stop-Run "uiautomator dump returned nothing (screen animating? try again once)" }
   $doc = New-Object Xml.XmlDocument; $doc.LoadXml($xml)
   $nodes = @($doc.SelectNodes('//node'))
-  # an attribute holding an e-mail AND other text («Name Surname , e-mail» in a row's content-desc): every
-  # comma-separated part is hashed — the e-mail as acct#, anything else (the person's name) as name#
+  # display names: (a) the non-e-mail parts of an attribute holding an e-mail («Name , e-mail» row content-desc),
+  # (b) every text inside a row whose content-desc holds an e-mail, (c) the texts next to an e-mail text. From the ORIGINAL
+  # dump, then replaced EVERYWHERE (also inside longer texts such as «… του λογαριασμού <name>» and decor_title).
+  $names = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($n in $nodes) {
     foreach ($a in 'text', 'content-desc') {
       $v = $n.GetAttribute($a)
-      if ($v -and $v -match $EmailRe) {
-        $parts = @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } | ForEach-Object {
-            if ($_ -match $EmailRe) { Redact $_ } else { 'name#' + (H8 $_) } })
-        $n.SetAttribute($a, ($parts -join ' , '))
+      if (-not ($v -and $v -match $EmailRe)) { continue }
+      foreach ($p in ($v -split ',')) { $p = $p.Trim(); if ($p -and $p -notmatch $EmailRe) { [void]$names.Add($p) } }
+      # (b) the row's texts (inside a content-desc row) / (c) the texts next to an e-mail text (decor_title)
+      $scope = if ($a -eq 'content-desc') { @($n.SelectNodes('.//node')) } elseif ($n.ParentNode -ne $null) { @($n.ParentNode.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_ -ne $n }) } else { @() }
+      foreach ($s in $scope) {
+        $w = $s.GetAttribute('text'); if ($w) { $w = $w.Trim() }
+        if ($w -and $w -notmatch $EmailRe) { [void]$names.Add($w) }
       }
+    }
+  }
+  $sorted = @($names | Where-Object { $_.Length -ge 2 } | Sort-Object Length -Descending)
+  foreach ($n in $nodes) {
+    foreach ($a in @($n.Attributes)) {
+      $v = Redact $a.Value   # e-mails first, so a name never cuts into an e-mail (acct# stays the same on every screen)
+      foreach ($nm in $sorted) {
+        if ($v.IndexOf($nm, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          $v = [regex]::Replace($v, [regex]::Escape($nm), ('name#' + (H8 $nm)), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        }
+      }
+      $a.Value = $v
     }
   }
   # the texts next to an e-mail (display name of the person) are hashed too
@@ -150,7 +167,7 @@ if ($WithUiDump) {
         if ($s -eq $n -or $s.NodeType -ne 'Element') { continue }
         foreach ($a in 'text', 'content-desc') {
           $v = $s.GetAttribute($a)
-          if ($v -and $v -notmatch $EmailRe) { $s.SetAttribute($a, 'name#' + (H8 $v)) }
+          if ($v -and $v -notmatch $EmailRe -and $v -notlike 'name#*') { $s.SetAttribute($a, 'name#' + (H8 $v)) }
         }
       }
     }
@@ -176,7 +193,10 @@ if ($WithUiDump) {
     "Screenshot: $png  (NOT redacted - black out names/e-mails before sending)"
   }
   "Saved: $xmlPath and ui-$Screen-summary.txt"
-  if ($deny.Count -gt 0) { "!!! Whole-device wording on screen (reset / offline / basic ...). STOP: press BACK only." }
+  if ($deny.Count -gt 0) {
+    "!!! Whole-device wording on screen (reset / offline / basic ...). STOP: press BACK only. Matched text:"
+    foreach ($d in $deny) { $x = ($d.GetAttribute('text') + ' ' + $d.GetAttribute('content-desc')).Trim(); if ($x.Length -gt 120) { $x = $x.Substring(0, 120) + '...' }; "    $x" }
+  }
   "Check the redacted files for any visible name before sending."
   [Console]::OutputEncoding = $prevEnc
   exit 0

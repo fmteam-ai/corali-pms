@@ -101,7 +101,8 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   // P5 the accounts entry is unique on the Settings home screen
   if (!home) add("P5", "MISSING", "ui-01-settings-home.xml");
   else if (!labels.accounts) add("P5", "MISSING", "needs P4");
-  else { const n = home.filter((x) => x.pkg === SETTINGS && labels.accounts.includes(x.text)).length; add("P5", n === 1 ? "PASS" : "FAIL", `accounts entry «${labels.accounts.join("/")}» shown ${n}× on the Settings home`); }
+  // the right pane's header (decor_title) repeats the focused entry's label: not a target (AccountUiCleanup.findUnique skips it)
+  else { const n = home.filter((x) => x.pkg === SETTINGS && !idIs(x, "decor_title") && labels.accounts.includes(x.text)).length; add("P5", n === 1 ? "PASS" : "FAIL", `accounts entry «${labels.accounts.join("/")}» shown ${n}× on the Settings home (pane headers not counted)`); }
   // P6 the account row: e-mail (redacted acct#…) as summary, under Settings ids
   if (!list) add("P6", "MISSING", "ui-02-accounts-list.xml");
   else {
