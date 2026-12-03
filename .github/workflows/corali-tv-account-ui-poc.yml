@@ -63,6 +63,8 @@ jobs:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: x86
+          # a TV display: Google TV's launcher refuses the default 320x640 phone screen (and covers other activities)
+          profile: ${{ matrix.target == 'google-tv' && 'tv_1080p' || '' }}
           disable-animations: true
           ram-size: 4096M
           cores: 4
@@ -115,6 +117,7 @@ jobs:
           api-level: 34
           target: google-tv
           arch: x86
+          profile: tv_1080p
           disable-animations: true
           ram-size: 4096M
           cores: 4

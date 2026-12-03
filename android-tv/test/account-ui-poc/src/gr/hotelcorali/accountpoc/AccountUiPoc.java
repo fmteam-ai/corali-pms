@@ -84,6 +84,7 @@ public class AccountUiPoc extends Instrumentation {
         if (mode.equals("wipe")) return wipe();
         if (mode.equals("drop")) return drop();
         if (mode.equals("recover")) return recover();
+        if (mode.equals("lock")) return lockPolicy();
         ui = getUiAutomation();
         AccessibilityServiceInfo info = ui.getServiceInfo();
         info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -161,11 +162,7 @@ public class AccountUiPoc extends Instrumentation {
                 edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
                 if (isPw) pwSet = true; else emailSet = true;
                 say(isPw ? "password entered" : "e-mail entered");
-                SystemClock.sleep(800);
-                long t = SystemClock.uptimeMillis(); // IME «next / done» on the field just filled (fixture)
-                ui.injectInputEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0), true);
-                ui.injectInputEvent(new KeyEvent(t, t + 50, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0), true);
-                SystemClock.sleep(4000);
+                SystemClock.sleep(1500);   // the next round presses the page's own «Next» button (no key events)
                 continue;
             }
             boolean clicked = false;
@@ -278,8 +275,13 @@ public class AccountUiPoc extends Instrumentation {
     // ---------------------------------------------------------------- the removal
 
     private String remove() throws Exception {
-        // red team: a marker from an interrupted run → re-lock first (never delete it without a verified re-lock)
-        if (new File(getContext().getFilesDir(), MARKER).exists()) say("previous run interrupted: " + recover());
+        // red team: a marker from an interrupted run, OR the hotel policy says «locked» but Settings is not (a system crash
+        // can undo a recent «pm disable-user», whose state is written to disk lazily) → re-lock first, verified
+        if (new File(getContext().getFilesDir(), MARKER).exists() || (policyLocked() && !isDisabled(settingsPkg))) {
+            String r = recover();
+            say("before the run: " + r);
+            if (!r.startsWith("RECOVERED") && !r.equals("NOTHING_TO_RECOVER")) return "ABORT " + r;
+        }
         if (!shell("am get-current-user").trim().equals("0")) return "ABORT FOREGROUND_USER_NOT_0";
         Set<String> protect = new HashSet<String>();
         for (String h : arg("protect", "").split(",")) if (h.trim().length() == 64) protect.add(h.trim());
@@ -441,13 +443,29 @@ public class AccountUiPoc extends Instrumentation {
     static final String MARKER = "account-ui-in-progress";
 
     /** After a crash / restart: re-lock the (fixed) Settings package; the marker goes only once the lock is verified. */
+    static final String POLICY = "policy-settings-locked";
+    private boolean policyLocked() { return new File(getContext().getFilesDir(), POLICY).exists(); }
+
+    /** The hotel policy «Settings locked»: lock, verify, and remember the DESIRED state (recovery compares against it). */
+    private String lockPolicy() throws Exception {
+        write(new File(getContext().getFilesDir(), POLICY), SETTINGS_PKG_DEFAULT);
+        shell("pm disable-user --user 0 " + SETTINGS_PKG_DEFAULT);
+        return isDisabled(SETTINGS_PKG_DEFAULT) ? "LOCKED" : "LOCK_FAILED";
+    }
+
+    /**
+     * Desired-state recovery (app start / boot / before every run): re-lock when a run was interrupted (marker) OR the
+     * policy wants Settings locked and it is not — the marker alone is not enough (seen on the emulator: a system crash
+     * shortly after a lock brought Settings back enabled with no run in progress).
+     */
     private String recover() throws Exception {
         File marker = new File(getContext().getFilesDir(), MARKER);
-        if (!marker.exists()) return "NOTHING_TO_RECOVER";
+        boolean drift = policyLocked() && !isDisabled(SETTINGS_PKG_DEFAULT);
+        if (!marker.exists() && !drift) return "NOTHING_TO_RECOVER";
         shell("pm disable-user --user 0 " + SETTINGS_PKG_DEFAULT);
         if (!isDisabled(SETTINGS_PKG_DEFAULT)) return "RECOVER_FAILED";
         marker.delete();
-        return "RECOVERED relock " + SETTINGS_PKG_DEFAULT;
+        return "RECOVERED relock " + SETTINGS_PKG_DEFAULT + (drift ? " (policy drift)" : " (interrupted run)");
     }
 
     // ---------------------------------------------------------------- labels from the Settings package's resources

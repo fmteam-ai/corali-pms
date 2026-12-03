@@ -43,7 +43,7 @@ hashes() { ready >/dev/null; adb shell dumpsys account 2>/dev/null | tr -d '\r' 
 h1() { printf '%s|%s' "$1" "$2" | sha256sum | cut -c1-64; }
 has() { hashes | grep -qx "$1"; }
 locked() { ready >/dev/null; sh0 pm list packages -d --user 0 | grep -qx "package:$S"; }
-lock() { ready; sh0 pm disable-user --user 0 "$S" >/dev/null; }
+lock() { ready; inst lock -e mode lock >/dev/null; }   # the hotel policy «Settings locked» (desired state remembered by the POC)
 
 echo "emulator: $(sh0 getprop ro.build.fingerprint) · sdk $(sh0 getprop ro.build.version.sdk)" | tee -a "$R"
 adb wait-for-device; for i in $(seq 1 60); do [[ "$(sh0 getprop sys.boot_completed)" == 1 ]] && break; sleep 2; done
@@ -132,6 +132,11 @@ r="$(inst N6 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"; echo "
 h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
 [[ "$r" == *INVENTORY_AMBIGUOUS* && $h == 1 ]] && locked && ok "N6 a name faking «}, type=…» → INVENTORY_AMBIGUOUS, nothing removed, Settings locked" || bad "N6 ($r)"
 inst drop -e mode drop -e drop "a:$EVIL" >/dev/null
+
+# N7 (found on the emulator): a system crash shortly after a lock can bring Settings back ENABLED with no run in progress
+# (the disabled state is written to disk lazily). Simulated by enabling it behind the POC's back: desired-state recovery must re-lock.
+lock; sh0 pm enable "$S" >/dev/null
+if ! locked; then r="$(inst N7 -e mode recover)"; echo "      N7 $r" | tee -a "$R"; [[ "$r" == *"policy drift"* ]] && locked && ok "N7 Settings found unlocked with no run in progress (policy drift) → recover re-locked it" || bad "N7 policy drift not repaired ($r)"; else bad "N7 drift could not be simulated"; fi
 
 # clean-up: the POC's own test accounts, Settings enabled again as the emulator had it, POC uninstalled
 inst wipe -e mode wipe >/dev/null; sh0 pm enable "$S" >/dev/null; adb uninstall gr.hotelcorali.accountpoc >/dev/null 2>&1
