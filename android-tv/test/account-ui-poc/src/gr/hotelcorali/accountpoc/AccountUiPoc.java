@@ -151,7 +151,10 @@ public class AccountUiPoc extends Instrumentation {
         String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Next", "Sign in",
                 "Set up Google TV", "Add account", "Add a Google account", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
         boolean emailSet = false, pwSet = false, otherWay = false, phonePrompt = false;
-        for (int round = 0; round < 90; round++) {
+        // while the phone prompt waits for the owner (relay of the number takes a while), give it up to 5 more minutes
+        long promptUntil = 0;
+        for (int round = 0; round < 90 || (phonePrompt && SystemClock.uptimeMillis() < promptUntil); round++) {
+            if (phonePrompt && promptUntil == 0) promptUntil = SystemClock.uptimeMillis() + 300000;
             // THIS account (by e-mail) — another Google account may already be on the TV (the hotel's)
             if (inventoryHas("com.google", email)) { dump("signin-done"); back(); return "SIGNED_IN"; }
             dump("signin-" + round);
