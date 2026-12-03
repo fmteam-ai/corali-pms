@@ -39,14 +39,14 @@ for i in 1 2 3; do inst seed -e mode seed -e add "a:$HOTEL" >/dev/null; [[ "$(nt
 [[ "$(ntype gr.hotelcorali.poc.a)" -ge 1 ]] && ok "G0 protected hotel test account present" || bad "G0 protected hotel test account not created"
 
 # G1 sign-in (fixture)
-r="$(inst G1 -e mode signin -e email "$E" -e password "$PW")"; info "G1 sign-in: $r"
+for i in 1 2 3; do r="$(inst G1 -e mode signin -e email "$E" -e password "$PW")"; info "G1 sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
 NG="$(ntype com.google)"
 [[ "$NG" -ge 1 ]] && ok "G1 the disposable Google account is on the device (com.google accounts: $NG)" || bad "G1 Google sign-in did not complete (see the redacted screens: Google may ask for a phone/verification on an emulator)"
 
 # G2 exploration (read-only) + G3 nothing changed
 if [[ "$NG" -ge 1 ]]; then
   PRE_G="$NG"; PRE_A="$(ntype gr.hotelcorali.poc.a)"
-  r="$(inst G2 -e mode explore -e email "$E" -e res_accounts accounts_category_title)"; info "G2 exploration: $r"
+  for i in 1 2 3; do r="$(inst G2 -e mode explore -e email "$E" -e res_accounts accounts_category_title)"; info "G2 exploration (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
   [[ "$r" == EXPLORED* ]] && ok "G2 the Google account's own Settings screen was reached and recorded (nothing pressed)" || bad "G2 exploration stopped: $r"
   [[ "$(ntype com.google)" == "$PRE_G" && "$(ntype gr.hotelcorali.poc.a)" == "$PRE_A" ]] && ok "G3 exploration changed nothing (Google + protected accounts still there)" || bad "G3 the account inventory CHANGED during a read-only exploration"
 fi
