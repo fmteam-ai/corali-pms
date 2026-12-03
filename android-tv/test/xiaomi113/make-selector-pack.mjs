@@ -140,7 +140,7 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   const denyWords = [], uncovered = [];
   for (const [src, judge] of [[S, denied], [launcherStrings ? parseStrings(launcherStrings) : null, deniedLauncher]]) {
     if (!src) continue;
-    for (const s of Object.values(src)) { const en = s[""] ?? s.en; const v = valueOf(s, lang); if (en && v && DENY_EN.some((d) => en.toLowerCase().includes(d)) && v.length <= 60) { denyWords.push(v.toLowerCase()); if (!judge(v) && !uncovered.includes(v.toLowerCase())) uncovered.push(v.toLowerCase()); } }
+    for (const s of Object.values(src)) { const en = s[""] ?? s.en; const v = valueOf(s, lang); if (en && v && DENY_EN.some((d) => new RegExp(`\\b${d}`, "i").test(en)) && v.length <= 60) { denyWords.push(v.toLowerCase()); if (!judge(v) && !uncovered.includes(v.toLowerCase())) uncovered.push(v.toLowerCase()); } }
   }
   add("P9", !S ? "MISSING" : uncovered.length ? "FAIL" : "PASS", !S ? "needs the strings" : uncovered.length ? `whole-device words NOT caught by the deny list: ${JSON.stringify(uncovered)}` : `${new Set(denyWords).size} whole-device phrases of the firmware are all caught by the deny list`);
 

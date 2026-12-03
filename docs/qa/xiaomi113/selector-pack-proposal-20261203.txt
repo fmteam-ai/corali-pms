@@ -1,0 +1,14 @@
+VERDICT: INCOMPLETE
+PASS     P1  fingerprint Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys (the pack matches this exact build only)
+PASS     P2  sdk 34 · UI language «el-GR»
+PASS     P3  Settings two-panel (Google TV) · launcherx installed
+PASS     P4  accounts=["Λογαριασμοί και σύνδεση"] · remove=["Κατάργηση λογαριασμού","Κατάργηση λογαριασμού"] · confirmTitle=["Κατάργηση λογαριασμού"]
+MISSING  P5  ui-01-settings-home.xml
+MISSING  P6  ui-02-accounts-list.xml
+MISSING  P7  ui-03-account-detail.xml
+REVIEW   P8  no live dialog (B2 not done, as recommended): launcher words that could be the button: ["Κατάργηση"] — a person confirms ONE in the pilot with disposable accounts
+PASS     P9  27 whole-device phrases of the firmware are all caught by the deny list
+
+
+
+PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV.

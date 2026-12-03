@@ -78,7 +78,7 @@ test("X4. the firmware's own whole-device phrases (Greek) are all caught by the 
   const extra = STRINGS + `    resource 0x7f130009 string/wipe_x\n      () "Wipe the device"\n      (el) "Καθάρισμα συσκευής"\n`;
   assert.equal(state(makePack(evidence(), { strings: extra }), "P9"), "FAIL", "an uncaught phrase is named, not ignored");
   const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
-  for (const stem of ["επαναφορ", "εργοστασ", "εκτός σύνδεσης", "χωρίς σύνδεση", "βασική λειτουργία", "βασική τηλεόραση"]) assert.ok(java.includes(`"${stem}"`), stem);
+  for (const stem of ["επαναφορ", "εργοστασ", "εκτός σύνδεσης", "χωρίς σύνδεση", "βασική λειτουργία", "βασική τηλεόραση", "μορφοποίηση"]) assert.ok(java.includes(`"${stem}"`), stem);
   // the generator judges with EXACTLY the shipped lists (no wider list of its own)
   assert.ok(DENY.length > 8 && DENY.every((w) => java.includes(`"${w}"`)) && DENY_LAUNCHER.every((w) => DENY.includes(w)));
   assert.equal(denied("Κατάργηση λογαριασμού"), false);
