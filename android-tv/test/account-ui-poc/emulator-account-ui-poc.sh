@@ -79,7 +79,8 @@ GH="$(h1 "$GUEST" gr.hotelcorali.poc.a)"; HH="$(h1 "$HOTEL" gr.hotelcorali.poc.a
 # a fixture is added again until it is really in the inventory (the first «am instrument» right after install can return nothing)
 seed() { local i; for i in 1 2 3 4 5; do inst seed -e mode seed -e add "a:$1" >/dev/null; has "$2" && return 0; info "fixture not present yet, retry $i"; sleep 5; done; return 1; }
 seed "$HOTEL" "$HH"
-BASE="$(hashes | paste -sd, -)"   # the guest-free baseline: the emulator's own accounts + the hotel test account
+# the guest-free baseline: the emulator's own accounts + the hotel test account (re-read until it really holds the hotel account)
+for i in 1 2 3 4 5 6; do BASE="$(hashes | paste -sd, -)"; [[ ",$BASE," == *",$HH,"* ]] && break; info "baseline read without the hotel account, retry $i"; sleep 5; done
 seed "$GUEST" "$GH"
 has "$GH" && has "$HH" && ok "P0 protected hotel test account + disposable guest test account present (baseline: $(echo "$BASE" | tr ',' '\n' | grep -c .) protected)" || bad "P0 fixtures not created"
 cnt "after the fixtures"
