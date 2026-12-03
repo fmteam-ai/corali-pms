@@ -25,7 +25,8 @@ info() { echo "INFO  $*" | tee -a "$R"; }
 S=com.android.tv.settings
 INST=gr.hotelcorali.accountpoc/.AccountUiPoc
 # adb on these images goes «offline» now and then: wait until the device answers again before every step
-ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back" >> "$R"; return 1; }
+# «ready» = the shell answers AND the system services answer (after a system_server crash the shell answers but pm/dumpsys/am return nothing)
+ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && adb shell pm path android 2>/dev/null | grep -q '^package:' && adb shell dumpsys account 2>/dev/null | grep -q 'Accounts:' && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back" >> "$R"; return 1; }
 sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 # run the instrumentation; the full (redacted) log goes to the report, the result line is returned
 # every argument single-quoted for the device shell (an empty value or «&» must not shift the arguments)
@@ -124,7 +125,9 @@ fi
 
 # N6 (red team): an account name that fakes the dump format must make the inventory AMBIGUOUS — never «clean»
 EVIL="evil.$RND}, type=com.google"
-inst seed -e mode seed -e add "a:$EVIL" >/dev/null
+# (the host hash parser cannot read this name by design, so presence is checked on the raw dump)
+ev=0; for i in 1 2 3 4 5; do inst seed -e mode seed -e add "a:$EVIL" >/dev/null; ready >/dev/null; adb shell dumpsys account 2>/dev/null | grep -qF "name=evil.$RND}" && { ev=1; break; }; sleep 5; done
+[[ $ev == 1 ]] || bad "N6 fixture: the faked name could not be added (case not exercised)"
 r="$(inst N6 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"; echo "      N6 $r" | tee -a "$R"
 h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
 [[ "$r" == *INVENTORY_AMBIGUOUS* && $h == 1 ]] && locked && ok "N6 a name faking «}, type=…» → INVENTORY_AMBIGUOUS, nothing removed, Settings locked" || bad "N6 ($r)"
