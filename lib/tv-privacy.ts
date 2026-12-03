@@ -2,6 +2,7 @@
 // gateway (tools/tv-privacy-gateway). Ported from the "Unified Staging" kit (pms/lib/tv-privacy-server.mjs) onto the
 // PMS's own database pool, env and permissions; rooms are enabled per TV in PMS → Corali TV (tv_screens.privacy_clear)
 // instead of an env list. The gateway authenticates with TV_PRIVACY_BRIDGE_TOKEN (runtime.env, never in the browser).
+import { parseTags, recordSightings, registerBaseline, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
@@ -257,7 +258,7 @@ export async function agentPrivacyLeaseHeld(ownerId: string, roomId: number, dat
   return holdsLease(db(), { owner: ownerId, roomId, data });
 }
 
-export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string; removeProfiles?: boolean; guestStayMs?: number; checkoutAgoMs?: number }> {
+export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string; removeProfiles?: boolean; removeAccounts?: boolean; guestStayMs?: number; checkoutAgoMs?: number; guestAccounts?: string[]; hotelAccounts?: string[] }> {
   if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return { allowed: false, error: "CAPABILITY_NOT_VERIFIED" };
   const client = await db().connect();
   try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }
@@ -286,6 +287,27 @@ export async function agentPrivacyReport(ownerId: string, roomId: number, data: 
   const policy = await policyState(ownerId, roomId);
   const client = await db().connect();
   try { return await reportAgentJob(client, { owner: ownerId, roomId, data, identity, policy }); } finally { client.release(); }
+}
+
+/**
+ * v207 final: the TV's user-0 account list (salted tags, ≥ 1.29) — recorded in the hotel-account registry of the room's
+ * VERIFIED installation only; with its baseline («bh», sent with bl): those accounts are the hotel's.
+ */
+export async function agentAccountsSeen(ownerId: string, identity: TvIdentity | null, seen: string | null, baseline: string | null) {
+  if (!identity || identity.state !== "VERIFIED" || !identity.installId) return;
+  const tags = seen === null ? null : parseTags(seen);
+  const bh = baseline === null ? null : parseTags(baseline);
+  if (!tags && !bh) return;
+  const client = await db().connect();
+  try {
+    await client.query("BEGIN");
+    if (bh) await registerBaseline(client, { owner: ownerId, installId: identity.installId, tags: bh });
+    if (tags) await recordSightings(client, { owner: ownerId, installId: identity.installId, tags });
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  } finally { client.release(); }
 }
 
 /** The TV saved its guest-free reference state (apps, accounts, profiles, Bluetooth) on its set-up screen. */
@@ -352,6 +374,12 @@ export async function privacyOverview(ownerId: string) {
     .map((x) => ({ room_id: Number(x.room_id), room_code: String(x.code), enabled: Number(x.privacy_clear) === 1, executor: String(x.privacy_executor ?? "gateway"),
       baseline_at: x.privacy_baseline_at === null ? null : Number(x.privacy_baseline_at), app_version: x.app_version === null ? null : Number(x.app_version),
       remove_profiles: Number(x.privacy_remove_profiles ?? 0) === 1, remove_accounts: Number(x.privacy_remove_accounts ?? 0) === 1 }));
+  // v207 final: each room's hotel-account registry (the current installation's; tags only — no names exist server-side)
+  const reg = (await db().query(
+    `SELECT s.room_id,a.acct,a.class,a.first_seen_ms,a.classified_by FROM tv_screens s JOIN tv_account_registry a ON a.owner_id=s.owner_id AND a.install_id=s.install_id
+      WHERE s.owner_id=$1 AND s.active=1 AND a.gone_at_ms IS NULL ORDER BY a.first_seen_ms DESC LIMIT 400`, [ownerId])).rows;
+  for (const room of rooms as (typeof rooms[number] & { accounts?: { tag: string; cls: string; first_seen: number; by: string | null }[] })[])
+    room.accounts = reg.filter((a) => Number(a.room_id) === room.room_id).slice(0, 20).map((a) => ({ tag: String(a.acct), cls: String(a.class), first_seen: Number(a.first_seen_ms), by: a.classified_by ? String(a.classified_by) : null }));
   const gw = (await db().query(`SELECT last_seen_at,dry_run FROM tv_privacy_gateway WHERE owner_id=$1`, [ownerId])).rows[0];
   // v205: each active TV room's LAST departure that has no clearing job at all (clearing switched on later, or off):
   // reception can check that TV by hand («Ελέγχθηκε» → a STAFF_CHECK record).
@@ -366,4 +394,11 @@ export async function privacyOverview(ownerId: string) {
     [ownerId],
   )).rows.map((x) => ({ booking_id: Number(x.booking_id), booking_ref: String(x.booking_ref), room_code: String(x.room_code), checkout_at_ms: Number(x.checkout_at_ms), protected: Number(x.privacy_clear) === 1 }));
   return { uncovered, jobs, rooms, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };
+}
+
+/** v207 final, PMS: staff classify one account of the room's current TV installation (HOTEL / GUEST). */
+export async function classifyRoomAccount(ownerId: string, roomId: number, tag: string, cls: "HOTEL" | "GUEST", by: number): Promise<number> {
+  const s = (await db().query(`SELECT install_id FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [ownerId, roomId])).rows[0];
+  if (!s?.install_id) return 0;
+  return staffClassify(db(), { owner: ownerId, installId: String(s.install_id), tag, cls, by });
 }

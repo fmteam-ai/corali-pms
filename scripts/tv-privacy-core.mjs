@@ -121,7 +121,9 @@ export const AGENT_LEASE_MS = 10 * 60_000;
 /** v207: what the TV may report as the account step's outcome (android-tv AccountCleanup + PrivacyAgent). */
 export const ACCOUNT_REMOVAL_STATES = Object.freeze(['NONE', 'UNSUPPORTED', 'REMOVED_VERIFIED', 'PARTIAL', 'FAILED', 'UNREADABLE', 'UNVERIFIED',
   'NOT_AUTHORIZED', 'BLOCKED_LAST_ACCOUNT', 'UNSUPPORTED_UI', 'INTERRUPTED', 'CAPABILITY_REVOKED', 'COMPONENT_MISSING', 'UNSUPPORTED_FIRMWARE',
-  'NO_PROTECTED_ACCOUNT', 'FOREGROUND_USER_NOT_0', 'LOCK_UNREADABLE', 'UNLOCK_FAILED', 'RELOCK_FAILED', 'PROTECTED_LOST', 'ERROR']);
+  'NO_PROTECTED_ACCOUNT', 'FOREGROUND_USER_NOT_0', 'LOCK_UNREADABLE', 'UNLOCK_FAILED', 'RELOCK_FAILED', 'PROTECTED_LOST', 'ERROR',
+  // v207 final: new accounts the hotel-account registry did not classify as the guest's (kept, staff decide)
+  'UNCLASSIFIED']);
 export const AGENT_JOB_STATUSES = Object.freeze(['QUEUED', 'RUNNING', 'RETRY_PENDING', 'NEEDS_STAFF', 'READY', 'BLOCKED_NEW_GUEST', 'BLOCKED_UNREGISTERED']);
 /** Waiting time before the next attempt: 2, 5, 10, 20, then every 30 minutes, without end (until ready or a new guest). */
 export function agentRetryDelayMs(attempt) {
@@ -171,6 +173,8 @@ export function agentOutcome(report, options = {}) {
     // new accounts of a type that is never removed automatically (not Google): left for staff
     // review: unread stays null (a v207 TV always sends it with accountsDetected) — never «none found»
     accountsOtherType: count(r.accountsOtherType),
+    // v207 final: new Google accounts the registry did not classify GUEST (protected: never removed automatically)
+    accountsUnclassified: count(r.accountsUnclassified),
     accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
     accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
     accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,
@@ -243,6 +247,7 @@ export function agentOutcome(report, options = {}) {
     if (checks.accountRelock === 'FAILED' && !staff.includes('ACCOUNT_REMOVAL_RELOCK_FAILED')) staff.push('ACCOUNT_REMOVAL_RELOCK_FAILED');
     if (checks.accountsOtherType > 0) staff.push('ACCOUNT_OTHER_TYPE');
     else if (checks.accountsOtherType === null && checks.accountsDetected !== null) staff.push('ACCOUNT_OTHER_TYPE_UNKNOWN');
+    if (checks.accountsUnclassified > 0) staff.push('ACCOUNT_UNCLASSIFIED');
     // review: a TV that counted the accounts (agent ≥ 29) but sent no account-step state is never READY
     if (checks.accountRemoval === null && checks.accounts !== null && (checks.agent ?? 0) >= 29) staff.push('ACCOUNT_REMOVAL_UNKNOWN');
   }

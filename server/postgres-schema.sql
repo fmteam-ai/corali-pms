@@ -3395,3 +3395,24 @@ CREATE TABLE IF NOT EXISTS tv_privacy_account_runs (
   updated_at_ms BIGINT NOT NULL,
   PRIMARY KEY (owner_id, job_id, run)
 );
+-- v207 (final engineering): the hotel-account registry per TV installation (scripts/tv-account-registry.mjs). Tags are
+-- salted on the TV (no names / e-mail addresses / plain hashes here). class: HOTEL | GUEST | UNKNOWN. v207-only tables.
+CREATE TABLE IF NOT EXISTS tv_account_registry (
+  owner_id TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  acct TEXT NOT NULL,
+  class TEXT NOT NULL DEFAULT 'UNKNOWN',
+  first_seen_ms BIGINT NOT NULL,
+  absent_at_ms BIGINT,
+  last_seen_ms BIGINT NOT NULL,
+  gone_at_ms BIGINT,
+  classified_by TEXT,
+  classified_at_ms BIGINT,
+  PRIMARY KEY (owner_id, install_id, acct)
+);
+CREATE TABLE IF NOT EXISTS tv_account_sight (
+  owner_id TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  last_report_ms BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, install_id)
+);

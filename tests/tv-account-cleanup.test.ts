@@ -76,6 +76,7 @@ async function fresh() {
   const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
   return { query, client: { query, release: () => undefined } };
 }
+const T = "0123456789abcdef";
 const routeSql = () => /x\.action === "removeAccounts"\) \{[\s\S]*?db\(\)\.query\(`([^`]+)`/.exec(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"))![1];
 
 test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «authorize» returns it as it is NOW, step names validated", async () => {
@@ -87,6 +88,7 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
   await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
   const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev1',$2,'GUEST',$3,$3,'staff:test')`, [o, T, now]);
   assert.equal(Number((await query(`SELECT privacy_remove_accounts AS x FROM tv_devices WHERE device_id='dev1'`)).rows[0].x), 0, "column default 0");
   const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
   assert.ok(task);
@@ -104,20 +106,20 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   assert.deepEqual([(await auth({ step: "accounts" })).allowed, (await auth({ step: "accounts" })).removeAccounts], [true, true]);
   // malformed steps / runs are refused before anything else
   for (const step of ["", "ACCOUNTS", "account-", "account-other", "account-confirm; rm", "profiles", 7, null]) assert.deepEqual(await auth({ step, run: run1 }), { allowed: false, error: "INVALID_STEP" }, String(step));
-  for (const run of [undefined, "", "A".repeat(32), "a".repeat(31), 5]) assert.deepEqual(await auth({ step: "account-first", run }), { allowed: false, error: "INVALID_RUN" }, String(run));
+  for (const run of [undefined, "", "A".repeat(32), "a".repeat(31), 5]) assert.deepEqual(await auth({ step: "account-first", target: T, run }), { allowed: false, error: "INVALID_RUN" }, String(run));
   // red team: «account-confirm» only for the run that got «account-first», exactly once
   assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_NOT_FIRST" }, "confirm before first");
-  assert.deepEqual([(await auth({ step: "account-first", run: run1 })).allowed], [true]);
+  assert.deepEqual([(await auth({ step: "account-first", target: T, run: run1 })).allowed], [true]);
   assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "another run's confirm");
   { const a = await auth({ step: "account-confirm", run: run1 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, true]); }
   assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a second confirmation of the same run");
-  assert.deepEqual(await auth({ step: "account-first", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a confirmed run cannot start again");
+  assert.deepEqual(await auth({ step: "account-first", target: T, run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a confirmed run cannot start again");
   // the next account = a new run; review: an older confirmed run can never be replayed after a newer one
-  assert.equal((await auth({ step: "account-first", run: run2 })).allowed, true);
-  assert.deepEqual(await auth({ step: "account-first", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "replay of the older run after a newer «first»");
+  assert.equal((await auth({ step: "account-first", target: T, run: run2 })).allowed, true);
+  assert.deepEqual(await auth({ step: "account-first", target: T, run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "replay of the older run after a newer «first»");
   // review: a «first» for a newer run abandons the previous unconfirmed one (only the latest can be confirmed)
   const run3 = "c".repeat(32);
-  assert.equal((await auth({ step: "account-first", run: run3 })).allowed, true);
+  assert.equal((await auth({ step: "account-first", target: T, run: run3 })).allowed, true);
   assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "an abandoned run cannot be confirmed");
   // red team: an authorize naming a step extends the lease (the account step can outlast the first 10 minutes) …
   const lease = async () => Number((await query(`SELECT lease_until_ms AS l FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0].l);
@@ -132,7 +134,7 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   await query(`UPDATE tv_privacy_jobs SET lease_until_ms=$2 WHERE id=$1`, [task!.id, now + 60_000]);
   await query(routeSql(), [o, room, 0]);
   assert.deepEqual(await auth({ step: "account-confirm", run: run3 }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
-  assert.deepEqual(await auth({ step: "account-first", run: "d".repeat(32) }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
+  assert.deepEqual(await auth({ step: "account-first", target: T, run: "d".repeat(32) }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
   { const a = await auth({ step: "accounts" }); assert.deepEqual([a.allowed, a.removeAccounts], [true, false]); }
   // a new guest in the room → refused (no removal for the next guest's stay)
   await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'N','QA2','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$4)`, [o, room, now, now + 500]);
@@ -150,17 +152,18 @@ test("A5b. review: the report must match what the PMS confirmed — a removal wi
   const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
   await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
   const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev1',$2,'GUEST',$3,$3,'staff:test')`, [o, T, now]);
   await query(`UPDATE tv_devices SET privacy_remove_accounts=1 WHERE device_id='dev1'`);
   const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
   const data = { jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
   const auth = (extra: Record<string, unknown>) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: now + 1000 });
-  assert.equal((await auth({ step: "account-first", run: "a".repeat(32) })).allowed, true);
+  assert.equal((await auth({ step: "account-first", target: T, run: "a".repeat(32) })).allowed, true);
   assert.equal((await auth({ step: "account-confirm", run: "a".repeat(32) })).allowed, true);
-  // review: Settings unlocked by staff after the baseline (a hotel account may have been added) → no removal until a new baseline
+  // v207 final: a Settings unlock no longer blocks every removal (the registry decides per account, test R1);
+  // an account staff classified GUEST stays removable, any other target is refused
   await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','DONE',$3,$3,$3)`, [o, room, now]);
-  assert.deepEqual(await auth({ step: "account-first", run: "b".repeat(32) }), { allowed: false, error: "BASELINE_BEFORE_UNLOCK", removeAccounts: true });
-  await query(`UPDATE tv_screens SET privacy_baseline_at=$2 WHERE id=$1`, [screen, now + 10]);
-  assert.equal((await auth({ step: "account-first", run: "b".repeat(32) })).allowed, true, "baseline saved again after the unlock");
+  assert.equal((await auth({ step: "account-first", target: T, run: "b".repeat(32) })).allowed, true, "staff-classified GUEST after an unlock");
+  for (const target of [undefined, "", "fedcba9876543210", "0123456789ABCDEF", T + "0"]) assert.deepEqual(await auth({ step: "account-first", target, run: "c".repeat(32) }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true }, String(target));
   // ONE confirmation, the TV claims TWO removals
   const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accountRemoval: "REMOVED_VERIFIED", accountsDetected: 2, accountsRemoved: 2 }), ...data }, identity, now: now + 2000 });
   assert.equal(r.status, "NEEDS_STAFF", JSON.stringify(r));
@@ -209,5 +212,27 @@ test("A8. review: no test-only receiver or fixture account type in the shipped s
   for (const f of [...walk("android-tv/src"), ...walk("android-tv/accountcleanup"), "android-tv/AndroidManifest.xml"]) {
     const t = readFileSync(f, "utf8");
     assert.ok(!/TestRunReceiver|gr\.hotelcorali\.poc/.test(t), f);
+  }
+});
+
+test("A9. coverage: a verified Google-account removal ALONE is never a complete privacy clean-up", () => {
+  const ok = { accounts: 0, accountsDetected: 1, accountsRemoved: 1, accountRemoval: "REMOVED_VERIFIED", accountRelock: "RESTORED" };
+  assert.equal(cleanupState(asJob(outcome(report(ok)))).state, "VERIFIED_CLEAN", "control: everything else verified");
+  for (const [what, extra, prot] of [
+    ["a streaming app not cleared", { results: APPROVED_PACKAGES.map((p, i) => ({ package: p, status: i === 0 ? "FAILED" : "CLEARED_LOCAL" })) }, {}],
+    ["guest-installed app not cleared", { guestApps: [{ package: "com.example.guestapp", status: "FAILED" }] }, {}],
+    ["guest apps unreadable", { guestAppsRead: false }, {}],
+    ["a guest TV profile left", { profiles: 1, profileRemoval: "UNSUPPORTED" }, {}],
+    ["another account type left", { accountsOtherType: 1 }, {}],
+    ["an unclassified account left", { accountRemoval: "PARTIAL", accountError: "UNCLASSIFIED", accountsUnclassified: 1, accounts: 1 }, {}],
+    ["Bluetooth device left", { bluetooth: 1 }, {}],
+    ["cache not cleared", { cache: false }, {}],
+    ["Ambient / Google Photos changed", {}, { ambient: "CHANGED" }],
+    ["hotel account missing", {}, { hotelAccount: "MISSING" }],
+    ["Settings lock changed", {}, { lock: "CHANGED" }],
+  ] as const) {
+    const out = outcome(report({ ...ok, ...extra }, prot));
+    assert.notEqual(out.status, "READY", what);
+    assert.notEqual(cleanupState(asJob(out)).state, "VERIFIED_CLEAN", `${what}: ${JSON.stringify(out.pending)}`);
   }
 });

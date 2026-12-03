@@ -39,12 +39,27 @@ final class AccountCleanup {
     /** The PMS's answer to «authorize» (lease, booking, no new guest, identity, the room's switch as it is NOW). */
     static final class Auth {
         final boolean allowed, removeAccounts; final String error;
-        Auth(boolean allowed, boolean removeAccounts, String error) { this.allowed = allowed; this.removeAccounts = removeAccounts; this.error = error == null ? "" : error; }
+        /** v207 final: the PMS's hotel-account registry for this check-out — the tags it classified as the departed
+         *  guest's (the only removable ones) and as the hotel's (protected). null = not classified → nothing removed. */
+        final java.util.Set<String> guestTags, hotelTags;
+        Auth(boolean allowed, boolean removeAccounts, String error) { this(allowed, removeAccounts, error, null, null); }
+        Auth(boolean allowed, boolean removeAccounts, String error, java.util.Set<String> guestTags, java.util.Set<String> hotelTags) {
+            this.allowed = allowed; this.removeAccounts = removeAccounts; this.error = error == null ? "" : error; this.guestTags = guestTags; this.hotelTags = hotelTags;
+        }
     }
+
+    /** v207 final: an account's tag as the PMS's registry knows it — salted with a secret that never leaves this TV
+     *  installation (the PMS never sees a name, an e-mail address or a plain hash). 16 hex. */
+    static String tag(String salt, String plainHash) { return PrivacyParse.sha("corali-acct|" + salt + "|" + plainHash).substring(0, 16); }
 
     interface Host {
         /** Asks the PMS; null = no answer (never «allowed»). */
         Auth authorize(String step);
+        /** v207 final: the «accounts» step — sends user 0's accounts as read now (tags) and gets the registry's
+         *  classification back (guest / hotel tags). null = no answer. */
+        Auth authorizeAccounts(List<String> seenTags);
+        /** The registry tag of an account (see {@link AccountCleanup#tag}). */
+        String tag(String plainHash);
         /** Is the cleanup APK installed AND signed with this app's key? */
         boolean componentOk();
         /** Makes the run visible to the provider (in the app: a static; in the test: the test build's receiver). */
@@ -93,7 +108,9 @@ final class AccountCleanup {
         String relock = "NOT_NEEDED";    // NOT_NEEDED | RESTORED | FAILED
         final List<String> steps = new ArrayList<String>();
         int otherTypes;                  // new accounts of a type that is never a target (left for staff)
-        @Override public String toString() { return status + " detected=" + detected + " removed=" + removed + " remaining=" + remaining + " relock=" + relock + (error.isEmpty() ? "" : " error=" + error) + " " + steps; }
+        int unclassified;                // v207 final: new accounts the registry did not classify GUEST (protected, staff)
+        java.util.Set<String> hotelTags = java.util.Collections.emptySet(); // registry HOTEL tags (final count excludes them)
+        @Override public String toString() { return status + " detected=" + detected + " removed=" + removed + " remaining=" + remaining + " relock=" + relock + (unclassified > 0 ? " unclassified=" + unclassified : "") + (error.isEmpty() ? "" : " error=" + error) + " " + steps; }
     }
 
     /** User 0's account hashes (sha256 «name|type»), strictly; null when unreadable or ambiguous. */
@@ -198,12 +215,31 @@ final class AccountCleanup {
         if (!host.componentOk()) { res.status = "COMPONENT_MISSING"; return res; }
         SelfAdbProbe.Result cu = sh.run("shell:am get-current-user");
         if (cu.status != SelfAdbProbe.Status.PASS || !cu.detail.trim().equals("0")) { res.status = "FOREGROUND_USER_NOT_0"; return res; }
-        Auth a0 = host.authorize("accounts");
+        List<String> seen = new ArrayList<String>();
+        for (String h : before) seen.add(host.tag(h));
+        Auth a0 = host.authorizeAccounts(seen);
         if (a0 == null || !a0.allowed || !a0.removeAccounts) {
             res.status = "NOT_AUTHORIZED"; res.error = a0 == null ? "NO_ANSWER" : a0.error;
             res.stop = a0 != null && !a0.allowed && !a0.error.isEmpty();
             return res;
         }
+        // v207 final: OWNERSHIP. An account absent from the baseline is NOT the guest's by that alone: only the accounts
+        // the PMS's hotel-account registry classified GUEST (appeared during the departed guest's stay, or staff said so)
+        // are targets; HOTEL ones and every unclassified / ambiguous one stay — protected like the baseline's.
+        if (a0.guestTags == null) { res.status = "UNCLASSIFIED"; res.unclassified = guests.size(); res.error = "NO_REGISTRY"; return res; }
+        if (a0.hotelTags != null) res.hotelTags = a0.hotelTags;
+        List<String> targets = new ArrayList<String>(), unclassified = new ArrayList<String>();
+        for (String h : guests) {
+            String t = host.tag(h);
+            if (a0.hotelTags != null && a0.hotelTags.contains(t)) continue;      // the hotel's (registry) — protected
+            if (a0.guestTags.contains(t)) targets.add(h); else unclassified.add(h);
+        }
+        res.unclassified = unclassified.size();
+        res.detected = targets.size();
+        res.remaining = targets.size();
+        guests = targets;
+        protect = PrivacyParse.minus(before, targets);                            // everything but the targets
+        if (targets.isEmpty()) { res.status = res.unclassified > 0 ? "UNCLASSIFIED" : res.otherTypes > 0 ? "OTHER_ACCOUNT_TYPE" : "NONE"; return res; }
         Boolean wasLocked = settingsLocked(sh);
         if (wasLocked == null) { res.status = "LOCK_UNREADABLE"; return res; }
 
@@ -273,13 +309,17 @@ final class AccountCleanup {
         List<String> finTyped = userZeroHashes(fr.detail, types);
         res.remaining = 0;
         for (String h : guests) if (fin.contains(h)) res.remaining++;
-        if (finTyped != null) for (String h : PrivacyParse.minus(PrivacyParse.minus(finTyped, protect), guests)) res.remaining++; // a new one meanwhile
+        if (finTyped != null) for (String h : PrivacyParse.minus(PrivacyParse.minus(finTyped, protect), guests)) res.remaining++; // a new one meanwhile (never classified)
         boolean protectedOk = PrivacyParse.minus(protect, fin).isEmpty();
         if (!protectedOk) { res.status = "PROTECTED_LOST"; res.error = last; return res; }
         if ("FAILED".equals(res.relock)) { res.status = "RELOCK_FAILED"; res.error = last; return res; }
         // review: never «verified» after a wrong-account loss or an unconfirmed claim, even when no guest account is left
         if ("OTHER_ACCOUNT_LOST".equals(last) || "COMPONENT_CLAIM_NOT_CONFIRMED".equals(last)) { res.status = res.removed > 0 ? "PARTIAL" : "FAILED"; res.error = last; return res; }
-        if (res.remaining == 0) { res.status = res.otherTypes > 0 ? "PARTIAL" : "REMOVED_VERIFIED"; if (res.otherTypes > 0) res.error = "OTHER_ACCOUNT_TYPE"; return res; }
+        if (res.remaining == 0) {
+            // v207 final: every classified guest account is gone; unclassified / other-type ones stay → never «verified»
+            if (res.unclassified > 0) { res.status = "PARTIAL"; res.error = "UNCLASSIFIED"; return res; }
+            res.status = res.otherTypes > 0 ? "PARTIAL" : "REMOVED_VERIFIED"; if (res.otherTypes > 0) res.error = "OTHER_ACCOUNT_TYPE"; return res;
+        }
         res.status = res.removed > 0 ? "PARTIAL" : statusOf(last);
         res.error = last;
         return res;

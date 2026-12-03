@@ -1,0 +1,151 @@
+// v207 final engineering («CORALI TV — Account Cleanup Engine: Final Engineering & Xiaomi Readiness», point 2):
+// the HOTEL-ACCOUNT REGISTRY. An account is removable at check-out only when the registry of the TV installation
+// classifies it GUEST — never because it is absent from the TV's baseline alone.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { classifyForCheckout, isGuest, parseTags, recordSightings, registerBaseline, registryForInstall, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { authorizeAgentJob, claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
+
+const o = "hotel-corali";
+type Row = Record<string, unknown>;
+const H = "a000000000000001", P = "a000000000000002", G = "a000000000000003", U = "a000000000000004", A = "a000000000000005", S = "a000000000000006";
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+
+async function fresh() {
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
+  return { query, client: { query, release: () => undefined } };
+}
+
+test("R0. tags: only 16-hex, at most 24, unique and sorted; anything else is not recorded", () => {
+  assert.deepEqual(parseTags(`${G}.${H}.${G}`), [H, G]);
+  assert.deepEqual(parseTags(""), []);
+  for (const bad of [`${H}.x`, H.toUpperCase(), `${H}0`, "a@b.c", null, 5, Array.from({ length: 25 }, (_, i) => i.toString(16).padStart(16, "0")).join(".")]) assert.equal(parseTags(bad), null, String(bad));
+});
+
+test("R1. ownership: only an account PROVEN to appear during the departed guest's stay is GUEST; everything else is protected", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * DAY, co = now - 10 * MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const inst = { owner: o, installId: "tv2:dev1" };
+  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t });
+
+  // the guest-free baseline (staff, set-up screen): H is the hotel's
+  await registerBaseline(client, { ...inst, tags: [H], now: ci - DAY });
+  await see(ci - DAY, [H]);
+  // P: present BEFORE the check-in (a previous guest / staff) → never this guest's
+  await see(ci - HOUR, [H, P]);
+  // G: absent in a report after the check-in, present in the next one → the guest's
+  await see(ci + 10 * MIN, [H, P]);
+  await see(ci + 2 * HOUR, [G, H, P]);
+  // U: appeared while staff had Settings unlocked (maintenance; relocked 40 min later) → protected
+  await see(ci + 3 * HOUR, [G, H, P]);
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at,finished_at) VALUES($1,$2,'MENU_UNLOCK','maintenance','EXECUTED',$3,$3,$3,$3)`, [o, room, ci + 3 * HOUR + 5 * MIN]);
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at,finished_at) VALUES($1,$2,'MENU_LOCK','relock','EXECUTED',$3,$3,$3,$3)`, [o, room, ci + 3 * HOUR + 45 * MIN]);
+  await see(ci + 3 * HOUR + 20 * MIN, [G, H, P, U]);
+  // S: appeared a day later, long after that unlock ended (relock confirmed) → the guest's
+  await see(ci + DAY, [G, H, P, U]);
+  await see(ci + DAY + 5 * MIN, [G, H, P, S, U]);
+  // A: first seen AFTER the check-out (staff / the next guest) → never the departed guest's
+  await see(co + 2 * MIN, [A, G, H, P, S, U]);
+  // a replayed / out-of-order report is ignored (it would otherwise «prove» absence)
+  await see(ci + 5 * MIN, [H]);
+  assert.equal((await registryForInstall(client, inst)).filter((r) => r.gone).length, 0, "replay ignored");
+
+  // check-out: booking → job → «accounts» step with the TV's current list
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'R','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, ci])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, co]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "R1" };
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+  assert.ok(task, "job claimed");
+  const data = { op: "authorize", jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
+  const auth = (extra: Record<string, unknown>, t = now + 1000) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: t });
+  const a = await auth({ step: "accounts", seen: [A, G, H, P, S, U].join(".") }) as { allowed: boolean; guestAccounts?: string[]; hotelAccounts?: string[] };
+  assert.equal(a.allowed, true, JSON.stringify(a));
+  assert.deepEqual(a.guestAccounts, [G, S], "only the accounts proven to appear during the stay");
+  assert.deepEqual(a.hotelAccounts, [H]);
+  const cls = Object.fromEntries((await registryForInstall(client, inst)).map((r) => [r.tag, `${r.cls}/${r.by ?? ""}`]));
+  assert.equal(cls[G], `GUEST/auto:job${task!.id}`, "the automatic classification is recorded before anything is removed");
+  for (const t of [P, U, A]) assert.equal(cls[t], "UNKNOWN/", t);
+  assert.equal(cls[H], "HOTEL/baseline");
+
+  // the per-account destructive step: only a GUEST tag
+  const run = (c: string) => c.repeat(32);
+  assert.equal((await auth({ step: "account-first", target: G, run: run("a") })).allowed, true);
+  for (const t of [H, P, U, A]) assert.deepEqual(await auth({ step: "account-first", target: t, run: run("b") }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true }, t);
+
+  // staff decide the UNKNOWN ones in the PMS: P «is the guest's», U «is the hotel's»
+  assert.equal(await staffClassify(client, { ...inst, tag: P, cls: "GUEST", by: 7 }), 1);
+  assert.equal(await staffClassify(client, { ...inst, tag: U, cls: "HOTEL", by: 7 }), 1);
+  assert.equal(await staffClassify(client, { ...inst, tag: A, cls: "UNKNOWN", by: 7 }), 0, "only HOTEL / GUEST");
+  assert.equal(await staffClassify(client, { ...inst, tag: "x", cls: "GUEST", by: 7 }), 0);
+  assert.equal(await staffClassify(client, { owner: o, installId: "tv2:other", tag: P, cls: "GUEST", by: 7 }), 0, "another installation's registry is separate");
+  assert.equal((await auth({ step: "account-first", target: P, run: run("c") })).allowed, true);
+  const a2 = await auth({ step: "accounts", seen: [A, G, H, P, S, U].join(".") }) as { guestAccounts?: string[]; hotelAccounts?: string[] };
+  assert.deepEqual([a2.guestAccounts, a2.hotelAccounts], [[P, G, S], [H, U]]);
+  assert.equal((await registryForInstall(client, inst)).find((r) => r.tag === U)?.by, "staff:7");
+
+  // the switch off → no classification is handed out (and the destructive steps are refused)
+  await query(`UPDATE tv_devices SET privacy_remove_accounts=0 WHERE device_id='dev1'`);
+  const off = await auth({ step: "accounts", seen: G }) as Record<string, unknown>;
+  assert.equal(off.removeAccounts, false);
+  assert.equal(off.guestAccounts, undefined);
+});
+
+test("R2. the proof fails closed: a TV that was off at the check-in, an open unlock with no confirmed relock, gone-and-back accounts", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - DAY, co = now - MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R2','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id) VALUES($1,$2,'tok-r2-abcdefghijklmnop',$3,1,'tv2:dev2') RETURNING id`, [o, room, now])).rows[0].id);
+  const inst = { owner: o, installId: "tv2:dev2" };
+  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t });
+  const classify = (jobId: number) => classifyForCheckout(client, { ...inst, screenId: screen, jobId, ci, co, now });
+
+  // TV off from before the check-in until mid-stay: the first report after it already has G → its absence was
+  // last seen BEFORE the check-in → not proven
+  await see(ci - HOUR, [H]);
+  await see(ci + 6 * HOUR, [G, H]);
+  assert.deepEqual((await classify(1)).guest, [], "gap across the check-in → UNKNOWN");
+
+  // an unlock with no confirmed MENU_LOCK afterwards counts as open for 24 h (the TV's own cap)
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','EXECUTED',$3,$3,$3)`, [o, room, ci + 7 * HOUR]);
+  await see(ci + 10 * HOUR, [G, H]);
+  await see(ci + 10 * HOUR + 5 * MIN, [G, H, S]);
+  { const c = await classify(2); assert.deepEqual(c.guest, [], "appeared 3 h into an unlock that was never confirmed relocked"); assert.ok(c.unknown.includes(S)); }
+
+  // gone and back: a GUEST account that disappears and reappears is UNKNOWN again (new appearance, new proof)
+  await staffClassify(client, { ...inst, tag: S, cls: "GUEST", by: 1 });
+  assert.equal(await isGuest(client, { ...inst, tag: S }), true);
+  await see(ci + 11 * HOUR, [G, H]);
+  assert.equal(await isGuest(client, { ...inst, tag: S }), false, "gone → not removable");
+  await see(ci + 12 * HOUR, [G, H, S]);
+  assert.equal((await registryForInstall(client, inst)).find((r) => r.tag === S)?.cls, "UNKNOWN", "back → UNKNOWN until proven again");
+  // … a HOTEL account stays HOTEL when it comes back
+  await registerBaseline(client, { ...inst, tags: [H], now: ci + 13 * HOUR });
+  await see(ci + 14 * HOUR, [G, S]);
+  await see(ci + 15 * HOUR, [G, H, S]);
+  assert.ok((await classify(3)).hotel.includes(H));
+
+  // no stay (no check-in time) → nothing is proven
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 4, ci: 0, co, now })).guest, []);
+});
+
+test("R3. nothing the server stores identifies a person: tags only, per installation, salt never sent", () => {
+  const schema = readFileSync("server/postgres-schema.sql", "utf8");
+  const reg = /CREATE TABLE IF NOT EXISTS tv_account_registry \(([^;]+)\);/.exec(schema)![1];
+  assert.ok(!/name|email|mail/i.test(reg), reg);
+  const java = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8") + readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
+  assert.ok(!/put\("salt"|&salt=|accountSalt\(\)\s*\+\s*"&/.test(java), "the salt is never sent");
+  assert.ok(/AccountCleanup\.tag\(salt, h\)/.test(java), "sightings are salted tags");
+  const route = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
+  assert.ok(/agentAccountsSeen\(room\.ownerId, identity/.test(route), "sightings only with the TV's identity");
+  const lib = readFileSync("lib/tv-privacy.ts", "utf8");
+  assert.ok(/identity\.state !== "VERIFIED"/.test(lib.slice(lib.indexOf("export async function agentAccountsSeen"))), "only a VERIFIED installation writes its registry");
+});

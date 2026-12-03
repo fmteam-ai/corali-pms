@@ -56,6 +56,18 @@ final class Prefs {
     void setSoundPolicy(String json) { p.edit().putString("sound_policy", json).apply(); }
     void setLastUrgent(long id) { p.edit().putLong("last_urgent", id).apply(); }
     /** 1.13: the TV's guest-free reference state (JSON: at, packages, accounts (hashes), users, bluetooth (hashes)). */
+    /** v207 final: this installation's secret salt for account registry tags (created once; never leaves the TV). */
+    synchronized String accountSalt() {
+        String s = p.getString("account_salt", "");
+        if (s.length() == 64) return s;
+        byte[] b = new byte[32]; new java.security.SecureRandom().nextBytes(b);
+        StringBuilder h = new StringBuilder(); for (byte x : b) h.append(String.format("%02x", x & 0xff));
+        p.edit().putString("account_salt", h.toString()).commit();
+        return h.toString();
+    }
+    /** v207 final: the baseline (its «at») whose hotel-account tags the PMS confirmed receiving. */
+    long baselineTagsSent() { return p.getLong("baseline_tags_sent", 0); }
+    void setBaselineTagsSent(long at) { p.edit().putLong("baseline_tags_sent", at).apply(); }
     String privacyBaseline() { return p.getString("privacy_baseline", ""); }
     void setPrivacyBaseline(String json) { p.edit().putString("privacy_baseline", json).remove("account_ui_revoked").commit(); }
     /** v207: the firmware fingerprint on which the account-cleanup screens were NOT as pinned (capability revoked there

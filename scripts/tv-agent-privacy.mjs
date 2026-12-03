@@ -10,6 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
+import { classifyForCheckout, isGuest, parseTags, recordSightings, TAG } from "./tv-account-registry.mjs";
 
 /** v207 review: the longest an account step may keep a claimed job's lease alive (counted from the claim). */
 export const ACCOUNT_RUN_MAX_MS = 60 * 60_000;
@@ -181,14 +182,14 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     const ra = Number(x?.ra ?? 0) === 1;
     // review: a destructive account step with the switch OFF is refused here too (not only by the TV reading removeAccounts)
     if (accountStep && !ra) { await client.query("COMMIT"); return { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false }; }
-    // review: the TV treats every user-0 account not in its baseline as the guest's. Settings unlocked by staff after the
-    // baseline was saved (e.g. to add a hotel account) → no account is removed until the baseline is saved again.
-    if (accountStep) {
-      const un = (await client.query(
-        `SELECT 1 FROM tv_screens s JOIN tv_screen_commands c ON c.owner_id=s.owner_id AND c.room_id=s.room_id
-          WHERE s.owner_id=$1 AND s.id=$2 AND c.command='MENU_UNLOCK' AND c.status<>'PENDING' AND COALESCE(c.delivered_at,c.created_at)>COALESCE(s.privacy_baseline_at,0) LIMIT 1`,
-        [owner, j.tv_screen_id])).rows[0];
-      if (un) { await client.query("COMMIT"); return { allowed: false, error: "BASELINE_BEFORE_UNLOCK", removeAccounts: ra }; }
+    // (v207 final: the earlier blanket «BASELINE_BEFORE_UNLOCK» refusal is replaced by the registry's per-account check —
+    // an account that appeared while Settings was unlocked is never classified GUEST; re-saving the baseline after every
+    // maintenance unlock is no longer needed, and must not be: a baseline saved during a stay would make the guest's
+    // account «the hotel's».)
+    // v207 final: the account to remove must be classified GUEST in the hotel-account registry of this installation
+    // (proven to have appeared during the departed guest's stay, or staff said so) — never «not in the baseline» alone
+    if (data.step === "account-first" && !(typeof data.target === "string" && TAG.test(data.target) && (await isGuest(client, { owner, installId: j.install_id, tag: data.target })))) {
+      await client.query("COMMIT"); return { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: ra };
     }
     // v207 account cleanup: «account-confirm» only for the current run that got «account-first», once; a confirmed
     // run is never reused (review: no replay of an older run after a newer one was confirmed)
@@ -214,11 +215,19 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     else await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
     const ci = Number(x?.checked_in_at ?? 0);
     const co = Number(x?.checked_out_at ?? 0);
+    // v207 final: the «accounts» step carries the TV's account list as read now (salted tags): recorded, then every
+    // account is classified against the departed guest's stay. Only GUEST tags may be removed; HOTEL ones are protected.
+    let registry = null;
+    if (data?.step === "accounts" && ra) {
+      const seen = parseTags(data.seen);
+      if (seen) await recordSightings(client, { owner, installId: j.install_id, tags: seen, now });
+      registry = await classifyForCheckout(client, { owner, installId: j.install_id, screenId: j.tv_screen_id, jobId: j.id, ci, co, now });
+    }
     await client.query("COMMIT");
     // final review (red team): the window ends at the CHECK-OUT — a profile created after it (staff, the next guest) is
     // not the departed guest's; the TV keeps it. Unknown / inconsistent times → -1 → nothing removed.
     const valid = ci > 0 && co >= ci && co <= now;
-    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, removeAccounts: ra, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
+    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, removeAccounts: ra, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1, ...(registry ? { guestAccounts: registry.guest, hotelAccounts: registry.hotel } : {}) };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

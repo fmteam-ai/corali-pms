@@ -17,7 +17,9 @@ import java.util.List;
  * commands (incl. the «am instrument … -e nonce» form) the app sends on a TV. The run is made visible to the SHIPPED
  * CleanupProvider in the installed test-variant app through its shell-only TestRunReceiver (a fixture broadcast sent on
  * a separate raw ADB connection: the shipped client refuses anything outside its allow-list, as it should).
- *   java gr.hotelcorali.tv.HostAccountTest <dir with corali_self_adb.pk8> <port> <baseline hashes, comma separated> <yes|firstOnly|no> [on|off]
+ *   java gr.hotelcorali.tv.HostAccountTest <dir with corali_self_adb.pk8> <port> <baseline hashes, comma separated> <yes|firstOnly|no> [on|off] [unknown hashes, comma separated]
+ * v207 final: the PMS's hotel-account registry is stubbed — the baseline's accounts are HOTEL, the «unknown» ones are
+ * left unclassified (UNKNOWN: must stay), every other account the TV reports is GUEST (proven appearance in the stay).
  */
 public class HostAccountTest {
   public static void main(String[] a) throws Exception {
@@ -27,6 +29,10 @@ public class HostAccountTest {
     for (String x : a[2].split(",")) if (x.trim().length() == 64) baseline.add(x.trim());
     final String auth = a[3];
     boolean on = a.length <= 4 || a[4].equals("on");
+    final java.util.Set<String> unknown = new java.util.HashSet<String>();
+    if (a.length > 5) for (String x : a[5].split(",")) if (x.trim().length() == 64) unknown.add(AccountCleanup.tag("ci-salt", x.trim()));
+    final java.util.Set<String> hotel = new java.util.HashSet<String>();
+    for (String b : baseline) hotel.add(AccountCleanup.tag("ci-salt", b));
     LockWatch.Shell sh = new LockWatch.Shell() { public SelfAdbProbe.Result run(String c) { return SelfAdbProbe.shell(dir, "127.0.0.1", port, c); } };
     AccountCleanup.Host host = new AccountCleanup.Host() {
       public AccountCleanup.Auth authorize(String step) {
@@ -34,6 +40,14 @@ public class HostAccountTest {
         System.out.println("STEP authorize " + step + " → " + ok);
         return new AccountCleanup.Auth(ok, true, ok ? "" : "TEST_REFUSED");
       }
+      public AccountCleanup.Auth authorizeAccounts(List<String> seen) {
+        boolean ok = !auth.equals("no");
+        java.util.Set<String> g = new java.util.HashSet<String>();
+        for (String t : seen) if (!hotel.contains(t) && !unknown.contains(t)) g.add(t);
+        System.out.println("STEP authorize accounts → " + ok + " seen=" + seen.size() + " guest=" + g.size() + " unknown=" + unknown.size());
+        return new AccountCleanup.Auth(ok, true, ok ? "" : "TEST_REFUSED", g, hotel);
+      }
+      public String tag(String plainHash) { return AccountCleanup.tag("ci-salt", plainHash); }
       public boolean componentOk() { return true; } // the script checks the install + the signing certificate itself
       public void begin(AccountCleanup.Run r) {
         String o = raw(dir, port, "shell:am broadcast -n gr.hotelcorali.tv/.TestRunReceiver --es what begin --es nonce " + r.nonce + " --es target " + r.target

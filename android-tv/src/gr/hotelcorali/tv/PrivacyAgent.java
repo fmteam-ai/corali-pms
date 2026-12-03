@@ -188,11 +188,24 @@ final class PrivacyAgent {
                         JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF).put("step", step);
                         // red team: the PMS binds «account-first» → «account-confirm» to the live run (a hash of its nonce)
                         AccountCleanup.Run live = AccountCleanup.current;
-                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); }
+                        // v207 final: «account-first» names the account (its registry tag): the PMS checks it is classified GUEST
+                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); if (step.equals("account-first")) q.put("target", tag(live.target)); }
                         JSONObject a = send(ctx, q, "authorize");
                         return a == null ? null : new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""));
                     } catch (Exception e) { return null; }
                 }
+                @Override public AccountCleanup.Auth authorizeAccounts(List<String> seenTags) {
+                    try {
+                        JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF)
+                                .put("step", "accounts").put("seen", new JSONArray(seenTags));
+                        JSONObject a = send(ctx, q, "authorize");
+                        if (a == null) return null;
+                        JSONArray g = a.optJSONArray("guestAccounts"), h = a.optJSONArray("hotelAccounts");
+                        return new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""),
+                                g == null ? null : new java.util.HashSet<String>(strings(g)), h == null ? null : new java.util.HashSet<String>(strings(h)));
+                    } catch (Exception e) { return null; }
+                }
+                @Override public String tag(String plainHash) { return AccountCleanup.tag(prefs.accountSalt(), plainHash); }
                 @Override public boolean componentOk() {
                     try {
                         android.content.pm.PackageManager pm = ctx.getPackageManager();
@@ -213,7 +226,7 @@ final class PrivacyAgent {
         }
         BootLog.add(c, "privacy job " + id + ": accounts " + ar);
         if (ar.stop) { BootLog.add(c, "privacy job " + id + ": account step not authorized (" + ar.error + ") — stopped"); return; }
-        report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock).put("accountsOtherType", ar.otherTypes);
+        report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock).put("accountsOtherType", ar.otherTypes).put("accountsUnclassified", ar.unclassified);
         report.put("accountUi", android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()) ? "REVOKED" : "AVAILABLE");
         if (!ar.error.isEmpty()) report.put("accountError", ar.error.length() > 160 ? ar.error.substring(0, 160) : ar.error);
         report.put("accountSteps", new JSONArray(ar.steps));
@@ -309,7 +322,10 @@ final class PrivacyAgent {
         List<String> hotel = strings(base.optJSONArray("accounts"));
         JSONObject prot = new JSONObject();
         if (hashes != null) {
-            int guestAccounts = PrivacyParse.minus(hashes, hotel).size();
+            // v207 final: an account the registry holds as the HOTEL's (not in the baseline) is not a guest's
+            List<String> notHotel = new ArrayList<String>();
+            for (String h : PrivacyParse.minus(hashes, hotel)) if (!ar.hotelTags.contains(AccountCleanup.tag(prefs.accountSalt(), h))) notHotel.add(h);
+            int guestAccounts = notHotel.size();
             report.put("accounts", guestAccounts);
             // 1.28: without the cleanup (switch off / not available) a guest account is UNSUPPORTED — never «removed».
             // v207: the account step's own status; «REMOVED_VERIFIED» only when that step verified it AND this fresh read
@@ -446,7 +462,7 @@ final class PrivacyAgent {
         return PrivacyParse.sorted(out);
     }
 
-    private static List<String> strings(JSONArray a) {
+    static List<String> strings(JSONArray a) {
         List<String> out = new ArrayList<String>();
         for (int i = 0; a != null && i < a.length(); i++) out.add(a.optString(i));
         return out;

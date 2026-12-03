@@ -87,7 +87,13 @@ final class LockWatch {
     static List<String[]> actions(String users, boolean lock) { return actions(users, lock, null); }
 
     /** As above; an unlock only touches what the app itself locked ({@code ours}; user 0 always). */
-    static List<String[]> actions(String users, boolean lock, java.util.Set<String> ours) {
+    static List<String[]> actions(String users, boolean lock, java.util.Set<String> ours) { return actions(users, lock, ours, null); }
+
+    /** v207 final: the ONE entry a check-out's account-cleanup run keeps open while its window is live. */
+    static final String MAINTENANCE_EXEMPT = "0:" + LockUsers.SETTINGS;
+
+    /** As above; {@code exempt} ("user:package") is never locked — only {@link #MAINTENANCE_EXEMPT} is ever passed. */
+    static List<String[]> actions(String users, boolean lock, java.util.Set<String> ours, String exempt) {
         List<String[]> out = new ArrayList<String[]>();
         if (users == null || users.isEmpty()) return out;
         String[] pkgs = lock ? new String[]{LockUsers.SETTINGS, LockUsers.STORE} : new String[]{LockUsers.STORE, LockUsers.SETTINGS};
@@ -98,6 +104,7 @@ final class LockWatch {
                 char now = LockUsers.SETTINGS.equals(pkg) ? u.charAt(c + 2) : u.charAt(c + 4);
                 if (now == 'x' || now == '?' || now == (lock ? 'd' : 'e')) continue; // unreadable: nothing blind
                 if (!lock && !LockUsers.managed(u.substring(0, c), pkg, ours)) continue; // not ours: left as it was
+                if (lock && (u.substring(0, c) + ":" + pkg).equals(exempt)) continue;   // the cleanup run's own Settings
                 out.add(new String[]{u.substring(0, c), pkg});
             }
         }
@@ -118,15 +125,22 @@ final class LockWatch {
      */
     static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours) { return enforce(sh, lock, settleMs, ours, null); }
 
-    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours, Persist persist) {
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours, Persist persist) { return enforce(sh, lock, settleMs, ours, persist, null); }
+
+    /**
+     * v207 final: with {@code exempt} (a lock only): everything is locked except that one "user:package"; EXECUTED
+     * when every other entry is read back locked ({@link #lockedExcept}).
+     */
+    static synchronized Outcome enforce(Shell sh, boolean lock, long settleMs, java.util.Set<String> ours, Persist persist, String exempt) {
+        if (!lock) exempt = null;
         StringBuilder why = new StringBuilder();
         String before = readUsers(sh, why);
         if (before == null) return withOurs(new Outcome(null, null, 0, why.toString()), ours);
-        if (LockUsers.usersCode(before, ours) == (lock ? 'L' : 'U')) return withOurs(new Outcome(before, before, 0, ""), ours);
+        if (exempt == null ? LockUsers.usersCode(before, ours) == (lock ? 'L' : 'U') : lockedExcept(before, exempt)) return withOurs(new Outcome(before, before, 0, ""), ours);
         // users that could be read are locked / unlocked even when another user could not be read
         int changed = 0;
         String refused = "";
-        for (String[] a : actions(before, lock, ours)) {
+        for (String[] a : actions(before, lock, ours, exempt)) {
             // lock: record the entry as ours FIRST and persist it (security review 2/12/2026) — if the app dies right
             // after the disable, the later unlock still knows to re-enable it
             if (lock && ours != null && !"0".equals(a[0]) && ours.add(a[0] + ":" + a[1]) && persist != null) persist.save(ours);
@@ -143,7 +157,21 @@ final class LockWatch {
         String after = readUsers(sh, why2);
         if (after == null) return withOurs(new Outcome(before, null, changed, why2.toString()), ours);
         char code = LockUsers.usersCode(after, ours);
+        if (exempt != null && lockedExcept(after, exempt)) return withOurs(new Outcome(before, after, changed, ""), ours);
         return withOurs(new Outcome(before, after, changed, code == (lock ? 'L' : 'U') ? "" : !refused.isEmpty() ? refused : code == '?' && why2.length() > 0 ? why2.toString() : "STATE_NOT_CONFIRMED"), ours);
+    }
+    /** Every user's Settings and Play Store read back DISABLED, except {@code exempt}; false when anything is unreadable. */
+    static boolean lockedExcept(String users, String exempt) {
+        if (users == null || users.isEmpty()) return false;
+        for (String u : users.split(",")) {
+            int c = u.indexOf(':');
+            if (c <= 0 || u.length() != c + 5) return false;
+            String id = u.substring(0, c);
+            char st = u.charAt(c + 2), ps = u.charAt(c + 4);
+            if (st != 'd' && !((id + ":" + LockUsers.SETTINGS).equals(exempt) && st == 'e')) return false; // exempt: read, open
+            if (ps != 'd' && !((id + ":" + LockUsers.STORE).equals(exempt) && ps == 'e')) return false;
+        }
+        return true;
     }
     private static Outcome withOurs(Outcome o, java.util.Set<String> ours) { o.ours = ours; return o; }
 

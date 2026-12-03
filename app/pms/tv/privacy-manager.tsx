@@ -9,7 +9,7 @@ import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs"
 import type { IdentityInstallation, IdentityScreen } from "../../../scripts/tv-identity.mjs";
 import { Fold } from "./fold";
 
-type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null; remove_profiles?: boolean; remove_accounts?: boolean };
+type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null; remove_profiles?: boolean; remove_accounts?: boolean; accounts?: { tag: string; cls: string; first_seen: number; by: string | null }[] };
 type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
 type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
 /** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
@@ -50,6 +50,9 @@ const EL: Record<string, string> = {
   s_READY: "✓ έτοιμη για τον επόμενο επισκέπτη", s_RETRY_PENDING: "⏳ εκκρεμεί — νέα προσπάθεια", s_NEEDS_STAFF: "⚠ εκκρεμεί — ενέργεια προσωπικού",
   p_ADB: "η τηλεόραση δεν μπόρεσε να εκτελέσει τον καθαρισμό (ADB)", p_BASELINE: "δεν έχει αποθηκευτεί η αρχική κατάσταση της TV (ρυθμίσεις Corali TV → «Αποθήκευση αρχικής κατάστασης»)",
   p_APPS: "αποτυχία καθαρισμού εφαρμογής", p_GUEST_APPS: "αποτυχία καθαρισμού εφαρμογής επισκέπτη", p_CACHE: "αποτυχία καθαρισμού προσωρινών αρχείων", p_CHECKS: "δεν ολοκληρώθηκε ο έλεγχος λογαριασμών / προφίλ / Bluetooth", p_WELCOME: "δεν επέστρεψε στην οθόνη καλωσορίσματος",
+  p_ACCOUNT_UNCLASSIFIED: "νέος λογαριασμός που δεν αποδείχθηκε του επισκέπτη — ΔΕΝ αφαιρέθηκε· δηλώστε τον στο μητρώο ή αφαιρέστε τον με το χέρι",
+  p_ACCOUNT_REMOVAL_UNCLASSIFIED: "ο λογαριασμός δεν αποδείχθηκε του επισκέπτη — δεν αφαιρέθηκε",
+  ar_UNCLASSIFIED: "δεν αποδείχθηκε του επισκέπτη — προστατεύτηκε, από το προσωπικό",
   p_ACCOUNT_REMOVAL_UNAUTHORIZED: "η TV ανέφερε αφαίρεση λογαριασμού που δεν εγκρίθηκε από το PMS — έλεγχος από το προσωπικό",
   p_ACCOUNT_OTHER_TYPE: "υπάρχει λογαριασμός άλλου τύπου (όχι Google) — από το προσωπικό",
   p_ACCOUNT_OTHER_TYPE_UNKNOWN: "δεν διαβάστηκαν οι λογαριασμοί άλλου τύπου — έλεγχος από το προσωπικό",
@@ -80,6 +83,8 @@ const EL: Record<string, string> = {
   p_AMBIENT_CHANGED: "η Ambient Mode (Google Photos) άλλαξε από την αρχική κατάσταση", p_AMBIENT_UNKNOWN: "η Ambient Mode δεν επιβεβαιώθηκε — αποθηκεύστε νέα αρχική κατάσταση (Corali TV 1.28)",
   p_PROFILE_REMOVAL_FAILED: "η αφαίρεση προφίλ επισκέπτη απέτυχε", p_PROFILE_REMOVAL_PARTIAL: "η αφαίρεση προφίλ επισκέπτη έγινε μερικώς", p_PROFILE_REMOVAL_UNREADABLE: "τα προφίλ δεν διαβάστηκαν", p_PROFILE_REMOVAL_UNPROVEN: "προφίλ που δεν αποδείχθηκε ότι δημιουργήθηκε μέσα στη διαμονή — κρατήθηκε, ελέγξτε το", p_PROFILE_REMOVAL_UNKNOWN: "άγνωστο αποτέλεσμα αφαίρεσης προφίλ",
   m_AMBIENT_NOT_CHECKED: "το Ambient Mode δεν επιβεβαιώθηκε (χρειάζεται Corali TV 1.28 και νέα αρχική κατάσταση)",
+  acc_title: "Λογαριασμοί της TV (μητρώο)", acc_HOTEL: "ξενοδοχείου — δεν αφαιρείται ποτέ", acc_GUEST: "επισκέπτη — αφαιρείται στο check-out", acc_UNKNOWN: "άγνωστος — προστατεύεται, αποφασίστε",
+  acc_hotel: "Είναι του ξενοδοχείου", acc_guest: "Είναι του επισκέπτη", acc_guest_confirm: "Ο λογαριασμός {t} θα ΑΦΑΙΡΕΘΕΙ στο επόμενο check-out. Είστε σίγουροι ότι ΔΕΝ είναι του ξενοδοχείου;",
   ra_label: "αφαίρεση λογαριασμών Google επισκέπτη (δοκιμαστικό)", ra_confirm: "Στο check-out η TV του δωματίου {r} θα ΑΦΑΙΡΕΙ έναν-έναν τους λογαριασμούς Google του επισκέπτη (ποτέ τον λογαριασμό του ξενοδοχείου) και θα το επιβεβαιώνει. Χρειάζεται το εργαλείο καθαρισμού στην TV. Μόνο για εγκεκριμένη δοκιμή με δοκιμαστικούς λογαριασμούς. Συνέχεια;",
   rp_label: "αφαίρεση προφίλ επισκέπτη", needs128: "χρειάζεται Corali TV 1.28", rp_confirm: "Στο check-out η TV του δωματίου {r} θα ΑΦΑΙΡΕΙ τα προφίλ Android που δημιουργήθηκαν μετά την αρχική κατάσταση (ποτέ τον κάτοχο ή προφίλ της αρχικής κατάστασης) και θα το επιβεβαιώνει. Μόνο για εγκεκριμένη δοκιμή. Συνέχεια;", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
   uncovered: "Αναχωρήσεις χωρίς εκκαθάριση της TV", uncoveredHelp: "Τελευταία αναχώρηση δωματίων με ενεργή TV για την οποία δεν έγινε αυτόματη εκκαθάριση (π.χ. ο καθαρισμός ενεργοποιήθηκε αργότερα). Ελέγξτε την TV (λογαριασμοί YouTube / Netflix κ.λπ.) και πατήστε «Ελέγχθηκε».",
@@ -175,6 +180,11 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
                   {/* v207: removal of guest Google accounts through the signed cleanup component — off by default, development / approved pilot only */}
                   <br /><label className="inline"><input type="checkbox" checked={Boolean(r.remove_accounts)} disabled={!canAdmin || busy}
                     onChange={(e) => { if (e.target.checked && !window.confirm(T.ra_confirm.replace("{r}", r.room_code))) return; void post({ action: "removeAccounts", roomId: r.room_id, enabled: e.target.checked }); }} /> <small>{T.ra_label}</small></label>
+                  {(r.accounts ?? []).length > 0 && <div><small className="muted">{T.acc_title}:</small>{(r.accounts ?? []).map((a) => (
+                    <div key={a.tag}><small>• #{a.tag.slice(0, 6)} — {T[`acc_${a.cls}`] ?? a.cls} · {new Date(a.first_seen).toLocaleString("el-GR")}</small>
+                      {canAdmin && a.cls !== "HOTEL" && <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "classifyAccount", roomId: r.room_id, tag: a.tag, cls: "HOTEL" })}>{T.acc_hotel}</button>}
+                      {canAdmin && a.cls === "UNKNOWN" && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.acc_guest_confirm.replace("{t}", "#" + a.tag.slice(0, 6)))) void post({ action: "classifyAccount", roomId: r.room_id, tag: a.tag, cls: "GUEST" }); }}>{T.acc_guest}</button>}
+                    </div>))}</div>}
                   {(r.app_version === null || r.app_version < 14) && <small className="debit"> · {T.oldApp}</small>}
                   {data.identity && !data.identity.screens.find((x) => x.roomId === r.room_id)?.installShort && <><br /><small className="debit">{T.notEnrolled}</small></>}</>}</td>
               <td>{last && stale ? <small className="debit">{T.staleResult.replace("{d}", at(last.ready_at_ms ?? last.finished_at_ms ?? 0))}</small> : !last ? T.none : ready ? <span className="credit">{autoReady(last) ? T.readyTitle : T.staffChecked}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>

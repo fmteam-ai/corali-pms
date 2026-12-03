@@ -1,6 +1,6 @@
 import { agentCheck, maybeSweepSilentLockWatch } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
-import { agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tvIdentity } from "@/lib/tv-privacy";
+import { agentAccountsSeen, agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tvIdentity } from "@/lib/tv-privacy";
 import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
 import { parseStandbyDiag } from "../../../../../../scripts/tv-command-core.mjs";
 
@@ -58,6 +58,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
       // The baseline's binding counts only from the room's own installation (1.21+); older apps: none (not valid for v2).
       const own = identity?.state === "VERIFIED" || identity?.state === "STALE_BINDING";
       if (/^\d{12,14}$/.test(q.get("bl") ?? "") && bl <= Date.now() + 86_400_000) await agentBaselineSeen(room.ownerId, room.roomId, bl, own ? normalizeBinding(q.get("bb")) : null);
+      // v207 final (≥ 1.29): «ac» = the TV's user-0 accounts as salted tags, read now; «bh» = its baseline's (hotel) tags
+      if (q.has("ac") || q.has("bh")) await agentAccountsSeen(room.ownerId, identity, q.has("ac") ? q.get("ac") : null, q.has("bh") && q.has("bl") ? q.get("bh") : null);
       if (mayClear(identity)) privacy = await agentPrivacyClaim(room.ownerId, room.roomId, version, identity);
     }
     const id = identity ? { state: identity.state, code: identity.code, bindingVersion: identity.state === "VERIFIED" || identity.state === "STALE_BINDING" ? identity.binding : null, screenId: identity.state === "MISMATCH" ? null : identity.screenId } : null;

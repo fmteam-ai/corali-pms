@@ -1,0 +1,146 @@
+// v207 (final engineering): the HOTEL-ACCOUNT REGISTRY — an independent record, per TV installation, of every account
+// the TV has reported in Android user 0, and of who owns it. An account is removed at check-out ONLY when this registry
+// classifies it as the departed guest's; absence from the TV's baseline alone never makes an account a guest's.
+//
+// What the server stores: a 16-hex TAG per account = sha256("corali-acct|" + <per-installation secret salt on the TV>
+// + "|" + sha256(name|type)) — never a name, an e-mail address or an unsalted hash (the salt never leaves the TV).
+//
+// Classes: HOTEL (the TV's guest-free baseline, or staff said so) — never removed; GUEST (proven to have appeared
+// during the departed guest's stay, or staff said so) — the only removable class; UNKNOWN — protected, staff decide.
+// Proof «appeared during the stay» (all must hold):
+//   · the TV reported its account list WITHOUT the account at a time ≥ the guest's check-in (absent_at_ms), and
+//   · the account was first reported at or before the check-out (first_seen_ms ≤ checked_out_at), and
+//   · Settings was not unlocked (MENU_UNLOCK … next confirmed MENU_LOCK, else 24 h; ±15 min) between those two reports
+//     (staff might have added a hotel account), and
+//   · it is not registered HOTEL.
+// Anything else (seen before the check-in, a gap in reports, an unlock in between, a TV that was off) stays UNKNOWN.
+
+/** The tag format on the wire. */
+export const TAG = /^[0-9a-f]{16}$/;
+/** A Settings unlock with no later confirmed MENU_LOCK counts as open this long (the TV's own MAX_UNLOCK_MS). */
+export const UNLOCK_MAX_MS = 24 * 60 * 60_000;
+/** Margin around an unlock window (reports are up to ~5 min apart). */
+export const UNLOCK_MARGIN_MS = 15 * 60_000;
+/** At most this many accounts per report (a TV with more is not driven: the step fails closed on the TV). */
+export const MAX_TAGS = 24;
+
+/** «a.b.c» (query string) or an array → valid, unique, sorted tags; null when malformed (nothing is recorded). */
+export function parseTags(v) {
+  const list = Array.isArray(v) ? v : typeof v === "string" ? (v === "" ? [] : v.split(".")) : null;
+  if (!list || list.length > MAX_TAGS) return null;
+  if (!list.every((t) => typeof t === "string" && TAG.test(t))) return null;
+  return [...new Set(list)].sort();
+}
+
+/**
+ * The TV's account list as it read it now (every type, user 0). Records first / last sightings and, for an account
+ * that is new (or back after being gone), the time of the PREVIOUS report that did not contain it (absent_at_ms).
+ */
+export async function recordSightings(client, { owner, installId, tags, now = Date.now() }) {
+  if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return;
+  const prev = (await client.query(`SELECT last_report_ms FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2`, [owner, installId])).rows[0];
+  const prevAt = prev ? Number(prev.last_report_ms) : null;
+  if (prevAt !== null && prevAt >= now) return; // out of order / replayed: ignored
+  for (const t of tags) {
+    await client.query(
+      `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,absent_at_ms,last_seen_ms) VALUES($1,$2,$3,'UNKNOWN',$4,$5,$4)
+       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET last_seen_ms=$4,
+         first_seen_ms=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL THEN $4 ELSE tv_account_registry.first_seen_ms END,
+         absent_at_ms=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL THEN $5 ELSE tv_account_registry.absent_at_ms END,
+         class=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL AND tv_account_registry.class<>'HOTEL' THEN 'UNKNOWN' ELSE tv_account_registry.class END,
+         gone_at_ms=NULL`,
+      [owner, installId, t, now, prevAt],
+    );
+  }
+  await client.query(
+    `UPDATE tv_account_registry SET gone_at_ms=$3 WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL AND NOT (acct = ANY($4::text[]))`,
+    [owner, installId, now, tags],
+  );
+  await client.query(
+    `INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms) VALUES($1,$2,$3) ON CONFLICT (owner_id,install_id) DO UPDATE SET last_report_ms=$3`,
+    [owner, installId, now],
+  );
+}
+
+/** The TV's guest-free baseline: its accounts are the hotel's (never removed). */
+export async function registerBaseline(client, { owner, installId, tags, now = Date.now() }) {
+  if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return;
+  for (const t of tags) {
+    await client.query(
+      `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by,classified_at_ms) VALUES($1,$2,$3,'HOTEL',$4,$4,'baseline',$4)
+       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET class='HOTEL',classified_by='baseline',classified_at_ms=$4 WHERE tv_account_registry.class<>'HOTEL'`,
+      [owner, installId, t, now],
+    );
+  }
+}
+
+/** Staff classify one account of the room's TV (PMS). Only HOTEL or GUEST; returns rows changed. */
+export async function staffClassify(client, { owner, installId, tag, cls, by, now = Date.now() }) {
+  if (!TAG.test(String(tag)) || !["HOTEL", "GUEST"].includes(cls) || typeof installId !== "string" || !installId) return 0;
+  const r = await client.query(
+    `UPDATE tv_account_registry SET class=$4,classified_by=$5,classified_at_ms=$6 WHERE owner_id=$1 AND install_id=$2 AND acct=$3`,
+    [owner, installId, tag, cls, `staff:${String(by).slice(0, 40)}`, now],
+  );
+  return r.rowCount ?? 0;
+}
+
+/**
+ * At check-out (inside the job's authorize transaction): classify the accounts present now against the departed
+ * guest's stay [ci, co]. Auto-GUEST is recorded (class, classified_by=auto:job<id>) before anything is removed.
+ * Returns { guest: tags, hotel: tags, unknown: tags }.
+ */
+export async function classifyForCheckout(client, { owner, installId, screenId, jobId, ci, co, now = Date.now() }) {
+  const out = { guest: [], hotel: [], unknown: [] };
+  if (typeof installId !== "string" || !installId) return out;
+  const rows = (await client.query(
+    `SELECT acct,class,first_seen_ms,absent_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL ORDER BY acct`,
+    [owner, installId],
+  )).rows;
+  const stay = Number(ci) > 0 && Number(co) >= Number(ci);
+  for (const r of rows) {
+    const t = String(r.acct);
+    if (r.class === "HOTEL") { out.hotel.push(t); continue; }
+    if (r.class === "GUEST") { out.guest.push(t); continue; }
+    const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
+    const first = Number(r.first_seen_ms);
+    let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent;
+    if (proven) {
+      // staff had Settings unlocked between the two reports → it may be a hotel account they added
+      // an unlock lasts until the room's next EXECUTED MENU_LOCK (else at most UNLOCK_MAX_MS: the TV's own cap), + margin
+      const un = (await client.query(
+        `SELECT 1 FROM tv_screens s JOIN tv_screen_commands c ON c.owner_id=s.owner_id AND c.room_id=s.room_id
+          WHERE s.owner_id=$1 AND s.id=$2 AND c.command='MENU_UNLOCK' AND c.status<>'PENDING'
+            AND COALESCE(c.delivered_at,c.created_at)<=$4
+            AND COALESCE((SELECT MIN(COALESCE(l.finished_at,l.delivered_at,l.created_at)) FROM tv_screen_commands l
+                           WHERE l.owner_id=c.owner_id AND l.room_id=c.room_id AND l.command='MENU_LOCK' AND l.status='EXECUTED'
+                             AND COALESCE(l.delivered_at,l.created_at)>=COALESCE(c.delivered_at,c.created_at)),
+                         COALESCE(c.delivered_at,c.created_at)+$6)+$5>=$3 LIMIT 1`,
+        [owner, screenId, absent, first, UNLOCK_MARGIN_MS, UNLOCK_MAX_MS],
+      )).rows[0];
+      if (un) proven = false;
+    }
+    if (!proven) { out.unknown.push(t); continue; }
+    await client.query(
+      `UPDATE tv_account_registry SET class='GUEST',classified_by=$4,classified_at_ms=$5 WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND class='UNKNOWN'`,
+      [owner, installId, t, `auto:job${Number(jobId)}`, now],
+    );
+    out.guest.push(t);
+  }
+  return out;
+}
+
+/** Is this tag classified GUEST now (the per-account «account-first» check)? */
+export async function isGuest(client, { owner, installId, tag }) {
+  if (!TAG.test(String(tag)) || typeof installId !== "string" || !installId) return false;
+  const r = (await client.query(`SELECT class FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND gone_at_ms IS NULL`, [owner, installId, tag])).rows[0];
+  return r?.class === "GUEST";
+}
+
+/** PMS: the registry of the room's current installation (tags, classes, times — no names exist here). */
+export async function registryForInstall(client, { owner, installId }) {
+  if (typeof installId !== "string" || !installId) return [];
+  return (await client.query(
+    `SELECT acct,class,first_seen_ms,last_seen_ms,gone_at_ms,classified_by,classified_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 ORDER BY first_seen_ms DESC LIMIT 50`,
+    [owner, installId],
+  )).rows.map((r) => ({ tag: String(r.acct), cls: String(r.class), firstSeen: Number(r.first_seen_ms), lastSeen: Number(r.last_seen_ms), gone: r.gone_at_ms !== null, by: r.classified_by ?? null }));
+}

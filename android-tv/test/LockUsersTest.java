@@ -43,6 +43,31 @@ public final class LockUsersTest {
     }
   }
 
+  /** v207 final (red team): during a check-out's account-cleanup window ONLY user 0's Settings stays open. */
+  static void maintenanceExempt() {
+    FakeTv tv = new FakeTv();
+    tv.users.put(0, new char[]{'e', 'e'}); tv.users.put(10, new char[]{'e', 'e'}); tv.users.put(11, new char[]{'e', 'd'});
+    LockWatch.Outcome o = LockWatch.enforce(tv, true, 0, new java.util.HashSet<String>(), null, LockWatch.MAINTENANCE_EXEMPT);
+    check(o.error.isEmpty() && "0:sepd,10:sdpd,11:sdpd".equals(o.after), "window: user 0's Play Store and every other user locked, user 0's Settings left open — " + o.error + " " + o.after);
+    check(!tv.log.contains(SelfAdbProbe.lockUser(true, 0, LockUsers.SETTINGS)), "window: user 0's Settings never disabled by the watch");
+    tv.log.clear(); o = LockWatch.enforce(tv, true, 0, new java.util.HashSet<String>(), null, LockWatch.MAINTENANCE_EXEMPT);
+    check(o.error.isEmpty() && o.changed == 0 && !tv.log.toString().contains("disable-user"), "window: nothing else open → only reads");
+    // a guest-made profile appears during the window → locked at once
+    tv.users.put(12, new char[]{'e', 'e'});
+    o = LockWatch.enforce(tv, true, 0, new java.util.HashSet<String>(), null, LockWatch.MAINTENANCE_EXEMPT);
+    check(o.error.isEmpty() && o.changed == 2 && o.after.endsWith("12:sdpd"), "window: a new profile is locked during the window — " + o.after);
+    // the exemption is exact: never user 10's Settings, never an unlock
+    check(LockWatch.actions("0:sepe,10:sepe", true, null, LockWatch.MAINTENANCE_EXEMPT).size() == 3, "exempt: exactly one entry left out");
+    check(LockWatch.actions("0:sdpd", false, null, LockWatch.MAINTENANCE_EXEMPT).size() == 2, "exempt: ignored for an unlock (user 0 always managed)");
+    check(LockWatch.lockedExcept("0:sepd,10:sdpd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept("0:sepe,10:sdpd", LockWatch.MAINTENANCE_EXEMPT)
+        && !LockWatch.lockedExcept("0:sdpd,10:sepd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept("0:s?pd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept(null, LockWatch.MAINTENANCE_EXEMPT),
+        "lockedExcept: only user 0's Settings may be open; unreadable is never «locked»");
+    check(LockWatch.MAINTENANCE_EXEMPT.equals("0:com.android.tv.settings"), "the exemption is user 0's Settings only");
+    // after the window: the normal lock takes Settings too
+    o = LockWatch.enforce(tv, true, 0);
+    check(o.error.isEmpty() && o.code() == 'L', "after the window: everything locked again");
+  }
+
   static void lockWatch() {
     // the Xiaomi 113 today: user 0 locked, Google TV profile 10 open
     FakeTv tv = new FakeTv();
@@ -144,6 +169,7 @@ public final class LockUsersTest {
         "shell:pm uninstall --user 10 com.android.tv.settings", "shell:pm clear --user 10 com.android.tv.settings", "shell:pm list packages -d --user 10; reboot",
         "shell:pm list packages --user 10 -f", "shell:pm enable --user 10 com.android.tv.settingsX", "shell:pm enable --user 10 comXandroid.tv.settings"}) check(!SelfAdbProbe.allowed(c), "refused: " + c);
     lockWatch();
+    maintenanceExempt();
     System.out.println(fails == 0 ? "LockUsersTest: PASS" : "LockUsersTest: FAIL " + fails);
     if (fails > 0) System.exit(1);
   }

@@ -71,6 +71,18 @@ public class AccountCleanupTest {
     final List<String> asked = new ArrayList<String>(), revoked = new ArrayList<String>(), windows = new ArrayList<String>();
     int begins = 0, ends = 0;
     public AccountCleanup.Auth authorize(String step) { asked.add(step); return answer; }
+    /** v207 final: the registry stub. Default: every seen tag not in {@link #hotel} / {@link #unknown} is GUEST (proven). */
+    java.util.Set<String> hotel = new java.util.HashSet<String>(), unknown = new java.util.HashSet<String>();
+    boolean noRegistry = false;
+    final List<List<String>> seenAsked = new ArrayList<List<String>>();
+    public AccountCleanup.Auth authorizeAccounts(List<String> seen) {
+      asked.add("accounts"); seenAsked.add(new ArrayList<String>(seen));
+      if (answer == null || !answer.allowed || noRegistry) return answer;
+      java.util.Set<String> g = new java.util.HashSet<String>();
+      for (String t : seen) if (!hotel.contains(t) && !unknown.contains(t)) g.add(t);
+      return new AccountCleanup.Auth(answer.allowed, answer.removeAccounts, answer.error, g, hotel);
+    }
+    public String tag(String plainHash) { return AccountCleanup.tag("test-salt", plainHash); }
     public boolean componentOk() { return component; }
     public void begin(AccountCleanup.Run r) { begins++; }
     public void end(AccountCleanup.Run r) { ends++; check(r.closed && AccountCleanup.current == null, "the run is closed before end()"); }
@@ -282,6 +294,40 @@ public class AccountCleanupTest {
     boolean threw = false;
     try { AccountCleanup.run(tv, base, true, "", false, new FakeHost(), CLOCK, new SecureRandom()); } catch (IllegalStateException e) { threw = true; }
     check(threw && AccountCleanup.current == null && !AccountCleanup.windowOpen(0) && tv.locked, "A15 exception mid-run: run closed, window closed, Settings locked again");
+
+    // --- R (v207 final): OWNERSHIP from the hotel-account registry — absent from the baseline is NOT «the guest's»
+    FakeHost rh = new FakeHost();
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G); tv.accounts.put(G3, G);
+    tv.instrumentScript.addAll(Arrays.asList("REMOVE", "REMOVE", "REMOVE"));
+    rh.unknown.add(rh.tag(h(G2, G)));
+    r = go(tv, base, true, "", false, rh);
+    check(r.status.equals("PARTIAL") && r.error.equals("UNCLASSIFIED") && r.unclassified == 1 && r.removed == 2 && tv.accounts.containsKey(G2) && tv.accounts.containsKey(HOTEL) && tv.instrumentCalls == 2 && tv.locked,
+        "R1 an account the registry did not classify GUEST stays (PARTIAL / UNCLASSIFIED, staff decide): " + r);
+    java.util.Set<String> sent = new java.util.HashSet<String>(rh.seenAsked.get(0));
+    check(sent.size() == 4 && sent.contains(rh.tag(h(HOTEL, G))) && !sent.contains(h(HOTEL, G)), "R1 the PMS gets every user-0 account as a salted tag — never a plain hash");
+    for (String t : sent) check(t.matches("[0-9a-f]{16}"), "R1 tag format 16 hex");
+    check(!AccountCleanup.tag("salt-a", h(G1, G)).equals(AccountCleanup.tag("salt-b", h(G1, G))), "R1 the tag depends on the installation's secret salt");
+
+    rh = new FakeHost();
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G);
+    rh.unknown.add(rh.tag(h(G1, G))); rh.unknown.add(rh.tag(h(G2, G)));
+    r = go(tv, base, true, "", false, rh);
+    check(r.status.equals("UNCLASSIFIED") && r.unclassified == 2 && r.removed == 0 && tv.instrumentCalls == 0 && tv.count(SelfAdbProbe.SETTINGS_ENABLE) == 0 && tv.accounts.size() == 3,
+        "R2 no account classified GUEST → UNCLASSIFIED, Settings never unlocked, nothing touched: " + r);
+
+    rh = new FakeHost();
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G);
+    tv.instrumentScript.add("REMOVE");
+    rh.hotel.add(rh.tag(h(G1, G)));   // a second hotel account added by staff (registry HOTEL, not in the baseline)
+    r = go(tv, base, true, "", false, rh);
+    check(r.status.equals("REMOVED_VERIFIED") && r.removed == 1 && tv.accounts.containsKey(G1) && !tv.accounts.containsKey(G2) && r.unclassified == 0 && r.hotelTags.contains(rh.tag(h(G1, G))),
+        "R3 a registry HOTEL account outside the baseline is protected; only the GUEST one removed: " + r);
+
+    rh = new FakeHost(); rh.noRegistry = true;
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G);
+    r = go(tv, base, true, "", false, rh);
+    check(r.status.equals("UNCLASSIFIED") && r.error.equals("NO_REGISTRY") && tv.instrumentCalls == 0 && tv.accounts.containsKey(G1) && tv.count(SelfAdbProbe.SETTINGS_ENABLE) == 0,
+        "R4 a PMS without the registry (no classification) → nothing removed: " + r);
 
     System.out.println("AccountCleanupTest: PASS (" + n + " checks)");
   }

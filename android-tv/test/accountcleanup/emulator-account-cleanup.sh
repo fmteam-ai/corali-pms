@@ -164,6 +164,18 @@ else
   adb shell pm disable-user --user 0 $S >/dev/null 2>&1
   [[ "$o" == *"ABORT NO_PLAN"* ]] && has "$GH5" && ok "C10 direct start with a made-up nonce: ${o#INSTRUMENTATION_RESULT: }, nothing removed" || bad "C10: $o"
   adb shell "am instrument -w -e mode drop -e drop 'a:$G5' $POC" >/dev/null 2>&1
+
+  # C12 (v207 final) OWNERSHIP: two new accounts, only one proven the guest's by the registry (stub); the other
+  # (UNKNOWN — e.g. added while staff had Settings open) is NOT removed although it is absent from the baseline
+  G6="guest6.$RND@poc.invalid"; GH6="$(h1 "$G6" gr.hotelcorali.poc.a)"; seed "a:$G6" "$GH6"
+  G7="guest7.$RND@poc.invalid"; GH7="$(h1 "$G7" gr.hotelcorali.poc.a)"; seed "a:$G7" "$GH7"
+  r="$(ha "$BASE" yes on "$GH6")"; echo "      C12 $r" | tee -a "$R"
+  [[ "$r" == "ACCOUNTS PARTIAL detected=1 removed=1 remaining=0 relock=RESTORED unclassified=1 error=UNCLASSIFIED"* ]] && has "$GH6" && ! has "$GH7" && has "$HH" && locked && [[ "$(grep -c "STEP begin" "$OUT/last-run.txt")" == 1 ]] \
+    && ok "C12 registry: the UNKNOWN account stays (PARTIAL / UNCLASSIFIED, staff decide), only the proven guest account removed" || bad "C12: $r · $(state)"
+  r="$(ha "$BASE" yes on "$GH6")"; echo "      C12b $r" | tee -a "$R"
+  [[ "$r" == "ACCOUNTS UNCLASSIFIED detected=0 removed=0 remaining=0"*"unclassified=1"* ]] && has "$GH6" && locked && ! grep -q "STEP window" "$OUT/last-run.txt" \
+    && ok "C12b only an UNKNOWN account left: UNCLASSIFIED, Settings never unlocked, nothing removed" || bad "C12b: $r · $(state)"
+  adb shell "am instrument -w -e mode drop -e drop 'a:$G6' $POC" >/dev/null 2>&1
 fi
 
 # fixtures out (the harness's own account types only)
