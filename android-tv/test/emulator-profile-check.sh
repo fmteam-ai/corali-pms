@@ -34,26 +34,29 @@ fi
 # adb back online after the runner's adb server was stopped for the JVM client (Android 14 images take longer: «device offline»)
 ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back online" | tee -a "$R"; return 1; }
 hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3; }
-users() { adb shell pm list users | tr -d '\r' | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
+# the user list, read again until Android answers with user 0 in it (right after an adb reconnect the package service can fail)
+users() { local o=""; for i in $(seq 1 30); do o="$(adb shell pm list users 2>/dev/null | tr -d '\r')"; [[ "$o" == *"UserInfo{0:"* ]] && break; sleep 2; done; echo "$o" | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
+# create a test user / profile, retried (the package service can answer «Broken pipe» right after boot)
+create() { local o=""; for i in 1 2 3 4 5 6; do o="$(adb shell pm create-user "$@" 2>&1 | tr -d '\r')"; [[ "$o" == *"id "[0-9]* ]] && break; sleep 5; done; echo "$o"; }
+rmuser() { for i in 1 2 3 4 5; do adb shell pm remove-user "$1" >/dev/null 2>&1; sleep 2; has "$1" || return 0; done; return 1; }
 has() { [[ -n "$1" && " $(users) " == *" $1 "* ]]; }
 idof() { grep -o 'id [0-9]*' | grep -o '[0-9]*' | head -1; }
 info "max users $(adb shell getprop fw.max_users | tr -d '\r') · users now: $(adb shell pm list users | tr -d '\r' | grep UserInfo | tr -d '\t' | tr '\n' ' ')"
 BASE0="$(users | tr ' ' ',' | sed 's/,$//')"   # the emulator's own users = this run's guest-free baseline
 
 # N1 — a FULL secondary user, created right now (so «within the stay»): not a Google TV profile → never removable
-F="$(adb shell pm create-user corali-full-test 2>&1 | tr -d '\r' | idof)"
+F="$(create corali-full-test | idof)"
 if [[ -n "$F" ]]; then
   n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready
   [[ "$n1" == *"PROFILES NONE detected=0"* ]] && has "$F" && ok "N1 full secondary user $F (0x400) created in the stay: not a Google TV profile → never a candidate, untouched" || bad "N1: $n1 / users $(users)"
-  ready; adb shell pm remove-user "$F" >/dev/null 2>&1; sleep 3
-  has "$F" && bad "N1 cleanup: test user $F still there" || info "N1 test user $F removed by the test harness"
+  ready; rmuser "$F" && info "N1 test user $F removed by the test harness" || bad "N1 cleanup: test user $F still there"
 else
   info "N1 not run: this image did not create a full secondary user"
 fi
 
 # A real Google TV profile, if this image defines the user type
 ready || bad "adb offline before the Google TV profile cases"
-mk="$(adb shell pm create-user --user-type com.android.tv.profile --profileOf 0 corali-guest-tvp 2>&1 | tr -d '\r')"
+mk="$(create --user-type com.android.tv.profile --profileOf 0 corali-guest-tvp)"
 U="$(echo "$mk" | idof)"
 if [[ -z "$U" ]]; then
   info "this image cannot create a com.android.tv.profile user: «$(echo "$mk" | head -2 | tr '\n' ' ')»"
@@ -61,7 +64,7 @@ if [[ -z "$U" ]]; then
 else
   ready; dump="$(adb shell dumpsys user | tr -d '\r' | grep -A3 "UserInfo{$U:")"
   echo "$dump" | sed 's/^/      P0 /' | tee -a "$R"
-  [[ "$dump" == *"UserInfo{$U:corali-guest-tvp:1010}"*"parentId=0"*"Type: com.android.tv.profile"* ]] && ok "P0 real Google TV profile $U: flags 1010, parentId=0, Type: com.android.tv.profile (the format the parser reads)" || bad "P0 unexpected dumpsys user format for $U"
+  [[ ( "$dump" == *"UserInfo{$U:corali-guest-tvp:1010}"* || "$dump" == *"UserInfo{$U:corali-guest-tvp:1000}"* ) && "$dump" == *"parentId=0"*"Type: com.android.tv.profile"* ]] && ok "P0 real Google TV profile $U: flags PROFILE (1000 before its first start, 1010 after), parentId=0, Type: com.android.tv.profile (the format the parser reads)" || bad "P0 unexpected dumpsys user format for $U"
   g1="$(hp run off "$BASE0")"; echo "      G1 $g1" | tee -a "$R"
   [[ "$g1" == *"PROFILES DISABLED detected=1 removed=0"* ]] && has "$U" && ok "G1 switch off: Google TV profile $U detected, NOT removed" || bad "G1: $g1 / users $(users)"
   g2="$(hp run on "$BASE0,$U")"; echo "      G2 $g2" | tee -a "$R"
@@ -76,7 +79,7 @@ else
   has 0 && ok "G4 user 0 untouched" || bad "G4 user 0 missing: $(users)"
   g6="$(hp run on "$BASE0")"; echo "      G6 $g6" | tee -a "$R"
   [[ "$g6" == *"PROFILES NONE detected=0"* ]] && ok "G6 nothing left: NONE" || bad "G6: $g6"
-  has "$U" && adb shell pm remove-user "$U" >/dev/null 2>&1
+  has "$U" && rmuser "$U"
 fi
 ready; [[ "$(users | tr ' ' ',' | sed 's/,$//')" == "$BASE0" ]] && ok "the emulator's own users are exactly as before: $BASE0" || bad "users changed: before $BASE0 · now $(users)"
 rm -rf "$HK"
