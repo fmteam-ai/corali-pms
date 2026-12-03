@@ -491,7 +491,14 @@ public class AccountUiPoc extends Instrumentation {
         // scroll ONLY this pane's own list (never the outer scroller), re-checking the identity after every scroll.
         AccessibilityNodeInfo rm = null; int rmCount = 0;
         for (int sc = 0; ; sc++) {
-            List<AccessibilityNodeInfo> subs = byIdText("decor_subtitle", target.name);
+            // a focused sub-entry (e.g. «Google Assistant») opens a SECOND preview pane that also carries the e-mail as
+            // subtitle: the account's own pane is the one whose decor_title is the account's display name
+            List<AccessibilityNodeInfo> subs = new ArrayList<AccessibilityNodeInfo>();
+            for (AccessibilityNodeInfo s0 : byIdText("decor_subtitle", target.name)) {
+                if (display.isEmpty()) { subs.add(s0); continue; }
+                List<AccessibilityNodeInfo> pin = new ArrayList<AccessibilityNodeInfo>(); all(pane(s0), pin);
+                for (AccessibilityNodeInfo x : pin) if (idIs(x, "decor_title") && text(x).equals(display)) { subs.add(s0); break; }
+            }
             if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size() + (sc > 0 ? " after scroll " + sc : "");
             AccessibilityNodeInfo pane = pane(subs.get(0));
             List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane, in);
