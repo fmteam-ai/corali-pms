@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# v207 TEST ONLY (GitHub Actions Android TV emulator, NO real Google account, NO network use). Never run against a real TV.
+#
+# Proof of concept: remove ONE disposable account through the OFFICIAL Settings «Remove account» UI, driven by an
+# instrumentation's UiAutomation (started with «am instrument» from the shell — what the Corali app's Self-ADB could
+# start on a TV). Accounts are throw-away accounts of the POC's own types (no credentials); the emulator's own accounts,
+# if any, are part of the protected set.
+#   D  discovery (read-only): Settings packages, activities for the public actions, Settings string resources
+#   P0 a «hotel» (protected) account + baseline hashes; a «guest» account added after the baseline
+#   N1 PMS says no                      → ABORT NOT_AUTHORIZED, nothing removed, Settings re-locked
+#   N2 PMS withdraws at the confirmation → ABORT NOT_AUTHORIZED_AT_CONFIRM (the whole UI path up to «OK»), nothing removed
+#   N3 a protected account with the SAME visible name (other type) → ABORT AMBIGUOUS_NAME
+#   N4 a protected account missing from the TV (bad baseline)       → ABORT PROTECTED_MISSING
+#   N5 crash right after Settings was unlocked → Settings left unlocked → «recover» (app restart) re-locks it
+#   P1 authorized → REMOVED_VERIFIED; independent read: guest gone, every protected account still there, Settings locked
+#   P2 nothing left → NONE
+#   bash emulator-account-ui-poc.sh <poc.apk> <report dir>
+set -uo pipefail
+APK="$1"; OUT="$2"; mkdir -p "$OUT"; R="$OUT/account-ui.txt"; : > "$R"
+BT="${ANDROID_BUILD_TOOLS:-}"
+fails=0
+ok()   { echo "PASS  $*" | tee -a "$R"; }
+bad()  { echo "FAIL  $*" | tee -a "$R"; fails=$((fails + 1)); }
+info() { echo "INFO  $*" | tee -a "$R"; }
+S=com.android.tv.settings
+INST=gr.hotelcorali.accountpoc/.AccountUiPoc
+sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
+# run the instrumentation; the full (redacted) log goes to the report, the result line is returned
+inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell am instrument -w "$@" "$INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -o 'result=.*' | head -1; }
+# user 0 accounts as «name|type» sha256 (the same hash the Corali baseline stores) — names never printed
+hashes() { adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u' | sed -n '/Accounts:/,/^$/p' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
+h1() { printf '%s|%s' "$1" "$2" | sha256sum | cut -c1-64; }
+has() { hashes | grep -qx "$1"; }
+locked() { sh0 pm list packages -d --user 0 | grep -qx "package:$S"; }
+lock() { sh0 pm disable-user --user 0 "$S" >/dev/null; }
+
+echo "emulator: $(sh0 getprop ro.build.fingerprint) · sdk $(sh0 getprop ro.build.version.sdk)" | tee -a "$R"
+adb wait-for-device; for i in $(seq 1 60); do [[ "$(sh0 getprop sys.boot_completed)" == 1 ]] && break; sleep 2; done
+
+# ---- D: discovery (read-only)
+{
+  echo "== packages"; sh0 pm list packages | grep -iE 'settings|launcher|gms|gsf|setupwraith|tungsten' | sort
+  for a in android.settings.SETTINGS android.settings.SYNC_SETTINGS android.settings.ADD_ACCOUNT_SETTINGS; do echo "== resolve $a"; sh0 cmd package resolve-activity --brief -a "$a" | tail -2; done
+  echo "== $S activities with «ccount»"; sh0 dumpsys package "$S" | grep -iE 'ccount' | grep -iE 'activity|/\.' | sort -u | head -40
+} > "$OUT/discovery.txt"
+P="$(sh0 pm path "$S" | head -1 | sed 's/^package://')"
+if [[ -n "$P" ]] && adb pull "$P" "$OUT/settings.apk" >/dev/null 2>&1 && [[ -n "$BT" ]]; then
+  "$BT/aapt2" dump resources "$OUT/settings.apk" 2>/dev/null > "$OUT/settings-res.txt" || true
+  # string resources whose name or value speaks of accounts / removal (English source values)
+  awk '/^ *resource 0x[0-9a-f]+ string\//{n=$3; getline; print n "\t" $0}' "$OUT/settings-res.txt" | grep -iE 'account|remove|sign.?in' | sed 's/^ *//' > "$OUT/settings-account-strings.txt"
+  rm -f "$OUT/settings.apk"
+  info "Settings $P: $(wc -l < "$OUT/settings-account-strings.txt") account/remove strings (settings-account-strings.txt)"
+else info "Settings APK not readable for discovery: $P"; fi
+# resource names by EXACT English value (the instrumentation reads them back from the firmware, in its language)
+rn() { local v; for v in "$@"; do awk -F'\t' -v v="$v" '{x=$2; sub(/^.*\(\) "/,"",x); sub(/"$/,"",x); if (x==v) {sub(/^string\//,"",$1); print $1}}' "$OUT/settings-account-strings.txt" 2>/dev/null; done | sort -u | paste -sd, -; }
+RES_ACC="$(rn 'Accounts & Sign In' 'Accounts & sign-in' 'Accounts and sign-in' 'Accounts')"
+RES_RM="$(rn 'Remove account' 'Remove')"
+RES_CT="$(rn 'Remove account?')"
+RES_OK="android:ok"
+info "selectors (resource names): accounts=[$RES_ACC] remove=[$RES_RM] confirmTitle=[$RES_CT] ok=[$RES_OK]"
+LBL=(-e res_accounts "$RES_ACC" -e res_remove "$RES_RM" -e res_confirmTitle "$RES_CT" -e res_ok "$RES_OK")
+
+# ---- P0: fixtures
+adb install -r "$APK" >/dev/null 2>&1 || { bad "POC APK did not install"; echo "ACCOUNT UI POC: FAIL" | tee -a "$R"; exit 1; }
+RND="$(openssl rand -hex 3)"; HOTEL="hotel.$RND@poc.invalid"; GUEST="guest.$RND@poc.invalid"
+inst seed -e mode seed -e add "a:$HOTEL" >/dev/null
+BASE="$(hashes | paste -sd, -)"   # the guest-free baseline: the emulator's own accounts + the hotel test account
+inst seed -e mode seed -e add "a:$GUEST" >/dev/null
+GH="$(h1 "$GUEST" gr.hotelcorali.poc.a)"; HH="$(h1 "$HOTEL" gr.hotelcorali.poc.a)"
+has "$GH" && has "$HH" && ok "P0 protected hotel test account + disposable guest test account present (baseline: $(echo "$BASE" | tr ',' '\n' | grep -c .) protected)" || bad "P0 fixtures not created"
+inst labels -e mode labels "${LBL[@]}" > /dev/null
+lock; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
+
+chk() { # <tag> <expected result prefix> <guest expected present 1/0>
+  local tag="$1" exp="$2" gp="$3" r="$4"
+  echo "      $tag $r" | tee -a "$R"
+  local g=0; has "$GH" && g=1
+  local h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
+  [[ "$r" == "result=$exp"* && $g == "$gp" && $h == 1 ]] && locked && ok "$tag" || bad "$tag (guest present=$g, protected all present=$h, settings locked=$(locked && echo yes || echo NO))"
+}
+chk "N1 PMS refuses: nothing removed, Settings re-locked" "ABORT NOT_AUTHORIZED" 1 "$(inst N1 -e mode remove -e protect "$BASE" -e auth no "${LBL[@]}")"
+chk "N2 PMS withdraws at the confirmation (whole UI path to «OK»): nothing removed" "ABORT NOT_AUTHORIZED_AT_CONFIRM" 1 "$(inst N2 -e mode remove -e protect "$BASE" -e auth firstOnly "${LBL[@]}")"
+inst seed -e mode seed -e add "b:$GUEST" >/dev/null
+chk "N3 a protected account with the same visible name → ambiguous: nothing removed" "ABORT AMBIGUOUS_NAME" 1 "$(inst N3 -e mode remove -e protect "$BASE,$(h1 "$GUEST" gr.hotelcorali.poc.b)" "${LBL[@]}")"
+inst drop -e mode drop -e drop "b:$GUEST" >/dev/null
+chk "N4 a protected account missing (bad baseline): nothing removed" "ABORT PROTECTED_MISSING" 1 "$(inst N4 -e mode remove -e protect "$BASE,$(printf x | sha256sum | cut -c1-64)" "${LBL[@]}")"
+# N5: crash right after the unlock
+inst N5 -e mode remove -e protect "$BASE" -e die afterUnlock "${LBL[@]}" >/dev/null
+if ! locked; then info "N5 after the crash Settings is unlocked (expected) → recover"; r="$(inst N5r -e mode recover)"; echo "      N5 $r" | tee -a "$R"; locked && has "$GH" && ok "N5 crash after unlock: «recover» re-locked Settings, nothing removed" || bad "N5 recover"; else bad "N5 crash simulation did not leave Settings unlocked (not exercised)"; lock; fi
+chk "P1 authorized: REMOVED_VERIFIED through the official UI; guest gone, protected accounts untouched, Settings re-locked" "REMOVED_VERIFIED" 0 "$(inst P1 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"
+chk "P2 nothing left: NONE" "NONE" 0 "$(inst P2 -e mode remove -e protect "$BASE" "${LBL[@]}")"
+
+# clean-up: the POC's own test accounts, Settings enabled again as the emulator had it, POC uninstalled
+inst wipe -e mode wipe >/dev/null; sh0 pm enable "$S" >/dev/null; adb uninstall gr.hotelcorali.accountpoc >/dev/null 2>&1
+[[ $fails -eq 0 ]] && echo "ACCOUNT UI POC: PASS" | tee -a "$R" || echo "ACCOUNT UI POC: FAIL ($fails)" | tee -a "$R"
+exit $((fails > 0))

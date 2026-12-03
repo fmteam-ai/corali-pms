@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v207 TEST ONLY (CI emulator): proof of concept for removing ONE disposable account through the official Settings UI.
+     Never installed on a hotel TV. Owns two throw-away account types so the emulator has accounts without real Google credentials. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="gr.hotelcorali.accountpoc">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <application android:label="Corali account POC" android:allowBackup="false">
+        <service android:name=".AuthServiceA" android:exported="true">
+            <intent-filter><action android:name="android.accounts.AccountAuthenticator" /></intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/auth_a" />
+        </service>
+        <service android:name=".AuthServiceB" android:exported="true">
+            <intent-filter><action android:name="android.accounts.AccountAuthenticator" /></intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/auth_b" />
+        </service>
+    </application>
+    <instrumentation android:name=".AccountUiPoc" android:targetPackage="gr.hotelcorali.accountpoc" android:label="Corali account UI POC" />
+</manifest>

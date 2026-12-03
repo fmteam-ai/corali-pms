@@ -1,0 +1,74 @@
+# Corali TV — v207 RESEARCH, TEST ONLY: can the OFFICIAL Settings «Remove account» flow be completed automatically
+# (UiAutomation of a shell-started instrumentation: no root, no Device Owner, no factory reset, no coordinates)?
+# Emulator only, throw-away accounts of the POC's own types (no Google credentials, no network). Nothing is deployed;
+# the POC APK is built and signed with an ephemeral key inside the runner and never uploaded.
+name: Corali TV account-UI POC (research)
+
+on:
+  push:
+    branches: [claude/v207-tv-zero-touch]
+    paths: [android-tv/test/account-ui-poc/**, .github/workflows/corali-tv-account-ui-poc.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corali-tv-account-ui-poc
+  cancel-in-progress: true
+
+env:
+  BUILD_TOOLS_VERSION: "30.0.3"
+
+jobs:
+  poc:
+    name: Account UI POC — API ${{ matrix.api }} ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 34, target: google-tv }
+          - { api: 34, target: android-tv }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-30" "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+      - name: Build the POC APK (ephemeral test key)
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; O="$RUNNER_TEMP/poc"; mkdir -p "$O"
+          ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" bash android-tv/test/account-ui-poc/build.sh "$O/u.apk"
+          KP="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/k.jks" -storetype PKCS12 -storepass "$KP" -alias t -keyalg EC -groupname secp256r1 -validity 2 -dname "CN=Corali account POC TEST" > /dev/null 2>&1
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/k.jks" --ks-pass "pass:$KP" --out "$O/poc.apk" "$O/u.apk"
+          rm -f "$RUNNER_TEMP/k.jks"
+          echo "ANDROID_BUILD_TOOLS=$BT" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: POC on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
+          script: bash android-tv/test/account-ui-poc/emulator-account-ui-poc.sh "${{ runner.temp }}/poc/poc.apk" "${{ runner.temp }}/report"
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat "$RUNNER_TEMP/report/account-ui.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-ui-poc-${{ matrix.api }}-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/report/*.txt
+          retention-days: 3
