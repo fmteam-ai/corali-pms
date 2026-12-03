@@ -49,7 +49,14 @@ GTV=0; sh0 pm path "$S" | grep -q TwoPanel && GTV=1
 # (The API 34 images bring Wi-Fi back now and then; the name guard does not depend on it.)
 adb shell svc wifi disable >/dev/null 2>&1; adb shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1; adb shell svc data disable >/dev/null 2>&1
 adb shell settings put global airplane_mode_on 1 >/dev/null 2>&1; adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; sleep 5
-dns="$(adb shell ping -c 1 -W 2 booking.hotelcorali.gr 2>&1 | tr -d '\r')"
+# (the API 34 android-tv image sometimes drops adb for a while after the radio change: wait for it, and repeat the
+#  check ONLY when the answer came from adb itself — a resolving name still fails at once)
+for i in 1 2 3 4 5 6; do
+  ready >/dev/null || true
+  dns="$(adb shell ping -c 1 -W 2 booking.hotelcorali.gr 2>&1 | tr -d '\r')"
+  [[ "$dns" == "adb: "* || "$dns" == *"device offline"* || "$dns" == *"no devices"* ]] || break
+  adb reconnect offline >/dev/null 2>&1; sleep 10
+done
 if [[ "$dns" == *"unknown host"* || "$dns" == *"bad address"* ]]; then ok "the production server's name does not resolve (no DNS): nothing can reach production"
 else bad "the production server's name resolves ($dns): test aborted before installing"; echo "ACCOUNT CLEANUP: FAIL" | tee -a "$R"; exit 1; fi
 adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && info "radio: an IP address still answers (the image re-enabled Wi-Fi); no name resolves, so the app cannot reach any server" || ok "radio: emulator offline"
