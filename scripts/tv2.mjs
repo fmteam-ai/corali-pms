@@ -366,6 +366,9 @@ export async function report(c, { owner, origin, deviceId, payload, nonce, ts, s
     const fw = String(d.build_fingerprint ?? "") !== info.buildFingerprint || String(d.model ?? "") !== info.model || String(d.manufacturer ?? "") !== info.manufacturer;
     await event(c, owner, id, fw ? "device.firmware_changed" : "device.capabilities_changed", { from: d.build_fingerprint, to: info.buildFingerprint, model: `${info.manufacturer} ${info.model}`, fromModel: `${d.manufacturer} ${d.model}` }, null, now);
     await enforceCapabilities(c, owner, fresh, now, "CAPABILITY_CHANGED");
+    // 1.28 final review: guest-profile removal was enabled for the firmware / capabilities staff saw — after a change it
+    // is OFF until an admin turns it on again (a new firmware may change user types, flags or the dumpsys format).
+    await c.query(`UPDATE tv_devices SET privacy_remove_profiles=0 WHERE owner_id=$1 AND device_id=$2`, [owner, id]);
   }
   return ok({ changed, caps: await deviceCapabilities(c, owner, fresh) });
 }

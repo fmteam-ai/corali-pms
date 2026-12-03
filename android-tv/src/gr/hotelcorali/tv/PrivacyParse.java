@@ -48,28 +48,59 @@ final class PrivacyParse {
         return new ArrayList<String>(set);
     }
 
-    // ---- 1.28: guest Android profiles (users) — classification for the check-out removal
+    // ---- 1.28 (final technical review 3/12/2026): guest GOOGLE TV profiles — classification for the check-out removal
+    //
+    // Review finding: until this review the classification refused every user carrying PROFILE (0x1000), i.e. EVERY Google
+    // TV profile (type com.android.tv.profile, flags 0x1010 = PROFILE|INITIALIZED, parentId 0 — the Xiaomi 113's own
+    // user 10). It could only ever remove FULL secondary users (0x400), which a guest cannot create on Google TV. Now the
+    // ONLY removable shape is exactly a Google TV profile: type com.android.tv.profile, flags PROFILE (+ INITIALIZED) and
+    // nothing else, parent = user 0 — read from «dumpsys user» (pm list users does not show type or parent). PROFILE in
+    // general is NOT allowed: managed (0x20 / android.os.usertype.profile.MANAGED), clone, restricted, any other or
+    // unknown type, a full user, and a user Android marks <partial> / <pre-created> / <removing> are never removable.
 
-    private static final Pattern USER_FULL = Pattern.compile("UserInfo\\{(\\d+):[^\\n]*?:([0-9a-fA-F]{1,8})\\}");
-    /** android.content.pm.UserInfo flags that make a user never removable: PRIMARY, ADMIN, MANAGED_PROFILE, SYSTEM, PROFILE, MAIN. */
-    static final int PROTECTED_USER_FLAGS = 0x1 | 0x2 | 0x20 | 0x800 | 0x1000 | 0x4000;
+    /** «pm list users» line → id, name (no «}»), flags. A name with «}» cannot be read unambiguously → line left out. */
+    private static final Pattern USER_FULL = Pattern.compile("UserInfo\\{(\\d+):([^}\\n]*):([0-9a-fA-F]{1,8})\\}");
+    static final int FLAG_INITIALIZED = 0x10, FLAG_PROFILE = 0x1000;
+    /** The one user type a guest creates on Google TV (home screen → profiles). */
+    static final String TV_PROFILE_TYPE = "com.android.tv.profile";
+
+    /** Exactly a Google TV profile's flags: PROFILE, optionally INITIALIZED, NO other bit (PRIMARY, ADMIN, GUEST, RESTRICTED, MANAGED_PROFILE, EPHEMERAL, FULL, SYSTEM, MAIN, …). */
+    static boolean tvProfileFlags(int f) {
+        return (f & FLAG_PROFILE) != 0 && (f & ~(FLAG_PROFILE | FLAG_INITIALIZED)) == 0;
+    }
 
     /** user id → flags of «pm list users» (all users; a line whose flags cannot be read is left out → never removable). */
     static java.util.Map<Integer, Integer> userFlags(String out) {
         java.util.TreeMap<Integer, Integer> m = new java.util.TreeMap<Integer, Integer>();
-        if (out == null) return m;
-        for (String line : out.split("\\r?\\n")) {
-            Matcher x = USER_FULL.matcher(line);
-            if (!x.find()) continue;
-            try { m.put(Integer.parseInt(x.group(1)), (int) Long.parseLong(x.group(2), 16)); } catch (NumberFormatException ignored) { }
+        for (java.util.Map.Entry<Integer, String> e : userLines(out).entrySet()) {
+            Matcher x = USER_FULL.matcher(e.getValue());
+            if (x.find()) try { m.put(e.getKey(), (int) Long.parseLong(x.group(3), 16)); } catch (NumberFormatException ignored) { }
         }
         return m;
     }
 
+    /** user id → its exact «UserInfo{id:name:flags}» text in «pm list users» (to see that a user did not change before removal). */
+    static java.util.Map<Integer, String> userLines(String out) {
+        java.util.TreeMap<Integer, String> m = new java.util.TreeMap<Integer, String>();
+        if (out == null) return m;
+        java.util.Set<Integer> dup = new java.util.TreeSet<Integer>();
+        for (String line : out.split("\\r?\\n")) {
+            Matcher x = USER_FULL.matcher(line);
+            if (!x.find()) continue;
+            int id;
+            try { id = Integer.parseInt(x.group(1)); } catch (NumberFormatException e) { continue; }
+            if (m.containsKey(id)) dup.add(id);
+            m.put(id, x.group(0));
+        }
+        for (int id : dup) m.remove(id); // the same id twice: unreadable → never removable
+        return m;
+    }
+
     /**
-     * The users that are the GUEST's and may be removed: never user 0, never a user of the guest-free baseline (e.g. the
-     * Xiaomi 113's user 10), only ids ABOVE every baseline id (Android gives a new user the next free id: a user created
-     * after the baseline), only with readable flags and none of the protected flags. Not «any id other than 0».
+     * Step 1 (shape, from «pm list users»): the users that MAY be a guest's Google TV profile: never user 0, never a user
+     * of the guest-free baseline (e.g. the Xiaomi 113's user 10, itself a com.android.tv.profile), only ids ABOVE every
+     * baseline id, only with readable flags that are exactly a Google TV profile's. Ownership is proven only by
+     * {@link #tvProfileProof} (type, parent, creation within the stay).
      */
     static List<Integer> guestProfiles(java.util.Map<Integer, Integer> now, List<Integer> baseline) {
         List<Integer> out = new ArrayList<Integer>();
@@ -79,48 +110,101 @@ final class PrivacyParse {
         for (java.util.Map.Entry<Integer, Integer> e : now.entrySet()) {
             int id = e.getKey();
             if (id <= 0 || id <= max || baseline.contains(id)) continue;
-            if ((e.getValue() & PROTECTED_USER_FLAGS) != 0) continue;
+            if (!tvProfileFlags(e.getValue())) continue;
             out.add(id);
         }
         return out;
     }
 
-    private static final Pattern DUMP_USER = Pattern.compile("UserInfo\\{(\\d+):");
-    private static final Pattern DUMP_CREATED = Pattern.compile("^\\s*Created:\\s*\\+((?:\\d+(?:d|h|ms|m|s))+)\\s+ago\\s*$");
+    /** One user's block of «dumpsys user» (Android 11–14 format). */
+    static final class UserDetail {
+        int flags = -1, parentId = -1;
+        String type;
+        long createdAgoMs = -1;
+        /** <partial> / <pre-created> / <removing> / <converted> on the header */
+        boolean marked;
+        /** the same user twice, or two Type: lines → unreadable */
+        boolean ambiguous;
+    }
+
+    private static final Pattern DUMP_HEADER = Pattern.compile("^\\s{0,4}UserInfo\\{(\\d+):([^}\\n]*):([0-9a-fA-F]{1,8})\\}(.*)$");
+    private static final Pattern DUMP_PARENT = Pattern.compile("(?:^|\\s)parentId=(\\d+)(?:\\s|$)");
+    private static final Pattern DUMP_TYPE = Pattern.compile("^ {4}Type:\\s*(\\S+)\\s*$");
+    private static final Pattern DUMP_CREATED = Pattern.compile("^ {4}Created:\\s*\\+((?:\\d+(?:d|h|ms|m|s))+)\\s+ago\\s*$");
     private static final Pattern DURATION_PART = Pattern.compile("(\\d+)(d|h|ms|m|s)");
 
     /**
-     * 1.28 (red team): «dumpsys user» → user id → how long ago Android CREATED the user (ms). A user whose creation time
-     * is unknown («Created: <unknown>»), negative or unreadable is left out → never proven to be the guest's.
+     * «dumpsys user» → user id → type, flags, parent, creation age. A block is the header line «  UserInfo{…}» plus the
+     * lines indented by 4+ after it; anything else ends it. Unknown creation time («<unknown>»), a negative one, a
+     * missing type or parent stay unknown → never proven to be the guest's.
      */
-    static java.util.Map<Integer, Long> userCreatedAgoMs(String out) {
-        java.util.TreeMap<Integer, Long> m = new java.util.TreeMap<Integer, Long>();
+    static java.util.Map<Integer, UserDetail> userDetails(String out) {
+        java.util.TreeMap<Integer, UserDetail> m = new java.util.TreeMap<Integer, UserDetail>();
         if (out == null) return m;
-        int current = -1;
+        UserDetail cur = null;
         for (String line : out.split("\\r?\\n")) {
-            Matcher u = DUMP_USER.matcher(line);
-            if (u.find()) { try { current = Integer.parseInt(u.group(1)); } catch (NumberFormatException e) { current = -1; } continue; }
-            if (current < 0 || m.containsKey(current)) continue;
-            Matcher c = DUMP_CREATED.matcher(line);
-            if (!c.find()) continue;
-            long ms = 0;
-            Matcher p = DURATION_PART.matcher(c.group(1));
-            while (p.find()) {
-                long v = Long.parseLong(p.group(1));
-                String unit = p.group(2);
-                ms += unit.equals("d") ? v * 86_400_000L : unit.equals("h") ? v * 3_600_000L : unit.equals("m") ? v * 60_000L : unit.equals("s") ? v * 1000L : v;
+            Matcher h = DUMP_HEADER.matcher(line);
+            if (h.find()) {
+                int id;
+                try { id = Integer.parseInt(h.group(1)); } catch (NumberFormatException e) { cur = null; continue; }
+                if (m.containsKey(id)) { m.get(id).ambiguous = true; cur = null; continue; }
+                cur = new UserDetail();
+                try { cur.flags = (int) Long.parseLong(h.group(3), 16); } catch (NumberFormatException e) { cur.flags = -1; }
+                String rest = h.group(4);
+                Matcher p = DUMP_PARENT.matcher(rest);
+                if (p.find()) try { cur.parentId = Integer.parseInt(p.group(1)); } catch (NumberFormatException ignored) { }
+                cur.marked = rest.contains("<");
+                m.put(id, cur);
+                continue;
             }
-            m.put(current, ms);
-            current = -1;
+            if (cur == null) continue;
+            if (!line.startsWith("    ")) { cur = null; continue; } // the block ended
+            Matcher t = DUMP_TYPE.matcher(line);
+            if (t.find()) { if (cur.type != null) cur.ambiguous = true; cur.type = t.group(1); continue; }
+            Matcher c = DUMP_CREATED.matcher(line);
+            if (c.find() && cur.createdAgoMs < 0) cur.createdAgoMs = durationMs(c.group(1));
         }
         return m;
     }
 
+    private static long durationMs(String s) {
+        long ms = 0;
+        Matcher p = DURATION_PART.matcher(s);
+        while (p.find()) {
+            long v = Long.parseLong(p.group(1));
+            String unit = p.group(2);
+            ms += unit.equals("d") ? v * 86_400_000L : unit.equals("h") ? v * 3_600_000L : unit.equals("m") ? v * 60_000L : unit.equals("s") ? v * 1000L : v;
+        }
+        return ms;
+    }
+
+    /** user id → how long ago Android CREATED the user (ms); unknown ones left out. */
+    static java.util.Map<Integer, Long> userCreatedAgoMs(String out) {
+        java.util.TreeMap<Integer, Long> m = new java.util.TreeMap<Integer, Long>();
+        for (java.util.Map.Entry<Integer, UserDetail> e : userDetails(out).entrySet()) if (e.getValue().createdAgoMs >= 0 && !e.getValue().ambiguous) m.put(e.getKey(), e.getValue().createdAgoMs);
+        return m;
+    }
+
     /**
-     * 1.28 (red team): of the profiles {@link #guestProfiles} classified, the ones Android created WITHIN the departed
-     * guest's stay (created ≤ stayMs ago). Unknown creation time or stay → none (a profile the hotel, an OEM feature or an
-     * update created after the baseline is never taken for the guest's).
+     * Step 2 (ownership proof) for one {@link #guestProfiles} candidate: "" = proven the departed guest's Google TV
+     * profile; otherwise why it is KEPT. All must hold: details readable and unambiguous, the same flags as in the list,
+     * type exactly com.android.tv.profile, parent user 0, no Android state marker, and created WITHIN the stay.
      */
+    static String tvProfileProof(int listFlags, UserDetail d, long stayMs) {
+        if (stayMs <= 0) return "STAY_UNKNOWN";
+        if (d == null) return "DETAILS_UNREADABLE";
+        if (d.ambiguous) return "DETAILS_AMBIGUOUS";
+        if (d.flags != listFlags) return "DETAILS_MISMATCH";
+        if (d.type == null) return "TYPE_UNREADABLE";
+        if (!TV_PROFILE_TYPE.equals(d.type)) return "TYPE_NOT_TV_PROFILE";
+        if (d.parentId != 0) return "PARENT_NOT_OWNER";
+        if (d.marked) return "USER_STATE_MARKED";
+        if (d.createdAgoMs < 0) return "CREATED_UNREADABLE";
+        if (d.createdAgoMs > stayMs) return "NOT_CREATED_IN_STAY";
+        return "";
+    }
+
+    /** Of the candidates, the ones Android created within the stay (only the creation-time rule; kept for tests). */
     static List<Integer> createdDuringStay(List<Integer> classified, java.util.Map<Integer, Long> createdAgo, long stayMs) {
         List<Integer> out = new ArrayList<Integer>();
         if (stayMs <= 0) return out;

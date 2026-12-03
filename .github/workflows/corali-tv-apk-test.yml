@@ -184,10 +184,50 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/emu/emulator.txt" "$RUNNER_TEMP/emu/probe-report.txt" "$RUNNER_TEMP/emu/update.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/emu/emulator.txt" "$RUNNER_TEMP/emu/probe-report.txt" "$RUNNER_TEMP/emu/update.txt" "$RUNNER_TEMP/emu/profiles.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: corali-tv-TEST-emulator
           path: ${{ runner.temp }}/emu
+          retention-days: 3
+
+  emulator-profiles:
+    # Final technical review (3/12/2026): the SHIPPED ProfileCleaner against a REAL Google TV profile user
+    # (com.android.tv.profile, 0x1010) on newer Android TV images that define the type. No APK, no network; test users
+    # only, created and removed inside the emulator. An image without the type is reported (not claimed).
+    name: Android TV emulator API ${{ matrix.api }} ${{ matrix.target }} — Google TV profile removal (shipped ProfileCleaner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 34, target: android-tv }
+          - { api: 34, target: google-tv }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Profile check
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
+          script: bash android-tv/test/emulator-profile-check.sh "${{ runner.temp }}/emu"
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat "$RUNNER_TEMP/emu/profiles.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corali-tv-TEST-profiles-${{ matrix.api }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/emu/profiles.txt
           retention-days: 3

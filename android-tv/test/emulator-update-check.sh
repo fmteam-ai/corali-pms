@@ -227,58 +227,9 @@ if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "
 else
   bad "W could not prepare (adb key / javac): $(head -3 "$OUT/w-javac.txt" 2>/dev/null)"
 fi
-# 1.28 G — the SHIPPED ProfileCleaner (guest-profile removal at check-out) through the emulator's real adbd, runner side.
-#   This emulator allows ONE extra Android user at a time (fw.max_users), so every case uses a single test user U:
-#   G1 switch off → DISABLED, nothing removed · G2 U in the baseline (it stands for a pre-existing hotel user such as the
-#   Xiaomi 113's user 10) → NONE, untouched · G3 U created BEFORE the guest's stay (stay of 1 ms) → kept, UNPROVEN
-#   (ownership = «created within the stay», read from Android 11's real «dumpsys user») · G4 switch on, U created within
-#   the stay → removed, verified by an independent list, user 0 untouched · G5 a guest user in the FOREGROUND → back to
-#   user 0 first, then removed · G6 nothing left → NONE · G7 a baseline without user 0 → nothing classified.
-HK="$OUT/hostkey3"; HC="$OUT/hostcls3"; mkdir -p "$HK" "$HC"
-if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
-   && javac -nowarn --release 8 -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/ProfileCleaner.java" "$SRC/test/HostProfileTest.java" 2>"$OUT/g-javac.txt"; then
-  hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 5; }
-  users() { adb shell pm list users | tr -d '\r' | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
-  has() { [[ -n "$1" && " $(users) " == *" $1 "* ]]; }
-  mkuser() { local u=""; for i in 1 2 3 4 5; do u="$(adb shell pm create-user "$1" 2>/dev/null | tr -d '\r' | grep -o 'id [0-9]*' | grep -o '[0-9]*')"; [[ -n "$u" ]] && break; sleep 3; done; echo "$u"; }
-  info "G max users $(adb shell getprop fw.max_users | tr -d '\r') · users now: $(users)"
-  U="$(mkuser corali-guest-1)"
-  if [[ -n "$U" ]]; then
-    info "G test user $U created (users: $(users))"
-    g1="$(hp run off 0)"; echo "      G1 $g1" | tee -a "$R"
-    [[ "$g1" == *"PROFILES DISABLED detected=1 removed=0"* ]] && has "$U" && ok "G1 switch off: user $U classified as the guest's, NOT removed" || bad "G1 switch off: $g1 / users $(users)"
-    g2="$(hp run on "0,$U")"; echo "      G2 $g2" | tee -a "$R"
-    [[ "$g2" == *"PROFILES NONE detected=0"* ]] && has "$U" && ok "G2 a baseline user (as the 113's user 10) is never the guest's: untouched" || bad "G2: $g2 / users $(users)"
-    g3="$(hp run on 0 1)"; echo "      G3 $g3" | tee -a "$R"
-    [[ "$g3" == *"PROFILES UNPROVEN detected=1 removed=0"*"NOT_CREATED_IN_STAY"* ]] && has "$U" && ok "G3 a user created before the stay is NOT the guest's: kept (UNPROVEN, real dumpsys user read)" || bad "G3: $g3 / users $(users)"
-    g4="$(hp run on 0)"; echo "      G4 $g4" | tee -a "$R"
-    [[ "$g4" == *"PROFILES DONE detected=1 removed=1 failed=0 kept=0 remaining=0"* ]] && ok "G4 switch on, created within the stay: the shipped code removed user $U and verified it by a fresh list" || bad "G4 removal: $g4"
-    ! has "$U" && ok "G4 independent read: user $U gone" || bad "G4 user $U still listed: $(users)"
-    has 0 && ok "G4 user 0 untouched" || bad "G4 user 0 missing: $(users)"
-  else
-    bad "G could not create a test user: $(adb shell pm create-user corali-guest-1 2>&1 | tr -d '\r' | head -2)"
-  fi
-  sleep 3; U2="$(mkuser corali-guest-2)"
-  if [[ -n "$U2" ]]; then
-    adb shell am switch-user "$U2" >/dev/null 2>&1
-    for i in $(seq 1 20); do [[ "$(adb shell am get-current-user | tr -d '\r')" == "$U2" ]] && break; sleep 2; done
-    info "G5 guest user $U2 in the foreground: $(adb shell am get-current-user | tr -d '\r')"
-    g7="$(hp run on "$U2")"; echo "      G7 $g7" | tee -a "$R"
-    [[ "$g7" == *"PROFILES UNREADABLE"* || "$g7" == *"PROFILES NONE detected=0"* ]] && has "$U2" && ok "G7 a baseline without user 0 classifies nothing, removes nothing" || bad "G7: $g7 / users $(users)"
-    g5="$(hp run on 0)"; echo "      G5 $g5" | tee -a "$R"
-    [[ "$g5" == *"PROFILES DONE detected=1 removed=1"*"switched=true"* ]] && ! has "$U2" && ok "G5 foreground guest profile: back to the owner, then removed (verified)" || bad "G5: $g5 / users $(users)"
-    [[ "$(adb shell am get-current-user | tr -d '\r')" == 0 ]] && ok "G5 the TV is on the owner (hotel) profile afterwards" || bad "G5 current user $(adb shell am get-current-user | tr -d '\r')"
-    g6="$(hp run on 0)"; echo "      G6 $g6" | tee -a "$R"
-    [[ "$g6" == *"PROFILES NONE detected=0"* ]] && ok "G6 nothing left to remove: NONE" || bad "G6: $g6"
-  else
-    bad "G5 could not create a second test user"
-  fi
-  # cleanup of anything a failed case left (test users only: never user 0)
-  for x in $U $U2; do has "$x" && adb shell pm remove-user "$x" >/dev/null 2>&1; done
-  rm -rf "$HK"
-else
-  bad "G could not prepare (adb key / javac): $(head -3 "$OUT/g-javac.txt" 2>/dev/null)"
-fi
+# 1.28 G — guest-profile removal: moved to emulator-profile-check.sh (final technical review 3/12/2026), which also
+#   runs on newer Android TV images where the Google TV profile type (com.android.tv.profile) exists.
+bash "$SRC/test/emulator-profile-check.sh" "$OUT" || fails=$((fails + 1))
 adb shell rm -f "$F1" >/dev/null 2>&1 || true
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
 [[ $fails -eq 0 ]] && echo "UPDATE CHECK: PASS" | tee -a "$R" || echo "UPDATE CHECK: FAIL ($fails)" | tee -a "$R"

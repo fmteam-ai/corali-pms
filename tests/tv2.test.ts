@@ -254,9 +254,15 @@ test("T10/T26/T12: a firmware or permission change drops capabilities at once, c
   await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,status,created_at,expires_at) VALUES($1,$2,'SET_VOLUME','PENDING',$3,$4),($1,$2,'SHOW_WELCOME','PENDING',$3,$4)`, [o, r.id, now, now + 60_000]);
   const b = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at) VALUES($1,'Q','QA','2026-07-01','2026-07-03','checked_out',$2,1,0,$3) RETURNING id`, [o, r.id, now])).rows[0].id);
   await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor) VALUES($1,$2,$3,$4,$5,$5,'RUNNING','tv_agent')`, [o, b, r.id, r.screen, now]);
+  // 1.28 final review: the room's «remove guest profiles» switch was ON for the old firmware
+  await db.query(`UPDATE tv_devices SET privacy_remove_profiles=1 WHERE device_id=$1`, [tv.deviceId]);
+  const unchanged = await reportTv(db, tv, INFO);
+  assert.equal(unchanged.changed, false);
+  assert.equal(Number((await db.query(`SELECT privacy_remove_profiles AS rp FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0].rp), 1, "the same firmware keeps the switch");
   // firmware update reported (T26)
   const rep = await reportTv(db, tv, { ...INFO, buildFingerprint: "horizon/fw:12/OTA" });
   assert.equal(rep.changed, true);
+  assert.equal(Number((await db.query(`SELECT privacy_remove_profiles AS rp FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0].rp), 0, "1.28 final review: a firmware change turns guest-profile removal OFF until an admin turns it on again");
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_VOLUME"), false);
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
   const cmds = Object.fromEntries((await db.query(`SELECT command,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [x.command, x.status]));
