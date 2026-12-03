@@ -182,3 +182,21 @@
   - σβήσιμο οθόνης·
   - άναμμα οθόνης (με LPS off)·
   - ένταση.
+
+## Βήμα 10 — Corali TV 1.27 και Factory / Design Menu από το PMS, 3/12/2026: **PASS**
+
+- **pms-test:** πακέτο `2d098c76…` εγκαταστάθηκε· pms-test και booking-test = v207, παραγωγή v206 ανέγγιχτη.
+  - Ο τελικός έλεγχος «καμία διεργασία ως root» έπιασε μία προσωρινή διεργασία· αμέσως μετά η ίδια ανάγνωση (`ps`) ήταν κενή.
+- **1.27 στην TV 113:** SHA-256 `57d5d55d…982b02c7` ελέγχθηκε στον υπολογιστή (certutil)· `adb install -r` → `Success`· `versionCode=28`, `versionName=1.27`.
+- **Μενού στην TV (μόνο ανάγνωση):** `mediatek.factorymenu.ui` 1.0, με `FactoryMenuActivity` και `DesignMenuActivity`.
+- **Η κάρτα 113** έδειξε «MediaTek (Xiaomi): Factory Menu και Design Menu» ως **UNKNOWN**, με τα κουμπιά ανενεργά μέχρι τη δοκιμή.
+- **Δοκιμή 15′ (κάτοχος):**
+  - **«🛠 Factory Menu» 10:14** → ✓ εκτελέστηκε.
+    - Ο κάτοχος είδε το μενού στην οθόνη.
+    - ADB: `topResumedActivity=… mediatek.factorymenu.ui/…factorymenu.FactoryMenuActivity`.
+  - **«🧩 Design Menu» 10:16** → ✓ εκτελέστηκε.
+    - ADB: `topResumedActivity=… mediatek.factorymenu.ui/…designmenu.DesignMenuActivity`.
+  - Καμία ρύθμιση δεν άλλαξε μέσα στα μενού· έξοδος με Πίσω.
+- **Εύρημα UI (διορθώθηκε):**
+  - η εντολή του Design Menu εμφανιζόταν ως «Factory Menu»·
+  - το «Στάλθηκε…» έμενε κάτω από εντολή που είχε ήδη απαντηθεί.
