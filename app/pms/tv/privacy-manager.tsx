@@ -165,7 +165,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
       <b>{T.pi_title}</b><br /><small className="muted">{T.pi_help}</small>
       {(data.protectedIds ?? []).length === 0 ? <p className="muted">{T.pi_none}</p> : (data.protectedIds ?? []).map((p) => (
         <div key={p.ident}><small>• {p.label || "—"} · #{p.ident.slice(0, 8)} · {p.source === "staff" ? T.pi_staff : T.pi_baseline} · {at(p.created_at)}</small>
-          {canAdmin && p.source === "staff" && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.pi_remove_confirm)) void post({ action: "unprotectIdentity", ident: p.ident }); }}>{T.pi_remove}</button>}
+          {canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.pi_remove_confirm)) void post({ action: "unprotectIdentity", ident: p.ident }); }}>{T.pi_remove}</button>}
         </div>))}
       {canAdmin && <form className="inline" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); void post({ action: "protectIdentity", email: String(f.get("email") ?? ""), label: String(f.get("label") ?? "") || undefined }); e.currentTarget.reset(); }}>
         <input name="email" type="email" required autoComplete="off" placeholder={T.pi_email} aria-label={T.pi_email} />

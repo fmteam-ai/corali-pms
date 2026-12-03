@@ -1,6 +1,7 @@
 export type PrivacyVerdict = { state: "done" | "pending" | "failed" | "na"; code: string; detail: string };
 export type PrivacyJobFacts = { status: string; checks?: unknown; readyAt?: number | string | null; staffCheckedAt?: number | string | null; error?: string | null };
 export declare function readyEvidenceGaps(checks: unknown): string[];
+export declare function readyUnproven(checks: unknown): ("AMBIENT_NOT_CHECKED" | "INTERNET_NOT_CHECKED")[];
 export declare function privacyJobVerdict(job: PrivacyJobFacts | null | undefined): PrivacyVerdict;
 export declare function tvPrivacyStep(x: { hasTv: boolean; protectedRoom: boolean; job: PrivacyJobFacts | null; age: number }): PrivacyVerdict;
 export type CheckinRisk = { kind: "unproven" | "not_protected"; code: string; detail: string };

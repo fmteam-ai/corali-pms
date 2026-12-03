@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { addProtectedIdentity, classifyForCheckout, identOf, identityPepper, isGuest, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { addProtectedIdentity, classifyForCheckout, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
@@ -280,8 +280,81 @@ test("R6. certification gates: hotel ownership plausible (staff in the room) →
   assert.equal(await learnBaselineIdentities(client, { owner: o, screenId: screen, idents: [identOf(pepper, "guest@x.y", "com.google")] }), 0, "a baseline saved during a stay teaches nothing");
   assert.equal(await learnBaselineIdentities(client, { owner: o, screenId: screen, idents: ["x"] }), 0);
   assert.equal((await protectedIdentities(client, o)).length, 2);
-  // staff remove only their own entries
-  assert.equal(await removeProtectedIdentity(client, { owner: o, ident: id2 }), 0, "a learned identity stays");
+  // certification review: staff can remove any entry — also one learned from a baseline (e.g. a guest's account left in a
+  // baseline re-saved after a partial clean-up); a guest-free baseline that still holds it would report it again
+  assert.equal(await removeProtectedIdentity(client, { owner: o, ident: id2 }), 1, "a learned identity can be removed");
   assert.equal(await removeProtectedIdentity(client, { owner: o, ident: ident! }), 1);
+  assert.equal(await removeProtectedIdentity(client, { owner: o, ident: "nope" }), 0);
   void reportAgentJob;
+});
+
+test("R7. certification review: staff presence fails closed (unfinished / open evidence), an automatic GUEST is revoked by later staff evidence, gmail spellings are one identity, the identity list is capped — never truncated", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * DAY, co = now - 10 * MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R7','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r7-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev7',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev7','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const inst = { owner: o, installId: "tv2:dev7" };
+  const win = (h: number) => ({ owner: o, screenId: screen, from: ci + h * HOUR, to: ci + h * HOUR + 5 * MIN, now });
+
+  // (a) a clean STARTED before the window and never finished: staff may still be there → plausible
+  assert.equal(await staffInRoom(client, win(3)), false, "control: nothing recorded");
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,started_at) VALUES($1,$2,'cleaning','in_progress',$3)`, [o, room, ci + 2 * HOUR]);
+  assert.equal(await staffInRoom(client, win(3)), true, "unfinished started task");
+  await query(`DELETE FROM housekeeping_tasks`);
+  // (b) a maintenance notice reported before the window and still OPEN
+  await query(`INSERT INTO maintenance_notices(owner_id,room_id,description,reported_at,status) VALUES($1,$2,'tv',$3,'open')`, [o, room, ci + HOUR]);
+  assert.equal(await staffInRoom(client, win(3)), true, "open maintenance notice");
+  await query(`UPDATE maintenance_notices SET status='resolved',resolved_at=$1,resolution_notes='ok'`, [ci + 90 * MIN]);
+  assert.equal(await staffInRoom(client, win(3)), false, "resolved before the window (> 2 h earlier is not in it)");
+  // (c) a stay service whose row has no room: the room comes from the booking
+  const bk = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'R7S','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, ci])).rows[0].id);
+  await query(`INSERT INTO housekeeping_service_done(owner_id,booking_id,service,date,room_id,done_at) VALUES($1,$2,'towels','2026-07-02',NULL,$3)`, [o, bk, ci + 3 * HOUR + 30 * MIN]);
+  assert.equal(await staffInRoom(client, win(3)), true, "service row without room_id");
+  await query(`DELETE FROM housekeeping_service_done`);
+  assert.equal(await staffInRoom(client, { ...win(3), screenId: 999999 }), true, "unknown room → plausible");
+
+  // (d) an AUTOMATIC guest classification is revoked when staff evidence for its window is recorded later
+  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t, locked: true });
+  await registerBaseline(client, { ...inst, tags: [H], now: ci - DAY });
+  await see(ci - DAY, [H]); await see(ci - DAY + 5 * MIN, [H]);
+  await see(ci + 8 * HOUR, [H]); await see(ci + 8 * HOUR + 5 * MIN, [G, H]);
+  await see(ci + 12 * HOUR, [G, H]); await see(ci + 12 * HOUR + 5 * MIN, [G, H, S]);
+  await staffClassify(client, { ...inst, tag: S, cls: "GUEST", by: "staff:7", now });
+  const r = await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 9, ci, co, now });
+  assert.deepEqual(r.guest.sort(), [G, S].sort());
+  assert.equal(await isGuest(client, { ...inst, tag: G, screenId: screen, now }), true);
+  // the clean of that hour is entered late (finished 30 min after G appeared)
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,started_at,completed_at) VALUES($1,$2,'cleaning','done',$3,$4)`, [o, room, ci + 8 * HOUR + 10 * MIN, ci + 8 * HOUR + 35 * MIN]);
+  assert.equal(await isGuest(client, { ...inst, tag: G, screenId: screen, now: now + 1 }), false, "re-checked at the account step");
+  const g = (await registryForInstall(client, inst)).find((x) => x.tag === G)!;
+  assert.deepEqual([g.cls, g.by], ["UNKNOWN", "revoked:staff_in_room"]);
+  assert.equal(await isGuest(client, { ...inst, tag: S, screenId: screen, now }), true, "a staff classification stands");
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 9, ci, co, now })).guest, [S]);
+
+  // (e) gmail: dots, +tags and googlemail.com are ONE mailbox (Google's own rule); other domains keep their dots
+  const pepper = await identityPepper(client, o);
+  assert.equal(identName(" Hotel.Desk+tv@GoogleMail.com ", "com.google"), "hoteldesk@gmail.com");
+  assert.equal(identOf(pepper, "h.o.t.e.l.desk+x@gmail.com", "com.google"), identOf(pepper, "hoteldesk@gmail.com", "com.google"));
+  assert.notEqual(identOf(pepper, "hotel.desk@hotel.gr", "com.google"), identOf(pepper, "hoteldesk@hotel.gr", "com.google"));
+  assert.equal(identName("A.B@gmail.com", "com.other"), "a.b@gmail.com", "only Google accounts");
+  const id1 = await addProtectedIdentity(client, { owner: o, email: "Hotel.Desk@gmail.com", by: 7 });
+  assert.equal(await addProtectedIdentity(client, { owner: o, email: "hoteldesk+tv@googlemail.com", by: 7 }), id1);
+  assert.equal(await identityCount(client, o), 1);
+
+  // (f) the cap: a new identity is refused at MAX_IDENTS (an existing one may be relabelled); an over-cap list (older
+  // data) blocks the account step instead of sending the TV a truncated list
+  for (let i = 1; i < MAX_IDENTS; i++) await query(`INSERT INTO tv_protected_identities(owner_id,ident,source,created_at_ms) VALUES($1,$2,'baseline',$3)`, [o, i.toString(16).padStart(64, "0"), now]);
+  assert.equal(await identityCount(client, o), MAX_IDENTS);
+  assert.equal(await addProtectedIdentity(client, { owner: o, email: "new@hotel.gr", by: 7 }), null, "full");
+  assert.equal(await addProtectedIdentity(client, { owner: o, email: "hoteldesk@gmail.com", label: "x", by: 7 }), id1, "existing one ok");
+  assert.equal((await protectedIdentities(client, o)).length, MAX_IDENTS, "the whole list, no LIMIT");
+  await query(`INSERT INTO tv_protected_identities(owner_id,ident,source,created_at_ms) VALUES($1,$2,'baseline',$3)`, [o, "f".repeat(64), now]);
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'R7','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, ci])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id IN ($1,$3)`, [b, co, bk]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev7", binding: 3, roomCode: "R7" };
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now }) as Record<string, unknown>;
+  const a = await authorizeAgentJob(client, { owner: o, roomId: room, data: { op: "authorize", jobId: task.id, leaseToken: task.leaseToken, installId: "tv2:dev7", bindingVersion: 3, step: "account-first", target: S, run: "c".repeat(32) }, identity, now: now + 1000 }) as Record<string, unknown>;
+  assert.deepEqual([a.allowed, a.error], [false, "IDENTITIES_OVER_CAP"]);
 });

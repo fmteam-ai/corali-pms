@@ -50,12 +50,14 @@ final class Selectors {
     /** Words that must never be on a screen whose button is pressed: whole-DEVICE changes. */
     static final String[] DENY = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv", "delete all",
         // certification gate 4: the Greek stems the Xiaomi 113 procedure stops on (a Greek pack needs them; stricter only)
-        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "βασική λειτουργία", "βασικη λειτουργια", "διαγραφή όλων", "διαγραφη ολων"};
+        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
+        "βασική τηλεόραση", "βασικη τηλεοραση", "διαγραφή όλων", "διαγραφη ολων"};
 
     /** On Google TV's launcher confirmation (observed, H4): «delete … this account's related data» is the guest's own
      *  data and is exactly what a check-out wants — only whole-DEVICE words are refused there. */
     static final String[] DENY_LAUNCHER = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv",
-        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "βασική λειτουργία", "βασικη λειτουργια"};
+        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
+        "βασική τηλεόραση", "βασικη τηλεοραση"};
 
     static boolean denied(String s) { return has(s, DENY); }
     static boolean deniedLauncher(String s) { return has(s, DENY_LAUNCHER); }

@@ -142,12 +142,12 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
   for (const r of rows) {
     const t = String(r.acct);
     if (r.class === "HOTEL") { out.hotel.push(t); continue; }
-    if (r.class === "GUEST") { out.guest.push(t); continue; }
+    if (r.class === "GUEST") { ((await recheckAutoGuest(client, { owner, installId, screenId, tag: t, now })) ? out.guest : out.unknown).push(t); continue; }
     const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
     const first = Number(r.first_seen_ms);
     // review: positive evidence — the TV's lock watch confirmed Settings LOCKED in the report without it AND in the one with it
     let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
-    if (proven && (await staffInRoom(client, { owner, screenId, from: absent, to: first }))) proven = false;
+    if (proven && (await staffInRoom(client, { owner, screenId, from: absent, to: first, now }))) proven = false;
     if (proven) {
       // staff had Settings unlocked between the two reports → it may be a hotel account they added
       // an unlock lasts until the room's next EXECUTED MENU_LOCK (else at most UNLOCK_MAX_MS: the TV's own cap), + margin
@@ -174,8 +174,10 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
 }
 
 /** Is this tag classified GUEST now (the per-account «account-first» check)? */
-export async function isGuest(client, { owner, installId, tag }) {
+export async function isGuest(client, { owner, installId, tag, screenId, now = Date.now() }) {
   if (!TAG.test(String(tag)) || typeof installId !== "string" || !installId) return false;
+  // certification review: an automatic classification is re-checked against staff presence at every account step
+  if (screenId !== undefined) return recheckAutoGuest(client, { owner, installId, screenId, tag, now });
   const r = (await client.query(`SELECT class FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND gone_at_ms IS NULL`, [owner, installId, tag])).rows[0];
   return r?.class === "GUEST";
 }
@@ -190,22 +192,46 @@ export async function registryForInstall(client, { owner, installId }) {
 }
 
 /**
- * Certification gates: were staff in the room between two reports (from … to)? Any housekeeping clean finished /
- * inspected, stay service done, or maintenance notice reported / resolved at a time t with [t − STAFF_PRESENCE_MS, t]
- * overlapping [from, to]. Unknown room → true (never «not plausible» without the room).
+ * Certification gates: were staff (plausibly) in the room between two reports (from … to)? Fail-closed, any of:
+ *   a housekeeping task whose work [started … finished — an unfinished started task: until now] overlaps
+ *   [from, to + STAFF_PRESENCE_MS], or whose inspection falls in it; a stay service done in that window (room from the booking when the row
+ *   has none); a maintenance notice OPEN at any time in it (reported … resolved, or still open).
+ * Unknown room → true (never «not plausible» without the room).
  */
-export async function staffInRoom(client, { owner, screenId, from, to }) {
+export async function staffInRoom(client, { owner, screenId, from, to, now = Date.now() }) {
   const room = (await client.query(`SELECT room_id FROM tv_screens WHERE owner_id=$1 AND id=$2`, [owner, screenId])).rows[0];
   if (!room) return true;
   const a = Number(from), b = Number(to) + STAFF_PRESENCE_MS;
   const r = (await client.query(
-    `SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND ((completed_at BETWEEN $3 AND $4) OR (inspected_at BETWEEN $3 AND $4))
-     UNION ALL SELECT 1 FROM housekeeping_service_done WHERE owner_id=$1 AND room_id=$2 AND done_at BETWEEN $3 AND $4
-     UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND ((reported_at BETWEEN $3 AND $4) OR (resolved_at BETWEEN $3 AND $4))
+    `SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2
+        AND ((COALESCE(started_at,completed_at) <= $4
+              AND COALESCE(completed_at,CASE WHEN started_at IS NOT NULL THEN $5::bigint END) >= $3)
+          OR inspected_at BETWEEN $3 AND $4)
+     UNION ALL SELECT 1 FROM housekeeping_service_done d WHERE d.owner_id=$1 AND d.done_at BETWEEN $3 AND $4
+        AND COALESCE(d.room_id,(SELECT b.room_id FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id))=$2
+     UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND reported_at <= $4 AND COALESCE(resolved_at,$5::bigint) >= $3
      LIMIT 1`,
-    [owner, Number(room.room_id), a, b],
+    [owner, Number(room.room_id), a, b, Number(now)],
   )).rows[0];
   return !!r;
+}
+
+/**
+ * Certification review: an AUTOMATIC guest classification is re-checked every time it is used (check-out, each
+ * account step): staff evidence recorded later inside the window (a clean finished after the check-out, a notice)
+ * turns it back to UNKNOWN. Staff classifications stand. Returns true when the row is (still) GUEST.
+ */
+export async function recheckAutoGuest(client, { owner, installId, screenId, tag, now = Date.now() }) {
+  const r = (await client.query(`SELECT class,classified_by,first_seen_ms,absent_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND gone_at_ms IS NULL`, [owner, installId, tag])).rows[0];
+  if (!r || r.class !== "GUEST") return false;
+  if (!String(r.classified_by ?? "").startsWith("auto:")) return true;
+  const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
+  if (absent !== null && !(await staffInRoom(client, { owner, screenId, from: absent, to: Number(r.first_seen_ms), now }))) return true;
+  await client.query(
+    `UPDATE tv_account_registry SET class='UNKNOWN',classified_by='revoked:staff_in_room',classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND class='GUEST' AND classified_by LIKE 'auto:%'`,
+    [owner, installId, tag, now],
+  );
+  return false;
 }
 
 // ---- certification gates: EXPLICIT PROTECTED IDENTITIES (hotel-wide)
@@ -220,7 +246,21 @@ export async function identityPepper(client, owner) {
 
 /** The identity of an account — the TV computes exactly this (AccountCleanup.ident). */
 export function identOf(pepper, name, type) {
-  return createHash("sha256").update(`corali-ident|${pepper}|${String(name).trim().toLowerCase()}|${type}`, "utf8").digest("hex");
+  return createHash("sha256").update(`corali-ident|${pepper}|${identName(name, type)}|${type}`, "utf8").digest("hex");
+}
+
+/**
+ * The account name as Google itself treats it (certification review): trimmed, lower case; for Google accounts on
+ * gmail.com / googlemail.com the dots and any «+tag» of the local part do not count (one mailbox). The TV: identName.
+ */
+export function identName(name, type) {
+  const n = String(name).trim().toLowerCase();
+  const at = n.lastIndexOf("@");
+  if (type !== "com.google" || at <= 0) return n;
+  const dom = n.slice(at + 1);
+  if (dom !== "gmail.com" && dom !== "googlemail.com") return n;
+  const local = n.slice(0, at).split("+")[0].replace(/\./g, "");
+  return local ? `${local}@gmail.com` : n;
 }
 
 /** Staff: protect a hotel Google account by its address (the address itself is NOT stored). Returns the identity. */
@@ -228,6 +268,7 @@ export async function addProtectedIdentity(client, { owner, email, label, by, no
   const e = String(email ?? "").trim().toLowerCase();
   if (!/^[^\s@,{}|]+@[^\s@,{}|]+\.[^\s@,{}|]+$/.test(e) || e.length > 254) return null;
   const ident = identOf(await identityPepper(client, owner), e, "com.google");
+  if ((await identityCount(client, owner)) >= MAX_IDENTS && !(await client.query(`SELECT 1 FROM tv_protected_identities WHERE owner_id=$1 AND ident=$2`, [owner, ident])).rows[0]) return null;
   await client.query(
     `INSERT INTO tv_protected_identities(owner_id,ident,source,label,created_by,created_at_ms) VALUES($1,$2,'staff',$3,$4,$5)
      ON CONFLICT (owner_id,ident) DO UPDATE SET source='staff',label=EXCLUDED.label,created_by=EXCLUDED.created_by`,
@@ -236,14 +277,22 @@ export async function addProtectedIdentity(client, { owner, email, label, by, no
   return ident;
 }
 
-/** Staff remove a protection they added (identities learned from a TV's baseline stay). */
+/** Staff remove a protection (any source). */
 export async function removeProtectedIdentity(client, { owner, ident }) {
   if (!IDENT.test(String(ident))) return 0;
-  return (await client.query(`DELETE FROM tv_protected_identities WHERE owner_id=$1 AND ident=$2 AND source='staff'`, [owner, ident])).rowCount ?? 0;
+  // certification review: staff may also drop an identity learned from a TV's baseline (e.g. a guest's account left in a
+  // baseline re-saved after a partial clean-up); a TV whose guest-free baseline still holds it reports it again
+  return (await client.query(`DELETE FROM tv_protected_identities WHERE owner_id=$1 AND ident=$2`, [owner, ident])).rowCount ?? 0;
+}
+
+export async function identityCount(client, owner) {
+  return Number((await client.query(`SELECT count(*)::int AS n FROM tv_protected_identities WHERE owner_id=$1`, [owner])).rows[0].n);
 }
 
 export async function protectedIdentities(client, owner) {
-  return (await client.query(`SELECT ident,source,label,created_at_ms FROM tv_protected_identities WHERE owner_id=$1 ORDER BY created_at_ms DESC LIMIT ${MAX_IDENTS}`, [owner])).rows
+  // certification review: never silently truncated — the list is capped at insert time and an over-cap list blocks
+  // the account step (identityCount / authorize), so every identity the TV receives is the whole list
+  return (await client.query(`SELECT ident,source,label,created_at_ms FROM tv_protected_identities WHERE owner_id=$1 ORDER BY created_at_ms DESC`, [owner])).rows
     .map((r) => ({ ident: String(r.ident), source: String(r.source), label: r.label ?? null, createdAt: Number(r.created_at_ms) }));
 }
 
@@ -263,6 +312,7 @@ export async function learnBaselineIdentities(client, { owner, screenId, idents,
   if (occ) return 0;
   let n = 0;
   for (const i of [...new Set(idents)]) {
+    if ((await identityCount(client, owner)) >= MAX_IDENTS) break;
     n += (await client.query(`INSERT INTO tv_protected_identities(owner_id,ident,source,created_by,created_at_ms) VALUES($1,$2,'baseline',$3,$4) ON CONFLICT (owner_id,ident) DO NOTHING`,
       [owner, i, `screen:${Number(screenId)}`, now])).rowCount ?? 0;
   }

@@ -135,7 +135,21 @@ final class AccountCleanup {
 
     /** Certification gates: the identity of an account, hotel-wide (the PMS computes the same: identOf). */
     static String ident(String pepper, String name, String type) {
-        return PrivacyParse.sha("corali-ident|" + pepper + "|" + name.trim().toLowerCase(java.util.Locale.ROOT) + "|" + type);
+        return PrivacyParse.sha("corali-ident|" + pepper + "|" + identName(name, type) + "|" + type);
+    }
+
+    /** The name as Google treats it — the PMS's identName exactly (gmail.com / googlemail.com: no dots, no «+tag»). */
+    static String identName(String name, String type) {
+        String n = name.trim().toLowerCase(java.util.Locale.ROOT);
+        int at = n.lastIndexOf('@');
+        if (!"com.google".equals(type) || at <= 0) return n;
+        String dom = n.substring(at + 1);
+        if (!dom.equals("gmail.com") && !dom.equals("googlemail.com")) return n;
+        String local = n.substring(0, at);
+        int plus = local.indexOf('+');
+        if (plus >= 0) local = local.substring(0, plus);
+        local = local.replace(".", "");
+        return local.isEmpty() ? n : local + "@gmail.com";
     }
 
     /** User 0's accounts: plain hash («name|type») → identity; null when unreadable / ambiguous (the same strict parse). */

@@ -339,9 +339,11 @@ public class AccountCleanupTest {
 
     // certification gates: the hotel-wide identity — the TV computes exactly what the PMS does (identOf, same vector)
     String pep = "abababababababababababababababababababababababababababababababab";
-    check(AccountCleanup.ident(pep, "Hotel.Desk@Gmail.com", G).equals("8fbe8cfb3f0893a09c052cd402ddb27ec2edd7b334998b561ae7c712d012c0c1"), "identity: same as the PMS (case-insensitive name)");
+    check(AccountCleanup.ident(pep, "Hotel.Desk@Gmail.com", G).equals("ed573e8f0ba85691a60d583e7746fe4042b9ca9cd5c506b1155c0403bcb5123a"), "identity: same as the PMS (case-insensitive name)");
+    check(AccountCleanup.ident(pep, " hoteldesk+tv@GoogleMail.com", G).equals(AccountCleanup.ident(pep, "Hotel.Desk@Gmail.com", G)), "identity: gmail dots / +tag / googlemail are one mailbox (as Google treats them)");
+    check(!AccountCleanup.ident(pep, "a.b@hotel.gr", G).equals(AccountCleanup.ident(pep, "ab@hotel.gr", G)) && !AccountCleanup.ident(pep, "a.b@gmail.com", "other.type").equals(AccountCleanup.ident(pep, "ab@gmail.com", "other.type")), "identity: dots kept for other domains and other account types");
     java.util.Map<String, String> idm = AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=hotel.desk@gmail.com, type=com.google}\n    Account {name=g@x.y, type=com.google}\n", pep);
-    check(idm != null && idm.size() == 2 && "8fbe8cfb3f0893a09c052cd402ddb27ec2edd7b334998b561ae7c712d012c0c1".equals(idm.get(h("hotel.desk@gmail.com", G))), "identity: per account of user 0, keyed by its plain hash");
+    check(idm != null && idm.size() == 2 && "ed573e8f0ba85691a60d583e7746fe4042b9ca9cd5c506b1155c0403bcb5123a".equals(idm.get(h("hotel.desk@gmail.com", G))), "identity: per account of user 0, keyed by its plain hash");
     check(AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=a@b.c, type=com.google}\n", pep) == null, "identity: unreadable list → null (never a partial list)");
     check(AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 0\n", "short") == null, "identity: no valid secret → null");
     System.out.println("AccountCleanupTest: PASS (" + n + " checks)");

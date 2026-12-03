@@ -9,7 +9,7 @@ import { acknowledgeMismatch, approveInstallation, checkIdentity, enrollOnSetup,
 import { baselineState, enrollmentAction, identityState, IDENTITY_MIN_APP, mayClear, mayUseScreen, normalizeBinding, normalizeInstallId } from "../scripts/tv-identity-core.mjs";
 import { authorizeAgentJob, claimAgentJob, holdsLease, lockComparison, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 import { agentOutcome, APPROVED_PACKAGES, isProtectedPackage, isRemovableGuestPackage, PROTECTED_PACKAGES, PROTECTED_PREFIXES } from "../scripts/tv-privacy-core.mjs";
-import { checkinPrivacyRisk, normalizeCheckinRule, privacyJobVerdict, readyEvidenceGaps } from "../scripts/tv-privacy-verdict-core.mjs";
+import { checkinPrivacyRisk, normalizeCheckinRule, privacyJobVerdict, readyEvidenceGaps, readyUnproven } from "../scripts/tv-privacy-verdict-core.mjs";
 import { checkinPrivacy } from "../scripts/tv-privacy-checkin.mjs";
 import { checkReliability } from "../scripts/reliability-core.mjs";
 import { buildIncidents } from "../scripts/alert-intel-core.mjs";
@@ -67,7 +67,9 @@ const goodReport = (job: number, lease: string, id: { installId: string | null; 
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
   accounts: 0, profiles: 0, bluetooth: 0, welcome: true, protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME", protectedGuestApps: 0 },
 });
-const v2Ready = () => { const out = agentOutcome(goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" }), { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" }); assert.equal(out.status, "READY", JSON.stringify(out)); return { ...out.checks, pending: out.pending }; };
+const v2Ready = () => { const out = agentOutcome(goodReport(1, "x", { installId: A, binding: 1, screenId: 1, roomCode: "Q1" }), { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" }); assert.equal(out.status, "READY", JSON.stringify(out)); const c = out.checks as Row;
+  // certification review: a fully proven READY also checked Ambient Mode (app ≥ 1.29) and the internet after the clean-up
+  return { ...c, agent: 29, protected: { ...(c.protected as Row), ambient: "SAME", internet: "VALIDATED" }, pending: out.pending }; };
 
 test("1. enrollment: a staff setup code enrolls the installation (binding 1), the TV is VERIFIED and may clear", async () => {
   const { pool, query } = await fresh();
@@ -245,7 +247,7 @@ test("8. hotel account preservation: the hotel's Google account missing or uncon
   // The TV never names accounts: only hashes / counts are stored.
   const c = v2Ready();
   assert.equal(JSON.stringify(c).includes("@"), false);
-  assert.equal(c.protected?.hotelAccounts, 1);
+  assert.equal((c.protected as Row).hotelAccounts, 1);
 });
 
 test("9. Bluetooth unreadable = UNKNOWN (not 0): never READY; read-empty / read-with-entries / unreadable are told apart", () => {
@@ -295,7 +297,12 @@ test("11. success evidence: claim → authorize → report by the verified insta
   const j = (await query(`SELECT status,checks,ready_at_ms,install_id,binding_version FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0];
   assert.deepEqual([j.install_id, Number(j.binding_version)], [A, 1]);
   assert.deepEqual(readyEvidenceGaps(j.checks), []);
-  assert.equal(privacyJobVerdict({ status: String(j.status), checks: j.checks, readyAt: Number(j.ready_at_ms) }).code, "READY");
+  // certification review: an app 1.22 run cannot check Ambient Mode nor report the internet → READY, but Room Turnover
+  // shows it as «cleaned, not everything confirmed» (the same rule as cleanupState's PARTIAL_CLEAN) until staff check it
+  assert.deepEqual(readyUnproven(j.checks), ["AMBIENT_NOT_CHECKED", "INTERNET_NOT_CHECKED"]);
+  assert.deepEqual(Object.values(privacyJobVerdict({ status: String(j.status), checks: j.checks, readyAt: Number(j.ready_at_ms) })).slice(0, 2), ["pending", "READY_PARTIAL"]);
+  assert.equal(privacyJobVerdict({ status: String(j.status), checks: j.checks, readyAt: Number(j.ready_at_ms), staffCheckedAt: 1 }).code, "STAFF_VERIFIED");
+  assert.equal(privacyJobVerdict({ status: String(j.status), checks: v2Ready(), readyAt: 1 }).code, "READY", "a fully proven run");
   assert.equal((j.checks as Row).identity, "VERIFIED");
   assert.equal(((j.checks as Row).protected as Row).policy, "SAME", "the sound policy state is the server's, not the TV's");
 });

@@ -1,6 +1,7 @@
 export const ROLES: Record<string, string[]>;
 export const DENY_EN: string[];
-export const DENY_EL: string[];
+export const DENY: string[];
+export const DENY_LAUNCHER: string[];
 export function denied(s: unknown): boolean;
 export function kv(text: string): Record<string, string>;
 export function parseStrings(text: string): Record<string, Record<string, string>>;

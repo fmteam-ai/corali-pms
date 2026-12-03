@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makePack, parseStrings, denied } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
+import { makePack, parseStrings, denied, DENY, DENY_LAUNCHER } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
 
 const FP = "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys";
 const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
@@ -59,6 +59,7 @@ test("X2. without the live dialog (the recommended default on the 113): launcher
   assert.deepEqual(r.pack.lOk, []);
   assert.equal(makePack(evidence(), { strings: STRINGS }).verdict, "INCOMPLETE", "no launcher words at all");
   assert.equal(makePack(evidence(), {}).verdict, "INCOMPLETE", "no strings: P4/P9 missing");
+  assert.equal(r.java, "", "no Java line to copy unless READY_FOR_CODE_REVIEW");
 });
 
 test("X3. refusals: not a Xiaomi build, inconsistent Settings/launcher, two remove rows, whole-device wording, the last-account dialog", () => {
@@ -77,7 +78,9 @@ test("X4. the firmware's own whole-device phrases (Greek) are all caught by the 
   const extra = STRINGS + `    resource 0x7f130009 string/wipe_x\n      () "Wipe the device"\n      (el) "Καθάρισμα συσκευής"\n`;
   assert.equal(state(makePack(evidence(), { strings: extra }), "P9"), "FAIL", "an uncaught phrase is named, not ignored");
   const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
-  for (const stem of ["επαναφορ", "εργοστασ", "εκτός σύνδεσης", "βασική λειτουργία"]) assert.ok(java.includes(`"${stem}"`), stem);
+  for (const stem of ["επαναφορ", "εργοστασ", "εκτός σύνδεσης", "χωρίς σύνδεση", "βασική λειτουργία", "βασική τηλεόραση"]) assert.ok(java.includes(`"${stem}"`), stem);
+  // the generator judges with EXACTLY the shipped lists (no wider list of its own)
+  assert.ok(DENY.length > 8 && DENY.every((w) => java.includes(`"${w}"`)) && DENY_LAUNCHER.every((w) => DENY.includes(w)));
   assert.equal(denied("Κατάργηση λογαριασμού"), false);
   assert.equal(Object.keys(parseStrings(STRINGS)).length, 4);
 });

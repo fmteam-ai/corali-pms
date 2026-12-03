@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
-import { classifyForCheckout, identityPepper, isGuest, learnBaselineIdentities, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
+import { classifyForCheckout, identityCount, identityPepper, isGuest, MAX_IDENTS, learnBaselineIdentities, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
 
 /** v207 review: the longest an account step may keep a claimed job's lease alive (counted from the claim). */
 export const ACCOUNT_RUN_MAX_MS = 60 * 60_000;
@@ -186,6 +186,8 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     const ra = Number(x?.ra ?? 0) === 1;
     // review: a destructive account step with the switch OFF is refused here too (not only by the TV reading removeAccounts)
     if (accountStep && !ra) { await client.query("COMMIT"); return { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false }; }
+    // certification review: more protected identities than the TV is sent → the identity override is incomplete → no account step
+    if ((accountStep || data?.step === "accounts") && ra && (await identityCount(client, owner)) > MAX_IDENTS) { await client.query("COMMIT"); return { allowed: false, error: "IDENTITIES_OVER_CAP", removeAccounts: ra }; }
     // (v207 final: the earlier blanket «BASELINE_BEFORE_UNLOCK» refusal is replaced by the registry's per-account check —
     // an account that appeared while Settings was unlocked is never classified GUEST; re-saving the baseline after every
     // maintenance unlock is no longer needed, and must not be: a baseline saved during a stay would make the guest's
@@ -194,7 +196,7 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // (proven to have appeared during the departed guest's stay, or staff said so) — never «not in the baseline» alone
     // review: «account-confirm» names the account again — it must be the run's own (bound at «first») and STILL GUEST (staff
     // marking it HOTEL between the two steps is obeyed)
-    if (accountStep && !(typeof data.target === "string" && TAG.test(data.target) && (await isGuest(client, { owner, installId: j.install_id, tag: data.target })))) {
+    if (accountStep && !(typeof data.target === "string" && TAG.test(data.target) && (await isGuest(client, { owner, installId: j.install_id, tag: data.target, screenId: j.tv_screen_id, now })))) {
       await client.query("COMMIT"); return { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: ra };
     }
     // v207 account cleanup: «account-confirm» only for the current run that got «account-first», once; a confirmed

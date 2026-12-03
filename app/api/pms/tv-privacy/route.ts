@@ -152,4 +152,5 @@ async function handlePOST(request: Request) {
   return Response.json({ ok: true, ...(await privacyOverview(u.ownerId)), identity: await identityOverview(db(), u.ownerId) });
 }
 
-export const POST = audited("tv_privacy", handlePOST);
+// certification review: a protected identity's e-mail address is never stored — not in the audit log either
+export const POST = audited("tv_privacy", handlePOST, { redact: (b) => ("email" in b ? { ...b, email: "[protected identity — not stored]" } : b) });

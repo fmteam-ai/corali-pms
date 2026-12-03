@@ -13,14 +13,22 @@ import { join } from "node:path";
 
 // the same resource NAMES as the shipped packs (Selectors.java ACC / RM / CT); OK is android:ok (system resource)
 export const ROLES = { accounts: ["accounts_category_title"], remove: ["account_header_remove_account", "account_remove"], confirmTitle: ["account_remove"] };
-// whole-device wording (Selectors.DENY) — English, plus the Greek stems the procedure stops on
-export const DENY_EN = ["reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv", "delete all"];
-export const DENY_EL = ["επαναφορ", "διαγραφή όλων", "διαγραφη ολων", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "βασική λειτουργία", "βασικη λειτουργια", "σβήσιμο", "διαγραφή δεδομένων"];
+// whole-device wording: EXACTLY the shipped component's lists (Selectors.DENY / DENY_LAUNCHER), read from its source —
+// the generator never judges a phrase «caught» that the TV would press past (certification review)
+const SELECTORS = readFileSync(new URL("../../accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", import.meta.url), "utf8");
+function javaList(name) {
+  const m = new RegExp(`static final String\\[\\] ${name} = \\{([\\s\\S]*?)\\};`).exec(SELECTORS);
+  if (!m) throw new Error(`Selectors.${name} not found`);
+  return [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]);
+}
+export const DENY = javaList("DENY");
+export const DENY_LAUNCHER = javaList("DENY_LAUNCHER");
+export const DENY_EN = DENY.filter((w) => /^[ -~]+$/.test(w));
 const REMOVE_WORD = /^(remove|remove account|κατάργηση|κατάργηση λογαριασμού|αφαίρεση|αφαίρεση λογαριασμού|διαγραφή λογαριασμού)$/i;
 const LAUNCHER = "com.google.android.apps.tv.launcherx";
 const SETTINGS = "com.android.tv.settings";
 
-export function denied(s) { const l = String(s ?? "").toLowerCase(); return [...DENY_EN, ...DENY_EL].some((d) => l.includes(d)); }
+export function denied(s) { const l = String(s ?? "").toLowerCase(); return DENY.some((d) => l.includes(d)); }
 
 export function kv(text) {
   const o = {};
@@ -140,7 +148,7 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   const verdict = failed.length ? "NO_PACK" : open.length ? "INCOMPLETE" : "READY_FOR_CODE_REVIEW";
   const q = (a) => `new String[]{${a.map((s) => JSON.stringify(s)).join(", ")}}`;
   const java = `new Pack(${JSON.stringify(id)}, ${googleTv}, ${JSON.stringify(fp)}, ${sdk}, ${JSON.stringify(lang)}, ACC, RM, CT, OK, ${q(gRemove)}, ${q(lOk)}),`;
-  return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, labels }, java, checks,
+  return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, labels }, java: verdict === "READY_FOR_CODE_REVIEW" ? java : "", checks,
     note: "PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV." };
 }
 

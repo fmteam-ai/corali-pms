@@ -100,3 +100,11 @@ test("G2-R5. a looping or stuck agent cannot hold the job: account steps never e
   const after = await s.auth(t1, { step: "account-first", target: T, run: RUN_A }, s.now + ACCOUNT_RUN_MAX_MS + 1);
   assert.deepEqual([after.allowed, after.error], [false, "NO_VALID_LEASE"]);
 });
+
+test("G2-R6. certification review: the staff route never writes the protected address into the audit log", () => {
+  const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
+  assert.match(route, /audited\("tv_privacy", handlePOST, \{ redact: /);
+  assert.match(route, /email: "\[protected identity — not stored\]"/);
+  const audit = readFileSync("lib/audit.ts", "utf8");
+  assert.match(audit, /after: options\.redact \? options\.redact\(body\) : body/);
+});

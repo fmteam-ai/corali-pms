@@ -199,17 +199,22 @@ else
   relock() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC:$J" gr.hotelcorali.tv.HostLockWatchTest "$HK" 5555 watch 2>&1 | grep -E '^WATCH' | tail -1; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 2; }
   # hx <kill|adbd>: the step runs in the background; 1 s after Settings was unlocked for it, the failure is injected
   hx() { ready >/dev/null; adb logcat -c; adb kill-server >/dev/null 2>&1; sleep 2
-    timeout 900 java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$BASE" yes on > "$OUT/last-run.txt" 2>&1 & local pid=$!
+    # the engine is started WITHOUT a wrapper so its own pid is killed (timeout(1) would only lose its child); the
+    # log is opened in append mode so the injection note is never overwritten
+    : > "$OUT/last-run.txt"; java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$BASE" yes on >> "$OUT/last-run.txt" 2>&1 & local pid=$!
     local i; for i in $(seq 1 1500); do grep -q '^STEP window open' "$OUT/last-run.txt" && break; kill -0 $pid 2>/dev/null || break; sleep 0.2; done
-    sleep 1; echo "INJECT $1 at $(grep -c '^STEP' "$OUT/last-run.txt") steps" >> "$OUT/last-run.txt"
+    sleep 1; local alive=no; kill -0 $pid 2>/dev/null && alive=yes
+    echo "INJECT $1 at $(grep -c '^STEP' "$OUT/last-run.txt") steps engine_alive=$alive" >> "$OUT/last-run.txt"
     if [[ $1 == kill ]]; then kill -9 $pid 2>/dev/null; java -cp "$HC:$J" gr.hotelcorali.tv.HostAdbService "$HK" 5555 "shell:am crash gr.hotelcorali.tv" >> "$OUT/inject.txt" 2>&1
+      sleep 1; kill -0 $pid 2>/dev/null && echo "ENGINE STILL ALIVE" >> "$OUT/last-run.txt"
     else java -cp "$HC:$J" gr.hotelcorali.tv.HostAdbService "$HK" 5555 "tcpip:5555" >> "$OUT/inject.txt" 2>&1; fi
-    wait $pid 2>/dev/null; sleep 5; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3
+    ( sleep 900; kill -9 $pid 2>/dev/null ) & local guard=$!; wait $pid 2>/dev/null; kill $guard 2>/dev/null; sleep 5; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3
     { echo "---- F $1"; cat "$OUT/last-run.txt"; } >> "$OUT/runs-log.txt"; grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1; }
 
   hx kill >/dev/null; r="$(grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1)"
   wl="$(locked && echo locked || echo UNLOCKED)"; echo "      F1 killed: result='${r:-none (process killed)}' · after the crash Settings $wl · guests $(fg)/2" | tee -a "$R"
-  grep -q '^INJECT kill' "$OUT/last-run.txt" && grep -q '^STEP window open' "$OUT/last-run.txt" || bad "F1 the crash was not injected while Settings was open for the run"
+  grep -q '^INJECT kill .* engine_alive=yes' "$OUT/last-run.txt" && grep -q '^STEP window open' "$OUT/last-run.txt" && ! grep -q 'ENGINE STILL ALIVE' "$OUT/last-run.txt" && [[ -z "$r" ]] \
+    && ok "F1 the engine was killed (-9, no result written) and the app crashed while Settings was open for the run" || bad "F1 the crash was not injected while Settings was open for the run (result '$r')"
   w="$(relock)"; echo "      F1 restart: $w" | tee -a "$R"
   has "$HH" && locked && [[ "$w" == "WATCH full=true"* ]] && ok "F1 agent killed mid-run (engine -9 + app crash): hotel account kept, a fresh agent's lock watch locks Settings again (no memory of the run needed)" || bad "F1: $w · $(state)"
 
@@ -219,12 +224,12 @@ else
   [[ -n "$p1" && -n "$p2" && "$p1" != "$p2" ]] && ok "F2 adbd really restarted under the running step (pid $p1 → $p2)" || bad "F2 adbd was not restarted (pid $p1 → $p2)"
   # the step never reports a removal it did not verify by a fresh read after the interruption
   if [[ "$r" == *"REMOVED_VERIFIED"* ]]; then [[ "$(fg)" == 0 ]] && ok "F2 the step completed across the restart and verified it by a fresh read" || bad "F2 REMOVED_VERIFIED with guests left"
-  else [[ "$r" != *"removed=0"* || "$(fg)" == 2 ]] && ok "F2 interrupted (${r:-no result}): no unverified removal reported" || bad "F2: $r · guests $(fg)"; fi
+  else n="$(echo "$r" | grep -oE 'removed=[0-9]+' | cut -d= -f2)"; [[ -n "$r" && -n "$n" && "$n" == "$((2 - $(fg)))" ]] && ok "F2 interrupted (${r:-no result}): no unverified removal reported" || bad "F2: $r · guests $(fg)"; fi
   w="$(relock)"; echo "      F2 restart: $w" | tee -a "$R"
   has "$HH" && locked && [[ "$w" == "WATCH full=true"* ]] && ok "F2 after the daemon restart: hotel account kept, Settings locked again by the lock watch" || bad "F2: $w · $(state)"
 
-  r="$(ha "$BASE" yes on)"; echo "      F3 $r" | tee -a "$R"
-  [[ "$(fg)" == 0 ]] && has "$HH" && locked && [[ "$r" == "ACCOUNTS REMOVED_VERIFIED"* || "$r" == "ACCOUNTS NONE"* ]] && ok "F3 the next run recovers: the guest accounts are gone (verified), the hotel account kept, Settings locked" || bad "F3: $r · guests $(fg) · $(state)"
+  left="$(fg)"; r="$(ha "$BASE" yes on)"; echo "      F3 ($left left) $r" | tee -a "$R"
+  [[ "$(fg)" == 0 ]] && has "$HH" && locked && { [[ "$left" -gt 0 && "$r" == "ACCOUNTS REMOVED_VERIFIED detected=$left removed=$left"* ]] || [[ "$left" == 0 && "$r" == "ACCOUNTS NONE"* ]]; } && ok "F3 the next run recovers: the guest accounts are gone (verified), the hotel account kept, Settings locked" || bad "F3: $r · guests $(fg) · $(state)"
 fi
 
 # fixtures out (the harness's own account types only)

@@ -68,6 +68,18 @@ export function readyEvidenceGaps(checks) {
   return gaps;
 }
 
+const UNPROVEN = { AMBIENT_NOT_CHECKED: "η «Λειτουργία Ambient» (Google Photos)", INTERNET_NOT_CHECKED: "η σύνδεση στο internet μετά την εκκαθάριση" };
+/** v2 evidence: what a READY job did not prove beyond the mandatory checks (cleanupState's AMBIENT / INTERNET items). */
+export function readyUnproven(checks) {
+  const c = parse(checks);
+  if (!c || !(Number(c.evidence) >= 2)) return [];
+  const p = c.protected && typeof c.protected === "object" ? c.protected : {};
+  const out = [];
+  if ((Number(c.agent) || 0) < 29 || p.ambient !== "SAME") out.push("AMBIENT_NOT_CHECKED");
+  if (p.internet !== "VALIDATED") out.push("INTERNET_NOT_CHECKED");
+  return out;
+}
+
 /**
  * The verdict for one privacy job: { state: done | pending | failed, code, detail }.
  * job: { status, checks?, readyAt?, staffCheckedAt?, error? } — null/undefined when no job exists (see tvPrivacyStep).
@@ -79,6 +91,11 @@ export function privacyJobVerdict(job) {
     const gaps = readyEvidenceGaps(job.checks);
     if ((gaps.length || !(Number(job.readyAt) > 0)) && job.staffCheckedAt) return { state: "done", code: "STAFF_VERIFIED", detail: `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (αυτόματο αποτέλεσμα: READY χωρίς πλήρη απόδειξη — ${(gaps.length ? gaps : ["READY_AT"]).join(", ")})` };
     if (gaps.length || !(Number(job.readyAt) > 0)) return { state: "failed", code: "READY_UNCONFIRMED", detail: `δηλώθηκε έτοιμη χωρίς πλήρη απόδειξη (${(gaps.length ? gaps : ["READY_AT"]).join(", ")}) — δεν θεωρείται επιτυχία` };
+    // certification review: the same rule as cleanupState — a v2 READY without Ambient Mode checked (agent ≥ 29) or
+    // without the internet validated after the clean-up is not «everything confirmed» (staff check settles it)
+    const unproven = readyUnproven(job.checks);
+    if (unproven.length && job.staffCheckedAt) return { state: "done", code: "STAFF_VERIFIED", detail: `η TV ελέγχθηκε χειροκίνητα από το προσωπικό (δεν είχαν επιβεβαιωθεί: ${unproven.join(", ")})` };
+    if (unproven.length) return { state: "pending", code: "READY_PARTIAL", detail: `η TV καθάρισε, αλλά δεν επιβεβαιώθηκαν: ${unproven.map((u) => UNPROVEN[u]).join(", ")} — ελέγξτε την TV` };
     return { state: "done", code: "READY", detail: "η TV επιβεβαίωσε την εκκαθάριση όλων των προσωπικών δεδομένων" };
   }
   if (status === "CLEARED_LOCAL_NEEDS_REVIEW" && job.staffCheckedAt) return { state: "done", code: "REVIEWED", detail: "καθαρίστηκε και ελέγχθηκε από το προσωπικό" };

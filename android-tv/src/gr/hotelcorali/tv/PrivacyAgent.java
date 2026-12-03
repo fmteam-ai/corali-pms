@@ -186,7 +186,9 @@ final class PrivacyAgent {
         int identityProtected = 0;
         String pepper = task.optString("idPepper", "");
         java.util.Set<String> protIds = new java.util.HashSet<String>(strings(task.optJSONArray("protectedIds")));
-        if (!pepper.isEmpty()) {
+        // certification review: a protected list without a valid secret cannot be checked → fail closed
+        if (!pepper.matches("[0-9a-f]{64}") && !protIds.isEmpty()) fwGuard = fwGuard.isEmpty() ? "IDENTITY_UNREADABLE" : fwGuard;
+        else if (!pepper.isEmpty()) {
             SelfAdbProbe.Result idr = SelfAdbProbe.shell(dir, "shell:dumpsys account");
             java.util.Map<String, String> ids = idr.status == SelfAdbProbe.Status.PASS ? AccountCleanup.userZeroIdents(idr.detail, pepper) : null;
             if (ids == null) { if (!protIds.isEmpty()) fwGuard = fwGuard.isEmpty() ? "IDENTITY_UNREADABLE" : fwGuard; }
