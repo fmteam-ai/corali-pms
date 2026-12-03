@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v207 TEST ONLY (GitHub Actions Android TV emulator API 30, SELinux enforcing, NO network): the 1.27 STREAMED
+# v207 TEST ONLY (GitHub Actions Android TV emulator API 30, SELinux enforcing, NO network): the 1.28 STREAMED
 # self-update. Never run against a real TV.
 #
 # What a TV does: the app opens its own adbd and sends «exec:cmd package install -r -S <size>» + the APK bytes. Here
@@ -9,15 +9,15 @@
 #   T2 an interrupted stream (half the bytes, then EOF)                     [nothing installed, version unchanged]
 #   T3 another certificate                                                  [INSTALL_FAILED_UPDATE_INCOMPATIBLE]
 #   T4 a corrupt APK                                                        [INSTALL_PARSE_FAILED_*]
-#   P  the SHIPPED AppUpdater.precheck on Android 11 (probe, test APKs as assets) [v29 ok · other key → APK_CERT_MISMATCH
+#   P  the SHIPPED AppUpdater.precheck on Android 11 (probe, test APKs as assets) [v30 ok · other key → APK_CERT_MISMATCH
 #      · corrupt → APK_UNREADABLE · same version → APK_NOT_NEWER · certificates readable]
-#   T5 the stream after those failures (recovery)                           [installed: 28 → 29; the app comes back BY
+#   T5 the stream after those failures (recovery)                           [installed: 29 → 30; the app comes back BY
 #                                                                            ITSELF (package-replaced), checked before any start]
 #   T6 a lower versionCode                                                  [INSTALL_FAILED_VERSION_DOWNGRADE]
-#   T7 the next update                                                      [30 → 30]
+#   T7 the next update                                                      [31 → 31]
 #   T8 the SHIPPED SelfAdbProbe.installStream (compiled for the JVM, HostStreamTest) against the emulator's REAL adbd,
 #      which the emulator exposes on the runner's 127.0.0.1:5555 (same ADB wire protocol as on a TV), key = the runner's
-#      trusted adb key                                                       [31 → 31, «Success» read by UpdateOutcome]
+#      trusted adb key                                                       [32 → 32, «Success» read by UpdateOutcome]
 #   and after all of them: same uid / first-install time / data dir (Keystore keys are bound to the uid), settings
 #   (global/secure/system), users, packages and accounts unchanged. App data hashes + a private marker only with root
 #   (not on this user-build image: reported as INFO, not claimed).
@@ -53,7 +53,7 @@ snapshot() { # $1 = name
 
 echo "emulator: $(adb shell getprop ro.build.fingerprint | tr -d '\r') · sdk $(adb shell getprop ro.build.version.sdk | tr -d '\r') · SELinux $(adb shell getenforce | tr -d '\r') · adb as uid $(adb shell id -u | tr -d '\r')" | tee -a "$R"
 [[ "$(adb shell getenforce | tr -d '\r')" == Enforcing ]] && ok "SELinux enforcing (as on the TV)" || bad "SELinux is not enforcing — results would not hold for a TV"
-[[ "$(ver)" == 28 ]] && ok "start: Corali TV 1.27 (versionCode 28) installed" || bad "start version: $(ver)"
+[[ "$(ver)" == 29 ]] && ok "start: Corali TV 1.28 (versionCode 29) installed" || bad "start version: $(ver)"
 
 # app data that must survive every update: a marker inside the app's private storage (root only)
 if root_on; then
@@ -82,18 +82,18 @@ timeout 60 adb shell am start -W -n $PR/gr.hotelcorali.tv.StreamProbeActivity --
 for i in $(seq 1 30); do adb logcat -d -s CoraliStream:I | grep -q "RESULT precheck" && break; sleep 2; done
 pc="$(adb logcat -d -s CoraliStream:I | grep PRECHECK | sed 's/.*CoraliStream: //')"; echo "$pc" | sed 's/^/      /' | tee -a "$R"
 pcl() { grep "PRECHECK $1 " <<< "$pc"; }
-[[ "$(pcl v29.apk)" == *"certs=1 -> null" ]] && ok "P pre-check: the update (same key, +1) passes; Android 11 reads its certificate" || bad "P pre-check v29: $(pcl v29.apk)"
-[[ "$(pcl v30-otherkey.apk)" == *"-> APK_CERT_MISMATCH" ]] && ok "P pre-check: another certificate → APK_CERT_MISMATCH (nothing streamed)" || bad "P pre-check other key: $(pcl v30-otherkey.apk)"
+[[ "$(pcl v30.apk)" == *"certs=1 -> null" ]] && ok "P pre-check: the update (same key, +1) passes; Android 11 reads its certificate" || bad "P pre-check v30: $(pcl v30.apk)"
+[[ "$(pcl v31-otherkey.apk)" == *"-> APK_CERT_MISMATCH" ]] && ok "P pre-check: another certificate → APK_CERT_MISMATCH (nothing streamed)" || bad "P pre-check other key: $(pcl v31-otherkey.apk)"
 [[ "$(pcl corrupt.apk)" == *"-> APK_UNREADABLE" ]] && ok "P pre-check: corrupt file → APK_UNREADABLE" || bad "P pre-check corrupt: $(pcl corrupt.apk)"
 [[ "$(pcl corali-tv-TEST-SIGNED.apk)" == *"-> APK_NOT_NEWER" ]] && ok "P pre-check: same version → APK_NOT_NEWER (no reinstall)" || bad "P pre-check same version: $(pcl corali-tv-TEST-SIGNED.apk)"
 # T1 file: shared storage on FUSE, like the app's /storage/emulated/0/Android/data/… on the TV (on Android 11 the
 # shell may not write into another app's Android/data, so the same FUSE context is used through Download)
-F1=/sdcard/Download/corali-t1-v29.apk
-adb push "$IN/v29.apk" "$F1" >/dev/null 2>&1 && [[ -n "$(adb shell ls "$F1" 2>/dev/null | tr -d '\r')" ]] && ok "T1 test file placed on FUSE shared storage ($F1)" || bad "T1 could not place $F1"
+F1=/sdcard/Download/corali-t1-v30.apk
+adb push "$IN/v30.apk" "$F1" >/dev/null 2>&1 && [[ -n "$(adb shell ls "$F1" 2>/dev/null | tr -d '\r')" ]] && ok "T1 test file placed on FUSE shared storage ($F1)" || bad "T1 could not place $F1"
 # T1 — the 1.20–1.23 mechanism (what failed on the Xiaomi 113)
 t1="$(adb shell pm install -r "$F1" 2>&1 | tr -d '\r' | tr '\n' ' ')"
 echo "      answer: $t1" | tee -a "$R"
-if [[ "$(ver)" == 28 && "$t1" != *Success* ]]; then
+if [[ "$(ver)" == 29 && "$t1" != *Success* ]]; then
   [[ "$t1" == *"no access to read file context"* ]] && ok "T1 old path install refused exactly as on the TV 113 (system_server / FUSE)" || ok "T1 old path install refused (other wording)"
 else
   info "T1 the old path install worked on this emulator (the TV 113 refusal is not reproduced here); now $(ver)"
@@ -101,26 +101,26 @@ fi
 base="$(ver)"
 
 # T2 — interrupted stream: half the bytes, then the stream ends
-n="$(size "$IN/v29.apk")"
-head -c $((n / 2)) "$IN/v29.apk" | adb exec-in cmd package install -r -S "$n" >/dev/null 2>&1
+n="$(size "$IN/v30.apk")"
+head -c $((n / 2)) "$IN/v30.apk" | adb exec-in cmd package install -r -S "$n" >/dev/null 2>&1
 sleep 3
 [[ "$(ver)" == "$base" ]] && ok "T2 interrupted stream ($((n / 2))/$n bytes): nothing installed (still $base)" || bad "T2 interrupted stream changed the version to $(ver)"
-[[ -n "$(adb shell pidof $P | tr -d '\r')" || "$base" != 28 ]] && ok "T2 app still running after the interrupted stream" || info "T2 app not running (was it running before? see emulator.txt)"
+[[ -n "$(adb shell pidof $P | tr -d '\r')" || "$base" != 29 ]] && ok "T2 app still running after the interrupted stream" || info "T2 app not running (was it running before? see emulator.txt)"
 
 # T3 — another certificate
-t3="$(stream_text "$IN/v30-otherkey.apk")"
+t3="$(stream_text "$IN/v31-otherkey.apk")"
 [[ "$t3" == *INSTALL_FAILED_UPDATE_INCOMPATIBLE* && "$(ver)" == "$base" ]] && ok "T3 other certificate refused: INSTALL_FAILED_UPDATE_INCOMPATIBLE (still $base)" || bad "T3 other certificate: $t3 / $(ver)"
 
 # T4 — corrupt APK (the first 50 000 bytes of a real one)
-head -c 50000 "$IN/v30.apk" > "$OUT/corrupt.apk"
+head -c 50000 "$IN/v31.apk" > "$OUT/corrupt.apk"
 t4="$(stream_text "$OUT/corrupt.apk")"
 [[ "$t4" == *Failure* && "$(ver)" == "$base" ]] && ok "T4 corrupt APK refused: $(grep -o 'INSTALL_[A-Z_]*' <<< "$t4" | head -1) (still $base)" || bad "T4 corrupt: $t4 / $(ver)"
 
 # T5 — recovery: the real update after those failures, through the app's own service
 adb logcat -c
-stream "$IN/v29.apk" > "$OUT/t5.txt" 2>&1
+stream "$IN/v30.apk" > "$OUT/t5.txt" 2>&1
 sleep 10
-[[ "$(ver)" == 29 ]] && ok "T5 streamed update after the failures: installed, versionCode 29" || bad "T5 streamed update: version $(ver) · $(cat "$OUT/t5.txt")"
+[[ "$(ver)" == 30 ]] && ok "T5 streamed update after the failures: installed, versionCode 30" || bad "T5 streamed update: version $(ver) · $(cat "$OUT/t5.txt")"
 # the app must come back by itself (MY_PACKAGE_REPLACED → the service), before anything starts it
 for i in $(seq 1 15); do [[ -n "$(adb shell pidof $P | tr -d '\r')" ]] && break; sleep 2; done
 [[ -n "$(adb shell pidof $P | tr -d '\r')" ]] && ok "T5 the updated app came back by itself (package-replaced), nothing started it" || bad "T5 the updated app did not come back by itself within 40 s"
@@ -131,22 +131,22 @@ grep -q "$P" "$OUT/crash-update.txt" && bad "T5 crash after the update" || ok "T
 
 # T6 — downgrade
 t6="$(stream_text "$IN/corali-tv-TEST-SIGNED.apk")"
-[[ "$t6" == *INSTALL_FAILED_VERSION_DOWNGRADE* && "$(ver)" == 29 ]] && ok "T6 lower versionCode refused: INSTALL_FAILED_VERSION_DOWNGRADE (still 29)" || bad "T6 downgrade: $t6 / $(ver)"
+[[ "$t6" == *INSTALL_FAILED_VERSION_DOWNGRADE* && "$(ver)" == 30 ]] && ok "T6 lower versionCode refused: INSTALL_FAILED_VERSION_DOWNGRADE (still 30)" || bad "T6 downgrade: $t6 / $(ver)"
 
 # T7 — the next update
-stream "$IN/v30.apk" > "$OUT/t7.txt" 2>&1; sleep 10
-[[ "$(ver)" == 30 ]] && ok "T7 next streamed update: 29 → 30" || bad "T7: version $(ver) · $(cat "$OUT/t7.txt")"
+stream "$IN/v31.apk" > "$OUT/t7.txt" 2>&1; sleep 10
+[[ "$(ver)" == 31 ]] && ok "T7 next streamed update: 30 → 31" || bad "T7: version $(ver) · $(cat "$OUT/t7.txt")"
 
 # T8 — the shipped installStream against the emulator's real adbd (runner side, 127.0.0.1:5555), the runner's adb key
 HK="$OUT/hostkey"; HC="$OUT/hostcls"; mkdir -p "$HK" "$HC"; SRC="$(cd "$(dirname "$0")/.." && pwd)"
 if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
    && javac -nowarn -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/UpdateOutcome.java" "$SRC/test/HostStreamTest.java" 2>"$OUT/t8-javac.txt"; then
   adb kill-server >/dev/null 2>&1; sleep 2
-  t8="$(timeout 400 java -cp "$HC" gr.hotelcorali.tv.HostStreamTest "$HK" 5555 "$IN/v31.apk" 2>&1 | grep '^RESULT')"
+  t8="$(timeout 400 java -cp "$HC" gr.hotelcorali.tv.HostStreamTest "$HK" 5555 "$IN/v32.apk" 2>&1 | grep '^RESULT')"
   adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 8
   echo "      shipped code: $t8" | tee -a "$R"
   [[ "$t8" == "RESULT PASS null trusted=true"*Success* ]] && ok "T8 the shipped SelfAdbProbe.installStream through the REAL adbd: Android answered Success (no prompt: trusted key)" || bad "T8 shipped installStream against the real adbd: ${t8:-no result}"
-  [[ "$(ver)" == 31 ]] && ok "T8 installed by the shipped code: 30 → 31" || bad "T8 version after the shipped stream: $(ver)"
+  [[ "$(ver)" == 32 ]] && ok "T8 installed by the shipped code: 31 → 32" || bad "T8 version after the shipped stream: $(ver)"
   rm -rf "$HK"
 else
   bad "T8 could not prepare (adb key / javac): $(cat "$OUT/t8-javac.txt" 2>/dev/null | head -3)"
@@ -226,6 +226,48 @@ if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "
   rm -rf "$HK"
 else
   bad "W could not prepare (adb key / javac): $(head -3 "$OUT/w-javac.txt" 2>/dev/null)"
+fi
+# 1.28 G — the SHIPPED ProfileCleaner (guest-profile removal at check-out) through the emulator's real adbd, runner side.
+#   A "hotel" user H is created BEFORE the baseline (it stands for a pre-existing user such as the Xiaomi 113's user 10),
+#   the baseline is [0, H]; then guest users are created AFTER it (as a guest adding a Google TV profile would).
+#   G1 switch off → DISABLED, nothing removed · G2 switch on → the guest user removed, verified by an independent list,
+#   user 0 and H untouched · G3 the guest's profile in the foreground → back to user 0 first, then removed ·
+#   G4 nothing left → NONE · G5 a baseline without user 0 → nothing classified, nothing removed · G6 cleanup (test only).
+HK="$OUT/hostkey3"; HC="$OUT/hostcls3"; mkdir -p "$HK" "$HC"
+if openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
+   && javac -nowarn --release 8 -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/ProfileCleaner.java" "$SRC/test/HostProfileTest.java" 2>"$OUT/g-javac.txt"; then
+  hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; timeout 120 adb wait-for-device; sleep 5; }
+  users() { adb shell pm list users | tr -d '\r' | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
+  has() { [[ " $(users) " == *" $1 "* ]]; }
+  H="$(adb shell pm create-user corali-hotel-existing 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
+  if [[ -n "$H" ]]; then
+    BASE="0,$H"; info "G baseline users [$BASE] (H=$H stands for a pre-existing hotel user)"
+    G="$(adb shell pm create-user corali-guest-1 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
+    g1="$(hp run off "$BASE")"; echo "      G1 $g1" | tee -a "$R"
+    [[ "$g1" == *"PROFILES DISABLED detected=1 removed=0"* ]] && has "$G" && ok "G1 switch off: guest user $G classified, NOT removed" || bad "G1 switch off: $g1 / users $(users)"
+    g2="$(hp run on "$BASE")"; echo "      G2 $g2" | tee -a "$R"
+    [[ "$g2" == *"PROFILES DONE detected=1 removed=1 failed=0 remaining=0"* ]] && ok "G2 the shipped code removed guest user $G and verified it by a fresh list" || bad "G2 removal: $g2"
+    ! has "$G" && ok "G2 independent read: user $G gone" || bad "G2 user $G still listed: $(users)"
+    has 0 && has "$H" && ok "G2 user 0 and the baseline user $H untouched" || bad "G2 a protected user is missing: $(users)"
+    G2="$(adb shell pm create-user corali-guest-2 2>/dev/null | tr -d '\r' | grep -o '[0-9]*$')"
+    adb shell am switch-user "$G2" >/dev/null 2>&1
+    for i in $(seq 1 20); do [[ "$(adb shell am get-current-user | tr -d '\r')" == "$G2" ]] && break; sleep 2; done
+    info "G3 guest user $G2 in the foreground: $(adb shell am get-current-user | tr -d '\r')"
+    g3="$(hp run on "$BASE")"; echo "      G3 $g3" | tee -a "$R"
+    [[ "$g3" == *"PROFILES DONE detected=1 removed=1"* ]] && ! has "$G2" && ok "G3 foreground guest profile: back to the owner, then removed (verified)" || bad "G3: $g3 / users $(users)"
+    [[ "$(adb shell am get-current-user | tr -d '\r')" == 0 ]] && ok "G3 the TV is on the owner (hotel) profile afterwards" || bad "G3 current user $(adb shell am get-current-user | tr -d '\r')"
+    has "$H" && ok "G3 the baseline user $H still untouched" || bad "G3 baseline user $H missing"
+    g4="$(hp run on "$BASE")"; echo "      G4 $g4" | tee -a "$R"
+    [[ "$g4" == *"PROFILES NONE detected=0"* ]] && ok "G4 nothing left to remove: NONE" || bad "G4: $g4"
+    g5="$(hp run on "$H")"; echo "      G5 $g5" | tee -a "$R"
+    [[ "$g5" == *"PROFILES NONE detected=0"* ]] && has 0 && has "$H" && ok "G5 a baseline without user 0 classifies nothing, removes nothing" || bad "G5: $g5 / users $(users)"
+    adb shell pm remove-user "$H" >/dev/null 2>&1 && ok "G6 test user $H removed by the test (cleanup)" || bad "G6 test user $H not removed"
+  else
+    info "G could not create users on this emulator — profile removal not exercised"
+  fi
+  rm -rf "$HK"
+else
+  bad "G could not prepare (adb key / javac): $(head -3 "$OUT/g-javac.txt" 2>/dev/null)"
 fi
 adb shell rm -f "$F1" >/dev/null 2>&1 || true
 adb shell pm uninstall $PR >/dev/null 2>&1 || true
