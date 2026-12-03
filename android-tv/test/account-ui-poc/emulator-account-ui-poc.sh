@@ -73,7 +73,7 @@ lock; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could
 
 chk() { # <tag> <expected result prefix> <guest expected present 1/0>
   local tag="$1" exp="$2" gp="$3" r="$4"
-  echo "      $tag $r" | tee -a "$R"
+  echo "      $tag $r · accounts now: $(hashes | grep -c .)" | tee -a "$R"
   local g=0; has "$GH" && g=1
   local h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
   [[ "$r" == "result=$exp"* && $g == "$gp" && $h == 1 ]] && locked && ok "$tag" || bad "$tag (guest present=$g, protected all present=$h, settings locked=$(locked && echo yes || echo NO))"
@@ -92,5 +92,8 @@ chk "P2 nothing left: NONE" "NONE" 0 "$(inst P2 -e mode remove -e protect "$BASE
 
 # clean-up: the POC's own test accounts, Settings enabled again as the emulator had it, POC uninstalled
 inst wipe -e mode wipe >/dev/null; sh0 pm enable "$S" >/dev/null; adb uninstall gr.hotelcorali.accountpoc >/dev/null 2>&1
+# the evidence into the job log too (artifacts may not be reachable): discovery, selectors, redacted instrumentation logs
+echo "==== discovery"; cat "$OUT/discovery.txt"; echo "==== Settings account strings"; cat "$OUT/settings-account-strings.txt" 2>/dev/null
+echo "==== instrumentation (account names redacted)"; cat "$OUT/instrument-log.txt"
 [[ $fails -eq 0 ]] && echo "ACCOUNT UI POC: PASS" | tee -a "$R" || echo "ACCOUNT UI POC: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
