@@ -26,7 +26,9 @@ S=com.android.tv.settings
 INST=gr.hotelcorali.accountpoc/.AccountUiPoc
 sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 # run the instrumentation; the full (redacted) log goes to the report, the result line is returned
-inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell am instrument -w "$@" "$INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -o 'result=.*' | head -1; }
+# every argument single-quoted for the device shell (an empty value or «&» must not shift the arguments)
+q() { local a out=""; for a in "$@"; do out+="'${a//\'/\'\\\'\'}' "; done; printf '%s' "$out"; }
+inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -o 'result=.*' | head -1; }
 # user 0 accounts as «name|type» sha256 (the same hash the Corali baseline stores) — names never printed
 hashes() { adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u' | sed -n '/Accounts:/,/^$/p' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
 h1() { printf '%s|%s' "$1" "$2" | sha256sum | cut -c1-64; }
@@ -36,6 +38,9 @@ lock() { sh0 pm disable-user --user 0 "$S" >/dev/null; }
 
 echo "emulator: $(sh0 getprop ro.build.fingerprint) · sdk $(sh0 getprop ro.build.version.sdk)" | tee -a "$R"
 adb wait-for-device; for i in $(seq 1 60); do [[ "$(sh0 getprop sys.boot_completed)" == 1 ]] && break; sleep 2; done
+# the package service answers «Broken pipe» for a while after boot on these images
+for i in $(seq 1 60); do sh0 pm path android | grep -q '^package:' && sh0 pm list packages | grep -q "package:$S" && break; sleep 3; done
+cnt() { info "accounts of user 0 now: $(hashes | grep -c .) ($1)"; }
 
 # ---- D: discovery (read-only)
 {
@@ -61,15 +66,17 @@ info "selectors (resource names): accounts=[$RES_ACC] remove=[$RES_RM] confirmTi
 LBL=(-e res_accounts "$RES_ACC" -e res_remove "$RES_RM" -e res_confirmTitle "$RES_CT" -e res_ok "$RES_OK")
 
 # ---- P0: fixtures
-adb install -r "$APK" >/dev/null 2>&1 || { bad "POC APK did not install"; echo "ACCOUNT UI POC: FAIL" | tee -a "$R"; exit 1; }
+for i in 1 2 3 4 5; do adb install -r "$APK" >/dev/null 2>&1 && break; sleep 5; done; sh0 pm path gr.hotelcorali.accountpoc | grep -q '^package:' || { bad "POC APK did not install"; echo "ACCOUNT UI POC: FAIL" | tee -a "$R"; exit 1; }
 RND="$(openssl rand -hex 3)"; HOTEL="hotel.$RND@poc.invalid"; GUEST="guest.$RND@poc.invalid"
 inst seed -e mode seed -e add "a:$HOTEL" >/dev/null
 BASE="$(hashes | paste -sd, -)"   # the guest-free baseline: the emulator's own accounts + the hotel test account
 inst seed -e mode seed -e add "a:$GUEST" >/dev/null
 GH="$(h1 "$GUEST" gr.hotelcorali.poc.a)"; HH="$(h1 "$HOTEL" gr.hotelcorali.poc.a)"
 has "$GH" && has "$HH" && ok "P0 protected hotel test account + disposable guest test account present (baseline: $(echo "$BASE" | tr ',' '\n' | grep -c .) protected)" || bad "P0 fixtures not created"
+cnt "after the fixtures"
 inst labels -e mode labels "${LBL[@]}" > /dev/null
-lock; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
+cnt "after reading the labels"
+lock; cnt "after locking Settings"; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
 
 chk() { # <tag> <expected result prefix> <guest expected present 1/0>
   local tag="$1" exp="$2" gp="$3" r="$4"
@@ -82,7 +89,7 @@ chk "N1 PMS refuses: nothing removed, Settings re-locked" "ABORT NOT_AUTHORIZED"
 chk "N2 PMS withdraws at the confirmation (whole UI path to «OK»): nothing removed" "ABORT NOT_AUTHORIZED_AT_CONFIRM" 1 "$(inst N2 -e mode remove -e protect "$BASE" -e auth firstOnly "${LBL[@]}")"
 inst seed -e mode seed -e add "b:$GUEST" >/dev/null
 chk "N3 a protected account with the same visible name → ambiguous: nothing removed" "ABORT AMBIGUOUS_NAME" 1 "$(inst N3 -e mode remove -e protect "$BASE,$(h1 "$GUEST" gr.hotelcorali.poc.b)" "${LBL[@]}")"
-inst drop -e mode drop -e drop "b:$GUEST" >/dev/null
+inst drop -e mode drop -e drop "b:$GUEST" >/dev/null; cnt "after dropping the same-name test account"
 chk "N4 a protected account missing (bad baseline): nothing removed" "ABORT PROTECTED_MISSING" 1 "$(inst N4 -e mode remove -e protect "$BASE,$(printf x | sha256sum | cut -c1-64)" "${LBL[@]}")"
 # N5: crash right after the unlock
 inst N5 -e mode remove -e protect "$BASE" -e die afterUnlock "${LBL[@]}" >/dev/null
@@ -95,5 +102,7 @@ inst wipe -e mode wipe >/dev/null; sh0 pm enable "$S" >/dev/null; adb uninstall 
 # the evidence into the job log too (artifacts may not be reachable): discovery, selectors, redacted instrumentation logs
 echo "==== discovery"; cat "$OUT/discovery.txt"; echo "==== Settings account strings"; cat "$OUT/settings-account-strings.txt" 2>/dev/null
 echo "==== instrumentation (account names redacted)"; cat "$OUT/instrument-log.txt"
+red() { sed -e "s/$HOTEL/acct#hotel/g" -e "s/$GUEST/acct#guest/g"; }
+echo "==== logcat: account service"; adb logcat -d 2>/dev/null | tr -d '\r' | grep -iE 'AccountManagerService|Authenticator|accounts?Db|removeAccount|account.*remov' | tail -60 | red
 [[ $fails -eq 0 ]] && echo "ACCOUNT UI POC: PASS" | tee -a "$R" || echo "ACCOUNT UI POC: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
