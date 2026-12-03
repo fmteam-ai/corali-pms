@@ -577,6 +577,31 @@ public class AccountUiPoc extends Instrumentation {
             if (!hasHash(inventory(), target.hash)) break;
             if (!LAUNCHER.equals(topPackage())) { dump("g-offline-foreign-" + step); return "ABORT G_OFFLINE_FOREIGN_PACKAGE " + topPackage(); }
             boolean shown = false; List<AccessibilityNodeInfo> btn = new ArrayList<AccessibilityNodeInfo>(); String chosen = "";
+            // Second screen (seen on API 34): a full-screen dialog «switch this device to signed-out offline mode» with
+            // «Remove account & switch to Basic Mode» / «Remove» / «Cancel», drawn OVER the first one (whose cards stay
+            // in the tree). Only that top dialog counts then, and only its plain «Remove» (= offline mode, as approved);
+            // «Basic Mode» is a different, bigger change and is never pressed.
+            List<AccessibilityNodeInfo> top = new ArrayList<AccessibilityNodeInfo>();
+            for (AccessibilityNodeInfo n : launcherNodes()) if (idIs(n, "fullscreen_dialog_actions_container")) top.add(n);
+            if (top.size() > 1) { dump("g-offline-dialogs-" + step); return "ABORT G_OFFLINE_DIALOG_NOT_UNIQUE " + top.size(); }
+            if (top.size() == 1) {
+                String msg = ""; boolean hdr = false;
+                for (AccessibilityNodeInfo n : launcherNodes()) {
+                    if (idIs(n, "fullscreen_dialog_message")) msg += text(n).toLowerCase(java.util.Locale.ROOT);
+                    if (idIs(n, "header_subtitle") && text(n).equals(target.name)) hdr = true;
+                }
+                if (!hdr) { dump("g-offline-noid-" + step); return "ABORT G_OFFLINE_IDENTITY_NOT_SHOWN (dialog) step " + step; }
+                if (!msg.contains("offline") || denied(msg)) { dump("g-offline-msg-" + step); return "ABORT G_OFFLINE_DIALOG_UNEXPECTED step " + step; }
+                List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(top.get(0), in);
+                for (AccessibilityNodeInfo x : in) if (x.isClickable() && text(x).equals("Remove") && idIs(x, "action_remove")) btn.add(x);
+                if (btn.size() != 1) { dump("g-offline-btn-" + step); return "ABORT G_OFFLINE_BUTTON_NOT_UNIQUE " + btn.size() + " (dialog) step " + step; }
+                say("offline step " + step + ": dialog «Remove» (offline mode, NOT Basic Mode)");
+                String sig = signature();
+                if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED offline dialog step " + step;
+                waitChange(sig, 10000); SystemClock.sleep(3000);
+                dump("g-offline-" + step);
+                continue;
+            }
             for (AccessibilityNodeInfo n : launcherNodes()) {
                 String t = text(n);
                 if (t.equals(target.name)) shown = true;

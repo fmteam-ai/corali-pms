@@ -84,7 +84,8 @@ if [[ "$(ntype com.google)" -ge 1 && -n "$BASE" ]]; then
   r="$(inst G5 -e mode remove -e protect "$BASE" -e auth yes -e res_accounts accounts_category_title)"; info "G5 authorized removal (no «go offline» allowed): $r"
   [[ "$r" == *G_REMOVAL_REQUIRES_RESET_OR_OFFLINE* && "$(ntype com.google)" -ge 1 ]] && locked && ok "G5 Google TV demands reset-or-offline → safe abort, nothing removed, Settings locked" || bad "G5 ($r)"
   # G6 research: Google TV's own «Remove and go offline» (never «reset»), emulator + disposable account only
-  ready; PK0="$(sh0 pm list packages -e --user 0 | sort)"; HOME0="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+  net() { sh0 "ping -c1 -W5 8.8.8.8 >/dev/null 2>&1 && echo up || echo DOWN"; }
+  ready; info "G6 internet before: $(net)"; PK0="$(sh0 pm list packages -e --user 0 | sort)"; HOME0="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
   r="$(inst G6 -e mode remove -e protect "$BASE" -e auth yes -e offline allow -e res_accounts accounts_category_title)"; info "G6 authorized removal with «go offline»: $r"
   sleep 10; ready
   NG="$(ntype com.google)"; NA="$(ntype gr.hotelcorali.poc.a)"
@@ -94,6 +95,8 @@ if [[ "$(ntype com.google)" -ge 1 && -n "$BASE" ]]; then
   comm -13 <(echo "$PK0") <(echo "$PK1") | sed 's/^/      newly enabled: /' | tee -a "$R"
   sh0 pm path gr.hotelcorali.accountpoc | grep -q '^package:' && info "G6 the POC app (stand-in for the hotel app) is still installed" || info "G6 the POC app is GONE"
   sh0 settings get global device_provisioned | sed 's/^/      device_provisioned=/' | tee -a "$R"
+  info "G6 internet after: $(net) · wifi_on=$(sh0 settings get global wifi_on) · airplane=$(sh0 settings get global airplane_mode_on)"
+  sh0 dumpsys connectivity | grep -m3 -E "Active default network|NetworkAgentInfo.*VALIDATED|Restrict" | sed 's/^/      /' | tee -a "$R"
   if [[ "$r" == REMOVED_VERIFIED* && "$NG" == 0 && "$NA" -ge 1 ]] && locked; then ok "G6 REAL Google account REMOVED through Google TV's own «Remove and go offline» (no reset) — protected account kept, Settings locked (fresh inventory)"
   elif [[ "$r" == ABORT* && "$NG" -ge 1 ]] && locked; then bad "G6 safe abort, nothing removed: $r (screens above)"
   else bad "G6 UNEXPECTED: result=$r google=$NG protected=$NA locked=$(locked && echo yes || echo NO)"; fi
