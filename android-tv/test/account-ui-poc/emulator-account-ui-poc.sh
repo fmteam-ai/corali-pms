@@ -30,7 +30,12 @@ sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 # run the instrumentation; the full (redacted) log goes to the report, the result line is returned
 # every argument single-quoted for the device shell (an empty value or «&» must not shift the arguments)
 q() { local a out=""; for a in "$@"; do out+="'${a//\'/\'\\\'\'}' "; done; printf '%s' "$out"; }
-inst() { local tag="$1"; shift; local o; ready; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }  # anchored (red team: never from logged screen text)
+inst() { local tag="$1"; shift; local o; ready; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"
+  # the emulator's whole system crashed in the middle of a run (seen once on google-tv): record it, prove that «recover» re-locks, run the case once more
+  if [[ "$o" == *"INSTRUMENTATION_ABORTED: System has crashed"* && "$tag" != *-again ]]; then
+    { ready; local was; locked && was=yes || was=NO; local rr; rr="$(timeout 240 adb shell "am instrument -w -e mode recover $INST" 2>&1 | tr -d '\r' | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1)"; local now; locked && now=yes || now=NO
+      echo "INFO  SYSTEM CRASH during $tag: Settings locked after the crash=$was; recover → ${rr#INSTRUMENTATION_RESULT: } locked=$now; case repeated" | tee -a "$R" >&2; } ; inst "$tag-again" "$@"; return; fi
+  echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }  # anchored (red team: never from logged screen text)
 # user 0 accounts as «name|type» sha256 (the same hash the Corali baseline stores) — names never printed
 # only the FIRST «Accounts:» list of user 0 (consecutive «Account {…}» lines), as the instrumentation reads it
 hashes() { ready >/dev/null; adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
