@@ -11,7 +11,7 @@ import { Fold } from "./fold";
 
 type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null; remove_profiles?: boolean; remove_accounts?: boolean; accounts?: { tag: string; cls: string; first_seen: number; by: string | null }[] };
 type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
-type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
+type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; protectedIds?: { ident: string; label: string | null; source: string; created_at: number }[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
 /** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
 const verdictOf = (j: PrivacyJob) => privacyJobVerdict({ status: j.status, checks: j.checks, readyAt: j.ready_at_ms, staffCheckedAt: j.staff_checked_at_ms });
 const proven = (j: PrivacyJob) => verdictOf(j).state === "done";
@@ -84,6 +84,10 @@ const EL: Record<string, string> = {
   p_PROFILE_REMOVAL_FAILED: "η αφαίρεση προφίλ επισκέπτη απέτυχε", p_PROFILE_REMOVAL_PARTIAL: "η αφαίρεση προφίλ επισκέπτη έγινε μερικώς", p_PROFILE_REMOVAL_UNREADABLE: "τα προφίλ δεν διαβάστηκαν", p_PROFILE_REMOVAL_UNPROVEN: "προφίλ που δεν αποδείχθηκε ότι δημιουργήθηκε μέσα στη διαμονή — κρατήθηκε, ελέγξτε το", p_PROFILE_REMOVAL_UNKNOWN: "άγνωστο αποτέλεσμα αφαίρεσης προφίλ",
   m_AMBIENT_NOT_CHECKED: "το Ambient Mode δεν επιβεβαιώθηκε (χρειάζεται Corali TV 1.28 και νέα αρχική κατάσταση)",
   acc_title: "Λογαριασμοί της TV (μητρώο)", acc_HOTEL: "ξενοδοχείου — δεν αφαιρείται ποτέ", acc_GUEST: "επισκέπτη — αφαιρείται στο check-out", acc_UNKNOWN: "άγνωστος — προστατεύεται, αποφασίστε",
+  pi_title: "Λογαριασμοί Google του ξενοδοχείου — δεν αφαιρούνται ποτέ από καμία TV",
+  pi_help: "Γράψτε τη διεύθυνση ενός λογαριασμού του ξενοδοχείου (π.χ. του YouTube της ρεσεψιόν). Η διεύθυνση δεν αποθηκεύεται· κρατιέται μόνο ένα κρυπτογραφικό αποτύπωμα. Οι λογαριασμοί της αρχικής κατάστασης κάθε TV προστίθενται μόνοι τους.",
+  pi_email: "Διεύθυνση λογαριασμού", pi_label: "Σημείωση (π.χ. Ρεσεψιόν)", pi_add: "Προστασία", pi_remove: "Αφαίρεση προστασίας", pi_staff: "από το προσωπικό", pi_baseline: "από αρχική κατάσταση TV", pi_none: "Κανένας δηλωμένος λογαριασμός.",
+  pi_remove_confirm: "Να αφαιρεθεί η προστασία; Αν ο λογαριασμός είναι του ξενοδοχείου, θα προστατεύεται μόνο αν είναι στην αρχική κατάσταση της TV.",
   acc_hotel: "Είναι του ξενοδοχείου", acc_guest: "Είναι του επισκέπτη", acc_guest_confirm: "Ο λογαριασμός {t} θα ΑΦΑΙΡΕΘΕΙ στο επόμενο check-out. Είστε σίγουροι ότι ΔΕΝ είναι του ξενοδοχείου;",
   ra_label: "αφαίρεση λογαριασμών Google επισκέπτη (δοκιμαστικό)", ra_confirm: "Στο check-out η TV του δωματίου {r} θα ΑΦΑΙΡΕΙ έναν-έναν τους λογαριασμούς Google του επισκέπτη (ποτέ τον λογαριασμό του ξενοδοχείου) και θα το επιβεβαιώνει. Χρειάζεται το εργαλείο καθαρισμού στην TV. Μόνο για εγκεκριμένη δοκιμή με δοκιμαστικούς λογαριασμούς. Συνέχεια;",
   rp_label: "αφαίρεση προφίλ επισκέπτη", needs128: "χρειάζεται Corali TV 1.28", rp_confirm: "Στο check-out η TV του δωματίου {r} θα ΑΦΑΙΡΕΙ τα προφίλ Android που δημιουργήθηκαν μετά την αρχική κατάσταση (ποτέ τον κάτοχο ή προφίλ της αρχικής κατάστασης) και θα το επιβεβαιώνει. Μόνο για εγκεκριμένη δοκιμή. Συνέχεια;", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
@@ -155,6 +159,21 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
     );
   };
   const jobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
+  // certification gates: the hotel's EXPLICIT PROTECTED IDENTITIES (override every classification, on every TV)
+  const protectedTable = (
+    <div style={{ marginTop: 8 }}>
+      <b>{T.pi_title}</b><br /><small className="muted">{T.pi_help}</small>
+      {(data.protectedIds ?? []).length === 0 ? <p className="muted">{T.pi_none}</p> : (data.protectedIds ?? []).map((p) => (
+        <div key={p.ident}><small>• {p.label || "—"} · #{p.ident.slice(0, 8)} · {p.source === "staff" ? T.pi_staff : T.pi_baseline} · {at(p.created_at)}</small>
+          {canAdmin && p.source === "staff" && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.pi_remove_confirm)) void post({ action: "unprotectIdentity", ident: p.ident }); }}>{T.pi_remove}</button>}
+        </div>))}
+      {canAdmin && <form className="inline" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); void post({ action: "protectIdentity", email: String(f.get("email") ?? ""), label: String(f.get("label") ?? "") || undefined }); e.currentTarget.reset(); }}>
+        <input name="email" type="email" required autoComplete="off" placeholder={T.pi_email} aria-label={T.pi_email} />
+        <input name="label" maxLength={40} placeholder={T.pi_label} aria-label={T.pi_label} />
+        <button type="submit" disabled={busy}>{T.pi_add}</button>
+      </form>}
+    </div>
+  );
   const roomsTable = (
       <div className="tableWrap"><table>
         <thead><tr><th>{T.room}</th><th>{T.executor}</th><th>{T.status}</th></tr></thead>
@@ -239,6 +258,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
         ))}
       </div>}
       {roomsTable}
+      {protectedTable}
       </Fold>
 
       {data.identity && <Fold title={T.idTitle} anchor="tv-identity" count={data.identity.screens.filter((x) => x.mismatchAt).length || undefined}>

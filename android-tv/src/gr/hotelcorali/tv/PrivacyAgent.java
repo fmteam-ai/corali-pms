@@ -177,11 +177,33 @@ final class PrivacyAgent {
         final Context ctx = c;
         String fwGuard = !base.has("fp") ? "BASELINE_FIRMWARE_UNKNOWN"
                 : !android.os.Build.FINGERPRINT.equals(base.optString("fp")) || base.optInt("sdk", -1) != android.os.Build.VERSION.SDK_INT ? "FIRMWARE_CHANGED" : "";
+        // certification gates: EXPLICIT PROTECTED IDENTITIES — an account whose hotel-wide identity the PMS lists (staff
+        // registered it, or it is in a guest-free baseline of a TV of this hotel) is protected like this TV's own baseline,
+        // whatever the registry says; its tag is reported so the registry marks it HOTEL. Only identities leave the TV.
+        final List<String> runBaseline = new ArrayList<String>(strings(base.optJSONArray("accounts")));
+        final List<String> protectedTags = new ArrayList<String>();
+        final List<String> baselineIds = new ArrayList<String>();
+        int identityProtected = 0;
+        String pepper = task.optString("idPepper", "");
+        java.util.Set<String> protIds = new java.util.HashSet<String>(strings(task.optJSONArray("protectedIds")));
+        if (!pepper.isEmpty()) {
+            SelfAdbProbe.Result idr = SelfAdbProbe.shell(dir, "shell:dumpsys account");
+            java.util.Map<String, String> ids = idr.status == SelfAdbProbe.Status.PASS ? AccountCleanup.userZeroIdents(idr.detail, pepper) : null;
+            if (ids == null) { if (!protIds.isEmpty()) fwGuard = fwGuard.isEmpty() ? "IDENTITY_UNREADABLE" : fwGuard; }
+            else for (java.util.Map.Entry<String, String> e : ids.entrySet()) {
+                boolean inBase = runBaseline.contains(e.getKey());
+                if (inBase) baselineIds.add(e.getValue());
+                if (protIds.contains(e.getValue())) {
+                    protectedTags.add(AccountCleanup.tag(prefs.accountSalt(), e.getKey()));
+                    if (!inBase) { runBaseline.add(e.getKey()); identityProtected++; }
+                }
+            }
+        }
         AccountCleanup.Result ar;
         try {
             ar = AccountCleanup.run(new LockWatch.Shell() {
                 @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(accDir, command); }
-            }, strings(base.optJSONArray("accounts")), task.optBoolean("removeAccounts", false), fwGuard,
+            }, runBaseline, task.optBoolean("removeAccounts", false), fwGuard,
                     android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()), new AccountCleanup.Host() {
                 @Override public AccountCleanup.Auth authorize(String step) {
                     try {
@@ -199,7 +221,7 @@ final class PrivacyAgent {
                 @Override public AccountCleanup.Auth authorizeAccounts(List<String> seenTags) {
                     try {
                         JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF)
-                                .put("step", "accounts").put("seen", new JSONArray(seenTags));
+                                .put("step", "accounts").put("seen", new JSONArray(seenTags)).put("protectedTags", new JSONArray(protectedTags));
                         JSONObject a = send(ctx, q, "authorize");
                         if (a == null) return null;
                         JSONArray g = a.optJSONArray("guestAccounts"), h = a.optJSONArray("hotelAccounts");
@@ -228,6 +250,8 @@ final class PrivacyAgent {
         }
         BootLog.add(c, "privacy job " + id + ": accounts " + ar);
         if (ar.stop) { BootLog.add(c, "privacy job " + id + ": account step not authorized (" + ar.error + ") — stopped"); return; }
+        report.put("accountsProtectedIdentity", identityProtected);
+        if (!baselineIds.isEmpty()) report.put("baselineIds", new JSONArray(baselineIds));
         report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock).put("accountsOtherType", ar.otherTypes).put("accountsUnclassified", ar.unclassified);
         report.put("accountUi", android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()) ? "REVOKED" : "AVAILABLE");
         if (!ar.error.isEmpty()) report.put("accountError", ar.error.length() > 160 ? ar.error.substring(0, 160) : ar.error);

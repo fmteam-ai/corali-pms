@@ -126,6 +126,29 @@ final class AccountCleanup {
     /** As {@link #userZeroHashes(String)}; with {@code types}, only the accounts of those types (the strict parse of the
      *  whole list still applies: one malformed line → null). */
     static List<String> userZeroHashes(String dump, java.util.Set<String> types) {
+        List<String[]> e = userZeroEntries(dump);
+        if (e == null) return null;
+        List<String> r = new ArrayList<String>();
+        for (String[] x : e) if (types == null || types.contains(x[1])) r.add(PrivacyParse.sha(x[0] + "|" + x[1]));
+        return r;
+    }
+
+    /** Certification gates: the identity of an account, hotel-wide (the PMS computes the same: identOf). */
+    static String ident(String pepper, String name, String type) {
+        return PrivacyParse.sha("corali-ident|" + pepper + "|" + name.trim().toLowerCase(java.util.Locale.ROOT) + "|" + type);
+    }
+
+    /** User 0's accounts: plain hash («name|type») → identity; null when unreadable / ambiguous (the same strict parse). */
+    static java.util.Map<String, String> userZeroIdents(String dump, String pepper) {
+        List<String[]> e = userZeroEntries(dump);
+        if (e == null || pepper == null || !pepper.matches("[0-9a-f]{64}")) return null;
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+        for (String[] x : e) m.put(PrivacyParse.sha(x[0] + "|" + x[1]), ident(pepper, x[0], x[1]));
+        return m;
+    }
+
+    /** {name, type} of every user-0 account, strictly; null when unreadable or ambiguous. */
+    private static List<String[]> userZeroEntries(String dump) {
         if (dump == null) return null;
         String[] lines = dump.split("\n", -1);
         int i = 0;
@@ -137,15 +160,16 @@ final class AccountCleanup {
             if (h.matches()) { n = Integer.parseInt(h.group(1)); i++; break; }
         }
         if (n < 0 || n > 64) return null;
-        List<String> r = new ArrayList<String>(), all = new ArrayList<String>();
+        List<String[]> r = new ArrayList<String[]>();
+        List<String> all = new ArrayList<String>();
         for (int k = 0; k < n; k++, i++) {
             if (i >= lines.length) return null;
             Matcher m = LINE.matcher(lines[i].replace("\r", ""));
             if (!m.matches() || m.group(1).contains("}") || m.group(1).contains(", type=") || m.group(1).isEmpty()) return null;
             String h = PrivacyParse.sha(m.group(1) + "|" + m.group(2));
-            if (r.contains(h) || all.contains(h)) return null;
+            if (all.contains(h)) return null;
             all.add(h);
-            if (types == null || types.contains(m.group(2))) r.add(h);
+            r.add(new String[]{m.group(1), m.group(2)});
         }
         if (i < lines.length && LINE.matcher(lines[i].replace("\r", "")).matches()) return null;
         return r;

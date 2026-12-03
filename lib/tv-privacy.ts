@@ -2,7 +2,7 @@
 // gateway (tools/tv-privacy-gateway). Ported from the "Unified Staging" kit (pms/lib/tv-privacy-server.mjs) onto the
 // PMS's own database pool, env and permissions; rooms are enabled per TV in PMS → Corali TV (tv_screens.privacy_clear)
 // instead of an env list. The gateway authenticates with TV_PRIVACY_BRIDGE_TOKEN (runtime.env, never in the browser).
-import { parseTags, recordSightings, registerBaseline, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { parseTags, protectedIdentities, recordSightings, registerBaseline, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
@@ -389,9 +389,12 @@ export async function privacyOverview(ownerId: string) {
       baseline_at: x.privacy_baseline_at === null ? null : Number(x.privacy_baseline_at), app_version: x.app_version === null ? null : Number(x.app_version),
       remove_profiles: Number(x.privacy_remove_profiles ?? 0) === 1, remove_accounts: Number(x.privacy_remove_accounts ?? 0) === 1 }));
   // v207 final: each room's hotel-account registry (the current installation's; tags only — no names exist server-side)
+  // (certification gates: at most 20 per ROOM — no hotel-wide cut that could hide a room's accounts)
   const reg = (await db().query(
-    `SELECT s.room_id,a.acct,a.class,a.first_seen_ms,a.classified_by FROM tv_screens s JOIN tv_account_registry a ON a.owner_id=s.owner_id AND a.install_id=s.install_id
-      WHERE s.owner_id=$1 AND s.active=1 AND a.gone_at_ms IS NULL ORDER BY a.first_seen_ms DESC LIMIT 400`, [ownerId])).rows;
+    `SELECT room_id,acct,class,first_seen_ms,classified_by FROM (
+       SELECT s.room_id,a.acct,a.class,a.first_seen_ms,a.classified_by,ROW_NUMBER() OVER (PARTITION BY s.room_id ORDER BY a.first_seen_ms DESC) AS n
+         FROM tv_screens s JOIN tv_account_registry a ON a.owner_id=s.owner_id AND a.install_id=s.install_id
+        WHERE s.owner_id=$1 AND s.active=1 AND a.gone_at_ms IS NULL) x WHERE n<=20 ORDER BY first_seen_ms DESC`, [ownerId])).rows;
   for (const room of rooms as (typeof rooms[number] & { accounts?: { tag: string; cls: string; first_seen: number; by: string | null }[] })[])
     room.accounts = reg.filter((a) => Number(a.room_id) === room.room_id).slice(0, 20).map((a) => ({ tag: String(a.acct), cls: String(a.class), first_seen: Number(a.first_seen_ms), by: a.classified_by ? String(a.classified_by) : null }));
   const gw = (await db().query(`SELECT last_seen_at,dry_run FROM tv_privacy_gateway WHERE owner_id=$1`, [ownerId])).rows[0];
@@ -407,7 +410,9 @@ export async function privacyOverview(ownerId: string) {
       ORDER BY r.code`,
     [ownerId],
   )).rows.map((x) => ({ booking_id: Number(x.booking_id), booking_ref: String(x.booking_ref), room_code: String(x.room_code), checkout_at_ms: Number(x.checkout_at_ms), protected: Number(x.privacy_clear) === 1 }));
-  return { uncovered, jobs, rooms, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };
+  // certification gates: the hotel's protected identities (labels + where they came from; never an address)
+  const protectedIds = (await protectedIdentities(db(), ownerId)).map((x) => ({ ident: x.ident, label: x.label, source: x.source, created_at: x.createdAt }));
+  return { uncovered, jobs, rooms, protectedIds, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };
 }
 
 /** v207 final, PMS: staff classify one account of the room's current TV installation (HOTEL / GUEST). */

@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
-import { classifyForCheckout, isGuest, parseTags, recordSightings, TAG } from "./tv-account-registry.mjs";
+import { classifyForCheckout, identityPepper, isGuest, learnBaselineIdentities, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
 
 /** v207 review: the longest an account step may keep a claimed job's lease alive (counted from the claim). */
 export const ACCOUNT_RUN_MAX_MS = 60 * 60_000;
@@ -126,10 +126,14 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
       `UPDATE tv_privacy_uninstalls SET status='RUNNING',attempt_count=attempt_count+1 WHERE owner_id=$1 AND job_id=$2 AND status IN ('APPROVED','RUNNING') RETURNING id,package`,
       [owner, j.id],
     )).rows.filter((u) => isRemovableGuestPackage(u.package)).map((u) => ({ id: Number(u.id), package: String(u.package) }));
+    // certification gates: the hotel's EXPLICIT PROTECTED IDENTITIES (+ the secret to compute them) — the TV never
+    // removes an account whose identity is listed, whatever its class. The secret goes with every job (so every TV's
+    // baseline identities are learned, also with the switch off); the list only when the account switch is on.
+    const ids = { idPepper: await identityPepper(client, owner), ...(Number(j.remove_accounts) === 1 ? { protectedIds: (await protectedIdentities(client, owner)).map((x) => x.ident) } : {}) };
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.
     // 1.28: the room's «remove guest profiles» switch (off by default) — older apps ignore it
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1 };
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1, ...ids };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;
@@ -224,6 +228,9 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     if (data?.step === "accounts" && ra) {
       const seen = parseTags(data.seen);
       if (seen) await recordSightings(client, { owner, installId: j.install_id, tags: seen, now });
+      // certification gates: accounts the TV found to carry a protected identity are HOTEL (explicit identity wins)
+      const pt = parseTags(data.protectedTags);
+      if (seen && pt) await markIdentityHotel(client, { owner, installId: j.install_id, tags: pt.filter((t) => seen.includes(t)), now });
       registry = await classifyForCheckout(client, { owner, installId: j.install_id, screenId: j.tv_screen_id, jobId: j.id, ci, co, now });
     }
     await client.query("COMMIT");
@@ -281,6 +288,9 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
        JSON.stringify(out.checks.guestApps.map((g) => g.package)), next, now, adbOk],
     );
     await dropAccountRuns(client, j);
+    // certification gates: the identities of the TV's guest-free baseline accounts → protected hotel-wide (only for a
+    // valid baseline of this binding, saved with the room empty)
+    if (bs === "VALID" && Array.isArray(data.baselineIds)) await learnBaselineIdentities(client, { owner, screenId: Number(j.tv_screen_id), idents: data.baselineIds, now });
     const un = Array.isArray(data.uninstall) ? data.uninstall.slice(0, 30) : [];
     for (const u of un) {
       const id = positive(u?.id);

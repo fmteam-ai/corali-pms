@@ -11,3 +11,14 @@ export declare function staffClassify(client: Q, x: { owner: string; installId: 
 export declare function classifyForCheckout(client: Q, x: { owner: string; installId: string | null; screenId: number; jobId: number; ci: number; co: number; now?: number }): Promise<{ guest: string[]; hotel: string[]; unknown: string[] }>;
 export declare function isGuest(client: Q, x: { owner: string; installId: string | null; tag: string }): Promise<boolean>;
 export declare function registryForInstall(client: Q, x: { owner: string; installId: string | null }): Promise<{ tag: string; cls: string; firstSeen: number; lastSeen: number; gone: boolean; by: string | null }[]>;
+export declare const STAFF_PRESENCE_MS: number;
+export declare const IDENT: RegExp;
+export declare const MAX_IDENTS: number;
+export declare function staffInRoom(client: Q, x: { owner: string; screenId: number; from: number; to: number }): Promise<boolean>;
+export declare function identityPepper(client: Q, owner: string): Promise<string>;
+export declare function identOf(pepper: string, name: string, type: string): string;
+export declare function addProtectedIdentity(client: Q, x: { owner: string; email: string; label?: string | null; by: string | number; now?: number }): Promise<string | null>;
+export declare function removeProtectedIdentity(client: Q, x: { owner: string; ident: string }): Promise<number>;
+export declare function protectedIdentities(client: Q, owner: string): Promise<{ ident: string; source: string; label: string | null; createdAt: number }[]>;
+export declare function learnBaselineIdentities(client: Q, x: { owner: string; screenId: number; idents: unknown; now?: number }): Promise<number>;
+export declare function markIdentityHotel(client: Q, x: { owner: string; installId: string | null; tags: string[]; now?: number }): Promise<number>;

@@ -7,6 +7,7 @@ import { classifyRoomAccount, privacyOverview } from "@/lib/tv-privacy";
 import { isRemovableGuestPackage } from "../../../../scripts/tv-privacy-core.mjs";
 import { acknowledgeMismatch, approveInstallation, identityOverview, rejectInstallation, releaseBinding } from "../../../../scripts/tv-identity.mjs";
 import { approveLegacyPairing, unpairLegacy } from "../../../../scripts/tv-device-auth.mjs";
+import { addProtectedIdentity, removeProtectedIdentity } from "../../../../scripts/tv-account-registry.mjs";
 
 const input = z.discriminatedUnion("action", [
   // Admin: which rooms' TVs are cleared at check-out.
@@ -17,6 +18,9 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("removeAccounts"), roomId: z.number().int().positive(), enabled: z.boolean() }),
   // v207 final, admin: an account of the room's TV is the hotel's (never removed) or the guest's (removable at check-out)
   z.object({ action: z.literal("classifyAccount"), roomId: z.number().int().positive(), tag: z.string().regex(/^[0-9a-f]{16}$/), cls: z.enum(["HOTEL", "GUEST"]) }),
+  // certification gates, admin: a hotel Google account protected on EVERY TV (the address is not stored, only its identity)
+  z.object({ action: z.literal("protectIdentity"), email: z.string().trim().min(3).max(254), label: z.string().trim().max(40).optional() }),
+  z.object({ action: z.literal("unprotectIdentity"), ident: z.string().regex(/^[0-9a-f]{64}$/) }),
   // Admin: the same for several rooms at once (only the fields given change).
   z.object({ action: z.literal("rooms"), roomIds: z.array(z.number().int().positive()).min(1).max(200), enabled: z.boolean().optional(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // Reception / housekeeping lead: the app screens were checked on the TV after the clearing.
@@ -86,6 +90,12 @@ async function handlePOST(request: Request) {
     // v207: its own explicit switch (audited by the wrapper), same scope as the profile switch: only the room's paired,
     // ACTIVE device; re-pairing / revocation / firmware change turn it off again (scripts/tv2.mjs)
     r = await db().query(`UPDATE tv_devices d SET privacy_remove_accounts=$3 FROM tv_screens s WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 AND d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id`, [u.ownerId, x.roomId, x.enabled ? 1 : 0]);
+  } else if (x.action === "protectIdentity") {
+    const ident = await addProtectedIdentity(db(), { owner: u.ownerId, email: x.email, label: x.label ?? null, by: u.id });
+    if (!ident) return Response.json({ ok: false, error: "INVALID_EMAIL" }, { status: 400 });
+    r = { rowCount: 1 };
+  } else if (x.action === "unprotectIdentity") {
+    r = { rowCount: await removeProtectedIdentity(db(), { owner: u.ownerId, ident: x.ident }) };
   } else if (x.action === "classifyAccount") {
     r = { rowCount: await classifyRoomAccount(u.ownerId, x.roomId, x.tag, x.cls, u.id) };
   } else if (x.action === "rooms") {

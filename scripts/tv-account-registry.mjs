@@ -1,3 +1,5 @@
+import { createHash, randomBytes } from "node:crypto";
+
 // v207 (final engineering): the HOTEL-ACCOUNT REGISTRY — an independent record, per TV installation, of every account
 // the TV has reported in Android user 0, and of who owns it. An account is removed at check-out ONLY when this registry
 // classifies it as the departed guest's; absence from the TV's baseline alone never makes an account a guest's.
@@ -13,7 +15,13 @@
 //   · Settings was not unlocked (MENU_UNLOCK … next confirmed MENU_LOCK, else 24 h; ±15 min) between those two reports
 //     (staff might have added a hotel account), and
 //   · the TV's own lock watch confirmed Settings LOCKED in both of those reports (positive evidence), and
-//   · it is not registered HOTEL.
+//   · it is not registered HOTEL, and
+//   · certification gates: HOTEL OWNERSHIP IS NOT PLAUSIBLE — no staff were in the room around its appearance
+//     (a housekeeping clean / inspection, a stay service, a maintenance visit: STAFF_PRESENCE_MS before such an event
+//     up to the event; staff can sign an account in through an app — YouTube — with Settings locked).
+// EXPLICIT PROTECTED IDENTITIES override every class: an identity the hotel registered (staff, or a TV's guest-free
+// baseline) is HOTEL on every TV of the hotel (the TV checks it itself before anything is removed, and reports the
+// matching tags → HOTEL here).
 // Anything else (seen before the check-in, an unlock in between, an unlocked report, the first report of an
 // installation, an account that came back after being gone) stays UNKNOWN. A gap in reports (TV off / offline) is NOT
 // by itself disqualifying: an account can only be added while the TV is on, and every unlock delivered during the gap
@@ -25,6 +33,9 @@ export const TAG = /^[0-9a-f]{16}$/;
 export const UNLOCK_MAX_MS = 24 * 60 * 60_000;
 /** Margin around an unlock window (reports are up to ~5 min apart). */
 export const UNLOCK_MARGIN_MS = 15 * 60_000;
+/** Staff in the room: an event (clean finished, inspection, stay service, maintenance) means staff were there up to
+ *  this long BEFORE it (a clean / a repair takes time) — an account appearing then may be theirs. */
+export const STAFF_PRESENCE_MS = 2 * 60 * 60_000;
 /** At most this many accounts per report (a TV with more is not driven: the step fails closed on the TV). */
 export const MAX_TAGS = 24;
 
@@ -136,6 +147,7 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
     const first = Number(r.first_seen_ms);
     // review: positive evidence — the TV's lock watch confirmed Settings LOCKED in the report without it AND in the one with it
     let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
+    if (proven && (await staffInRoom(client, { owner, screenId, from: absent, to: first }))) proven = false;
     if (proven) {
       // staff had Settings unlocked between the two reports → it may be a hotel account they added
       // an unlock lasts until the room's next EXECUTED MENU_LOCK (else at most UNLOCK_MAX_MS: the TV's own cap), + margin
@@ -175,4 +187,97 @@ export async function registryForInstall(client, { owner, installId }) {
     `SELECT acct,class,first_seen_ms,last_seen_ms,gone_at_ms,classified_by,classified_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 ORDER BY first_seen_ms DESC LIMIT 50`,
     [owner, installId],
   )).rows.map((r) => ({ tag: String(r.acct), cls: String(r.class), firstSeen: Number(r.first_seen_ms), lastSeen: Number(r.last_seen_ms), gone: r.gone_at_ms !== null, by: r.classified_by ?? null }));
+}
+
+/**
+ * Certification gates: were staff in the room between two reports (from … to)? Any housekeeping clean finished /
+ * inspected, stay service done, or maintenance notice reported / resolved at a time t with [t − STAFF_PRESENCE_MS, t]
+ * overlapping [from, to]. Unknown room → true (never «not plausible» without the room).
+ */
+export async function staffInRoom(client, { owner, screenId, from, to }) {
+  const room = (await client.query(`SELECT room_id FROM tv_screens WHERE owner_id=$1 AND id=$2`, [owner, screenId])).rows[0];
+  if (!room) return true;
+  const a = Number(from), b = Number(to) + STAFF_PRESENCE_MS;
+  const r = (await client.query(
+    `SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND ((completed_at BETWEEN $3 AND $4) OR (inspected_at BETWEEN $3 AND $4))
+     UNION ALL SELECT 1 FROM housekeeping_service_done WHERE owner_id=$1 AND room_id=$2 AND done_at BETWEEN $3 AND $4
+     UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND ((reported_at BETWEEN $3 AND $4) OR (resolved_at BETWEEN $3 AND $4))
+     LIMIT 1`,
+    [owner, Number(room.room_id), a, b],
+  )).rows[0];
+  return !!r;
+}
+
+// ---- certification gates: EXPLICIT PROTECTED IDENTITIES (hotel-wide)
+export const IDENT = /^[0-9a-f]{64}$/;
+export const MAX_IDENTS = 500;
+
+/** The hotel's identity secret (created once; sent only to its verified TVs with a check-out job). */
+export async function identityPepper(client, owner) {
+  await client.query(`INSERT INTO tv_identity_pepper(owner_id,pepper,created_at_ms) VALUES($1,$2,$3) ON CONFLICT (owner_id) DO NOTHING`, [owner, randomBytes(32).toString("hex"), Date.now()]);
+  return String((await client.query(`SELECT pepper FROM tv_identity_pepper WHERE owner_id=$1`, [owner])).rows[0].pepper);
+}
+
+/** The identity of an account — the TV computes exactly this (AccountCleanup.ident). */
+export function identOf(pepper, name, type) {
+  return createHash("sha256").update(`corali-ident|${pepper}|${String(name).trim().toLowerCase()}|${type}`, "utf8").digest("hex");
+}
+
+/** Staff: protect a hotel Google account by its address (the address itself is NOT stored). Returns the identity. */
+export async function addProtectedIdentity(client, { owner, email, label, by, now = Date.now() }) {
+  const e = String(email ?? "").trim().toLowerCase();
+  if (!/^[^\s@,{}|]+@[^\s@,{}|]+\.[^\s@,{}|]+$/.test(e) || e.length > 254) return null;
+  const ident = identOf(await identityPepper(client, owner), e, "com.google");
+  await client.query(
+    `INSERT INTO tv_protected_identities(owner_id,ident,source,label,created_by,created_at_ms) VALUES($1,$2,'staff',$3,$4,$5)
+     ON CONFLICT (owner_id,ident) DO UPDATE SET source='staff',label=EXCLUDED.label,created_by=EXCLUDED.created_by`,
+    [owner, ident, String(label ?? "").trim().slice(0, 40) || null, `staff:${String(by).slice(0, 40)}`, now],
+  );
+  return ident;
+}
+
+/** Staff remove a protection they added (identities learned from a TV's baseline stay). */
+export async function removeProtectedIdentity(client, { owner, ident }) {
+  if (!IDENT.test(String(ident))) return 0;
+  return (await client.query(`DELETE FROM tv_protected_identities WHERE owner_id=$1 AND ident=$2 AND source='staff'`, [owner, ident])).rowCount ?? 0;
+}
+
+export async function protectedIdentities(client, owner) {
+  return (await client.query(`SELECT ident,source,label,created_at_ms FROM tv_protected_identities WHERE owner_id=$1 ORDER BY created_at_ms DESC LIMIT ${MAX_IDENTS}`, [owner])).rows
+    .map((r) => ({ ident: String(r.ident), source: String(r.source), label: r.label ?? null, createdAt: Number(r.created_at_ms) }));
+}
+
+/**
+ * A TV's guest-free baseline accounts' identities → protected hotel-wide ('baseline'). Accepted only when the TV's
+ * baseline is of its current binding and the room was EMPTY when it was saved (same rule as the baseline's tags).
+ */
+export async function learnBaselineIdentities(client, { owner, screenId, idents, now = Date.now() }) {
+  if (!Array.isArray(idents) || idents.length === 0 || idents.length > 24 || !idents.every((x) => typeof x === "string" && IDENT.test(x))) return 0;
+  const s = (await client.query(`SELECT room_id,binding_version,privacy_baseline_binding,privacy_baseline_at FROM tv_screens WHERE owner_id=$1 AND id=$2`, [owner, screenId])).rows[0];
+  if (!s || s.privacy_baseline_binding === null || Number(s.privacy_baseline_binding) !== Number(s.binding_version) || !(Number(s.privacy_baseline_at) > 0)) return 0;
+  const at = Number(s.privacy_baseline_at);
+  const occ = (await client.query(
+    `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3) LIMIT 1`,
+    [owner, Number(s.room_id), at],
+  )).rows[0];
+  if (occ) return 0;
+  let n = 0;
+  for (const i of [...new Set(idents)]) {
+    n += (await client.query(`INSERT INTO tv_protected_identities(owner_id,ident,source,created_by,created_at_ms) VALUES($1,$2,'baseline',$3,$4) ON CONFLICT (owner_id,ident) DO NOTHING`,
+      [owner, i, `screen:${Number(screenId)}`, now])).rowCount ?? 0;
+  }
+  return n;
+}
+
+/** The TV found these present accounts' identities protected: HOTEL here, whatever they were (explicit identity wins). */
+export async function markIdentityHotel(client, { owner, installId, tags, now = Date.now() }) {
+  if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return 0;
+  let n = 0;
+  for (const t of tags) {
+    if (!TAG.test(String(t))) continue;
+    n += (await client.query(
+      `UPDATE tv_account_registry SET class='HOTEL',classified_by='identity',classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND (class<>'HOTEL' OR classified_by IS DISTINCT FROM 'identity')`,
+      [owner, installId, t, now])).rowCount ?? 0;
+  }
+  return n;
 }

@@ -175,6 +175,8 @@ export function agentOutcome(report, options = {}) {
     accountsOtherType: count(r.accountsOtherType),
     // v207 final: new Google accounts the registry did not classify GUEST (protected: never removed automatically)
     accountsUnclassified: count(r.accountsUnclassified),
+    // certification gates: new accounts the TV kept because their identity is the hotel's (explicit protection)
+    accountsProtectedIdentity: count(r.accountsProtectedIdentity) ?? 0,
     accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
     accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
     accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,

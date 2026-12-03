@@ -5,8 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { classifyForCheckout, isGuest, parseTags, recordSightings, registerBaseline, registryForInstall, staffClassify } from "../scripts/tv-account-registry.mjs";
-import { authorizeAgentJob, claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
+import { addProtectedIdentity, classifyForCheckout, identOf, identityPepper, isGuest, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
 type Row = Record<string, unknown>;
@@ -216,4 +216,72 @@ test("R4. review 5: a baseline re-save never makes a guest's account HOTEL; a re
   await see(co + 40 * DAY, [G, U], true);
   assert.equal((await cls(H))!.cls, "HOTEL");
   assert.equal((await cls(P))!.cls, "HOTEL");
+});
+
+test("R6. certification gates: hotel ownership plausible (staff in the room) → never GUEST; explicit protected identities override every class", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * DAY, co = now - 10 * MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R6','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r6-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev6',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev6','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const inst = { owner: o, installId: "tv2:dev6" };
+  const see = (t: number, tags: string[], locked = true) => recordSightings(client, { ...inst, tags, now: t, locked });
+  await registerBaseline(client, { ...inst, tags: [H], now: ci - DAY });
+  await see(ci - DAY, [H]); await see(ci - DAY + 5 * MIN, [H]);
+  // G: appears between two locked reports during the stay, nobody of the staff in the room → GUEST (control)
+  await see(ci + HOUR, [H]); await see(ci + HOUR + 5 * MIN, [G, H]);
+  // S: appears in the same way — but housekeeping finished cleaning the room 40 min later (staff were there) → UNKNOWN
+  await see(ci + 5 * HOUR, [G, H]); await see(ci + 5 * HOUR + 5 * MIN, [G, H, S]);
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,completed_at) VALUES($1,$2,'cleaning','done',$3)`, [o, room, ci + 5 * HOUR + 45 * MIN]);
+  // U: a stay service (towels) was done in the room 25 min after it appeared (staff there up to 2 h before) → UNKNOWN
+  await see(ci + 10 * HOUR, [G, H, S]); await see(ci + 10 * HOUR + 5 * MIN, [G, H, S, U]);
+  await query(`INSERT INTO housekeeping_service_done(owner_id,booking_id,service,date,room_id,done_at) VALUES($1,1,'towels','2026-07-02',$2,$3)`, [o, room, ci + 10 * HOUR + 30 * MIN]);
+  // P: a maintenance visit resolved during its appearance → UNKNOWN
+  await see(ci + 20 * HOUR, [G, H, S, U]); await see(ci + 20 * HOUR + 5 * MIN, [G, H, P, S, U]);
+  await query(`INSERT INTO maintenance_notices(owner_id,room_id,description,reported_at,status,resolved_at,resolution_notes) VALUES($1,$2,'remote',$3,'resolved',$4,'ok')`, [o, room, ci + 19 * HOUR, ci + 20 * HOUR + 30 * MIN]);
+  // A: a clean finished long BEFORE it appeared (> 2 h) and an inspection long after (> 2 h after the report with it… outside) → GUEST
+  await see(ci + 30 * HOUR, [G, H, P, S, U]); await see(ci + 30 * HOUR + 5 * MIN, [A, G, H, P, S, U]);
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,completed_at,inspected_at) VALUES($1,$2,'cleaning','done',$3,$4)`, [o, room, ci + 26 * HOUR, ci + 34 * HOUR]);
+  const r = await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 1, ci, co, now });
+  assert.deepEqual(r.guest, [G, A], "proven, no staff in the room");
+  assert.deepEqual(r.unknown.sort(), [P, S, U].sort(), "staff were in the room around its appearance → hotel ownership plausible → protected");
+
+  // EXPLICIT PROTECTED IDENTITIES: staff register the hotel's address (never stored), the job carries the secret + list
+  const ident = await addProtectedIdentity(client, { owner: o, email: " Hotel.Desk@Gmail.com ", label: "Reception YouTube", by: 7 });
+  const pepper = await identityPepper(client, o);
+  assert.equal(ident, identOf(pepper, "hotel.desk@gmail.com", "com.google"));
+  assert.equal(await addProtectedIdentity(client, { owner: o, email: "not-an-address", by: 7 }), null);
+  const all = JSON.stringify(await query(`SELECT * FROM tv_protected_identities`)) + JSON.stringify(await query(`SELECT * FROM tv_identity_pepper`));
+  assert.ok(!/hotel\.desk|gmail/i.test(all), "the address itself is never stored");
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'R6','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, ci])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, co]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev6", binding: 3, roomCode: "R6" };
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now }) as Record<string, unknown>;
+  assert.equal(task.idPepper, pepper);
+  assert.deepEqual(task.protectedIds, [ident]);
+  // the TV found A's identity protected: A is HOTEL from now on (overrides the GUEST it was given), never a target
+  const data = { op: "authorize", jobId: task.id, leaseToken: task.leaseToken, installId: "tv2:dev6", bindingVersion: 3 };
+  const a = await authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, step: "accounts", seen: [A, G, H, P, S, U].join("."), protectedTags: A }, identity, now: now + 1000 }) as unknown as Record<string, string[]>;
+  assert.deepEqual(a.guestAccounts, [G]);
+  assert.ok(a.hotelAccounts.includes(A));
+  assert.equal((await registryForInstall(client, inst)).find((x) => x.tag === A)?.by, "identity");
+  assert.deepEqual(await authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, step: "account-first", target: A, run: "a".repeat(32) }, identity, now: now + 2000 }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true });
+  // a tag the TV did not report as present is not touched
+  await authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, step: "accounts", seen: [G, H].join("."), protectedTags: [P].join(".") }, identity, now: now + 3000 });
+  assert.equal((await registryForInstall(client, inst)).find((x) => x.tag === P)?.cls, "UNKNOWN");
+  // with the switch off, the list is not handed out (the secret is: baselines are learned)
+  await query(`UPDATE tv_devices SET privacy_remove_accounts=0`);
+
+  // learned identities: only from a valid baseline saved with the room EMPTY
+  const id2 = identOf(pepper, "staff2@hotel.gr", "com.google");
+  assert.equal(await learnBaselineIdentities(client, { owner: o, screenId: screen, idents: [id2] }), 1, "baseline saved a day before the check-in (room empty)");
+  await query(`UPDATE tv_screens SET privacy_baseline_at=$2 WHERE id=$1`, [screen, ci + HOUR]);
+  assert.equal(await learnBaselineIdentities(client, { owner: o, screenId: screen, idents: [identOf(pepper, "guest@x.y", "com.google")] }), 0, "a baseline saved during a stay teaches nothing");
+  assert.equal(await learnBaselineIdentities(client, { owner: o, screenId: screen, idents: ["x"] }), 0);
+  assert.equal((await protectedIdentities(client, o)).length, 2);
+  // staff remove only their own entries
+  assert.equal(await removeProtectedIdentity(client, { owner: o, ident: id2 }), 0, "a learned identity stays");
+  assert.equal(await removeProtectedIdentity(client, { owner: o, ident: ident! }), 1);
+  void reportAgentJob;
 });

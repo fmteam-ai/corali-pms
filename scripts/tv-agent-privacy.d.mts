@@ -1,7 +1,7 @@
 import type { TvIdentity } from "./tv-identity.mjs";
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
 type JobRow = Record<string, unknown>;
-export type AgentPrivacyTask = { id: number; leaseToken: string; packages: string[]; uninstall: { id: number; package: string }[]; installId: string | null; bindingVersion: number | null; screenId: number | null; roomCode: string | null; removeProfiles: boolean; removeAccounts: boolean };
+export type AgentPrivacyTask = { id: number; leaseToken: string; packages: string[]; uninstall: { id: number; package: string }[]; installId: string | null; bindingVersion: number | null; screenId: number | null; roomCode: string | null; removeProfiles: boolean; removeAccounts: boolean; idPepper?: string; protectedIds?: string[] };
 export declare const ACCOUNT_RUN_MAX_MS: number;
 export declare function newGuestInRoom(client: Q, j: JobRow): Promise<boolean>;
 export declare function stillRegistered(client: Q, j: JobRow): Promise<boolean>;

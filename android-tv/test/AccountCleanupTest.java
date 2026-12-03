@@ -337,6 +337,13 @@ public class AccountCleanupTest {
     check(r.status.equals("PARTIAL") && r.error.equals("OTHER_ACCOUNT_TYPE") && r.removed == 1 && r.otherTypes == 1, "R5 another type appeared meanwhile: PARTIAL / OTHER_ACCOUNT_TYPE: " + r);
     check(AccountCleanup.ASKING.get() == null, "R5 no provider call in flight on this thread");
 
+    // certification gates: the hotel-wide identity — the TV computes exactly what the PMS does (identOf, same vector)
+    String pep = "abababababababababababababababababababababababababababababababab";
+    check(AccountCleanup.ident(pep, "Hotel.Desk@Gmail.com", G).equals("8fbe8cfb3f0893a09c052cd402ddb27ec2edd7b334998b561ae7c712d012c0c1"), "identity: same as the PMS (case-insensitive name)");
+    java.util.Map<String, String> idm = AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=hotel.desk@gmail.com, type=com.google}\n    Account {name=g@x.y, type=com.google}\n", pep);
+    check(idm != null && idm.size() == 2 && "8fbe8cfb3f0893a09c052cd402ddb27ec2edd7b334998b561ae7c712d012c0c1".equals(idm.get(h("hotel.desk@gmail.com", G))), "identity: per account of user 0, keyed by its plain hash");
+    check(AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=a@b.c, type=com.google}\n", pep) == null, "identity: unreadable list → null (never a partial list)");
+    check(AccountCleanup.userZeroIdents("User UserInfo{0:Owner:c13} running:\n  Accounts: 0\n", "short") == null, "identity: no valid secret → null");
     System.out.println("AccountCleanupTest: PASS (" + n + " checks)");
   }
 }

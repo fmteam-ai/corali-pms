@@ -3421,3 +3421,21 @@ CREATE TABLE IF NOT EXISTS tv_account_sight (
 ALTER TABLE tv_account_sight ADD COLUMN IF NOT EXISTS last_locked SMALLINT NOT NULL DEFAULT 0;
 ALTER TABLE tv_account_registry ADD COLUMN IF NOT EXISTS appear_locked SMALLINT NOT NULL DEFAULT 0;
 ALTER TABLE tv_privacy_account_runs ADD COLUMN IF NOT EXISTS target TEXT;
+-- v207 certification gates: EXPLICIT PROTECTED IDENTITIES (scripts/tv-account-registry.mjs). A hotel-wide secret
+-- (pepper) per hotel; an identity = sha256("corali-ident|" + pepper + "|" + lower(account name) + "|" + type). Staff
+-- enter a hotel account's address (never stored: only its identity), or the TVs report the identities of their
+-- guest-free baseline's accounts. A TV never removes an account whose identity is protected, whatever its class.
+CREATE TABLE IF NOT EXISTS tv_identity_pepper (
+  owner_id TEXT PRIMARY KEY,
+  pepper TEXT NOT NULL,
+  created_at_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tv_protected_identities (
+  owner_id TEXT NOT NULL,
+  ident TEXT NOT NULL,
+  source TEXT NOT NULL,
+  label TEXT,
+  created_by TEXT,
+  created_at_ms BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, ident)
+);
