@@ -38,12 +38,17 @@ RND="$(openssl rand -hex 3)"; HOTEL="hotel.$RND@poc.invalid"
 for i in 1 2 3; do inst seed -e mode seed -e add "a:$HOTEL" >/dev/null; [[ "$(ntype gr.hotelcorali.poc.a)" -ge 1 ]] && break; sleep 5; done
 [[ "$(ntype gr.hotelcorali.poc.a)" -ge 1 ]] && ok "G0 protected hotel test account present" || bad "G0 protected hotel test account not created"
 
+# user 0 accounts as sha256(name|type), first list only (names never printed) — the baseline BEFORE the Google sign-in
+hashes() { ready >/dev/null; adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
+BASE="$(hashes | paste -sd, -)"; info "baseline before the Google sign-in: $(echo "$BASE" | tr ',' '\n' | grep -c .) protected account(s)"
+locked() { ready >/dev/null; sh0 pm list packages -d --user 0 | grep -qx "package:com.android.tv.settings"; }
+
 # G1 sign-in (fixture)
 # Google may show a number on the TV that the owner taps on the phone: it is streamed out at once —
 # into the job log AND as a comment on a test issue (the operator relays it). One-time code, not a credential.
 ISSUE=""
 post_number() {
-  echo "VERIFY NUMBER ON THE TV SCREEN: $1" | tee -a "$R"
+  echo "VERIFY NUMBER ON THE TV SCREEN: $1" | tee -a "$R" >&2
   [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]] || return 0
   [[ -n "$ISSUE" ]] || ISSUE="$(gh issue create -R "$GITHUB_REPOSITORY" -t "Corali TV POC — Google verification number (test, automatic)" -b "Automatic, emulator test only. The number Google shows on the emulator's TV screen is posted here; tap the same number on the phone. Closed by the job." 2>/dev/null | grep -oE '[0-9]+$')"
   [[ -n "$ISSUE" ]] && gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" -b "VERIFY NUMBER: $1" >/dev/null 2>&1
@@ -69,6 +74,18 @@ if [[ "$NG" -ge 1 ]]; then
   for i in 1 2 3; do r="$(inst G2 -e mode explore -e email "$E" -e res_accounts accounts_category_title)"; info "G2 exploration (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
   [[ "$r" == EXPLORED* ]] && ok "G2 the Google account's own Settings screen was reached and recorded (nothing pressed)" || bad "G2 exploration stopped: $r"
   [[ "$(ntype com.google)" == "$PRE_G" && "$(ntype gr.hotelcorali.poc.a)" == "$PRE_A" ]] && ok "G3 exploration changed nothing (Google + protected accounts still there)" || bad "G3 the account inventory CHANGED during a read-only exploration"
+fi
+
+# G4/G5 THE REMOVAL of the real Google account through Google TV's own Settings screens — Settings locked first, as in a hotel
+if [[ "$(ntype com.google)" -ge 1 && -n "$BASE" ]]; then
+  inst lock -e mode lock >/dev/null; locked && info "Settings locked (hotel policy)" || bad "could not lock Settings"
+  r="$(inst G4 -e mode remove -e protect "$BASE" -e auth no -e res_accounts accounts_category_title)"; info "G4 PMS refuses: $r"
+  [[ "$r" == *NOT_AUTHORIZED* && "$(ntype com.google)" -ge 1 ]] && locked && ok "G4 PMS refuses → the Google account stays, Settings locked" || bad "G4 ($r)"
+  r="$(inst G5 -e mode remove -e protect "$BASE" -e auth yes -e res_accounts accounts_category_title)"; info "G5 authorized removal: $r"
+  NG="$(ntype com.google)"; NA="$(ntype gr.hotelcorali.poc.a)"
+  if [[ "$r" == REMOVED_VERIFIED && "$NG" == 0 && "$NA" -ge 1 ]] && locked; then ok "G5 REAL Google account REMOVED through Google TV's own Settings UI — protected account kept, Settings re-locked (verified from a fresh inventory)"
+  elif [[ "$r" == ABORT* && "$NG" -ge 1 ]] && locked; then bad "G5 safe abort, nothing removed: $r (screens above)"
+  else bad "G5 UNEXPECTED: result=$r google=$NG protected=$NA locked=$(locked && echo yes || echo NO)"; fi
 fi
 
 # clean-up: POC test accounts + POC app (the Google account dies with the throw-away emulator)

@@ -246,7 +246,7 @@ public class AccountUiPoc extends Instrumentation {
             List<AccessibilityNodeInfo> rows = new ArrayList<AccessibilityNodeInfo>();
             for (AccessibilityNodeInfo n : nodes()) {
                 String t = text(n), d = n.getContentDescription() == null ? "" : n.getContentDescription().toString();
-                if (!email.isEmpty() && (t.contains(email) || d.contains(email))) rows.add(n);
+                if (!email.isEmpty() && idIs(n, "summary") && t.equals(email)) rows.add(n);   // the row (the preview pane carries it as decor_subtitle)
             }
             found.append("rows-with-email=").append(rows.size()).append("; ");
             if (rows.size() != 1) { for (int k = 0; k < 3 && scrollForward(); k++) { SystemClock.sleep(800); dump("x-accounts-scrolled-" + k); } return "EXPLORE " + found + "row not unique"; }
@@ -360,7 +360,9 @@ public class AccountUiPoc extends Instrumentation {
             Map<String, List<String>> L = resolveLabels();
             String missing = "";
             for (String k : new String[]{"accounts", "remove", "confirmTitle", "ok"}) if (L.get(k).isEmpty()) missing += " " + k;
-            verdict = missing.isEmpty() ? drive(target, before, protect, L) : "ABORT LABEL_UNRESOLVED" + missing;
+            if (target.type.equals("com.google")) // Google TV: Google's own «Accounts & Sign In» screen (two-panel)
+                verdict = L.get("accounts").isEmpty() ? "ABORT LABEL_UNRESOLVED accounts" : gdrive(target, before, protect, L);
+            else verdict = missing.isEmpty() ? drive(target, before, protect, L) : "ABORT LABEL_UNRESOLVED" + missing;
         } finally {
             back();
             if (wasDisabled) {
@@ -443,6 +445,106 @@ public class AccountUiPoc extends Instrumentation {
         AccessibilityNodeInfo c = n, last = n;
         while (c != null) { if (idIs(c, "main_frame")) return c; last = c; c = c.getParent(); }
         return last;
+    }
+
+    // ---------------------------------------------------------------- Google TV: a REAL Google account
+
+    /** Words of Google's own account screen (seen on the API 34 google-tv image; NOT in TvSettings' string resources,
+     *  so they are matched in English here — on a real firmware they must be pinned per firmware fingerprint). */
+    static final String[] G_REMOVE = {"Remove"};
+    static final String[] G_CONFIRM_OK = {"Remove", "Remove account", "OK", "Yes"};
+    static final String[] DENY = {"reset", "erase", "factory", "wipe", "delete all"};
+
+    private List<AccessibilityNodeInfo> byIdText(String id, String txt) {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : nodes()) if (n.getPackageName() != null && settingsPkg.contentEquals(n.getPackageName()) && idIs(n, id) && text(n).equals(txt)) r.add(n);
+        return r;
+    }
+    private static AccessibilityNodeInfo clickableUp(AccessibilityNodeInfo n) { while (n != null && !n.isClickable()) n = n.getParent(); return n; }
+    private boolean denied(String s) { String l = s.toLowerCase(java.util.Locale.ROOT); for (String d : DENY) if (l.contains(d)) return true; return false; }
+
+    private String gdrive(Acct target, List<Acct> before, Set<String> protect, Map<String, List<String>> L) throws Exception {
+        Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS).setPackage(settingsPkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        getContext().startActivity(i);
+        if (!waitPackage(settingsPkg, 10000)) return "ABORT SETTINGS_NOT_SHOWN " + topPackage();
+        AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
+        if (acc == null) return "ABORT ACCOUNTS_ENTRY_NOT_UNIQUE";
+        if (!activate(acc, true)) return "ABORT CLICK_FAILED accounts";
+        // the account row: the ONLY row whose summary IS the e-mail (Google TV shows the display name as title, e-mail as summary)
+        long u = SystemClock.uptimeMillis() + 8000;
+        List<AccessibilityNodeInfo> sums = byIdText("summary", target.name);
+        while (sums.isEmpty() && SystemClock.uptimeMillis() < u) { SystemClock.sleep(300); sums = byIdText("summary", target.name); }
+        dump("g-accounts");
+        if (sums.size() != 1) return "ABORT G_ROW_NOT_UNIQUE " + sums.size();
+        if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
+        AccessibilityNodeInfo row = clickableUp(sums.get(0));
+        if (row == null) return "ABORT G_ROW_NOT_CLICKABLE";
+        String display = "";
+        { List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(row, in); for (AccessibilityNodeInfo x : in) if (idIs(x, "title")) display = text(x); }
+        if (!display.isEmpty()) names.add(display);
+        if (!activate(row, true)) return "ABORT CLICK_FAILED account";
+        SystemClock.sleep(1500);
+        dump("g-account");
+        // the account's own pane: decor_subtitle IS the e-mail (exactly one such pane), no other account's name in it
+        List<AccessibilityNodeInfo> subs = byIdText("decor_subtitle", target.name);
+        if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size();
+        AccessibilityNodeInfo pane = pane(subs.get(0));
+        List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane, in);
+        AccessibilityNodeInfo rm = null; int rmCount = 0;
+        for (AccessibilityNodeInfo x : in) {
+            for (Acct a : before) if (a != target && (text(x).equals(a.name) || text(x).contains(a.name))) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
+            if (idIs(x, "title")) for (String g : G_REMOVE) if (text(x).equals(g)) { rm = x; rmCount++; }
+        }
+        if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
+        if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
+        if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
+        SystemClock.sleep(1500);
+        dump("g-confirm");
+        String c1 = gConfirm(target, display);
+        if (c1.startsWith("ABORT")) return c1;
+        // re-validate right before the irreversible step
+        if (!sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
+        if (!authorized("final")) { back(); return "ABORT NOT_AUTHORIZED_AT_CONFIRM"; }
+        if (!onlyPackage() || !resumedIsSettings()) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
+        String c2 = gConfirm(target, display);
+        if (c2.startsWith("ABORT")) return c2;
+        AccessibilityNodeInfo ok = gOk;
+        if (ok == null || !ok.refresh()) return "ABORT G_OK_GONE";
+        if (!ok.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED ok";
+        long until = SystemClock.uptimeMillis() + 30000;
+        List<Acct> after = inventory();
+        while (hasHash(after, target.hash) && SystemClock.uptimeMillis() < until) { SystemClock.sleep(500); after = inventory(); }
+        dump("g-after");
+        if (hasHash(after, target.hash)) return "FAILED TARGET_STILL_PRESENT";
+        for (String h : protect) if (!hasHash(after, h)) return "FAILED PROTECTED_LOST";
+        for (Acct a : before) if (a != target && !hasHash(after, a.hash)) return "FAILED OTHER_ACCOUNT_LOST";
+        if (after.size() != before.size() - 1) return "FAILED UNEXPECTED_INVENTORY";
+        return "REMOVED_VERIFIED";
+    }
+
+    private AccessibilityNodeInfo gOk;
+    /** Google's confirmation: Settings package only, the account shown (e-mail or its display name, exactly), the
+     *  question «Remove account?», no reset/erase wording, and exactly ONE confirming button. */
+    private String gConfirm(Acct target, String display) {
+        gOk = null;
+        boolean shown = false, question = false; List<AccessibilityNodeInfo> oks = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : nodes()) {
+            if (n.getPackageName() == null || !settingsPkg.contentEquals(n.getPackageName())) continue;
+            String t = text(n), d = n.getContentDescription() == null ? "" : n.getContentDescription().toString();
+            if (denied(t) || denied(d)) return "ABORT G_CONFIRM_DENYLIST";
+            if (t.equals(target.name) || (!display.isEmpty() && t.equals(display))) shown = true;
+            if (t.startsWith("Remove account?") || d.contains("Remove account?")) question = true;
+            for (String g : G_CONFIRM_OK) if (t.equals(g)) { AccessibilityNodeInfo c = clickableUp(n); if (c != null && !oks.contains(c)) oks.add(c); }
+        }
+        // the «Remove» item of the detail pane (if still on screen) is not a confirming button
+        List<AccessibilityNodeInfo> keep = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo c : oks) { String cd = c.getContentDescription() == null ? "" : c.getContentDescription().toString(); if (!cd.startsWith("Remove, Remove account?")) keep.add(c); }
+        if (!question) return "ABORT G_CONFIRM_NOT_SHOWN";
+        if (!shown) return "ABORT G_CONFIRM_IDENTITY_NOT_SHOWN";
+        if (keep.size() != 1) return "ABORT G_CONFIRM_BUTTON_NOT_UNIQUE " + keep.size();
+        gOk = keep.get(0);
+        return "OK";
     }
 
     private String paneIdentity(AccessibilityNodeInfo rm, Acct target, List<Acct> inv) {
