@@ -152,7 +152,8 @@ public class AccountUiPoc extends Instrumentation {
                 "Set up Google TV", "Add account", "Add a Google account", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
         boolean emailSet = false, pwSet = false, otherWay = false, phonePrompt = false;
         for (int round = 0; round < 90; round++) {
-            if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
+            // THIS account (by e-mail) — another Google account may already be on the TV (the hotel's)
+            if (inventoryHas("com.google", email)) { dump("signin-done"); back(); return "SIGNED_IN"; }
             dump("signin-" + round);
             // Google's number matching: the number shown on the TV must be tapped on the owner's phone — publish it
             // at once (instrumentation status, streamed by «am instrument -w»); it is a one-time code, not a credential
@@ -276,6 +277,7 @@ public class AccountUiPoc extends Instrumentation {
         return false;
     }
 
+    private boolean inventoryHas(String type, String name) { try { for (Acct a : inventory()) if (a.type.equals(type) && a.name.equalsIgnoreCase(name)) return true; } catch (Exception ignored) {} return false; }
     private boolean inventoryHasType(String type) { try { for (Acct a : inventory()) if (a.type.equals(type)) return true; } catch (Exception ignored) {} return false; }
 
     // ---------------------------------------------------------------- inventory (shell: dumpsys account, user 0 only)
