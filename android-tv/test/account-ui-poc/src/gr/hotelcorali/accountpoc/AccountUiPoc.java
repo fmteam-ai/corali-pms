@@ -90,6 +90,7 @@ public class AccountUiPoc extends Instrumentation {
         ui.setServiceInfo(info);
         if (mode.equals("labels")) return labels();
         if (mode.equals("remove")) return remove();
+        if (mode.equals("signin")) return signin();
         return "UNKNOWN_MODE";
     }
 
@@ -124,6 +125,66 @@ public class AccountUiPoc extends Instrumentation {
         names.add(p[1]);
         return "DROPPED " + AccountManager.get(getContext()).removeAccountExplicitly(new Account(p[1], p[0].equals("b") ? TYPE_B : TYPE_A));
     }
+
+    /**
+     * FIXTURE ONLY (emulator, a disposable Google account from CI secrets): add the account through Google's own
+     * «Add account» flow so that the removal can be tried on a REAL Google account. Not part of the removal logic;
+     * every screen is dumped (account e-mail redacted, the password is never written anywhere).
+     */
+    private String signin() throws Exception {
+        String email = arg("email", ""), pw = arg("password", "");
+        if (email.isEmpty() || pw.isEmpty()) return "SIGNIN_NOT_RUN no credentials";
+        names.add(email);
+        Intent i = new Intent(android.provider.Settings.ACTION_ADD_ACCOUNT)
+                .putExtra(android.provider.Settings.EXTRA_ACCOUNT_TYPES, new String[]{"com.google"})
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        getContext().startActivity(i);
+        SystemClock.sleep(5000);
+        String[] go = {"Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
+        boolean emailSet = false, pwSet = false;
+        for (int round = 0; round < 30; round++) {
+            if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
+            dump("signin-" + round);
+            AccessibilityNodeInfo edit = null;
+            boolean isPw = false;
+            for (AccessibilityNodeInfo n : nodes()) {
+                if (n.getClassName() != null && n.getClassName().toString().endsWith("EditText") && n.isEditable() && n.isVisibleToUser()) {
+                    edit = n; isPw = n.isPassword(); break;
+                }
+            }
+            if (edit != null && ((isPw && !pwSet) || (!isPw && !emailSet))) {
+                Bundle b = new Bundle();
+                b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, isPw ? pw : email);
+                edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+                if (isPw) pwSet = true; else emailSet = true;
+                say(isPw ? "password entered" : "e-mail entered");
+                SystemClock.sleep(800);
+                long t = SystemClock.uptimeMillis(); // IME «next / done» on the field just filled (fixture)
+                ui.injectInputEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0), true);
+                ui.injectInputEvent(new KeyEvent(t, t + 50, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0), true);
+                SystemClock.sleep(4000);
+                continue;
+            }
+            boolean clicked = false;
+            for (String g : go) {
+                for (AccessibilityNodeInfo n : nodes()) {
+                    String tx = text(n).isEmpty() && n.getContentDescription() != null ? n.getContentDescription().toString().trim() : text(n);
+                    if (tx.equalsIgnoreCase(g)) {
+                        AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
+                        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { say("signin: " + g); clicked = true; break; }
+                    }
+                }
+                if (clicked) break;
+            }
+            SystemClock.sleep(clicked ? 4000 : 3000);
+        }
+        dump("signin-gave-up");
+        back();
+        return "SIGNIN_FAILED";
+    }
+
+    private boolean inventoryHasType(String type) { try { for (Acct a : inventory()) if (a.type.equals(type)) return true; } catch (Exception ignored) {} return false; }
 
     // ---------------------------------------------------------------- inventory (shell: dumpsys account, user 0 only)
 

@@ -24,18 +24,20 @@ bad()  { echo "FAIL  $*" | tee -a "$R"; fails=$((fails + 1)); }
 info() { echo "INFO  $*" | tee -a "$R"; }
 S=com.android.tv.settings
 INST=gr.hotelcorali.accountpoc/.AccountUiPoc
+# adb on these images goes «offline» now and then: wait until the device answers again before every step
+ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back" >> "$R"; return 1; }
 sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 # run the instrumentation; the full (redacted) log goes to the report, the result line is returned
 # every argument single-quoted for the device shell (an empty value or «&» must not shift the arguments)
 q() { local a out=""; for a in "$@"; do out+="'${a//\'/\'\\\'\'}' "; done; printf '%s' "$out"; }
-inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }  # anchored (red team: never from logged screen text)
+inst() { local tag="$1"; shift; local o; ready; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }  # anchored (red team: never from logged screen text)
 # user 0 accounts as «name|type» sha256 (the same hash the Corali baseline stores) — names never printed
 # only the FIRST «Accounts:» list of user 0 (consecutive «Account {…}» lines), as the instrumentation reads it
-hashes() { adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
+hashes() { ready >/dev/null; adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
 h1() { printf '%s|%s' "$1" "$2" | sha256sum | cut -c1-64; }
 has() { hashes | grep -qx "$1"; }
-locked() { sh0 pm list packages -d --user 0 | grep -qx "package:$S"; }
-lock() { sh0 pm disable-user --user 0 "$S" >/dev/null; }
+locked() { ready >/dev/null; sh0 pm list packages -d --user 0 | grep -qx "package:$S"; }
+lock() { ready; sh0 pm disable-user --user 0 "$S" >/dev/null; }
 
 echo "emulator: $(sh0 getprop ro.build.fingerprint) · sdk $(sh0 getprop ro.build.version.sdk)" | tee -a "$R"
 adb wait-for-device; for i in $(seq 1 60); do [[ "$(sh0 getprop sys.boot_completed)" == 1 ]] && break; sleep 2; done
