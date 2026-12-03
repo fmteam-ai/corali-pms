@@ -247,3 +247,25 @@ test("A9. coverage: a verified Google-account removal ALONE is never a complete 
     assert.notEqual(cleanupState(asJob(out)).state, "VERIFIED_CLEAN", `${what}: ${JSON.stringify(out.pending)}`);
   }
 });
+
+test("A5c. a NEW check-in between «account-first» and «account-confirm» → refused, job blocked (no removal for the next guest's stay)", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev1',$2,'GUEST',$3,$3,'staff:test')`, [o, T, now]);
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+  const data = { jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
+  const auth = (extra: Record<string, unknown>, t: number) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: t });
+  assert.equal((await auth({ step: "account-first", target: T, run: "a".repeat(32) }, now + 1000)).allowed, true);
+  await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'N','QA2','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$3)`, [o, room, now + 1500]);
+  const c = await auth({ step: "account-confirm", target: T, run: "a".repeat(32) }, now + 2000);
+  assert.deepEqual([c.allowed, c.error], [false, "NEW_GUEST"], JSON.stringify(c));
+  const j = (await query(`SELECT status FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0];
+  assert.match(String(j.status), /BLOCKED/, String(j.status));
+  assert.equal(Number((await query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs WHERE job_id=$1`, [task!.id])).rows[0].n), 0, "runs dropped");
+});

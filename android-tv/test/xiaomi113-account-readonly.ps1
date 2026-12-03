@@ -15,8 +15,8 @@
 #
 # Opt-in switches (each one needs the owner's explicit yes):
 #   -WithUiDump -Screen <label>  dump the screen the technician opened BY HAND with the remote.
-#                                Tries «uiautomator dump /dev/tty» (no file). If that fails it WRITES A TEMP FILE
-#                                /sdcard/corali-ro-ui.xml on the TV, pulls it, and deletes it (rm of that file only).
+#                                Only «uiautomator dump /dev/tty» (no file is ever written on the TV); if the
+#                                firmware does not support it, the UI dump is skipped.
 #   -WithScreenshot              with -WithUiDump: screencap to this PC. NOT redacted — black out names before sending.
 #   -WithApkPull                 adb pull of the Settings and launcherx APKs to this PC (read on the TV, written here)
 #                                so their el / en strings can be read off-device (aapt2 dump resources).
@@ -39,7 +39,6 @@ $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1: 'Stop' turns adb
 $KnownFingerprint = 'Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM'   # 1.24 baseline (28/11/2026)
 $SettingsPkg = 'com.android.tv.settings'
 $LauncherPkg = 'com.google.android.apps.tv.launcherx'
-$TmpDump = '/sdcard/corali-ro-ui.xml'
 
 function Stop-Run([string]$why) { Write-Host "STOP: $why"; Write-Host "Nothing was changed on the TV. Send this output."; exit 1 }
 
@@ -55,10 +54,7 @@ $Allow = @(
   '^dumpsys (package [a-z0-9._]+|account|user|device_policy|connectivity|dreams|activity activities|window)$',
   '^settings get (system|secure|global) [a-z0-9_]+$',
   '^cmd package resolve-activity --brief --user 0 -a [A-Za-z0-9._]+( -c [A-Za-z0-9._]+)?$',
-  '^am get-current-user$',
-  '^uiautomator dump /sdcard/corali-ro-ui\.xml$',
-  '^rm /sdcard/corali-ro-ui\.xml$',
-  '^ls /sdcard/corali-ro-ui\.xml$'
+  '^am get-current-user$'
 )
 $Deny = '\b(install|uninstall|disable|disable-user|enable|clear|put|delete|setprop|reboot|start|broadcast|instrument|force-stop|input|grant|revoke|hide|create-user|remove-user|wipe|reset)\b'
 
@@ -66,7 +62,7 @@ function Sh([string]$cmd) {
   if ($cmd -match '[;&|<>`$\\]') { Stop-Run "refused (shell metacharacter): $cmd" }
   $ok = $false; foreach ($re in $Allow) { if ($cmd -cmatch $re) { $ok = $true; break } }
   if (-not $ok) { Stop-Run "refused (not on the read-only allow-list): $cmd" }
-  if ($cmd -notmatch '^rm /sdcard/corali-ro-ui\.xml$' -and $cmd -match $Deny) { Stop-Run "refused (deny word): $cmd" }
+  if ($cmd -match $Deny) { Stop-Run "refused (deny word): $cmd" }
   $r = & $Adb -s $Tv shell $cmd 2>&1
   return @($r | ForEach-Object { "$_" })
 }
@@ -77,6 +73,9 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $saltDir = Join-Path $PSScriptRoot 'corali-ro-salt'
 New-Item -ItemType Directory -Force $saltDir | Out-Null
 $saltFile = Join-Path $saltDir 'salt.txt'
+# review: the salt must never end up inside the evidence folder (e.g. -Out .)
+$outFull = (Resolve-Path $Out).Path; $saltFull = (Resolve-Path $saltDir).Path
+if ($saltFull.StartsWith($outFull, [StringComparison]::OrdinalIgnoreCase)) { throw "STOP: -Out must not contain the salt folder ($saltFull). Use a separate output folder." }
 if (Test-Path $saltFile) { $Salt = (Get-Content $saltFile -Raw).Trim() }
 else {
   $bytes = New-Object byte[] 16; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -125,14 +124,8 @@ if ($WithUiDump) {
   $i = $txt.IndexOf('<?xml'); $j = $txt.LastIndexOf('</hierarchy>')
   if ($i -ge 0 -and $j -gt $i) { $xml = $txt.Substring($i, $j - $i + '</hierarchy>'.Length) }
   else {
-    "NOTE: /dev/tty dump failed. WRITING TEMP FILE $TmpDump ON THE TV, pulling it, then deleting it."
-    Sh "uiautomator dump $TmpDump" | Out-Null
-    $tmp = Join-Path $env:TEMP ("corali-ro-ui-" + [guid]::NewGuid().ToString('N') + ".xml")
-    & $Adb -s $Tv pull $TmpDump $tmp 2>&1 | Out-Null
-    Sh "rm $TmpDump" | Out-Null
-    $left = (Sh "ls $TmpDump") -join ' '
-    if ($left -notmatch 'No such file') { "WARNING: temp file may still be on the TV: $left" } else { "Temp file deleted on the TV." }
-    if (Test-Path $tmp) { $xml = [IO.File]::ReadAllText($tmp, [Text.Encoding]::UTF8); Remove-Item -Force $tmp }
+    # review: strictly read-only — no temp file is ever written on the TV; without /dev/tty there is no UI dump
+    "NOTE: uiautomator dump /dev/tty is not available on this firmware: UI dump SKIPPED (nothing is written on the TV)."
   }
   if (-not $xml) { Stop-Run "uiautomator dump returned nothing (screen animating? try again once)" }
   $doc = New-Object Xml.XmlDocument; $doc.LoadXml($xml)

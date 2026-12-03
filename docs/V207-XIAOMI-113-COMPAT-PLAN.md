@@ -38,7 +38,7 @@
 
 1. Γραπτή έγκριση του ιδιοκτήτη για **αυτόν** τον έλεγχο (μέρος A). Χωριστή έγκριση για το μέρος B (οθόνες).
 2. Δωμάτιο 113 **άδειο** (χωρίς επισκέπτη).
-3. Υπολογιστής Windows, adb στο `C:\Users\Tosh\desktop\platform-tools`.
+3. Υπολογιστής Windows, adb στο `<φάκελος platform-tools>`.
 4. `.\adb.exe connect 192.168.10.24:5555` → `connected`.
 5. Αντιγράψτε το script στον ίδιο φάκελο.
 6. Προαιρετικό baseline με το υπάρχον script: `.\tv113.ps1 snap before-check` (μόνο ανάγνωση, χωρίς ονόματα).
@@ -46,7 +46,7 @@
 ## 4. Μέρος A: αυτόματη ανάγνωση (το script, χωρίς οθόνες)
 
 ```powershell
-cd C:\Users\Tosh\desktop\platform-tools
+cd <φάκελος platform-tools>
 powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1
 ```
 
@@ -109,7 +109,7 @@ powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1
 
 Τι γράφει το dump (`-WithUiDump`):
 - `uiautomator dump` → πρώτα στο `/dev/tty` (χωρίς αρχείο στην TV).
-- Αν αποτύχει: **γράφει προσωρινό αρχείο** `/sdcard/corali-ro-ui.xml`, το κατεβάζει, και το **σβήνει** (`rm` μόνο αυτού του αρχείου). Αυτό είναι η μόνη εγγραφή στην TV. Το script το λέει στην οθόνη.
+- Αν αποτύχει: **δεν γράφεται τίποτα στην TV** — η καταγραφή της οθόνης παραλείπεται (το script είναι αυστηρά μόνο-ανάγνωση).
 - Στο αρχείο εξόδου: e-mail → `acct#<hash8>`, και τα κείμενα δίπλα σε e-mail (όνομα προσώπου) → `name#<hash8>`.
 - Μαζί: πακέτο και activity της οθόνης.
 - `-WithScreenshot` (`screencap` στον υπολογιστή): η εικόνα **δεν** καθαρίζεται. Μένει μόνο στον υπολογιστή. Πριν σταλεί, μαυρίζονται ονόματα/e-mail με το χέρι.

@@ -65,6 +65,9 @@ export async function recordSightings(client, { owner, installId, tags, now = Da
     [owner, installId, now, tags],
   );
   await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3`, [owner, installId, now - GONE_RETENTION_MS]);
+  // … and any installation of this hotel that stopped reporting long ago (a TV taken away without a release)
+  await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND last_seen_ms<$2`, [owner, now - 3 * GONE_RETENTION_MS]);
+  await client.query(`DELETE FROM tv_account_sight WHERE owner_id=$1 AND install_id<>$2 AND last_report_ms>0 AND last_report_ms<$3`, [owner, installId, now - 3 * GONE_RETENTION_MS]);
   await client.query(`UPDATE tv_account_sight SET last_report_ms=GREATEST(last_report_ms,$3),last_locked=$4 WHERE owner_id=$1 AND install_id=$2`, [owner, installId, now, locked ? 1 : 0]);
 }
 
