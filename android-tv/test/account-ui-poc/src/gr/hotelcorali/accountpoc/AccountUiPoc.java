@@ -501,6 +501,15 @@ public class AccountUiPoc extends Instrumentation {
         if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
         SystemClock.sleep(1500);
         dump("g-confirm");
+        // Google TV (seen on the API 34 image): removing the device's Google TV account opens the LAUNCHER's «Account
+        // Removal» — «Removing this account will require you to reset your device» with «Remove and reset device» /
+        // «Remove and go offline» / «Sign in with another account» / «Cancel». Never pressed: a reset is forbidden and
+        // «go offline» changes the whole TV's mode — a separate decision. Leave with HOME (finally), nothing removed.
+        if (!settingsPkg.equals(topPackage())) {
+            String sg = signature().toLowerCase(java.util.Locale.ROOT);
+            if (sg.contains("reset")) return "ABORT G_REMOVAL_REQUIRES_RESET_OR_OFFLINE (" + topPackage() + ")";
+            return "ABORT G_CONFIRM_FOREIGN_PACKAGE " + topPackage();
+        }
         String c1 = gConfirm(target, display);
         if (c1.startsWith("ABORT")) return c1;
         // re-validate right before the irreversible step

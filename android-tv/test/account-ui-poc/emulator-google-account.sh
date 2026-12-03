@@ -19,7 +19,7 @@ ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60);
 sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 q() { local a out=""; for a in "$@"; do out+="'${a//\'/\'\\\'\'}' "; done; printf '%s' "$out"; }
 # the instrumentation's own log is redacted (e-mail → acct#…, password → [secret]); the command line is never logged
-inst() { local tag="$1"; shift; local o; ready; o="$(timeout 600 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }
+inst() { local tag="$1"; shift; local o; ready; o="$(timeout 600 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed -e 's/^INSTRUMENTATION_RESULT: //' -e 's/^result=//'; }
 # user 0: number of accounts of a type (names never printed)
 ntype() { ready >/dev/null; adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -c "type=$1}"; }
 
