@@ -224,10 +224,11 @@ test("7. protected packages: one list for inventory, guest-app detection and cle
   assert.deepEqual(grab("PROTECTED_PREFIXES"), [...PROTECTED_PREFIXES]);
   for (const p of PROTECTED_PACKAGES) assert.ok(grab("PROTECTED_EXACT").includes(p) || PROTECTED_PREFIXES.some((x) => p.startsWith(x)), p);
   // 1.28: profile removal only as «pm remove-user <10..999>» (never 0-9), only through ProfileCleaner (guest
-  // classification + the room's switch, off by default); Google accounts / Bluetooth are never removed.
+  // classification + the room's switch, off by default); Bluetooth is never removed; v207: Google accounts
+  // never through an AccountManager call — only through the separate cleanup component (AccountCleanup, its own switch).
   const removeUser = [...java.matchAll(/Pattern\.compile\("shell:pm remove-user([^"]*)"\)/g)].map((m) => m[1]);
   assert.deepEqual(removeUser, [" [1-9][0-9]{1,2}"]);
-  assert.doesNotMatch(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /remove-user|removeAccount|removeBond/);
+  assert.doesNotMatch(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /remove-user|\.removeAccount(Explicitly)?\(|removeBond/);
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/ProfileCleaner.java", "utf8"), /pm remove-user /);
   assert.doesNotMatch(readFileSync("android-tv/src/gr/hotelcorali/tv/ProfileCleaner.java", "utf8"), /removeAccount|removeBond|wipe|factory/i);
   // The gateway kit keeps its byte-identical copy.

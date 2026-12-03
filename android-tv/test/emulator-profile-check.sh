@@ -28,7 +28,7 @@ info() { echo "INFO  $*" | tee -a "$R"; }
 echo "emulator: $(adb shell getprop ro.build.fingerprint | tr -d '\r') · sdk $(adb shell getprop ro.build.version.sdk | tr -d '\r') · SELinux $(adb shell getenforce | tr -d '\r')" | tee -a "$R"
 HK="$OUT/hostkey-p"; HC="$OUT/hostcls-p"; mkdir -p "$HK" "$HC"
 if ! { openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
-   && javac -nowarn --release 8 -encoding UTF-8 -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/ProfileCleaner.java" "$SRC/test/HostProfileTest.java" 2>"$OUT/p-javac.txt"; }; then
+   && javac -nowarn --release 8 -encoding UTF-8 -sourcepath "$SRC/src" -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/ProfileCleaner.java" "$SRC/test/HostProfileTest.java" 2>"$OUT/p-javac.txt"; }; then
   bad "could not prepare (adb key / javac): $(head -3 "$OUT/p-javac.txt" 2>/dev/null)"; echo "PROFILE CHECK: FAIL" | tee -a "$R"; exit 1
 fi
 # adb back online after the runner's adb server was stopped for the JVM client (Android 14 images take longer: «device offline»)

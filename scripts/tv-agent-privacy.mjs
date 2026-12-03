@@ -89,7 +89,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
   await client.query("BEGIN");
   try {
     const j = (await client.query(
-      `SELECT j.*,COALESCE(d.privacy_remove_profiles,0) AS remove_profiles FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
+      `SELECT j.*,COALESCE(d.privacy_remove_profiles,0) AS remove_profiles,COALESCE(d.privacy_remove_accounts,0) AS remove_accounts FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
         LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
         WHERE j.owner_id=$1 AND j.room_id=$2 AND j.executor='tv_agent' AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent'
           AND s.id=$4 AND s.install_id=$5 AND s.binding_version=$6
@@ -116,7 +116,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.
     // 1.28: the room's «remove guest profiles» switch (off by default) — older apps ignore it
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1 };
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;
@@ -136,6 +136,9 @@ async function leasedJob(client, owner, roomId, data, now) {
  * (no new guest) and the installation / binding are all still valid. { allowed, error? }.
  */
 export async function authorizeAgentJob(client, { owner, roomId, data, identity, now = Date.now() }) {
+  // v207 account cleanup: the TV names the step it is about to take ("accounts", then "account-first" / "account-confirm"
+  // right before each destructive confirmation). Anything else is refused before the lease is even looked at.
+  if (data?.step !== undefined && !(typeof data.step === "string" && /^(accounts|account-[a-z]{1,16})$/.test(data.step))) return { allowed: false, error: "INVALID_STEP" };
   await client.query("BEGIN");
   try {
     const { j, error } = await leasedJob(client, owner, roomId, data, now);
@@ -156,7 +159,7 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // admin turning it off during the run is obeyed), and how long the departed guest's stay lasted: a profile counts
     // as the guest's only if Android created it within the stay (-1: unknown → no profile is removed).
     const x = (await client.query(
-      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,b.checked_in_at,b.checked_out_at FROM tv_screens s
+      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,COALESCE(d.privacy_remove_accounts,0) AS ra,b.checked_in_at,b.checked_out_at FROM tv_screens s
          LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
          LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=$3
         WHERE s.owner_id=$1 AND s.id=$2`,
@@ -168,7 +171,7 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // final review (red team): the window ends at the CHECK-OUT — a profile created after it (staff, the next guest) is
     // not the departed guest's; the TV keeps it. Unknown / inconsistent times → -1 → nothing removed.
     const valid = ci > 0 && co >= ci && co <= now;
-    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
+    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, removeAccounts: Number(x?.ra ?? 0) === 1, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

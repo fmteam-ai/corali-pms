@@ -1,0 +1,142 @@
+// v207 account cleanup at check-out (owner directive «CORALI TV — Account UI Cleanup: Next Engineering Phase»):
+// the per-device «remove guest Google accounts» switch (off by default), the step names the TV sends to «authorize»,
+// the account step's outcome vocabulary and its effect on the honest clearing state, and the guest-facing surface.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { agentOutcome, cleanupState, APPROVED_PACKAGES, ACCOUNT_REMOVAL_STATES } from "../scripts/tv-privacy-core.mjs";
+import { authorizeAgentJob, claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
+
+const o = "hotel-corali";
+type Row = Record<string, unknown>;
+const report = (extra: Record<string, unknown> = {}, prot: Record<string, unknown> = {}) => ({
+  jobId: 1, leaseToken: "x", adb: "PASS", baseline: true, baselineState: "VALID",
+  results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
+  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, agent: 29, profileRemoval: "NONE", accountRemoval: "NONE",
+  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME", protectedGuestApps: 0, ambient: "SAME", ...prot },
+  ...extra,
+});
+const outcome = (r: unknown) => agentOutcome(r, { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" });
+const asJob = (out: ReturnType<typeof outcome>) => ({ status: out.status, error_code: out.code, checks: { ...out.checks, pending: out.pending } });
+
+test("A1. every status the TV's account step can report is known to the server", () => {
+  const java = readFileSync("android-tv/src/gr/hotelcorali/tv/AccountCleanup.java", "utf8");
+  const set = new Set([...java.matchAll(/res\.status = "([A-Z_0-9]+)"/g)].map((m) => m[1]));
+  for (const m of java.matchAll(/return "([A-Z_]+)";/g)) set.add(m[1]);
+  for (const s of set) if (!["VERIFIED", "STILL_PRESENT", "OTHER_ACCOUNT_LOST"].includes(s)) assert.ok(ACCOUNT_REMOVAL_STATES.includes(s), s);
+  assert.ok(ACCOUNT_REMOVAL_STATES.includes("ERROR"), "PrivacyAgent's own fallback");
+});
+
+test("A2. guest accounts removed one by one and verified (fresh read: none left, hotel account present) → VERIFIED_CLEAN", () => {
+  const out = outcome(report({ accounts: 0, accountsDetected: 3, accountsRemoved: 3, accountRemoval: "REMOVED_VERIFIED", accountRelock: "RESTORED", accountUi: "AVAILABLE" }));
+  assert.equal(out.status, "READY", JSON.stringify(out));
+  assert.deepEqual([out.checks.accountsDetected, out.checks.accountsRemoved, out.checks.accountRelock], [3, 3, "RESTORED"]);
+  assert.deepEqual(cleanupState(asJob(out)), { state: "VERIFIED_CLEAN", missing: [] });
+});
+
+test("A3. anything short of a verified removal is never VERIFIED_CLEAN and is named for staff", () => {
+  for (const st of ["PARTIAL", "NOT_AUTHORIZED", "BLOCKED_LAST_ACCOUNT", "UNSUPPORTED_UI", "INTERRUPTED", "CAPABILITY_REVOKED", "COMPONENT_MISSING", "UNSUPPORTED_FIRMWARE", "FAILED"]) {
+    const out = outcome(report({ accounts: 1, accountsDetected: 2, accountsRemoved: st === "PARTIAL" ? 1 : 0, accountRemoval: st }));
+    assert.equal(out.status, "NEEDS_STAFF", st);
+    assert.ok(out.pending.includes("GUEST_GOOGLE_ACCOUNT"), st);
+    const s = cleanupState(asJob(out));
+    assert.equal(s.state, "PARTIAL_CLEAN", st);
+    assert.ok(s.missing.includes(`ACCOUNT_REMOVAL_${st}`), `${st}: ${s.missing}`);
+  }
+  // switch off (1.28 meaning) stays ACCOUNT_REMOVAL_UNSUPPORTED
+  assert.ok(cleanupState(asJob(outcome(report({ accounts: 1, accountRemoval: "UNSUPPORTED" })))).missing.includes("ACCOUNT_REMOVAL_UNSUPPORTED"));
+});
+
+test("A4. the guest account gone but a protected account lost / Settings not relocked / unverified → never READY", () => {
+  for (const [extra, code] of [
+    [{ accountRemoval: "PROTECTED_LOST" }, "ACCOUNT_REMOVAL_PROTECTED_LOST"],
+    [{ accountRemoval: "RELOCK_FAILED", accountRelock: "FAILED" }, "ACCOUNT_REMOVAL_RELOCK_FAILED"],
+    [{ accountRemoval: "REMOVED_VERIFIED", accountRelock: "FAILED" }, "ACCOUNT_REMOVAL_RELOCK_FAILED"],
+    [{ accountRemoval: "UNVERIFIED" }, "ACCOUNT_REMOVAL_UNVERIFIED"],
+    [{ accountRemoval: "rm -rf /" }, "ACCOUNT_REMOVAL_UNKNOWN"],
+  ] as const) {
+    const out = outcome(report({ accounts: 0, ...extra }));
+    assert.equal(out.status, "NEEDS_STAFF", JSON.stringify(extra));
+    assert.ok(out.pending.includes(code), `${JSON.stringify(extra)}: ${out.pending}`);
+    assert.notEqual(cleanupState(asJob(out)).state, "VERIFIED_CLEAN");
+  }
+  assert.equal(outcome(report({ accountError: "ABORT x<script>; rm" })).checks.accountError, "ABORT xscript rm");
+});
+
+async function fresh() {
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
+  return { query, client: { query, release: () => undefined } };
+}
+const routeSql = () => /x\.action === "removeAccounts"\) \{[\s\S]*?db\(\)\.query\(`([^`]+)`/.exec(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"))![1];
+
+test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «authorize» returns it as it is NOW, step names validated", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3),($1,'old','k','REPLACED',$2,2,$3,$3)`, [o, screen, now]);
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  assert.equal(Number((await query(`SELECT privacy_remove_accounts AS x FROM tv_devices WHERE device_id='dev1'`)).rows[0].x), 0, "column default 0");
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+  assert.ok(task);
+  assert.equal(task!.removeAccounts, false, "off by default");
+  const data = { op: "authorize", jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
+  const auth = (extra: Record<string, unknown> = {}, t = now + 1000) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: t });
+  assert.deepEqual([(await auth({ step: "accounts" })).allowed, (await auth({ step: "accounts" })).removeAccounts], [true, false]);
+  // the REPLACED device's switch never counts
+  await query(`UPDATE tv_devices SET privacy_remove_accounts=1 WHERE device_id='old'`);
+  assert.equal((await auth({ step: "accounts" })).removeAccounts, false);
+  // the admin switch (the route's own SQL): only the room's ACTIVE paired device
+  assert.equal((await query(routeSql(), [o, room, 1])).rowCount, 1);
+  assert.equal((await query(routeSql(), [o, room + 99, 1])).rowCount, 0);
+  for (const step of ["accounts", "account-first", "account-confirm"]) assert.deepEqual([(await auth({ step })).allowed, (await auth({ step })).removeAccounts], [true, true], step);
+  // malformed step names are refused before anything else
+  for (const step of ["", "ACCOUNTS", "account-", "account-confirm; rm", "profiles", 7, null]) assert.deepEqual(await auth({ step }), { allowed: false, error: "INVALID_STEP" }, String(step));
+  // the admin turns it off during the run → the very next «account-confirm» says so (the TV does not press Remove)
+  await query(routeSql(), [o, room, 0]);
+  assert.deepEqual([(await auth({ step: "account-confirm" })).allowed, (await auth({ step: "account-confirm" })).removeAccounts], [true, false]);
+  // a new guest in the room → refused (no removal for the next guest's stay)
+  await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'N','QA2','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$4)`, [o, room, now, now + 500]);
+  await query(routeSql(), [o, room, 1]);
+  const ng = await auth({ step: "account-confirm" }, now + 3000);
+  assert.equal(ng.allowed, false, JSON.stringify(ng));
+});
+
+test("A6. re-pairing, replacement, revocation and any firmware / capability change turn the switch OFF", () => {
+  const tv2 = readFileSync("scripts/tv2.mjs", "utf8");
+  for (const st of ["ACTIVE", "REPLACED", "REVOKED"]) {
+    const upd = [...tv2.matchAll(new RegExp(`UPDATE tv_devices SET status='${st}'[^\`]*`, "g"))].map((m) => m[0]);
+    assert.ok(upd.length > 0 && upd.every((u) => u.includes("privacy_remove_accounts=0")), st);
+  }
+  assert.match(tv2, /UPDATE tv_devices SET privacy_remove_profiles=0,privacy_remove_accounts=0 WHERE owner_id=\$1 AND device_id=\$2/);
+});
+
+test("A7. TV side: the step runs only inside the check-out job, only with the switch; no guest-facing trigger; signature-only provider", () => {
+  const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
+  assert.match(agent, /task\.optBoolean\("removeAccounts", false\)/);
+  assert.match(agent, /a\.optBoolean\("removeAccounts", false\)/);
+  // order: accounts before profiles, apps and the final verification
+  const iAcc = agent.indexOf("AccountCleanup.run("), iProf = agent.indexOf("ProfileCleaner.run("), iFinal = agent.indexOf("4. FINAL VERIFICATION");
+  assert.ok(iAcc > 0 && iProf > iAcc && iFinal > iProf, `${iAcc} ${iProf} ${iFinal}`);
+  // AccountCleanup.run is called from PrivacyAgent only (never from an activity / the guest UI)
+  for (const f of readdirSync("android-tv/src/gr/hotelcorali/tv")) {
+    if (f === "PrivacyAgent.java" || f === "AccountCleanup.java") continue;
+    assert.doesNotMatch(readFileSync(`android-tv/src/gr/hotelcorali/tv/${f}`, "utf8"), /AccountCleanup\.run\(/, f);
+  }
+  const man = readFileSync("android-tv/AndroidManifest.xml", "utf8");
+  assert.match(man, /<permission[^>]*ACCOUNT_CLEANUP"[^>]*protectionLevel="signature"/);
+  assert.match(man, /<provider[^>]*\.CleanupProvider"[^>]*android:permission="gr\.hotelcorali\.tv\.permission\.ACCOUNT_CLEANUP"/);
+  assert.doesNotMatch(man, /TestRunReceiver/);
+  // the component has no activity / service / receiver / provider: only instrumentation
+  const cm = readFileSync("android-tv/accountcleanup/AndroidManifest.xml", "utf8");
+  assert.doesNotMatch(cm, /<(activity|service|receiver|provider)\b/);
+  assert.match(cm, /<instrumentation[^>]*\.AccountUiCleanup"/);
+  // never the whole-device options
+  const sel = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
+  for (const w of ["reset", "erase", "factory", "offline", "basic mode"]) assert.ok(sel.toLowerCase().includes(`"${w}"`), w);
+});

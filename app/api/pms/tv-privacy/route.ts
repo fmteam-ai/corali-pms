@@ -13,6 +13,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("room"), roomId: z.number().int().positive(), enabled: z.boolean(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // 1.28: per room, the TV may remove the guest's classified Android profiles at check-out (off by default; admin only)
   z.object({ action: z.literal("removeProfiles"), roomId: z.number().int().positive(), enabled: z.boolean() }),
+  // v207: per room, the TV may remove guest Google accounts (user 0) through the signed cleanup component (off by default; admin only)
+  z.object({ action: z.literal("removeAccounts"), roomId: z.number().int().positive(), enabled: z.boolean() }),
   // Admin: the same for several rooms at once (only the fields given change).
   z.object({ action: z.literal("rooms"), roomIds: z.array(z.number().int().positive()).min(1).max(200), enabled: z.boolean().optional(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // Reception / housekeeping lead: the app screens were checked on the TV after the clearing.
@@ -78,6 +80,10 @@ async function handlePOST(request: Request) {
     // 1.28: separate, explicit switch (audited by the wrapper); the TV still removes only profiles it classifies as the guest's
     // only the room's currently paired, ACTIVE device; a re-paired TV starts with it off
     r = await db().query(`UPDATE tv_devices d SET privacy_remove_profiles=$3 FROM tv_screens s WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 AND d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id`, [u.ownerId, x.roomId, x.enabled ? 1 : 0]);
+  } else if (x.action === "removeAccounts") {
+    // v207: its own explicit switch (audited by the wrapper), same scope as the profile switch: only the room's paired,
+    // ACTIVE device; re-pairing / revocation / firmware change turn it off again (scripts/tv2.mjs)
+    r = await db().query(`UPDATE tv_devices d SET privacy_remove_accounts=$3 FROM tv_screens s WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 AND d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id`, [u.ownerId, x.roomId, x.enabled ? 1 : 0]);
   } else if (x.action === "rooms") {
     if (x.enabled === undefined && x.executor === undefined) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     r = await db().query(`UPDATE tv_screens SET privacy_clear=COALESCE($3,privacy_clear),privacy_executor=COALESCE($4,privacy_executor) WHERE owner_id=$1 AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds, x.enabled === undefined ? null : x.enabled ? 1 : 0, x.executor ?? null]);

@@ -3378,3 +3378,8 @@ ALTER TABLE tv_capability_evidence ADD COLUMN IF NOT EXISTS review_json TEXT;
 -- only for a separately approved pilot.
 -- 1.28: per paired device (a re-paired TV starts with it off again); v207-only table, so no v206 row changes
 ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS privacy_remove_profiles SMALLINT NOT NULL DEFAULT 0;
+-- v207 account cleanup (owner directive «Account UI Cleanup: Next Engineering Phase»): per paired device, the check-out
+-- clearing may REMOVE guest Google accounts in Android user 0 through the signed cleanup component (one account at a
+-- time, PMS authorization before each destructive confirmation, fresh-read verification). OFF by default; reset to
+-- off on re-pairing, revocation and any firmware / capability change. Development / emulator only until approved.
+ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS privacy_remove_accounts SMALLINT NOT NULL DEFAULT 0;

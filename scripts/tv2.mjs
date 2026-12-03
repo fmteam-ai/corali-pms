@@ -181,7 +181,7 @@ async function retireCurrent(c, owner, screen, newDeviceId, by, now) {
   const cur = String(screen.install_id ?? "");
   if (cur.startsWith(TV2_PREFIX)) {
     const old = cur.slice(TV2_PREFIX.length);
-    await c.query(`UPDATE tv_devices SET status='REPLACED',privacy_remove_profiles=0,replaced_by=(SELECT id FROM tv_devices WHERE owner_id=$1 AND device_id=$3),decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE'`, [owner, old, newDeviceId, now, String(by)]);
+    await c.query(`UPDATE tv_devices SET status='REPLACED',privacy_remove_profiles=0,privacy_remove_accounts=0,replaced_by=(SELECT id FROM tv_devices WHERE owner_id=$1 AND device_id=$3),decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE'`, [owner, old, newDeviceId, now, String(by)]);
     await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND device_id=$2`, [owner, old]);
     await event(c, owner, old, "device.replaced", { by: newDeviceId, screenId: Number(screen.id) }, String(by), now);
   } else if (cur) {
@@ -192,7 +192,7 @@ async function bindDevice(c, owner, screen, deviceId, by, now) {
   // A device can still be ACTIVE on this screen although the screen no longer names it (a v206 action after a
   // rollback — release / approve of a 1.21 installation — never touches tv_devices). It has no access anyway
   // (sessionAccess requires the screen to name it); retire it so the new binding is possible (one ACTIVE per screen).
-  const orphans = (await c.query(`UPDATE tv_devices SET status='REPLACED',privacy_remove_profiles=0,decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND tv_screen_id=$2 AND status='ACTIVE' AND device_id<>$3 RETURNING device_id`, [owner, screen.id, deviceId, now, String(by)])).rows;
+  const orphans = (await c.query(`UPDATE tv_devices SET status='REPLACED',privacy_remove_profiles=0,privacy_remove_accounts=0,decided_at=$4,decided_by=$5 WHERE owner_id=$1 AND tv_screen_id=$2 AND status='ACTIVE' AND device_id<>$3 RETURNING device_id`, [owner, screen.id, deviceId, now, String(by)])).rows;
   for (const o of orphans) {
     await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND device_id=$2`, [owner, o.device_id]);
     await event(c, owner, String(o.device_id), "device.replaced", { by: deviceId, screenId: Number(screen.id), orphan: true }, String(by), now);
@@ -201,7 +201,7 @@ async function bindDevice(c, owner, screen, deviceId, by, now) {
   await c.query(`DELETE FROM tv_device_sessions WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, screen.id]);
   await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, screen.id]);
   await c.query(`DELETE FROM tv_legacy_pairings WHERE owner_id=$1 AND tv_screen_id=$2`, [owner, screen.id]);
-  await c.query(`UPDATE tv_devices SET status='ACTIVE',privacy_remove_profiles=0,tv_screen_id=$3,binding_version=$4,decided_at=$5,decided_by=$6,expires_at=NULL,identify_requested_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, screen.id, binding, now, String(by)]);
+  await c.query(`UPDATE tv_devices SET status='ACTIVE',privacy_remove_profiles=0,privacy_remove_accounts=0,tv_screen_id=$3,binding_version=$4,decided_at=$5,decided_by=$6,expires_at=NULL,identify_requested_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, screen.id, binding, now, String(by)]);
   await cancelRoomCommands(c, owner, screen.room_id, now, "DEVICE_CHANGED");
   return binding;
 }
@@ -256,7 +256,7 @@ export async function revoke(c, { owner, deviceId, by, now = Date.now() }) {
   if (d0.tv_screen_id) await screenRow(c, owner, d0.tv_screen_id, true);
   const d = await deviceRow(c, owner, deviceId, true);
   if (!d || !["ACTIVE", "PENDING"].includes(d.status)) return fail("NOT_ACTIVE");
-  await c.query(`UPDATE tv_devices SET status='REVOKED',privacy_remove_profiles=0,decided_at=$3,decided_by=$4,identify_requested_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, now, String(by)]);
+  await c.query(`UPDATE tv_devices SET status='REVOKED',privacy_remove_profiles=0,privacy_remove_accounts=0,decided_at=$3,decided_by=$4,identify_requested_at=NULL WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId, now, String(by)]);
   await c.query(`DELETE FROM tv_device_sessions2 WHERE owner_id=$1 AND device_id=$2`, [owner, deviceId]);
   if (d.status === "ACTIVE" && d.tv_screen_id) {
     const s = await screenRow(c, owner, d.tv_screen_id);
@@ -368,7 +368,7 @@ export async function report(c, { owner, origin, deviceId, payload, nonce, ts, s
     await enforceCapabilities(c, owner, fresh, now, "CAPABILITY_CHANGED");
     // 1.28 final review: guest-profile removal was enabled for the firmware / capabilities staff saw — after a change it
     // is OFF until an admin turns it on again (a new firmware may change user types, flags or the dumpsys format).
-    await c.query(`UPDATE tv_devices SET privacy_remove_profiles=0 WHERE owner_id=$1 AND device_id=$2`, [owner, id]);
+    await c.query(`UPDATE tv_devices SET privacy_remove_profiles=0,privacy_remove_accounts=0 WHERE owner_id=$1 AND device_id=$2`, [owner, id]);
   }
   return ok({ changed, caps: await deviceCapabilities(c, owner, fresh) });
 }

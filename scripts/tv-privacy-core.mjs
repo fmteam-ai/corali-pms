@@ -118,6 +118,10 @@ export function normalizeUninstallResult(r) {
 // ready, a failed clear) and asks staff for what Android lets no app remove (a guest Google account, Bluetooth pairing).
 export const AGENT_MIN_VERSION = 14; // Corali TV 1.13
 export const AGENT_LEASE_MS = 10 * 60_000;
+/** v207: what the TV may report as the account step's outcome (android-tv AccountCleanup + PrivacyAgent). */
+export const ACCOUNT_REMOVAL_STATES = Object.freeze(['NONE', 'UNSUPPORTED', 'REMOVED_VERIFIED', 'PARTIAL', 'FAILED', 'UNREADABLE', 'UNVERIFIED',
+  'NOT_AUTHORIZED', 'BLOCKED_LAST_ACCOUNT', 'UNSUPPORTED_UI', 'INTERRUPTED', 'CAPABILITY_REVOKED', 'COMPONENT_MISSING', 'UNSUPPORTED_FIRMWARE',
+  'NO_PROTECTED_ACCOUNT', 'FOREGROUND_USER_NOT_0', 'LOCK_UNREADABLE', 'UNLOCK_FAILED', 'RELOCK_FAILED', 'PROTECTED_LOST', 'ERROR']);
 export const AGENT_JOB_STATUSES = Object.freeze(['QUEUED', 'RUNNING', 'RETRY_PENDING', 'NEEDS_STAFF', 'READY', 'BLOCKED_NEW_GUEST', 'BLOCKED_UNREGISTERED']);
 /** Waiting time before the next attempt: 2, 5, 10, 20, then every 30 minutes, without end (until ready or a new guest). */
 export function agentRetryDelayMs(attempt) {
@@ -159,7 +163,14 @@ export function agentOutcome(report, options = {}) {
     // classified, but not proven to have been created within the guest's stay → kept, staff decide
     profilesKept: count(r.profilesKept) ?? 0,
     profileError: typeof r.profileError === 'string' ? r.profileError.replace(/[^A-Z0-9_]/g, '').slice(0, 40) || null : null,
-    accountRemoval: code(r.accountRemoval, ['NONE', 'UNSUPPORTED']),
+    // v207: + the account cleanup step's own outcome (REMOVED_VERIFIED only when that step verified each removal AND the
+    // final fresh read of all users finds no guest account); everything else leaves the account for staff.
+    accountRemoval: code(r.accountRemoval, ACCOUNT_REMOVAL_STATES),
+    accountsDetected: count(r.accountsDetected),
+    accountsRemoved: count(r.accountsRemoved) ?? 0,
+    accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
+    accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
+    accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,
     agent: count(r.agent),
     bluetooth: count(r.bluetooth),
     welcome: r.welcome === true,
@@ -222,6 +233,10 @@ export function agentOutcome(report, options = {}) {
     if (pr.ambient === 'CHANGED') staff.push('AMBIENT_CHANGED');
     else if (pr.ambient !== 'SAME' && (checks.agent ?? 0) >= 29) staff.push('AMBIENT_UNKNOWN');
     if (['FAILED', 'PARTIAL', 'UNREADABLE', 'UNPROVEN', 'UNKNOWN'].includes(checks.profileRemoval)) staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
+    // v207 account cleanup: a removal that touched a protected account, or left Settings unlocked, is never READY —
+    // even if the guest account itself is gone.
+    if (['PROTECTED_LOST', 'RELOCK_FAILED', 'UNVERIFIED', 'UNKNOWN'].includes(checks.accountRemoval)) staff.push('ACCOUNT_REMOVAL_' + checks.accountRemoval);
+    if (checks.accountRelock === 'FAILED' && !staff.includes('ACCOUNT_REMOVAL_RELOCK_FAILED')) staff.push('ACCOUNT_REMOVAL_RELOCK_FAILED');
     else if (checks.profileRemoval === null && (checks.agent ?? 0) >= 29) staff.push('PROFILE_REMOVAL_UNKNOWN');
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
@@ -247,6 +262,8 @@ export function cleanupState(job) {
   const pending = Array.isArray(c.pending) ? c.pending.map(String) : [];
   const missing = [...pending];
   if (c.accountRemoval === 'UNSUPPORTED' && !missing.includes('ACCOUNT_REMOVAL_UNSUPPORTED')) missing.push('ACCOUNT_REMOVAL_UNSUPPORTED');
+  // v207: any other account-step outcome but NONE / REMOVED_VERIFIED is named for staff (never «verified clean»)
+  else if (typeof c.accountRemoval === 'string' && !['NONE', 'REMOVED_VERIFIED', 'UNSUPPORTED'].includes(c.accountRemoval) && !missing.includes('ACCOUNT_REMOVAL_' + c.accountRemoval)) missing.push('ACCOUNT_REMOVAL_' + c.accountRemoval);
   if (c.profileRemoval === 'DISABLED' && !missing.includes('PROFILE_REMOVAL_DISABLED')) missing.push('PROFILE_REMOVAL_DISABLED');
   const st = String(job?.status ?? '');
   const code = String(job?.error_code ?? '');
