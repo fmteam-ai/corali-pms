@@ -10,6 +10,8 @@
 set -uo pipefail
 APK="$1"; OUT="$2"; mkdir -p "$OUT"; R="$OUT/google-account.txt"; : > "$R"
 E="${CORALI_POC_GOOGLE_EMAIL:-}"; PW="${CORALI_POC_GOOGLE_PASSWORD:-}"
+# optional SECOND disposable account = stand-in for the HOTEL's own Google account (never the real one)
+E2="${CORALI_POC_GOOGLE_EMAIL2:-}"; PW2="${CORALI_POC_GOOGLE_PASSWORD2:-}"
 fails=0
 ok()   { echo "PASS  $*" | tee -a "$R"; }
 bad()  { echo "FAIL  $*" | tee -a "$R"; fails=$((fails + 1)); }
@@ -59,11 +61,55 @@ signin_stream() {
     line="${line%$'\r'}"; echo "$line" >> "$OUT/instrument-log.txt"
     [[ "$line" =~ ^INSTRUMENTATION_STATUS:\ verify_number=([0-9]{1,3})$ ]] && post_number "${BASH_REMATCH[1]}"
     [[ "$line" =~ ^INSTRUMENTATION_RESULT:\ result=(.*)$ ]] && res="result=${BASH_REMATCH[1]}"
-  done < <(timeout 900 adb shell "am instrument -w $(q -e mode signin -e email "$E" -e password "$PW") $INST" 2>&1)
+  done < <(timeout 900 adb shell "am instrument -w $(q -e mode signin -e email "$1" -e password "$2") $INST" 2>&1)
   echo "$res"
 }
 echo "---- G1" >> "$OUT/instrument-log.txt"
-for i in 1 2 3; do r="$(signin_stream)"; info "G1 sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
+finish() {
+  inst wipe -e mode wipe >/dev/null; adb uninstall gr.hotelcorali.accountpoc >/dev/null 2>&1
+  echo; echo "==== redacted instrumentation log (screens)"; cat "$OUT/instrument-log.txt" 2>/dev/null
+  echo; [[ $fails == 0 ]] && echo "GOOGLE ACCOUNT STUDY: PASS" | tee -a "$R" || { echo "GOOGLE ACCOUNT STUDY: FAIL ($fails)" | tee -a "$R"; exit 1; }
+  exit 0
+}
+net() { sh0 "ping -c1 -W5 8.8.8.8 >/dev/null 2>&1 && echo up || echo DOWN"; }
+
+# ===== HOTEL SCENARIO (when a second disposable account exists): the hotel's account is the TV's MAIN account and is
+# PROTECTED; the guest's account is a second one; check-out removes ONLY the guest's — no reset, no offline mode.
+if [[ -n "$E2" && -n "$PW2" ]]; then
+  signin() { local tag="$1" r; shift; echo "---- $tag" >> "$OUT/instrument-log.txt"
+    for i in 1 2 3; do r="$(signin_stream "$@")"; info "$tag sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done; }
+  signin H1 "$E2" "$PW2"
+  [[ "$(ntype com.google)" == 1 ]] && ok "H1 the «hotel» Google account (disposable stand-in) is the TV's main account" || bad "H1 hotel sign-in failed (google=$(ntype com.google))"
+  BASEH="$(hashes | paste -sd, -)"; info "H1 protected baseline: $(echo "$BASEH" | tr ',' '\n' | grep -c .) account(s) (hotel Google + hotel test account)"
+  signin H2 "$E" "$PW"
+  [[ -n "$ISSUE" ]] && gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1
+  [[ "$(ntype com.google)" == 2 ]] && ok "H2 the «guest» Google account is added as a second account" || bad "H2 guest sign-in failed (google=$(ntype com.google))"
+  if [[ "$(ntype com.google)" == 2 ]]; then
+    r="$(inst H2x -e mode explore -e email "$E" -e res_accounts accounts_category_title)"; info "H2 exploration of the guest account (read-only): $r"
+    inst lock -e mode lock >/dev/null; locked && info "Settings locked (hotel policy)" || bad "could not lock Settings"
+    r="$(inst H3 -e mode remove -e protect "$BASEH" -e auth no -e res_accounts accounts_category_title)"; info "H3 PMS refuses: $r"
+    [[ "$r" == *NOT_AUTHORIZED* && "$(ntype com.google)" == 2 ]] && locked && ok "H3 PMS refuses → both accounts stay, Settings locked" || bad "H3 ($r)"
+    ready; info "H4 internet before: $(net)"; PK0="$(sh0 pm list packages -e --user 0 | sort)"; HOME0="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+    # NO «-e offline allow»: the hotel scenario must never need offline mode or a reset
+    r="$(inst H4 -e mode remove -e protect "$BASEH" -e auth yes -e res_accounts accounts_category_title)"; info "H4 check-out removal of the guest account: $r"
+    sleep 10; ready
+    NG="$(ntype com.google)"; NA="$(ntype gr.hotelcorali.poc.a)"; NOW="$(hashes | paste -sd, -)"
+    PK1="$(sh0 pm list packages -e --user 0 | sort)"; HOME1="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+    HOTEL_KEPT=yes; for h in ${BASEH//,/ }; do [[ ",$NOW," == *",$h,"* ]] || HOTEL_KEPT=NO; done
+    NET1="$(net)"
+    info "H4 after: google=$NG · protected all present=$HOTEL_KEPT · internet=$NET1 · enabled packages $(echo "$PK0" | grep -c .)/$(echo "$PK1" | grep -c .) · home same=$([[ "$HOME0" == "$HOME1" ]] && echo yes || echo NO) · provisioned=$(sh0 settings get global device_provisioned)"
+    comm -3 <(echo "$PK0") <(echo "$PK1") | sed 's/^/      package change: /' | tee -a "$R"
+    if [[ "$r" == REMOVED_VERIFIED* && "$NG" == 1 && "$HOTEL_KEPT" == yes && "$NA" -ge 1 && "$NET1" == up ]] && locked; then
+      ok "H4 GUEST Google account REMOVED automatically through Google TV's own screens — hotel account kept, internet up, no reset, no offline mode, Settings re-locked (fresh inventory)"
+    elif [[ "$r" == ABORT* && "$NG" == 2 ]] && locked; then bad "H4 safe abort, nothing removed: $r (screens below)"
+    else bad "H4 UNEXPECTED: result=$r google=$NG hotelKept=$HOTEL_KEPT internet=$NET1 locked=$(locked && echo yes || echo NO)"; fi
+    r="$(inst H5 -e mode remove -e protect "$BASEH" -e auth yes -e res_accounts accounts_category_title)"; info "H5 second check-out run: $r"
+    [[ "$r" == NONE && "$(ntype com.google)" == "$NG" ]] && locked && ok "H5 nothing left to remove → the hotel account is never touched" || bad "H5 ($r)"
+  fi
+  finish
+fi
+
+for i in 1 2 3; do r="$(signin_stream "$E" "$PW")"; info "G1 sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
 [[ -n "$ISSUE" ]] && gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1
 NG="$(ntype com.google)"
 [[ "$NG" -ge 1 ]] && ok "G1 the disposable Google account is on the device (com.google accounts: $NG)" || bad "G1 Google sign-in did not complete (see the redacted screens: Google may ask for a phone/verification on an emulator)"

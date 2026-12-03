@@ -116,6 +116,8 @@ jobs:
         env:
           CORALI_POC_GOOGLE_EMAIL: ${{ secrets.CORALI_POC_GOOGLE_EMAIL }}
           CORALI_POC_GOOGLE_PASSWORD: ${{ secrets.CORALI_POC_GOOGLE_PASSWORD }}
+          CORALI_POC_GOOGLE_EMAIL2: ${{ secrets.CORALI_POC_GOOGLE_EMAIL2 }}
+          CORALI_POC_GOOGLE_PASSWORD2: ${{ secrets.CORALI_POC_GOOGLE_PASSWORD2 }}
           GH_TOKEN: ${{ github.token }}
         with:
           api-level: 34

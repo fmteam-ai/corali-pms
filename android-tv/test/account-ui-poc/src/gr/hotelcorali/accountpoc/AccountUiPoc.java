@@ -530,6 +530,7 @@ public class AccountUiPoc extends Instrumentation {
                 if (!"allow".equals(arg("offline", ""))) return "ABORT G_REMOVAL_REQUIRES_RESET_OR_OFFLINE (" + topPackage() + ")";
                 return goOffline(target, display, before, protect);
             }
+            if (LAUNCHER.equals(topPackage())) return launcherConfirm(target, before, protect);
             return "ABORT G_CONFIRM_FOREIGN_PACKAGE " + topPackage();
         }
         String c1 = gConfirm(target, display);
@@ -633,6 +634,46 @@ public class AccountUiPoc extends Instrumentation {
         for (String h : protect) if (!hasHash(after, h)) return "FAILED PROTECTED_LOST";
         for (Acct a : before) if (a != target && !hasHash(after, a.hash)) return "FAILED OTHER_ACCOUNT_LOST";
         return "REMOVED_VERIFIED (go offline)";
+    }
+
+    static final String[] L_DENY = {"reset", "erase", "factory", "wipe", "offline", "basic mode"};
+    static final String[] L_OK = {"Remove", "Remove account", "OK", "Confirm", "Yes"};
+
+    /**
+     * A SECOND Google account (the hotel's own account stays as the TV's main one): the launcher asks a plain
+     * «Remove account?» with no reset/offline choice. Same rules: launcher package only, this account's e-mail shown,
+     * no deny-list wording anywhere on the screen, exactly ONE allowed button; PMS + inventory re-checked right
+     * before the press; verified from a fresh inventory (target gone, every protected/other account still there).
+     */
+    private String launcherConfirm(Acct target, List<Acct> before, Set<String> protect) throws Exception {
+        boolean shown = false; List<AccessibilityNodeInfo> btn = new ArrayList<AccessibilityNodeInfo>(); AccessibilityNodeInfo byId = null; int ids = 0;
+        for (AccessibilityNodeInfo n : launcherNodes()) {
+            String t = text(n);
+            if (t.equals(target.name)) shown = true;
+            // whole-DEVICE changes are refused (reset/erase/factory/wipe, offline or Basic Mode); «delete … this account's
+            // related data» is the guest's own data and is exactly what a check-out wants
+            String d = (t + " " + (n.getContentDescription() == null ? "" : n.getContentDescription())).toLowerCase(java.util.Locale.ROOT);
+            for (String w : L_DENY) if (d.contains(w)) { dump("l-confirm-denied"); return "ABORT L_CONFIRM_DENIED_WORDING «" + w + "»"; }
+            for (Acct a : before) if (a != target && (t.equals(a.name) || t.contains(a.name))) { dump("l-confirm-other"); return "ABORT L_CONFIRM_SHOWS_ANOTHER_ACCOUNT"; }
+            for (String g : L_OK) if (t.equals(g)) { AccessibilityNodeInfo c = clickableUp(n); if (c != null && !btn.contains(c)) btn.add(c); }
+            if (idIs(n, "action_remove") && n.isClickable()) { byId = n; ids++; }
+        }
+        if (btn.size() > 1 && ids == 1 && btn.contains(byId)) { btn.clear(); btn.add(byId); }
+        if (!shown) { dump("l-confirm-noid"); return "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN"; }
+        if (btn.size() != 1) { dump("l-confirm-btn"); return "ABORT L_CONFIRM_BUTTON_NOT_UNIQUE " + btn.size(); }
+        if (!sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
+        if (!authorized("final")) { back(); return "ABORT NOT_AUTHORIZED_AT_CONFIRM"; }
+        if (!LAUNCHER.equals(topPackage()) || !btn.get(0).refresh()) return "ABORT L_CONFIRM_GONE";
+        say("launcher confirm: «" + text(btn.get(0)) + "»");
+        if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED launcher confirm";
+        long until = SystemClock.uptimeMillis() + 60000;
+        List<Acct> after = inventory();
+        while (hasHash(after, target.hash) && SystemClock.uptimeMillis() < until) { SystemClock.sleep(1000); after = inventory(); }
+        dump("l-after");
+        if (hasHash(after, target.hash)) return "FAILED TARGET_STILL_PRESENT (launcher confirm)";
+        for (String h : protect) if (!hasHash(after, h)) return "FAILED PROTECTED_LOST";
+        for (Acct a : before) if (a != target && !hasHash(after, a.hash)) return "FAILED OTHER_ACCOUNT_LOST";
+        return "REMOVED_VERIFIED (second account)";
     }
 
     private AccessibilityNodeInfo gOk;
