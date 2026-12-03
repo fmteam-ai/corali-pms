@@ -28,7 +28,7 @@ sh0() { adb shell "$@" 2>&1 | tr -d '\r'; }
 # run the instrumentation; the full (redacted) log goes to the report, the result line is returned
 # every argument single-quoted for the device shell (an empty value or «&» must not shift the arguments)
 q() { local a out=""; for a in "$@"; do out+="'${a//\'/\'\\\'\'}' "; done; printf '%s' "$out"; }
-inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -o 'result=.*' | head -1; }
+inst() { local tag="$1"; shift; local o; o="$(timeout 240 adb shell "am instrument -w $(q "$@") $INST" 2>&1 | tr -d '\r')"; { echo "---- $tag"; echo "$o"; } >> "$OUT/instrument-log.txt"; echo "$o" | grep -E '^INSTRUMENTATION_RESULT: result=' | tail -1 | sed 's/^INSTRUMENTATION_RESULT: //'; }  # anchored (red team: never from logged screen text)
 # user 0 accounts as «name|type» sha256 (the same hash the Corali baseline stores) — names never printed
 # only the FIRST «Accounts:» list of user 0 (consecutive «Account {…}» lines), as the instrumentation reads it
 hashes() { adb shell dumpsys account 2>/dev/null | tr -d '\r' | awk '/^User UserInfo\{0:/{u=1;next} /^User UserInfo\{/{u=0} u&&!d&&/^ *Accounts:/{a=1;next} a&&/^ *Account \{/{print;next} a{a=0;d=1}' | grep -o 'Account {name=[^}]*}' | sed -E 's/Account \{name=(.*), type=([^ }]*)\}/\1|\2/' | while IFS= read -r l; do printf '%s' "$l" | sha256sum | cut -c1-64; done | sort; }
@@ -60,12 +60,13 @@ else info "Settings APK not readable for discovery: $P"; fi
 # resource names by EXACT English value (the instrumentation reads them back from the firmware, in its language)
 rn() { local v; for v in "$@"; do awk -F'\t' -v v="$v" '{x=$2; sub(/^.*\(\) "/,"",x); sub(/"$/,"",x); if (x==v) {sub(/^string\//,"",$1); print $1}}' "$OUT/settings-account-strings.txt" 2>/dev/null; done | sort -u | paste -sd, -; }
 RES_ACC="$(rn 'Accounts & Sign In' 'Accounts & sign-in' 'Accounts and sign-in' 'Accounts')"
-RES_RM="$(rn 'Remove account' 'Remove')"
-RES_CT="$(rn 'Remove account?')"
+RES_RM="$(rn 'Remove account')"
+RES_CT="$(grep -q '^string/account_remove	' "$OUT/settings-account-strings.txt" 2>/dev/null && echo account_remove)"
 RES_OK="android:ok"
 info "selectors (resource names): accounts=[$RES_ACC] remove=[$RES_RM] confirmTitle=[$RES_CT] ok=[$RES_OK]"
 # Google TV Settings: «Accounts & Sign In» is Google's own screen (com.google.android.tv.settings.AccountActivity)
-GTV=0; grep -q 'com.google.android.tv.settings.AccountActivity' "$OUT/discovery.txt" && GTV=1
+# (both API 34 images route SYNC_SETTINGS to it; the two-panel Google TV Settings is the one that shows it in-line)
+GTV=0; [[ "$P" == *TwoPanel* ]] && GTV=1
 [[ $GTV == 1 ]] && info "Google TV Settings: the accounts screen is Google's (lists Google TV accounts and kids only) — a non-Google test account is expected NOT to be listed; then nothing may be removed"
 LBL=(-e res_accounts "$RES_ACC" -e res_remove "$RES_RM" -e res_confirmTitle "$RES_CT" -e res_ok "$RES_OK")
 
@@ -82,8 +83,10 @@ inst labels -e mode labels "${LBL[@]}" > /dev/null
 cnt "after reading the labels"
 lock; cnt "after locking Settings"; adb shell dumpsys account 2>/dev/null | tr -d '\r' | grep -nE 'User UserInfo|Accounts:|Account \{' | sed -e "s/$HOTEL/acct#hotel/g" -e "s/$GUEST/acct#guest/g" -E -e 's/name=[^,]*@(gmail|google)[^,]*/name=<google-redacted>/' | head -20 | sed 's/^/      dumpsys /' | tee -a "$R"; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
 
+alive() { [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]]; }
 chk() { # <tag> <expected result prefix> <guest expected present 1/0>
   local tag="$1" exp="$2" gp="$3" r="$4"
+  alive || { adb wait-for-device; sleep 5; alive || { bad "$tag: the emulator stopped answering (not a result)"; return; }; info "$tag: emulator came back"; }
   echo "      $tag $r · accounts now: $(hashes | grep -c .)" | tee -a "$R"
   local g=0; has "$GH" && g=1
   local h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
@@ -100,7 +103,7 @@ chk "N3 a protected account with the same visible name → ambiguous: nothing re
 inst drop -e mode drop -e drop "b:$GUEST" >/dev/null; cnt "after dropping the same-name test account"
 chk "N4 a protected account missing (bad baseline): nothing removed" "ABORT PROTECTED_MISSING" 1 "$(inst N4 -e mode remove -e protect "$BASE,$(printf x | sha256sum | cut -c1-64)" "${LBL[@]}")"
 # N5: crash right after the unlock
-inst N5 -e mode remove -e protect "$BASE" -e die afterUnlock "${LBL[@]}" >/dev/null
+inst N5 -e mode remove -e protect "$BASE" -e auth yes -e die afterUnlock "${LBL[@]}" >/dev/null
 if ! locked; then info "N5 after the crash Settings is unlocked (expected) → recover"; r="$(inst N5r -e mode recover)"; echo "      N5 $r" | tee -a "$R"; locked && has "$GH" && ok "N5 crash after unlock: «recover» re-locked Settings, nothing removed" || bad "N5 recover"; else bad "N5 crash simulation did not leave Settings unlocked (not exercised)"; lock; fi
 if [[ $GTV == 1 ]]; then
 chk "P1(GTV) authorized but the account is not on Google TV's screen → ABORT TARGET_NOT_LISTED, nothing removed (removal of a REAL Google account: NOT TESTED here)" "ABORT TARGET_NOT_LISTED" 1 "$(inst P1 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"
@@ -108,6 +111,14 @@ else
 chk "P1 authorized: REMOVED_VERIFIED through the official UI; guest gone, protected accounts untouched, Settings re-locked" "REMOVED_VERIFIED" 0 "$(inst P1 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"
 chk "P2 nothing left: NONE" "NONE" 0 "$(inst P2 -e mode remove -e protect "$BASE" "${LBL[@]}")"
 fi
+
+# N6 (red team): an account name that fakes the dump format must make the inventory AMBIGUOUS — never «clean»
+EVIL="evil.$RND}, type=com.google"
+inst seed -e mode seed -e add "a:$EVIL" >/dev/null
+r="$(inst N6 -e mode remove -e protect "$BASE" -e auth yes "${LBL[@]}")"; echo "      N6 $r" | tee -a "$R"
+h=1; for x in $(echo "$BASE" | tr ',' ' '); do has "$x" || h=0; done
+[[ "$r" == *INVENTORY_AMBIGUOUS* && $h == 1 ]] && locked && ok "N6 a name faking «}, type=…» → INVENTORY_AMBIGUOUS, nothing removed, Settings locked" || bad "N6 ($r)"
+inst drop -e mode drop -e drop "a:$EVIL" >/dev/null
 
 # clean-up: the POC's own test accounts, Settings enabled again as the emulator had it, POC uninstalled
 inst wipe -e mode wipe >/dev/null; sh0 pm enable "$S" >/dev/null; adb uninstall gr.hotelcorali.accountpoc >/dev/null 2>&1

@@ -78,7 +78,7 @@ public class AccountUiPoc extends Instrumentation {
     private void say(String s) { log.append(redact(s)).append('\n'); }
 
     private String run(String mode) throws Exception {
-        settingsPkg = arg("settings", SETTINGS_PKG_DEFAULT);
+        settingsPkg = SETTINGS_PKG_DEFAULT; // red team: never caller-controlled (it feeds pm enable / disable-user)
         if (mode.equals("seed")) return seed();
         if (mode.equals("wipe")) return wipe();
         if (mode.equals("drop")) return drop();
@@ -132,31 +132,47 @@ public class AccountUiPoc extends Instrumentation {
         Acct(String n, String t) { name = n; type = t; hash = sha(n + "|" + t); }
     }
 
+    private static final Pattern HEADER = Pattern.compile("^\\s*Accounts: (\\d+)\\s*$");
+    private static final Pattern LINE = Pattern.compile("^\\s+Account \\{name=(.*), type=([^}\\s,]+)\\}$");
+
+    /**
+     * User 0's «Accounts: N» list only. Red team: a name containing «}», «, type=», CR or LF could fake or hide a line →
+     * the parsed count must equal N, every line must be exactly one account, else INVENTORY_AMBIGUOUS (never «clean»).
+     */
     private List<Acct> inventory() throws Exception {
         String dump = shell("dumpsys account");
-        int u0 = dump.indexOf("User UserInfo{0:");
-        if (u0 < 0) throw new IllegalStateException("INVENTORY_UNREADABLE");
-        int next = dump.indexOf("User UserInfo{", u0 + 5);
-        String section = next < 0 ? dump.substring(u0) : dump.substring(u0, next);
-        int acc = section.indexOf("Accounts:");
-        if (acc < 0) throw new IllegalStateException("INVENTORY_UNREADABLE");
-        // only the «Accounts:» list of user 0 (the dump also names accounts in other sections, e.g. sync history)
-        String list = section.substring(acc);
-        int end = list.indexOf("\n\n");
-        if (end > 0) list = list.substring(0, end);
+        String[] lines = dump.split("\n", -1);
+        int i = 0;
+        while (i < lines.length && !lines[i].startsWith("User UserInfo{0:")) i++;
+        if (i == lines.length) throw new IllegalStateException("INVENTORY_UNREADABLE");
+        int n = -1;
+        for (i++; i < lines.length && !lines[i].startsWith("User UserInfo{"); i++) {
+            Matcher h = HEADER.matcher(lines[i]);
+            if (h.matches()) { n = Integer.parseInt(h.group(1)); i++; break; }
+        }
+        if (n < 0 || n > 64) throw new IllegalStateException("INVENTORY_UNREADABLE");
         List<Acct> r = new ArrayList<Acct>();
         Set<String> seen = new HashSet<String>();
-        Matcher m = ACCOUNT.matcher(list);
-        while (m.find()) {
+        for (int k = 0; k < n; k++, i++) {
+            if (i >= lines.length) throw new IllegalStateException("INVENTORY_AMBIGUOUS");
+            Matcher m = LINE.matcher(lines[i]);
+            if (!m.matches() || m.group(1).contains("}") || m.group(1).contains(", type=") || m.group(1).contains("\r") || m.group(1).isEmpty())
+                throw new IllegalStateException("INVENTORY_AMBIGUOUS");
             Acct a = new Acct(m.group(1), m.group(2));
-            if (seen.add(a.hash)) { r.add(a); if (!names.contains(a.name)) names.add(a.name); }
+            if (!seen.add(a.hash)) throw new IllegalStateException("INVENTORY_AMBIGUOUS");
+            r.add(a);
+            if (!names.contains(a.name)) names.add(a.name);
         }
+        if (i < lines.length && LINE.matcher(lines[i]).matches()) throw new IllegalStateException("INVENTORY_AMBIGUOUS"); // more lines than N
         return r;
     }
 
     // ---------------------------------------------------------------- the removal
 
     private String remove() throws Exception {
+        // red team: a marker from an interrupted run → re-lock first (never delete it without a verified re-lock)
+        if (new File(getContext().getFilesDir(), MARKER).exists()) say("previous run interrupted: " + recover());
+        if (!shell("am get-current-user").trim().equals("0")) return "ABORT FOREGROUND_USER_NOT_0";
         Set<String> protect = new HashSet<String>();
         for (String h : arg("protect", "").split(",")) if (h.trim().length() == 64) protect.add(h.trim());
         if (protect.isEmpty()) return "ABORT NO_PROTECTED_BASELINE";
@@ -174,9 +190,9 @@ public class AccountUiPoc extends Instrumentation {
         for (Acct a : before) if (a != target && a.name.equals(target.name)) return "ABORT AMBIGUOUS_NAME";
         if (!authorized("first")) return "ABORT NOT_AUTHORIZED";
 
-        File marker = new File(getContext().getFilesDir(), "account-ui-in-progress");
+        File marker = new File(getContext().getFilesDir(), MARKER);
         boolean wasDisabled = isDisabled(settingsPkg);
-        String verdict;
+        String verdict = "ABORT INTERRUPTED";
         try {
             if (wasDisabled) {
                 write(marker, "relock " + settingsPkg);
@@ -187,12 +203,17 @@ public class AccountUiPoc extends Instrumentation {
             // labels from the Settings package's own resources (the firmware's language; readable once it is enabled)
             Map<String, List<String>> L = resolveLabels();
             String missing = "";
-            for (String k : new String[]{"accounts", "remove", "ok"}) if (L.get(k).isEmpty()) missing += " " + k;
+            for (String k : new String[]{"accounts", "remove", "confirmTitle", "ok"}) if (L.get(k).isEmpty()) missing += " " + k;
             verdict = missing.isEmpty() ? drive(target, before, protect, L) : "ABORT LABEL_UNRESOLVED" + missing;
         } finally {
             back();
-            if (wasDisabled) { shell("pm disable-user --user 0 " + settingsPkg); say("settings re-locked: " + isDisabled(settingsPkg)); }
-            marker.delete();
+            if (wasDisabled) {
+                shell("pm disable-user --user 0 " + settingsPkg);
+                boolean relocked = isDisabled(settingsPkg);
+                say("settings re-locked: " + relocked);
+                if (relocked) marker.delete(); // kept otherwise: «recover» (app start / boot) tries again
+                else verdict = "RELOCK_FAILED (" + verdict + ")";
+            }
         }
         return verdict;
     }
@@ -208,7 +229,7 @@ public class AccountUiPoc extends Instrumentation {
         // Settings home → «Accounts & Sign In»
         AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
         if (acc == null) return "ABORT ACCOUNTS_ENTRY_NOT_UNIQUE";
-        if (!activate(acc)) return "ABORT CLICK_FAILED accounts";
+        if (!activate(acc, true)) return "ABORT CLICK_FAILED accounts";
         if (!waitText(target.name, 8000)) { dump("accounts-no-target"); return "ABORT TARGET_NOT_LISTED"; }
         dump("accounts");
         if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
@@ -217,29 +238,35 @@ public class AccountUiPoc extends Instrumentation {
         List<AccessibilityNodeInfo> rows = exact(target.name);
         if (rows.size() != 1) return "ABORT ACCOUNT_ROW_NOT_UNIQUE " + rows.size();
         // no protected account may share this row's text (already checked by name), and no other inventory name is equal
-        if (!activate(rows.get(0))) return "ABORT CLICK_FAILED account";
+        if (!activate(rows.get(0), true)) return "ABORT CLICK_FAILED account";
         if (!waitAnyText(L.get("remove"), 8000)) { dump("detail-no-remove"); return "ABORT REMOVE_NOT_SHOWN"; }
         dump("account-detail");
         if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
-        // 6a. identity on the detail screen: the name must be shown (title) exactly once
-        if (exact(target.name).size() != 1) return "ABORT DETAIL_IDENTITY_NOT_SHOWN";
-
         AccessibilityNodeInfo rm = findUnique(L.get("remove"), false);
         if (rm == null) return "ABORT REMOVE_NOT_UNIQUE";
-        if (!activate(rm)) return "ABORT CLICK_FAILED remove";
+        // 6a. identity on the detail screen (red team): the pane that holds «Remove account» must carry the name as its
+        // title (decor_title) exactly once, and no other account's name may be in that pane (two-panel previews)
+        String id1 = paneIdentity(rm, target, before);
+        if (!id1.isEmpty()) return "ABORT " + id1;
+        if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
         if (!waitAnyText(L.get("ok"), 8000)) { dump("confirm-no-ok"); return "ABORT CONFIRM_NOT_SHOWN"; }
         dump("confirm");
         if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
-        if (!L.get("confirmTitle").isEmpty() && findUnique(L.get("confirmTitle"), false) == null) return "ABORT CONFIRM_TITLE_MISMATCH";
+        String c1 = confirmIdentity(target, L);
+        if (!c1.isEmpty()) return "ABORT " + c1;
 
-        // 6b. re-validate right before the irreversible step: inventory unchanged, PMS re-check
+        // 6b. re-validate right before the irreversible step: inventory unchanged, PMS re-check, then — in one tight
+        // step — the window, the resumed activity and the dialog's identity again, and only then «OK»
         List<Acct> now = inventory();
         if (!sameHashes(now, before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
         if (!authorized("final")) { back(); return "ABORT NOT_AUTHORIZED_AT_CONFIRM"; }
+        if (!onlyPackage() || !resumedIsSettings()) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
+        String c2 = confirmIdentity(target, L);
+        if (!c2.isEmpty()) return "ABORT " + c2;
         AccessibilityNodeInfo ok = findUnique(L.get("ok"), false);
         if (ok == null) return "ABORT OK_NOT_UNIQUE";
-        // 7. remove through the official UI
-        if (!activate(ok)) return "ABORT CLICK_FAILED ok";
+        // 7. remove through the official UI (click only — never a key press on the destructive step)
+        if (!activate(ok, false)) return "ABORT CLICK_FAILED ok";
 
         // 8–10. success ONLY from a fresh inventory
         long until = SystemClock.uptimeMillis() + 20000;
@@ -253,21 +280,66 @@ public class AccountUiPoc extends Instrumentation {
         return "REMOVED_VERIFIED";
     }
 
+    private static boolean idIs(AccessibilityNodeInfo n, String id) { String v = n.getViewIdResourceName(); return v != null && v.endsWith(":id/" + id); }
+
+    /** The pane of a node: its nearest «main_frame» (two-panel column), else its window root. */
+    private static AccessibilityNodeInfo pane(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo c = n, last = n;
+        while (c != null) { if (idIs(c, "main_frame")) return c; last = c; c = c.getParent(); }
+        return last;
+    }
+
+    private String paneIdentity(AccessibilityNodeInfo rm, Acct target, List<Acct> inv) {
+        List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>();
+        all(pane(rm), in);
+        int titles = 0, titleIsName = 0;
+        for (AccessibilityNodeInfo x : in) {
+            if (idIs(x, "decor_title")) { titles++; if (text(x).equals(target.name)) titleIsName++; }
+            for (Acct a : inv) if (a != target && text(x).equals(a.name)) return "DETAIL_SHOWS_ANOTHER_ACCOUNT";
+        }
+        if (titles != 1 || titleIsName != 1) return "DETAIL_IDENTITY_NOT_SHOWN";
+        return "";
+    }
+
+    /** The confirmation must name the account (breadcrumb) and be the «Remove account» step (title). */
+    private String confirmIdentity(Acct target, Map<String, List<String>> L) {
+        int crumbs = 0, crumbIsName = 0, title = 0;
+        for (AccessibilityNodeInfo x : nodes()) {
+            if (x.getPackageName() == null || !settingsPkg.contentEquals(x.getPackageName())) continue;
+            if (idIs(x, "guidance_breadcrumb")) { crumbs++; if (text(x).equals(target.name)) crumbIsName++; }
+            if (idIs(x, "guidance_title") && L.get("confirmTitle").contains(text(x))) title++;
+        }
+        if (crumbs != 1 || crumbIsName != 1) return "CONFIRM_IDENTITY_NOT_SHOWN";
+        if (title != 1) return "CONFIRM_TITLE_MISMATCH";
+        return "";
+    }
+
+    private boolean resumedIsSettings() {
+        try {
+            for (String l : shell("dumpsys activity activities").split("\n"))
+                if (l.contains("topResumedActivity=") || l.contains("mResumedActivity:")) return l.contains(" " + settingsPkg + "/");
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     /** «auth»: yes | no | file (a file /data/local/tmp/corali-auth containing «yes» — stands for the PMS re-check). */
     private boolean authorized(String when) throws Exception {
-        String a = arg("auth", "yes");
+        String a = arg("auth", "no"); // red team: missing = NOT authorized
         boolean r = a.equals("yes") || (a.equals("firstOnly") && when.equals("first")) || (a.equals("file") && shell("cat /data/local/tmp/corali-auth").trim().equals("yes"));
         say("authorize(" + when + ") = " + r);
         return r;
     }
 
+    static final String MARKER = "account-ui-in-progress";
+
+    /** After a crash / restart: re-lock the (fixed) Settings package; the marker goes only once the lock is verified. */
     private String recover() throws Exception {
-        File marker = new File(getContext().getFilesDir(), "account-ui-in-progress");
+        File marker = new File(getContext().getFilesDir(), MARKER);
         if (!marker.exists()) return "NOTHING_TO_RECOVER";
-        String m = read(marker).trim();
-        if (m.startsWith("relock ")) { getUiAutomation().executeShellCommand("pm disable-user --user 0 " + m.substring(7)).close(); }
+        shell("pm disable-user --user 0 " + SETTINGS_PKG_DEFAULT);
+        if (!isDisabled(SETTINGS_PKG_DEFAULT)) return "RECOVER_FAILED";
         marker.delete();
-        return "RECOVERED " + m;
+        return "RECOVERED relock " + SETTINGS_PKG_DEFAULT;
     }
 
     // ---------------------------------------------------------------- labels from the Settings package's resources
@@ -354,11 +426,11 @@ public class AccountUiPoc extends Instrumentation {
     }
 
     /**
-     * Activate exactly this row: focus it first and VERIFY the focus moved to it (two-panel Google TV Settings opens the
-     * FOCUSED entry, so a click on an unfocused row can open another one), then click it; if the screen does not change,
-     * press OK — on that verified focus only. Never coordinates.
+     * Activate exactly this row: focus it and VERIFY the focus (two-panel Google TV Settings opens the FOCUSED entry),
+     * then click it. Red team: no key press after a click that was accepted (a late screen change + a key could confirm
+     * the next dialog); the OK-key fallback only when the click itself was refused, and never on destructive steps.
      */
-    private boolean activate(AccessibilityNodeInfo n) {
+    private boolean activate(AccessibilityNodeInfo n, boolean keyFallback) {
         AccessibilityNodeInfo f = n;
         while (f != null && !f.isFocusable()) f = f.getParent();
         AccessibilityNodeInfo c = n;
@@ -366,19 +438,19 @@ public class AccountUiPoc extends Instrumentation {
         if (f != null) {
             f.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             SystemClock.sleep(500);
-            f.refresh();
-            if (!f.isFocused()) { say("focus did not move to the row"); return false; }
+            if (!f.refresh() || !f.isFocused()) { say("focus did not move to the row"); return false; }
             SystemClock.sleep(500); // two-panel: the preview of the focused entry settles
         }
         String sig = signature();
-        if (c != null) { c.refresh(); if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK) && waitChange(sig, 4000)) return true; }
-        if (f == null) return false;
-        f.refresh();
-        if (!f.isFocused()) return false;  // the key below goes to a verified focus only
+        if (c != null) {
+            if (!c.refresh()) return false;
+            if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return waitChange(sig, 6000);
+        }
+        if (!keyFallback || f == null || !f.refresh() || !f.isFocused()) return false;
         long t = SystemClock.uptimeMillis();
         ui.injectInputEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0), true);
         ui.injectInputEvent(new KeyEvent(t, t + 50, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0), true);
-        return waitChange(sig, 4000);
+        return waitChange(sig, 6000);
     }
 
     private String signature() { StringBuilder b = new StringBuilder(); for (AccessibilityNodeInfo n : nodes()) b.append(text(n)).append('|'); return b.toString(); }
@@ -430,7 +502,7 @@ public class AccountUiPoc extends Instrumentation {
         return b.toString();
     }
 
-    private boolean isDisabled(String pkg) throws Exception { return shell("pm list packages -d --user 0").contains("package:" + pkg + "\n") || shell("pm list packages -d --user 0").trim().endsWith("package:" + pkg); }
+    private boolean isDisabled(String pkg) throws Exception { for (String l : shell("pm list packages -d --user 0").split("\n")) if (l.trim().equals("package:" + pkg)) return true; return false; }
 
     private static boolean hasHash(List<Acct> l, String h) { for (Acct a : l) if (a.hash.equals(h)) return true; return false; }
     private static boolean sameHashes(List<Acct> a, List<Acct> b) { if (a.size() != b.size()) return false; for (Acct x : a) if (!hasHash(b, x.hash)) return false; return true; }
