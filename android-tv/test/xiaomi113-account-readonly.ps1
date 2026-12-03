@@ -4,7 +4,8 @@
 # (docs/V207-XIAOMI-113-COMPAT-PLAN.md). Windows PowerShell, adb from platform-tools.
 #
 # What it does: getprop, pm list, pm path, dumpsys, settings get, cmd package resolve-activity, am get-current-user.
-# Every shell command passes an allow-list below; anything else is refused before it reaches the TV.
+# Every «adb shell» command passes the allow-list below; besides it only read-only adb verbs are used: get-state,
+# exec-out uiautomator dump /dev/tty and exec-out screencap (opt-in), adb pull (opt-in, copies TO this PC).
 # What it NEVER does: install / uninstall, pm disable / enable / clear, settings put, setprop, am start / broadcast /
 # instrument, input keyevent, reboot, account or user changes. It does not unlock Settings.
 #
@@ -20,14 +21,14 @@
 #   -WithApkPull                 adb pull of the Settings and launcherx APKs to this PC (read on the TV, written here)
 #                                so their el / en strings can be read off-device (aapt2 dump resources).
 #
-# Usage (from C:\Users\Tosh\desktop\platform-tools):
+# Usage (from the platform-tools folder that holds adb.exe):
 #   powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1
 #   powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1 -WithApkPull
 #   powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1 -WithUiDump -Screen 02-accounts-list
 #   powershell -executionpolicy bypass -file .\xiaomi113-account-readonly.ps1 -Out xiaomi113-ro-after
 param(
   [string]$Tv = "192.168.10.24:5555",
-  [string]$Adb = "C:\Users\Tosh\desktop\platform-tools\adb.exe",
+  [string]$Adb = (Join-Path $PSScriptRoot "adb.exe"),
   [string]$Out = ("xiaomi113-ro-" + (Get-Date -Format "yyyyMMdd")),
   [switch]$WithUiDump,
   [string]$Screen = "",
@@ -72,7 +73,10 @@ function Sh([string]$cmd) {
 
 # ------------------------------------------------------------------ redaction
 New-Item -ItemType Directory -Force $Out | Out-Null
-$saltFile = Join-Path $Out 'salt.txt'
+# review: the salt is kept OUTSIDE the evidence folder (so it is never sent with it by mistake)
+$saltDir = Join-Path $PSScriptRoot 'corali-ro-salt'
+New-Item -ItemType Directory -Force $saltDir | Out-Null
+$saltFile = Join-Path $saltDir 'salt.txt'
 if (Test-Path $saltFile) { $Salt = (Get-Content $saltFile -Raw).Trim() }
 else {
   $bytes = New-Object byte[] 16; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -260,7 +264,7 @@ if ($WithApkPull) {
 
 # ------------------------------------------------------------------ short report (ASCII)
 ""
-"READ-ONLY EVIDENCE in $Out  (do NOT send salt.txt)"
+"READ-ONLY EVIDENCE in $Out  (the salt stays in $saltDir — do NOT send it)"
 "fingerprint: $fp"
 "sdk: " + ((Sh 'getprop ro.build.version.sdk') -join ' ') + "   locale: " + ((Sh 'getprop persist.sys.locale') -join ' ')
 "settings twoPanel: " + [bool](($sp -join ' ') -match 'TwoPanel') + "   launcherx: " + [bool](($lp -join ' ') -match '\.apk')

@@ -84,6 +84,8 @@ test("R1. ownership: only an account PROVEN to appear during the departed guest'
   assert.equal(await staffClassify(client, { ...inst, tag: P, cls: "GUEST", by: 7 }), 1);
   assert.equal(await staffClassify(client, { ...inst, tag: U, cls: "HOTEL", by: 7 }), 1);
   assert.equal(await staffClassify(client, { ...inst, tag: A, cls: "UNKNOWN", by: 7 }), 0, "only HOTEL / GUEST");
+  assert.equal(await staffClassify(client, { ...inst, tag: H, cls: "GUEST", by: 7 }), 0, "review: a HOTEL account can never be made GUEST");
+  assert.equal(await staffClassify(client, { ...inst, tag: U, cls: "GUEST", by: 7 }), 0, "… also one staff marked HOTEL");
   assert.equal(await staffClassify(client, { ...inst, tag: "x", cls: "GUEST", by: 7 }), 0);
   assert.equal(await staffClassify(client, { owner: o, installId: "tv2:other", tag: P, cls: "GUEST", by: 7 }), 0, "another installation's registry is separate");
   assert.equal((await auth({ step: "account-first", target: P, run: run("c") })).allowed, true);

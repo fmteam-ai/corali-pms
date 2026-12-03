@@ -78,7 +78,9 @@ export async function registerBaseline(client, { owner, installId, tags, now = D
 export async function staffClassify(client, { owner, installId, tag, cls, by, now = Date.now() }) {
   if (!TAG.test(String(tag)) || !["HOTEL", "GUEST"].includes(cls) || typeof installId !== "string" || !installId) return 0;
   const r = await client.query(
-    `UPDATE tv_account_registry SET class=$4,classified_by=$5,classified_at_ms=$6 WHERE owner_id=$1 AND install_id=$2 AND acct=$3`,
+    // review: a HOTEL account is never turned into a GUEST one (not even by an admin through the API) — only UNKNOWN can
+    // become GUEST; marking an account HOTEL (the protective direction) is always allowed
+    `UPDATE tv_account_registry SET class=$4,classified_by=$5,classified_at_ms=$6 WHERE owner_id=$1 AND install_id=$2 AND acct=$3 AND ($4='HOTEL' OR class='UNKNOWN') AND gone_at_ms IS NULL`,
     [owner, installId, tag, cls, `staff:${String(by).slice(0, 40)}`, now],
   );
   return r.rowCount ?? 0;
