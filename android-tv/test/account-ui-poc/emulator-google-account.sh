@@ -75,7 +75,7 @@ finish() {
 }
 # internet as Android itself judges it: the default network VALIDATED (Android's own check against Google) — ICMP ping is
 # blocked on the CI emulator, so it is not used
-net() { sh0 dumpsys connectivity | grep -A3 "^Active default network" | grep -q "IS_VALIDATED" && echo up || echo DOWN; }
+net() { sh0 dumpsys connectivity | grep "NetworkAgentInfo{" | grep -q "IS_VALIDATED" && echo up || echo DOWN; }
 
 # ===== HOTEL SCENARIO (when a second disposable account exists): the hotel's account is the TV's MAIN account and is
 # PROTECTED; the guest's account is a second one; check-out removes ONLY the guest's — no reset, no offline mode.
@@ -136,7 +136,7 @@ if [[ "$(ntype com.google)" -ge 1 && -n "$BASE" ]]; then
   # G6 research: Google TV's own «Remove and go offline» (never «reset»), emulator + disposable account only
   # internet as Android itself judges it: the default network VALIDATED (Android's own check against Google) — ICMP ping is
 # blocked on the CI emulator, so it is not used
-net() { sh0 dumpsys connectivity | grep -A3 "^Active default network" | grep -q "IS_VALIDATED" && echo up || echo DOWN; }
+net() { sh0 dumpsys connectivity | grep "NetworkAgentInfo{" | grep -q "IS_VALIDATED" && echo up || echo DOWN; }
   ready; info "G6 internet before: $(net)"; PK0="$(sh0 pm list packages -e --user 0 | sort)"; HOME0="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
   r="$(inst G6 -e mode remove -e protect "$BASE" -e auth yes -e offline allow -e res_accounts accounts_category_title)"; info "G6 authorized removal with «go offline»: $r"
   sleep 10; ready
