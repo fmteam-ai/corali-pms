@@ -102,7 +102,8 @@ async function unbind(client, owner, screenId, now, iid, code = "REASSIGNED", st
   await client.query(`UPDATE tv_installations SET status='UNBOUND',status_code=$4,decided_at=$3,decided_by=COALESCE($5,decided_by),requested_screen_id=NULL WHERE owner_id=$1 AND install_id=$2 AND status='APPROVED'`, [owner, iid, now, code, staffId]);
   // v207 final (privacy review): the installation's hotel-account registry ends with its binding (released, replaced,
   // moved): no tags kept for a TV that is not this room's any more; a re-bound TV starts UNKNOWN (protected) again
-  if (iid) {
+  // (only where the v207 tables exist: the same code must run on a v206-era schema during a rollback)
+  if (iid && (await client.query(`SELECT to_regclass('tv_account_registry') IS NOT NULL AND to_regclass('tv_account_sight') IS NOT NULL AS ok`)).rows[0]?.ok) {
     await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2`, [owner, iid]);
     await client.query(`DELETE FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2`, [owner, iid]);
   }

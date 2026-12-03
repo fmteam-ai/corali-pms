@@ -14,7 +14,10 @@
 //     (staff might have added a hotel account), and
 //   · the TV's own lock watch confirmed Settings LOCKED in both of those reports (positive evidence), and
 //   · it is not registered HOTEL.
-// Anything else (seen before the check-in, a gap in reports, an unlock in between, a TV that was off) stays UNKNOWN.
+// Anything else (seen before the check-in, an unlock in between, an unlocked report, the first report of an
+// installation, an account that came back after being gone) stays UNKNOWN. A gap in reports (TV off / offline) is NOT
+// by itself disqualifying: an account can only be added while the TV is on, and every unlock delivered during the gap
+// still counts against the proof.
 
 /** The tag format on the wire. */
 export const TAG = /^[0-9a-f]{16}$/;
@@ -51,11 +54,18 @@ export async function recordSightings(client, { owner, installId, tags, now = Da
   const prevAt = prev && Number(prev.last_report_ms) > 0 ? Number(prev.last_report_ms) : null;
   if (prevAt !== null && prevAt >= now) return; // out of order / replayed: ignored
   const appearLocked = locked && prevAt !== null && Number(prev.last_locked) === 1 ? 1 : 0;
+  // review 5: the FIRST report of an installation (fresh install, or after the binding's registry was wiped) never counts
+  // as locked evidence — it may be a not-yet-ready, empty read of AccountManager
+  const lockedNow = locked && prevAt !== null;
   for (const t of tags) {
     await client.query(
       `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,absent_at_ms,last_seen_ms,appear_locked) VALUES($1,$2,$3,'UNKNOWN',$4,$5,$4,$6)
        ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET last_seen_ms=GREATEST(tv_account_registry.last_seen_ms,$4),
          class=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL AND tv_account_registry.class<>'HOTEL' THEN 'UNKNOWN' ELSE tv_account_registry.class END,
+         -- review 5: an account that comes back after being gone keeps no proof from an earlier stay: it is never auto-GUEST
+         -- again (staff decide), and the old «auto:job» note is cleared
+         appear_locked=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL THEN 0 ELSE tv_account_registry.appear_locked END,
+         classified_by=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL AND tv_account_registry.class<>'HOTEL' THEN NULL ELSE tv_account_registry.classified_by END,
          gone_at_ms=NULL`,
       [owner, installId, t, now, prevAt, appearLocked],
     );
@@ -64,20 +74,30 @@ export async function recordSightings(client, { owner, installId, tags, now = Da
     `UPDATE tv_account_registry SET gone_at_ms=$3 WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL AND NOT (acct = ANY($4::text[]))`,
     [owner, installId, now, tags],
   );
-  await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3`, [owner, installId, now - GONE_RETENTION_MS]);
+  await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3 AND class<>'HOTEL'`, [owner, installId, now - GONE_RETENTION_MS]);
+  // (review 5: HOTEL rows are never purged while the installation reports — the TV sends its baseline only once)
   // … and any installation of this hotel that stopped reporting long ago (a TV taken away without a release)
   await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND last_seen_ms<$2`, [owner, now - 3 * GONE_RETENTION_MS]);
   await client.query(`DELETE FROM tv_account_sight WHERE owner_id=$1 AND install_id<>$2 AND last_report_ms>0 AND last_report_ms<$3`, [owner, installId, now - 3 * GONE_RETENTION_MS]);
-  await client.query(`UPDATE tv_account_sight SET last_report_ms=GREATEST(last_report_ms,$3),last_locked=$4 WHERE owner_id=$1 AND install_id=$2`, [owner, installId, now, locked ? 1 : 0]);
+  await client.query(`UPDATE tv_account_sight SET last_report_ms=GREATEST(last_report_ms,$3),last_locked=$4 WHERE owner_id=$1 AND install_id=$2`, [owner, installId, now, lockedNow ? 1 : 0]);
 }
 
-/** The TV's guest-free baseline: its accounts are the hotel's (never removed). */
+/**
+ * The TV's guest-free baseline: its accounts are the hotel's (never removed).
+ * Review 5: a baseline (re-)saved with the room empty may still contain a departed guest's account whose removal failed;
+ * so it registers HOTEL only accounts it is NEW to the registry for, or that were present from their first report on
+ * (UNKNOWN, never absent before). A GUEST account, or an UNKNOWN one that appeared later, is left for staff to decide.
+ * Takes the installation's report lock first (same order as recordSightings: no deadlock with a concurrent report).
+ */
 export async function registerBaseline(client, { owner, installId, tags, now = Date.now() }) {
   if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return;
+  await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
+  await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId]);
   for (const t of tags) {
     await client.query(
       `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by,classified_at_ms) VALUES($1,$2,$3,'HOTEL',$4,$4,'baseline',$4)
-       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET class='HOTEL',classified_by='baseline',classified_at_ms=$4 WHERE tv_account_registry.class<>'HOTEL'`,
+       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET class='HOTEL',classified_by='baseline',classified_at_ms=$4
+         WHERE tv_account_registry.class='UNKNOWN' AND tv_account_registry.absent_at_ms IS NULL`,
       [owner, installId, t, now],
     );
   }

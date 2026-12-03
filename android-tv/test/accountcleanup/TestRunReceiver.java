@@ -27,6 +27,9 @@ public final class TestRunReceiver extends BroadcastReceiver {
                     Log.i("CoraliAcctTest", "authorize " + step + " → " + ok);
                     return new AccountCleanup.Auth(ok, true, ok ? "" : "TEST_REFUSED");
                 }
+                // The «accounts» step runs on the runner (HostAccountTest), never through this receiver: refuse.
+                @Override public AccountCleanup.Auth authorizeAccounts(java.util.List<String> seen) { return null; }
+                @Override public String tag(String plainHash) { return AccountCleanup.tag("ci-salt", plainHash); }
                 @Override public boolean componentOk() { return true; }
                 @Override public void begin(AccountCleanup.Run r) { }
                 @Override public void end(AccountCleanup.Run r) { }

@@ -171,3 +171,49 @@ test("R3. nothing the server stores identifies a person: tags only, per installa
   assert.ok(/locked: ctx\.locked === true/.test(seen) && /q\.get\("lu"\) === "L"/.test(route), "review: positive lock evidence comes from the TV's own lock watch");
   assert.ok(/catch \(e\) \{ console\.error\("TV account sightings failed"/.test(route), "review: a registry error never loses the poll");
 });
+
+test("R4. review 5: a baseline re-save never makes a guest's account HOTEL; a returning account carries no old proof; HOTEL is never purged; the first report is no lock evidence", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 3 * DAY, co = now - 2 * DAY;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R4','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r4-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev4',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
+  const inst = { owner: o, installId: "tv2:dev4" };
+  const see = (t: number, tags: string[], locked = true) => recordSightings(client, { ...inst, tags, now: t, locked });
+  const cls = async (t: string) => (await registryForInstall(client, inst)).find((r) => r.tag === t);
+  const classify = (job: number, c1 = ci, c2 = co) => classifyForCheckout(client, { ...inst, screenId: screen, jobId: job, ci: c1, co: c2, now });
+
+  // the first report of an installation is not lock evidence (may be an empty, not-ready read)
+  await see(ci + 5 * MIN, [], true);
+  await see(ci + 10 * MIN, [H], true);
+  assert.ok((await classify(1)).unknown.includes(H), "first report [] then [H] → UNKNOWN, not GUEST");
+  await staffClassify(client, { ...inst, tag: H, cls: "HOTEL", by: "staff" });
+
+  // X proven during the stay → GUEST; its removal failed (still present)
+  await see(ci + HOUR, [H], true);
+  await see(ci + 2 * HOUR, [H, G], true);
+  assert.deepEqual((await classify(2)).guest, [G]);
+  // staff re-save the baseline with the room empty: G stays GUEST (never HOTEL), H stays HOTEL; a NEW account becomes HOTEL
+  await registerBaseline(client, { ...inst, tags: [H, G, P], now: co + HOUR });
+  assert.equal((await cls(G))!.cls, "GUEST");
+  assert.equal((await cls(P))!.cls, "HOTEL");
+  // an UNKNOWN account that appeared after an earlier report is not made HOTEL by a baseline either
+  await see(co + 2 * HOUR, [G, H, P], true);
+  await see(co + 3 * HOUR, [G, H, P, U], false);
+  await registerBaseline(client, { ...inst, tags: [G, H, P, U], now: co + 4 * HOUR });
+  assert.equal((await cls(U))!.cls, "UNKNOWN");
+
+  // G removed (gone), then re-added after the check-out: it comes back UNKNOWN with NO proof from the old stay
+  await see(co + 5 * HOUR, [H, P, U], true);
+  assert.equal((await cls(G))!.gone, true);
+  await see(co + 6 * HOUR, [G, H, P, U], true);
+  const g = (await query(`SELECT class,appear_locked,classified_by FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct=$3`, [o, inst.installId, G])).rows[0];
+  assert.deepEqual([g.class, Number(g.appear_locked), g.classified_by], ["UNKNOWN", 0, null]);
+  assert.ok((await classify(3)).unknown.includes(G), "the old stay's proof is not reused");
+
+  // HOTEL is never purged while the installation reports (the TV sends its baseline once)
+  await see(co + 7 * HOUR, [G, U], true);
+  await see(co + 40 * DAY, [G, U], true);
+  assert.equal((await cls(H))!.cls, "HOTEL");
+  assert.equal((await cls(P))!.cls, "HOTEL");
+});
