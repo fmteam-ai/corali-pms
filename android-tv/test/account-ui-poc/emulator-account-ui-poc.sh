@@ -76,7 +76,7 @@ has "$GH" && has "$HH" && ok "P0 protected hotel test account + disposable guest
 cnt "after the fixtures"
 inst labels -e mode labels "${LBL[@]}" > /dev/null
 cnt "after reading the labels"
-lock; cnt "after locking Settings"; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
+lock; cnt "after locking Settings"; adb shell dumpsys account 2>/dev/null | tr -d '\r' | grep -nE 'User UserInfo|Accounts:|Account \{' | sed -e "s/$HOTEL/acct#hotel/g" -e "s/$GUEST/acct#guest/g" -E -e 's/name=[^,]*@(gmail|google)[^,]*/name=<google-redacted>/' | head -20 | sed 's/^/      dumpsys /' | tee -a "$R"; locked && info "Settings locked (disabled) as on a hotel TV" || bad "could not lock Settings for the test"
 
 chk() { # <tag> <expected result prefix> <guest expected present 1/0>
   local tag="$1" exp="$2" gp="$3" r="$4"

@@ -353,16 +353,26 @@ public class AccountUiPoc extends Instrumentation {
         return false;
     }
 
-    /** Click the node (or its nearest clickable ancestor); on leanback lists, else focus it and press OK on THAT focus. */
+    /**
+     * Activate exactly this row: focus it first and VERIFY the focus moved to it (two-panel Google TV Settings opens the
+     * FOCUSED entry, so a click on an unfocused row can open another one), then click it; if the screen does not change,
+     * press OK — on that verified focus only. Never coordinates.
+     */
     private boolean activate(AccessibilityNodeInfo n) {
-        AccessibilityNodeInfo c = n;
-        while (c != null && !c.isClickable()) c = c.getParent();
-        String sig = signature();
-        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK) && waitChange(sig, 4000)) return true;
         AccessibilityNodeInfo f = n;
         while (f != null && !f.isFocusable()) f = f.getParent();
-        if (f == null || !f.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return false;
-        SystemClock.sleep(300);
+        AccessibilityNodeInfo c = n;
+        while (c != null && !c.isClickable()) c = c.getParent();
+        if (f != null) {
+            f.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            SystemClock.sleep(500);
+            f.refresh();
+            if (!f.isFocused()) { say("focus did not move to the row"); return false; }
+            SystemClock.sleep(500); // two-panel: the preview of the focused entry settles
+        }
+        String sig = signature();
+        if (c != null) { c.refresh(); if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK) && waitChange(sig, 4000)) return true; }
+        if (f == null) return false;
         f.refresh();
         if (!f.isFocused()) return false;  // the key below goes to a verified focus only
         long t = SystemClock.uptimeMillis();
