@@ -41,7 +41,9 @@ public final class CleanupProvider extends ContentProvider {
             String step = extras == null ? "" : extras.getString("step", "");
             String target = extras == null ? "" : extras.getString("target", "");
             if (!r.target.equals(target) || !step.matches("[a-z]{1,16}")) { out.putString("error", "BAD_REQUEST"); return out; }
-            AccountCleanup.Auth a = r.host.authorize("account-" + step);
+            AccountCleanup.Auth a;
+            AccountCleanup.ASKING.set(r);
+            try { a = r.host.authorize("account-" + step); } finally { AccountCleanup.ASKING.remove(); }
             // the run may have been closed (interruption) while the PMS was being asked
             boolean ok = a != null && a.allowed && a.removeAccounts && r.live(SystemClock.elapsedRealtime());
             out.putBoolean("allowed", ok);

@@ -187,7 +187,9 @@ final class PrivacyAgent {
                     try {
                         JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF).put("step", step);
                         // red team: the PMS binds «account-first» → «account-confirm» to the live run (a hash of its nonce)
-                        AccountCleanup.Run live = AccountCleanup.current;
+                        AccountCleanup.Run asking = AccountCleanup.ASKING.get();
+                        AccountCleanup.Run live = asking != null ? asking : AccountCleanup.current;
+                        if (asking != null && asking != AccountCleanup.current) return null; // an older run's late call: never sent
                         // v207 final: «account-first» names the account (its registry tag): the PMS checks it is classified GUEST
                         if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); q.put("target", tag(live.target)); } // first AND confirm (review: bound to the run)
                         JSONObject a = send(ctx, q, "authorize");

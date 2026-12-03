@@ -95,7 +95,10 @@ final class AccountCleanup {
      * with it and the next watch tick (≤ 60 s) puts the Settings lock back. Set under LockWatch.class (the watcher's lock),
      * so a tick that is already enforcing finishes before the run unlocks Settings.
      */
-    private static long windowEnd = 0;
+    /** review: the run whose provider call is asking the PMS right now (that call's thread) — the confirm names IT,
+     *  never a newer run that started meanwhile. */
+    static final ThreadLocal<Run> ASKING = new ThreadLocal<Run>();
+    private static volatile long windowEnd = 0; // review: read without the lock (windowOpen) → volatile
     static void setWindow(long endElapsed) { synchronized (LockWatch.class) { windowEnd = endElapsed; } }
     /** Call with LockWatch.class held (watchOnce does). */
     static boolean windowOpen(long nowElapsed) { return windowEnd > nowElapsed; }
@@ -310,6 +313,8 @@ final class AccountCleanup {
         res.remaining = 0;
         for (String h : guests) if (fin.contains(h)) res.remaining++;
         if (finTyped != null) for (String h : PrivacyParse.minus(PrivacyParse.minus(finTyped, protect), guests)) res.remaining++; // a new one meanwhile (never classified)
+        // review: a new account of ANOTHER type meanwhile is never «verified» either (counted for staff)
+        for (String h : PrivacyParse.minus(fin, before)) if (finTyped == null || !finTyped.contains(h)) res.otherTypes++;
         boolean protectedOk = PrivacyParse.minus(protect, fin).isEmpty();
         if (!protectedOk) { res.status = "PROTECTED_LOST"; res.error = last; return res; }
         if ("FAILED".equals(res.relock)) { res.status = "RELOCK_FAILED"; res.error = last; return res; }

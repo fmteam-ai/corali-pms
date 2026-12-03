@@ -54,6 +54,7 @@ public class AccountCleanupTest {
         for (Map.Entry<String, String> e : accounts.entrySet()) if (h(e.getKey(), e.getValue()).equals(r == null ? "" : r.target)) target = e.getKey();
         if (step.equals("REMOVE") && target != null) { accounts.remove(target); return res(SelfAdbProbe.Status.PASS, "INSTRUMENTATION_STATUS: x\nINSTRUMENTATION_RESULT: result=REMOVED_VERIFIED\nINSTRUMENTATION_CODE: -1\n"); }
         if (step.startsWith("REMOVE_ALSO:") && target != null) { accounts.remove(target); accounts.remove(step.substring(12)); return res(SelfAdbProbe.Status.PASS, "INSTRUMENTATION_RESULT: result=REMOVED_VERIFIED\n"); }
+        if (step.startsWith("REMOVE_ADDOTHER:") && target != null) { accounts.remove(target); accounts.put(step.substring(16), "com.other"); return res(SelfAdbProbe.Status.PASS, "INSTRUMENTATION_RESULT: result=REMOVED_VERIFIED\n"); }
         if (step.equals("CLAIM")) return res(SelfAdbProbe.Status.PASS, "INSTRUMENTATION_RESULT: result=REMOVED_VERIFIED\n");
         if (step.equals("LOST")) return res(SelfAdbProbe.Status.PROTOCOL_ERROR, "stream closed");
         if (step.equals("REPORTED_THEN_LOST") && target != null) { accounts.remove(target); r.reported = "REMOVED_VERIFIED"; return res(SelfAdbProbe.Status.TIMEOUT, ""); }
@@ -328,6 +329,13 @@ public class AccountCleanupTest {
     r = go(tv, base, true, "", false, rh);
     check(r.status.equals("UNCLASSIFIED") && r.error.equals("NO_REGISTRY") && tv.instrumentCalls == 0 && tv.accounts.containsKey(G1) && tv.count(SelfAdbProbe.SETTINGS_ENABLE) == 0,
         "R4 a PMS without the registry (no classification) → nothing removed: " + r);
+
+    // review: an account of ANOTHER type added during the run → never REMOVED_VERIFIED (PARTIAL / OTHER_ACCOUNT_TYPE)
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G);
+    tv.instrumentScript.add("REMOVE_ADDOTHER:other@x.example");
+    r = go(tv, base, true, "", false, new FakeHost());
+    check(r.status.equals("PARTIAL") && r.error.equals("OTHER_ACCOUNT_TYPE") && r.removed == 1 && r.otherTypes == 1, "R5 another type appeared meanwhile: PARTIAL / OTHER_ACCOUNT_TYPE: " + r);
+    check(AccountCleanup.ASKING.get() == null, "R5 no provider call in flight on this thread");
 
     System.out.println("AccountCleanupTest: PASS (" + n + " checks)");
   }

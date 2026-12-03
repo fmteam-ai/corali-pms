@@ -629,7 +629,10 @@ public class WakeService extends Service {
             else setWanted(0, LockWatch.unlockUntil(System.currentTimeMillis(), unlockMinutes) - System.currentTimeMillis());
             final Prefs pp = new Prefs(this);
             java.util.Set<String> ours = pp.lockOurs();
-            o = LockWatch.enforce(shell(), lock, 1_500, ours, persistOurs(pp));
+            // review: a PMS lock during a check-out's account-cleanup window keeps user 0's Settings for the run (the run
+            // relocks it itself); an unlock then is applied as usual (the run's relock in its finally restores the lock —
+            // staff send the unlock again after the check-out step)
+            o = LockWatch.enforce(shell(), lock, 1_500, ours, persistOurs(pp), lock && AccountCleanup.windowOpen(mono()) ? LockWatch.MAINTENANCE_EXEMPT : null);
             pp.setLockOurs(ours);
             noteWatch(o.after, o.error, ours);
         }
