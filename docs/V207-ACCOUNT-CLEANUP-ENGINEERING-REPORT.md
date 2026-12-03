@@ -127,7 +127,7 @@
 | `AccountSelectorsTest` (packs, απαγορευμένες λέξεις, αυστηρή απογραφή) | PASS, 38 έλεγχοι |
 | ParseTest, LockUsersTest, UpdateTest, stream tests | PASS |
 | `tests/tv-account-cleanup.test.ts` (διακόπτης, βήματα, δέσιμο εκτέλεσης, lease, καταστάσεις) | PASS |
-| Όλα τα τεστ του PMS (`npm test`) | NPM_PLACEHOLDER |
+| Όλα τα τεστ του PMS (`npm test`) | 689 pass, 0 fail · tsc καθαρό |
 | TypeScript (`tsc --noEmit`) | PASS |
 
 ## 6. Ανεξάρτητος Red Team
