@@ -722,6 +722,9 @@ public class WakeService extends Service {
                 return;
             }
             if (MenuLock.globalInt(this, "hotel_enable") != 0) { watchError = "HOTEL_MODE_ON"; return; }
+            // v207: a check-out's account-cleanup run of THIS process has Settings open (bounded, in memory: gone with the
+            // process → the next tick locks again); the run itself puts the lock back and verifies it
+            if (AccountCleanup.windowOpen(mono())) return;
             String users = LockWatch.userIds(quietShell());
             if (users == null) { watchError = "USERS_UNREADABLE"; usersCode = '?'; return; }
             if (!LockWatch.fullNeeded(users, lastUsers, usersCode, lastFullAt, mono(), MenuLock.lockIs(this, true))) { watchOkAt = mono(); watchError = ""; return; }

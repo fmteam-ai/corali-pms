@@ -1,0 +1,527 @@
+package gr.hotelcorali.tv.accountcleanup;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Resources;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Corali TV account cleanup: removes ONE guest account (the target Corali TV names by hash) through the official
+ * Settings «Remove account» flow. Started only by Corali TV (its own allow-listed ADB):
+ *   am instrument -w -e nonce <32 hex> gr.hotelcorali.tv.accountcleanup/.AccountUiCleanup
+ *
+ * Rules (each one ends the run with ABORT when broken — nothing is pressed then):
+ *  - plan from Corali TV's provider for THIS nonce (target hash, protected hashes, time left); no plan → nothing done;
+ *  - only on a firmware/language with a selector pack (Selectors); otherwise UNSUPPORTED_UI;
+ *  - foreground user 0; Settings already unlocked by Corali TV (this component never changes the lock);
+ *  - every protected account present; the target present exactly once; no other account with the same name;
+ *  - every screen belongs to the expected package; every label matches EXACTLY one node; the screen names this
+ *    account (and no other one); no whole-device wording (reset / erase / factory / offline / Basic Mode) on a screen
+ *    whose button is pressed — the «last account» dialog (reset or offline) is NEVER pressed: BLOCKED_LAST_ACCOUNT;
+ *  - right before the destructive confirmation: a fresh inventory equal to the first one AND Corali TV's provider asks
+ *    the PMS again («authorize»); refused / unreachable → nothing pressed;
+ *  - success ONLY from a fresh inventory (target gone, every other account still there) — Corali TV checks it again;
+ *  - account names never leave the process: output is redacted to «acct#<hash8>».
+ */
+public class AccountUiCleanup extends Instrumentation {
+    static final String TAG = "CoraliAcct";
+    static final Uri PROVIDER = Uri.parse("content://gr.hotelcorali.tv.cleanup");
+    static final Pattern NONCE = Pattern.compile("[0-9a-f]{32}");
+
+    private Bundle args;
+    private final StringBuilder log = new StringBuilder();
+    private final List<String> names = new ArrayList<String>();
+    private UiAutomation ui;
+    private String nonce = "";
+    private long deadline;
+    private Selectors.Pack pack;
+    private final String settingsPkg = Selectors.SETTINGS_PKG;
+    private int step = 0;
+
+    @Override public void onCreate(Bundle a) { args = a == null ? new Bundle() : a; start(); }
+
+    @Override public void onStart() {
+        String result;
+        try { result = run(); } catch (Throwable t) { result = "ABORT ERROR " + redact(t.getClass().getSimpleName() + ": " + t.getMessage()); }
+        finally { home(); }
+        report(result);
+        String lg = log.toString();
+        if (lg.length() > 20000) lg = lg.substring(0, 4000) + "\n…\n" + lg.substring(lg.length() - 15000);
+        Bundle out = new Bundle();
+        out.putString("log", lg);
+        out.putString("result", result);
+        finish(Activity.RESULT_OK, out);
+    }
+
+    private void say(String s) { String r = redact(s); log.append(r).append('\n'); Log.i(TAG, r); }
+
+    // ---------------------------------------------------------------- Corali TV provider (signature permission)
+
+    private Bundle call(String method, Bundle extras) {
+        try { return getContext().getContentResolver().call(PROVIDER, method, nonce, extras); }
+        catch (Exception e) { say(method + ": provider unreachable " + e.getClass().getSimpleName()); return null; }
+    }
+
+    private boolean authorized(String when, Inventory.Acct target) {
+        Bundle b = new Bundle(); b.putString("step", when); b.putString("target", target.hash);
+        Bundle r = call("authorize", b);
+        boolean ok = r != null && r.getBoolean("allowed", false);
+        say("authorize(" + when + ") = " + ok + (r != null && r.getString("error") != null ? " " + r.getString("error") : ""));
+        return ok;
+    }
+
+    private void report(String result) { if (nonce.isEmpty()) return; Bundle b = new Bundle(); b.putString("result", result); call("report", b); }
+
+    private boolean late() { return SystemClock.elapsedRealtime() > deadline; }
+
+    // ---------------------------------------------------------------- the run
+
+    private String run() throws Exception {
+        String n = args.getString("nonce");
+        if (n == null || !NONCE.matcher(n).matches()) return "ABORT NO_NONCE";
+        nonce = n;
+        Bundle plan = call("plan", null);
+        if (plan == null || !plan.getBoolean("ok", false)) return "ABORT NO_PLAN" + (plan != null && plan.getString("error") != null ? " " + plan.getString("error") : "");
+        String targetHash = plan.getString("target", "");
+        String[] prot = plan.getStringArray("protect");
+        long left = plan.getLong("remainingMs", 0);
+        if (targetHash.length() != 64 || prot == null || prot.length == 0 || left <= 0) return "ABORT BAD_PLAN";
+        deadline = SystemClock.elapsedRealtime() + Math.min(left, 300_000L);
+        Set<String> protect = new HashSet<String>(Arrays.asList(prot));
+        if (protect.contains(targetHash)) return "ABORT TARGET_IS_PROTECTED";
+
+        ui = getUiAutomation();
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        ui.setServiceInfo(info);
+
+        // the firmware's selector pack (fingerprint + SDK + Settings language + Settings/launcher kind)
+        PackageManager pm = getContext().getPackageManager();
+        boolean twoPanel, launcherx;
+        String lang;
+        try {
+            twoPanel = pm.getApplicationInfo(settingsPkg, 0).sourceDir.contains("TwoPanel");
+            Resources sr = getContext().createPackageContext(settingsPkg, 0).getResources();
+            lang = sr.getConfiguration().locale.getLanguage();
+        } catch (Exception e) { return "ABORT UNSUPPORTED_UI settings package not readable"; }
+        try { pm.getPackageInfo(Selectors.LAUNCHER, 0); launcherx = true; } catch (PackageManager.NameNotFoundException e) { launcherx = false; }
+        pack = Selectors.select(Build.FINGERPRINT, Build.VERSION.SDK_INT, lang, twoPanel, launcherx);
+        say("firmware sdk " + Build.VERSION.SDK_INT + " lang " + lang + " twoPanel " + twoPanel + " launcherx " + launcherx + " → pack " + (pack == null ? "none" : pack.id));
+        if (pack == null) return "ABORT UNSUPPORTED_UI no selector pack for this firmware / language";
+
+        if (!shell("am get-current-user").trim().equals("0")) return "ABORT FOREGROUND_USER_NOT_0";
+        if (isDisabled(settingsPkg)) return "ABORT SETTINGS_LOCKED";
+
+        List<Inventory.Acct> before = inventory();
+        for (String h : protect) if (!Inventory.has(before, h)) return "ABORT PROTECTED_MISSING";
+        Inventory.Acct target = Inventory.byHash(before, targetHash);
+        if (target == null) return "NOT_PRESENT";
+        for (Inventory.Acct a : before) if (a != target && a.name.equals(target.name)) return "ABORT AMBIGUOUS_NAME";
+        say("target " + target.name + " type " + target.type + " · " + before.size() + " accounts");
+        if (!authorized("first", target)) return "ABORT NOT_AUTHORIZED";
+
+        Map<String, List<String>> L = resolveLabels();
+        if (L.get("accounts").isEmpty()) return "ABORT LABEL_UNRESOLVED accounts";
+        if (pack.googleTv) return gdrive(target, before, protect, L);
+        for (String k : new String[]{"remove", "confirmTitle", "ok"}) if (L.get(k).isEmpty()) return "ABORT LABEL_UNRESOLVED " + k;
+        return drive(target, before, protect, L);
+    }
+
+    // ---------------------------------------------------------------- inventory (shell: dumpsys account)
+
+    private List<Inventory.Acct> inventory() throws Exception {
+        List<Inventory.Acct> r = Inventory.parse(shell("dumpsys account"));
+        for (Inventory.Acct a : r) if (!names.contains(a.name)) names.add(a.name);
+        return r;
+    }
+
+    /** Polls a fresh inventory until the target is gone (or the time is up), then verifies every other account. */
+    private String verified(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, long ms, String how) throws Exception {
+        long until = SystemClock.uptimeMillis() + ms;
+        List<Inventory.Acct> after = inventory();
+        while (Inventory.has(after, target.hash) && SystemClock.uptimeMillis() < until) { SystemClock.sleep(1000); after = inventory(); }
+        dump("after");
+        String v = Inventory.verifyRemoval(before, after, target, protect);
+        return v.isEmpty() ? "REMOVED_VERIFIED" + how : "FAILED " + v;
+    }
+
+    /** Right before the irreversible press: the same accounts as at the start, the deadline, and the PMS. */
+    private String finalCheck(Inventory.Acct target, List<Inventory.Acct> before) throws Exception {
+        if (late()) return "ABORT DEADLINE";
+        if (!Inventory.sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
+        if (!authorized("confirm", target)) return "ABORT NOT_AUTHORIZED_AT_CONFIRM";
+        if (late()) return "ABORT DEADLINE";
+        return "";
+    }
+
+    // ---------------------------------------------------------------- Android TV Settings (TvSettings' own screens)
+
+    private String drive(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, Map<String, List<String>> L) throws Exception {
+        openSettings();
+        if (!waitPackage(settingsPkg, 10000)) return "ABORT SETTINGS_NOT_SHOWN " + topPackage();
+        AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
+        if (acc == null) return "ABORT ACCOUNTS_ENTRY_NOT_UNIQUE";
+        if (!activate(acc, true)) return "ABORT CLICK_FAILED accounts";
+        if (!waitText(target.name, 8000)) { dump("accounts-no-target"); return "ABORT TARGET_NOT_LISTED"; }
+        dump("accounts");
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        List<AccessibilityNodeInfo> rows = exact(target.name);
+        if (rows.size() != 1) return "ABORT ACCOUNT_ROW_NOT_UNIQUE " + rows.size();
+        if (!activate(rows.get(0), true)) return "ABORT CLICK_FAILED account";
+        if (!waitAnyText(L.get("remove"), 8000)) { dump("detail-no-remove"); return "ABORT REMOVE_NOT_SHOWN"; }
+        dump("account-detail");
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        AccessibilityNodeInfo rm = findUnique(L.get("remove"), false);
+        if (rm == null) return "ABORT REMOVE_NOT_UNIQUE";
+        String id1 = paneIdentity(rm, target, before);
+        if (!id1.isEmpty()) return "ABORT " + id1;
+        if (late()) return "ABORT DEADLINE";
+        if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
+        if (!waitAnyText(L.get("ok"), 8000)) { dump("confirm-no-ok"); return "ABORT CONFIRM_NOT_SHOWN"; }
+        dump("confirm");
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        String c1 = confirmIdentity(target, L);
+        if (!c1.isEmpty()) return "ABORT " + c1;
+        String f = finalCheck(target, before);
+        if (!f.isEmpty()) return f;
+        if (!onlyPackage(settingsPkg) || !resumedIs(settingsPkg)) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
+        String c2 = confirmIdentity(target, L);
+        if (!c2.isEmpty()) return "ABORT " + c2;
+        AccessibilityNodeInfo ok = findUnique(L.get("ok"), false);
+        if (ok == null) return "ABORT OK_NOT_UNIQUE";
+        if (!activate(ok, false)) return "ABORT CLICK_FAILED ok"; // click only on the destructive step, never a key
+        return verified(target, before, protect, 20000, "");
+    }
+
+    // ---------------------------------------------------------------- Google TV (Google's «Accounts & Sign In»)
+
+    private String gdrive(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, Map<String, List<String>> L) throws Exception {
+        openSettings();
+        if (!waitPackage(settingsPkg, 10000)) return "ABORT SETTINGS_NOT_SHOWN " + topPackage();
+        AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
+        if (acc == null) return "ABORT ACCOUNTS_ENTRY_NOT_UNIQUE";
+        if (!activate(acc, true)) return "ABORT CLICK_FAILED accounts";
+        // the account row: the ONLY row whose summary IS the e-mail (display name as title, e-mail as summary)
+        long u = SystemClock.uptimeMillis() + 8000;
+        List<AccessibilityNodeInfo> sums = byIdText(settingsPkg, "summary", target.name);
+        while (sums.isEmpty() && SystemClock.uptimeMillis() < u) { SystemClock.sleep(300); sums = byIdText(settingsPkg, "summary", target.name); }
+        dump("g-accounts");
+        if (sums.isEmpty()) return "ABORT TARGET_NOT_LISTED";
+        if (sums.size() != 1) return "ABORT G_ROW_NOT_UNIQUE " + sums.size();
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        AccessibilityNodeInfo row = clickableUp(sums.get(0));
+        if (row == null) return "ABORT G_ROW_NOT_CLICKABLE";
+        String display = "";
+        { List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(row, in); for (AccessibilityNodeInfo x : in) if (idIs(x, "title")) display = text(x); }
+        if (!display.isEmpty()) names.add(display);
+        if (!activate(row, true)) return "ABORT CLICK_FAILED account";
+        SystemClock.sleep(1500);
+        dump("g-account");
+        // the account's own pane (decor_subtitle = e-mail, decor_title = display name); scroll only its own list
+        AccessibilityNodeInfo rm = null; int rmCount = 0;
+        for (int sc = 0; ; sc++) {
+            List<AccessibilityNodeInfo> subs = new ArrayList<AccessibilityNodeInfo>();
+            for (AccessibilityNodeInfo s0 : byIdText(settingsPkg, "decor_subtitle", target.name)) {
+                if (display.isEmpty()) { subs.add(s0); continue; }
+                List<AccessibilityNodeInfo> pin = new ArrayList<AccessibilityNodeInfo>(); all(pane(s0), pin);
+                for (AccessibilityNodeInfo x : pin) if (idIs(x, "decor_title") && text(x).equals(display)) { subs.add(s0); break; }
+            }
+            if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size() + (sc > 0 ? " after scroll " + sc : "");
+            List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane(subs.get(0)), in);
+            rm = null; rmCount = 0; AccessibilityNodeInfo list = null; int lists = 0;
+            for (AccessibilityNodeInfo x : in) {
+                for (Inventory.Acct a : before) if (a != target && text(x).contains(a.name)) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
+                if (idIs(x, "title")) for (String g : pack.gRemove) if (text(x).equals(g)) { rm = x; rmCount++; }
+                if (idIs(x, "list") && x.isScrollable()) { list = x; lists++; }
+            }
+            if (rmCount != 0 || sc >= 8) break;
+            if (lists != 1) return "ABORT G_DETAIL_LIST_NOT_UNIQUE " + lists;
+            String sig = signature();
+            if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break;
+            waitChange(sig, 3000); SystemClock.sleep(600);
+        }
+        if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        if (late()) return "ABORT DEADLINE";
+        if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
+        SystemClock.sleep(1500);
+        dump("g-confirm");
+        if (Selectors.LAUNCHER.equals(topPackage())) return launcherConfirm(target, before, protect);
+        return "ABORT G_CONFIRM_FOREIGN_PACKAGE " + topPackage();
+    }
+
+    /**
+     * Google TV's launcher confirmation. Only the plain «Remove account?» of a SECOND account is ever pressed: the
+     * device's only/main account opens «Remove and reset device / Remove and go offline / Basic Mode» — whole-device
+     * changes, NEVER pressed (BLOCKED_LAST_ACCOUNT). Launcher package only, this account's e-mail shown, no other
+     * account, no deny-list wording anywhere, exactly ONE allowed button (id action_remove preferred); PMS + inventory
+     * re-checked right before the press.
+     */
+    private String launcherConfirm(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect) throws Exception {
+        boolean shown = false; List<AccessibilityNodeInfo> btn = new ArrayList<AccessibilityNodeInfo>(); AccessibilityNodeInfo byId = null; int ids = 0;
+        for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) {
+            String t = text(n);
+            if (t.equals(target.name)) shown = true;
+            String d = t + " " + (n.getContentDescription() == null ? "" : n.getContentDescription());
+            if (Selectors.deniedLauncher(d)) { dump("l-confirm-denied"); return "ABORT BLOCKED_LAST_ACCOUNT (the TV asks for reset / offline / Basic Mode — never pressed)"; }
+            for (Inventory.Acct a : before) if (a != target && t.contains(a.name)) { dump("l-confirm-other"); return "ABORT L_CONFIRM_SHOWS_ANOTHER_ACCOUNT"; }
+            for (String g : pack.lOk) if (t.equals(g)) { AccessibilityNodeInfo c = clickableUp(n); if (c != null && !btn.contains(c)) btn.add(c); }
+            if (idIs(n, "action_remove") && n.isClickable()) { byId = n; ids++; }
+        }
+        if (btn.size() > 1 && ids == 1 && btn.contains(byId)) { btn.clear(); btn.add(byId); }
+        if (!shown) { dump("l-confirm-noid"); return "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN"; }
+        if (btn.size() != 1) { dump("l-confirm-btn"); return "ABORT L_CONFIRM_BUTTON_NOT_UNIQUE " + btn.size(); }
+        String f = finalCheck(target, before);
+        if (!f.isEmpty()) return f;
+        if (!Selectors.LAUNCHER.equals(topPackage()) || !btn.get(0).refresh()) return "ABORT L_CONFIRM_GONE";
+        for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) if (Selectors.deniedLauncher(text(n))) return "ABORT BLOCKED_LAST_ACCOUNT (late)";
+        say("launcher confirm: «" + text(btn.get(0)) + "»");
+        if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED launcher confirm";
+        return verified(target, before, protect, 60000, " (second account)");
+    }
+
+    private String paneIdentity(AccessibilityNodeInfo rm, Inventory.Acct target, List<Inventory.Acct> inv) {
+        List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>();
+        all(pane(rm), in);
+        int titles = 0, titleIsName = 0;
+        for (AccessibilityNodeInfo x : in) {
+            if (idIs(x, "decor_title")) { titles++; if (text(x).equals(target.name)) titleIsName++; }
+            for (Inventory.Acct a : inv) if (a != target && text(x).equals(a.name)) return "DETAIL_SHOWS_ANOTHER_ACCOUNT";
+        }
+        if (titles != 1 || titleIsName != 1) return "DETAIL_IDENTITY_NOT_SHOWN";
+        return "";
+    }
+
+    private String confirmIdentity(Inventory.Acct target, Map<String, List<String>> L) {
+        int crumbs = 0, crumbIsName = 0, title = 0;
+        for (AccessibilityNodeInfo x : pkgNodes(settingsPkg)) {
+            if (Selectors.denied(text(x))) return "CONFIRM_DENYLIST";
+            if (idIs(x, "guidance_breadcrumb")) { crumbs++; if (text(x).equals(target.name)) crumbIsName++; }
+            if (idIs(x, "guidance_title") && L.get("confirmTitle").contains(text(x))) title++;
+        }
+        if (crumbs != 1 || crumbIsName != 1) return "CONFIRM_IDENTITY_NOT_SHOWN";
+        if (title != 1) return "CONFIRM_TITLE_MISMATCH";
+        return "";
+    }
+
+    // ---------------------------------------------------------------- labels from the Settings package's resources
+
+    private Map<String, List<String>> resolveLabels() throws Exception {
+        Map<String, List<String>> r = new LinkedHashMap<String, List<String>>();
+        Resources res = getContext().createPackageContext(settingsPkg, 0).getResources();
+        String[][] roles = {pack.resAccounts, pack.resRemove, pack.resConfirmTitle, pack.resOk};
+        String[] keys = {"accounts", "remove", "confirmTitle", "ok"};
+        for (int k = 0; k < keys.length; k++) {
+            List<String> v = new ArrayList<String>();
+            for (String n : roles[k]) {
+                boolean sys = n.startsWith("android:");
+                Resources rr = sys ? Resources.getSystem() : res;
+                int id = rr.getIdentifier(sys ? n.substring(8) : n, "string", sys ? "android" : settingsPkg);
+                if (id != 0) { String s = rr.getString(id); if (!v.contains(s)) v.add(s); }
+            }
+            say("label " + keys[k] + " = " + v);
+            r.put(keys[k], v);
+        }
+        return r;
+    }
+
+    // ---------------------------------------------------------------- UI helpers (selectors only, never coordinates)
+
+    private void openSettings() {
+        Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS).setPackage(settingsPkg)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        getContext().startActivity(i);
+    }
+
+    private static boolean idIs(AccessibilityNodeInfo n, String id) { String v = n.getViewIdResourceName(); return v != null && v.endsWith(":id/" + id); }
+
+    private static AccessibilityNodeInfo pane(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo c = n, last = n;
+        while (c != null) { if (idIs(c, "main_frame")) return c; last = c; c = c.getParent(); }
+        return last;
+    }
+
+    private List<AccessibilityNodeInfo> byIdText(String pkg, String id, String txt) {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : pkgNodes(pkg)) if (idIs(n, id) && text(n).equals(txt)) r.add(n);
+        return r;
+    }
+
+    private static AccessibilityNodeInfo clickableUp(AccessibilityNodeInfo n) { while (n != null && !n.isClickable()) n = n.getParent(); return n; }
+
+    private List<AccessibilityNodeInfo> roots() {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        try { for (AccessibilityWindowInfo w : ui.getWindows()) { AccessibilityNodeInfo n = w.getRoot(); if (n != null) r.add(n); } } catch (Exception ignored) {}
+        if (r.isEmpty()) { AccessibilityNodeInfo n = ui.getRootInActiveWindow(); if (n != null) r.add(n); }
+        return r;
+    }
+
+    private String topPackage() { AccessibilityNodeInfo n = ui.getRootInActiveWindow(); return n == null || n.getPackageName() == null ? "?" : n.getPackageName().toString(); }
+
+    private boolean onlyPackage(String pkg) {
+        try {
+            for (AccessibilityWindowInfo w : ui.getWindows()) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo n = w.getRoot();
+                if (n == null || n.getPackageName() == null || !pkg.contentEquals(n.getPackageName())) return false;
+            }
+            return true;
+        } catch (Exception e) { return false; }
+    }
+
+    private void all(AccessibilityNodeInfo n, List<AccessibilityNodeInfo> acc) {
+        if (n == null || acc.size() > 5000) return;
+        acc.add(n);
+        for (int i = 0; i < n.getChildCount(); i++) all(n.getChild(i), acc);
+    }
+
+    private List<AccessibilityNodeInfo> nodes() { List<AccessibilityNodeInfo> a = new ArrayList<AccessibilityNodeInfo>(); for (AccessibilityNodeInfo r : roots()) all(r, a); return a; }
+
+    private List<AccessibilityNodeInfo> pkgNodes(String pkg) {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : nodes()) if (n.getPackageName() != null && pkg.contentEquals(n.getPackageName())) r.add(n);
+        return r;
+    }
+
+    private static String text(AccessibilityNodeInfo n) { CharSequence t = n.getText(); return t == null ? "" : t.toString().trim(); }
+
+    private List<AccessibilityNodeInfo> exact(String s) {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : pkgNodes(settingsPkg)) if (text(n).equals(s)) r.add(n);
+        return r;
+    }
+
+    private AccessibilityNodeInfo findUnique(List<String> labels, boolean scroll) {
+        for (int i = 0; i < 12; i++) {
+            List<AccessibilityNodeInfo> hit = new ArrayList<AccessibilityNodeInfo>();
+            for (String l : labels) hit.addAll(exact(l));
+            if (hit.size() == 1) return hit.get(0);
+            if (hit.size() > 1) { say("ambiguous label: " + hit.size() + " matches"); return null; }
+            if (!scroll || !scrollForward()) return null;
+            SystemClock.sleep(600);
+        }
+        return null;
+    }
+
+    private boolean scrollForward() {
+        for (AccessibilityNodeInfo n : pkgNodes(settingsPkg)) if (n.isScrollable() && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true;
+        return false;
+    }
+
+    /** Focus the row and VERIFY the focus, then click. The OK-key fallback only when the click was refused, never on destructive steps. */
+    private boolean activate(AccessibilityNodeInfo n, boolean keyFallback) {
+        AccessibilityNodeInfo f = n;
+        while (f != null && !f.isFocusable()) f = f.getParent();
+        AccessibilityNodeInfo c = clickableUp(n);
+        if (f != null) {
+            f.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            SystemClock.sleep(500);
+            if (!f.refresh() || !f.isFocused()) { say("focus did not move to the row"); return false; }
+            SystemClock.sleep(500);
+        }
+        String sig = signature();
+        if (c != null) {
+            if (!c.refresh()) return false;
+            if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return waitChange(sig, 6000);
+        }
+        if (!keyFallback || f == null || !f.refresh() || !f.isFocused()) return false;
+        long t = SystemClock.uptimeMillis();
+        ui.injectInputEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0), true);
+        ui.injectInputEvent(new KeyEvent(t, t + 50, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0), true);
+        return waitChange(sig, 6000);
+    }
+
+    private String signature() { StringBuilder b = new StringBuilder(); for (AccessibilityNodeInfo n : nodes()) b.append(text(n)).append('|'); return b.toString(); }
+    private boolean waitChange(String sig, long ms) { long u = SystemClock.uptimeMillis() + ms; while (SystemClock.uptimeMillis() < u) { SystemClock.sleep(250); if (!signature().equals(sig)) { SystemClock.sleep(700); return true; } } return false; }
+    private boolean waitPackage(String p, long ms) { long u = SystemClock.uptimeMillis() + ms; while (SystemClock.uptimeMillis() < u) { if (p.equals(topPackage())) { SystemClock.sleep(800); return true; } SystemClock.sleep(250); } return false; }
+    private boolean waitText(String s, long ms) { long u = SystemClock.uptimeMillis() + ms; while (SystemClock.uptimeMillis() < u) { if (!exact(s).isEmpty()) return true; SystemClock.sleep(250); } return false; }
+    private boolean waitAnyText(List<String> s, long ms) { long u = SystemClock.uptimeMillis() + ms; while (SystemClock.uptimeMillis() < u) { for (String x : s) if (!exact(x).isEmpty()) return true; SystemClock.sleep(250); } return false; }
+
+    private boolean resumedIs(String pkg) {
+        try {
+            for (String l : shell("dumpsys activity activities").split("\n"))
+                if (l.contains("topResumedActivity=") || l.contains("mResumedActivity:")) return l.contains(" " + pkg + "/");
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private void home() {
+        if (ui == null) return;
+        try { ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME); } catch (Exception ignored) {}
+    }
+
+    private void dump(String name) {
+        StringBuilder b = new StringBuilder("== screen " + (++step) + " " + name + " top=" + topPackage() + "\n");
+        for (AccessibilityNodeInfo r : roots()) dumpNode(r, 1, b);
+        String s = redact(b.toString());
+        if (log.length() + s.length() < 200000) log.append(s);
+    }
+
+    private void dumpNode(AccessibilityNodeInfo n, int d, StringBuilder b) {
+        if (n == null || d > 30) return;
+        for (int i = 0; i < d; i++) b.append("  ");
+        String cls = n.getClassName() == null ? "" : n.getClassName().toString();
+        b.append(cls.substring(cls.lastIndexOf('.') + 1)).append(" pkg=").append(n.getPackageName());
+        if (n.getViewIdResourceName() != null) b.append(" id=").append(n.getViewIdResourceName());
+        if (!text(n).isEmpty()) b.append(" text=«").append(text(n)).append('»');
+        if (n.isClickable()) b.append(" clickable");
+        if (n.isFocused()) b.append(" FOCUSED");
+        b.append('\n');
+        for (int i = 0; i < n.getChildCount(); i++) dumpNode(n.getChild(i), d + 1, b);
+    }
+
+    // ---------------------------------------------------------------- small utilities
+
+    private String shell(String cmd) throws Exception {
+        UiAutomation u = ui != null ? ui : getUiAutomation();
+        ParcelFileDescriptor pfd = u.executeShellCommand(cmd);
+        InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+        StringBuilder b = new StringBuilder();
+        byte[] buf = new byte[8192];
+        int k;
+        while ((k = in.read(buf)) > 0) b.append(new String(buf, 0, k, "UTF-8"));
+        in.close();
+        return b.toString();
+    }
+
+    private boolean isDisabled(String pkg) throws Exception {
+        for (String l : shell("pm list packages -d --user 0").split("\n")) if (l.trim().equals("package:" + pkg)) return true;
+        return false;
+    }
+
+    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+
+    private String redact(String s) {
+        if (s == null) return "";
+        for (String n : names) if (n.length() > 0) s = s.replace(n, "acct#" + Inventory.sha(n).substring(0, 8));
+        Matcher m = EMAIL.matcher(s); StringBuffer b = new StringBuffer();
+        while (m.find()) m.appendReplacement(b, "email#" + Inventory.sha(m.group()).substring(0, 8));
+        m.appendTail(b);
+        return b.toString();
+    }
+}

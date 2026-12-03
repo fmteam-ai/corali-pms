@@ -106,6 +106,9 @@ public final class SelfAdbProbe {
         Pattern.compile("shell:am switch-user 0"),
         // 1.28: Ambient Mode (Google Photos screensaver) — read only, compared with the baseline
         Pattern.compile("shell:settings get secure (?:screensaver_components|screensaver_enabled)"),
+        // v207 development (account cleanup, gated by the room's switch, OFF by default): the cleanup component, only
+        // with a fresh 128-bit nonce of a live run (the component does nothing without that run's plan).
+        AccountCleanup.INSTRUMENT,
     };
     /**
      * 1.21 (v206): the protected list — the SAME as the PMS (scripts/tv-privacy-core.mjs PROTECTED_PREFIXES /
@@ -335,7 +338,8 @@ public final class SelfAdbProbe {
             }
             // a streamed install can take a while (Android verifies and installs after the last byte; Play Protect may
             // check an ADB install): up to 5 minutes; after that the caller waits for a restart instead of failing
-            deadline = System.currentTimeMillis() + (streamed ? 300000 : 10000);
+            // v207: one account's cleanup run (UI + confirmation + verification) is bounded by the run's own deadline
+            deadline = System.currentTimeMillis() + (streamed ? 300000 : AccountCleanup.INSTRUMENT.matcher(command).matches() ? AccountCleanup.RUN_MS + 30000 : 10000);
             while (true) {
                 Msg m = read(in, deadline, socket);
                 if (m == null) return new Result(Status.TIMEOUT, trusted, none, sentAll ? NO_ANSWER_AFTER_STREAM + "timeout " + new String(output.toByteArray(), StandardCharsets.UTF_8) : "Η εντολή δεν ολοκληρώθηκε εγκαίρως");

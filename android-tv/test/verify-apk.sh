@@ -20,7 +20,7 @@ grep -q "targetSdkVersion:'30'" <<<"$badging" && ok "targetSdk 30 (Android 11)" 
 grep -q "leanback-launchable-activity" <<<"$badging" && ok "Android TV launcher entry (leanback)" || bad "no leanback launcher"
 
 perms="$("$BT/aapt2" dump permissions "$APK" 2>&1 | sed -n "s/.*permission: \(name='\)\{0,1\}\([A-Za-z0-9_.]*\).*/\2/p" | grep -v '^$' | sort -u)"
-allowed="android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.BLUETOOTH android.permission.CHANGE_WIFI_STATE android.permission.FOREGROUND_SERVICE android.permission.INTERNET android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.SYSTEM_ALERT_WINDOW android.permission.WAKE_LOCK"
+allowed="android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.BLUETOOTH android.permission.CHANGE_WIFI_STATE android.permission.FOREGROUND_SERVICE android.permission.INTERNET android.permission.RECEIVE_BOOT_COMPLETED android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS android.permission.SYSTEM_ALERT_WINDOW android.permission.WAKE_LOCK gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP"
 echo "permissions: $(echo $perms)"
 grep -q "android.permission.INTERNET" <<<"$perms" || bad "permission list could not be read"
 extra=""; for p in $perms; do [[ " $allowed " == *" $p "* ]] || extra="$extra $p"; done
@@ -28,6 +28,13 @@ extra=""; for p in $perms; do [[ " $allowed " == *" $p "* ]] || extra="$extra $p
 
 xml="$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" 2>&1)"
 grep -q "debuggable" <<<"$xml" && bad "android:debuggable present" || ok "not debuggable"
+# v207 development: the account-cleanup provider — signature permission only, and no test-only receiver in this APK
+perm_block="$(awk '/E: permission/{f=1} f&&/E: (uses-permission|application|queries)/{f=0} f' <<<"$xml")"
+pl="$(grep 'protectionLevel' <<<"$perm_block" | head -1 | sed 's/.*=//; s/^(type [^)]*)//')"
+grep -q 'ACCOUNT_CLEANUP' <<<"$perm_block" && [[ "$pl" =~ ^(2|0x0*2)$ ]] && ok "ACCOUNT_CLEANUP is a signature permission (same key only)" || bad "ACCOUNT_CLEANUP permission not signature-level"
+prov="$(awk '/E: provider/{f=1;print;next} f&&/E: (activity|service|receiver|provider)/{f=0} f' <<<"$xml")"
+grep -q 'gr.hotelcorali.tv.cleanup' <<<"$prov" && grep -q 'permission.*gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP' <<<"$prov" && ok "CleanupProvider requires ACCOUNT_CLEANUP" || bad "CleanupProvider not protected"
+grep -q 'TestRunReceiver' <<<"$xml" && bad "test-only receiver inside this APK" || ok "no test-only component"
 grep -q "testOnly" <<<"$xml" && bad "android:testOnly present" || ok "no testOnly flag"
 grep -A0 "allowBackup" <<<"$xml" | grep -q "=false\|=0x0\|(type 0x12)0x0" && ok "allowBackup=false" || bad "allowBackup not false"
 grep -A0 "usesCleartextTraffic" <<<"$xml" | grep -q "=false\|=0x0\|(type 0x12)0x0" && ok "usesCleartextTraffic=false (HTTPS only)" || bad "cleartext not disabled"

@@ -57,7 +57,11 @@ final class Prefs {
     void setLastUrgent(long id) { p.edit().putLong("last_urgent", id).apply(); }
     /** 1.13: the TV's guest-free reference state (JSON: at, packages, accounts (hashes), users, bluetooth (hashes)). */
     String privacyBaseline() { return p.getString("privacy_baseline", ""); }
-    void setPrivacyBaseline(String json) { p.edit().putString("privacy_baseline", json).commit(); }
+    void setPrivacyBaseline(String json) { p.edit().putString("privacy_baseline", json).remove("account_ui_revoked").commit(); }
+    /** v207: the firmware fingerprint on which the account-cleanup screens were NOT as pinned (capability revoked there
+     *  until staff save the baseline again); "" = not revoked. */
+    String accountUiRevoked() { return p.getString("account_ui_revoked", ""); }
+    void setAccountUiRevoked(String fp) { p.edit().putString("account_ui_revoked", fp).commit(); }
     /** 1.13: when the welcome screen last went back to the room's home page (proof for the check-out clearing). */
     long homeAt() { return p.getLong("home_at", 0); }
     void setHomeAt(long t) { p.edit().putLong("home_at", t).commit(); }

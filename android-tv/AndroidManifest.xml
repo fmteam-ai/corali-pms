@@ -9,6 +9,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- v207 development: only an app signed with the SAME key (the account-cleanup component) may call CleanupProvider -->
+    <permission android:name="gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP" android:protectionLevel="signature" />
+
     <!-- Android 11+: see the launchable apps (Netflix, YouTube, ...) so the Apps tab can open them. -->
     <queries>
         <!-- Read-only capability report: is the factory (Hotel Mode) app installed? -->
@@ -20,6 +23,8 @@
         <package android:name="com.google.android.apps.tv.launcherx" />
         <!-- 1.18: the Play Store, locked with the Settings so that guests cannot install apps. -->
         <package android:name="com.android.vending" />
+        <!-- v207 development: the account-cleanup component (installed? same signing key?) — see CleanupProvider -->
+        <package android:name="gr.hotelcorali.tv.accountcleanup" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -60,6 +65,14 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+        <!-- v207 development: the account-cleanup component's plan / per-step PMS authorization (signature permission,
+             caller package + signature checked again on every call; refuses everything without a live run) -->
+        <provider
+            android:name=".CleanupProvider"
+            android:authorities="gr.hotelcorali.tv.cleanup"
+            android:exported="true"
+            android:permission="gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP" />
 
         <activity
             android:name=".MainActivity"

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Corali TV account cleanup (v207, development — NOT approved for any hotel TV yet).
+     The Google TV / Android TV Settings «Remove account» flow, driven at check-out by a shell-started instrumentation
+     (UiAutomation: no root, no Device Owner, no accessibility service, no coordinates).
+     No activity, service, receiver or provider: nothing a guest (or another app) can open. It runs only as
+       am instrument -w -e nonce <32 hex> gr.hotelcorali.tv.accountcleanup/.AccountUiCleanup
+     started by Corali TV through its own allow-listed ADB, and it does nothing without a live run of Corali TV (plan and
+     every authorization come from Corali TV's provider, protected by a SIGNATURE permission: same signing key only). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="gr.hotelcorali.tv.accountcleanup"
+    android:versionCode="1"
+    android:versionName="0.1-dev">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
+    <uses-permission android:name="gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <queries>
+        <package android:name="gr.hotelcorali.tv" />
+        <package android:name="com.android.tv.settings" />
+        <package android:name="com.google.android.apps.tv.launcherx" />
+    </queries>
+    <application android:label="Corali TV account cleanup" android:allowBackup="false" />
+    <instrumentation android:name=".AccountUiCleanup" android:targetPackage="gr.hotelcorali.tv.accountcleanup"
+        android:label="Corali TV account cleanup" />
+</manifest>

@@ -162,48 +162,58 @@ final class PrivacyAgent {
             BootLog.add(c, "privacy job " + id + ": not authorized (" + (auth == null ? "no answer" : auth.optString("error")) + ") — nothing done");
             return;
         }
-        List<String> installed = PrivacyParse.packages(all.detail);
 
-        // 1. Streaming apps: clear their local data (sign-in, history, profiles in the app). Not a provider-side sign-out.
-        JSONArray results = new JSONArray();
-        for (String p : APPS) {
-            String status;
-            if (!installed.contains(p)) status = "NOT_INSTALLED";
-            else status = PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED";
-            results.put(new JSONObject().put("package", p).put("status", status));
+        // Order (v207 owner directive): CHECKOUT → ACCOUNT INVENTORY → GOOGLE ACCOUNT REMOVAL → PROFILE REMOVAL → APP
+        // CLEANUP → FINAL VERIFICATION → SETTINGS RELOCK (the account step restores the lock itself, verified; the final
+        // verification compares the lock with the baseline).
+        // 1. Guest Google accounts in user 0: removed ONE at a time through the official Settings flow ONLY when the
+        //    room's «remove guest Google accounts» switch is on (OFF by default), the cleanup component is installed and
+        //    signed with this app's key, this firmware is the baseline's and has a pinned selector pack, and the PMS says
+        //    yes again right before every destructive confirmation (AccountCleanup / CleanupProvider). Otherwise counted.
+        final File accDir = dir;
+        final long jid = id;
+        final String lse = lease, iidF = iid;
+        final long bindF = binding;
+        final Context ctx = c;
+        String fwGuard = !base.has("fp") ? "BASELINE_FIRMWARE_UNKNOWN"
+                : !android.os.Build.FINGERPRINT.equals(base.optString("fp")) || base.optInt("sdk", -1) != android.os.Build.VERSION.SDK_INT ? "FIRMWARE_CHANGED" : "";
+        AccountCleanup.Result ar;
+        try {
+            ar = AccountCleanup.run(new LockWatch.Shell() {
+                @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(accDir, command); }
+            }, strings(base.optJSONArray("accounts")), task.optBoolean("removeAccounts", false), fwGuard,
+                    android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()), new AccountCleanup.Host() {
+                @Override public AccountCleanup.Auth authorize(String step) {
+                    try {
+                        JSONObject a = send(ctx, new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF).put("step", step), "authorize");
+                        return a == null ? null : new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""));
+                    } catch (Exception e) { return null; }
+                }
+                @Override public boolean componentOk() {
+                    try {
+                        android.content.pm.PackageManager pm = ctx.getPackageManager();
+                        pm.getPackageInfo(AccountCleanup.PKG, 0);
+                        return pm.checkSignatures(ctx.getPackageName(), AccountCleanup.PKG) == android.content.pm.PackageManager.SIGNATURE_MATCH;
+                    } catch (Exception e) { return false; }
+                }
+                @Override public void begin(AccountCleanup.Run r) { }
+                @Override public void end(AccountCleanup.Run r) { }
+                @Override public void window(boolean open, long ms) { AccountCleanup.setWindow(open ? android.os.SystemClock.elapsedRealtime() + ms : 0); }
+                @Override public void revoke(String why) { new Prefs(ctx).setAccountUiRevoked(android.os.Build.FINGERPRINT); BootLog.add(ctx, "account cleanup: capability revoked on this firmware (" + why + ")"); }
+            }, new AccountCleanup.Clock() { @Override public long elapsed() { return android.os.SystemClock.elapsedRealtime(); } }, new java.security.SecureRandom());
+        } catch (RuntimeException e) {
+            ar = new AccountCleanup.Result();
+            ar.status = "ERROR";
+            ar.error = e.getClass().getSimpleName();
+            AccountCleanup.setWindow(0);
         }
-        report.put("results", results);
-
-        // 2. Apps the guest installed (not in the baseline, never protected): clear their data; approved removals.
-        SelfAdbProbe.Result thirdRead = SelfAdbProbe.shell(dir, "shell:pm list packages -3");
-        report.put("guestAppsRead", thirdRead.status == SelfAdbProbe.Status.PASS);
-        List<String> third = PrivacyParse.packages(thirdRead.status == SelfAdbProbe.Status.PASS ? thirdRead.detail : "");
-        List<String> guest = new ArrayList<String>();
-        // A guest-installed app with a protected-prefix name (e.g. com.google.* / com.xiaomi.* from the store) is never
-        // cleared automatically, but it is COUNTED: it may hold the guest's sign-in, so the room waits for staff.
-        int protectedGuest = 0;
-        for (String p : PrivacyParse.minus(third, strings(base.optJSONArray("packages")))) {
-            if (APPS.contains(p)) continue;
-            if (SelfAdbProbe.protectedPackage(p)) protectedGuest++; else guest.add(p);
-        }
-        JSONArray guestApps = new JSONArray();
-        for (String p : guest) guestApps.put(new JSONObject().put("package", p).put("status", PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED"));
-        report.put("guestApps", guestApps);
-        JSONArray un = new JSONArray(), todo = task.optJSONArray("uninstall");
-        for (int i = 0; todo != null && i < todo.length(); i++) {
-            JSONObject t = todo.getJSONObject(i);
-            String p = t.optString("package");
-            String status = !third.contains(p) ? "NOT_INSTALLED" : !guest.contains(p) ? "BLOCKED_PROTECTED"
-                    : PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p)) ? "REMOVED" : "FAILED";
-            un.put(new JSONObject().put("id", t.optLong("id")).put("status", status));
-        }
-        report.put("uninstall", un);
-
-        // 3. Temporary files of all apps.
-        SelfAdbProbe.Result cache = SelfAdbProbe.shell(dir, "shell:pm trim-caches 999G");
-        report.put("cache", cache.status == SelfAdbProbe.Status.PASS && !cache.detail.contains("Error") && !cache.detail.contains("Exception"));
-
-        // 4. Guest profiles (Android users not in the baseline). 1.28: REMOVED only when the PMS's task says so (the
+        BootLog.add(c, "privacy job " + id + ": accounts " + ar);
+        if (ar.stop) { BootLog.add(c, "privacy job " + id + ": account step not authorized (" + ar.error + ") — stopped"); return; }
+        report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock);
+        report.put("accountUi", android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()) ? "REVOKED" : "AVAILABLE");
+        if (!ar.error.isEmpty()) report.put("accountError", ar.error.length() > 160 ? ar.error.substring(0, 160) : ar.error);
+        report.put("accountSteps", new JSONArray(ar.steps));
+        // 2. Guest profiles (Android users not in the baseline). 1.28: REMOVED only when the PMS's task says so (the
         //    room's «remove guest profiles» switch, off by default) and only the ones classified as the guest's
         //    (ProfileCleaner) — then counted again from a fresh list. Otherwise counted only (as 1.21–1.27).
         List<Integer> baseUsers = ints(base.optJSONArray("users"));
@@ -245,7 +255,48 @@ final class PrivacyAgent {
         report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profilesKept", pr.kept).put("profileRemoval", pr.status);
         if (!pr.error.isEmpty()) report.put("profileError", pr.error);
 
-        // 5. Google accounts: guest ones counted (never named), the hotel's must all still be there.
+        List<String> installed = PrivacyParse.packages(all.detail);
+
+        // 3a. Streaming apps: clear their local data (sign-in, history, profiles in the app). Not a provider-side sign-out.
+        JSONArray results = new JSONArray();
+        for (String p : APPS) {
+            String status;
+            if (!installed.contains(p)) status = "NOT_INSTALLED";
+            else status = PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED";
+            results.put(new JSONObject().put("package", p).put("status", status));
+        }
+        report.put("results", results);
+
+        // 3b. Apps the guest installed (not in the baseline, never protected): clear their data; approved removals.
+        SelfAdbProbe.Result thirdRead = SelfAdbProbe.shell(dir, "shell:pm list packages -3");
+        report.put("guestAppsRead", thirdRead.status == SelfAdbProbe.Status.PASS);
+        List<String> third = PrivacyParse.packages(thirdRead.status == SelfAdbProbe.Status.PASS ? thirdRead.detail : "");
+        List<String> guest = new ArrayList<String>();
+        // A guest-installed app with a protected-prefix name (e.g. com.google.* / com.xiaomi.* from the store) is never
+        // cleared automatically, but it is COUNTED: it may hold the guest's sign-in, so the room waits for staff.
+        int protectedGuest = 0;
+        for (String p : PrivacyParse.minus(third, strings(base.optJSONArray("packages")))) {
+            if (APPS.contains(p)) continue;
+            if (SelfAdbProbe.protectedPackage(p)) protectedGuest++; else guest.add(p);
+        }
+        JSONArray guestApps = new JSONArray();
+        for (String p : guest) guestApps.put(new JSONObject().put("package", p).put("status", PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED"));
+        report.put("guestApps", guestApps);
+        JSONArray un = new JSONArray(), todo = task.optJSONArray("uninstall");
+        for (int i = 0; todo != null && i < todo.length(); i++) {
+            JSONObject t = todo.getJSONObject(i);
+            String p = t.optString("package");
+            String status = !third.contains(p) ? "NOT_INSTALLED" : !guest.contains(p) ? "BLOCKED_PROTECTED"
+                    : PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p)) ? "REMOVED" : "FAILED";
+            un.put(new JSONObject().put("id", t.optLong("id")).put("status", status));
+        }
+        report.put("uninstall", un);
+
+        // 3c. Temporary files of all apps.
+        SelfAdbProbe.Result cache = SelfAdbProbe.shell(dir, "shell:pm trim-caches 999G");
+        report.put("cache", cache.status == SelfAdbProbe.Status.PASS && !cache.detail.contains("Error") && !cache.detail.contains("Exception"));
+
+        // 4. FINAL VERIFICATION. Google accounts (all users, fresh read): guest ones counted (never named), the hotel's must all still be there.
         SelfAdbProbe.Result acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
         List<String> hashes = acc.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(acc.detail) : null;
         List<String> hotel = strings(base.optJSONArray("accounts"));
@@ -253,17 +304,20 @@ final class PrivacyAgent {
         if (hashes != null) {
             int guestAccounts = PrivacyParse.minus(hashes, hotel).size();
             report.put("accounts", guestAccounts);
-            // 1.28: no mechanism removes another app's (Google's) account without Device Owner, which the owner's
-            // directive excludes — reported as such, never as «removed» or «clean».
-            report.put("accountRemoval", guestAccounts > 0 ? "UNSUPPORTED" : "NONE");
+            // 1.28: without the cleanup (switch off / not available) a guest account is UNSUPPORTED — never «removed».
+            // v207: the account step's own status; «REMOVED_VERIFIED» only when that step verified it AND this fresh read
+            // (all users) still finds no guest account.
+            String st = guestAccounts == 0 ? ("REMOVED_VERIFIED".equals(ar.status) || "PARTIAL".equals(ar.status) ? "REMOVED_VERIFIED" : "NONE")
+                    : "NONE".equals(ar.status) || "REMOVED_VERIFIED".equals(ar.status) ? "UNSUPPORTED" : ar.status;
+            report.put("accountRemoval", st);
             prot.put("hotelAccount", PrivacyParse.minus(hotel, hashes).isEmpty() ? "PRESENT" : "MISSING").put("hotelAccounts", hotel.size());
         } else prot.put("hotelAccount", "UNKNOWN");
 
-        // 6. Guest Bluetooth pairings (counted; the remote is in the baseline). Not readable → left out = unknown.
+        // 5. Guest Bluetooth pairings (counted; the remote is in the baseline). Not readable → left out = unknown.
         List<String> bt = bonded();
         if (bt != null) report.put("bluetooth", PrivacyParse.minus(bt, strings(base.optJSONArray("bluetooth"))).size());
 
-        // 7. Protected settings unchanged since the baseline: network, settings lock, hotel / system apps.
+        // 6. Protected settings unchanged since the baseline: network, settings lock, hotel / system apps.
         String net = network(c), lock = lockState(c);
         prot.put("network", net == null || !base.has("network") ? "UNKNOWN" : net.equals(base.optString("network")) ? "SAME" : "CHANGED");
         // The lock: the raw states now and at the baseline — the PMS compares the derived state (LOCKED / PARTIAL /
@@ -285,7 +339,7 @@ final class PrivacyAgent {
         prot.put("ambient", amb == null || !base.has("ambient") ? "UNKNOWN" : amb.equals(base.optString("ambient")) ? "SAME" : "CHANGED");
         report.put("protected", prot);
 
-        // 8. Back to the room's welcome home page (its set-up and settings unchanged).
+        // 7. Back to the room's welcome home page (its set-up and settings unchanged).
         report.put("welcome", home(c, dir));
 
         BootLog.add(c, "privacy job " + id + ": done, reporting");

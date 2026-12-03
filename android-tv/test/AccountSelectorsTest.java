@@ -1,0 +1,55 @@
+package gr.hotelcorali.tv.accountcleanup;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * v207 account cleanup component — pure parts on the JVM: selector packs (firmware + SDK + language + Settings kind),
+ * the deny lists, the UI-mismatch codes, and the strict inventory / removal verification.
+ */
+public class AccountSelectorsTest {
+  static int n = 0;
+  static void check(boolean ok, String what) { n++; if (!ok) { System.out.println("FAIL " + what); System.exit(1); } System.out.println("ok   " + what); }
+
+  public static void main(String[] a) {
+    String ATV = "google/sdk_google_atv_x86/emulator_x86_arm:14/UTT1.240131.001.F1/11825476:user/dev-keys";
+    String GTV = "google/sdk_google_atv_amati_x86/emulator_x86_arm:14/UTT1.240131.001.F1/11825476:user/dev-keys";
+    String XIAOMI = "Xiaomi/mitv_garnet/garnet:12/STT1.211025.001.Z5/1234:user/release-keys";
+    check(Selectors.select(ATV, 34, "en", false, false).id.equals("atv-api34-en"), "Android TV API 34, English → its pack");
+    check(Selectors.select(GTV, 34, "en", true, true).id.equals("gtv-api34-en"), "Google TV API 34, English → its pack");
+    check(Selectors.select(GTV, 34, "el", true, true) == null, "Google TV in GREEK → no pack (words pinned in English only) → UNSUPPORTED_UI");
+    check(Selectors.select(XIAOMI, 31, "en", true, true) == null && Selectors.select(XIAOMI, 31, "el", true, true) == null, "Xiaomi 113 firmware → no pack (needs a read-only exploration first)");
+    check(Selectors.select(GTV, 33, "en", true, true) == null, "another SDK → no pack");
+    check(Selectors.select(GTV, 34, "en", false, true) == null && Selectors.select(GTV, 34, "en", true, false) == null, "Google TV fingerprint but not the two-panel Settings / no launcher → no pack");
+    check(Selectors.select(ATV, 34, "en", true, true) == null, "Android TV fingerprint with Google TV screens → no pack");
+    check(Selectors.select("x" + GTV, 34, "en", true, true) == null && Selectors.select(null, 34, "en", true, true) == null, "prefix only at the start; null → no pack");
+
+    for (String s : new String[]{"Remove and reset device", "Remove and go offline", "Remove account & switch to Basic Mode", "This will erase all data", "Factory data reset", "WIPE"})
+      check(Selectors.denied(s) && Selectors.deniedLauncher(s), "whole-device wording refused: " + s);
+    check(!Selectors.deniedLauncher("This will remove your account and delete this account's related data from this device") && !Selectors.deniedLauncher("Remove account?"), "a second account's plain «Remove account?» is not refused");
+    check(Selectors.denied("Delete all data"), "Settings screens: «delete all» refused");
+
+    for (String c : new String[]{"ABORT UNSUPPORTED_UI no selector pack", "ABORT G_REMOVE_NOT_UNIQUE 2", "ABORT TARGET_NOT_LISTED", "ABORT LABEL_UNRESOLVED accounts", "ABORT FOREIGN_WINDOW x", "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN", "ABORT CONFIRM_TITLE_MISMATCH"})
+      check(Selectors.uiMismatch(c), "UI mismatch (capability revoked): " + c);
+    for (String c : new String[]{"ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM"})
+      check(!Selectors.uiMismatch(c), "not a UI mismatch: " + c);
+
+    String d = "User UserInfo{0:Owner:c13} running:\n  Accounts: 3\n    Account {name=h@corali.example, type=com.google}\n    Account {name=g1@x.example, type=com.google}\n    Account {name=g2@x.example, type=com.google}\n\nUser UserInfo{10:p:1010} running:\n  Accounts: 1\n    Account {name=k@x, type=com.google}\n";
+    List<Inventory.Acct> inv = Inventory.parse(d);
+    check(inv.size() == 3 && inv.get(0).hash.equals(Inventory.sha("h@corali.example|com.google")), "inventory: user 0 only, hash = sha256(name|type) as the baseline");
+    for (String bad : new String[]{"nothing", "User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=a, type=t}\n",
+        "User UserInfo{0:Owner:c13} running:\n  Accounts: 1\n    Account {name=a}, type=x, type=t}\n", "User UserInfo{0:Owner:c13} running:\n  Accounts: 2\n    Account {name=a, type=t}\n    Account {name=a, type=t}\n"}) {
+      boolean threw = false; try { Inventory.parse(bad); } catch (IllegalStateException e) { threw = true; }
+      check(threw, "inventory refused: " + bad.replace("\n", "\\n").substring(0, Math.min(60, bad.length())));
+    }
+    Set<String> protect = new HashSet<String>(Arrays.asList(inv.get(0).hash));
+    List<Inventory.Acct> after = Inventory.parse(d.replace("  Accounts: 3", "  Accounts: 2").replace("    Account {name=g1@x.example, type=com.google}\n", ""));
+    check(Inventory.verifyRemoval(inv, after, inv.get(1), protect).isEmpty(), "removal verified: target gone, the rest intact");
+    check(Inventory.verifyRemoval(inv, inv, inv.get(1), protect).equals("TARGET_STILL_PRESENT"), "target still there → not verified");
+    List<Inventory.Acct> lostHotel = Inventory.parse(d.replace("  Accounts: 3", "  Accounts: 1").replace("    Account {name=g1@x.example, type=com.google}\n", "").replace("    Account {name=h@corali.example, type=com.google}\n", ""));
+    check(Inventory.verifyRemoval(inv, lostHotel, inv.get(1), protect).equals("PROTECTED_LOST"), "the hotel account gone too → PROTECTED_LOST");
+    System.out.println("AccountSelectorsTest: PASS (" + n + " checks)");
+  }
+}
