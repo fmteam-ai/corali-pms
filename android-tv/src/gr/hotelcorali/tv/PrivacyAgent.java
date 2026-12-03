@@ -230,9 +230,16 @@ final class PrivacyAgent {
         // can change user types, flags or the dumpsys format before the PMS hears of it)
         String guard = !base.has("fp") ? "BASELINE_FIRMWARE_UNKNOWN"
                 : !android.os.Build.FINGERPRINT.equals(base.optString("fp")) || base.optInt("sdk", -1) != android.os.Build.VERSION.SDK_INT ? "FIRMWARE_CHANGED" : "";
-        ProfileCleaner.Result pr = ProfileCleaner.run(new LockWatch.Shell() {
-            @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(adbDir, command); }
-        }, baseUsers, mayRemove, stayMs, checkoutAgoMs, guard, 500);
+        ProfileCleaner.Result pr;
+        try {
+            pr = ProfileCleaner.run(new LockWatch.Shell() {
+                @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(adbDir, command); }
+            }, baseUsers, mayRemove, stayMs, checkoutAgoMs, guard, 500);
+        } catch (RuntimeException e) { // red team: never let unexpected output stop the rest of the check-out run
+            pr = new ProfileCleaner.Result();
+            pr.status = "UNREADABLE";
+            pr.error = "PARSE_ERROR";
+        }
         BootLog.add(c, "privacy job " + id + ": guest profiles " + pr);
         if (pr.remaining >= 0 && !"UNREADABLE".equals(pr.status)) report.put("profiles", pr.remaining);
         report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profilesKept", pr.kept).put("profileRemoval", pr.status);

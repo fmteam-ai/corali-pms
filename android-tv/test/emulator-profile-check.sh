@@ -48,6 +48,8 @@ BASE0="$(users | tr ' ' ',' | sed 's/,$//')"   # the emulator's own users = this
 F="$(create corali-full-test | idof)"
 if [[ -n "$F" ]]; then
   n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready
+  # a transient adb read error right after boot is a safe refusal (UNREADABLE, nothing touched): reported, then read once more
+  if [[ "$n1" == *"PROFILES UNREADABLE"*"LIST_PROTOCOL_ERROR"* ]] && has "$F"; then info "N1 first read: transient adb error, refused safely (user $F untouched) · read again"; n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready; fi
   [[ "$n1" == *"PROFILES NONE detected=0"* ]] && has "$F" && ok "N1 full secondary user $F (0x400) created in the stay: not a Google TV profile → never a candidate, untouched" || bad "N1: $n1 / users $(users)"
   ready; rmuser "$F" && info "N1 test user $F removed by the test harness" || bad "N1 cleanup: test user $F still there"
 else

@@ -104,21 +104,21 @@ public class ParseTest {
       tv.put(11, new String[]{"Guest", "1010", TVP, "0", "+2h5m ago"}); cur[0] = 11; } };
     List<Integer> base113 = Arrays.asList(0, 10);
     reset.run();
-    ProfileCleaner.Result pk = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pk = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("DONE".equals(pk.status) && pk.removed == 1 && pk.remaining == 0 && pk.switchedToOwner && tv.containsKey(0) && tv.containsKey(10) && !tv.containsKey(11)
         && sent.contains("shell:pm remove-user 11") && !sent.contains("shell:pm remove-user 10") && !sent.contains("shell:pm remove-user 0"),
         "PASS: disposable Google TV guest profile 11 (com.android.tv.profile, 0x1010, parent 0, created in the stay, in the foreground) removed; user 0 and baseline user 10 untouched: " + pk);
     reset.run();
-    ProfileCleaner.Result pd = ProfileCleaner.run(fake, base113, false, stay, 1);
+    ProfileCleaner.Result pd = ProfileCleaner.run(fake, base113, false, stay, 0, "", 1);
     check("DISABLED".equals(pd.status) && pd.detected == 1 && pd.remaining == 1 && !sent.toString().contains("remove-user") && !sent.toString().contains("switch-user") && !sent.contains("shell:dumpsys user"), "switch off → detected 1, nothing sent");
     reset.run(); refuse[0] = true;
-    ProfileCleaner.Result pf = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pf = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("FAILED".equals(pf.status) && pf.removed == 0 && pf.failed == 1 && pf.remaining == 1 && pf.switchedToOwner && !sent.contains("shell:pm remove-user 10"), "Android refuses → FAILED, verified still there, user 10 never sent");
     reset.run(); cur[0] = 0;
-    ProfileCleaner.Result ps = ProfileCleaner.run(fake, base113, true, -1, 1);
+    ProfileCleaner.Result ps = ProfileCleaner.run(fake, base113, true, -1, 0, "", 1);
     check("UNPROVEN".equals(ps.status) && "STAY_UNKNOWN".equals(ps.error) && ps.kept == 1 && !sent.toString().contains("remove-user"), "stay unknown → kept, nothing removed");
     reset.run(); cur[0] = 0;
-    ProfileCleaner.Result po = ProfileCleaner.run(fake, base113, true, 3_600_000L, 1);
+    ProfileCleaner.Result po = ProfileCleaner.run(fake, base113, true, 3_600_000L, 0, "", 1);
     check("UNPROVEN".equals(po.status) && "NOT_CREATED_IN_STAY".equals(po.error) && !sent.toString().contains("remove-user"), "created before the stay (hotel / update) → kept");
     // every non-Google-TV-profile shape created in the stay is kept, while the real guest profile is removed
     reset.run(); cur[0] = 0;
@@ -130,29 +130,29 @@ public class ParseTest {
     tv.put(17, new String[]{"Orphan", "1010", TVP, "", "+1h ago"});
     tv.put(18, new String[]{"Restricted", "1018", TVP, "0", "+1h ago"});
     tv.put(19, new String[]{"Old", "1010", TVP, "0", "+5h ago"});
-    ProfileCleaner.Result pm = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pm = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     String rm = sent.toString();
     check("PARTIAL".equals(pm.status) && pm.removed == 1 && !tv.containsKey(11) && rm.contains("remove-user 11") && rm.split("remove-user").length == 2
         && pm.keptReasons.containsAll(Arrays.asList("13:TYPE_NOT_TV_PROFILE", "14:TYPE_NOT_TV_PROFILE", "15:TYPE_UNREADABLE", "17:PARENT_NOT_OWNER", "19:NOT_CREATED_IN_STAY"))
         && tv.keySet().containsAll(Arrays.asList(0, 10, 12, 13, 14, 15, 16, 17, 18, 19)) && pm.remaining == 8,
         "managed / clone / unknown type / no type / full user / no parent / restricted flags / created before the stay → all kept; only 11 removed: " + pm);
     reset.run(); cur[0] = 0; renameOnList[0] = 11;
-    ProfileCleaner.Result pc = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pc = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("UNPROVEN".equals(pc.status) && "CHANGED_BEFORE_REMOVAL".equals(pc.error) && tv.containsKey(11) && !sent.toString().contains("remove-user"), "the profile changed between the proof and the removal → kept: " + pc);
     reset.run(); cur[0] = 0; tv.put(11, new String[]{"Guest", "1010", TVP, "0", "+2h ago"}); tv.get(10)[4] = "+1m ago";
-    ProfileCleaner.Result pb = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pb = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("DONE".equals(pb.status) && tv.containsKey(10) && !sent.contains("shell:pm remove-user 10"), "baseline user 10 reported as «created 1 min ago» (clock / re-created) → still never touched");
     reset.run(); tv.clear(); tv.put(0, new String[]{"O", "4c13", "android.os.usertype.full.SYSTEM", "", "<unknown>"}); tv.put(12, new String[]{"X", "1010", TVP, "0", "+1h ago"}); cur[0] = 7;
-    ProfileCleaner.Result pu = ProfileCleaner.run(fake, Arrays.asList(0, 12), true, stay, 1);
+    ProfileCleaner.Result pu = ProfileCleaner.run(fake, Arrays.asList(0, 12), true, stay, 0, "", 1);
     check("NONE".equals(pu.status) && sent.size() == 1, "nothing classified → only the list was read");
     reset.run(); tv.put(12, new String[]{"X", "1010", TVP, "0", "+1h ago"}); tv.remove(11); tv.put(13, new String[]{"G", "1010", TVP, "0", "+1h ago"}); cur[0] = 12;
-    ProfileCleaner.Result pn = ProfileCleaner.run(fake, Arrays.asList(0, 10, 12), true, stay, 1);
+    ProfileCleaner.Result pn = ProfileCleaner.run(fake, Arrays.asList(0, 10, 12), true, stay, 0, "", 1);
     check("FAILED".equals(pn.status) && "FOREGROUND_NOT_GUEST".equals(pn.error) && !sent.toString().contains("remove-user") && !sent.toString().contains("switch-user"), "a non-guest profile in the foreground → touch nothing");
     reset.run(); tv.put(14, new String[]{"odd", "zz", TVP, "0", "+1h ago"});
-    ProfileCleaner.Result pz = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result pz = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("UNREADABLE".equals(pz.status) && "FLAGS_UNPARSED".equals(pz.error) && pz.remaining == 2 && sent.size() == 1, "a user line without readable flags → counted, UNREADABLE, nothing else sent");
     reset.run(); tv.remove(0);
-    ProfileCleaner.Result p0 = ProfileCleaner.run(fake, base113, true, stay, 1);
+    ProfileCleaner.Result p0 = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
     check("UNREADABLE".equals(p0.status) && "NO_USER_0".equals(p0.error) && sent.size() == 1, "no user 0 in the list → UNREADABLE, nothing sent");
     // ---- red team (final review) MEDIUM 1: the phantom-user attack (H2) — guest profile 11 named «a:1010}\n\tUserInfo{13:b:1010»,
     //      a real non-baseline FULL user 13 whose own name has «}» → nothing is removed, user 13 above all
@@ -190,6 +190,18 @@ public class ParseTest {
     check(!PrivacyParse.dumpUnambiguous(dumpOk, "\tUserInfo{0:Κάτοχος:4c13}\n"), "dumpUnambiguous: other users than the list → ambiguous");
     // the attached Android 14 dumpsys fixture above (users 0, 10–20) agrees with its list
     check(PrivacyParse.dumpUnambiguous(ud, ul), "dumpUnambiguous: Android 14 fixture (with the «User types» section) agrees with the list");
+    // red team round 2: oversized numbers in names / injected lines never crash; marked users only in the dump are allowed
+    check(PrivacyParse.users("\tUserInfo{0:O:4c13}\n\tUserInfo{11:x UserInfo{99999999999:y:1010}\n").contains(0), "users(): a huge id inside a name does not throw");
+    check(PrivacyParse.userCreatedAgoMs("  UserInfo{11:G:1010} parentId=0\n    Created: +99999999999999999999m ago\n").isEmpty(), "durationMs: an absurd duration → unknown, no exception");
+    reset.run(); cur[0] = 0; tv.get(11)[0] = "x UserInfo{99999999999:y";
+    ProfileCleaner.Result pbig = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
+    check(!sent.toString().contains("remove-user"), "a huge id in a profile name → no exception, nothing removed: " + pbig);
+    String lst = "\tUserInfo{0:O:4c13} running\n\tUserInfo{10:N:1010}\n\tUserInfo{11:G:1000}\n";
+    String dmp = "  UserInfo{0:O:4c13} serialNo=0 isPrimary=true\n    Type: android.os.usertype.full.SYSTEM\n  UserInfo{10:N:1010} serialNo=10 isPrimary=false parentId=0\n    Type: com.android.tv.profile\n"
+        + "  UserInfo{11:G:1000} serialNo=11 isPrimary=false parentId=0\n    Type: com.android.tv.profile\n    Created: +5m ago\n";
+    check(PrivacyParse.dumpUnambiguous(dmp + "  UserInfo{12:P:1000} serialNo=12 isPrimary=false parentId=0 <partial>\n    Type: com.android.tv.profile\n", lst), "dumpUnambiguous: a <partial> user only in the dump (pm list hides it) is allowed");
+    check(!PrivacyParse.dumpUnambiguous(dmp + "  UserInfo{12:P:1000} serialNo=12 isPrimary=false parentId=0\n    Type: com.android.tv.profile\n", lst), "dumpUnambiguous: an unmarked user only in the dump → ambiguous");
+    check("CHECKOUT_UNKNOWN".equals(PrivacyParse.tvProfileProof(0x1000, PrivacyParse.userDetails(dmp).get(11), stay, -1)), "the short run() overload has no check-out time → nothing proven");
     // creation-time helpers (Android 11 format kept)
     java.util.Map<Integer, Long> ago = PrivacyParse.userCreatedAgoMs(ud);
     check(!ago.containsKey(0) && ago.get(10) == 400L * 86_400_000L + 3_600_000L + 120_000L + 3_000L + 4L, "userCreatedAgoMs: «Created: +…ago» parsed, <unknown> left out");

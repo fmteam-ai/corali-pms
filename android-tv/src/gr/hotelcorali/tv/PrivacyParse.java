@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  */
 final class PrivacyParse {
     private static final Pattern PACKAGE = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+");
-    private static final Pattern USER = Pattern.compile("UserInfo\\{(\\d+):");
+    private static final Pattern USER = Pattern.compile("UserInfo\\{(\\d{1,9}):");
     private static final Pattern ACCOUNT = Pattern.compile("Account \\{name=(.+?), type=([^}\\s]+)\\}");
 
     private PrivacyParse() {}
@@ -35,7 +35,7 @@ final class PrivacyParse {
     static List<Integer> users(String out) {
         TreeSet<Integer> set = new TreeSet<Integer>();
         Matcher m = USER.matcher(out);
-        while (m.find()) set.add(Integer.parseInt(m.group(1)));
+        while (m.find()) try { set.add(Integer.parseInt(m.group(1))); } catch (NumberFormatException e) { set.add(Integer.MAX_VALUE); } // counted, never removable
         return new ArrayList<Integer>(set);
     }
 
@@ -159,7 +159,7 @@ final class PrivacyParse {
     private static final Pattern DUMP_PARENT = Pattern.compile("(?:^|\\s)parentId=(\\d+)(?:\\s|$)");
     private static final Pattern DUMP_TYPE = Pattern.compile("^ {4}Type:\\s*(\\S+)\\s*$");
     private static final Pattern DUMP_CREATED = Pattern.compile("^ {4}Created:\\s*\\+((?:\\d+(?:d|h|ms|m|s))+)\\s+ago\\s*$");
-    private static final Pattern DURATION_PART = Pattern.compile("(\\d+)(d|h|ms|m|s)");
+    private static final Pattern DURATION_PART = Pattern.compile("(\\d{1,12})(d|h|ms|m|s)");
 
     /**
      * «dumpsys user» → user id → type, flags, parent, creation age. A block is the header line «  UserInfo{…}» plus the
@@ -202,14 +202,23 @@ final class PrivacyParse {
         int headers = 0;
         for (String line : dump.split("\\r?\\n")) if (DUMP_HEADER.matcher(line).find()) headers++;
         for (UserDetail x : d.values()) if (x.ambiguous) return false;
-        return headers > 0 && headers == userInfoCount(dump) && headers == d.size() && d.keySet().equals(userLines(list).keySet());
+        if (headers == 0 || headers != userInfoCount(dump) || headers != d.size()) return false;
+        // «pm list users» leaves out users Android is still creating / pre-created / removing; «dumpsys user» shows them,
+        // marked. Such users may appear only in the dump (they are never candidates); every listed user must be there.
+        java.util.Set<Integer> listed = userLines(list).keySet();
+        if (!d.keySet().containsAll(listed)) return false;
+        for (java.util.Map.Entry<Integer, UserDetail> e : d.entrySet()) if (!listed.contains(e.getKey()) && !e.getValue().marked) return false;
+        return true;
     }
 
+    /** -1 when the text is not a sane duration (red team: a guest-injected «Created:» line must not crash the job). */
     private static long durationMs(String s) {
         long ms = 0;
         Matcher p = DURATION_PART.matcher(s);
         while (p.find()) {
-            long v = Long.parseLong(p.group(1));
+            long v;
+            try { v = Long.parseLong(p.group(1)); } catch (NumberFormatException e) { return -1; }
+            if (v > 100_000_000L) return -1;
             String unit = p.group(2);
             ms += unit.equals("d") ? v * 86_400_000L : unit.equals("h") ? v * 3_600_000L : unit.equals("m") ? v * 60_000L : unit.equals("s") ? v * 1000L : v;
         }

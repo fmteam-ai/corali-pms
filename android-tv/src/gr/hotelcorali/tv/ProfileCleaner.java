@@ -44,7 +44,7 @@ final class ProfileCleaner {
      *               is proven to be the guest's, nothing removed.
      */
     static Result run(LockWatch.Shell sh, List<Integer> baseline, boolean enabled, long stayMs, long settleMs) {
-        return run(sh, baseline, enabled, stayMs, 0, "", settleMs);
+        return run(sh, baseline, enabled, stayMs, -1, "", settleMs); // no check-out time → nothing is proven
     }
 
     /** Longest time after the check-out at which profiles are still removed (later: staff decide). */
