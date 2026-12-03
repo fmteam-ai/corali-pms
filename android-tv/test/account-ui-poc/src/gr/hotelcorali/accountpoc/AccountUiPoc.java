@@ -168,13 +168,15 @@ public class AccountUiPoc extends Instrumentation {
             String all = signature().toLowerCase(java.util.Locale.ROOT);
             // the phone prompt is ALREADY on (number shown, «tap yes on the notification»): wait for the owner, never switch away
             if (all.contains("tap yes on the notification")) { if (!phonePrompt) say("verify: phone prompt already shown — waiting"); phonePrompt = true; otherWay = true; SystemClock.sleep(4000); continue; }
+            // an account with 2-Step Verification lands straight on «Choose how you want to sign in»: take the phone prompt
+            if (!otherWay && all.contains("2-step verification") && all.contains("choose how you want to sign in")) { otherWay = true; say("verify: 2-step chooser"); }
             if (all.contains("verify it") && !otherWay && clickText("Try another way")) { otherWay = true; say("verify: try another way"); SystemClock.sleep(4000); dump("verify-options"); continue; }
             if (otherWay && !phonePrompt) {
                 for (AccessibilityNodeInfo n : nodes()) {
                     String t = text(n).toLowerCase(java.util.Locale.ROOT);
                     if ((t.contains("tap") && t.contains("yes")) || t.contains("notification") || t.contains("check your phone") || t.contains("on your phone")) {
                         AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
-                        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { phonePrompt = true; say("verify: phone prompt chosen — waiting for «Yes» on the owner's phone"); SystemClock.sleep(5000); break; }
+                        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { phonePrompt = true; Bundle ty = new Bundle(); ty.putString("verify_tapyes", "1"); sendStatus(1, ty); say("verify: phone prompt chosen — waiting for «Yes» on the owner's phone"); SystemClock.sleep(5000); break; }
                     }
                 }
                 if (phonePrompt) continue;

@@ -10,7 +10,8 @@
 set -uo pipefail
 APK="$1"; OUT="$2"; mkdir -p "$OUT"; R="$OUT/google-account.txt"; : > "$R"
 E="${CORALI_POC_GOOGLE_EMAIL:-}"; PW="${CORALI_POC_GOOGLE_PASSWORD:-}"
-# optional SECOND disposable account = stand-in for the HOTEL's own Google account (never the real one)
+# optional SECOND disposable account: then account 1 plays the HOTEL's own Google account (never the real one) and
+# account 2 the GUEST's
 E2="${CORALI_POC_GOOGLE_EMAIL2:-}"; PW2="${CORALI_POC_GOOGLE_PASSWORD2:-}"
 fails=0
 ok()   { echo "PASS  $*" | tee -a "$R"; }
@@ -60,6 +61,7 @@ signin_stream() {
   while IFS= read -r line; do
     line="${line%$'\r'}"; echo "$line" >> "$OUT/instrument-log.txt"
     [[ "$line" =~ ^INSTRUMENTATION_STATUS:\ verify_number=([0-9]{1,3})$ ]] && post_number "${BASH_REMATCH[1]}"
+    [[ "$line" =~ ^INSTRUMENTATION_STATUS:\ verify_tapyes=1$ ]] && post_number "TAPYES"
     [[ "$line" =~ ^INSTRUMENTATION_RESULT:\ result=(.*)$ ]] && res="result=${BASH_REMATCH[1]}"
   done < <(timeout 900 adb shell "am instrument -w $(q -e mode signin -e email "$1" -e password "$2") $INST" 2>&1)
   echo "$res"
@@ -80,14 +82,14 @@ net() { sh0 dumpsys connectivity | grep -A3 "^Active default network" | grep -q 
 if [[ -n "$E2" && -n "$PW2" ]]; then
   signin() { local tag="$1" r; shift; echo "---- $tag" >> "$OUT/instrument-log.txt"
     for i in 1 2 3; do r="$(signin_stream "$@")"; info "$tag sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done; }
-  signin H1 "$E2" "$PW2"
+  signin H1 "$E" "$PW"
   [[ "$(ntype com.google)" == 1 ]] && ok "H1 the «hotel» Google account (disposable stand-in) is the TV's main account" || bad "H1 hotel sign-in failed (google=$(ntype com.google))"
   BASEH="$(hashes | paste -sd, -)"; info "H1 protected baseline: $(echo "$BASEH" | tr ',' '\n' | grep -c .) account(s) (hotel Google + hotel test account)"
-  signin H2 "$E" "$PW"
+  signin H2 "$E2" "$PW2"
   [[ -n "$ISSUE" ]] && gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1
   [[ "$(ntype com.google)" == 2 ]] && ok "H2 the «guest» Google account is added as a second account" || bad "H2 guest sign-in failed (google=$(ntype com.google))"
   if [[ "$(ntype com.google)" == 2 ]]; then
-    r="$(inst H2x -e mode explore -e email "$E" -e res_accounts accounts_category_title)"; info "H2 exploration of the guest account (read-only): $r"
+    r="$(inst H2x -e mode explore -e email "$E2" -e res_accounts accounts_category_title)"; info "H2 exploration of the guest account (read-only): $r"
     inst lock -e mode lock >/dev/null; locked && info "Settings locked (hotel policy)" || bad "could not lock Settings"
     r="$(inst H3 -e mode remove -e protect "$BASEH" -e auth no -e res_accounts accounts_category_title)"; info "H3 PMS refuses: $r"
     [[ "$r" == *NOT_AUTHORIZED* && "$(ntype com.google)" == 2 ]] && locked && ok "H3 PMS refuses → both accounts stay, Settings locked" || bad "H3 ($r)"
