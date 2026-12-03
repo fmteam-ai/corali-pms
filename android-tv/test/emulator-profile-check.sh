@@ -33,11 +33,14 @@ if ! { openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -o
 fi
 # adb back online after the runner's adb server was stopped for the JVM client (Android 14 images take longer: «device offline»)
 ready() { timeout 120 adb wait-for-device >/dev/null 2>&1; for i in $(seq 1 60); do [[ "$(adb shell echo ok 2>/dev/null | tr -d '\r')" == ok ]] && return 0; adb reconnect offline >/dev/null 2>&1; sleep 2; done; echo "INFO  adb did not come back online" | tee -a "$R"; return 1; }
-hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES)'; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3; }
+hp() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC" gr.hotelcorali.tv.HostProfileTest "$HK" 5555 "$@" 2>&1 | grep -E '^(IDS|PROFILES|DIAG)'; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3; }
+# a transient emulator read error is a SAFE refusal (UNREADABLE, nothing touched): reported as INFO and read once more
+hpr() { local o; o="$(hp "$@")"; if [[ "$o" == *"PROFILES UNREADABLE"* ]]; then echo "INFO  transient read refused safely, read again: $(echo "$o" | tr '\n' ' ')" >> "$R"; o="$(hp "$@")"; fi; echo "$o"; }
 # the user list, read again until Android answers with user 0 in it (right after an adb reconnect the package service can fail)
 users() { local o=""; for i in $(seq 1 30); do o="$(adb shell pm list users 2>/dev/null | tr -d '\r')"; [[ "$o" == *"UserInfo{0:"* ]] && break; sleep 2; done; echo "$o" | grep -o 'UserInfo{[0-9]*' | grep -o '[0-9]*' | sort -n | tr '\n' ' '; }
 # create a test user / profile, retried (the package service can answer «Broken pipe» right after boot)
-create() { local o=""; for i in 1 2 3 4 5 6; do o="$(adb shell pm create-user "$@" 2>&1 | tr -d '\r')"; [[ "$o" == *"id "[0-9]* ]] && break; sleep 5; done; echo "$o"; }
+create() { local o="" name="${@: -1}" e; for i in 1 2 3 4 5 6; do o="$(adb shell pm create-user "$@" 2>&1 | tr -d '\r')"; [[ "$o" == *"id "[0-9]* ]] && break
+  e="$(adb shell pm list users 2>/dev/null | tr -d '\r' | grep -o "UserInfo{[0-9]*:$name:" | grep -o '[0-9]*' | head -1)"; [[ -n "$e" ]] && { o="created (answer lost) id $e"; break; }; sleep 5; done; echo "$o"; }
 rmuser() { for i in 1 2 3 4 5; do adb shell pm remove-user "$1" >/dev/null 2>&1; sleep 2; has "$1" || return 0; done; return 1; }
 has() { [[ -n "$1" && " $(users) " == *" $1 "* ]]; }
 idof() { grep -o 'id [0-9]*' | grep -o '[0-9]*' | head -1; }
@@ -47,9 +50,7 @@ BASE0="$(users | tr ' ' ',' | sed 's/,$//')"   # the emulator's own users = this
 # N1 — a FULL secondary user, created right now (so «within the stay»): not a Google TV profile → never removable
 F="$(create corali-full-test | idof)"
 if [[ -n "$F" ]]; then
-  n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready
-  # a transient adb read error right after boot is a safe refusal (UNREADABLE, nothing touched): reported, then read once more
-  if [[ "$n1" == *"PROFILES UNREADABLE"*"LIST_PROTOCOL_ERROR"* ]] && has "$F"; then info "N1 first read: transient adb error, refused safely (user $F untouched) · read again"; n1="$(hp run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready; fi
+  n1="$(hpr run on "$BASE0")"; echo "      N1 $n1" | tee -a "$R"; ready
   [[ "$n1" == *"PROFILES NONE detected=0"* ]] && has "$F" && ok "N1 full secondary user $F (0x400) created in the stay: not a Google TV profile → never a candidate, untouched" || bad "N1: $n1 / users $(users)"
   ready; rmuser "$F" && info "N1 test user $F removed by the test harness" || bad "N1 cleanup: test user $F still there"
 else
@@ -67,19 +68,19 @@ else
   ready; dump="$(adb shell dumpsys user | tr -d '\r' | grep -A3 "UserInfo{$U:")"
   echo "$dump" | sed 's/^/      P0 /' | tee -a "$R"
   [[ ( "$dump" == *"UserInfo{$U:corali-guest-tvp:1010}"* || "$dump" == *"UserInfo{$U:corali-guest-tvp:1000}"* ) && "$dump" == *"parentId=0"*"Type: com.android.tv.profile"* ]] && ok "P0 real Google TV profile $U: flags PROFILE (1000 before its first start, 1010 after), parentId=0, Type: com.android.tv.profile (the format the parser reads)" || bad "P0 unexpected dumpsys user format for $U"
-  g1="$(hp run off "$BASE0")"; echo "      G1 $g1" | tee -a "$R"
+  g1="$(hpr run off "$BASE0")"; echo "      G1 $g1" | tee -a "$R"
   [[ "$g1" == *"PROFILES DISABLED detected=1 removed=0"* ]] && has "$U" && ok "G1 switch off: Google TV profile $U detected, NOT removed" || bad "G1: $g1 / users $(users)"
-  g2="$(hp run on "$BASE0,$U")"; echo "      G2 $g2" | tee -a "$R"
+  g2="$(hpr run on "$BASE0,$U")"; echo "      G2 $g2" | tee -a "$R"
   [[ "$g2" == *"PROFILES NONE detected=0"* ]] && has "$U" && ok "G2 a baseline Google TV profile (as the 113's user 10) is never the guest's: untouched" || bad "G2: $g2 / users $(users)"
-  g3="$(hp run on "$BASE0" 1)"; echo "      G3 $g3" | tee -a "$R"
+  g3="$(hpr run on "$BASE0" 1)"; echo "      G3 $g3" | tee -a "$R"
   [[ "$g3" == *"PROFILES UNPROVEN detected=1 removed=0"*"NOT_CREATED_IN_STAY"* ]] && has "$U" && ok "G3 created before the stay: kept (UNPROVEN)" || bad "G3: $g3 / users $(users)"
   g7="$(hp run on "$U")"; echo "      G7 $g7" | tee -a "$R"
   [[ "$g7" == *"PROFILES UNREADABLE"* || "$g7" == *"PROFILES NONE detected=0"* ]] && has "$U" && ok "G7 a baseline without user 0 classifies nothing" || bad "G7: $g7 / users $(users)"
-  g4="$(hp run on "$BASE0")"; echo "      G4 $g4" | tee -a "$R"
+  g4="$(hpr run on "$BASE0")"; echo "      G4 $g4" | tee -a "$R"
   [[ "$g4" == *"PROFILES DONE detected=1 removed=1 failed=0 kept=0 remaining=0"* ]] && ok "G4 PASS: the shipped code removed the disposable Google TV guest profile $U (com.android.tv.profile 0x1010) and verified it" || bad "G4: $g4"
   ! has "$U" && ok "G4 independent read: profile $U gone" || bad "G4 profile $U still listed: $(users)"
   has 0 && ok "G4 user 0 untouched" || bad "G4 user 0 missing: $(users)"
-  g6="$(hp run on "$BASE0")"; echo "      G6 $g6" | tee -a "$R"
+  g6="$(hpr run on "$BASE0")"; echo "      G6 $g6" | tee -a "$R"
   [[ "$g6" == *"PROFILES NONE detected=0"* ]] && ok "G6 nothing left: NONE" || bad "G6: $g6"
   has "$U" && rmuser "$U"
 fi

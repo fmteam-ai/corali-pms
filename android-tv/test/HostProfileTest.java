@@ -26,5 +26,10 @@ public class HostProfileTest {
     long t0 = System.currentTimeMillis();
     ProfileCleaner.Result r = ProfileCleaner.run(sh, baseline, a[3].equals("on"), a.length > 5 ? Long.parseLong(a[5]) : 3_600_000L, a.length > 6 ? Long.parseLong(a[6]) : 0L, "", 1500);
     System.out.println("PROFILES " + r + " ms=" + (System.currentTimeMillis() - t0));
+    if ("UNREADABLE".equals(r.status)) { // diagnosis only: what the emulator answered to the same read
+      SelfAdbProbe.Result raw = sh.run("shell:pm list users");
+      String d = String.valueOf(raw.detail);
+      System.out.println("DIAG list " + raw.status + " «" + (d.length() > 300 ? d.substring(0, 300) : d).replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "»");
+    }
   }
 }
