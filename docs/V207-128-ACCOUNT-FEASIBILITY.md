@@ -16,7 +16,9 @@ CI 47093553325 (commit `297f9b3`):
 | Build (test key) + στατικός έλεγχος | **PASS** |
 | Emulator **Android 14 Google TV** (google-tv): αφαίρεση προφίλ με τον κώδικα που θα εγκατασταθεί | **PROFILE CHECK: PASS**: N1, P0, G1, G2, G3, G7, G4, G6 όλα PASS· το προφίλ επισκέπτη (`com.android.tv.profile`) αφαιρέθηκε και επαληθεύτηκε, ο χρήστης 0 ανέγγιχτος, οι χρήστες του emulator ίδιοι με πριν |
 | Emulator Android 14 Android TV (android-tv) | **PROFILE CHECK: PASS** (ίδια σενάρια) |
-| Emulator Android 11 (εγκατάσταση, εκκίνηση, αυτόματη ενημέρωση) | τρέχει ακόμα κατά τη σύνταξη· στους προηγούμενους γύρους PASS |
+| Emulator Android 11 (εγκατάσταση, εκκίνηση, αυτόματη ενημέρωση) | **PASS** |
+
+**Όλο το CI είναι πράσινο (4/4 jobs).**
 
 Σημείωση για την ειλικρίνεια των αποτελεσμάτων:
 - Στους δύο προηγούμενους γύρους ο emulator Google TV έδωσε προσωρινά σφάλματα ανάγνωσης (`LIST_PROTOCOL_ERROR`, `NO_USER_0`).
