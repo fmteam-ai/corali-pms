@@ -169,7 +169,8 @@ export function agentOutcome(report, options = {}) {
     accountsDetected: count(r.accountsDetected),
     accountsRemoved: count(r.accountsRemoved) ?? 0,
     // new accounts of a type that is never removed automatically (not Google): left for staff
-    accountsOtherType: count(r.accountsOtherType) ?? 0,
+    // review: unread stays null (a v207 TV always sends it with accountsDetected) — never «none found»
+    accountsOtherType: count(r.accountsOtherType),
     accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
     accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
     accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,
@@ -241,6 +242,9 @@ export function agentOutcome(report, options = {}) {
     if (typeof checks.accountRemoval === 'string' && !['NONE', 'REMOVED_VERIFIED', 'UNSUPPORTED'].includes(checks.accountRemoval)) staff.push('ACCOUNT_REMOVAL_' + checks.accountRemoval);
     if (checks.accountRelock === 'FAILED' && !staff.includes('ACCOUNT_REMOVAL_RELOCK_FAILED')) staff.push('ACCOUNT_REMOVAL_RELOCK_FAILED');
     if (checks.accountsOtherType > 0) staff.push('ACCOUNT_OTHER_TYPE');
+    else if (checks.accountsOtherType === null && checks.accountsDetected !== null) staff.push('ACCOUNT_OTHER_TYPE_UNKNOWN');
+    // review: a TV that counted the accounts (agent ≥ 29) but sent no account-step state is never READY
+    if (checks.accountRemoval === null && checks.accounts !== null && (checks.agent ?? 0) >= 29) staff.push('ACCOUNT_REMOVAL_UNKNOWN');
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');

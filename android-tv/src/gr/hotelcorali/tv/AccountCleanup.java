@@ -28,6 +28,10 @@ final class AccountCleanup {
     static final int MAX_TARGETS = 5;
     /** One account's run: plan + UI + confirmation + verification (the instrumentation enforces the same deadline). */
     static final long RUN_MS = 240_000L;
+    /** review: the component is stopped after every run (a «yes» already given can never lead to a later click). */
+    static final String STOP_COMPONENT = "shell:am force-stop gr.hotelcorali.tv.accountcleanup";
+    /** review: the maintenance window covers the worst case of every run (instrument timeout + reads) plus a margin. */
+    static final long WINDOW_MS = MAX_TARGETS * (RUN_MS + 30_000L + 30_000L) + 120_000L;
     static final Pattern INSTRUMENT = Pattern.compile("shell:am instrument -w -e nonce [0-9a-f]{32} gr\\.hotelcorali\\.tv\\.accountcleanup/\\.AccountUiCleanup");
 
     static String instrument(String nonce) { return "shell:am instrument -w -e nonce " + nonce + " " + PKG + "/.AccountUiCleanup"; }
@@ -204,7 +208,7 @@ final class AccountCleanup {
         if (wasLocked == null) { res.status = "LOCK_UNREADABLE"; return res; }
 
         String last = "";
-        host.window(true, MAX_TARGETS * RUN_MS + 60_000L);
+        host.window(true, WINDOW_MS);
         try {
             if (wasLocked) {
                 sh.run(SelfAdbProbe.SETTINGS_ENABLE);
@@ -234,6 +238,7 @@ final class AccountCleanup {
                     r.closed = true;
                     current = null;
                     host.end(r);
+                    sh.run(STOP_COMPONENT); // review: nothing of this run can still click once the verdict is taken
                 }
                 // the truth is a fresh inventory read HERE, not what the component says
                 SelfAdbProbe.Result vr = sh.run("shell:dumpsys account");
@@ -243,8 +248,10 @@ final class AccountCleanup {
                 String verdict = after == null ? "UNVERIFIED" : gone && intact ? "VERIFIED" : !intact ? "OTHER_ACCOUNT_LOST" : "STILL_PRESENT";
                 res.steps.add("#" + tries + ":" + code + ":" + verdict);
                 if ("VERIFIED".equals(verdict)) res.removed++;
-                if ("OTHER_ACCOUNT_LOST".equals(verdict)) { last = "OTHER_ACCOUNT_LOST"; break; }
-                if (code.startsWith("REMOVED_VERIFIED") && !"VERIFIED".equals(verdict)) { last = "COMPONENT_CLAIM_NOT_CONFIRMED"; break; }
+                // review: the UI removed an account that was not the target / claimed what the fresh read denies → the
+                // screens are not what the pack expects: the capability is revoked for this firmware
+                if ("OTHER_ACCOUNT_LOST".equals(verdict)) { last = "OTHER_ACCOUNT_LOST"; host.revoke(last); break; }
+                if (code.startsWith("REMOVED_VERIFIED") && !"VERIFIED".equals(verdict)) { last = "COMPONENT_CLAIM_NOT_CONFIRMED"; host.revoke(last); break; }
                 if (code.startsWith("REMOVED_VERIFIED") || code.equals("NOT_PRESENT")) continue;
                 // any failure stops the loop (one account at a time — never «try the next one» after a surprise)
                 last = code;
@@ -270,6 +277,8 @@ final class AccountCleanup {
         boolean protectedOk = PrivacyParse.minus(protect, fin).isEmpty();
         if (!protectedOk) { res.status = "PROTECTED_LOST"; res.error = last; return res; }
         if ("FAILED".equals(res.relock)) { res.status = "RELOCK_FAILED"; res.error = last; return res; }
+        // review: never «verified» after a wrong-account loss or an unconfirmed claim, even when no guest account is left
+        if ("OTHER_ACCOUNT_LOST".equals(last) || "COMPONENT_CLAIM_NOT_CONFIRMED".equals(last)) { res.status = res.removed > 0 ? "PARTIAL" : "FAILED"; res.error = last; return res; }
         if (res.remaining == 0) { res.status = res.otherTypes > 0 ? "PARTIAL" : "REMOVED_VERIFIED"; if (res.otherTypes > 0) res.error = "OTHER_ACCOUNT_TYPE"; return res; }
         res.status = res.removed > 0 ? "PARTIAL" : statusOf(last);
         res.error = last;

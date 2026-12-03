@@ -23,6 +23,7 @@ public class AccountCleanupTest {
   static class Tv implements LockWatch.Shell {
     final Map<String, String> accounts = new LinkedHashMap<String, String>(); // name → type
     boolean locked = true, relockWorks = true, readable = true;
+    String user10 = ""; // review: a second Android user's block (Xiaomi user 10) after user 0's
     String currentUser = "0";
     final List<String> log = new ArrayList<String>();
     final List<String> instrumentScript = new ArrayList<String>(); // per call: REMOVE | REMOVE_ALSO:<name> | <result> | LOST | CLAIM
@@ -36,6 +37,7 @@ public class AccountCleanupTest {
         StringBuilder b = new StringBuilder("User UserInfo{0:Owner:c13} running:\n  Accounts: " + accounts.size() + "\n");
         for (Map.Entry<String, String> e : accounts.entrySet()) b.append("    Account {name=").append(e.getKey()).append(", type=").append(e.getValue()).append("}\n");
         b.append("\n  AccountId, Action_Type, timestamp, UID, TableName, Key\n");
+        b.append(user10);
         return res(SelfAdbProbe.Status.PASS, b.toString());
       }
       if (c.equals("shell:am get-current-user")) return res(SelfAdbProbe.Status.PASS, currentUser + "\n");
@@ -183,6 +185,33 @@ public class AccountCleanupTest {
     tv.instrumentScript.add("CLAIM");
     r = go(tv, base, true, "", false, new FakeHost());
     check(r.removed == 0 && r.remaining == 1 && !r.status.equals("REMOVED_VERIFIED") && r.error.equals("COMPONENT_CLAIM_NOT_CONFIRMED") && tv.locked, "A6 a claim without a fresh-read confirmation is not a removal: " + r);
+
+    {
+      FakeHost hc = new FakeHost();
+      tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G);
+      tv.instrumentScript.add("CLAIM");
+      r = go(tv, base, true, "", false, hc);
+      check(hc.revoked.contains("COMPONENT_CLAIM_NOT_CONFIRMED"), "review: an unconfirmed claim revokes the capability for this firmware " + hc.revoked);
+      check(tv.count(AccountCleanup.STOP_COMPONENT) == tv.instrumentCalls, "review: the component is force-stopped after every run");
+    }
+    // --- review: the UI removed ANOTHER guest account with the target → never REMOVED_VERIFIED, capability revoked
+    {
+      FakeHost hl = new FakeHost();
+      tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G);
+      tv.instrumentScript.add("REMOVE_ALSO:" + G2);
+      r = go(tv, base, true, "", false, hl);
+      check(r.remaining == 0 && !r.status.equals("REMOVED_VERIFIED") && r.error.equals("OTHER_ACCOUNT_LOST") && hl.revoked.contains("OTHER_ACCOUNT_LOST") && tv.locked,
+          "review: a wrong-account loss is never «verified» even with no guest left; capability revoked: " + r);
+    }
+    // --- review: a second Android user (user 10) with its own accounts — only user 0 is ever a target
+    {
+      tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G);
+      tv.user10 = "\nUser UserInfo{10:Xiaomi:c10} running:\n  Accounts: 2\n    Account {name=" + HOTEL + ", type=" + G + "}\n    Account {name=u10@x.example, type=" + G + "}\n";
+      tv.instrumentScript.add("REMOVE");
+      r = go(tv, base, true, "", false, new FakeHost());
+      check(r.status.equals("REMOVED_VERIFIED") && r.detected == 1 && r.removed == 1 && tv.instrumentCalls == 1, "review: user 10's accounts (incl. one with the hotel account's name) are never targets: " + r);
+    }
+    check(AccountCleanup.WINDOW_MS >= AccountCleanup.MAX_TARGETS * (AccountCleanup.RUN_MS + 30_000L), "review: the maintenance window covers every run's worst case");
 
     // --- A7 something else disappeared too → PROTECTED_LOST, loop stopped
     tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G);

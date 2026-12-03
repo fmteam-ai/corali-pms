@@ -133,6 +133,7 @@ public final class SelfAdbProbe {
         if (MTK_FACTORY_MENU.equals(command) || MTK_DESIGN_MENU.equals(command)) return true;
         if (SETTINGS_DISABLE.equals(command) || SETTINGS_ENABLE.equals(command) || STORE_DISABLE.equals(command) || STORE_ENABLE.equals(command)) return true;
         if (LOCK_USER.matcher(command).matches() || LIST_USER.matcher(command).matches()) return true;
+        if (AccountCleanup.STOP_COMPONENT.equals(command)) return true; // v207 review: only the cleanup component itself
         // 1.24: the app's own update is streamed (installStream); the 1.20–1.23 path form is no longer allowed.
         for (Pattern pattern : ALLOWED) {
             java.util.regex.Matcher m = pattern.matcher(command);

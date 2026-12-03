@@ -3383,13 +3383,15 @@ ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS privacy_remove_profiles SMALLINT
 -- time, PMS authorization before each destructive confirmation, fresh-read verification). OFF by default; reset to
 -- off on re-pairing, revocation and any firmware / capability change. Development / emulator only until approved.
 ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS privacy_remove_accounts SMALLINT NOT NULL DEFAULT 0;
--- per clearing job: the account run the PMS last said «first» to (a hash of the TV's run nonce; «:C» once its single
--- confirmation was given) — «account-confirm» only for that run, once, after its «account-first». Cleared on every new
--- claim. v207-only table (no v206 table changes).
+-- per clearing job: the claim time (run 'claim', state L — caps how long the account step may keep the lease alive) and
+-- every account run the PMS said «first» to (a hash of the TV's run nonce): F = first given, C = its single confirmation
+-- given, X = abandoned for a newer run. «account-confirm» only for the current F run, once; a C run is never reused.
+-- Cleared on every new claim and when the job ends. v207-only table (no v206 table changes).
 CREATE TABLE IF NOT EXISTS tv_privacy_account_runs (
   owner_id TEXT NOT NULL,
   job_id BIGINT NOT NULL,
   run TEXT NOT NULL,
+  state TEXT NOT NULL,
   updated_at_ms BIGINT NOT NULL,
-  PRIMARY KEY (owner_id, job_id)
+  PRIMARY KEY (owner_id, job_id, run)
 );

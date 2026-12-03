@@ -6,14 +6,14 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { agentOutcome, cleanupState, APPROVED_PACKAGES, ACCOUNT_REMOVAL_STATES } from "../scripts/tv-privacy-core.mjs";
-import { authorizeAgentJob, claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
+import { ACCOUNT_RUN_MAX_MS, authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
 type Row = Record<string, unknown>;
 const report = (extra: Record<string, unknown> = {}, prot: Record<string, unknown> = {}) => ({
   jobId: 1, leaseToken: "x", adb: "PASS", baseline: true, baselineState: "VALID",
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
-  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, agent: 29, profileRemoval: "NONE", accountRemoval: "NONE",
+  accounts: 0, profiles: 0, bluetooth: 0, welcome: true, agent: 29, profileRemoval: "NONE", accountRemoval: "NONE", accountsOtherType: 0,
   protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME", protectedGuestApps: 0, ambient: "SAME", ...prot },
   ...extra,
 });
@@ -58,6 +58,9 @@ test("A4. the guest account gone but a protected account lost / Settings not rel
     [{ accountRemoval: "PARTIAL" }, "ACCOUNT_REMOVAL_PARTIAL"],
     [{ accountRemoval: "UNREADABLE" }, "ACCOUNT_REMOVAL_UNREADABLE"],
     [{ accountRemoval: "REMOVED_VERIFIED", accountsOtherType: 1 }, "ACCOUNT_OTHER_TYPE"],
+    // review: unread values are never «clean»
+    [{ accountsDetected: 1, accountsOtherType: undefined }, "ACCOUNT_OTHER_TYPE_UNKNOWN"],
+    [{ accountRemoval: undefined }, "ACCOUNT_REMOVAL_UNKNOWN"],
   ] as const) {
     const out = outcome(report({ accounts: 0, ...extra }));
     assert.equal(out.status, "NEEDS_STAFF", JSON.stringify(extra));
@@ -109,21 +112,62 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   { const a = await auth({ step: "account-confirm", run: run1 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, true]); }
   assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a second confirmation of the same run");
   assert.deepEqual(await auth({ step: "account-first", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a confirmed run cannot start again");
-  // the next account = a new run
+  // the next account = a new run; review: an older confirmed run can never be replayed after a newer one
   assert.equal((await auth({ step: "account-first", run: run2 })).allowed, true);
-  // red team: every authorize extends the lease (the account step can outlast the first 10 minutes)
+  assert.deepEqual(await auth({ step: "account-first", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "replay of the older run after a newer «first»");
+  // review: a «first» for a newer run abandons the previous unconfirmed one (only the latest can be confirmed)
+  const run3 = "c".repeat(32);
+  assert.equal((await auth({ step: "account-first", run: run3 })).allowed, true);
+  assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "an abandoned run cannot be confirmed");
+  // red team: an authorize naming a step extends the lease (the account step can outlast the first 10 minutes) …
   const lease = async () => Number((await query(`SELECT lease_until_ms AS l FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0].l);
   const l0 = await lease();
   await auth({ step: "accounts" }, l0 - 1000);
-  assert.ok((await lease()) > l0, "lease extended");
-  // the admin turns it off during the run → the very next «account-confirm» says so (the TV does not press Remove)
+  const l1 = await lease();
+  assert.ok(l1 > l0, "lease extended");
+  // … review: never beyond ACCOUNT_RUN_MAX_MS after the claim (a looping TV cannot hold the job forever)
+  for (let t = l1 - 1000, k = 0; k < 12; k++) { await auth({ step: "accounts" }, t); t = (await lease()) - 1000; }
+  assert.ok((await lease()) <= now + ACCOUNT_RUN_MAX_MS, "lease capped from the claim");
+  // review: the admin turns it off during the run → the very next destructive step is REFUSED by the server itself
+  await query(`UPDATE tv_privacy_jobs SET lease_until_ms=$2 WHERE id=$1`, [task!.id, now + 60_000]);
   await query(routeSql(), [o, room, 0]);
-  { const a = await auth({ step: "account-confirm", run: run2 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, false]); }
+  assert.deepEqual(await auth({ step: "account-confirm", run: run3 }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
+  assert.deepEqual(await auth({ step: "account-first", run: "d".repeat(32) }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
+  { const a = await auth({ step: "accounts" }); assert.deepEqual([a.allowed, a.removeAccounts], [true, false]); }
   // a new guest in the room → refused (no removal for the next guest's stay)
   await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'N','QA2','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$4)`, [o, room, now, now + 500]);
   await query(routeSql(), [o, room, 1]);
   const ng = await auth({ step: "accounts" }, now + 3000);
   assert.equal(ng.allowed, false, JSON.stringify(ng));
+});
+
+test("A5b. review: the report must match what the PMS confirmed — a removal without «account-confirm» goes to staff; run rows are dropped", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3),($1,'old','k','REPLACED',$2,2,$3,$3)`, [o, screen, now]);
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  await query(`UPDATE tv_devices SET privacy_remove_accounts=1 WHERE device_id='dev1'`);
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+  const data = { jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
+  const auth = (extra: Record<string, unknown>) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: now + 1000 });
+  assert.equal((await auth({ step: "account-first", run: "a".repeat(32) })).allowed, true);
+  assert.equal((await auth({ step: "account-confirm", run: "a".repeat(32) })).allowed, true);
+  // review: Settings unlocked by staff after the baseline (a hotel account may have been added) → no removal until a new baseline
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','DONE',$3,$3,$3)`, [o, room, now]);
+  assert.deepEqual(await auth({ step: "account-first", run: "b".repeat(32) }), { allowed: false, error: "BASELINE_BEFORE_UNLOCK", removeAccounts: true });
+  await query(`UPDATE tv_screens SET privacy_baseline_at=$2 WHERE id=$1`, [screen, now + 10]);
+  assert.equal((await auth({ step: "account-first", run: "b".repeat(32) })).allowed, true, "baseline saved again after the unlock");
+  // ONE confirmation, the TV claims TWO removals
+  const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accountRemoval: "REMOVED_VERIFIED", accountsDetected: 2, accountsRemoved: 2 }), ...data }, identity, now: now + 2000 });
+  assert.equal(r.status, "NEEDS_STAFF", JSON.stringify(r));
+  const j = (await query(`SELECT error_code,checks FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0];
+  assert.equal(j.error_code, "ACCOUNT_REMOVAL_UNAUTHORIZED");
+  assert.ok((j.checks as { pending: string[] }).pending.includes("ACCOUNT_REMOVAL_UNAUTHORIZED"));
+  assert.equal(Number((await query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs WHERE job_id=$1`, [task!.id])).rows[0].n), 0, "rows dropped when the job ends");
 });
 
 test("A6. re-pairing, replacement, revocation and any firmware / capability change turn the switch OFF", () => {
@@ -158,4 +202,12 @@ test("A7. TV side: the step runs only inside the check-out job, only with the sw
   // never the whole-device options
   const sel = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
   for (const w of ["reset", "erase", "factory", "offline", "basic mode"]) assert.ok(sel.toLowerCase().includes(`"${w}"`), w);
+});
+
+test("A8. review: no test-only receiver or fixture account type in the shipped sources", () => {
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
+  for (const f of [...walk("android-tv/src"), ...walk("android-tv/accountcleanup"), "android-tv/AndroidManifest.xml"]) {
+    const t = readFileSync(f, "utf8");
+    assert.ok(!/TestRunReceiver|gr\.hotelcorali\.poc/.test(t), f);
+  }
 });

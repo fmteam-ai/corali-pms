@@ -186,6 +186,7 @@ public class AccountUiCleanup extends Instrumentation {
 
     /** red team: the press must follow the PMS «yes» closely — never seconds later, never after the deadline. */
     private long authAt = 0;
+    private boolean guardClick = false, staleAtClick = false;
     private boolean stale() { return late() || authAt == 0 || SystemClock.elapsedRealtime() - authAt > 5000; }
 
     /** Deny-list check on a screen text with the known account names taken out (an account NAMED «reset…» is not the
@@ -236,7 +237,12 @@ public class AccountUiCleanup extends Instrumentation {
         AccessibilityNodeInfo ok = findUnique(L.get("ok"), false);
         if (ok == null) return "ABORT OK_NOT_UNIQUE";
         if (stale()) return "ABORT DEADLINE (authorization too old)";
-        if (!activate(ok, false)) return "ABORT CLICK_FAILED ok"; // click only on the destructive step, never a key
+        // review: the age of the PMS «yes» is checked again inside activate(), right before the click itself
+        guardClick = true; staleAtClick = false;
+        boolean pressed;
+        try { pressed = activate(ok, false); } finally { guardClick = false; }
+        if (staleAtClick) return "ABORT DEADLINE (authorization too old at the click)";
+        if (!pressed) return "ABORT CLICK_FAILED ok"; // click only on the destructive step, never a key
         return verified(target, before, protect, 20000, "");
     }
 
@@ -321,6 +327,7 @@ public class AccountUiCleanup extends Instrumentation {
         String f = finalCheck(target, before);
         if (!f.isEmpty()) return f;
         if (!Selectors.LAUNCHER.equals(topPackage()) || !btn.get(0).refresh()) return "ABORT L_CONFIRM_GONE";
+        if (!onlyPackage(Selectors.LAUNCHER)) return "ABORT FOREIGN_WINDOW_AT_LAUNCHER_CONFIRM"; // review: no other app window on screen
         for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) if (Selectors.deniedLauncher(withoutNames(text(n) + " " + (n.getContentDescription() == null ? "" : n.getContentDescription())))) return "ABORT BLOCKED_LAST_ACCOUNT (late)";
         if (stale()) return "ABORT DEADLINE (authorization too old)";
         say("launcher confirm: «" + text(btn.get(0)) + "»");
@@ -470,6 +477,7 @@ public class AccountUiCleanup extends Instrumentation {
         String sig = signature();
         if (c != null) {
             if (!c.refresh()) return false;
+            if (guardClick && stale()) { staleAtClick = true; return false; }
             if (c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return waitChange(sig, 6000);
         }
         if (!keyFallback || f == null || !f.refresh() || !f.isFocused()) return false;

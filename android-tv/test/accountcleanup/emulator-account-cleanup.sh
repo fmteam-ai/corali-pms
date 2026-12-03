@@ -24,7 +24,7 @@
 #   GTV on Google TV: test-type accounts are not on Google's accounts screen → UNSUPPORTED_UI + revoked, nothing removed
 #   bash android-tv/test/accountcleanup/emulator-account-cleanup.sh <dir with the APKs> <report dir>
 set -uo pipefail
-IN="$1"; OUT="$2"; mkdir -p "$OUT"; R="$OUT/account-cleanup.txt"; : > "$R"
+IN="$1"; OUT="$2"; mkdir -p "$OUT"; rm -f "$OUT/ha-fail"; R="$OUT/account-cleanup.txt"; : > "$R"
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 fails=0
 ok()   { echo "PASS  $*" | tee -a "$R"; }
@@ -84,7 +84,13 @@ if ! { openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -o
   bad "could not prepare (adb key / javac): $(head -3 "$OUT/javac.txt")"; echo "ACCOUNT CLEANUP: FAIL" | tee -a "$R"; exit 1
 fi
 ha() { ready >/dev/null; adb logcat -c; adb kill-server >/dev/null 2>&1; sleep 2; timeout 1500 java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$@" > "$OUT/last-run.txt" 2>&1; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 2
-  { echo "---- run $*"; cat "$OUT/last-run.txt"; adb logcat -d -s CoraliAcct:I CoraliAcctTest:I 2>/dev/null | tr -d '\r' | tail -60; } >> "$OUT/runs-log.txt"
+  adb logcat -d -s CoraliAcct:I CoraliAcctTest:I 2>/dev/null | tr -d '\r' | tail -60 > "$OUT/last-log.txt"
+  { echo "---- run $*"; cat "$OUT/last-run.txt" "$OUT/last-log.txt"; } >> "$OUT/runs-log.txt"
+  # review: the offline guard holds after EVERY run (not only before the installs), and every run that began also
+  # ended cleanly at the provider (the fixture «end» broadcast answered)
+  local d; d="$(adb shell ping -c 1 -W 2 booking.hotelcorali.gr 2>&1 | tr -d '\r')"
+  [[ "$d" == *"unknown host"* || "$d" == *"bad address"* ]] || { echo "FAIL  the production server's name resolves after a run ($d)" | tee -a "$R" >&2; touch "$OUT/ha-fail"; }
+  [[ "$(grep -c '^STEP begin' "$OUT/last-run.txt")" == "$(grep -c '^STEP end ok' "$OUT/last-run.txt")" ]] || { echo "FAIL  a run began but did not end cleanly at the provider" | tee -a "$R" >&2; touch "$OUT/ha-fail"; }
   grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1; }
 # a device-side watcher (started BEFORE the run, survives the adb server restart): after the component's first
 # authorization, kill it (crash) or kill «am instrument» (= the ADB stream lost)
@@ -149,7 +155,7 @@ else
   G5="guest5.$RND@poc.invalid"; GH5="$(h1 "$G5" gr.hotelcorali.poc.a)"; seed "a:$G5" "$GH5"
   adb uninstall $C >/dev/null 2>&1; adb install "$IN/accountcleanup-OTHERKEY.apk" >/dev/null 2>&1
   r="$(ha "$BASE" yes on)"; echo "      C9 $r" | tee -a "$R"
-  [[ "$r" != *"REMOVED_VERIFIED"* && "$r" == *"remaining=1"* ]] && has "$GH5" && locked && grep -q "NO_PLAN" "$OUT/last-run.txt" "$OUT/runs-log.txt" && ok "C9 another key: no plan, nothing removed, Settings locked again" || bad "C9: $r · guest5 $(has "$GH5" && echo present || echo GONE)"
+  [[ "$r" != *"REMOVED_VERIFIED"* && "$r" == *"remaining=1"* ]] && has "$GH5" && locked && grep -q "NO_PLAN" "$OUT/last-run.txt" "$OUT/last-log.txt" && ok "C9 another key: no plan, nothing removed, Settings locked again" || bad "C9: $r · guest5 $(has "$GH5" && echo present || echo GONE)"
   adb uninstall $C >/dev/null 2>&1; adb install "$IN/accountcleanup-TEST.apk" >/dev/null 2>&1
 
   # C10 started directly (as a guest with ADB, or a replay) with a made-up nonce: no live run → nothing
@@ -163,5 +169,6 @@ fi
 # fixtures out (the harness's own account types only)
 adb shell "am instrument -w -e mode wipe $POC" >/dev/null 2>&1
 adb shell pm enable --user 0 $S >/dev/null 2>&1
+[[ -f "$OUT/ha-fail" ]] && fails=$((fails + 1)) # ha() runs in a subshell: its own FAILs are counted here
 [[ $fails -eq 0 ]] && echo "ACCOUNT CLEANUP: PASS" | tee -a "$R" || echo "ACCOUNT CLEANUP: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
