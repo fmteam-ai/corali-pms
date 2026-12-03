@@ -30,6 +30,9 @@ public class AccountSelectorsTest {
       check(Selectors.denied(s) && Selectors.deniedLauncher(s), "whole-device wording refused: " + s);
     check(!Selectors.deniedLauncher("This will remove your account and delete this account's related data from this device") && !Selectors.deniedLauncher("Remove account?"), "a second account's plain «Remove account?» is not refused");
     check(Selectors.denied("Delete all data"), "Settings screens: «delete all» refused");
+    for (String s : new String[]{"Κατάργηση και επαναφορά συσκευής", "Κατάργηση και εκτός σύνδεσης", "Μετάβαση σε βασική λειτουργία", "Επαναφορά εργοστασιακών ρυθμίσεων", "ΕΠΑΝΑΦΟΡΑ"})
+      check(Selectors.denied(s) && Selectors.deniedLauncher(s), "Greek whole-device wording refused: " + s);
+    check(Selectors.denied("Διαγραφή όλων των δεδομένων") && !Selectors.deniedLauncher("Κατάργηση λογαριασμού;"), "Greek: «delete all» refused in Settings; a plain «Κατάργηση λογαριασμού;» is not");
 
     for (String c : new String[]{"ABORT UNSUPPORTED_UI no selector pack", "ABORT G_REMOVE_NOT_UNIQUE 2", "ABORT TARGET_NOT_LISTED", "ABORT LABEL_UNRESOLVED accounts", "ABORT FOREIGN_WINDOW x", "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN", "ABORT CONFIRM_TITLE_MISMATCH"})
       check(Selectors.uiMismatch(c), "UI mismatch (capability revoked): " + c);

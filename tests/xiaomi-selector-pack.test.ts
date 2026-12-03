@@ -1,0 +1,94 @@
+// v207 certification gate 4: the OFF-DEVICE selector-pack generator for the Xiaomi 113 (android-tv/test/xiaomi113/
+// make-selector-pack.mjs). Synthetic evidence folders (the shape xiaomi113-account-readonly.ps1 writes) — no TV, no adb.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { makePack, parseStrings, denied } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
+
+const FP = "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys";
+const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
+const node = (pkg: string, id: string, text: string, clickable = false) => `<node resource-id="${id ? pkg + ":id/" + id : ""}" class="android.widget.TextView" package="${pkg}" text="${text}" content-desc="" clickable="${clickable}" />`;
+const xml = (...n: string[]) => `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">${n.join("")}</hierarchy>`;
+const STRINGS = `Package name=com.android.tv.settings id=7f
+  type string id=13 entryCount=4
+    resource 0x7f130001 string/accounts_category_title
+      () "Accounts &amp; Sign In"
+      (el) "Λογαριασμοί και σύνδεση"
+    resource 0x7f130002 string/account_remove
+      () "Remove account"
+      (el) "Κατάργηση λογαριασμού"
+    resource 0x7f130003 string/factory_reset_title
+      () "Factory reset"
+      (el) "Επαναφορά εργοστασιακών ρυθμίσεων"
+    resource 0x7f130004 string/go_offline
+      () "Remove and go offline"
+      (el) "Κατάργηση και εκτός σύνδεσης"
+`;
+
+function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string } = {}) {
+  const d = mkdtempSync(join(tmpdir(), "x113-"));
+  writeFileSync(join(d, "A1-A3-device-locale.txt"), `ro.build.fingerprint=${o.fp ?? FP}\nro.build.version.sdk=34\npersist.sys.locale=${o.locale ?? "el-GR"}\n`);
+  writeFileSync(join(d, "A4-settings-package.txt"), `package:${(o.twoPanel ?? true) ? "/system_ext/priv-app/TvSettingsTwoPanel/TvSettingsTwoPanel.apk" : "/system/priv-app/TvSettings/TvSettings.apk"}=${S}\n`);
+  writeFileSync(join(d, "A7-launcher.txt"), (o.launcher ?? true) ? `package:${L}\n` : "package:com.mitv.tvhome\n");
+  writeFileSync(join(d, "ui-01-settings-home.xml"), xml(node(S, "title", "Λογαριασμοί και σύνδεση", true), node(S, "title", "Οθόνη και ήχος", true)));
+  writeFileSync(join(d, "ui-02-accounts-list.xml"), xml(node(S, "title", "name#0a1b2c3d"), node(S, "summary", "acct#11223344")));
+  const rm = Array.from({ length: o.removeRows ?? 1 }, () => node(S, "title", "Κατάργηση", true));
+  writeFileSync(join(d, "ui-03-account-detail.xml"), xml(node(S, "decor_title", "name#0a1b2c3d"), node(S, "decor_subtitle", "acct#11223344"), node(S, "title", "Συγχρονισμός"), ...rm, ...(o.detailExtra ?? [])));
+  if (o.confirm) writeFileSync(join(d, "ui-06-confirm-dialog.xml"), o.confirm);
+  return d;
+}
+const state = (r: ReturnType<typeof makePack>, id: string) => r.checks.find((c: { id: string }) => c.id === id)?.state;
+
+test("X1. complete Greek Google TV evidence + the live (second-account) dialog → a pack PROPOSAL for this exact build and language", () => {
+  const r = makePack(evidence({ confirm: xml(node(L, "", "acct#55667788"), node(L, "action_remove", "Κατάργηση", true), node(L, "action_cancel", "Ακύρωση", true)) }), { strings: STRINGS });
+  assert.equal(r.verdict, "READY_FOR_CODE_REVIEW", JSON.stringify(r.checks, null, 1));
+  assert.equal(r.pack.fingerprintPrefix, FP, "the exact firmware build, not a family prefix");
+  assert.deepEqual([r.pack.sdk, r.pack.language, r.pack.googleTv, r.pack.gRemove, r.pack.lOk], [34, "el", true, ["Κατάργηση"], ["Κατάργηση"]]);
+  assert.match(r.java, /^new Pack\("xiaomi-river-34-[^"]+-el", true, "Xiaomi\/river\//);
+  assert.match(r.note, /PROPOSAL ONLY/);
+});
+
+test("X2. without the live dialog (the recommended default on the 113): launcher words are only candidates → INCOMPLETE, never a guessed button", () => {
+  const ls = `    resource 0x7f010001 string/remove_account_confirm\n      () "Remove"\n      (el) "Κατάργηση"\n`;
+  const r = makePack(evidence(), { strings: STRINGS, launcherStrings: ls });
+  assert.equal(r.verdict, "INCOMPLETE");
+  assert.equal(state(r, "P8"), "REVIEW");
+  assert.deepEqual(r.pack.lOk, []);
+  assert.equal(makePack(evidence(), { strings: STRINGS }).verdict, "INCOMPLETE", "no launcher words at all");
+  assert.equal(makePack(evidence(), {}).verdict, "INCOMPLETE", "no strings: P4/P9 missing");
+});
+
+test("X3. refusals: not a Xiaomi build, inconsistent Settings/launcher, two remove rows, whole-device wording, the last-account dialog", () => {
+  assert.deepEqual([makePack(evidence({ fp: "google/sdk_google_atv_amati_x86/x:14/a/b:user/dev-keys" })).verdict, makePack(evidence({ fp: "google/x" })).reason], ["NO_PACK", "NOT_XIAOMI_FIRMWARE"]);
+  assert.equal(state(makePack(evidence({ launcher: false }), { strings: STRINGS }), "P3"), "FAIL");
+  assert.equal(state(makePack(evidence({ removeRows: 2 }), { strings: STRINGS }), "P7"), "FAIL", "the remove row is not unique");
+  assert.equal(state(makePack(evidence({ detailExtra: [node(S, "title", "Επαναφορά εργοστασιακών ρυθμίσεων", true)] }), { strings: STRINGS }), "P7"), "FAIL");
+  const last = makePack(evidence({ confirm: xml(node(L, "", "acct#11223344"), node(L, "", "Κατάργηση και επαναφορά συσκευής", true), node(L, "", "Κατάργηση και εκτός σύνδεσης", true)) }), { strings: STRINGS });
+  assert.deepEqual([last.verdict, state(last, "P8")], ["NO_PACK", "FAIL"]);
+  assert.equal(makePack(evidence({ locale: "de-DE" }), { strings: STRINGS }).verdict, "NO_PACK", "a language with no observed words");
+});
+
+test("X4. the firmware's own whole-device phrases (Greek) are all caught by the deny list — the same stems the TV component refuses", () => {
+  const r = makePack(evidence(), { strings: STRINGS });
+  assert.equal(state(r, "P9"), "PASS", JSON.stringify(r.checks));
+  const extra = STRINGS + `    resource 0x7f130009 string/wipe_x\n      () "Wipe the device"\n      (el) "Καθάρισμα συσκευής"\n`;
+  assert.equal(state(makePack(evidence(), { strings: extra }), "P9"), "FAIL", "an uncaught phrase is named, not ignored");
+  const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
+  for (const stem of ["επαναφορ", "εργοστασ", "εκτός σύνδεσης", "βασική λειτουργία"]) assert.ok(java.includes(`"${stem}"`), stem);
+  assert.equal(denied("Κατάργηση λογαριασμού"), false);
+  assert.equal(Object.keys(parseStrings(STRINGS)).length, 4);
+});
+
+test("X5. off-device only: the tool runs no adb / process and never edits the shipped packs", () => {
+  const src = readFileSync("android-tv/test/xiaomi113/make-selector-pack.mjs", "utf8");
+  assert.doesNotMatch(src, /child_process|execSync|spawn|\badb\s/);
+  assert.doesNotMatch(src, /writeFileSync\([^)]*Selectors/);
+  const before = createHash("sha256").update(readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java")).digest("hex");
+  makePack(evidence(), { strings: STRINGS });
+  assert.equal(createHash("sha256").update(readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java")).digest("hex"), before);
+  const sel = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
+  assert.doesNotMatch(sel, /new Pack\("xiaomi/, "no Xiaomi pack is shipped before review + pilot");
+});

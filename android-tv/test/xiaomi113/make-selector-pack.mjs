@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+// v207 certification gate 4 — OFF-DEVICE ONLY. Turns the evidence folder of the separately approved READ-ONLY procedure
+// (android-tv/test/xiaomi113-account-readonly.ps1, docs/V207-XIAOMI-113-COMPAT-PLAN.md) into a PROPOSED selector pack
+// for ONE firmware in ONE language. It never talks to a TV, never runs adb, never edits Selectors.java: it writes a
+// proposal (JSON + text with the Java line) into the output folder, for code review + JVM tests + a separately approved
+// pilot with disposable accounts. Anything missing or ambiguous → verdict INCOMPLETE / NO_PACK, never a guess.
+//
+//   node android-tv/test/xiaomi113/make-selector-pack.mjs <evidence dir> <out dir> [--strings settings-strings.txt]
+//        [--launcher-strings launcher-strings.txt]
+// The strings files are «aapt2 dump resources <apk>» of the APKs pulled with -WithApkPull (read on this PC).
+import { readFileSync, existsSync, mkdirSync, writeFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+// the same resource NAMES as the shipped packs (Selectors.java ACC / RM / CT); OK is android:ok (system resource)
+export const ROLES = { accounts: ["accounts_category_title"], remove: ["account_header_remove_account", "account_remove"], confirmTitle: ["account_remove"] };
+// whole-device wording (Selectors.DENY) — English, plus the Greek stems the procedure stops on
+export const DENY_EN = ["reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv", "delete all"];
+export const DENY_EL = ["επαναφορ", "διαγραφή όλων", "διαγραφη ολων", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "βασική λειτουργία", "βασικη λειτουργια", "σβήσιμο", "διαγραφή δεδομένων"];
+const REMOVE_WORD = /^(remove|remove account|κατάργηση|κατάργηση λογαριασμού|αφαίρεση|αφαίρεση λογαριασμού|διαγραφή λογαριασμού)$/i;
+const LAUNCHER = "com.google.android.apps.tv.launcherx";
+const SETTINGS = "com.android.tv.settings";
+
+export function denied(s) { const l = String(s ?? "").toLowerCase(); return [...DENY_EN, ...DENY_EL].some((d) => l.includes(d)); }
+
+export function kv(text) {
+  const o = {};
+  for (const line of text.split(/\r?\n/)) { const i = line.indexOf("="); if (i > 0) o[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+  return o;
+}
+
+/** «aapt2 dump resources» → { name: { "": default, el: …, en: … } } for string resources only. */
+export function parseStrings(text) {
+  const out = {}; let cur = null;
+  for (const line of text.split(/\r?\n/)) {
+    const r = /^\s*resource 0x[0-9a-f]+ string\/([A-Za-z0-9_.]+)/.exec(line);
+    if (r) { cur = out[r[1]] = {}; continue; }
+    if (/^\s*resource /.test(line) || /^\s*type /.test(line)) { cur = null; continue; }
+    const v = cur && /^\s*\(([a-zA-Z-]*)\)\s+"(.*)"\s*$/.exec(line);
+    if (v) cur[v[1].split("-")[0]] = v[2].replace(/\\"/g, '"').replace(/\\'/g, "'");
+  }
+  return out;
+}
+
+/** UI dump (redacted XML of the procedure) → flat node list. */
+export function parseUi(xml) {
+  const nodes = [];
+  for (const m of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
+    const a = {};
+    for (const p of m[1].matchAll(/([a-z-]+)="([^"]*)"/g)) a[p[1]] = p[2].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'");
+    nodes.push({ id: a["resource-id"] ?? "", text: a.text ?? "", desc: a["content-desc"] ?? "", pkg: a.package ?? "", clickable: a.clickable === "true" });
+  }
+  return nodes;
+}
+const idIs = (n, id) => n.id.endsWith(":id/" + id);
+const valueOf = (s, lang) => (s ? s[lang] ?? (lang === "en" ? s[""] : undefined) : undefined);
+
+export function makePack(evDir, { strings = null, launcherStrings = null } = {}) {
+  const checks = []; const add = (id, state, detail) => checks.push({ id, state, detail });
+  const read = (f) => (existsSync(join(evDir, f)) ? readFileSync(join(evDir, f), "utf8") : null);
+  const dev = kv(read("A1-A3-device-locale.txt") ?? "");
+  const fp = dev["ro.build.fingerprint"] ?? "";
+  const sdk = Number(dev["ro.build.version.sdk"]);
+  const loc = (dev["persist.sys.locale"] || dev["settings system system_locales"] || dev["ro.product.locale"] || "").split(",")[0];
+  const lang = /^[a-z]{2}/.test(loc) ? loc.slice(0, 2) : "";
+  if (!fp.startsWith("Xiaomi/")) return { verdict: "NO_PACK", reason: "NOT_XIAOMI_FIRMWARE", checks: [{ id: "P1", state: "FAIL", detail: `fingerprint «${fp || "missing"}»` }] };
+  add("P1", "PASS", `fingerprint ${fp} (the pack matches this exact build only)`);
+  add("P2", Number.isInteger(sdk) && sdk > 0 && ["el", "en"].includes(lang) ? "PASS" : "FAIL", `sdk ${dev["ro.build.version.sdk"] ?? "?"} · UI language «${loc || "?"}»`);
+  const sp = read("A4-settings-package.txt") ?? ""; const la = (read("A7-launcher.txt") ?? "") + (read("A5-settings-launcher-packages.txt") ?? "");
+  const twoPanel = /TwoPanel/i.test(sp); const launcherx = la.includes(LAUNCHER);
+  if (!sp.includes(SETTINGS)) add("P3", "FAIL", "the Settings package com.android.tv.settings was not found (A4)");
+  else add("P3", twoPanel === launcherx ? "PASS" : "FAIL", `Settings ${twoPanel ? "two-panel (Google TV)" : "TvSettings (Android TV)"} · launcherx ${launcherx ? "installed" : "absent"}${twoPanel === launcherx ? "" : " — inconsistent: no pack"}`);
+  const googleTv = twoPanel && launcherx;
+
+  // P4 the Settings resource names exist and have words in the TV's language (the app reads them from the firmware)
+  const S = strings ? parseStrings(strings) : null;
+  const labels = {};
+  if (!S) add("P4", "MISSING", "Settings strings (aapt2 dump resources of the pulled Settings APK) not given");
+  else {
+    const miss = [];
+    for (const [role, names] of Object.entries(ROLES)) {
+      labels[role] = names.map((n) => valueOf(S[n], lang)).filter(Boolean);
+      if (!labels[role].length) miss.push(`${role} (${names.join("/")})`);
+    }
+    add("P4", miss.length ? "FAIL" : "PASS", miss.length ? `no «${lang}» words for: ${miss.join(", ")}` : Object.entries(labels).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" · "));
+  }
+
+  const ui = (name) => { const x = read(`ui-${name}.xml`); return x ? parseUi(x) : null; };
+  const home = ui("01-settings-home"), list = ui("02-accounts-list"), detail = [ui("03-account-detail"), ui("04-account-detail-scrolled")].filter(Boolean).flat(), confirm = ui("06-confirm-dialog");
+  // P5 the accounts entry is unique on the Settings home screen
+  if (!home) add("P5", "MISSING", "ui-01-settings-home.xml");
+  else if (!labels.accounts) add("P5", "MISSING", "needs P4");
+  else { const n = home.filter((x) => x.pkg === SETTINGS && labels.accounts.includes(x.text)).length; add("P5", n === 1 ? "PASS" : "FAIL", `accounts entry «${labels.accounts.join("/")}» shown ${n}× on the Settings home`); }
+  // P6 the account row: e-mail (redacted acct#…) as summary, under Settings ids
+  if (!list) add("P6", "MISSING", "ui-02-accounts-list.xml");
+  else {
+    const rows = list.filter((x) => idIs(x, "summary") && /acct#[0-9a-f]{8}/.test(x.text));
+    const foreign = [...new Set(list.map((x) => x.pkg).filter((p) => p && p !== SETTINGS))];
+    add("P6", rows.length >= 1 && !foreign.length ? "PASS" : "FAIL", `${rows.length} account row(s) with the e-mail as «summary»${foreign.length ? ` · other packages on screen: ${foreign.join(", ")}` : ""}`);
+  }
+  // P7 the account's page: identity ids + exactly ONE remove row, no whole-device wording
+  let gRemove = [];
+  if (!detail.length) add("P7", "MISSING", "ui-03-account-detail.xml");
+  else {
+    const ids = ["decor_title", "decor_subtitle"].filter((id) => detail.some((x) => idIs(x, id)));
+    const bad = detail.filter((x) => denied(x.text.replace(/acct#[0-9a-f]{8}|name#[0-9a-f]{8}/g, "")) || denied(x.desc));
+    // the rows of 03 and 04 (scrolled) overlap: count per screen, each must show at most one, together exactly one text
+    const rows = (n) => (n ?? []).filter((x) => idIs(x, "title") && (REMOVE_WORD.test(x.text.trim()) || (labels.remove ?? []).includes(x.text)));
+    const per = [ui("03-account-detail"), ui("04-account-detail-scrolled")].filter(Boolean).map((n) => rows(n).length);
+    const rm = [...new Set(rows(detail).map((x) => x.text))];
+    gRemove = googleTv ? rm : [];
+    const ok = ids.length === 2 && rm.length === 1 && per.every((k) => k <= 1) && !bad.length;
+    add("P7", ok ? "PASS" : "FAIL", `identity ids [${ids.join(", ")}] · remove row(s) ${JSON.stringify(rm)} per screen ${JSON.stringify(per)}${bad.length ? ` · WHOLE-DEVICE WORDING: ${bad.map((x) => x.text).join(" | ")}` : ""}`);
+  }
+  // P8 the confirmation: Google TV's launcher button (lOk) — from the live dialog (B2, default NOT done on the 113) or
+  // from the launcher's strings (candidates only: a person must pick, the tool never guesses a destructive button)
+  let lOk = [];
+  if (!googleTv) add("P8", "PASS", "Android TV kind: TvSettings' own confirmation (android:ok + the title from P4)");
+  else if (confirm) {
+    const btn = confirm.filter((x) => x.pkg === LAUNCHER && x.clickable && REMOVE_WORD.test(x.text.trim()));
+    const bad = confirm.filter((x) => denied(x.text.replace(/acct#[0-9a-f]{8}/g, "")));
+    if (bad.length) add("P8", "FAIL", `the dialog shows whole-device wording (${bad.map((x) => x.text).join(" | ")}): the last-account dialog — never a pack source`);
+    else { lOk = [...new Set(btn.map((x) => x.text))]; add("P8", lOk.length === 1 ? "PASS" : "FAIL", `launcher confirmation button(s) ${JSON.stringify(lOk)}`); }
+  } else if (launcherStrings) {
+    const L = parseStrings(launcherStrings);
+    const cand = [...new Set(Object.values(L).map((s) => valueOf(s, lang)).filter((v) => v && REMOVE_WORD.test(v.trim())))];
+    add("P8", "REVIEW", `no live dialog (B2 not done, as recommended): launcher words that could be the button: ${JSON.stringify(cand)} — a person confirms ONE in the pilot with disposable accounts`);
+  } else add("P8", "MISSING", "launcher confirmation words: neither ui-06-confirm-dialog.xml nor the launcher strings");
+
+  // P9 the firmware's own whole-device words in the TV's language → the language deny list (pack-specific)
+  const denyWords = [];
+  for (const src of [S, launcherStrings ? parseStrings(launcherStrings) : null]) {
+    if (!src) continue;
+    for (const s of Object.values(src)) { const en = s[""] ?? s.en; const v = valueOf(s, lang); if (en && v && DENY_EN.some((d) => en.toLowerCase().includes(d)) && v.length <= 60) denyWords.push(v.toLowerCase()); }
+  }
+  const uncovered = [...new Set(denyWords)].filter((w) => !denied(w));
+  add("P9", !S ? "MISSING" : uncovered.length ? "FAIL" : "PASS", !S ? "needs the strings" : uncovered.length ? `whole-device words NOT caught by the deny list: ${JSON.stringify(uncovered)}` : `${new Set(denyWords).size} whole-device phrases of the firmware are all caught by the deny list`);
+
+  const id = `xiaomi-${(fp.split("/")[1] || "x").replace(/[^a-z0-9]/gi, "")}-${sdk}-${(fp.split("/")[4] || "").split(":")[0].replace(/[^A-Za-z0-9.]/g, "").slice(-12)}-${lang}`;
+  const failed = checks.filter((c) => c.state === "FAIL"); const open = checks.filter((c) => c.state === "MISSING" || c.state === "REVIEW");
+  const verdict = failed.length ? "NO_PACK" : open.length ? "INCOMPLETE" : "READY_FOR_CODE_REVIEW";
+  const q = (a) => `new String[]{${a.map((s) => JSON.stringify(s)).join(", ")}}`;
+  const java = `new Pack(${JSON.stringify(id)}, ${googleTv}, ${JSON.stringify(fp)}, ${sdk}, ${JSON.stringify(lang)}, ACC, RM, CT, OK, ${q(gRemove)}, ${q(lOk)}),`;
+  return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, labels }, java, checks,
+    note: "PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV." };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [ev, out, ...rest] = process.argv.slice(2);
+  if (!ev || !out) { console.error("usage: make-selector-pack.mjs <evidence dir> <out dir> [--strings f] [--launcher-strings f]"); process.exit(2); }
+  const opt = (k) => { const i = rest.indexOf(k); return i >= 0 && rest[i + 1] ? readFileSync(rest[i + 1], "utf8") : null; };
+  if (!existsSync(ev) || !readdirSync(ev).includes("A1-A3-device-locale.txt")) { console.error(`REFUSED: ${ev} is not an evidence folder of the read-only procedure`); process.exit(2); }
+  if (readdirSync(ev).includes("salt.txt")) console.error("NOTE: salt.txt is in the evidence folder — it must stay on the technician's PC; it is not read.");
+  const r = makePack(ev, { strings: opt("--strings"), launcherStrings: opt("--launcher-strings") });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "selector-pack-proposal.json"), JSON.stringify(r, null, 2) + "\n");
+  const txt = [`VERDICT: ${r.verdict}${r.reason ? " (" + r.reason + ")" : ""}`, ...r.checks.map((c) => `${c.state.padEnd(8)} ${c.id}  ${c.detail}`), "", r.java ? "proposed line for Selectors.PACKS:\n  " + r.java : "", "", r.note ?? ""].join("\n");
+  writeFileSync(join(out, "selector-pack-proposal.txt"), txt + "\n");
+  console.log(txt);
+  process.exit(r.verdict === "NO_PACK" ? 1 : 0);
+}
