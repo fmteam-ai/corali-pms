@@ -251,7 +251,8 @@ export function cleanupState(job) {
   if (['QUEUED', 'RUNNING', 'RETRY_PENDING'].includes(st)) return { state: 'UNKNOWN', missing: code ? [code] : [] };
   if (st === 'FAILED' || st === 'BLOCKED_SECURITY') return { state: 'FAILED', missing: code ? [code] : missing };
   if (st === 'NEEDS_STAFF') {
-    if (code === 'CAPABILITY_NOT_VERIFIED') return { state: 'UNSUPPORTED', missing: ['PRIVACY_CLEANUP_NOT_VERIFIED'] };
+    // the capability gate (lib/tv-privacy.ts, scripts/tv2.mjs enforceCapabilities): not verified / changed / revoked
+    if (['CAPABILITY_NOT_VERIFIED', 'CAPABILITY_CHANGED', 'CAPABILITY_REVOKED'].includes(code)) return { state: 'UNSUPPORTED', missing: ['PRIVACY_CLEANUP_NOT_VERIFIED'] };
     const ran = c.adb === 'PASS' && c.baseline === true && Array.isArray(c.apps) && c.apps.some((a) => a && a.status === 'CLEARED_LOCAL');
     return { state: ran ? 'PARTIAL_CLEAN' : 'MANUAL_ACTION_REQUIRED', missing: missing.length ? missing : code ? [code] : [] };
   }

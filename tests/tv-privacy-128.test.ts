@@ -73,7 +73,7 @@ test("5. hotel account missing / unknown → never clean; streaming app not clea
 });
 
 test("6. status vocabulary: capability not verified → UNSUPPORTED; TV could not run → MANUAL_ACTION_REQUIRED; failed → FAILED; pending → UNKNOWN", () => {
-  assert.deepEqual(cleanupState({ status: "NEEDS_STAFF", error_code: "CAPABILITY_NOT_VERIFIED", checks: {} }), { state: "UNSUPPORTED", missing: ["PRIVACY_CLEANUP_NOT_VERIFIED"] });
+  for (const code of ["CAPABILITY_NOT_VERIFIED", "CAPABILITY_CHANGED", "CAPABILITY_REVOKED"]) assert.deepEqual(cleanupState({ status: "NEEDS_STAFF", error_code: code, checks: {} }), { state: "UNSUPPORTED", missing: ["PRIVACY_CLEANUP_NOT_VERIFIED"] }, code);
   assert.equal(cleanupState({ status: "NEEDS_STAFF", error_code: "BASELINE_MISSING", checks: { adb: "PASS", baseline: false, pending: ["BASELINE"] } }).state, "MANUAL_ACTION_REQUIRED");
   assert.equal(cleanupState({ status: "NEEDS_STAFF", error_code: "DEVICE_IDENTITY_MISMATCH", checks: {} }).state, "MANUAL_ACTION_REQUIRED");
   assert.equal(cleanupState({ status: "FAILED", error_code: "X", checks: {} }).state, "FAILED");
