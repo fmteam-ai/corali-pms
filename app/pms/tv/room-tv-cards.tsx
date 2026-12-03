@@ -72,6 +72,11 @@ const WHY: Record<string, string> = {
 };
 /** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
 const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
+/** the same OPEN_FACTORY_MENU opens the Design Menu with value 1 */
+const cmdName = (x: { command: string; value?: number | null }) => (x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : CMD[x.command] ?? x.command);
+/** «sent, waiting for the TV» stops being shown once the TV answered (the status line says the rest) */
+const SENT = "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV.";
+const live = (m: string | undefined, x: { status: string } | null | undefined) => (m && !(m === SENT && x && !["PENDING", "DELIVERED"].includes(x.status)) ? m : "");
 const why = (code: string, status: string) => WHY[code] ?? (/^USER_NOT_READABLE_\d+$/.test(code) ? "Ένας χρήστης / προφίλ Android δεν διαβάζεται. Επόμενο: τεχνικός." : undefined) ?? (status === "TIMEOUT" ? "Η TV δεν απάντησε (εκτός δικτύου ή σβηστή). Επόμενο: ελέγξτε ότι είναι αναμμένη και στο Wi-Fi." : status === "UNVERIFIED" ? "Η TV απάντησε χωρίς απόδειξη αποτελέσματος. Επόμενο: ελέγξτε την TV." : code ? `Αιτία: ${code}. Επόμενο: τεχνικός.` : "");
 
 type Row = { label: string; cap: string | null; value: string };
@@ -158,7 +163,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     try {
       const d = await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
       const err = d.ok === false ? String(d.error ?? "") : d.results?.[roomId]?.error ? String(d.results[roomId].error) : "";
-      setMsg((m) => ({ ...m, [roomId]: err ? why(err, "FAILED") || err : "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV." }));
+      setMsg((m) => ({ ...m, [roomId]: err ? why(err, "FAILED") || err : SENT }));
       void load();
       return err;
     } catch { setMsg((m) => ({ ...m, [roomId]: "Δεν στάλθηκε (δίκτυο). Δοκιμάστε ξανά." })); return "NETWORK"; } finally { setBusyRoom(null); }
@@ -237,8 +242,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
             const own = c && (AREA[area] ?? []).includes(c.command) ? c : null;
             return (
               <div className={`rtvInline ${own ? (own.status === "EXECUTED" ? "ok" : bad(own.status) ? "bad" : "wait") : ""}`} role="status">
-                {own && <div><b>{CMD[own.command] ?? own.command}</b> · {at(own.created_at)} → <b>{STATUS[own.status] ?? own.status}</b>{bad(own.status) ? <div className="rtvWhy">{why(own.error, own.status)}</div> : null}</div>}
-                {msg[s.room_id] && <div className="rtvMsg">{msg[s.room_id]}</div>}
+                {own && <div><b>{cmdName(own)}</b> · {at(own.created_at)} → <b>{STATUS[own.status] ?? own.status}</b>{bad(own.status) ? <div className="rtvWhy">{why(own.error, own.status)}</div> : null}</div>}
+                {live(msg[s.room_id], own) && <div className="rtvMsg">{msg[s.room_id]}</div>}
               </div>);
           };
           // a section whose detail panel (link / device) is open takes the whole row — its tables never squeeze or overlap
@@ -265,7 +270,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                   <span className="rtvChip">{online ? (s.screen_interactive === 1 ? "📺 Αναμμένη" : "📺 Σβηστή") : "📺 —"}</span>
                   <span className="rtvChip">🔊 {s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " · σίγαση" : ""}`}</span>
                   {degraded && <span className="rtvChip bad">⚠ SECURITY DEGRADED</span>}
-                  {c && bad(c.status) && <span className="rtvChip bad">⚠ {CMD[c.command] ?? c.command}: {STATUS[c.status]}</span>}
+                  {c && bad(c.status) && <span className="rtvChip bad">⚠ {cmdName(c)}: {STATUS[c.status]}</span>}
                 </span>
                 <span className="rtvSeen">{at(s.screen_seen_at)}</span>
               </summary>
@@ -273,9 +278,9 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                 <div className="rtvDevice">{d ? d.model : "TV χωρίς ταυτότητα v207"} · Corali TV {app(d?.app ?? s.app_version)}{d ? ` · firmware …${d.firmware.slice(-26)}` : ""}</div>
                 {(c || msg[s.room_id]) && (
                   <div className={`rtvLast ${msg[s.room_id] && !c ? "" : c && c.status === "EXECUTED" ? "ok" : c && bad(c.status) ? "bad" : "wait"}`}>
-                    {c && <div><b>Τελευταία εντολή:</b> {CMD[c.command] ?? c.command} · {at(c.created_at)} → <b>{STATUS[c.status] ?? c.status}</b></div>}
+                    {c && <div><b>Τελευταία εντολή:</b> {cmdName(c)} · {at(c.created_at)} → <b>{STATUS[c.status] ?? c.status}</b></div>}
                     {c && bad(c.status) && <div className="rtvWhy">{why(c.error, c.status)}</div>}
-                    {msg[s.room_id] && <div className="rtvMsg">{msg[s.room_id]}</div>}
+                    {live(msg[s.room_id], c) && <div className="rtvMsg">{msg[s.room_id]}</div>}
                   </div>
                 )}
                 <div className="rtvGrid">
@@ -338,7 +343,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     <h4><span aria-hidden>📋</span>Αναφορές εντολών και επιβεβαιώσεις <small>τελευταίες {(history[s.room_id] ?? []).length}</small></h4>
                     <ol className="rtvTimeline">{(history[s.room_id] ?? []).map((h) => (
                       <li key={h.id ?? h.created_at + h.command} className={h.status === "EXECUTED" ? "ok" : bad(h.status) ? "bad" : "wait"}>
-                        <div className="rtvTlHead"><b>{CMD[h.command] ?? h.command}{h.value !== null && h.value !== undefined && h.command === "SET_VOLUME" ? ` ${h.value}%` : ""}</b><span className={`rtvPill ${h.status === "EXECUTED" ? "ok" : bad(h.status) ? "bad" : "off"}`}>{STATUS[h.status] ?? h.status}</span><span className="rtvTlTime">{at(h.created_at)}</span></div>
+                        <div className="rtvTlHead"><b>{cmdName(h)}{h.value !== null && h.value !== undefined && h.command === "SET_VOLUME" ? ` ${h.value}%` : ""}</b><span className={`rtvPill ${h.status === "EXECUTED" ? "ok" : bad(h.status) ? "bad" : "off"}`}>{STATUS[h.status] ?? h.status}</span><span className="rtvTlTime">{at(h.created_at)}</span></div>
                         <div className="rtvTlMeta">
                           {h.source === "relock" ? "αυτόματο ξανακλείδωμα" : h.source === "auto" ? "αυτόματο" : h.source === "maintenance" ? "συντήρηση" : `από ${h.by ?? "χρήστη PMS"}`}
                           {h.not_before && h.not_before > h.created_at ? ` · για ${at(h.not_before)}` : ""}
