@@ -24,7 +24,9 @@ function javaList(name) {
 export const DENY = javaList("DENY");
 export const DENY_LAUNCHER = javaList("DENY_LAUNCHER");
 export const DENY_EN = DENY.filter((w) => /^[ -~]+$/.test(w));
-const REMOVE_WORD = /^(remove|remove account|κατάργηση|κατάργηση λογαριασμού|αφαίρεση|αφαίρεση λογαριασμού|διαγραφή λογαριασμού)$/i;
+// «Remove profile» / «Κατάργηση προφίλ»: the Xiaomi 113 (Google TV, Settings two-panel) shows the account's remove row
+// with this launcherx-provided label (read-only evidence 2026-12-03); exact match only («…προφίλ εργασίας» is NOT it)
+const REMOVE_WORD = /^(remove|remove account|remove profile|κατάργηση|κατάργηση λογαριασμού|κατάργηση προφίλ|αφαίρεση|αφαίρεση λογαριασμού|διαγραφή λογαριασμού)$/i;
 const LAUNCHER = "com.google.android.apps.tv.launcherx";
 const SETTINGS = "com.android.tv.settings";
 
@@ -118,8 +120,11 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
     const per = [ui("03-account-detail"), ui("04-account-detail-scrolled")].filter(Boolean).map((n) => rows(n).length);
     const rm = [...new Set(rows(detail).map((x) => x.text))];
     gRemove = googleTv ? rm : [];
-    const ok = ids.length === 2 && rm.length === 1 && per.every((k) => k <= 1) && !bad.length;
-    add("P7", ok ? "PASS" : "FAIL", `identity ids [${ids.join(", ")}] · remove row(s) ${JSON.stringify(rm)} per screen ${JSON.stringify(per)}${bad.length ? ` · WHOLE-DEVICE WORDING: ${bad.map((x) => x.text).join(" | ")}` : ""}`);
+    // provenance: the observed row word must be a firmware string (Settings or launcher) in the TV's language
+    const fw = [S, launcherStrings ? parseStrings(launcherStrings) : null].filter(Boolean).flatMap((src) => Object.values(src).map((s) => valueOf(s, lang)));
+    const unknown = fw.length ? rm.filter((w) => !fw.includes(w)) : [];
+    const ok = ids.length === 2 && rm.length === 1 && per.every((k) => k <= 1) && !bad.length && !unknown.length;
+    add("P7", ok ? "PASS" : "FAIL", `identity ids [${ids.join(", ")}] · remove row(s) ${JSON.stringify(rm)} per screen ${JSON.stringify(per)}${unknown.length ? ` · NOT A FIRMWARE STRING: ${JSON.stringify(unknown)}` : ""}${bad.length ? ` · WHOLE-DEVICE WORDING: ${bad.map((x) => x.text).join(" | ")}` : ""}`);
   }
   // P8 the confirmation: Google TV's launcher button (lOk) — from the live dialog (B2, default NOT done on the 113) or
   // from the launcher's strings (candidates only: a person must pick, the tool never guesses a destructive button)

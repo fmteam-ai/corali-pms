@@ -131,6 +131,18 @@ if ($WithUiDump) {
   if (-not $xml) { Stop-Run "uiautomator dump returned nothing (screen animating? try again once)" }
   $doc = New-Object Xml.XmlDocument; $doc.LoadXml($xml)
   $nodes = @($doc.SelectNodes('//node'))
+  # an attribute holding an e-mail AND other text («Name Surname , e-mail» in a row's content-desc): every
+  # comma-separated part is hashed — the e-mail as acct#, anything else (the person's name) as name#
+  foreach ($n in $nodes) {
+    foreach ($a in 'text', 'content-desc') {
+      $v = $n.GetAttribute($a)
+      if ($v -and $v -match $EmailRe) {
+        $parts = @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } | ForEach-Object {
+            if ($_ -match $EmailRe) { Redact $_ } else { 'name#' + (H8 $_) } })
+        $n.SetAttribute($a, ($parts -join ' , '))
+      }
+    }
+  }
   # the texts next to an e-mail (display name of the person) are hashed too
   foreach ($n in $nodes) {
     if (("" + $n.GetAttribute('text') + " " + $n.GetAttribute('content-desc')) -match $EmailRe -and $n.ParentNode -ne $null) {

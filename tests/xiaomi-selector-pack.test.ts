@@ -13,7 +13,7 @@ const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
 const node = (pkg: string, id: string, text: string, clickable = false) => `<node resource-id="${id ? pkg + ":id/" + id : ""}" class="android.widget.TextView" package="${pkg}" text="${text}" content-desc="" clickable="${clickable}" />`;
 const xml = (...n: string[]) => `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">${n.join("")}</hierarchy>`;
 const STRINGS = `Package name=com.android.tv.settings id=7f
-  type string id=13 entryCount=4
+  type string id=13 entryCount=5
     resource 0x7f130001 string/accounts_category_title
       () "Accounts &amp; Sign In"
       (el) "Λογαριασμοί και σύνδεση"
@@ -26,6 +26,9 @@ const STRINGS = `Package name=com.android.tv.settings id=7f
     resource 0x7f130004 string/go_offline
       () "Remove and go offline"
       (el) "Κατάργηση και εκτός σύνδεσης"
+    resource 0x7f130005 string/remove_short
+      () "Remove"
+      (el) "Κατάργηση"
 `;
 
 function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string } = {}) {
@@ -88,7 +91,7 @@ test("X4. the firmware's own whole-device phrases (Greek) are all caught by the 
   assert.equal(denied("Διαγραφή όλων των λογαριασμών"), true);
   assert.equal(deniedLauncher("Διαγραφή όλων των λογαριασμών"), false);
   assert.equal(state(makePack(evidence(), { strings: STRINGS, launcherStrings: ls }), "P9"), "FAIL");
-  assert.equal(Object.keys(parseStrings(STRINGS)).length, 4);
+  assert.equal(Object.keys(parseStrings(STRINGS)).length, 5);
 });
 
 test("X5. off-device only: the tool runs no adb / process and never edits the shipped packs", () => {
@@ -100,4 +103,20 @@ test("X5. off-device only: the tool runs no adb / process and never edits the sh
   assert.equal(createHash("sha256").update(readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java")).digest("hex"), before);
   const sel = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
   assert.doesNotMatch(sel, /new Pack\("xiaomi/, "no Xiaomi pack is shipped before review + pilot");
+});
+
+test("X6. the 113's real account page: the remove row reads «Κατάργηση προφίλ» (a launcherx string) next to a preview that says «θα διαγραφούν… δεδομένα» — accepted only as an exact firmware string", () => {
+  const ls = `    resource 0x7f140181 string/obf_7f140181\n      () "Remove profile"\n      (el) "Κατάργηση προφίλ"\n    resource 0x7f140182 string/obf_7f140182\n      () "Remove work profile"\n      (el) "Κατάργηση προφίλ εργασίας"\n`;
+  const preview = [node(S, "info_title", "Να καταργηθεί ο λογαριασμός;"), node(S, "info_summary", "Με την κατάργηση αυτού του λογαριασμού θα διαγραφούν όλα τα σχετικά δεδομένα από τη συσκευή σας.")];
+  const d = evidence({ removeRows: 0, detailExtra: [node(S, "title", "Κατάργηση προφίλ", true), ...preview] });
+  const r = makePack(d, { strings: STRINGS, launcherStrings: ls });
+  assert.equal(state(r, "P7"), "PASS", JSON.stringify(r.checks));
+  assert.deepEqual(r.pack.gRemove, ["Κατάργηση προφίλ"]);
+  assert.equal(denied("Με την κατάργηση αυτού του λογαριασμού θα διαγραφούν όλα τα σχετικά δεδομένα"), false, "the preview is not whole-device wording for the TV");
+  // a work-profile row is never taken as the account's remove row
+  const w = makePack(evidence({ removeRows: 0, detailExtra: [node(S, "title", "Κατάργηση προφίλ εργασίας", true)] }), { strings: STRINGS, launcherStrings: ls });
+  assert.equal(state(w, "P7"), "FAIL");
+  // a remove word that is not a string of this firmware → FAIL (no guessed label)
+  const ls2 = ls.replace(/Κατάργηση προφίλ"/, 'Κάτι άλλο"');
+  assert.equal(state(makePack(d, { strings: STRINGS, launcherStrings: ls2 }), "P7"), "FAIL");
 });
