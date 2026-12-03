@@ -146,10 +146,23 @@ public class AccountUiPoc extends Instrumentation {
         // Google TV's own sign-in route (the launcher's «Set up Google TV»); the TV-only path, never the phone/QR path
         String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next",
                 "Set up Google TV", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
-        boolean emailSet = false, pwSet = false;
-        for (int round = 0; round < 30; round++) {
+        boolean emailSet = false, pwSet = false, otherWay = false, phonePrompt = false;
+        for (int round = 0; round < 90; round++) {
             if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
             dump("signin-" + round);
+            // Google's «Verify it's you» on a new device: ask for the prompt on the owner's phone (no SMS / phone number typed)
+            String all = signature().toLowerCase(java.util.Locale.ROOT);
+            if (all.contains("verify it") && !otherWay && clickText("Try another way")) { otherWay = true; say("verify: try another way"); SystemClock.sleep(4000); dump("verify-options"); continue; }
+            if (otherWay && !phonePrompt) {
+                for (AccessibilityNodeInfo n : nodes()) {
+                    String t = text(n).toLowerCase(java.util.Locale.ROOT);
+                    if ((t.contains("tap") && t.contains("yes")) || t.contains("notification") || t.contains("check your phone") || t.contains("on your phone")) {
+                        AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
+                        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { phonePrompt = true; say("verify: phone prompt chosen — waiting for «Yes» on the owner's phone"); SystemClock.sleep(5000); break; }
+                    }
+                }
+                if (phonePrompt) continue;
+            }
             AccessibilityNodeInfo edit = null;
             boolean isPw = false;
             for (AccessibilityNodeInfo n : nodes()) {
@@ -228,6 +241,14 @@ public class AccountUiPoc extends Instrumentation {
             for (int k = 0; k < 3 && scrollForward(); k++) { SystemClock.sleep(800); dump("x-account-detail-scrolled-" + k); }
             return "EXPLORED " + found;
         } finally { back(); }
+    }
+
+    private boolean clickText(String s) {
+        for (AccessibilityNodeInfo n : nodes()) if (text(n).equalsIgnoreCase(s)) {
+            AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
+            if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        }
+        return false;
     }
 
     private boolean inventoryHasType(String type) { try { for (Acct a : inventory()) if (a.type.equals(type)) return true; } catch (Exception ignored) {} return false; }
