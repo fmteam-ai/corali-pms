@@ -39,7 +39,27 @@ for i in 1 2 3; do inst seed -e mode seed -e add "a:$HOTEL" >/dev/null; [[ "$(nt
 [[ "$(ntype gr.hotelcorali.poc.a)" -ge 1 ]] && ok "G0 protected hotel test account present" || bad "G0 protected hotel test account not created"
 
 # G1 sign-in (fixture)
-for i in 1 2 3; do r="$(inst G1 -e mode signin -e email "$E" -e password "$PW")"; info "G1 sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
+# Google may show a number on the TV that the owner taps on the phone: it is streamed out at once —
+# into the job log AND as a comment on a test issue (the operator relays it). One-time code, not a credential.
+ISSUE=""
+post_number() {
+  echo "VERIFY NUMBER ON THE TV SCREEN: $1" | tee -a "$R"
+  [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_REPOSITORY:-}" ]] || return 0
+  [[ -n "$ISSUE" ]] || ISSUE="$(gh issue create -R "$GITHUB_REPOSITORY" -t "Corali TV POC — Google verification number (test, automatic)" -b "Automatic, emulator test only. The number Google shows on the emulator's TV screen is posted here; tap the same number on the phone. Closed by the job." 2>/dev/null | grep -oE '[0-9]+$')"
+  [[ -n "$ISSUE" ]] && gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" -b "VERIFY NUMBER: $1" >/dev/null 2>&1
+}
+signin_stream() {
+  ready; local line res=""
+  while IFS= read -r line; do
+    line="${line%$'\r'}"; echo "$line" >> "$OUT/instrument-log.txt"
+    [[ "$line" =~ ^INSTRUMENTATION_STATUS:\ verify_number=([0-9]{1,3})$ ]] && post_number "${BASH_REMATCH[1]}"
+    [[ "$line" =~ ^INSTRUMENTATION_RESULT:\ result=(.*)$ ]] && res="result=${BASH_REMATCH[1]}"
+  done < <(timeout 900 adb shell "am instrument -w $(q -e mode signin -e email "$E" -e password "$PW") $INST" 2>&1)
+  echo "$res"
+}
+echo "---- G1" >> "$OUT/instrument-log.txt"
+for i in 1 2 3; do r="$(signin_stream)"; info "G1 sign-in (try $i): ${r:-no result (system crash?)}"; [[ -n "$r" ]] && break; ready; sleep 10; done
+[[ -n "$ISSUE" ]] && gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1
 NG="$(ntype com.google)"
 [[ "$NG" -ge 1 ]] && ok "G1 the disposable Google account is on the device (com.google accounts: $NG)" || bad "G1 Google sign-in did not complete (see the redacted screens: Google may ask for a phone/verification on an emulator)"
 

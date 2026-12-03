@@ -87,6 +87,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.google_account
     name: Real Google account study — API 34 google-tv
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write   # only to post Google's one-time verification number on a test issue (relayed to the owner)
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +116,7 @@ jobs:
         env:
           CORALI_POC_GOOGLE_EMAIL: ${{ secrets.CORALI_POC_GOOGLE_EMAIL }}
           CORALI_POC_GOOGLE_PASSWORD: ${{ secrets.CORALI_POC_GOOGLE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         with:
           api-level: 34
           target: google-tv

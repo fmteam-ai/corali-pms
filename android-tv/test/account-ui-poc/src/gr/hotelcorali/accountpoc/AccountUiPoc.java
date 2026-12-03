@@ -150,8 +150,20 @@ public class AccountUiPoc extends Instrumentation {
         for (int round = 0; round < 90; round++) {
             if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
             dump("signin-" + round);
+            // Google's number matching: the number shown on the TV must be tapped on the owner's phone — publish it
+            // at once (instrumentation status, streamed by «am instrument -w»); it is a one-time code, not a credential
+            if (otherWay || phonePrompt || signature().toLowerCase(java.util.Locale.ROOT).contains("verify it")) {
+                for (AccessibilityNodeInfo n : nodes()) {
+                    String t = text(n);
+                    if (n.getPackageName() != null && n.getPackageName().toString().startsWith("com.google.android.gms") && t.matches("\\d{1,3}") && !t.equals(lastNumber)) {
+                        lastNumber = t; Bundle st = new Bundle(); st.putString("verify_number", t); sendStatus(1, st); say("verify number shown: " + t);
+                    }
+                }
+            }
             // Google's «Verify it's you» on a new device: ask for the prompt on the owner's phone (no SMS / phone number typed)
             String all = signature().toLowerCase(java.util.Locale.ROOT);
+            // the phone prompt is ALREADY on (number shown, «tap yes on the notification»): wait for the owner, never switch away
+            if (all.contains("tap yes on the notification")) { if (!phonePrompt) say("verify: phone prompt already shown — waiting"); phonePrompt = true; otherWay = true; SystemClock.sleep(4000); continue; }
             if (all.contains("verify it") && !otherWay && clickText("Try another way")) { otherWay = true; say("verify: try another way"); SystemClock.sleep(4000); dump("verify-options"); continue; }
             if (otherWay && !phonePrompt) {
                 for (AccessibilityNodeInfo n : nodes()) {
@@ -242,6 +254,8 @@ public class AccountUiPoc extends Instrumentation {
             return "EXPLORED " + found;
         } finally { back(); }
     }
+
+    private String lastNumber = "";
 
     private boolean clickText(String s) {
         for (AccessibilityNodeInfo n : nodes()) if (text(n).equalsIgnoreCase(s)) {
