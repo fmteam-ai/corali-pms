@@ -60,6 +60,7 @@ public class AccountUiPoc extends Instrumentation {
     private final Bundle out = new Bundle();
     private final StringBuilder log = new StringBuilder();
     private final List<String> names = new ArrayList<String>(); // known account names, for redaction only
+    private final List<String> secrets = new ArrayList<String>(); // never written anywhere (replaced, not hashed)
     private UiAutomation ui;
     private String settingsPkg = SETTINGS_PKG_DEFAULT;
     private int step = 0;
@@ -91,6 +92,7 @@ public class AccountUiPoc extends Instrumentation {
         if (mode.equals("labels")) return labels();
         if (mode.equals("remove")) return remove();
         if (mode.equals("signin")) return signin();
+        if (mode.equals("explore")) return explore();
         return "UNKNOWN_MODE";
     }
 
@@ -134,7 +136,7 @@ public class AccountUiPoc extends Instrumentation {
     private String signin() throws Exception {
         String email = arg("email", ""), pw = arg("password", "");
         if (email.isEmpty() || pw.isEmpty()) return "SIGNIN_NOT_RUN no credentials";
-        names.add(email);
+        names.add(email); secrets.add(pw);
         Intent i = new Intent(android.provider.Settings.ACTION_ADD_ACCOUNT)
                 .putExtra(android.provider.Settings.EXTRA_ACCOUNT_TYPES, new String[]{"com.google"})
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -182,6 +184,51 @@ public class AccountUiPoc extends Instrumentation {
         dump("signin-gave-up");
         back();
         return "SIGNIN_FAILED";
+    }
+
+    /**
+     * READ-ONLY discovery on a REAL Google account (emulator): Settings → «Accounts & Sign In» → the account's own screen,
+     * every screen dumped (e-mail addresses redacted). Lists what a removal would have to press — and presses NOTHING
+     * destructive: no «Remove», no confirmation. Ends on HOME.
+     */
+    private String explore() throws Exception {
+        String email = arg("email", "");
+        if (!email.isEmpty()) names.add(email);
+        if (isDisabled(settingsPkg)) return "EXPLORE_NOT_RUN settings disabled";
+        Map<String, List<String>> L = resolveLabels();
+        StringBuilder found = new StringBuilder();
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS).setPackage(settingsPkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            getContext().startActivity(i);
+            if (!waitPackage(settingsPkg, 10000)) return "EXPLORE settings not shown " + topPackage();
+            dump("x-settings-home");
+            AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
+            if (acc == null) return "EXPLORE accounts entry not unique";
+            if (!activate(acc, true)) return "EXPLORE accounts entry did not open";
+            SystemClock.sleep(2500);
+            dump("x-accounts");
+            found.append("accounts-screen top=").append(topPackage()).append("; ");
+            // the Google account row: any node (any package) whose text or description contains the e-mail
+            List<AccessibilityNodeInfo> rows = new ArrayList<AccessibilityNodeInfo>();
+            for (AccessibilityNodeInfo n : nodes()) {
+                String t = text(n), d = n.getContentDescription() == null ? "" : n.getContentDescription().toString();
+                if (!email.isEmpty() && (t.contains(email) || d.contains(email))) rows.add(n);
+            }
+            found.append("rows-with-email=").append(rows.size()).append("; ");
+            if (rows.size() != 1) { for (int k = 0; k < 3 && scrollForward(); k++) { SystemClock.sleep(800); dump("x-accounts-scrolled-" + k); } return "EXPLORE " + found + "row not unique"; }
+            if (!activate(rows.get(0), true)) return "EXPLORE " + found + "row did not open";
+            SystemClock.sleep(3000);
+            dump("x-account-detail");
+            found.append("detail top=").append(topPackage()).append("; ");
+            // what a removal would need — reported only, never pressed
+            for (AccessibilityNodeInfo n : nodes()) {
+                String t = text(n).toLowerCase(java.util.Locale.ROOT);
+                if (t.contains("remove") || t.contains("sign out") || t.contains("delete")) found.append("candidate «").append(text(n)).append("» pkg=").append(n.getPackageName()).append(" id=").append(n.getViewIdResourceName()).append("; ");
+            }
+            for (int k = 0; k < 3 && scrollForward(); k++) { SystemClock.sleep(800); dump("x-account-detail-scrolled-" + k); }
+            return "EXPLORED " + found;
+        } finally { back(); }
     }
 
     private boolean inventoryHasType(String type) { try { for (Acct a : inventory()) if (a.type.equals(type)) return true; } catch (Exception ignored) {} return false; }
@@ -568,9 +615,14 @@ public class AccountUiPoc extends Instrumentation {
     private static boolean hasHash(List<Acct> l, String h) { for (Acct a : l) if (a.hash.equals(h)) return true; return false; }
     private static boolean sameHashes(List<Acct> a, List<Acct> b) { if (a.size() != b.size()) return false; for (Acct x : a) if (!hasHash(b, x.hash)) return false; return true; }
 
+    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
     private String redact(String s) {
+        for (String x : secrets) if (x.length() > 0) s = s.replace(x, "[secret]");
         for (String n : names) if (n.length() > 0) s = s.replace(n, "acct#" + sha(n).substring(0, 8));
-        return s;
+        Matcher m = EMAIL.matcher(s); StringBuffer b = new StringBuffer();   // any other e-mail address on screen
+        while (m.find()) m.appendReplacement(b, "email#" + sha(m.group()).substring(0, 8));
+        m.appendTail(b);
+        return b.toString();
     }
 
     static String sha(String s) {
