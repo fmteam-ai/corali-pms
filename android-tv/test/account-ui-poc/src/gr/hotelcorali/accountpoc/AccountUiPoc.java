@@ -70,7 +70,11 @@ public class AccountUiPoc extends Instrumentation {
     @Override public void onStart() {
         String result;
         try { result = run(arg("mode", "")); } catch (Throwable t) { result = "ERROR " + redact(String.valueOf(t)); }
-        out.putString("log", log.toString());
+        // the result Bundle crosses binder (≈1 MB limit): a long sign-in with the on-screen keyboard overflowed it and the
+        // process crashed with the whole log lost — keep the head and the tail
+        String lg = log.toString();
+        if (lg.length() > 300000) lg = lg.substring(0, 60000) + "\n…[log trimmed]…\n" + lg.substring(lg.length() - 220000);
+        out.putString("log", lg);
         out.putString("result", result);
         finish(Activity.RESULT_OK, out);
     }
@@ -628,7 +632,11 @@ public class AccountUiPoc extends Instrumentation {
     }
 
     /** The screen as text (package, class, view id, text, flags) — account names redacted. */
+    private String lastDumpSig = "";
     private void dump(String name) {
+        String sig = signature();
+        if (name.startsWith("signin-") && sig.equals(lastDumpSig)) { log.append("== (").append(name).append(": same screen)\n"); return; }
+        lastDumpSig = sig;
         StringBuilder b = new StringBuilder("== screen " + (++step) + " " + name + " top=" + topPackage() + "\n");
         try { for (AccessibilityWindowInfo w : ui.getWindows()) b.append("  window type=").append(w.getType()).append(" title=").append(w.getTitle()).append('\n'); } catch (Exception ignored) {}
         for (AccessibilityNodeInfo r : roots()) dumpNode(r, 1, b);
