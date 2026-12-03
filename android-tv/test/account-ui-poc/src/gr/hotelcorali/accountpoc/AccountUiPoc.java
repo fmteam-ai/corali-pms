@@ -145,7 +145,7 @@ public class AccountUiPoc extends Instrumentation {
         SystemClock.sleep(5000);
         // Google TV's own sign-in route (the launcher's «Set up Google TV»); the TV-only path, never the phone/QR path
         String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next",
-                "Set up Google TV", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
+                "Set up Google TV", "Add account", "Add a Google account", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
         boolean emailSet = false, pwSet = false, otherWay = false, phonePrompt = false;
         for (int round = 0; round < 90; round++) {
             if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
