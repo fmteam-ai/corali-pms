@@ -487,14 +487,26 @@ public class AccountUiPoc extends Instrumentation {
         SystemClock.sleep(1500);
         dump("g-account");
         // the account's own pane: decor_subtitle IS the e-mail (exactly one such pane), no other account's name in it
-        List<AccessibilityNodeInfo> subs = byIdText("decor_subtitle", target.name);
-        if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size();
-        AccessibilityNodeInfo pane = pane(subs.get(0));
-        List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane, in);
+        // When the account is the ACTIVE one, Google TV shows its whole settings list and «Remove» sits below the fold:
+        // scroll ONLY this pane's own list (never the outer scroller), re-checking the identity after every scroll.
         AccessibilityNodeInfo rm = null; int rmCount = 0;
-        for (AccessibilityNodeInfo x : in) {
-            for (Acct a : before) if (a != target && (text(x).equals(a.name) || text(x).contains(a.name))) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
-            if (idIs(x, "title")) for (String g : G_REMOVE) if (text(x).equals(g)) { rm = x; rmCount++; }
+        for (int sc = 0; ; sc++) {
+            List<AccessibilityNodeInfo> subs = byIdText("decor_subtitle", target.name);
+            if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size() + (sc > 0 ? " after scroll " + sc : "");
+            AccessibilityNodeInfo pane = pane(subs.get(0));
+            List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane, in);
+            rm = null; rmCount = 0; AccessibilityNodeInfo list = null; int lists = 0;
+            for (AccessibilityNodeInfo x : in) {
+                for (Acct a : before) if (a != target && (text(x).equals(a.name) || text(x).contains(a.name))) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
+                if (idIs(x, "title")) for (String g : G_REMOVE) if (text(x).equals(g)) { rm = x; rmCount++; }
+                if (idIs(x, "list") && x.isScrollable()) { list = x; lists++; }
+            }
+            if (rmCount != 0 || sc >= 8) break;
+            if (lists != 1) return "ABORT G_DETAIL_LIST_NOT_UNIQUE " + lists;
+            String sig = signature();
+            if (!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break;
+            waitChange(sig, 3000); SystemClock.sleep(600);
+            dump("g-account-scrolled-" + sc);
         }
         if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
         if (!onlyPackage()) return "ABORT FOREIGN_WINDOW " + topPackage();
