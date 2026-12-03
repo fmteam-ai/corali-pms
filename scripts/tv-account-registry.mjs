@@ -12,6 +12,7 @@
 //   · the account was first reported at or before the check-out (first_seen_ms ≤ checked_out_at), and
 //   · Settings was not unlocked (MENU_UNLOCK … next confirmed MENU_LOCK, else 24 h; ±15 min) between those two reports
 //     (staff might have added a hotel account), and
+//   · the TV's own lock watch confirmed Settings LOCKED in both of those reports (positive evidence), and
 //   · it is not registered HOTEL.
 // Anything else (seen before the check-in, a gap in reports, an unlock in between, a TV that was off) stays UNKNOWN.
 
@@ -32,34 +33,39 @@ export function parseTags(v) {
   return [...new Set(list)].sort();
 }
 
+/** Gone accounts (and their tags) are forgotten after this (a tag is a stable per-installation pseudonym). */
+export const GONE_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
 /**
- * The TV's account list as it read it now (every type, user 0). Records first / last sightings and, for an account
- * that is new (or back after being gone), the time of the PREVIOUS report that did not contain it (absent_at_ms).
+ * The TV's account list as it read it (every type, user 0), dated when it was READ, with whether the TV's own lock
+ * watch confirmed Settings LOCKED then. A NEW account records the previous report that did not contain it
+ * (absent_at_ms) and whether BOTH reports were locked (appear_locked). Review: an account seen before keeps its FIRST
+ * appearance when it comes back after a gap (one missing / partial report never re-dates it), so a protected account
+ * can never become «new» again; only its class returns to UNKNOWN (re-proved from its first appearance) unless HOTEL.
+ * Reports of one installation are serialised (row lock) and an older one never overwrites a newer one.
  */
-export async function recordSightings(client, { owner, installId, tags, now = Date.now() }) {
+export async function recordSightings(client, { owner, installId, tags, now = Date.now(), locked = false }) {
   if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return;
-  const prev = (await client.query(`SELECT last_report_ms FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2`, [owner, installId])).rows[0];
-  const prevAt = prev ? Number(prev.last_report_ms) : null;
+  await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
+  const prev = (await client.query(`SELECT last_report_ms,last_locked FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId])).rows[0];
+  const prevAt = prev && Number(prev.last_report_ms) > 0 ? Number(prev.last_report_ms) : null;
   if (prevAt !== null && prevAt >= now) return; // out of order / replayed: ignored
+  const appearLocked = locked && prevAt !== null && Number(prev.last_locked) === 1 ? 1 : 0;
   for (const t of tags) {
     await client.query(
-      `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,absent_at_ms,last_seen_ms) VALUES($1,$2,$3,'UNKNOWN',$4,$5,$4)
-       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET last_seen_ms=$4,
-         first_seen_ms=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL THEN $4 ELSE tv_account_registry.first_seen_ms END,
-         absent_at_ms=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL THEN $5 ELSE tv_account_registry.absent_at_ms END,
+      `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,absent_at_ms,last_seen_ms,appear_locked) VALUES($1,$2,$3,'UNKNOWN',$4,$5,$4,$6)
+       ON CONFLICT (owner_id,install_id,acct) DO UPDATE SET last_seen_ms=GREATEST(tv_account_registry.last_seen_ms,$4),
          class=CASE WHEN tv_account_registry.gone_at_ms IS NOT NULL AND tv_account_registry.class<>'HOTEL' THEN 'UNKNOWN' ELSE tv_account_registry.class END,
          gone_at_ms=NULL`,
-      [owner, installId, t, now, prevAt],
+      [owner, installId, t, now, prevAt, appearLocked],
     );
   }
   await client.query(
     `UPDATE tv_account_registry SET gone_at_ms=$3 WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL AND NOT (acct = ANY($4::text[]))`,
     [owner, installId, now, tags],
   );
-  await client.query(
-    `INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms) VALUES($1,$2,$3) ON CONFLICT (owner_id,install_id) DO UPDATE SET last_report_ms=$3`,
-    [owner, installId, now],
-  );
+  await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3`, [owner, installId, now - GONE_RETENTION_MS]);
+  await client.query(`UPDATE tv_account_sight SET last_report_ms=GREATEST(last_report_ms,$3),last_locked=$4 WHERE owner_id=$1 AND install_id=$2`, [owner, installId, now, locked ? 1 : 0]);
 }
 
 /** The TV's guest-free baseline: its accounts are the hotel's (never removed). */
@@ -95,7 +101,7 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
   const out = { guest: [], hotel: [], unknown: [] };
   if (typeof installId !== "string" || !installId) return out;
   const rows = (await client.query(
-    `SELECT acct,class,first_seen_ms,absent_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL ORDER BY acct`,
+    `SELECT acct,class,first_seen_ms,absent_at_ms,appear_locked FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL ORDER BY acct`,
     [owner, installId],
   )).rows;
   const stay = Number(ci) > 0 && Number(co) >= Number(ci);
@@ -105,7 +111,8 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
     if (r.class === "GUEST") { out.guest.push(t); continue; }
     const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
     const first = Number(r.first_seen_ms);
-    let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent;
+    // review: positive evidence — the TV's lock watch confirmed Settings LOCKED in the report without it AND in the one with it
+    let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
     if (proven) {
       // staff had Settings unlocked between the two reports → it may be a hotel account they added
       // an unlock lasts until the room's next EXECUTED MENU_LOCK (else at most UNLOCK_MAX_MS: the TV's own cap), + margin

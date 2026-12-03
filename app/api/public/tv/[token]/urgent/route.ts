@@ -53,19 +53,29 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     // 1.26: TVs of this hotel that went silent → SECURITY DEGRADED (once a minute at most)
     if (room) maybeSweepSilentLockWatch(room.ownerId);
     let privacy = null;
+    let bhOk = false;
     if (room) {
       const bl = Number(q.get("bl"));
       // The baseline's binding counts only from the room's own installation (1.21+); older apps: none (not valid for v2).
       const own = identity?.state === "VERIFIED" || identity?.state === "STALE_BINDING";
       if (/^\d{12,14}$/.test(q.get("bl") ?? "") && bl <= Date.now() + 86_400_000) await agentBaselineSeen(room.ownerId, room.roomId, bl, own ? normalizeBinding(q.get("bb")) : null);
       // v207 final (≥ 1.29): «ac» = the TV's user-0 accounts as salted tags, read now; «bh» = its baseline's (hotel) tags
-      if (q.has("ac") || q.has("bh")) await agentAccountsSeen(room.ownerId, identity, q.has("ac") ? q.get("ac") : null, q.has("bh") && q.has("bl") ? q.get("bh") : null);
+      // «aa» = how many seconds before this request the TV read «ac»; «bhOk» tells the TV the baseline tags were taken
+      // «locked»: the TV's own lock watch confirms every user LOCKED, read recently, no error (positive evidence for the registry)
+      if (q.has("ac") || q.has("bh")) {
+        const lw = Number(q.get("lw"));
+        const locked = q.get("lu") === "L" && /^\d{1,7}$/.test(q.get("lw") ?? "") && lw <= 180 && !q.has("le");
+        try {
+          bhOk = (await agentAccountsSeen(room.ownerId, identity, q.has("ac") ? q.get("ac") : null, q.has("bh") && q.has("bl") ? q.get("bh") : null, Number(q.get("aa") ?? "x"),
+            { bl, bb: normalizeBinding(q.get("bb")), locked })).bh;
+        } catch (e) { console.error("TV account sightings failed", e); } // review: never loses the poll's delivered command
+      }
       if (mayClear(identity)) privacy = await agentPrivacyClaim(room.ownerId, room.roomId, version, identity);
     }
     const id = identity ? { state: identity.state, code: identity.code, bindingVersion: identity.state === "VERIFIED" || identity.state === "STALE_BINDING" ? identity.binding : null, screenId: identity.state === "MISMATCH" ? null : identity.screenId } : null;
     if (found && !room) return Response.json({ ok: true, urgent: null, wake: false, screen: null, command: null, policy: null, privacy: null, standby: null, identity: id }, { headers: noStore });
     // v207: «wake» of an urgent message turns the screen on — for a 1.22 device only with a verified wake capability.
-    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: (pending?.wake ?? false) && (!gate || gate("SCREEN_ON")), screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null, identity: id }, { headers: noStore });
+    return Response.json({ ok: true, urgent: pending?.id ?? null, wake: (pending?.wake ?? false) && (!gate || gate("SCREEN_ON")), screen: null, command: answer.command, policy: answer.policy, privacy, standby: answer.standby ?? null, identity: id, ...(bhOk ? { bhOk: true } : {}) }, { headers: noStore });
   } catch (e) {
     console.error("TV urgent check failed", e);
     return Response.json({ ok: false, error: "UNAVAILABLE" }, { status: 503, headers: noStore });

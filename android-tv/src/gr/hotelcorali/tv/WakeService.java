@@ -708,7 +708,7 @@ public class WakeService extends Service {
         @Override
         public void run() {
             try { watchOnce(); } catch (Throwable t) { watchError = "WATCH_ERROR"; BootLog.add(WakeService.this, "lock watch error: " + t.getClass().getSimpleName()); }
-            try { readAccounts(); } catch (Throwable t) { acPending = null; }
+            try { readAccounts(); } catch (Throwable t) { acPending.set(null); }
             if (lockThread != null) lockThread.postDelayed(this, LockWatch.WATCH_MS);
         }
     };
@@ -733,7 +733,7 @@ public class WakeService extends Service {
                 LockWatch.Outcome o = LockWatch.enforce(quietShell(), true, 1_500, ours, persistOurs(pp), LockWatch.MAINTENANCE_EXEMPT);
                 pp.setLockOurs(ours);
                 lastUsers = null; // after the window: a full check again
-                usersCode = o.after == null ? '?' : 'M';
+                usersCode = o.after != null && LockWatch.lockedExcept(o.after, LockWatch.MAINTENANCE_EXEMPT) ? 'M' : LockUsers.usersCode(o.after, ours);
                 watchError = o.error;
                 if (o.error.isEmpty()) watchOkAt = mono();
                 if (o.changed > 0 || !o.error.isEmpty()) BootLog.add(this, "lock watch (cleanup window): changed=" + o.changed + (o.error.isEmpty() ? "" : " error=" + o.error));
@@ -754,9 +754,10 @@ public class WakeService extends Service {
     }
 
     // ---- v207 final: the hotel-account registry's sightings (salted tags only; names never leave the TV)
-    static final long ACCOUNTS_EVERY_MS = 5 * 60_000L, ACCOUNTS_FRESH_MS = 120_000L;
-    private volatile String acPending = null;
-    private volatile long acReadAt = 0, acLastRead = 0;
+    static final long ACCOUNTS_EVERY_MS = 5 * 60_000L, ACCOUNTS_FRESH_MS = 60_000L;
+    /** review: the reading and WHEN it was read (monotonic) as one value; the poll clears exactly what it sent. */
+    private final java.util.concurrent.atomic.AtomicReference<Object[]> acPending = new java.util.concurrent.atomic.AtomicReference<Object[]>();
+    private volatile long acLastRead = 0;
 
     /** Every 5 min: user 0's accounts (every type, strict parse) as salted tags, for the next check only. */
     private void readAccounts() {
@@ -767,7 +768,7 @@ public class WakeService extends Service {
         java.util.List<String> h = r.status == SelfAdbProbe.Status.PASS ? AccountCleanup.userZeroHashes(r.detail) : null;
         String tags = tagList(h);
         if (tags == null) return; // unreadable / ambiguous / too many: nothing reported (the server proves nothing from a gap)
-        acPending = tags; acReadAt = mono();
+        acPending.set(new Object[]{tags, mono()});
     }
 
     /** sorted, unique «t1.t2» (at most 24), or null. */
@@ -947,8 +948,9 @@ public class WakeService extends Service {
             try { bhSent = tagList(PrivacyAgent.strings(new JSONObject(prefs.privacyBaseline()).optJSONArray("accounts"))); } catch (Exception ignored) { }
             if (bhSent != null) state += "&bh=" + bhSent;
         }
-        final String acSent = acPending != null && mono() - acReadAt < ACCOUNTS_FRESH_MS ? acPending : null;
-        if (acSent != null) state += "&ac=" + acSent;
+        final Object[] acSent = acPending.get();
+        long acAge = acSent == null ? -1 : mono() - (Long) acSent[1];
+        if (acSent != null && acAge >= 0 && acAge < ACCOUNTS_FRESH_MS) state += "&ac=" + acSent[0] + "&aa=" + (acAge / 1000); // the server dates it when READ
         // 1.21 (v206): the binding version it holds (its installation id and device key go in headers, never the URL).
         state += "&bv=" + Math.max(0, prefs.bindingVersion());
         if (System.currentTimeMillis() - capsSentAt > CAPS_EVERY_MS) {
@@ -979,8 +981,8 @@ public class WakeService extends Service {
             for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
             JSONObject r = new JSONObject(buf.toString("UTF-8"));
             if (r.optBoolean("ok")) {
-                if (acSent != null && acSent.equals(acPending)) acPending = null;
-                if (bhSent != null) prefs.setBaselineTagsSent(bl);
+                if (acSent != null) acPending.compareAndSet(acSent, null);
+                if (bhSent != null && r.optBoolean("bhOk")) prefs.setBaselineTagsSent(bl); // review: only when the PMS took them
                 identity(prefs, r.optJSONObject("identity"));
                 // 1.21: the welcome page's device session, renewed well before it ends (only for the verified TV).
                 DeviceSession.ensure(this, false);

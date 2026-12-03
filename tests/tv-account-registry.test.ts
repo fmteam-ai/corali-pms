@@ -34,7 +34,7 @@ test("R1. ownership: only an account PROVEN to appear during the departed guest'
   const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
   await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
   const inst = { owner: o, installId: "tv2:dev1" };
-  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t });
+  const see = (t: number, tags: string[], locked = true) => recordSightings(client, { ...inst, tags, now: t, locked });
 
   // the guest-free baseline (staff, set-up screen): H is the hotel's
   await registerBaseline(client, { ...inst, tags: [H], now: ci - DAY });
@@ -107,7 +107,7 @@ test("R2. the proof fails closed: a TV that was off at the check-in, an open unl
   const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R2','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
   const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id) VALUES($1,$2,'tok-r2-abcdefghijklmnop',$3,1,'tv2:dev2') RETURNING id`, [o, room, now])).rows[0].id);
   const inst = { owner: o, installId: "tv2:dev2" };
-  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t });
+  const see = (t: number, tags: string[], locked = true) => recordSightings(client, { ...inst, tags, now: t, locked });
   const classify = (jobId: number) => classifyForCheckout(client, { ...inst, screenId: screen, jobId, ci, co, now });
 
   // TV off from before the check-in until mid-stay: the first report after it already has G → its absence was
@@ -135,6 +135,22 @@ test("R2. the proof fails closed: a TV that was off at the check-in, an open unl
   await see(ci + 15 * HOUR, [G, H, S]);
   assert.ok((await classify(3)).hotel.includes(H));
 
+  // review: an account seen BEFORE the check-in that misses ONE report (partial read at boot) and comes back is NOT new
+  await see(ci + 16 * HOUR, [G, H, S, P]);  // P «appears» here, i.e. after the check-in, proven-looking …
+  await see(ci + 16 * HOUR + 5 * MIN, [G, H, S]);   // … one partial report …
+  await see(ci + 16 * HOUR + 10 * MIN, [G, H, S, P]);
+  const rp = (await registryForInstall(client, inst)).find((r) => r.tag === P)!;
+  assert.equal(rp.firstSeen, ci + 16 * HOUR, "the gap never re-dates the first appearance");
+  // positive lock evidence: an account appearing in a report where the lock watch did NOT confirm «locked» → UNKNOWN
+  await see(ci + 17 * HOUR, [G, H, S, P], true);
+  await see(ci + 17 * HOUR + 5 * MIN, [A, G, H, S, P], false);
+  await see(ci + 17 * HOUR + 10 * MIN, [A, G, H, S, P], true);
+  assert.ok((await classify(5)).unknown.includes(A), "appeared while the lock was not confirmed → UNKNOWN");
+  // … and one appearing right after such a report too (the report WITHOUT it was not locked)
+  await see(ci + 18 * HOUR, [A, G, H, S, P], false);
+  await see(ci + 18 * HOUR + 5 * MIN, [A, G, H, S, P, U], true);
+  assert.ok((await classify(6)).unknown.includes(U), "previous report not locked → UNKNOWN");
+
   // no stay (no check-in time) → nothing is proven
   assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 4, ci: 0, co, now })).guest, []);
 });
@@ -150,4 +166,8 @@ test("R3. nothing the server stores identifies a person: tags only, per installa
   assert.ok(/agentAccountsSeen\(room\.ownerId, identity/.test(route), "sightings only with the TV's identity");
   const lib = readFileSync("lib/tv-privacy.ts", "utf8");
   assert.ok(/identity\.state !== "VERIFIED"/.test(lib.slice(lib.indexOf("export async function agentAccountsSeen"))), "only a VERIFIED installation writes its registry");
+  const seen = lib.slice(lib.indexOf("export async function agentAccountsSeen"), lib.indexOf("export async function agentBaselineSeen"));
+  assert.ok(/binding_version/.test(seen) && /checked_in_at<=\$3 AND \(checked_out_at IS NULL OR checked_out_at>\$3\)/.test(seen), "review: baseline HOTEL only for this binding and an EMPTY room at the baseline time");
+  assert.ok(/locked: ctx\.locked === true/.test(seen) && /q\.get\("lu"\) === "L"/.test(route), "review: positive lock evidence comes from the TV's own lock watch");
+  assert.ok(/catch \(e\) \{ console\.error\("TV account sightings failed"/.test(route), "review: a registry error never loses the poll");
 });

@@ -188,21 +188,24 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // account «the hotel's».)
     // v207 final: the account to remove must be classified GUEST in the hotel-account registry of this installation
     // (proven to have appeared during the departed guest's stay, or staff said so) — never «not in the baseline» alone
-    if (data.step === "account-first" && !(typeof data.target === "string" && TAG.test(data.target) && (await isGuest(client, { owner, installId: j.install_id, tag: data.target })))) {
+    // review: «account-confirm» names the account again — it must be the run's own (bound at «first») and STILL GUEST (staff
+    // marking it HOTEL between the two steps is obeyed)
+    if (accountStep && !(typeof data.target === "string" && TAG.test(data.target) && (await isGuest(client, { owner, installId: j.install_id, tag: data.target })))) {
       await client.query("COMMIT"); return { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: ra };
     }
     // v207 account cleanup: «account-confirm» only for the current run that got «account-first», once; a confirmed
     // run is never reused (review: no replay of an older run after a newer one was confirmed)
     if (accountStep) {
-      const rs = (await client.query(`SELECT state FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND run=$3`, [owner, j.id, data.run])).rows[0];
+      const rs = (await client.query(`SELECT state,target FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND run=$3`, [owner, j.id, data.run])).rows[0];
       const state = rs ? String(rs.state) : "";
       if (state === "C") { await client.query("COMMIT"); return { allowed: false, error: "RUN_ALREADY_CONFIRMED" }; }
       if (data.step === "account-confirm" && state !== "F") { await client.query("COMMIT"); return { allowed: false, error: "RUN_NOT_FIRST" }; }
+      if (data.step === "account-confirm" && String(rs.target ?? "") !== data.target) { await client.query("COMMIT"); return { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: ra }; }
       if (data.step === "account-first") {
         await client.query(`UPDATE tv_privacy_account_runs SET state='X',updated_at_ms=$4 WHERE owner_id=$1 AND job_id=$2 AND state='F' AND run<>$3`, [owner, j.id, data.run, now]);
         await client.query(
-          `INSERT INTO tv_privacy_account_runs(owner_id,job_id,run,state,updated_at_ms) VALUES($1,$2,$3,'F',$4) ON CONFLICT (owner_id,job_id,run) DO UPDATE SET state='F',updated_at_ms=EXCLUDED.updated_at_ms`,
-          [owner, j.id, data.run, now]);
+          `INSERT INTO tv_privacy_account_runs(owner_id,job_id,run,state,updated_at_ms,target) VALUES($1,$2,$3,'F',$4,$5) ON CONFLICT (owner_id,job_id,run) DO UPDATE SET state='F',updated_at_ms=EXCLUDED.updated_at_ms,target=EXCLUDED.target`,
+          [owner, j.id, data.run, now, data.target]);
       } else await client.query(`UPDATE tv_privacy_account_runs SET state='C',updated_at_ms=$4 WHERE owner_id=$1 AND job_id=$2 AND run=$3`, [owner, j.id, data.run, now]);
     }
     // Recorded: a READY is accepted only for a lease whose run asked here before changing anything. Red team: the

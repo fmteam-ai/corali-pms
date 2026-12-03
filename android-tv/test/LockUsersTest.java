@@ -62,6 +62,7 @@ public final class LockUsersTest {
     check(LockWatch.lockedExcept("0:sepd,10:sdpd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept("0:sepe,10:sdpd", LockWatch.MAINTENANCE_EXEMPT)
         && !LockWatch.lockedExcept("0:sdpd,10:sepd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept("0:s?pd", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept(null, LockWatch.MAINTENANCE_EXEMPT),
         "lockedExcept: only user 0's Settings may be open; unreadable is never «locked»");
+    check(LockWatch.lockedExcept("0:sepd,10:sdpx", LockWatch.MAINTENANCE_EXEMPT) && !LockWatch.lockedExcept("0:sxpe,10:sdpd", LockWatch.MAINTENANCE_EXEMPT), "lockedExcept: not installed counts locked (as usersCode)");
     check(LockWatch.MAINTENANCE_EXEMPT.equals("0:com.android.tv.settings"), "the exemption is user 0's Settings only");
     // after the window: the normal lock takes Settings too
     o = LockWatch.enforce(tv, true, 0);

@@ -108,11 +108,11 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   for (const step of ["", "ACCOUNTS", "account-", "account-other", "account-confirm; rm", "profiles", 7, null]) assert.deepEqual(await auth({ step, run: run1 }), { allowed: false, error: "INVALID_STEP" }, String(step));
   for (const run of [undefined, "", "A".repeat(32), "a".repeat(31), 5]) assert.deepEqual(await auth({ step: "account-first", target: T, run }), { allowed: false, error: "INVALID_RUN" }, String(run));
   // red team: «account-confirm» only for the run that got «account-first», exactly once
-  assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_NOT_FIRST" }, "confirm before first");
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: run1 }), { allowed: false, error: "RUN_NOT_FIRST" }, "confirm before first");
   assert.deepEqual([(await auth({ step: "account-first", target: T, run: run1 })).allowed], [true]);
-  assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "another run's confirm");
-  { const a = await auth({ step: "account-confirm", run: run1 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, true]); }
-  assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a second confirmation of the same run");
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "another run's confirm");
+  { const a = await auth({ step: "account-confirm", target: T, run: run1 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, true]); }
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a second confirmation of the same run");
   assert.deepEqual(await auth({ step: "account-first", target: T, run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a confirmed run cannot start again");
   // the next account = a new run; review: an older confirmed run can never be replayed after a newer one
   assert.equal((await auth({ step: "account-first", target: T, run: run2 })).allowed, true);
@@ -120,7 +120,7 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   // review: a «first» for a newer run abandons the previous unconfirmed one (only the latest can be confirmed)
   const run3 = "c".repeat(32);
   assert.equal((await auth({ step: "account-first", target: T, run: run3 })).allowed, true);
-  assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "an abandoned run cannot be confirmed");
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "an abandoned run cannot be confirmed");
   // red team: an authorize naming a step extends the lease (the account step can outlast the first 10 minutes) …
   const lease = async () => Number((await query(`SELECT lease_until_ms AS l FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0].l);
   const l0 = await lease();
@@ -133,7 +133,7 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   // review: the admin turns it off during the run → the very next destructive step is REFUSED by the server itself
   await query(`UPDATE tv_privacy_jobs SET lease_until_ms=$2 WHERE id=$1`, [task!.id, now + 60_000]);
   await query(routeSql(), [o, room, 0]);
-  assert.deepEqual(await auth({ step: "account-confirm", run: run3 }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: run3 }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
   assert.deepEqual(await auth({ step: "account-first", target: T, run: "d".repeat(32) }), { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false });
   { const a = await auth({ step: "accounts" }); assert.deepEqual([a.allowed, a.removeAccounts], [true, false]); }
   // a new guest in the room → refused (no removal for the next guest's stay)
@@ -158,12 +158,20 @@ test("A5b. review: the report must match what the PMS confirmed — a removal wi
   const data = { jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
   const auth = (extra: Record<string, unknown>) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...data, ...extra }, identity, now: now + 1000 });
   assert.equal((await auth({ step: "account-first", target: T, run: "a".repeat(32) })).allowed, true);
-  assert.equal((await auth({ step: "account-confirm", run: "a".repeat(32) })).allowed, true);
+  assert.equal((await auth({ step: "account-confirm", target: T, run: "a".repeat(32) })).allowed, true);
   // v207 final: a Settings unlock no longer blocks every removal (the registry decides per account, test R1);
   // an account staff classified GUEST stays removable, any other target is refused
   await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','DONE',$3,$3,$3)`, [o, room, now]);
   assert.equal((await auth({ step: "account-first", target: T, run: "b".repeat(32) })).allowed, true, "staff-classified GUEST after an unlock");
   for (const target of [undefined, "", "fedcba9876543210", "0123456789ABCDEF", T + "0"]) assert.deepEqual(await auth({ step: "account-first", target, run: "c".repeat(32) }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true }, String(target));
+  // review: the confirmation must name the run's own account, and it must STILL be GUEST
+  const T2 = "0123456789abcde0";
+  await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev1',$2,'GUEST',$3,$3,'staff:test')`, [o, T2, now]);
+  assert.equal((await auth({ step: "account-first", target: T, run: "e".repeat(32) })).allowed, true);
+  assert.deepEqual(await auth({ step: "account-confirm", target: T2, run: "e".repeat(32) }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true }, "another (even GUEST) account at confirm");
+  await query(`UPDATE tv_account_registry SET class='HOTEL' WHERE acct=$1`, [T]);
+  assert.deepEqual(await auth({ step: "account-confirm", target: T, run: "e".repeat(32) }), { allowed: false, error: "TARGET_NOT_GUEST", removeAccounts: true }, "staff marked it HOTEL between first and confirm");
+  await query(`UPDATE tv_account_registry SET class='GUEST' WHERE acct=$1`, [T]);
   // ONE confirmation, the TV claims TWO removals
   const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accountRemoval: "REMOVED_VERIFIED", accountsDetected: 2, accountsRemoved: 2 }), ...data }, identity, now: now + 2000 });
   assert.equal(r.status, "NEEDS_STAFF", JSON.stringify(r));

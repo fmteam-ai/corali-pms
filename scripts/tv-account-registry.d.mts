@@ -2,9 +2,10 @@ type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<st
 export declare const TAG: RegExp;
 export declare const MAX_TAGS: number;
 export declare const UNLOCK_MAX_MS: number;
+export declare const GONE_RETENTION_MS: number;
 export declare const UNLOCK_MARGIN_MS: number;
 export declare function parseTags(v: unknown): string[] | null;
-export declare function recordSightings(client: Q, x: { owner: string; installId: string | null; tags: string[]; now?: number }): Promise<void>;
+export declare function recordSightings(client: Q, x: { owner: string; installId: string | null; tags: string[]; now?: number; locked?: boolean }): Promise<void>;
 export declare function registerBaseline(client: Q, x: { owner: string; installId: string | null; tags: string[]; now?: number }): Promise<void>;
 export declare function staffClassify(client: Q, x: { owner: string; installId: string | null; tag: string; cls: string; by: string | number; now?: number }): Promise<number>;
 export declare function classifyForCheckout(client: Q, x: { owner: string; installId: string | null; screenId: number; jobId: number; ci: number; co: number; now?: number }): Promise<{ guest: string[]; hotel: string[]; unknown: string[] }>;

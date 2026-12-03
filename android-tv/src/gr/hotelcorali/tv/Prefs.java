@@ -57,7 +57,9 @@ final class Prefs {
     void setLastUrgent(long id) { p.edit().putLong("last_urgent", id).apply(); }
     /** 1.13: the TV's guest-free reference state (JSON: at, packages, accounts (hashes), users, bluetooth (hashes)). */
     /** v207 final: this installation's secret salt for account registry tags (created once; never leaves the TV). */
-    synchronized String accountSalt() {
+    /** review: one salt per installation — a static lock (every caller makes its own Prefs). */
+    String accountSalt() { synchronized (Prefs.class) { return accountSaltLocked(); } }
+    private String accountSaltLocked() {
         String s = p.getString("account_salt", "");
         if (s.length() == 64) return s;
         byte[] b = new byte[32]; new java.security.SecureRandom().nextBytes(b);

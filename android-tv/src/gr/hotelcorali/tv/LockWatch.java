@@ -168,8 +168,9 @@ final class LockWatch {
             if (c <= 0 || u.length() != c + 5) return false;
             String id = u.substring(0, c);
             char st = u.charAt(c + 2), ps = u.charAt(c + 4);
-            if (st != 'd' && !((id + ":" + LockUsers.SETTINGS).equals(exempt) && st == 'e')) return false; // exempt: read, open
-            if (ps != 'd' && !((id + ":" + LockUsers.STORE).equals(exempt) && ps == 'e')) return false;
+            // 'x' = not installed for that user (counted locked, as in LockUsers.usersCode); the exempt entry: read, open
+            if (st != 'd' && st != 'x' && !((id + ":" + LockUsers.SETTINGS).equals(exempt) && st == 'e')) return false;
+            if (ps != 'd' && ps != 'x' && !((id + ":" + LockUsers.STORE).equals(exempt) && ps == 'e')) return false;
         }
         return true;
     }

@@ -3416,3 +3416,8 @@ CREATE TABLE IF NOT EXISTS tv_account_sight (
   last_report_ms BIGINT NOT NULL,
   PRIMARY KEY (owner_id, install_id)
 );
+-- review: was Settings confirmed LOCKED (lock watch L, fresh, no error) at the last report / when each account appeared;
+-- an account's appearance proves «the guest's» only between two locked reports. run target: bound at «account-first».
+ALTER TABLE tv_account_sight ADD COLUMN IF NOT EXISTS last_locked SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE tv_account_registry ADD COLUMN IF NOT EXISTS appear_locked SMALLINT NOT NULL DEFAULT 0;
+ALTER TABLE tv_privacy_account_runs ADD COLUMN IF NOT EXISTS target TEXT;

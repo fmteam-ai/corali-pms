@@ -293,17 +293,31 @@ export async function agentPrivacyReport(ownerId: string, roomId: number, data: 
  * v207 final: the TV's user-0 account list (salted tags, ≥ 1.29) — recorded in the hotel-account registry of the room's
  * VERIFIED installation only; with its baseline («bh», sent with bl): those accounts are the hotel's.
  */
-export async function agentAccountsSeen(ownerId: string, identity: TvIdentity | null, seen: string | null, baseline: string | null) {
-  if (!identity || identity.state !== "VERIFIED" || !identity.installId) return;
+export async function agentAccountsSeen(ownerId: string, identity: TvIdentity | null, seen: string | null, baseline: string | null, ageSec: number = 0, ctx: { bl?: number; bb?: number | null; locked?: boolean } = {}): Promise<{ bh: boolean }> {
+  if (!identity || identity.state !== "VERIFIED" || !identity.installId) return { bh: false };
   const tags = seen === null ? null : parseTags(seen);
-  const bh = baseline === null ? null : parseTags(baseline);
-  if (!tags && !bh) return;
+  let bh = baseline === null ? null : parseTags(baseline);
+  if (!tags && !bh) return { bh: false };
+  // review: the sighting is dated when the TV READ it (its age, at most 120 s), not when it arrived
+  const age = Number.isInteger(ageSec) && ageSec >= 0 && ageSec <= 120 ? ageSec : null;
   const client = await db().connect();
   try {
     await client.query("BEGIN");
-    if (bh) await registerBaseline(client, { owner: ownerId, installId: identity.installId, tags: bh });
-    if (tags) await recordSightings(client, { owner: ownerId, installId: identity.installId, tags });
+    if (bh) {
+      // review: the baseline's accounts become HOTEL only for a baseline of THIS binding, saved while the room was EMPTY
+      // (a baseline saved during a stay would make the guest's account «the hotel's» — then nothing is registered)
+      const bl = Number(ctx.bl);
+      const sc = (await client.query(`SELECT room_id,binding_version FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, identity.screenId])).rows[0];
+      const okBinding = !!sc && Number.isFinite(bl) && bl > 0 && bl <= Date.now() + 60_000 && ctx.bb !== null && ctx.bb !== undefined && Number(ctx.bb) === Number(sc.binding_version);
+      const occupied = okBinding ? (await client.query(
+        `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3) LIMIT 1`,
+        [ownerId, sc.room_id, bl])).rows[0] : undefined;
+      if (!okBinding || occupied) bh = null;
+      else await registerBaseline(client, { owner: ownerId, installId: identity.installId, tags: bh });
+    }
+    if (tags && age !== null) await recordSightings(client, { owner: ownerId, installId: identity.installId, tags, now: Date.now() - age * 1000, locked: ctx.locked === true });
     await client.query("COMMIT");
+    return { bh: !!bh };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

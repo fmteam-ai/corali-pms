@@ -189,7 +189,7 @@ final class PrivacyAgent {
                         // red team: the PMS binds «account-first» → «account-confirm» to the live run (a hash of its nonce)
                         AccountCleanup.Run live = AccountCleanup.current;
                         // v207 final: «account-first» names the account (its registry tag): the PMS checks it is classified GUEST
-                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); if (step.equals("account-first")) q.put("target", tag(live.target)); }
+                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); q.put("target", tag(live.target)); } // first AND confirm (review: bound to the run)
                         JSONObject a = send(ctx, q, "authorize");
                         return a == null ? null : new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""));
                     } catch (Exception e) { return null; }
