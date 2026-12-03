@@ -135,6 +135,18 @@ test("v162: guest Google account / profile / Bluetooth pairing keep the room pen
   assert.deepEqual(r.pending, ["GUEST_GOOGLE_ACCOUNT", "GUEST_BLUETOOTH"]);
   assert.equal(agentOutcome({ ...clean, profiles: 1, profilesRemoved: 1 }).status, "NEEDS_STAFF");
   assert.equal(agentOutcome({ ...clean, profiles: 0, profilesRemoved: 1 }).status, "READY");
+  // 1.28: Device Owner removed the guest's account — the count is what is LEFT after the removal
+  const rm = agentOutcome({ ...clean, accounts: 0, accountsRemoved: 1, accountRemoval: "DONE", deviceOwner: true });
+  assert.equal(rm.status, "READY");
+  assert.equal(rm.checks.accountsRemoved, 1);
+  assert.equal(rm.checks.accountRemoval, "DONE");
+  assert.equal(rm.checks.deviceOwner, true);
+  // removal refused / not Device Owner: the account is still counted → staff
+  const no = agentOutcome({ ...clean, accounts: 1, accountsRemoved: 0, accountRemoval: "REFUSED_HOTEL_ACCOUNT_NOT_SEEN<x>" });
+  assert.equal(no.status, "NEEDS_STAFF");
+  assert.equal(no.checks.accountRemoval, "REFUSED_HOTEL_ACCOUNT_NOT_SEEN");
+  // a claimed removal never overrides the count
+  assert.equal(agentOutcome({ ...clean, accounts: 1, accountsRemoved: 5, accountRemoval: "DONE" }).status, "NEEDS_STAFF");
 });
 
 test("v162: protected packages are never accepted as guest apps; counts are bounded; retries never stop", () => {

@@ -48,6 +48,22 @@ final class PrivacyParse {
         return new ArrayList<String>(set);
     }
 
+    /**
+     * 1.28: which of the accounts Android lists to this app (as name|type hashes) are the guest's and may be removed at
+     * check-out. Null = remove NOTHING, with the reason in {@code why}: the full account dump was not readable, the app
+     * sees an account the dump does not (the two views disagree), or one of the baseline's hotel accounts is not seen
+     * (the view cannot be trusted to tell the hotel's from the guest's). Otherwise the positions in {@code listed} whose
+     * hash is not one of the baseline's hotel accounts.
+     */
+    static List<Integer> removable(List<String> listed, List<String> hotel, List<String> dump, StringBuilder why) {
+        if (dump == null || listed == null) { why.append("DUMP_UNREADABLE"); return null; }
+        if (!minus(listed, dump).isEmpty()) { why.append("VIEW_MISMATCH"); return null; }
+        if (!minus(hotel, listed).isEmpty()) { why.append("HOTEL_ACCOUNT_NOT_SEEN"); return null; }
+        List<Integer> out = new ArrayList<Integer>();
+        for (int i = 0; i < listed.size(); i++) if (!hotel.contains(listed.get(i))) out.add(i);
+        return out;
+    }
+
     static boolean success(String out) {
         return out != null && out.trim().startsWith("Success") && !out.contains("Failure") && !out.contains("Exception");
     }

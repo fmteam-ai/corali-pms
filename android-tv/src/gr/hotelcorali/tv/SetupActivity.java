@@ -213,6 +213,45 @@ public class SetupActivity extends Activity {
         box.addView(baseline);
         box.addView(baseResult);
 
+        // 1.28: Device Owner — lets the check-out clearing REMOVE the guest's Google accounts (only those not in the
+        // baseline). Set once by a technician over adb; «release» is the way back, only with the settings unlocked.
+        final boolean owner = AccountCleaner.deviceOwner(this);
+        final TextView ownerText = text(owner
+                ? Prefs.t("✓ Device Owner: ο καθαρισμός στο check-out αφαιρεί τους λογαριασμούς Google του επισκέπτη (όσους δεν είναι στην αρχική κατάσταση). Αν αλλάξει ο λογαριασμός του ξενοδοχείου, αποθηκεύστε νέα αρχική κατάσταση πρώτα.",
+                          "✓ Device Owner: the check-out clearing removes the guest's Google accounts (those not in the baseline). If the hotel's account changes, save a new baseline first.")
+                : Prefs.t("Device Owner: όχι — οι λογαριασμοί Google του επισκέπτη μόνο μετριούνται στο check-out (αφαιρεί το προσωπικό).",
+                          "Device Owner: no — the guest's Google accounts are only counted at check-out (staff remove them)."), 16, false);
+        box.addView(ownerText);
+        if (owner) {
+            final Button release = button(Prefs.t("Κατάργηση Device Owner", "Release Device Owner"));
+            release.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String lock = MenuLock.readFull(SetupActivity.this);
+                    // only with Settings readably ENABLED (unlocked from the PMS): never from a locked or unreadable state
+                    if (lock.length() < 2 || lock.charAt(0) != 's' || "x234".indexOf(lock.charAt(1)) >= 0 || MenuLock.locked(lock)) {
+                        ownerText.setText(Prefs.t("✗ Ξεκλειδώστε πρώτα τις ρυθμίσεις από το PMS (Corali TV → Ξεκλείδωμα) και δοκιμάστε ξανά.", "✗ Unlock the settings from the PMS first (Corali TV → Unlock) and try again."));
+                        return;
+                    }
+                    new android.app.AlertDialog.Builder(SetupActivity.this)
+                            .setMessage(Prefs.t("Η Corali TV δεν θα είναι πλέον Device Owner: οι λογαριασμοί του επισκέπτη δεν θα αφαιρούνται αυτόματα και η άδεια σβησίματος οθόνης θα πρέπει να δοθεί ξανά. Για να ξαναγίνει Device Owner χρειάζεται τεχνικός (adb, TV χωρίς λογαριασμούς). Συνέχεια;",
+                                    "Corali TV will no longer be Device Owner: guest accounts will not be removed automatically and the screen-off permission must be given again. Making it Device Owner again needs a technician (adb, TV without accounts). Continue?"))
+                            .setPositiveButton(Prefs.t("Κατάργηση", "Release"), new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface d, int w) {
+                                    boolean ok = AccountCleaner.release(SetupActivity.this);
+                                    BootLog.add(SetupActivity.this, "device owner release: " + (ok ? "done" : "failed"));
+                                    ownerText.setText(ok ? Prefs.t("✓ Η Corali TV δεν είναι πλέον Device Owner.", "✓ Corali TV is no longer Device Owner.")
+                                            : Prefs.t("✗ Η κατάργηση απέτυχε.", "✗ The release failed."));
+                                    if (ok) release.setEnabled(false);
+                                }
+                            })
+                            .setNegativeButton(Prefs.t("Άκυρο", "Cancel"), null).show();
+                }
+            });
+            box.addView(release);
+        }
+
         // 1.12 pilot: what happened at the last start-ups (receiver, service, attempts, visible or not).
         // 1.21 (v206): this installation as the PMS sees it (staff compare the first 8 characters before «Approve»).
         String st = prefs.identityState();

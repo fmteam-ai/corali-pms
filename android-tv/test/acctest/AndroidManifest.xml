@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.28 TEST ONLY (emulator): a separate app that owns test accounts (type gr.hotelcorali.acctest), standing in for the
+     Google account authenticator: Corali TV as Device Owner must remove another app's accounts. Never on a real TV. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="gr.hotelcorali.acctest"
+    android:versionCode="1"
+    android:versionName="acctest">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30" />
+    <application android:label="Corali account test" android:allowBackup="false">
+        <activity android:name="gr.hotelcorali.acctest.AccTestActivity" android:exported="true" />
+        <service android:name="gr.hotelcorali.acctest.AccTestAuthenticator" android:exported="true">
+            <intent-filter><action android:name="android.accounts.AccountAuthenticator" /></intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/authenticator" />
+        </service>
+    </application>
+</manifest>

@@ -15,6 +15,21 @@ public class ParseTest {
     List<String> base = PrivacyParse.accountHashes("Accounts: 1\n    Account {name=hotel@example.com, type=com.google}\n");
     check(PrivacyParse.minus(h, base).size() == 1, "one guest account vs baseline");
     check(PrivacyParse.accountHashes("Error: Can't find service") == null, "not an account dump → unknown");
+    // 1.28: which accounts the Device Owner may remove at check-out
+    String H = PrivacyParse.sha("hotel@example.com|com.google"), G = PrivacyParse.sha("guest@example.com|com.google"), X = PrivacyParse.sha("other|x");
+    StringBuilder why = new StringBuilder();
+    check(PrivacyParse.removable(Arrays.asList(H, G), Arrays.asList(H), Arrays.asList(G, H), why).equals(Arrays.asList(1)), "removable: only the guest account (position 1)");
+    check(h.contains(H) && h.contains(G), "dumpsys hash = AccountManager hash (name|type)");
+    why.setLength(0);
+    check(PrivacyParse.removable(Arrays.asList(H), Arrays.asList(H), Arrays.asList(H), why).isEmpty(), "removable: hotel only → nothing");
+    why.setLength(0);
+    check(PrivacyParse.removable(Arrays.asList(H, G), Arrays.asList(H), null, why) == null && why.toString().equals("DUMP_UNREADABLE"), "removable: dump unreadable → nothing");
+    why.setLength(0);
+    check(PrivacyParse.removable(Arrays.asList(H, G, X), Arrays.asList(H), Arrays.asList(H, G), why) == null && why.toString().equals("VIEW_MISMATCH"), "removable: app sees an account the dump does not → nothing");
+    why.setLength(0);
+    check(PrivacyParse.removable(Arrays.asList(G), Arrays.asList(H), Arrays.asList(G, H), why) == null && why.toString().equals("HOTEL_ACCOUNT_NOT_SEEN"), "removable: hotel account not seen → nothing (not even the guest's)");
+    why.setLength(0);
+    check(PrivacyParse.removable(Arrays.asList(G), new java.util.ArrayList<String>(), Arrays.asList(G), why).equals(Arrays.asList(0)), "removable: no hotel account in the baseline → the guest's only");
     check(PrivacyParse.success("Success\n") && !PrivacyParse.success("Failed\n") && !PrivacyParse.success(""), "success");
     String[] ok = {"shell:pm list packages", "shell:pm list packages -3", "shell:pm list users", "shell:dumpsys account", "shell:pm trim-caches 999G",
         "shell:pm clear com.netflix.ninja", "shell:pm clear com.google.android.youtube.tv", "shell:pm uninstall --user 0 com.spotify.tv.android",

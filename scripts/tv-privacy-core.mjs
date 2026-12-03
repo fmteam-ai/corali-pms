@@ -150,6 +150,10 @@ export function agentOutcome(report, options = {}) {
     accounts: count(r.accounts),
     profiles: count(r.profiles),
     profilesRemoved: count(r.profilesRemoved) ?? 0,
+    // 1.28: guest accounts the TV removed itself as Device Owner (accounts above = what is left AFTER the removal)
+    accountsRemoved: count(r.accountsRemoved) ?? 0,
+    accountRemoval: typeof r.accountRemoval === 'string' ? r.accountRemoval.replace(/[^A-Z_]/g, '').slice(0, 40) || null : null,
+    deviceOwner: r.deviceOwner === true,
     bluetooth: count(r.bluetooth),
     welcome: r.welcome === true,
   };

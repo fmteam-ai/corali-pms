@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Steps: clear the data of YouTube / Netflix / Prime Video / Disney+ / YouTube Music (local data only — this is NOT a
  * sign-out on the provider's side); clear the data of apps the guest installed (not in the baseline); approved
  * removals; clear all apps' caches; COUNT guest profiles, guest Google accounts and guest Bluetooth pairings (1.21:
- * nothing of these is removed automatically — staff do it, the TV re-checks); back to the welcome home page.
+ * nothing of these is removed automatically — staff do it, the TV re-checks; 1.28: where Corali TV is Device Owner,
+ * the guest's accounts ARE removed first — AccountCleaner — and counted again); back to the welcome home page.
  *
  * 1.21 (v206): only for this installation's verified binding: the run must name this installation, binding version and
  * room; the baseline must have been saved for the same; the PMS is asked once more («authorize») right before the
@@ -204,10 +205,24 @@ final class PrivacyAgent {
         }
         report.put("profilesRemoved", 0);
 
-        // 5. Google accounts: guest ones counted (never named), the hotel's must all still be there.
+        // 5. Google accounts: the guest's removed when Corali TV is Device Owner (1.28), then counted (never named);
+        //    the hotel's must all still be there.
         SelfAdbProbe.Result acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
         List<String> hashes = acc.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(acc.detail) : null;
         List<String> hotel = strings(base.optJSONArray("accounts"));
+        // 1.28: as Device Owner, the guest's accounts (not in the baseline) are removed, then counted again from a
+        // fresh dump — the count the PMS judges is what is on the TV after the removal, never what was attempted.
+        boolean owner = AccountCleaner.deviceOwner(c);
+        report.put("deviceOwner", owner);
+        if (hashes != null && !PrivacyParse.minus(hashes, hotel).isEmpty()) {
+            AccountCleaner.Result rm = owner ? AccountCleaner.removeGuests(c, hotel, hashes) : new AccountCleaner.Result("NOT_DEVICE_OWNER", 0, 0);
+            report.put("accountRemoval", rm.status).put("accountsRemoved", rm.removed);
+            BootLog.add(c, "privacy job " + id + ": guest accounts " + rm);
+            if (rm.removed > 0 || rm.failed > 0) {
+                acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
+                hashes = acc.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(acc.detail) : null;
+            }
+        }
         JSONObject prot = new JSONObject();
         if (hashes != null) {
             report.put("accounts", PrivacyParse.minus(hashes, hotel).size());

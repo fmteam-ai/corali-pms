@@ -55,7 +55,7 @@ const EL: Record<string, string> = {
   p_GUEST_BLUETOOTH: "υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)",
   nextTry: "επόμενη προσπάθεια", recheck: "Έλεγχος τώρα", executor: "Εκτέλεση", ex_gateway: "υπολογιστής-gateway", ex_tv_agent: "η ίδια η TV (Corali TV 1.13)",
   noBaseline: "χωρίς αρχική κατάσταση", oldApp: "χρειάζεται Corali TV 1.13", ready: "Έτοιμη", pending: "Εκκρεμεί",
-  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
+  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν", st_noRemoval: "χωρίς αυτόματη αφαίρεση:", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
   uncovered: "Αναχωρήσεις χωρίς εκκαθάριση της TV", uncoveredHelp: "Τελευταία αναχώρηση δωματίων με ενεργή TV για την οποία δεν έγινε αυτόματη εκκαθάριση (π.χ. ο καθαρισμός ενεργοποιήθηκε αργότερα). Ελέγξτε την TV (λογαριασμοί YouTube / Netflix κ.λπ.) και πατήστε «Ελέγχθηκε».",
   a_CLEARED_LOCAL: "καθαρίστηκε", a_NOT_INSTALLED: "δεν υπάρχει", a_FAILED: "απέτυχε", a_BLOCKED_SECURITY: "μπλοκαρίστηκε", a_DRY_RUN: "δοκιμαστικά",
   u_APPROVED: "εγκρίθηκε", u_RUNNING: "εκτελείται", u_REMOVED: "αφαιρέθηκε", u_NOT_INSTALLED: "δεν υπάρχει πια", u_FAILED: "απέτυχε", u_BLOCKED_NEW_GUEST: "σταμάτησε: νέος επισκέπτης", u_BLOCKED_SECURITY: "σταμάτησε: λάθος συσκευή", u_BLOCKED_PROTECTED: "προστατευμένη — δεν αφαιρείται",
@@ -90,7 +90,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   const gwOnline = data.gateway && now - data.gateway.lastSeenAt < 120_000;
   // v162: a TV that clears itself — «pending» until every step is proven; what is missing, and what staff must do.
   const agentStatus = (j: PrivacyJob) => {
-    const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
+    const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; accountsRemoved?: number; accountRemoval?: string | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
     if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
     return (
@@ -98,7 +98,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
         <span className="debit">⏳ {T.pendingTitle}</span><br />
         <small className="muted">{tx(`a_${j.status}`)}{j.next_retry_ms && j.status !== "RUNNING" ? ` · ${T.nextTry} ${at(j.next_retry_ms)}` : ""}{j.attempt_count ? ` · ${j.attempt_count}×` : ""}</small>
         {(c.pending ?? []).map((p) => <div key={p}><small className="debit">• {tx(`p_${p}`)}</small></div>)}
-        {c.accounts !== undefined && <div><small className="muted">{T.st_cache}: {c.cache ? "✓" : "✗"} · {T.st_accounts}: {c.accounts ?? "?"} · {T.st_profiles}: {c.profiles ?? "?"}{c.profilesRemoved ? ` (${T.st_removed} ${c.profilesRemoved})` : ""} · {T.st_bt}: {c.bluetooth ?? "?"} · {T.st_welcome}: {c.welcome ? "✓" : "✗"}</small></div>}
+        {c.accounts !== undefined && <div><small className="muted">{T.st_cache}: {c.cache ? "✓" : "✗"} · {T.st_accounts}: {c.accounts ?? "?"}{c.accountsRemoved ? ` (${T.st_removed} ${c.accountsRemoved})` : ""}{c.accountRemoval && c.accountRemoval !== "DONE" && c.accountRemoval !== "NONE" ? ` (${T.st_noRemoval} ${c.accountRemoval})` : ""} · {T.st_profiles}: {c.profiles ?? "?"}{c.profilesRemoved ? ` (${T.st_removed} ${c.profilesRemoved})` : ""} · {T.st_bt}: {c.bluetooth ?? "?"} · {T.st_welcome}: {c.welcome ? "✓" : "✗"}</small></div>}
       </>
     );
   };

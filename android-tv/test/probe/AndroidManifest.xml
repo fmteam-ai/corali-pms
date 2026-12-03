@@ -18,5 +18,11 @@
         </activity>
         <!-- v207 1.24: the shipped streamed self-update code against the emulator's own adbd (emulator-check.sh) -->
         <activity android:name="gr.hotelcorali.tv.StreamProbeActivity" android:exported="true" />
+        <!-- 1.28: the shipped AccountCleaner with the probe as Device Owner (emulator-owner-check.sh) -->
+        <activity android:name="gr.hotelcorali.tv.OwnerProbeActivity" android:exported="true" />
+        <receiver android:name="gr.hotelcorali.tv.ScreenAdmin" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter>
+        </receiver>
     </application>
 </manifest>
