@@ -43,3 +43,18 @@ Emails and names are hashed (`acct#…`, `name#…`) in the dumps. The dumps the
   - Redaction gap found: the row title (display name) and «… λογαριασμού <name>» stayed readable.
   - Fixed: display names are collected from the original dump (row content-desc parts, texts inside an e-mail row, texts next to an e-mail text) and replaced everywhere. E-mails are hashed first.
 - Generator v3 result: **INCOMPLETE**. P1–P7 and P9 PASS. Only P8, the confirmation button of the live dialog, is still open.
+
+## Pilot step 2: the live dialog (disposable account, `pilot2`–`pilot4`). Nothing was confirmed.
+- **The active account** (the disposable one was the active Google TV account right after it was added):
+  - Pressing its «Κατάργηση προφίλ» opened no dialog. The TV went back to the Home screen.
+  - Read-only check afterwards: still 2 accounts in user 0, users 0 and 10 unchanged.
+  - The component handles this fail-closed: Home has no dialog showing the target, so it returns ABORT L_CONFIRM_IDENTITY_NOT_SHOWN and nothing is pressed.
+  - **Gap:** a guest's account is usually the active one at checkout. Before removing it, the component must first switch to the hotel account. The hotel account's pane offers «Εναλλαγή λογαριασμού». This step is not implemented yet and needs its own evidence and pilot.
+- **A non-active second account** (the owner first switched to the hotel account in the chooser):
+  - «Κατάργηση προφίλ» opens `launcherx/.accounts.sliceprovider.removal.AccountRemovalActivity`.
+  - The dialog shows the account's name and e-mail, the title «Να καταργηθεί ο λογαριασμός;», and the message «Αυτή η ενέργεια θα καταργήσει τον λογαριασμό σας και δεν θα είστε πλέον συνδεδεμένοι στις υπηρεσίες Google σε αυτήν τη συσκευή.»
+  - It has two buttons, **«Κατάργηση»** (focused by default) and «Ακύρωση». Their resource ids are obfuscated, so the button is matched by exact text only.
+  - No whole-device wording appears. BACK closed the dialog.
+- Generator v4 result: **READY_FOR_CODE_REVIEW**. P1–P9 all PASS. Pack: gRemove = «Κατάργηση προφίλ», lOk = «Κατάργηση».
+  - This is a proposal only. It is not added to `Selectors.java`.
+  - Still needed: code review, the «switch to the hotel account first» step, JVM and emulator tests, then a separately approved pilot that installs the test component on the 113 and removes **only** the disposable account.

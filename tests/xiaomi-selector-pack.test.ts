@@ -130,3 +130,17 @@ test("X7. two-panel Settings home: the focused entry's label repeated as the rig
   const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/AccountUiCleanup.java", "utf8");
   assert.match(java, /if \(!idIs\(n, "decor_title"\)\) hit\.add\(n\)/, "the TV skips the same header");
 });
+
+test("X8. the 113's live second-account dialog (pilot 2026-12-03): obfuscated ids, buttons «Κατάργηση» / «Ακύρωση» → lOk = [«Κατάργηση»]; the Java presses by exact text and the account shown", () => {
+  const O = "obf";
+  const dlg = xml(node(L, O, "name#a4fef43a"), node(L, O, "acct#55667788"), node(L, O, "Να καταργηθεί ο λογαριασμός;"),
+    node(L, O, "Αυτή η ενέργεια θα καταργήσει τον λογαριασμό σας και δεν θα είστε πλέον συνδεδεμένοι στις υπηρεσίες Google σε αυτήν τη συσκευή."),
+    node(L, O, "Κατάργηση", true), node(L, O, "Ακύρωση", true));
+  const r = makePack(evidence({ confirm: dlg }), { strings: STRINGS });
+  assert.equal(state(r, "P8"), "PASS", JSON.stringify(r.checks));
+  assert.deepEqual(r.pack.lOk, ["Κατάργηση"]);
+  assert.equal(deniedLauncher("Αυτή η ενέργεια θα καταργήσει τον λογαριασμό σας και δεν θα είστε πλέον συνδεδεμένοι στις υπηρεσίες Google σε αυτήν τη συσκευή."), false);
+  const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/AccountUiCleanup.java", "utf8");
+  assert.match(java, /for \(String g : pack\.lOk\) if \(t\.equals\(g\)\)/, "exact text, not «contains» (the title «Να καταργηθεί…» is never the button)");
+  assert.match(java, /ABORT L_CONFIRM_IDENTITY_NOT_SHOWN/, "the ACTIVE account's remove row returns to Home (no dialog) → abort, nothing pressed");
+});
