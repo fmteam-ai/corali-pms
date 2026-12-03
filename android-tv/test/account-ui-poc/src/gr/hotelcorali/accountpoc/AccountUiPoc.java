@@ -148,7 +148,7 @@ public class AccountUiPoc extends Instrumentation {
         getContext().startActivity(i);
         SystemClock.sleep(5000);
         // Google TV's own sign-in route (the launcher's «Set up Google TV»); the TV-only path, never the phone/QR path
-        String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next",
+        String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Next", "Sign in",
                 "Set up Google TV", "Add account", "Add a Google account", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
         boolean emailSet = false, pwSet = false, otherWay = false, phonePrompt = false;
         for (int round = 0; round < 90; round++) {
@@ -200,8 +200,13 @@ public class AccountUiPoc extends Instrumentation {
             for (String g : go) {
                 for (AccessibilityNodeInfo n : nodes()) {
                     String tx = text(n).isEmpty() && n.getContentDescription() != null ? n.getContentDescription().toString().trim() : text(n);
-                    if (tx.equalsIgnoreCase(g)) {
-                        AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
+                    // only a real button: the node itself (or its row) is clickable and it is not a whole page/WebView
+                    // (a heading «Sign in» once bubbled up to the clickable WebView and the page never advanced)
+                    String cls = n.getClassName() == null ? "" : n.getClassName().toString();
+                    if (tx.equalsIgnoreCase(g) && !cls.endsWith("WebView") && !cls.endsWith("TextView") || (tx.equalsIgnoreCase(g) && n.isClickable())) {
+                        AccessibilityNodeInfo c = n.isClickable() ? n : n.getParent();
+                        if (c != null && !c.isClickable()) c = null;
+                        if (c != null && c.getClassName() != null && c.getClassName().toString().endsWith("WebView")) c = null;
                         if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { say("signin: " + g); clicked = true; break; }
                     }
                 }
