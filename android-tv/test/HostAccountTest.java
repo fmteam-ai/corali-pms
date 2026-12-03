@@ -37,7 +37,7 @@ public class HostAccountTest {
       public boolean componentOk() { return true; } // the script checks the install + the signing certificate itself
       public void begin(AccountCleanup.Run r) {
         String o = raw(dir, port, "shell:am broadcast -n gr.hotelcorali.tv/.TestRunReceiver --es what begin --es nonce " + r.nonce + " --es target " + r.target
-            + " --es protect " + String.join(",", r.protect) + " --el ms " + AccountCleanup.RUN_MS + " --es auth " + auth);
+            + " --es protect " + String.join(",", r.protect) + " --el ms " + AccountCleanup.RUN_MS + " --es auth " + auth + " --es types " + String.join(",", r.types));
         System.out.println("STEP begin " + r.target.substring(0, 8) + " " + (o.contains("result=0") ? "ok" : o.replace("\n", " ")));
       }
       public void end(AccountCleanup.Run r) {
@@ -48,7 +48,9 @@ public class HostAccountTest {
       public void revoke(String why) { System.out.println("STEP revoke " + why); }
     };
     long t0 = System.currentTimeMillis();
-    AccountCleanup.Result r = AccountCleanup.run(sh, baseline, on, "", false, host, new AccountCleanup.Clock() { public long elapsed() { return System.nanoTime() / 1_000_000L; } }, new SecureRandom());
+    // the disposable fixture types of the POC app (TEST ONLY) besides Google — a TV passes AccountCleanup.GOOGLE
+    java.util.Set<String> types = new java.util.HashSet<String>(java.util.Arrays.asList("com.google", "gr.hotelcorali.poc.a", "gr.hotelcorali.poc.b"));
+    AccountCleanup.Result r = AccountCleanup.run(sh, baseline, types, on, "", false, host, new AccountCleanup.Clock() { public long elapsed() { return System.nanoTime() / 1_000_000L; } }, new SecureRandom());
     System.out.println("ACCOUNTS " + r + " ms=" + (System.currentTimeMillis() - t0));
   }
 

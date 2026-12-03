@@ -60,7 +60,12 @@ final class AccountCleanup {
         Run(String nonce, String target, List<String> protect, long deadlineElapsed, Host host) {
             this.nonce = nonce; this.target = target; this.protect = protect; this.deadlineElapsed = deadlineElapsed; this.host = host;
         }
+        /** The account types this run may remove (the component re-checks its target's type). */
+        volatile java.util.Set<String> types = GOOGLE;
         boolean live(long nowElapsed) { return !closed && nowElapsed < deadlineElapsed; }
+        /** What the PMS sees of this run: a hash of the nonce (the nonce itself never leaves the TV). The PMS binds
+         *  «account-first» → «account-confirm» to it: one confirmation per run, in that order. */
+        String runId() { return PrivacyParse.sha("corali-account-run|" + nonce).substring(0, 32); }
     }
 
     /** The one live run of this process (the provider reads it). */
@@ -83,11 +88,20 @@ final class AccountCleanup {
         boolean stop = false;            // the PMS refused with an error: the whole check-out run stops
         String relock = "NOT_NEEDED";    // NOT_NEEDED | RESTORED | FAILED
         final List<String> steps = new ArrayList<String>();
+        int otherTypes;                  // new accounts of a type that is never a target (left for staff)
         @Override public String toString() { return status + " detected=" + detected + " removed=" + removed + " remaining=" + remaining + " relock=" + relock + (error.isEmpty() ? "" : " error=" + error) + " " + steps; }
     }
 
     /** User 0's account hashes (sha256 «name|type»), strictly; null when unreadable or ambiguous. */
-    static List<String> userZeroHashes(String dump) {
+    static List<String> userZeroHashes(String dump) { return userZeroHashes(dump, null); }
+
+    /** Production: only Google accounts are ever targets (red team: another app's account type is not on Google TV's
+     *  accounts screen, and its removal flow was never observed). Other new account types are counted for staff. */
+    static final java.util.Set<String> GOOGLE = java.util.Collections.unmodifiableSet(new java.util.HashSet<String>(java.util.Arrays.asList("com.google")));
+
+    /** As {@link #userZeroHashes(String)}; with {@code types}, only the accounts of those types (the strict parse of the
+     *  whole list still applies: one malformed line → null). */
+    static List<String> userZeroHashes(String dump, java.util.Set<String> types) {
         if (dump == null) return null;
         String[] lines = dump.split("\n", -1);
         int i = 0;
@@ -99,14 +113,15 @@ final class AccountCleanup {
             if (h.matches()) { n = Integer.parseInt(h.group(1)); i++; break; }
         }
         if (n < 0 || n > 64) return null;
-        List<String> r = new ArrayList<String>();
+        List<String> r = new ArrayList<String>(), all = new ArrayList<String>();
         for (int k = 0; k < n; k++, i++) {
             if (i >= lines.length) return null;
             Matcher m = LINE.matcher(lines[i].replace("\r", ""));
             if (!m.matches() || m.group(1).contains("}") || m.group(1).contains(", type=") || m.group(1).isEmpty()) return null;
             String h = PrivacyParse.sha(m.group(1) + "|" + m.group(2));
-            if (r.contains(h)) return null;
-            r.add(h);
+            if (r.contains(h) || all.contains(h)) return null;
+            all.add(h);
+            if (types == null || types.contains(m.group(2))) r.add(h);
         }
         if (i < lines.length && LINE.matcher(lines[i].replace("\r", "")).matches()) return null;
         return r;
@@ -147,6 +162,12 @@ final class AccountCleanup {
      * be driven (other firmware than the baseline's); {@code revoked}: the capability was revoked on this firmware.
      */
     static Result run(LockWatch.Shell sh, List<String> baseline, boolean enabled, String guard, boolean revoked, Host host, Clock clock, SecureRandom rnd) {
+        return run(sh, baseline, GOOGLE, enabled, guard, revoked, host, clock, rnd);
+    }
+
+    /** {@code types}: the account types that may be targets — {@link #GOOGLE} on a TV; the CI emulator test adds its own
+     *  disposable fixture types (never shipped as a default). */
+    static Result run(LockWatch.Shell sh, List<String> baseline, java.util.Set<String> types, boolean enabled, String guard, boolean revoked, Host host, Clock clock, SecureRandom rnd) {
         Result res = new Result();
         SelfAdbProbe.Result inv0 = sh.run("shell:dumpsys account");
         List<String> before = inv0.status == SelfAdbProbe.Status.PASS ? userZeroHashes(inv0.detail) : null;
@@ -154,11 +175,15 @@ final class AccountCleanup {
         // guests: user 0's accounts not in the baseline. Protected: the baseline's accounts that are in user 0 (the
         // hotel's; a baseline account of another user — e.g. the 113's user 10 — is not on these screens). A baseline
         // account MISSING from the TV is reported by the check-out's own hotel-account check (step «protected»).
-        List<String> guests = PrivacyParse.minus(before, baseline);
-        List<String> protect = PrivacyParse.minus(before, guests);
+        List<String> newAll = PrivacyParse.minus(before, baseline);
+        List<String> typed = userZeroHashes(inv0.detail, types);
+        List<String> guests = new ArrayList<String>();
+        for (String h : newAll) if (typed != null && typed.contains(h)) guests.add(h);
+        res.otherTypes = newAll.size() - guests.size();
+        List<String> protect = PrivacyParse.minus(before, newAll);
         res.detected = guests.size();
         res.remaining = guests.size();
-        if (guests.isEmpty()) { res.status = "NONE"; return res; }
+        if (guests.isEmpty()) { res.status = res.otherTypes > 0 ? "OTHER_ACCOUNT_TYPE" : "NONE"; return res; }
         // nothing below changes anything unless every gate is open
         if (!enabled) { res.status = "UNSUPPORTED"; return res; }       // the room's switch is off (the 1.28 meaning)
         // the hotel's own account must be on the TV (user 0): then a guest's account is a SECOND account, whose removal is
@@ -194,9 +219,10 @@ final class AccountCleanup {
                 List<String> now = ir.status == SelfAdbProbe.Status.PASS ? userZeroHashes(ir.detail) : null;
                 if (now == null) { last = "UNREADABLE"; break; }
                 if (!PrivacyParse.minus(protect, now).isEmpty()) { last = "PROTECTED_MISSING"; break; }
-                if (!now.contains(target)) { res.steps.add(target.substring(0, 8) + ":ALREADY_GONE"); continue; }
+                if (!now.contains(target)) { res.steps.add("#" + tries + ":ALREADY_GONE"); continue; }
 
                 Run r = new Run(nonce(rnd), target, protect, clock.elapsed() + RUN_MS, host);
+                r.types = types;
                 current = r;
                 host.begin(r);
                 String code;
@@ -215,7 +241,7 @@ final class AccountCleanup {
                 boolean gone = after != null && !after.contains(target);
                 boolean intact = after != null && PrivacyParse.minus(PrivacyParse.minus(now, after), java.util.Collections.singletonList(target)).isEmpty();
                 String verdict = after == null ? "UNVERIFIED" : gone && intact ? "VERIFIED" : !intact ? "OTHER_ACCOUNT_LOST" : "STILL_PRESENT";
-                res.steps.add(target.substring(0, 8) + ":" + code + ":" + verdict);
+                res.steps.add("#" + tries + ":" + code + ":" + verdict);
                 if ("VERIFIED".equals(verdict)) res.removed++;
                 if ("OTHER_ACCOUNT_LOST".equals(verdict)) { last = "OTHER_ACCOUNT_LOST"; break; }
                 if (code.startsWith("REMOVED_VERIFIED") && !"VERIFIED".equals(verdict)) { last = "COMPONENT_CLAIM_NOT_CONFIRMED"; break; }
@@ -237,11 +263,14 @@ final class AccountCleanup {
         SelfAdbProbe.Result fr = sh.run("shell:dumpsys account");
         List<String> fin = fr.status == SelfAdbProbe.Status.PASS ? userZeroHashes(fr.detail) : null;
         if (fin == null) { res.status = "UNVERIFIED"; res.remaining = -1; return res; }
-        res.remaining = PrivacyParse.minus(fin, protect).size();
+        List<String> finTyped = userZeroHashes(fr.detail, types);
+        res.remaining = 0;
+        for (String h : guests) if (fin.contains(h)) res.remaining++;
+        if (finTyped != null) for (String h : PrivacyParse.minus(PrivacyParse.minus(finTyped, protect), guests)) res.remaining++; // a new one meanwhile
         boolean protectedOk = PrivacyParse.minus(protect, fin).isEmpty();
         if (!protectedOk) { res.status = "PROTECTED_LOST"; res.error = last; return res; }
         if ("FAILED".equals(res.relock)) { res.status = "RELOCK_FAILED"; res.error = last; return res; }
-        if (res.remaining == 0) { res.status = "REMOVED_VERIFIED"; return res; }
+        if (res.remaining == 0) { res.status = res.otherTypes > 0 ? "PARTIAL" : "REMOVED_VERIFIED"; if (res.otherTypes > 0) res.error = "OTHER_ACCOUNT_TYPE"; return res; }
         res.status = res.removed > 0 ? "PARTIAL" : statusOf(last);
         res.error = last;
         return res;

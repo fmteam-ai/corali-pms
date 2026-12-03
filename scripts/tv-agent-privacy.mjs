@@ -108,6 +108,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
       `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5),install_id=$6,binding_version=$7,authorized_at_ms=NULL WHERE owner_id=$1 AND id=$2`,
       [owner, j.id, sha(leaseToken), now + AGENT_LEASE_MS, now, identity.installId, identity.binding],
     );
+    await client.query(`DELETE FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2`, [owner, j.id]);
     // Guest-installed apps an admin approved for removal (one by one in the PMS), carried out in the same run.
     const un = (await client.query(
       `UPDATE tv_privacy_uninstalls SET status='RUNNING',attempt_count=attempt_count+1 WHERE owner_id=$1 AND job_id=$2 AND status IN ('APPROVED','RUNNING') RETURNING id,package`,
@@ -138,7 +139,10 @@ async function leasedJob(client, owner, roomId, data, now) {
 export async function authorizeAgentJob(client, { owner, roomId, data, identity, now = Date.now() }) {
   // v207 account cleanup: the TV names the step it is about to take ("accounts", then "account-first" / "account-confirm"
   // right before each destructive confirmation). Anything else is refused before the lease is even looked at.
-  if (data?.step !== undefined && !(typeof data.step === "string" && /^(accounts|account-[a-z]{1,16})$/.test(data.step))) return { allowed: false, error: "INVALID_STEP" };
+  // red team: exactly these three; the two account steps carry the run (a hash of the TV's run nonce, 32 hex).
+  if (data?.step !== undefined && !(typeof data.step === "string" && /^(accounts|account-first|account-confirm)$/.test(data.step))) return { allowed: false, error: "INVALID_STEP" };
+  const accountStep = data?.step === "account-first" || data?.step === "account-confirm";
+  if (accountStep && !(typeof data.run === "string" && /^[0-9a-f]{32}$/.test(data.run))) return { allowed: false, error: "INVALID_RUN" };
   await client.query("BEGIN");
   try {
     const { j, error } = await leasedJob(client, owner, roomId, data, now);
@@ -153,8 +157,16 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
       await client.query("COMMIT");
       return { allowed: false, error: "BASELINE_OUTDATED" };
     }
-    // Recorded: a READY is accepted only for a lease whose run asked here before changing anything.
-    await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
+    // v207 account cleanup: «account-confirm» only for the run that got «account-first», once (a new account = a new run)
+    if (accountStep) {
+      const cr = (await client.query(`SELECT run FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2`, [owner, j.id])).rows[0];
+      const cur = cr ? String(cr.run) : "";
+      if (data.step === "account-first" && cur === `${data.run}:C`) { await client.query("COMMIT"); return { allowed: false, error: "RUN_ALREADY_CONFIRMED" }; }
+      if (data.step === "account-confirm" && cur !== data.run) { await client.query("COMMIT"); return { allowed: false, error: cur === `${data.run}:C` ? "RUN_ALREADY_CONFIRMED" : "RUN_NOT_FIRST" }; }
+    }
+    // Recorded: a READY is accepted only for a lease whose run asked here before changing anything. Red team: the
+    // account step can take several minutes per account — every authorize extends the lease (never shortens it).
+    await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3,lease_until_ms=GREATEST(lease_until_ms,$4) WHERE owner_id=$1 AND id=$2`, [owner, j.id, now, now + AGENT_LEASE_MS]);
     // 1.28: the room's «remove guest profiles» switch NOW (the TV asks again right before removing a profile, so an
     // admin turning it off during the run is obeyed), and how long the departed guest's stay lasted: a profile counts
     // as the guest's only if Android created it within the stay (-1: unknown → no profile is removed).
@@ -165,13 +177,17 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
         WHERE s.owner_id=$1 AND s.id=$2`,
       [owner, j.tv_screen_id, j.booking_id],
     )).rows[0];
+    const ra = Number(x?.ra ?? 0) === 1;
+    if (accountStep && ra) await client.query(
+      `INSERT INTO tv_privacy_account_runs(owner_id,job_id,run,updated_at_ms) VALUES($1,$2,$3,$4) ON CONFLICT (owner_id,job_id) DO UPDATE SET run=EXCLUDED.run,updated_at_ms=EXCLUDED.updated_at_ms`,
+      [owner, j.id, data.step === "account-first" ? data.run : `${data.run}:C`, now]);
     const ci = Number(x?.checked_in_at ?? 0);
     const co = Number(x?.checked_out_at ?? 0);
     await client.query("COMMIT");
     // final review (red team): the window ends at the CHECK-OUT — a profile created after it (staff, the next guest) is
     // not the departed guest's; the TV keeps it. Unknown / inconsistent times → -1 → nothing removed.
     const valid = ci > 0 && co >= ci && co <= now;
-    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, removeAccounts: Number(x?.ra ?? 0) === 1, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
+    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, removeAccounts: ra, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

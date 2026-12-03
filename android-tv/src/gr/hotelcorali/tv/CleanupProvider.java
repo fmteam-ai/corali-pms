@@ -33,6 +33,7 @@ public final class CleanupProvider extends ContentProvider {
             out.putBoolean("ok", true);
             out.putString("target", r.target);
             out.putStringArray("protect", r.protect.toArray(new String[0]));
+            out.putStringArray("types", r.types.toArray(new String[0]));
             out.putLong("remainingMs", r.deadlineElapsed - SystemClock.elapsedRealtime());
             return out;
         }

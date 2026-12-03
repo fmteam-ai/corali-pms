@@ -185,7 +185,11 @@ final class PrivacyAgent {
                     android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()), new AccountCleanup.Host() {
                 @Override public AccountCleanup.Auth authorize(String step) {
                     try {
-                        JSONObject a = send(ctx, new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF).put("step", step), "authorize");
+                        JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF).put("step", step);
+                        // red team: the PMS binds «account-first» → «account-confirm» to the live run (a hash of its nonce)
+                        AccountCleanup.Run live = AccountCleanup.current;
+                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); }
+                        JSONObject a = send(ctx, q, "authorize");
                         return a == null ? null : new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""));
                     } catch (Exception e) { return null; }
                 }
@@ -209,7 +213,7 @@ final class PrivacyAgent {
         }
         BootLog.add(c, "privacy job " + id + ": accounts " + ar);
         if (ar.stop) { BootLog.add(c, "privacy job " + id + ": account step not authorized (" + ar.error + ") — stopped"); return; }
-        report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock);
+        report.put("accountsDetected", ar.detected).put("accountsRemoved", ar.removed).put("accountRelock", ar.relock).put("accountsOtherType", ar.otherTypes);
         report.put("accountUi", android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()) ? "REVOKED" : "AVAILABLE");
         if (!ar.error.isEmpty()) report.put("accountError", ar.error.length() > 160 ? ar.error.substring(0, 160) : ar.error);
         report.put("accountSteps", new JSONArray(ar.steps));
@@ -299,6 +303,9 @@ final class PrivacyAgent {
         // 4. FINAL VERIFICATION. Google accounts (all users, fresh read): guest ones counted (never named), the hotel's must all still be there.
         SelfAdbProbe.Result acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
         List<String> hashes = acc.status == SelfAdbProbe.Status.PASS ? PrivacyParse.accountHashes(acc.detail) : null;
+        // red team: user 0 must also pass the account step's STRICT parse (a crafted account name could otherwise read as
+        // the hotel's under the loose line parse) — not readable strictly → unknown, never «none»
+        if (hashes != null && AccountCleanup.userZeroHashes(acc.detail) == null) hashes = null;
         List<String> hotel = strings(base.optJSONArray("accounts"));
         JSONObject prot = new JSONObject();
         if (hashes != null) {
@@ -307,8 +314,11 @@ final class PrivacyAgent {
             // 1.28: without the cleanup (switch off / not available) a guest account is UNSUPPORTED — never «removed».
             // v207: the account step's own status; «REMOVED_VERIFIED» only when that step verified it AND this fresh read
             // (all users) still finds no guest account.
-            String st = guestAccounts == 0 ? ("REMOVED_VERIFIED".equals(ar.status) || "PARTIAL".equals(ar.status) ? "REMOVED_VERIFIED" : "NONE")
-                    : "NONE".equals(ar.status) || "REMOVED_VERIFIED".equals(ar.status) ? "UNSUPPORTED" : ar.status;
+            // red team: never upgraded (PARTIAL stays PARTIAL) and never hidden (an UNREADABLE / failed step is reported
+            // even when the final count is 0)
+            String st = guestAccounts == 0
+                    ? ("NONE".equals(ar.status) || "UNSUPPORTED".equals(ar.status) || "OTHER_ACCOUNT_TYPE".equals(ar.status) ? "NONE" : ar.status)
+                    : "NONE".equals(ar.status) || "REMOVED_VERIFIED".equals(ar.status) || "OTHER_ACCOUNT_TYPE".equals(ar.status) ? "UNSUPPORTED" : ar.status;
             report.put("accountRemoval", st);
             prot.put("hotelAccount", PrivacyParse.minus(hotel, hashes).isEmpty() ? "PRESENT" : "MISSING").put("hotelAccounts", hotel.size());
         } else prot.put("hotelAccount", "UNKNOWN");

@@ -35,6 +35,7 @@ public final class TestRunReceiver extends BroadcastReceiver {
             };
             AccountCleanup.current = new AccountCleanup.Run(i.getStringExtra("nonce"), i.getStringExtra("target"),
                     Arrays.asList(String.valueOf(i.getStringExtra("protect")).split(",")), SystemClock.elapsedRealtime() + i.getLongExtra("ms", 0), host);
+            if (i.getStringExtra("types") != null) AccountCleanup.current.types = new java.util.HashSet<String>(Arrays.asList(i.getStringExtra("types").split(",")));
             Log.i("CoraliAcctTest", "run begun");
         } else if ("end".equals(what)) {
             AccountCleanup.Run r = AccountCleanup.current;

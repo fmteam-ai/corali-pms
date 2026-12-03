@@ -168,6 +168,8 @@ export function agentOutcome(report, options = {}) {
     accountRemoval: code(r.accountRemoval, ACCOUNT_REMOVAL_STATES),
     accountsDetected: count(r.accountsDetected),
     accountsRemoved: count(r.accountsRemoved) ?? 0,
+    // new accounts of a type that is never removed automatically (not Google): left for staff
+    accountsOtherType: count(r.accountsOtherType) ?? 0,
     accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
     accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
     accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,
@@ -233,11 +235,12 @@ export function agentOutcome(report, options = {}) {
     if (pr.ambient === 'CHANGED') staff.push('AMBIENT_CHANGED');
     else if (pr.ambient !== 'SAME' && (checks.agent ?? 0) >= 29) staff.push('AMBIENT_UNKNOWN');
     if (['FAILED', 'PARTIAL', 'UNREADABLE', 'UNPROVEN', 'UNKNOWN'].includes(checks.profileRemoval)) staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
-    // v207 account cleanup: a removal that touched a protected account, or left Settings unlocked, is never READY —
-    // even if the guest account itself is gone.
-    if (['PROTECTED_LOST', 'RELOCK_FAILED', 'UNVERIFIED', 'UNKNOWN'].includes(checks.accountRemoval)) staff.push('ACCOUNT_REMOVAL_' + checks.accountRemoval);
-    if (checks.accountRelock === 'FAILED' && !staff.includes('ACCOUNT_REMOVAL_RELOCK_FAILED')) staff.push('ACCOUNT_REMOVAL_RELOCK_FAILED');
     else if (checks.profileRemoval === null && (checks.agent ?? 0) >= 29) staff.push('PROFILE_REMOVAL_UNKNOWN');
+    // v207 account cleanup: any account-step outcome but NONE / REMOVED_VERIFIED / UNSUPPORTED (switch off) is never READY —
+    // also when the guest account itself is gone (a protected account lost, Settings not relocked, a partial or unread run)
+    if (typeof checks.accountRemoval === 'string' && !['NONE', 'REMOVED_VERIFIED', 'UNSUPPORTED'].includes(checks.accountRemoval)) staff.push('ACCOUNT_REMOVAL_' + checks.accountRemoval);
+    if (checks.accountRelock === 'FAILED' && !staff.includes('ACCOUNT_REMOVAL_RELOCK_FAILED')) staff.push('ACCOUNT_REMOVAL_RELOCK_FAILED');
+    if (checks.accountsOtherType > 0) staff.push('ACCOUNT_OTHER_TYPE');
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');

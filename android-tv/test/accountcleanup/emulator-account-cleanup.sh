@@ -44,16 +44,15 @@ adb wait-for-device; for i in $(seq 1 60); do [[ "$(sh0 getprop sys.boot_complet
 for i in $(seq 1 60); do sh0 pm path android | grep -q '^package:' && sh0 pm list packages | grep -q "package:$S" && break; sleep 3; done
 GTV=0; sh0 pm path "$S" | grep -q TwoPanel && GTV=1
 # no network: the app's default server is production — nothing may reach it from a test
-# (Google TV images bring Wi-Fi back for a while after boot: switched off again until no address answers for 30 s)
-net=1
-for i in $(seq 1 20); do
-  adb shell svc wifi disable >/dev/null 2>&1; adb shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1; adb shell svc data disable >/dev/null 2>&1
-  adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; sleep 3
-  if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then net=1; continue; fi
-  q=0; for k in 1 2 3 4 5 6; do sleep 5; adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && { q=1; break; }; done
-  [[ $q == 0 ]] && { net=0; break; }
-done
-[[ $net == 1 ]] && { bad "emulator has network: test aborted before installing"; echo "ACCOUNT CLEANUP: FAIL" | tee -a "$R"; exit 1; } || ok "emulator offline (nothing can reach production)"
+# Two independent guards: radios off (Wi-Fi / data / airplane mode), and the emulator runs with «-dns-server
+# 127.0.0.1» so no host name resolves — the app reaches its server only by name (production booking.hotelcorali.gr).
+# (The API 34 images bring Wi-Fi back now and then; the name guard does not depend on it.)
+adb shell svc wifi disable >/dev/null 2>&1; adb shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1; adb shell svc data disable >/dev/null 2>&1
+adb shell settings put global airplane_mode_on 1 >/dev/null 2>&1; adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1; sleep 5
+dns="$(adb shell ping -c 1 -W 2 booking.hotelcorali.gr 2>&1 | tr -d '\r')"
+if [[ "$dns" == *"unknown host"* || "$dns" == *"bad address"* ]]; then ok "the production server's name does not resolve (no DNS): nothing can reach production"
+else bad "the production server's name resolves ($dns): test aborted before installing"; echo "ACCOUNT CLEANUP: FAIL" | tee -a "$R"; exit 1; fi
+adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && info "radio: an IP address still answers (the image re-enabled Wi-Fi); no name resolves, so the app cannot reach any server" || ok "radio: emulator offline"
 
 # ---- installs: the test-variant app, the component (same TEST key), the fixture app
 for f in corali-tv-ACCTTEST.apk accountcleanup-TEST.apk poc.apk; do for i in 1 2 3 4 5; do adb install -r "$IN/$f" >/dev/null 2>&1 && break; sleep 5; done; done

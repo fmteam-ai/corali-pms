@@ -109,6 +109,8 @@ public class AccountUiCleanup extends Instrumentation {
         String targetHash = plan.getString("target", "");
         String[] prot = plan.getStringArray("protect");
         long left = plan.getLong("remainingMs", 0);
+        String[] types = plan.getStringArray("types");
+        if (types == null || types.length == 0) return "ABORT BAD_PLAN types";
         if (targetHash.length() != 64 || prot == null || prot.length == 0 || left <= 0) return "ABORT BAD_PLAN";
         deadline = SystemClock.elapsedRealtime() + Math.min(left, 300_000L);
         Set<String> protect = new HashSet<String>(Arrays.asList(prot));
@@ -138,9 +140,11 @@ public class AccountUiCleanup extends Instrumentation {
         if (isDisabled(settingsPkg)) return "ABORT SETTINGS_LOCKED";
 
         List<Inventory.Acct> before = inventory();
+        accounts = before;
         for (String h : protect) if (!Inventory.has(before, h)) return "ABORT PROTECTED_MISSING";
         Inventory.Acct target = Inventory.byHash(before, targetHash);
         if (target == null) return "NOT_PRESENT";
+        if (!Arrays.asList(types).contains(target.type)) return "ABORT TARGET_TYPE_NOT_ALLOWED";
         for (Inventory.Acct a : before) if (a != target && a.name.equals(target.name)) return "ABORT AMBIGUOUS_NAME";
         say("target " + target.name + " type " + target.type + " · " + before.size() + " accounts");
         if (!authorized("first", target)) return "ABORT NOT_AUTHORIZED";
@@ -175,9 +179,23 @@ public class AccountUiCleanup extends Instrumentation {
         if (late()) return "ABORT DEADLINE";
         if (!Inventory.sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
         if (!authorized("confirm", target)) return "ABORT NOT_AUTHORIZED_AT_CONFIRM";
+        authAt = SystemClock.elapsedRealtime();
         if (late()) return "ABORT DEADLINE";
         return "";
     }
+
+    /** red team: the press must follow the PMS «yes» closely — never seconds later, never after the deadline. */
+    private long authAt = 0;
+    private boolean stale() { return late() || authAt == 0 || SystemClock.elapsedRealtime() - authAt > 5000; }
+
+    /** Deny-list check on a screen text with the known account names taken out (an account NAMED «reset…» is not the
+     *  device offering a reset; red team: a guest could otherwise make the capability revoke itself). */
+    private String withoutNames(String s) {
+        String r = s == null ? "" : s;
+        if (accounts != null) for (Inventory.Acct a : accounts) if (!a.name.isEmpty()) r = r.replace(a.name, " ");
+        return r;
+    }
+    private List<Inventory.Acct> accounts;
 
     // ---------------------------------------------------------------- Android TV Settings (TvSettings' own screens)
 
@@ -207,13 +225,17 @@ public class AccountUiCleanup extends Instrumentation {
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         String c1 = confirmIdentity(target, L);
         if (!c1.isEmpty()) return "ABORT " + c1;
+        // the slow screen checks BEFORE the PMS is asked; after its «yes» only quick re-checks, then the press
+        if (!onlyPackage(settingsPkg) || !resumedIs(settingsPkg)) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
+        if (findUnique(L.get("ok"), false) == null) return "ABORT OK_NOT_UNIQUE";
         String f = finalCheck(target, before);
         if (!f.isEmpty()) return f;
-        if (!onlyPackage(settingsPkg) || !resumedIs(settingsPkg)) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW_AT_CONFIRM";
         String c2 = confirmIdentity(target, L);
         if (!c2.isEmpty()) return "ABORT " + c2;
         AccessibilityNodeInfo ok = findUnique(L.get("ok"), false);
         if (ok == null) return "ABORT OK_NOT_UNIQUE";
+        if (stale()) return "ABORT DEADLINE (authorization too old)";
         if (!activate(ok, false)) return "ABORT CLICK_FAILED ok"; // click only on the destructive step, never a key
         return verified(target, before, protect, 20000, "");
     }
@@ -288,7 +310,7 @@ public class AccountUiCleanup extends Instrumentation {
             String t = text(n);
             if (t.equals(target.name)) shown = true;
             String d = t + " " + (n.getContentDescription() == null ? "" : n.getContentDescription());
-            if (Selectors.deniedLauncher(d)) { dump("l-confirm-denied"); return "ABORT BLOCKED_LAST_ACCOUNT (the TV asks for reset / offline / Basic Mode — never pressed)"; }
+            if (Selectors.deniedLauncher(withoutNames(d))) { dump("l-confirm-denied"); return "ABORT BLOCKED_LAST_ACCOUNT (the TV asks for reset / offline / Basic Mode — never pressed)"; }
             for (Inventory.Acct a : before) if (a != target && t.contains(a.name)) { dump("l-confirm-other"); return "ABORT L_CONFIRM_SHOWS_ANOTHER_ACCOUNT"; }
             for (String g : pack.lOk) if (t.equals(g)) { AccessibilityNodeInfo c = clickableUp(n); if (c != null && !btn.contains(c)) btn.add(c); }
             if (idIs(n, "action_remove") && n.isClickable()) { byId = n; ids++; }
@@ -299,7 +321,8 @@ public class AccountUiCleanup extends Instrumentation {
         String f = finalCheck(target, before);
         if (!f.isEmpty()) return f;
         if (!Selectors.LAUNCHER.equals(topPackage()) || !btn.get(0).refresh()) return "ABORT L_CONFIRM_GONE";
-        for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) if (Selectors.deniedLauncher(text(n))) return "ABORT BLOCKED_LAST_ACCOUNT (late)";
+        for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) if (Selectors.deniedLauncher(withoutNames(text(n) + " " + (n.getContentDescription() == null ? "" : n.getContentDescription())))) return "ABORT BLOCKED_LAST_ACCOUNT (late)";
+        if (stale()) return "ABORT DEADLINE (authorization too old)";
         say("launcher confirm: «" + text(btn.get(0)) + "»");
         if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED launcher confirm";
         return verified(target, before, protect, 60000, " (second account)");
@@ -320,7 +343,7 @@ public class AccountUiCleanup extends Instrumentation {
     private String confirmIdentity(Inventory.Acct target, Map<String, List<String>> L) {
         int crumbs = 0, crumbIsName = 0, title = 0;
         for (AccessibilityNodeInfo x : pkgNodes(settingsPkg)) {
-            if (Selectors.denied(text(x))) return "CONFIRM_DENYLIST";
+            if (Selectors.denied(withoutNames(text(x)))) return "CONFIRM_DENYLIST";
             if (idIs(x, "guidance_breadcrumb")) { crumbs++; if (text(x).equals(target.name)) crumbIsName++; }
             if (idIs(x, "guidance_title") && L.get("confirmTitle").contains(text(x))) title++;
         }

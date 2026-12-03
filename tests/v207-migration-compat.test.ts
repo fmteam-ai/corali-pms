@@ -30,7 +30,7 @@ const { APP_UPDATE_APP, TV_APP_LATEST } = curCmd;
 type Row = Record<string, any>;
 const o = "hotel-corali", origin = "https://booking.example";
 const V206_COMMIT = "e0b36ae";
-const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events", "tv_lock_watch"];
+const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events", "tv_lock_watch", "tv_privacy_account_runs"];
 
 // ───────────── the v206 release (schema + scripts), exactly as committed ─────────────
 const V206_DIR = mkdtempSync(join(tmpdir(), "corali-v206-"));

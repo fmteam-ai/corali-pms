@@ -141,7 +141,7 @@ public class AccountCleanupTest {
     }
 
     // --- A4 three guest accounts: removed ONE AT A TIME, each verified by a fresh read; the hotel's kept; lock restored
-    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G); tv.accounts.put(G3, "com.other");
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G); tv.accounts.put(G3, G);
     tv.instrumentScript.addAll(Arrays.asList("REMOVE", "REMOVE", "REMOVE"));
     host = new FakeHost();
     r = go(tv, base, true, "", false, host);
@@ -156,6 +156,20 @@ public class AccountCleanupTest {
     java.util.Set<String> nonces = new java.util.HashSet<String>();
     for (String c : tv.log) if (c.startsWith("shell:am instrument")) nonces.add(c);
     check(nonces.size() == 3, "A4 a fresh nonce per run");
+
+    // --- A4b red team: a new account of ANOTHER type (not Google) is never a target: the Google ones are removed, it
+    //     stays for staff (PARTIAL, OTHER_ACCOUNT_TYPE); no run for it, no revocation
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G); tv.accounts.put(G3, "com.other");
+    tv.instrumentScript.addAll(Arrays.asList("REMOVE", "REMOVE"));
+    host = new FakeHost();
+    r = go(tv, base, true, "", false, host);
+    check(r.status.equals("PARTIAL") && r.error.equals("OTHER_ACCOUNT_TYPE") && r.detected == 2 && r.removed == 2 && r.otherTypes == 1 && tv.instrumentCalls == 2
+        && tv.accounts.containsKey(G3) && tv.accounts.containsKey(HOTEL) && host.revoked.isEmpty(), "A4b another account type: left for staff, only Google accounts removed: " + r);
+    tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G3, "com.other");
+    host = new FakeHost();
+    r = go(tv, base, true, "", false, host);
+    check(r.status.equals("OTHER_ACCOUNT_TYPE") && tv.instrumentCalls == 0 && tv.locked && host.windows.isEmpty(), "A4b only another type: nothing unlocked, nothing run: " + r);
+    check(r.steps.toString().matches("\\[(#\\d+:[A-Z_ ()a-z]+:?[A-Z_]*(, )?)*\\]"), "A4b the steps sent to the PMS carry an index, never an account hash: " + r.steps);
 
     // --- A5 the PMS withdraws at the first confirmation → stopped, nothing removed, lock restored
     tv = new Tv(); tv.accounts.put(HOTEL, G); tv.accounts.put(G1, G); tv.accounts.put(G2, G);

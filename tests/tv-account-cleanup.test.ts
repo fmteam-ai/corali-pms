@@ -55,6 +55,9 @@ test("A4. the guest account gone but a protected account lost / Settings not rel
     [{ accountRemoval: "REMOVED_VERIFIED", accountRelock: "FAILED" }, "ACCOUNT_REMOVAL_RELOCK_FAILED"],
     [{ accountRemoval: "UNVERIFIED" }, "ACCOUNT_REMOVAL_UNVERIFIED"],
     [{ accountRemoval: "rm -rf /" }, "ACCOUNT_REMOVAL_UNKNOWN"],
+    [{ accountRemoval: "PARTIAL" }, "ACCOUNT_REMOVAL_PARTIAL"],
+    [{ accountRemoval: "UNREADABLE" }, "ACCOUNT_REMOVAL_UNREADABLE"],
+    [{ accountRemoval: "REMOVED_VERIFIED", accountsOtherType: 1 }, "ACCOUNT_OTHER_TYPE"],
   ] as const) {
     const out = outcome(report({ accounts: 0, ...extra }));
     assert.equal(out.status, "NEEDS_STAFF", JSON.stringify(extra));
@@ -94,16 +97,32 @@ test("A5. the switch: OFF by default, only the room's ACTIVE paired device, «au
   // the admin switch (the route's own SQL): only the room's ACTIVE paired device
   assert.equal((await query(routeSql(), [o, room, 1])).rowCount, 1);
   assert.equal((await query(routeSql(), [o, room + 99, 1])).rowCount, 0);
-  for (const step of ["accounts", "account-first", "account-confirm"]) assert.deepEqual([(await auth({ step })).allowed, (await auth({ step })).removeAccounts], [true, true], step);
-  // malformed step names are refused before anything else
-  for (const step of ["", "ACCOUNTS", "account-", "account-confirm; rm", "profiles", 7, null]) assert.deepEqual(await auth({ step }), { allowed: false, error: "INVALID_STEP" }, String(step));
+  const run1 = "a".repeat(32), run2 = "b".repeat(32);
+  assert.deepEqual([(await auth({ step: "accounts" })).allowed, (await auth({ step: "accounts" })).removeAccounts], [true, true]);
+  // malformed steps / runs are refused before anything else
+  for (const step of ["", "ACCOUNTS", "account-", "account-other", "account-confirm; rm", "profiles", 7, null]) assert.deepEqual(await auth({ step, run: run1 }), { allowed: false, error: "INVALID_STEP" }, String(step));
+  for (const run of [undefined, "", "A".repeat(32), "a".repeat(31), 5]) assert.deepEqual(await auth({ step: "account-first", run }), { allowed: false, error: "INVALID_RUN" }, String(run));
+  // red team: «account-confirm» only for the run that got «account-first», exactly once
+  assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_NOT_FIRST" }, "confirm before first");
+  assert.deepEqual([(await auth({ step: "account-first", run: run1 })).allowed], [true]);
+  assert.deepEqual(await auth({ step: "account-confirm", run: run2 }), { allowed: false, error: "RUN_NOT_FIRST" }, "another run's confirm");
+  { const a = await auth({ step: "account-confirm", run: run1 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, true]); }
+  assert.deepEqual(await auth({ step: "account-confirm", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a second confirmation of the same run");
+  assert.deepEqual(await auth({ step: "account-first", run: run1 }), { allowed: false, error: "RUN_ALREADY_CONFIRMED" }, "a confirmed run cannot start again");
+  // the next account = a new run
+  assert.equal((await auth({ step: "account-first", run: run2 })).allowed, true);
+  // red team: every authorize extends the lease (the account step can outlast the first 10 minutes)
+  const lease = async () => Number((await query(`SELECT lease_until_ms AS l FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0].l);
+  const l0 = await lease();
+  await auth({ step: "accounts" }, l0 - 1000);
+  assert.ok((await lease()) > l0, "lease extended");
   // the admin turns it off during the run → the very next «account-confirm» says so (the TV does not press Remove)
   await query(routeSql(), [o, room, 0]);
-  assert.deepEqual([(await auth({ step: "account-confirm" })).allowed, (await auth({ step: "account-confirm" })).removeAccounts], [true, false]);
+  { const a = await auth({ step: "account-confirm", run: run2 }); assert.deepEqual([a.allowed, a.removeAccounts], [true, false]); }
   // a new guest in the room → refused (no removal for the next guest's stay)
   await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'N','QA2','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$4)`, [o, room, now, now + 500]);
   await query(routeSql(), [o, room, 1]);
-  const ng = await auth({ step: "account-confirm" }, now + 3000);
+  const ng = await auth({ step: "accounts" }, now + 3000);
   assert.equal(ng.allowed, false, JSON.stringify(ng));
 });
 

@@ -48,11 +48,11 @@ final class Selectors {
     };
 
     /** Words that must never be on a screen whose button is pressed: whole-DEVICE changes. */
-    static final String[] DENY = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "delete all"};
+    static final String[] DENY = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv", "delete all"};
 
     /** On Google TV's launcher confirmation (observed, H4): «delete … this account's related data» is the guest's own
      *  data and is exactly what a check-out wants — only whole-DEVICE words are refused there. */
-    static final String[] DENY_LAUNCHER = {"reset", "erase", "factory", "wipe", "offline", "basic mode"};
+    static final String[] DENY_LAUNCHER = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv"};
 
     static boolean denied(String s) { return has(s, DENY); }
     static boolean deniedLauncher(String s) { return has(s, DENY_LAUNCHER); }
