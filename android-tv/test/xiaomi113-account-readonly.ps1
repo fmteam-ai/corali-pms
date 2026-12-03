@@ -111,7 +111,8 @@ $manu = (Sh 'getprop ro.product.manufacturer' | Select-Object -First 1).Trim()
 $fp = (Sh 'getprop ro.build.fingerprint' | Select-Object -First 1).Trim()
 if ($manu -ne 'Xiaomi' -or -not $fp.StartsWith('Xiaomi/')) { Stop-Run "not the Xiaomi 113 (manufacturer '$manu', fingerprint '$fp')" }
 "Device: $manu  $fp"
-if ($fp -ne $KnownFingerprint) { "WARNING: fingerprint differs from the 1.24 baseline ($KnownFingerprint). Firmware changed? Note it; a pack is per firmware." }
+if (-not $fp.StartsWith($KnownFingerprint + ':')) {   # the full fingerprint ends with :user/release-keys
+  "WARNING: fingerprint differs from the 1.24 baseline ($KnownFingerprint). Firmware changed? Note it; a pack is per firmware." }
 $cur = (Sh 'am get-current-user' | Select-Object -First 1).Trim()
 if ($cur -ne '0') { Stop-Run "foreground Android user is '$cur', not 0" }
 
