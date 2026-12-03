@@ -81,11 +81,22 @@ if [[ "$(ntype com.google)" -ge 1 && -n "$BASE" ]]; then
   inst lock -e mode lock >/dev/null; locked && info "Settings locked (hotel policy)" || bad "could not lock Settings"
   r="$(inst G4 -e mode remove -e protect "$BASE" -e auth no -e res_accounts accounts_category_title)"; info "G4 PMS refuses: $r"
   [[ "$r" == *NOT_AUTHORIZED* && "$(ntype com.google)" -ge 1 ]] && locked && ok "G4 PMS refuses → the Google account stays, Settings locked" || bad "G4 ($r)"
-  r="$(inst G5 -e mode remove -e protect "$BASE" -e auth yes -e res_accounts accounts_category_title)"; info "G5 authorized removal: $r"
+  r="$(inst G5 -e mode remove -e protect "$BASE" -e auth yes -e res_accounts accounts_category_title)"; info "G5 authorized removal (no «go offline» allowed): $r"
+  [[ "$r" == *G_REMOVAL_REQUIRES_RESET_OR_OFFLINE* && "$(ntype com.google)" -ge 1 ]] && locked && ok "G5 Google TV demands reset-or-offline → safe abort, nothing removed, Settings locked" || bad "G5 ($r)"
+  # G6 research: Google TV's own «Remove and go offline» (never «reset»), emulator + disposable account only
+  ready; PK0="$(sh0 pm list packages -e --user 0 | sort)"; HOME0="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+  r="$(inst G6 -e mode remove -e protect "$BASE" -e auth yes -e offline allow -e res_accounts accounts_category_title)"; info "G6 authorized removal with «go offline»: $r"
+  sleep 10; ready
   NG="$(ntype com.google)"; NA="$(ntype gr.hotelcorali.poc.a)"
-  if [[ "$r" == REMOVED_VERIFIED && "$NG" == 0 && "$NA" -ge 1 ]] && locked; then ok "G5 REAL Google account REMOVED through Google TV's own Settings UI — protected account kept, Settings re-locked (verified from a fresh inventory)"
-  elif [[ "$r" == ABORT* && "$NG" -ge 1 ]] && locked; then bad "G5 safe abort, nothing removed: $r (screens above)"
-  else bad "G5 UNEXPECTED: result=$r google=$NG protected=$NA locked=$(locked && echo yes || echo NO)"; fi
+  PK1="$(sh0 pm list packages -e --user 0 | sort)"; HOME1="$(sh0 cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+  info "G6 enabled packages before/after: $(echo "$PK0" | grep -c .) / $(echo "$PK1" | grep -c .); home before: $HOME0 · after: $HOME1"
+  comm -23 <(echo "$PK0") <(echo "$PK1") | sed 's/^/      no longer enabled: /' | tee -a "$R"
+  comm -13 <(echo "$PK0") <(echo "$PK1") | sed 's/^/      newly enabled: /' | tee -a "$R"
+  sh0 pm path gr.hotelcorali.accountpoc | grep -q '^package:' && info "G6 the POC app (stand-in for the hotel app) is still installed" || info "G6 the POC app is GONE"
+  sh0 settings get global device_provisioned | sed 's/^/      device_provisioned=/' | tee -a "$R"
+  if [[ "$r" == REMOVED_VERIFIED* && "$NG" == 0 && "$NA" -ge 1 ]] && locked; then ok "G6 REAL Google account REMOVED through Google TV's own «Remove and go offline» (no reset) — protected account kept, Settings locked (fresh inventory)"
+  elif [[ "$r" == ABORT* && "$NG" -ge 1 ]] && locked; then bad "G6 safe abort, nothing removed: $r (screens above)"
+  else bad "G6 UNEXPECTED: result=$r google=$NG protected=$NA locked=$(locked && echo yes || echo NO)"; fi
 fi
 
 # clean-up: POC test accounts + POC app (the Google account dies with the throw-away emulator)

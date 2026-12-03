@@ -507,7 +507,10 @@ public class AccountUiPoc extends Instrumentation {
         // «go offline» changes the whole TV's mode — a separate decision. Leave with HOME (finally), nothing removed.
         if (!settingsPkg.equals(topPackage())) {
             String sg = signature().toLowerCase(java.util.Locale.ROOT);
-            if (sg.contains("reset")) return "ABORT G_REMOVAL_REQUIRES_RESET_OR_OFFLINE (" + topPackage() + ")";
+            if (sg.contains("reset")) {
+                if (!"allow".equals(arg("offline", ""))) return "ABORT G_REMOVAL_REQUIRES_RESET_OR_OFFLINE (" + topPackage() + ")";
+                return goOffline(target, display, before, protect);
+            }
             return "ABORT G_CONFIRM_FOREIGN_PACKAGE " + topPackage();
         }
         String c1 = gConfirm(target, display);
@@ -530,6 +533,62 @@ public class AccountUiPoc extends Instrumentation {
         for (Acct a : before) if (a != target && !hasHash(after, a.hash)) return "FAILED OTHER_ACCOUNT_LOST";
         if (after.size() != before.size() - 1) return "FAILED UNEXPECTED_INVENTORY";
         return "REMOVED_VERIFIED";
+    }
+
+    static final String LAUNCHER = "com.google.android.apps.tv.launcherx";
+    static final String[] OFFLINE_OK = {"Remove and go offline", "Go offline", "Continue", "Remove", "Confirm"};
+
+    /** All texts of the launcher window, for identity checks. */
+    private List<AccessibilityNodeInfo> launcherNodes() {
+        List<AccessibilityNodeInfo> r = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : nodes()) if (n.getPackageName() != null && LAUNCHER.contentEquals(n.getPackageName())) r.add(n);
+        return r;
+    }
+
+    /**
+     * EMULATOR RESEARCH, only with «-e offline allow»: Google TV's own «Remove and go offline» (the account leaves, the
+     * TV goes back to basic mode, NO reset). Every screen: the launcher package only, this account shown (e-mail
+     * exactly, as the removal subtitle or any text), exactly ONE allowed button, and that button's own text never
+     * mentions reset. «Remove and reset device» can never be chosen. PMS re-checked before the first press.
+     */
+    private String goOffline(Acct target, String display, List<Acct> before, Set<String> protect) throws Exception {
+        if (!sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM";
+        if (!authorized("final")) { back(); return "ABORT NOT_AUTHORIZED_AT_CONFIRM"; }
+        for (int step = 0; step < 4; step++) {
+            if (!hasHash(inventory(), target.hash)) break;
+            if (!LAUNCHER.equals(topPackage())) { dump("g-offline-foreign-" + step); return "ABORT G_OFFLINE_FOREIGN_PACKAGE " + topPackage(); }
+            boolean shown = false; List<AccessibilityNodeInfo> btn = new ArrayList<AccessibilityNodeInfo>(); String chosen = "";
+            for (AccessibilityNodeInfo n : launcherNodes()) {
+                String t = text(n);
+                if (t.equals(target.name)) shown = true;
+                for (String g : OFFLINE_OK) if (t.equals(g)) {
+                    AccessibilityNodeInfo c = clickableUp(n);
+                    if (c == null) continue;
+                    // the clickable card must not carry reset wording anywhere inside it
+                    List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(c, in);
+                    boolean bad = false; for (AccessibilityNodeInfo x : in) if (denied(text(x)) || (x.getContentDescription() != null && denied(x.getContentDescription().toString()))) bad = true;
+                    if (!bad && !btn.contains(c)) { btn.add(c); chosen = g; }
+                }
+            }
+            // «Remove and go offline» wins over generic words when both are present
+            if (btn.size() > 1) { List<AccessibilityNodeInfo> f = new ArrayList<AccessibilityNodeInfo>(); for (AccessibilityNodeInfo c : btn) { List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(c, in); for (AccessibilityNodeInfo x : in) if (text(x).equals("Remove and go offline")) f.add(c); } if (f.size() == 1) { btn = f; chosen = "Remove and go offline"; } }
+            if (!shown) { dump("g-offline-noid-" + step); return "ABORT G_OFFLINE_IDENTITY_NOT_SHOWN step " + step; }
+            if (btn.size() != 1) { dump("g-offline-btn-" + step); return "ABORT G_OFFLINE_BUTTON_NOT_UNIQUE " + btn.size() + " step " + step; }
+            say("offline step " + step + ": «" + chosen + "»");
+            String sig = signature();
+            if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED offline step " + step;
+            waitChange(sig, 10000);
+            SystemClock.sleep(2000);
+            dump("g-offline-" + step);
+        }
+        long until = SystemClock.uptimeMillis() + 60000;
+        List<Acct> after = inventory();
+        while (hasHash(after, target.hash) && SystemClock.uptimeMillis() < until) { SystemClock.sleep(1000); after = inventory(); }
+        dump("g-offline-after");
+        if (hasHash(after, target.hash)) return "FAILED TARGET_STILL_PRESENT (offline)";
+        for (String h : protect) if (!hasHash(after, h)) return "FAILED PROTECTED_LOST";
+        for (Acct a : before) if (a != target && !hasHash(after, a.hash)) return "FAILED OTHER_ACCOUNT_LOST";
+        return "REMOVED_VERIFIED (go offline)";
     }
 
     private AccessibilityNodeInfo gOk;
