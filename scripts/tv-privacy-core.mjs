@@ -205,6 +205,9 @@ export function agentOutcome(report, options = {}) {
         protectedGuestApps: count(p.protectedGuestApps),
         // 1.28: Ambient Mode (Google Photos screensaver) set-up as at the baseline
         ambient: st(p.ambient, ['SAME', 'CHANGED']),
+        // certification gates: the TV's internet after the clean-up (Android VALIDATED); a TV that does not send it is
+        // never «verified clean» (cleanupState)
+        internet: st(p.internet, ['VALIDATED', 'NOT_VALIDATED']),
         // The settings lock now, as the server derived it (LOCKED / PARTIAL / UNLOCKED / UNKNOWN): READY needs LOCKED.
         lockState: st(options.lockState, ['LOCKED', 'PARTIAL', 'UNLOCKED']),
         policy: st(options.policy, ['SAME', 'CHANGED', 'NONE']),
@@ -239,6 +242,7 @@ export function agentOutcome(report, options = {}) {
     if (pr.lockState !== 'LOCKED') staff.push('SETTINGS_NOT_LOCKED');
     if (pr.protectedGuestApps !== 0) staff.push('PROTECTED_GUEST_APP');
     // 1.28 (agent ≥ 29 reports it): Ambient Mode must be unchanged — UNKNOWN (e.g. a baseline saved by an older app) is never READY
+    if (pr.internet === 'NOT_VALIDATED') staff.push('INTERNET_NOT_VALIDATED');
     if (pr.ambient === 'CHANGED') staff.push('AMBIENT_CHANGED');
     else if (pr.ambient !== 'SAME' && (checks.agent ?? 0) >= 29) staff.push('AMBIENT_UNKNOWN');
     if (['FAILED', 'PARTIAL', 'UNREADABLE', 'UNPROVEN', 'UNKNOWN'].includes(checks.profileRemoval)) staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
@@ -283,6 +287,8 @@ export function cleanupState(job) {
   const code = String(job?.error_code ?? '');
   // red team: a READY from an app that cannot check Ambient Mode (before 1.28), or without Ambient SAME, is not «verified clean»
   if (st === 'READY' && ((Number(c.agent) || 0) < 29 || c.protected?.ambient !== 'SAME') && !missing.includes('AMBIENT_NOT_CHECKED')) missing.push('AMBIENT_NOT_CHECKED');
+  // certification gates: the internet after the clean-up must have been checked (VALIDATED) for «verified clean»
+  if (st === 'READY' && c.protected?.internet !== 'VALIDATED' && !missing.includes('INTERNET_NOT_CHECKED')) missing.push('INTERNET_NOT_CHECKED');
   if (st === 'READY') return { state: missing.length ? 'PARTIAL_CLEAN' : 'VERIFIED_CLEAN', missing };
   if (['QUEUED', 'RUNNING', 'RETRY_PENDING'].includes(st)) return { state: 'UNKNOWN', missing: code ? [code] : [] };
   if (st === 'FAILED' || st === 'BLOCKED_SECURITY') return { state: 'FAILED', missing: code ? [code] : missing };

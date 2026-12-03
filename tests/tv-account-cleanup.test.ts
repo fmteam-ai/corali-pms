@@ -14,7 +14,7 @@ const report = (extra: Record<string, unknown> = {}, prot: Record<string, unknow
   jobId: 1, leaseToken: "x", adb: "PASS", baseline: true, baselineState: "VALID",
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
   accounts: 0, profiles: 0, bluetooth: 0, welcome: true, agent: 29, profileRemoval: "NONE", accountRemoval: "NONE", accountsOtherType: 0,
-  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME", protectedGuestApps: 0, ambient: "SAME", ...prot },
+  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", apps: "SAME", protectedGuestApps: 0, ambient: "SAME", internet: "VALIDATED", ...prot },
   ...extra,
 });
 const outcome = (r: unknown) => agentOutcome(r, { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" });
@@ -241,10 +241,18 @@ test("A9. coverage: a verified Google-account removal ALONE is never a complete 
     ["Ambient / Google Photos changed", {}, { ambient: "CHANGED" }],
     ["hotel account missing", {}, { hotelAccount: "MISSING" }],
     ["Settings lock changed", {}, { lock: "CHANGED" }],
+    ["internet not validated", {}, { internet: "NOT_VALIDATED" }],
+    ["Settings relock not restored", { accountRelock: "FAILED" }, {}],
   ] as const) {
     const out = outcome(report({ ...ok, ...extra }, prot));
     assert.notEqual(out.status, "READY", what);
     assert.notEqual(cleanupState(asJob(out)).state, "VERIFIED_CLEAN", `${what}: ${JSON.stringify(out.pending)}`);
+  }
+  // the internet after the clean-up not checked (UNKNOWN, or an older TV that sends nothing): never «verified clean»
+  for (const internet of ["UNKNOWN", undefined]) {
+    const st = cleanupState(asJob(outcome(report(ok, { internet }))));
+    assert.equal(st.state, "PARTIAL_CLEAN", String(internet));
+    assert.ok(st.missing.includes("INTERNET_NOT_CHECKED"), String(internet));
   }
 });
 

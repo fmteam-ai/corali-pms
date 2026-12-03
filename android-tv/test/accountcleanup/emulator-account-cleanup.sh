@@ -21,6 +21,9 @@
 #   C9  a component signed with ANOTHER key              → provider refuses (no plan), nothing removed
 #   C10 a direct start with a made-up nonce (no run)     → ABORT NO_PLAN, nothing removed
 #   C11 surface: the component has no activity / service / receiver / provider; the provider refuses the shell
+#   F1  the AGENT dies mid-run (engine killed + app crash)  → hotel account kept; a fresh agent's lock watch relocks Settings
+#   F2  adbd RESTARTS mid-run (real daemon interruption)     → no unverified removal; Settings relocked
+#   F3  the next run recovers                                → remaining guest accounts removed and verified
 #   GTV on Google TV: test-type accounts are not on Google's accounts screen → UNSUPPORTED_UI + revoked, nothing removed
 #   bash android-tv/test/accountcleanup/emulator-account-cleanup.sh <dir with the APKs> <report dir>
 set -uo pipefail
@@ -87,7 +90,7 @@ guests() { local n=0; for g in "$GH1" "$GH2" "$GH3" "${GH4:-x}"; do has "$g" && 
 HK="$OUT/hostkey"; HC="$OUT/hostcls"; mkdir -p "$HK" "$HC"
 J="${ANDROID_JAR:?}"
 if ! { openssl pkcs8 -topk8 -nocrypt -in "$HOME/.android/adbkey" -outform DER -out "$HK/corali_self_adb.pk8" 2>/dev/null \
-   && javac -nowarn --release 8 -encoding UTF-8 -cp "$J" -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/AccountCleanup.java" "$SRC/test/HostAccountTest.java" 2>"$OUT/javac.txt"; }; then
+   && javac -nowarn --release 8 -encoding UTF-8 -cp "$J" -d "$HC" "$SRC/src/gr/hotelcorali/tv/PrivacyParse.java" "$SRC/src/gr/hotelcorali/tv/SelfAdbProbe.java" "$SRC/src/gr/hotelcorali/tv/LockUsers.java" "$SRC/src/gr/hotelcorali/tv/LockWatch.java" "$SRC/src/gr/hotelcorali/tv/AccountCleanup.java" "$SRC/test/HostAccountTest.java" "$SRC/test/HostAdbService.java" "$SRC/test/HostLockWatchTest.java" 2>"$OUT/javac.txt"; }; then
   bad "could not prepare (adb key / javac): $(head -3 "$OUT/javac.txt")"; echo "ACCOUNT CLEANUP: FAIL" | tee -a "$R"; exit 1
 fi
 ha() { ready >/dev/null; adb logcat -c; adb kill-server >/dev/null 2>&1; sleep 2; timeout 1500 java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$@" > "$OUT/last-run.txt" 2>&1; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 2
@@ -183,6 +186,45 @@ else
   [[ "$r" == "ACCOUNTS UNCLASSIFIED detected=0 removed=0 remaining=0"*"unclassified=1"* ]] && has "$GH6" && locked && ! grep -q "STEP window" "$OUT/last-run.txt" \
     && ok "C12b only an UNKNOWN account left: UNCLASSIFIED, Settings never unlocked, nothing removed" || bad "C12b: $r · $(state)"
   adb shell "am instrument -w -e mode drop -e drop 'a:$G6' $POC" >/dev/null 2>&1
+
+  # ---- certification gate 2: integrated failures under a running step (the agent's engine on the runner + the app's
+  # provider on the emulator = the paired agent; the PMS is simulated: registry stub + «authorize» answers)
+  #   F1 the AGENT dies mid-run (engine process killed -9 AND the app crashed) while Settings is unlocked for the run
+  #   F2 adbd itself RESTARTS mid-run (a real daemon interruption: «tcpip:5555», adbd's pid changes)
+  #   after each: a fresh agent process's lock watch (the shipped LockWatch, no memory of the run) locks Settings again
+  #   F3 the next run recovers: the remaining guest accounts removed and verified; the hotel account kept
+  G8="guest8.$RND@poc.invalid"; GH8="$(h1 "$G8" gr.hotelcorali.poc.a)"; seed "a:$G8" "$GH8"
+  G9="guest9.$RND@poc.invalid"; GH9="$(h1 "$G9" gr.hotelcorali.poc.b)"; seed "b:$G9" "$GH9"
+  fg() { local n=0; for g in "$GH8" "$GH9"; do has "$g" && n=$((n + 1)); done; echo $n; }
+  relock() { adb kill-server >/dev/null 2>&1; sleep 2; timeout 180 java -cp "$HC:$J" gr.hotelcorali.tv.HostLockWatchTest "$HK" 5555 watch 2>&1 | grep -E '^WATCH' | tail -1; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 2; }
+  # hx <kill|adbd>: the step runs in the background; 1 s after Settings was unlocked for it, the failure is injected
+  hx() { ready >/dev/null; adb logcat -c; adb kill-server >/dev/null 2>&1; sleep 2
+    timeout 900 java -cp "$HC:$J" gr.hotelcorali.tv.HostAccountTest "$HK" 5555 "$BASE" yes on > "$OUT/last-run.txt" 2>&1 & local pid=$!
+    local i; for i in $(seq 1 1500); do grep -q '^STEP window open' "$OUT/last-run.txt" && break; kill -0 $pid 2>/dev/null || break; sleep 0.2; done
+    sleep 1; echo "INJECT $1 at $(grep -c '^STEP' "$OUT/last-run.txt") steps" >> "$OUT/last-run.txt"
+    if [[ $1 == kill ]]; then kill -9 $pid 2>/dev/null; java -cp "$HC:$J" gr.hotelcorali.tv.HostAdbService "$HK" 5555 "shell:am crash gr.hotelcorali.tv" >> "$OUT/inject.txt" 2>&1
+    else java -cp "$HC:$J" gr.hotelcorali.tv.HostAdbService "$HK" 5555 "tcpip:5555" >> "$OUT/inject.txt" 2>&1; fi
+    wait $pid 2>/dev/null; sleep 5; adb start-server >/dev/null 2>&1; ready >/dev/null; sleep 3
+    { echo "---- F $1"; cat "$OUT/last-run.txt"; } >> "$OUT/runs-log.txt"; grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1; }
+
+  hx kill >/dev/null; r="$(grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1)"
+  wl="$(locked && echo locked || echo UNLOCKED)"; echo "      F1 killed: result='${r:-none (process killed)}' · after the crash Settings $wl · guests $(fg)/2" | tee -a "$R"
+  grep -q '^INJECT kill' "$OUT/last-run.txt" && grep -q '^STEP window open' "$OUT/last-run.txt" || bad "F1 the crash was not injected while Settings was open for the run"
+  w="$(relock)"; echo "      F1 restart: $w" | tee -a "$R"
+  has "$HH" && locked && [[ "$w" == "WATCH full=true"* ]] && ok "F1 agent killed mid-run (engine -9 + app crash): hotel account kept, a fresh agent's lock watch locks Settings again (no memory of the run needed)" || bad "F1: $w · $(state)"
+
+  p1="$(sh0 pidof adbd)"
+  hx adbd >/dev/null; r="$(grep '^ACCOUNTS' "$OUT/last-run.txt" | tail -1)"; p2="$(sh0 pidof adbd)"
+  echo "      F2 adbd pid $p1 → $p2 · result='${r:-none}' · guests $(fg)/2 · $(cat "$OUT/inject.txt" | tail -1)" | tee -a "$R"
+  [[ -n "$p1" && -n "$p2" && "$p1" != "$p2" ]] && ok "F2 adbd really restarted under the running step (pid $p1 → $p2)" || bad "F2 adbd was not restarted (pid $p1 → $p2)"
+  # the step never reports a removal it did not verify by a fresh read after the interruption
+  if [[ "$r" == *"REMOVED_VERIFIED"* ]]; then [[ "$(fg)" == 0 ]] && ok "F2 the step completed across the restart and verified it by a fresh read" || bad "F2 REMOVED_VERIFIED with guests left"
+  else [[ "$r" != *"removed=0"* || "$(fg)" == 2 ]] && ok "F2 interrupted (${r:-no result}): no unverified removal reported" || bad "F2: $r · guests $(fg)"; fi
+  w="$(relock)"; echo "      F2 restart: $w" | tee -a "$R"
+  has "$HH" && locked && [[ "$w" == "WATCH full=true"* ]] && ok "F2 after the daemon restart: hotel account kept, Settings locked again by the lock watch" || bad "F2: $w · $(state)"
+
+  r="$(ha "$BASE" yes on)"; echo "      F3 $r" | tee -a "$R"
+  [[ "$(fg)" == 0 ]] && has "$HH" && locked && [[ "$r" == "ACCOUNTS REMOVED_VERIFIED"* || "$r" == "ACCOUNTS NONE"* ]] && ok "F3 the next run recovers: the guest accounts are gone (verified), the hotel account kept, Settings locked" || bad "F3: $r · guests $(fg) · $(state)"
 fi
 
 # fixtures out (the harness's own account types only)

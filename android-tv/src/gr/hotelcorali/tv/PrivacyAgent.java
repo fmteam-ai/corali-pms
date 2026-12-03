@@ -389,6 +389,9 @@ final class PrivacyAgent {
         // 1.28: Ambient Mode (Google Photos screensaver) configured as at the baseline
         String amb = ambient(dir);
         prot.put("ambient", amb == null || !base.has("ambient") ? "UNKNOWN" : amb.equals(base.optString("ambient")) ? "SAME" : "CHANGED");
+        // certification gates: the TV's internet works after the clean-up (Android VALIDATED the active network); the PMS
+        // being reachable is proven by this report arriving
+        prot.put("internet", internet(c));
         report.put("protected", prot);
 
         // 7. Back to the room's welcome home page (its set-up and settings unchanged).
@@ -396,6 +399,17 @@ final class PrivacyAgent {
 
         BootLog.add(c, "privacy job " + id + ": done, reporting");
         send(c, report, "privacy");
+    }
+
+    /** VALIDATED (Android checked the internet on the active network) / NOT_VALIDATED / UNKNOWN. */
+    static String internet(Context c) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+            if (cm == null) return "UNKNOWN";
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ? "VALIDATED" : "NOT_VALIDATED";
+        } catch (RuntimeException e) { return "UNKNOWN"; }
     }
 
     /** 1.28: fingerprint of the Ambient Mode set-up (screensaver component + on/off), or null when not readable. */

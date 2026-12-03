@@ -14,7 +14,7 @@ const report = (extra: Record<string, unknown> = {}, prot: Record<string, unknow
   jobId: 1, leaseToken: "x", adb: "PASS", baseline: true, baselineState: "VALID",
   results: APPROVED_PACKAGES.map((p) => ({ package: p, status: "CLEARED_LOCAL" })), guestApps: [], guestAppsRead: true, cache: true,
   accounts: 0, profiles: 0, bluetooth: 0, welcome: true, agent: 29, profileRemoval: "NONE", accountRemoval: "NONE",
-  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME", protectedGuestApps: 0, ambient: "SAME", ...prot },
+  protected: { hotelAccount: "PRESENT", hotelAccounts: 1, network: "SAME", lock: "SAME", lockNow: LOCKED, lockBase: LOCKED, apps: "SAME", protectedGuestApps: 0, ambient: "SAME", internet: "VALIDATED", ...prot },
   ...extra,
 });
 const outcome = (r: unknown) => agentOutcome(r, { v2: true, identity: "VERIFIED", policy: "NONE", lockState: "LOCKED" });
