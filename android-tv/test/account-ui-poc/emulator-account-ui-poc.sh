@@ -71,6 +71,11 @@ RES_ACC="$(rn 'Accounts & Sign In' 'Accounts & sign-in' 'Accounts and sign-in' '
 RES_RM="$(rn 'Remove account')"
 RES_CT="$(grep -q '^string/account_remove	' "$OUT/settings-account-strings.txt" 2>/dev/null && echo account_remove)"
 RES_OK="android:ok"
+# discovery can fail when adb drops the APK pull: fall back to the resource NAMES seen on both API 34 images
+# (only names — the words are still read from the firmware by the instrumentation, a missing one still aborts)
+[[ -n "$RES_ACC" ]] || { RES_ACC="accounts_category_title"; info "discovery incomplete: default resource name for accounts"; }
+[[ -n "$RES_RM" ]] || { RES_RM="account_header_remove_account,account_remove"; info "discovery incomplete: default resource names for remove"; }
+[[ -n "$RES_CT" ]] || RES_CT="account_remove"
 info "selectors (resource names): accounts=[$RES_ACC] remove=[$RES_RM] confirmTitle=[$RES_CT] ok=[$RES_OK]"
 # Google TV Settings: «Accounts & Sign In» is Google's own screen (com.google.android.tv.settings.AccountActivity)
 # (both API 34 images route SYNC_SETTINGS to it; the two-panel Google TV Settings is the one that shows it in-line)

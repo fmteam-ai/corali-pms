@@ -143,7 +143,9 @@ public class AccountUiPoc extends Instrumentation {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         getContext().startActivity(i);
         SystemClock.sleep(5000);
-        String[] go = {"Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
+        // Google TV's own sign-in route (the launcher's «Set up Google TV»); the TV-only path, never the phone/QR path
+        String[] go = {"Set up on TV instead", "Use your remote", "Use your password", "Use your remote instead", "Sign in", "Next",
+                "Set up Google TV", "I agree", "Accept", "Continue", "Skip", "Not now", "No thanks", "Done", "OK"};
         boolean emailSet = false, pwSet = false;
         for (int round = 0; round < 30; round++) {
             if (inventoryHasType("com.google")) { dump("signin-done"); back(); return "SIGNED_IN"; }
