@@ -152,8 +152,19 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     }
     // Recorded: a READY is accepted only for a lease whose run asked here before changing anything.
     await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
+    // 1.28: the room's «remove guest profiles» switch NOW (the TV asks again right before removing a profile, so an
+    // admin turning it off during the run is obeyed), and how long the departed guest's stay lasted: a profile counts
+    // as the guest's only if Android created it within the stay (-1: unknown → no profile is removed).
+    const x = (await client.query(
+      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,b.checked_in_at FROM tv_screens s
+         LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
+         LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=$3
+        WHERE s.owner_id=$1 AND s.id=$2`,
+      [owner, j.tv_screen_id, j.booking_id],
+    )).rows[0];
+    const ci = Number(x?.checked_in_at ?? 0);
     await client.query("COMMIT");
-    return { allowed: true };
+    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, guestStayMs: ci > 0 && ci <= now ? now - ci : -1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

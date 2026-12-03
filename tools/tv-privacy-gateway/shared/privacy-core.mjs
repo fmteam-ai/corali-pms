@@ -155,7 +155,9 @@ export function agentOutcome(report, options = {}) {
     // 1.28: guest profiles the TV classified / removed (removal only with the room's switch on), and the account
     // removal state (UNSUPPORTED: no mechanism without Device Owner). Counts above are what is LEFT after removal.
     profilesDetected: count(r.profilesDetected),
-    profileRemoval: code(r.profileRemoval, ['NONE', 'DISABLED', 'DONE', 'PARTIAL', 'FAILED', 'UNREADABLE']),
+    profileRemoval: code(r.profileRemoval, ['NONE', 'DISABLED', 'DONE', 'PARTIAL', 'FAILED', 'UNREADABLE', 'UNPROVEN']),
+    // classified, but not proven to have been created within the guest's stay → kept, staff decide
+    profilesKept: count(r.profilesKept) ?? 0,
     profileError: typeof r.profileError === 'string' ? r.profileError.replace(/[^A-Z0-9_]/g, '').slice(0, 40) || null : null,
     accountRemoval: code(r.accountRemoval, ['NONE', 'UNSUPPORTED']),
     agent: count(r.agent),
@@ -219,7 +221,8 @@ export function agentOutcome(report, options = {}) {
     // 1.28 (agent ≥ 29 reports it): Ambient Mode must be unchanged — UNKNOWN (e.g. a baseline saved by an older app) is never READY
     if (pr.ambient === 'CHANGED') staff.push('AMBIENT_CHANGED');
     else if (pr.ambient !== 'SAME' && (checks.agent ?? 0) >= 29) staff.push('AMBIENT_UNKNOWN');
-    if (checks.profileRemoval === 'FAILED' || checks.profileRemoval === 'PARTIAL' || checks.profileRemoval === 'UNREADABLE') staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
+    if (['FAILED', 'PARTIAL', 'UNREADABLE', 'UNPROVEN', 'UNKNOWN'].includes(checks.profileRemoval)) staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
+    else if (checks.profileRemoval === null && (checks.agent ?? 0) >= 29) staff.push('PROFILE_REMOVAL_UNKNOWN');
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');
@@ -247,6 +250,8 @@ export function cleanupState(job) {
   if (c.profileRemoval === 'DISABLED' && !missing.includes('PROFILE_REMOVAL_DISABLED')) missing.push('PROFILE_REMOVAL_DISABLED');
   const st = String(job?.status ?? '');
   const code = String(job?.error_code ?? '');
+  // red team: a READY from an app that cannot check Ambient Mode (before 1.28), or without Ambient SAME, is not «verified clean»
+  if (st === 'READY' && ((Number(c.agent) || 0) < 29 || c.protected?.ambient !== 'SAME') && !missing.includes('AMBIENT_NOT_CHECKED')) missing.push('AMBIENT_NOT_CHECKED');
   if (st === 'READY') return { state: missing.length ? 'PARTIAL_CLEAN' : 'VERIFIED_CLEAN', missing };
   if (['QUEUED', 'RUNNING', 'RETRY_PENDING'].includes(st)) return { state: 'UNKNOWN', missing: code ? [code] : [] };
   if (st === 'FAILED' || st === 'BLOCKED_SECURITY') return { state: 'FAILED', missing: code ? [code] : missing };

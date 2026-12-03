@@ -85,6 +85,49 @@ final class PrivacyParse {
         return out;
     }
 
+    private static final Pattern DUMP_USER = Pattern.compile("UserInfo\\{(\\d+):");
+    private static final Pattern DUMP_CREATED = Pattern.compile("^\\s*Created:\\s*\\+((?:\\d+(?:d|h|ms|m|s))+)\\s+ago\\s*$");
+    private static final Pattern DURATION_PART = Pattern.compile("(\\d+)(d|h|ms|m|s)");
+
+    /**
+     * 1.28 (red team): «dumpsys user» → user id → how long ago Android CREATED the user (ms). A user whose creation time
+     * is unknown («Created: <unknown>»), negative or unreadable is left out → never proven to be the guest's.
+     */
+    static java.util.Map<Integer, Long> userCreatedAgoMs(String out) {
+        java.util.TreeMap<Integer, Long> m = new java.util.TreeMap<Integer, Long>();
+        if (out == null) return m;
+        int current = -1;
+        for (String line : out.split("\\r?\\n")) {
+            Matcher u = DUMP_USER.matcher(line);
+            if (u.find()) { try { current = Integer.parseInt(u.group(1)); } catch (NumberFormatException e) { current = -1; } continue; }
+            if (current < 0 || m.containsKey(current)) continue;
+            Matcher c = DUMP_CREATED.matcher(line);
+            if (!c.find()) continue;
+            long ms = 0;
+            Matcher p = DURATION_PART.matcher(c.group(1));
+            while (p.find()) {
+                long v = Long.parseLong(p.group(1));
+                String unit = p.group(2);
+                ms += unit.equals("d") ? v * 86_400_000L : unit.equals("h") ? v * 3_600_000L : unit.equals("m") ? v * 60_000L : unit.equals("s") ? v * 1000L : v;
+            }
+            m.put(current, ms);
+            current = -1;
+        }
+        return m;
+    }
+
+    /**
+     * 1.28 (red team): of the profiles {@link #guestProfiles} classified, the ones Android created WITHIN the departed
+     * guest's stay (created ≤ stayMs ago). Unknown creation time or stay → none (a profile the hotel, an OEM feature or an
+     * update created after the baseline is never taken for the guest's).
+     */
+    static List<Integer> createdDuringStay(List<Integer> classified, java.util.Map<Integer, Long> createdAgo, long stayMs) {
+        List<Integer> out = new ArrayList<Integer>();
+        if (stayMs <= 0) return out;
+        for (int id : classified) { Long ago = createdAgo.get(id); if (ago != null && ago >= 0 && ago <= stayMs) out.add(id); }
+        return out;
+    }
+
     /** «am get-current-user» → the id, or -1. */
     static int currentUser(String out) {
         try { return Integer.parseInt(out.trim()); } catch (Exception e) { return -1; }

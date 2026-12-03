@@ -206,12 +206,28 @@ final class PrivacyAgent {
         //    (ProfileCleaner) — then counted again from a fresh list. Otherwise counted only (as 1.21–1.27).
         List<Integer> baseUsers = ints(base.optJSONArray("users"));
         final File adbDir = dir;
+        // 1.28 (red team): the PMS is asked AGAIN right before any profile is removed — lease, no new guest, identity,
+        // the room's switch as it is NOW (an admin turning it off during the run is obeyed) and the stay length (a
+        // profile is the guest's only if Android created it within the stay). No answer → nothing removed, only counted.
+        boolean mayRemove = false;
+        long stayMs = -1;
+        if (task.optBoolean("removeProfiles", false)) {
+            long asked = android.os.SystemClock.elapsedRealtime();
+            JSONObject auth2 = send(c, new JSONObject().put("op", "authorize").put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding), "authorize");
+            if (auth2 != null && !auth2.optBoolean("allowed") && auth2.has("error")) {
+                BootLog.add(c, "privacy job " + id + ": profiles step not authorized (" + auth2.optString("error") + ") — stopped");
+                return;
+            }
+            mayRemove = auth2 != null && auth2.optBoolean("allowed") && auth2.optBoolean("removeProfiles", false);
+            long stay = auth2 == null ? -1 : auth2.optLong("guestStayMs", -1);
+            if (stay > 0) stayMs = stay + (android.os.SystemClock.elapsedRealtime() - asked) + 30_000L;
+        }
         ProfileCleaner.Result pr = ProfileCleaner.run(new LockWatch.Shell() {
             @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(adbDir, command); }
-        }, baseUsers, task.optBoolean("removeProfiles", false), 500);
+        }, baseUsers, mayRemove, stayMs, 500);
         BootLog.add(c, "privacy job " + id + ": guest profiles " + pr);
         if (pr.remaining >= 0 && !"UNREADABLE".equals(pr.status)) report.put("profiles", pr.remaining);
-        report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profileRemoval", pr.status);
+        report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profilesKept", pr.kept).put("profileRemoval", pr.status);
         if (!pr.error.isEmpty()) report.put("profileError", pr.error);
 
         // 5. Google accounts: guest ones counted (never named), the hotel's must all still be there.

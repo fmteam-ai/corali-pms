@@ -411,7 +411,7 @@ test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFI
   await requeue();
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
   assert.ok(task?.leaseToken, "control: verified cleanup is handed out");
-  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)), { allowed: true });
+  { const a = plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)) as { allowed: boolean; removeProfiles?: boolean }; assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
   await reportTv(db, tv, { ...INFO, buildFingerprint: "horizon/fw:13/C:user/release-keys" });
   assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
   const id2 = await tv2Identity((await session(db, tv)).session, r.screen);
@@ -427,7 +427,7 @@ test("RT-4b capability no longer verified between authorize and report (a re-tes
   const id = await tv2Identity((await session(db, tv)).session, r.screen);
   const job = await checkout(db, r);
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
-  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)), { allowed: true });
+  { const a = plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)) as { allowed: boolean; removeProfiles?: boolean }; assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
   // a new (re-test) PASS for the same model/firmware/mechanism, recorded but not approved: the capability is no longer verified
   await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5" });
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);

@@ -287,7 +287,7 @@ test("11. success evidence: claim → authorize → report by the verified insta
   try {
     const task = await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id });
     assert.deepEqual([task?.id, task?.installId, task?.bindingVersion, task?.roomCode], [job, A, 1, "Q1"], "the TV can check the run is its own");
-    assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: task!.leaseToken }, identity: id }), { allowed: true });
+    { const a = await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: job, leaseToken: task!.leaseToken }, identity: id }); assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
     const res = await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(job, task!.leaseToken, id), identity: id, policy: "SAME" });
     assert.deepEqual(res, { ok: true, status: "READY" });
   } finally { c.release(); }
@@ -432,7 +432,7 @@ test("16. concurrent / repeated jobs: one lease at a time, oldest job first, a r
     const t1 = (await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }))!;
     assert.equal(t1.id, first.job);
     assert.equal(await claimAgentJob(c, { owner: o, roomId: r.id, version: 22, identity: id }), null, "the running job is not handed out twice");
-    assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: first.job, leaseToken: t1.leaseToken }, identity: id }), { allowed: true });
+    { const a = await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: first.job, leaseToken: t1.leaseToken }, identity: id }); assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
     assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(first.job, t1.leaseToken, id), identity: id, policy: "NONE" }), { ok: true, status: "READY" });
     assert.deepEqual(await reportAgentJob(c, { owner: o, roomId: r.id, data: goodReport(first.job, t1.leaseToken, id), identity: id }), { ok: false, error: "NO_VALID_LEASE" }, "repeated report");
     // A second departure: its job; an expired lease is re-issued, the old token no longer works.
@@ -444,7 +444,7 @@ test("16. concurrent / repeated jobs: one lease at a time, oldest job first, a r
     assert.equal(t3.id, second.job);
     assert.notEqual(t3.leaseToken, t2.leaseToken);
     assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: second.job, leaseToken: t2.leaseToken }, identity: id }), { allowed: false, error: "NO_VALID_LEASE" });
-    assert.deepEqual(await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: second.job, leaseToken: t3.leaseToken }, identity: id }), { allowed: true });
+    { const a = await authorizeAgentJob(c, { owner: o, roomId: r.id, data: { jobId: second.job, leaseToken: t3.leaseToken }, identity: id }); assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
   } finally { c.release(); }
   // The app runs one clearing at a time.
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /RUNNING\.compareAndSet\(false, true\)/);

@@ -9,7 +9,7 @@ import java.util.List;
  * the JVM, run on the runner against the EMULATOR's real adbd (127.0.0.1:5555) with the runner's trusted adb key —
  * the same ADB wire protocol and the same allow-listed commands the app sends to 127.0.0.1:5555 on a TV.
  *   java gr.hotelcorali.tv.HostProfileTest <dir with corali_self_adb.pk8> <port> ids
- *   java gr.hotelcorali.tv.HostProfileTest <dir> <port> run <on|off> <baseline ids, comma separated>
+ *   java gr.hotelcorali.tv.HostProfileTest <dir> <port> run <on|off> <baseline ids, comma separated> [stay ms, default 1 h]
  */
 public class HostProfileTest {
   public static void main(String[] a) {
@@ -24,7 +24,7 @@ public class HostProfileTest {
     List<Integer> baseline = new ArrayList<Integer>();
     if (a.length > 4) for (String x : a[4].split(",")) if (!x.trim().isEmpty()) baseline.add(Integer.parseInt(x.trim()));
     long t0 = System.currentTimeMillis();
-    ProfileCleaner.Result r = ProfileCleaner.run(sh, baseline, a[3].equals("on"), 1500);
+    ProfileCleaner.Result r = ProfileCleaner.run(sh, baseline, a[3].equals("on"), a.length > 5 ? Long.parseLong(a[5]) : 3_600_000L, 1500);
     System.out.println("PROFILES " + r + " ms=" + (System.currentTimeMillis() - t0));
   }
 }

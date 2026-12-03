@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { agentOutcome, cleanupState, APPROVED_PACKAGES } from "../scripts/tv-privacy-core.mjs";
-import { claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
+import { authorizeAgentJob, claimAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
 type Row = Record<string, unknown>;
@@ -58,6 +58,21 @@ test("4. Ambient Mode (Google Photos screensaver): CHANGED is never READY; UNKNO
   assert.ok(outcome(report({}, { ambient: undefined })).pending.includes("AMBIENT_UNKNOWN"));
   assert.equal(outcome(report({ agent: 28 }, { ambient: undefined })).status, "READY");
   assert.equal(outcome(report({ agent: undefined }, { ambient: undefined })).status, "READY");
+  // red team: such a READY is not «verified clean» — Ambient was not checked
+  for (const r of [report({ agent: 28 }, { ambient: undefined }), report({ agent: undefined }, { ambient: undefined })]) {
+    const s = cleanupState(asJob(outcome(r)));
+    assert.deepEqual([s.state, s.missing], ["PARTIAL_CLEAN", ["AMBIENT_NOT_CHECKED"]]);
+  }
+});
+
+test("4b. red team: profiles not proven to be the guest's (UNPROVEN), or an unknown removal result from a 1.28 app, always go to staff", () => {
+  const un = outcome(report({ profiles: 1, profilesDetected: 1, profilesKept: 1, profileRemoval: "UNPROVEN", profileError: "NOT_CREATED_IN_STAY" }));
+  assert.equal(un.status, "NEEDS_STAFF");
+  assert.ok(un.pending.includes("PROFILE_REMOVAL_UNPROVEN"));
+  assert.equal(un.checks.profilesKept, 1);
+  assert.ok(outcome(report({ profileRemoval: "WHATEVER" })).pending.includes("PROFILE_REMOVAL_UNKNOWN"));
+  assert.ok(outcome(report({ profileRemoval: undefined })).pending.includes("PROFILE_REMOVAL_UNKNOWN"));
+  assert.equal(outcome(report({ agent: 28, profileRemoval: undefined })).status, "READY", "older apps do not report it");
 });
 
 test("5. hotel account missing / unknown → never clean; streaming app not cleared → retry, state UNKNOWN", () => {
@@ -131,6 +146,37 @@ test("7. «remove guest profiles» switch: off by default, bound to the room's A
   await query(`UPDATE tv_devices SET privacy_remove_profiles=1`);
   Object.assign(identity, { installId: "1b4e28ba-2fa1-4d2a-9f3c-1a2b3c4d5e6f" });
   assert.equal((await claim())?.removeProfiles, false);
+});
+
+test("7b. red team: «authorize» returns the switch as it is NOW and the stay length; re-pairing / replacing / revoking a device resets the switch", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_profiles) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const checkIn = now - 3 * 86_400_000;
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$4) RETURNING id`, [o, room, now, checkIn])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+  assert.ok(task);
+  const data = { op: "authorize", jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
+  const a1 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 1000 });
+  assert.deepEqual([a1.allowed, a1.removeProfiles, a1.guestStayMs], [true, true, now + 1000 - checkIn], JSON.stringify(a1));
+  // the admin turns it off during the run: the next authorize (right before the profiles step) says so
+  await query(`UPDATE tv_devices SET privacy_remove_profiles=0`);
+  const a2 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 2000 });
+  assert.deepEqual([a2.allowed, a2.removeProfiles], [true, false]);
+  // every re-binding / replacement / revocation of a device writes the switch back to 0
+  const tv2 = readFileSync("scripts/tv2.mjs", "utf8");
+  for (const st of ["ACTIVE", "REPLACED", "REVOKED"]) {
+    const upd = [...tv2.matchAll(new RegExp(`UPDATE tv_devices SET status='${st}'[^\`]*`, "g"))].map((m) => m[0]);
+    assert.ok(upd.length > 0 && upd.every((u) => u.includes("privacy_remove_profiles=0")), st);
+  }
+  // the TV asks again right before any profile is removed, with the switch and the stay from that answer
+  const agent = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
+  assert.match(agent, /auth2\.optBoolean\("removeProfiles", false\)/);
+  assert.match(agent, /auth2\.optLong\("guestStayMs", -1\)/);
 });
 
 test("8. the switch is admin-only, audited, explicit-confirm in the panel; the TV app removes nothing without it", () => {

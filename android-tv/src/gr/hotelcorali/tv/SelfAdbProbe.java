@@ -102,6 +102,7 @@ public final class SelfAdbProbe {
         // room's «remove guest profiles» switched on in the PMS; never user 0–9 (pattern), never a baseline user (caller).
         Pattern.compile("shell:pm remove-user [1-9][0-9]{1,2}"),
         Pattern.compile("shell:am get-current-user"),
+        Pattern.compile("shell:dumpsys user"),
         Pattern.compile("shell:am switch-user 0"),
         // 1.28: Ambient Mode (Google Photos screensaver) — read only, compared with the baseline
         Pattern.compile("shell:settings get secure (?:screensaver_components|screensaver_enabled)"),
