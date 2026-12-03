@@ -59,9 +59,14 @@ public class ParseTest {
     check(PrivacyParse.tvProfileProof(0x1010, dup.get(11), stay).equals("DETAILS_AMBIGUOUS"), "userDetails: the same user twice → ambiguous, kept");
     java.util.Map<Integer, PrivacyParse.UserDetail> two = PrivacyParse.userDetails("  UserInfo{11:G:1010} parentId=0\n    Type: com.android.tv.profile\n    Type: android.os.usertype.profile.CLONE\n    Created: +1m ago\n");
     check(PrivacyParse.tvProfileProof(0x1010, two.get(11), stay).equals("DETAILS_AMBIGUOUS"), "userDetails: two Type: lines → ambiguous, kept");
-    check(PrivacyParse.userFlags("UserInfo{0:O:4c13}\nUserInfo{11:a}b:1010}\n").keySet().equals(new java.util.TreeSet<Integer>(Arrays.asList(0))), "userFlags: a name with «}» is unreadable (left out → UNREADABLE upstream)");
-    check(PrivacyParse.userFlags("UserInfo{0:O:4c13}\nUserInfo{11:x:1010:1030}\n").get(11) == 0x1030, "userFlags: a name made to look like flags («x:1010») → the real (last) flags are read");
-    check(PrivacyParse.userFlags("UserInfo{0:O:4c13}\nUserInfo{11:G:1010}\nUserInfo{11:G:1010}\n").get(11) == null, "userFlags: the same id twice → unreadable");
+    // red team (final review): guest-chosen names with «}», «:», «UserInfo{» or a NEW LINE never fake a user
+    check(PrivacyParse.userFlags("\tUserInfo{0:O:4c13} running\n\tUserInfo{12:x:1010}:400}\n").get(12) == 0x400, "userFlags: a FULL user named «x:1010}» → its real flags 0x400 (the last «:hex}» of the line)");
+    check(PrivacyParse.userFlags("\tUserInfo{0:O:4c13}\n\tUserInfo{11:x:1010:1030}\n").get(11) == 0x1030, "userFlags: a name made to look like flags («x:1010») → the real flags");
+    check(PrivacyParse.userFlags("\tUserInfo{0:O:4c13}\n\tUserInfo{11:G:1010}\n\tUserInfo{11:G:1010}\n").get(11) == null && !PrivacyParse.listUnambiguous("\tUserInfo{0:O:4c13}\n\tUserInfo{11:G:1010}\n\tUserInfo{11:G:1010}\n"), "the same id twice → unreadable, list ambiguous");
+    check(PrivacyParse.listUnambiguous("Users:\n\tUserInfo{0:Κάτοχος:4c13} running\n\tUserInfo{10:new_user:1010}\n"), "listUnambiguous: the Xiaomi 113's real list");
+    check(!PrivacyParse.listUnambiguous("Users:\n\tUserInfo{0:O:4c13} running\n\tUserInfo{11:a:1010}\nUserInfo{13:b:1010:1010} running\n\tUserInfo{13:c}d:400}\n"), "listUnambiguous: a name with a new line + «UserInfo{13:» (phantom user 13) → ambiguous");
+    check(!PrivacyParse.listUnambiguous("Users:\n\tUserInfo{0:O:4c13} running\n\tUserInfo{11:a UserInfo{99:b:1010}\n"), "listUnambiguous: «UserInfo{» inside a name → ambiguous");
+    check(!PrivacyParse.listUnambiguous("Users:\n  UserInfo{0:O:4c13} running\n") && !PrivacyParse.listUnambiguous("") && !PrivacyParse.listUnambiguous(null), "listUnambiguous: not Android's format / empty → ambiguous");
     check(PrivacyParse.guestProfiles(uf, Arrays.asList(0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)).isEmpty(), "guestProfiles: all in baseline → none");
     check(PrivacyParse.guestProfiles(uf, Arrays.asList(0, 12)).equals(Arrays.asList(13, 14, 15, 17, 18, 19)), "guestProfiles: ids not above the highest baseline id → never (10, 11 older than the baseline's 12)");
     check(PrivacyParse.guestProfiles(uf, Arrays.asList(10)).isEmpty() && PrivacyParse.guestProfiles(uf, null).isEmpty(), "guestProfiles: baseline without user 0 / none → none");
@@ -143,12 +148,48 @@ public class ParseTest {
     reset.run(); tv.put(12, new String[]{"X", "1010", TVP, "0", "+1h ago"}); tv.remove(11); tv.put(13, new String[]{"G", "1010", TVP, "0", "+1h ago"}); cur[0] = 12;
     ProfileCleaner.Result pn = ProfileCleaner.run(fake, Arrays.asList(0, 10, 12), true, stay, 1);
     check("FAILED".equals(pn.status) && "FOREGROUND_NOT_GUEST".equals(pn.error) && !sent.toString().contains("remove-user") && !sent.toString().contains("switch-user"), "a non-guest profile in the foreground → touch nothing");
-    reset.run(); tv.put(14, new String[]{"odd}name", "1010", TVP, "0", "+1h ago"});
+    reset.run(); tv.put(14, new String[]{"odd", "zz", TVP, "0", "+1h ago"});
     ProfileCleaner.Result pz = ProfileCleaner.run(fake, base113, true, stay, 1);
     check("UNREADABLE".equals(pz.status) && "FLAGS_UNPARSED".equals(pz.error) && pz.remaining == 2 && sent.size() == 1, "a user line without readable flags → counted, UNREADABLE, nothing else sent");
     reset.run(); tv.remove(0);
     ProfileCleaner.Result p0 = ProfileCleaner.run(fake, base113, true, stay, 1);
     check("UNREADABLE".equals(p0.status) && "NO_USER_0".equals(p0.error) && sent.size() == 1, "no user 0 in the list → UNREADABLE, nothing sent");
+    // ---- red team (final review) MEDIUM 1: the phantom-user attack (H2) — guest profile 11 named «a:1010}\n\tUserInfo{13:b:1010»,
+    //      a real non-baseline FULL user 13 whose own name has «}» → nothing is removed, user 13 above all
+    reset.run(); cur[0] = 0;
+    tv.put(11, new String[]{"a:1010}\nUserInfo{13:b:1010", "1010", TVP, "0", "+1h ago"});
+    tv.put(13, new String[]{"c}d", "400", "android.os.usertype.full.SECONDARY", "", "+1h ago"});
+    ProfileCleaner.Result ph = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
+    check(("UNREADABLE".equals(ph.status) || "UNPROVEN".equals(ph.status)) && !sent.toString().contains("remove-user") && tv.containsKey(13) && tv.containsKey(11), "phantom user via a profile name with a new line → nothing removed: " + ph);
+    reset.run(); cur[0] = 0;
+    tv.put(11, new String[]{"a:1010}\n\tUserInfo{13:b:1010", "1010", TVP, "0", "+1h ago"});
+    tv.put(13, new String[]{"Full", "400", "android.os.usertype.full.SECONDARY", "", "+1h ago"});
+    ProfileCleaner.Result ph2 = ProfileCleaner.run(fake, base113, true, stay, 0, "", 1);
+    check(!sent.toString().contains("remove-user 13") && tv.containsKey(13), "phantom «\\tUserInfo{13:» colliding with a real user 13 → user 13 never sent: " + ph2);
+    // MEDIUM 2: the window ends at the check-out
+    reset.run(); cur[0] = 0; tv.get(11)[4] = "+10m ago";
+    ProfileCleaner.Result pa = ProfileCleaner.run(fake, base113, true, stay, 3_600_000L, "", 1);
+    check("UNPROVEN".equals(pa.status) && "CREATED_AFTER_CHECKOUT".equals(pa.error) && tv.containsKey(11) && !sent.toString().contains("remove-user"), "a profile created 10 min ago, check-out 1 h ago (staff / next guest) → kept");
+    reset.run(); cur[0] = 0;
+    ProfileCleaner.Result pa2 = ProfileCleaner.run(fake, base113, true, stay, 30 * 60_000L, "", 1);
+    check("DONE".equals(pa2.status) && !tv.containsKey(11), "created 2 h ago, during the stay, check-out 30 min ago → removed");
+    reset.run(); cur[0] = 0;
+    ProfileCleaner.Result pl = ProfileCleaner.run(fake, base113, true, 30L * 3_600_000L, 25L * 3_600_000L, "", 1);
+    check("UNPROVEN".equals(pl.status) && "CHECKOUT_TOO_OLD".equals(pl.error) && !sent.contains("shell:dumpsys user"), "check-out more than 24 h ago → staff decide, nothing removed");
+    check(PrivacyParse.tvProfileProof(0x1010, det.get(11), stay, -1).equals("CHECKOUT_UNKNOWN"), "check-out time unknown → kept");
+    // LOW 1: the TV's own firmware guard
+    reset.run(); cur[0] = 0;
+    ProfileCleaner.Result pg = ProfileCleaner.run(fake, base113, true, stay, 0, "FIRMWARE_CHANGED", 1);
+    check("UNPROVEN".equals(pg.status) && "FIRMWARE_CHANGED".equals(pg.error) && tv.containsKey(11) && !sent.contains("shell:dumpsys user") && !sent.toString().contains("remove-user"), "firmware changed since the baseline → nothing removed");
+    // dumpsys user must hold exactly the listed users, each once
+    reset.run(); cur[0] = 0;
+    final String dumpOk = fake.run("shell:dumpsys user").detail;
+    check(PrivacyParse.dumpUnambiguous(dumpOk, fake.run("shell:pm list users").detail), "dumpUnambiguous: Android 14 format of the fake TV");
+    check(!PrivacyParse.dumpUnambiguous(dumpOk + "  UserInfo{11:Guest:1010} serialNo=11 parentId=0\n", fake.run("shell:pm list users").detail), "dumpUnambiguous: a user twice → ambiguous");
+    check(!PrivacyParse.dumpUnambiguous(dumpOk + "  Last: UserInfo{12:x:1010}\n", fake.run("shell:pm list users").detail), "dumpUnambiguous: «UserInfo{» outside a header → ambiguous");
+    check(!PrivacyParse.dumpUnambiguous(dumpOk, "\tUserInfo{0:Κάτοχος:4c13}\n"), "dumpUnambiguous: other users than the list → ambiguous");
+    // the attached Android 14 dumpsys fixture above (users 0, 10–20) agrees with its list
+    check(PrivacyParse.dumpUnambiguous(ud, ul), "dumpUnambiguous: Android 14 fixture (with the «User types» section) agrees with the list");
     // creation-time helpers (Android 11 format kept)
     java.util.Map<Integer, Long> ago = PrivacyParse.userCreatedAgoMs(ud);
     check(!ago.containsKey(0) && ago.get(10) == 400L * 86_400_000L + 3_600_000L + 120_000L + 3_000L + 4L, "userCreatedAgoMs: «Created: +…ago» parsed, <unknown> left out");

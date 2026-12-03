@@ -156,15 +156,19 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // admin turning it off during the run is obeyed), and how long the departed guest's stay lasted: a profile counts
     // as the guest's only if Android created it within the stay (-1: unknown → no profile is removed).
     const x = (await client.query(
-      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,b.checked_in_at FROM tv_screens s
+      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,b.checked_in_at,b.checked_out_at FROM tv_screens s
          LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
          LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=$3
         WHERE s.owner_id=$1 AND s.id=$2`,
       [owner, j.tv_screen_id, j.booking_id],
     )).rows[0];
     const ci = Number(x?.checked_in_at ?? 0);
+    const co = Number(x?.checked_out_at ?? 0);
     await client.query("COMMIT");
-    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, guestStayMs: ci > 0 && ci <= now ? now - ci : -1 };
+    // final review (red team): the window ends at the CHECK-OUT — a profile created after it (staff, the next guest) is
+    // not the departed guest's; the TV keeps it. Unknown / inconsistent times → -1 → nothing removed.
+    const valid = ci > 0 && co >= ci && co <= now;
+    return { allowed: true, removeProfiles: Number(x?.rp ?? 0) === 1, guestStayMs: valid ? now - ci : -1, checkoutAgoMs: valid ? now - co : -1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

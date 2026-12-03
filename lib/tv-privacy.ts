@@ -257,7 +257,7 @@ export async function agentPrivacyLeaseHeld(ownerId: string, roomId: number, dat
   return holdsLease(db(), { owner: ownerId, roomId, data });
 }
 
-export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string; removeProfiles?: boolean; guestStayMs?: number }> {
+export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string; removeProfiles?: boolean; guestStayMs?: number; checkoutAgoMs?: number }> {
   if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return { allowed: false, error: "CAPABILITY_NOT_VERIFIED" };
   const client = await db().connect();
   try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }

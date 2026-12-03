@@ -14,7 +14,11 @@ import java.util.Map;
  *       113's user 10), AND
  *   (b) PROVEN by «dumpsys user» (PrivacyParse.tvProfileProof): type com.android.tv.profile, parent user 0, same flags,
  *       no Android state marker, CREATED WITHIN the departed guest's stay (≤ the stay length the PMS gives), AND
- *   (c) unchanged (same id, name, flags) in a fresh user list taken right before its removal.
+ *   (c) created BEFORE the check-out (not by staff / the next guest after it), the check-out at most 24 h ago, the
+ *       TV's firmware the same as when the baseline was saved (guard), AND
+ *   (d) unchanged (same id, name, flags) in a fresh user list taken right before its removal.
+ * Both outputs must be unambiguous (every «UserInfo{» a well-formed line / header, each id once, same users in both):
+ * a guest-chosen profile name with «}», «UserInfo{» or a new line can never fake a user.
  * Every user is counted by id («pm list users»); a user whose flags cannot be read makes the step UNREADABLE (counted,
  * nothing removed). Every removal is VERIFIED by a fresh user list. Never touches user 0, accounts or apps.
  * Shared by the app (PrivacyAgent) and the emulator test (HostProfileTest), so the tested code is the shipped code.
@@ -40,6 +44,17 @@ final class ProfileCleaner {
      *               is proven to be the guest's, nothing removed.
      */
     static Result run(LockWatch.Shell sh, List<Integer> baseline, boolean enabled, long stayMs, long settleMs) {
+        return run(sh, baseline, enabled, stayMs, 0, "", settleMs);
+    }
+
+    /** Longest time after the check-out at which profiles are still removed (later: staff decide). */
+    static final long MAX_CHECKOUT_AGO_MS = 24L * 3_600_000L;
+
+    /**
+     * @param checkoutAgoMs how long ago the guest checked out (PMS, &lt; 0 unknown): profiles created after it are kept
+     * @param guard         a reason the TV itself refuses removal (e.g. FIRMWARE_CHANGED since the baseline); "" = none
+     */
+    static Result run(LockWatch.Shell sh, List<Integer> baseline, boolean enabled, long stayMs, long checkoutAgoMs, String guard, long settleMs) {
         Result r = new Result();
         SelfAdbProbe.Result list = sh.run("shell:pm list users");
         if (list.status != SelfAdbProbe.Status.PASS) { r.status = "UNREADABLE"; r.error = "LIST_" + list.status; return r; }
@@ -50,17 +65,23 @@ final class ProfileCleaner {
         List<Integer> extra = PrivacyParse.minus(ids, baseline == null ? new ArrayList<Integer>() : baseline);
         r.remaining = extra.size(); // every user present by id — never fewer because a line could not be parsed
         for (int id : extra) if (!flags.containsKey(id)) { r.status = "UNREADABLE"; r.error = "FLAGS_UNPARSED"; return r; }
+        // red team: a profile name with «}», «UserInfo{» or a new line could fake a user line → the list must be unambiguous
+        if (!PrivacyParse.listUnambiguous(list.detail)) { r.status = "UNREADABLE"; r.error = "LIST_AMBIGUOUS"; return r; }
         List<Integer> classified = PrivacyParse.guestProfiles(flags, baseline);
         r.detected = classified.size();
         if (classified.isEmpty()) { r.status = "NONE"; return r; }
         if (!enabled) { r.status = "DISABLED"; return r; }
+        String pre = guard != null && !guard.isEmpty() ? guard : checkoutAgoMs > MAX_CHECKOUT_AGO_MS ? "CHECKOUT_TOO_OLD" : "";
+        if (!pre.isEmpty()) { r.status = "UNPROVEN"; r.error = pre; r.kept = classified.size(); for (int id : classified) r.keptReasons.add(id + ":" + pre); return r; }
         // ownership proof: type, parent, flags, created within the guest's stay
         SelfAdbProbe.Result dump = sh.run("shell:dumpsys user");
         Map<Integer, PrivacyParse.UserDetail> det = dump.status == SelfAdbProbe.Status.PASS ? PrivacyParse.userDetails(dump.detail) : new java.util.TreeMap<Integer, PrivacyParse.UserDetail>();
         List<Integer> guests = new ArrayList<Integer>();
         String firstReason = "";
+        boolean dumpOk = dump.status == SelfAdbProbe.Status.PASS && PrivacyParse.dumpUnambiguous(dump.detail, list.detail);
         for (int id : classified) {
-            String why = dump.status != SelfAdbProbe.Status.PASS ? (stayMs <= 0 ? "STAY_UNKNOWN" : "CREATED_UNREADABLE") : PrivacyParse.tvProfileProof(flags.get(id), det.get(id), stayMs);
+            String why = dump.status != SelfAdbProbe.Status.PASS ? (stayMs <= 0 ? "STAY_UNKNOWN" : "CREATED_UNREADABLE")
+                    : !dumpOk ? "DUMP_AMBIGUOUS" : PrivacyParse.tvProfileProof(flags.get(id), det.get(id), stayMs, checkoutAgoMs);
             if (why.isEmpty()) guests.add(id);
             else { r.keptReasons.add(id + ":" + why); if (firstReason.isEmpty()) firstReason = why; }
         }
@@ -83,7 +104,7 @@ final class ProfileCleaner {
         }
         // right before removing: a fresh list — each proven profile must still be there with the same id, name and flags
         SelfAdbProbe.Result again = sh.run("shell:pm list users");
-        if (again.status != SelfAdbProbe.Status.PASS) { r.status = "FAILED"; r.error = "RECHECK_UNREADABLE"; return r; }
+        if (again.status != SelfAdbProbe.Status.PASS || !PrivacyParse.listUnambiguous(again.detail)) { r.status = "FAILED"; r.error = "RECHECK_UNREADABLE"; return r; }
         Map<Integer, String> lines2 = PrivacyParse.userLines(again.detail);
         List<Integer> stable = new ArrayList<Integer>();
         for (int id : guests) {
@@ -92,7 +113,11 @@ final class ProfileCleaner {
         }
         r.kept += guests.size() - stable.size();
         guests = stable;
+        int maxBase = 0;
+        for (int b : baseline) maxBase = Math.max(maxBase, b);
         for (int id : guests) {
+            // last guard right before the command: never user 0, never a baseline user, never an id not above the baseline
+            if (id <= 0 || id <= maxBase || baseline.contains(id)) { if (r.error.isEmpty()) r.error = "GUARD"; continue; }
             SelfAdbProbe.Result rm = sh.run("shell:pm remove-user " + id);
             if (rm.status != SelfAdbProbe.Status.PASS || !PrivacyParse.userRemoved(rm.detail)) { if (r.error.isEmpty()) r.error = "REMOVE_" + (rm.status == SelfAdbProbe.Status.PASS ? "REFUSED" : rm.status); }
         }

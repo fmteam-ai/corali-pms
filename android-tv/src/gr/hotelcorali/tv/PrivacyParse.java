@@ -58,8 +58,13 @@ final class PrivacyParse {
     // general is NOT allowed: managed (0x20 / android.os.usertype.profile.MANAGED), clone, restricted, any other or
     // unknown type, a full user, and a user Android marks <partial> / <pre-created> / <removing> are never removable.
 
-    /** «pm list users» line → id, name (no «}»), flags. A name with «}» cannot be read unambiguously → line left out. */
-    private static final Pattern USER_FULL = Pattern.compile("UserInfo\\{(\\d+):([^}\\n]*):([0-9a-fA-F]{1,8})\\}");
+    /**
+     * «pm list users» line, exactly as Android prints it: TAB, «UserInfo{id:name:flags}», optional « running», end of line.
+     * The flags are the LAST «:hex}» before the end (a name made to look like flags — «x:1010}» — cannot shift them).
+     * Red team (final review): a name may contain «}», «:» or a NEW LINE; every «UserInfo{» of the output must be one
+     * such line, the same id at most once ({@link #listUnambiguous}) — otherwise nothing is removed.
+     */
+    private static final Pattern USER_FULL = Pattern.compile("^\\tUserInfo\\{(\\d+):(.*):([0-9a-fA-F]{1,8})\\}(?: running)?$");
     static final int FLAG_INITIALIZED = 0x10, FLAG_PROFILE = 0x1000;
     /** The one user type a guest creates on Google TV (home screen → profiles). */
     static final String TV_PROFILE_TYPE = "com.android.tv.profile";
@@ -73,10 +78,32 @@ final class PrivacyParse {
     static java.util.Map<Integer, Integer> userFlags(String out) {
         java.util.TreeMap<Integer, Integer> m = new java.util.TreeMap<Integer, Integer>();
         for (java.util.Map.Entry<Integer, String> e : userLines(out).entrySet()) {
-            Matcher x = USER_FULL.matcher(e.getValue());
+            Matcher x = USER_FULL.matcher("\t" + e.getValue()); // userLines keeps «UserInfo{id:name:flags}» only
             if (x.find()) try { m.put(e.getKey(), (int) Long.parseLong(x.group(3), 16)); } catch (NumberFormatException ignored) { }
         }
         return m;
+    }
+
+    /** Occurrences of «UserInfo{» anywhere in an output (also inside names / other lines). */
+    static int userInfoCount(String out) {
+        if (out == null) return 0;
+        int n = 0, i = 0;
+        while ((i = out.indexOf("UserInfo{", i)) >= 0) { n++; i += 9; }
+        return n;
+    }
+
+    /** «pm list users» can be read without doubt: every «UserInfo{» is exactly one well-formed line, every id once. */
+    static boolean listUnambiguous(String out) {
+        if (out == null) return false;
+        int lines = 0;
+        java.util.Set<Integer> ids = new java.util.TreeSet<Integer>();
+        for (String line : out.split("\\r?\\n")) {
+            Matcher x = USER_FULL.matcher(line);
+            if (!x.find()) continue;
+            lines++;
+            try { if (!ids.add(Integer.parseInt(x.group(1)))) return false; } catch (NumberFormatException e) { return false; }
+        }
+        return lines > 0 && lines == userInfoCount(out);
     }
 
     /** user id → its exact «UserInfo{id:name:flags}» text in «pm list users» (to see that a user did not change before removal). */
@@ -90,7 +117,7 @@ final class PrivacyParse {
             int id;
             try { id = Integer.parseInt(x.group(1)); } catch (NumberFormatException e) { continue; }
             if (m.containsKey(id)) dup.add(id);
-            m.put(id, x.group(0));
+            m.put(id, "UserInfo{" + x.group(1) + ":" + x.group(2) + ":" + x.group(3) + "}"); // without « running» (changes on a switch)
         }
         for (int id : dup) m.remove(id); // the same id twice: unreadable → never removable
         return m;
@@ -127,7 +154,8 @@ final class PrivacyParse {
         boolean ambiguous;
     }
 
-    private static final Pattern DUMP_HEADER = Pattern.compile("^\\s{0,4}UserInfo\\{(\\d+):([^}\\n]*):([0-9a-fA-F]{1,8})\\}(.*)$");
+    /** «dumpsys user» user header: exactly two spaces, «UserInfo{id:name:flags}», then Android's own fields (no braces). */
+    private static final Pattern DUMP_HEADER = Pattern.compile("^  UserInfo\\{(\\d+):(.*):([0-9a-fA-F]{1,8})\\}((?: [^{}]*)?)$");
     private static final Pattern DUMP_PARENT = Pattern.compile("(?:^|\\s)parentId=(\\d+)(?:\\s|$)");
     private static final Pattern DUMP_TYPE = Pattern.compile("^ {4}Type:\\s*(\\S+)\\s*$");
     private static final Pattern DUMP_CREATED = Pattern.compile("^ {4}Created:\\s*\\+((?:\\d+(?:d|h|ms|m|s))+)\\s+ago\\s*$");
@@ -167,6 +195,16 @@ final class PrivacyParse {
         return m;
     }
 
+    /** «dumpsys user» can be read without doubt: every «UserInfo{» is a user header, each user once, the same users as the list. */
+    static boolean dumpUnambiguous(String dump, String list) {
+        if (dump == null) return false;
+        java.util.Map<Integer, UserDetail> d = userDetails(dump);
+        int headers = 0;
+        for (String line : dump.split("\\r?\\n")) if (DUMP_HEADER.matcher(line).find()) headers++;
+        for (UserDetail x : d.values()) if (x.ambiguous) return false;
+        return headers > 0 && headers == userInfoCount(dump) && headers == d.size() && d.keySet().equals(userLines(list).keySet());
+    }
+
     private static long durationMs(String s) {
         long ms = 0;
         Matcher p = DURATION_PART.matcher(s);
@@ -190,8 +228,18 @@ final class PrivacyParse {
      * profile; otherwise why it is KEPT. All must hold: details readable and unambiguous, the same flags as in the list,
      * type exactly com.android.tv.profile, parent user 0, no Android state marker, and created WITHIN the stay.
      */
-    static String tvProfileProof(int listFlags, UserDetail d, long stayMs) {
+    static String tvProfileProof(int listFlags, UserDetail d, long stayMs) { return tvProfileProof(listFlags, d, stayMs, 0); }
+
+    /** Clock difference allowed between the PMS's check-out time and the TV's creation time (ms). */
+    static final long CHECKOUT_MARGIN_MS = 120_000L;
+
+    /**
+     * @param checkoutAgoMs how long ago the guest checked out (PMS); a profile created AFTER the check-out (staff, the
+     *                      next guest) is not the departed guest's. &lt; 0 = unknown → nothing proven.
+     */
+    static String tvProfileProof(int listFlags, UserDetail d, long stayMs, long checkoutAgoMs) {
         if (stayMs <= 0) return "STAY_UNKNOWN";
+        if (checkoutAgoMs < 0) return "CHECKOUT_UNKNOWN";
         if (d == null) return "DETAILS_UNREADABLE";
         if (d.ambiguous) return "DETAILS_AMBIGUOUS";
         if (d.flags != listFlags) return "DETAILS_MISMATCH";
@@ -201,6 +249,7 @@ final class PrivacyParse {
         if (d.marked) return "USER_STATE_MARKED";
         if (d.createdAgoMs < 0) return "CREATED_UNREADABLE";
         if (d.createdAgoMs > stayMs) return "NOT_CREATED_IN_STAY";
+        if (d.createdAgoMs + CHECKOUT_MARGIN_MS < checkoutAgoMs) return "CREATED_AFTER_CHECKOUT";
         return "";
     }
 

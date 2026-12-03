@@ -85,6 +85,8 @@ final class PrivacyAgent {
                     .put("protectedApps", new JSONArray(protectedApps(PrivacyParse.packages(all.detail))));
             if (lock != null) b.put("lock", lock);
             if (net != null) b.put("network", net);
+            // 1.28 final review: the firmware the baseline was taken on — guest-profile removal only on the same firmware
+            b.put("fp", android.os.Build.FINGERPRINT).put("sdk", android.os.Build.VERSION.SDK_INT);
             String amb = ambient(dir);
             if (amb != null) b.put("ambient", amb);
             prefs.setPrivacyBaseline(b.toString());
@@ -210,7 +212,7 @@ final class PrivacyAgent {
         // the room's switch as it is NOW (an admin turning it off during the run is obeyed) and the stay length (a
         // profile is the guest's only if Android created it within the stay). No answer → nothing removed, only counted.
         boolean mayRemove = false;
-        long stayMs = -1;
+        long stayMs = -1, checkoutAgoMs = -1;
         if (task.optBoolean("removeProfiles", false)) {
             long asked = android.os.SystemClock.elapsedRealtime();
             JSONObject auth2 = send(c, new JSONObject().put("op", "authorize").put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding), "authorize");
@@ -221,10 +223,16 @@ final class PrivacyAgent {
             mayRemove = auth2 != null && auth2.optBoolean("allowed") && auth2.optBoolean("removeProfiles", false);
             long stay = auth2 == null ? -1 : auth2.optLong("guestStayMs", -1);
             if (stay > 0) stayMs = stay + (android.os.SystemClock.elapsedRealtime() - asked) + 30_000L;
+            long co = auth2 == null ? -1 : auth2.optLong("checkoutAgoMs", -1);
+            if (co >= 0) checkoutAgoMs = co + (android.os.SystemClock.elapsedRealtime() - asked);
         }
+        // red team (final review): the TV itself refuses removal on another firmware / SDK than the baseline's (an OTA
+        // can change user types, flags or the dumpsys format before the PMS hears of it)
+        String guard = !base.has("fp") ? "BASELINE_FIRMWARE_UNKNOWN"
+                : !android.os.Build.FINGERPRINT.equals(base.optString("fp")) || base.optInt("sdk", -1) != android.os.Build.VERSION.SDK_INT ? "FIRMWARE_CHANGED" : "";
         ProfileCleaner.Result pr = ProfileCleaner.run(new LockWatch.Shell() {
             @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(adbDir, command); }
-        }, baseUsers, mayRemove, stayMs, 500);
+        }, baseUsers, mayRemove, stayMs, checkoutAgoMs, guard, 500);
         BootLog.add(c, "privacy job " + id + ": guest profiles " + pr);
         if (pr.remaining >= 0 && !"UNREADABLE".equals(pr.status)) report.put("profiles", pr.remaining);
         report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profilesKept", pr.kept).put("profileRemoval", pr.status);

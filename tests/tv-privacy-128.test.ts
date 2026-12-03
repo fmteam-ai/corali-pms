@@ -162,7 +162,15 @@ test("7b. red team: «authorize» returns the switch as it is NOW and the stay l
   assert.ok(task);
   const data = { op: "authorize", jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev1", bindingVersion: 3 };
   const a1 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 1000 });
-  assert.deepEqual([a1.allowed, a1.removeProfiles, a1.guestStayMs], [true, true, now + 1000 - checkIn], JSON.stringify(a1));
+  assert.deepEqual([a1.allowed, a1.removeProfiles, a1.guestStayMs, a1.checkoutAgoMs], [true, true, now + 1000 - checkIn, 1000], JSON.stringify(a1));
+  // final review (red team): the window ends at the check-out; unknown / inconsistent times → -1 (the TV removes nothing)
+  await query(`UPDATE bookings SET checked_out_at=NULL WHERE id=$1`, [b]);
+  const n1 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 1500 });
+  assert.deepEqual([n1.allowed, n1.guestStayMs, n1.checkoutAgoMs], [true, -1, -1], "no check-out time");
+  await query(`UPDATE bookings SET checked_out_at=$2 WHERE id=$1`, [b, checkIn - 1]);
+  const n2 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 1600 });
+  assert.deepEqual([n2.guestStayMs, n2.checkoutAgoMs], [-1, -1], "check-out before check-in");
+  await query(`UPDATE bookings SET checked_out_at=$2 WHERE id=$1`, [b, now]);
   // the admin turns it off during the run: the next authorize (right before the profiles step) says so
   await query(`UPDATE tv_devices SET privacy_remove_profiles=0`);
   const a2 = await authorizeAgentJob(client, { owner: o, roomId: room, data, identity, now: now + 2000 });
