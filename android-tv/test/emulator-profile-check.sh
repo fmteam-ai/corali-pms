@@ -45,6 +45,11 @@ rmuser() { for i in 1 2 3 4 5; do adb shell pm remove-user "$1" >/dev/null 2>&1;
 has() { [[ -n "$1" && " $(users) " == *" $1 "* ]]; }
 idof() { grep -o 'id [0-9]*' | grep -o '[0-9]*' | head -1; }
 info "max users $(adb shell getprop fw.max_users | tr -d '\r') · users now: $(adb shell pm list users | tr -d '\r' | grep UserInfo | tr -d '\t' | tr '\n' ' ')"
+# the Google TV image creates a user of its OWN (seen as id 10) some time after boot: wait until the user list has been
+# stable for 3 reads 20 s apart (max ~4 min) so that user is IN the baseline, exactly like the Xiaomi 113's user 10
+prev=""; same=0; for i in $(seq 1 12); do cur="$(users)"; [[ "$cur" == "$prev" ]] && same=$((same + 1)) || same=0; prev="$cur"; [[ $same -ge 2 ]] && break; sleep 20; done
+info "users settled: $prev"
+for u in $prev; do [[ "$u" == 0 ]] || adb shell dumpsys user | tr -d '\r' | grep -A2 "UserInfo{$u:" | sed "s/^/      system user $u: /" | tee -a "$R"; done
 BASE0="$(users | tr ' ' ',' | sed 's/,$//')"   # the emulator's own users = this run's guest-free baseline
 
 # N1 — a FULL secondary user, created right now (so «within the stay»): not a Google TV profile → never removable
@@ -84,7 +89,15 @@ else
   [[ "$g6" == *"PROFILES NONE detected=0"* ]] && ok "G6 nothing left: NONE" || bad "G6: $g6"
   has "$U" && rmuser "$U"
 fi
-ready; [[ "$(users | tr ' ' ',' | sed 's/,$//')" == "$BASE0" ]] && ok "the emulator's own users are exactly as before: $BASE0" || bad "users changed: before $BASE0 · now $(users)"
+# end state: every baseline user still there and no TEST user left. A user that the SYSTEM created during the run (not
+# the test, not ProfileCleaner) is reported with its type — never hidden, never removed
+ready; NOW="$(users)"; lost=""; extra=""
+for u in ${BASE0//,/ }; do [[ " $NOW " == *" $u "* ]] || lost+="$u "; done
+for u in $NOW; do [[ ",$BASE0," == *",$u,"* ]] || extra+="$u "; done
+for u in $extra; do adb shell dumpsys user | tr -d '\r' | grep -A2 "UserInfo{$u:" | sed "s/^/      appeared during the run: /" | tee -a "$R"; done
+[[ -z "$lost" ]] && ok "every baseline user is still there: $BASE0" || bad "baseline user(s) LOST: $lost (now $NOW)"
+testleft=""; for u in $extra; do adb shell pm list users | tr -d '\r' | grep -q "UserInfo{$u:corali-" && testleft+="$u "; done
+[[ -z "$testleft" ]] && ok "no test user left behind${extra:+ (system-created during the run, untouched: $extra)}" || bad "test user(s) left: $testleft"
 rm -rf "$HK"
 [[ $fails -eq 0 ]] && echo "PROFILE CHECK: PASS" | tee -a "$R" || echo "PROFILE CHECK: FAIL ($fails)" | tee -a "$R"
 exit $((fails > 0))
