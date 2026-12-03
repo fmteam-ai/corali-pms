@@ -216,7 +216,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
             { label: "Ακεραιότητα ρυθμίσεων", cap: null, value: integrity(s, d, online) },
             { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
             { label: "Factory Menu", cap: d && fm ? "factory_menu" : null, value: !d ? "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" : fm === "mediatek_factory" ? "MediaTek (Xiaomi): Factory Menu και Design Menu — ανοίγει μόνο το μενού, δεν αλλάζει τίποτα" : fm === "realtek_factory" ? "Realtek: Factory Menu — ανοίγει μόνο το μενού, δεν αλλάζει τίποτα" : "η εφαρμογή της TV δεν βρίσκει γνωστό μενού (χρειάζεται Corali TV 1.27)" },
-            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος (επιβεβαιωμένος από την TV)" : "MANUAL CLEANUP REQUIRED — έλεγχος από το προσωπικό· η αποσύνδεση λογαριασμών δεν επιβεβαιώνεται αυτόματα" },
+            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος (επιβεβαιωμένος από την TV) · λογαριασμοί Google επισκέπτη: UNSUPPORTED — αφαιρούνται από το προσωπικό" : "UNSUPPORTED — ο αυτόματος καθαρισμός (privacy_cleanup) δεν έχει επιβεβαιωθεί για αυτό το μοντέλο / firmware: η TV δεν εκτελεί τίποτα, έλεγχος από το προσωπικό· λογαριασμοί Google επισκέπτη: UNSUPPORTED (χωρίς Device Owner)" },
           ];
           const c = commands[s.room_id];
           const relock = relocks[s.room_id];

@@ -4,12 +4,12 @@
 // only by explicit approval, one by one), staff review, and the TV capability status (what is and is not proven).
 import { useCallback, useEffect, useState } from "react";
 import type { PrivacyJob } from "@/lib/tv-privacy";
-import { TV_CAPABILITIES } from "../../../scripts/tv-privacy-core.mjs";
+import { cleanupState, TV_CAPABILITIES } from "../../../scripts/tv-privacy-core.mjs";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
 import type { IdentityInstallation, IdentityScreen } from "../../../scripts/tv-identity.mjs";
 import { Fold } from "./fold";
 
-type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null };
+type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null; remove_profiles?: boolean };
 type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
 type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
 /** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
@@ -55,7 +55,21 @@ const EL: Record<string, string> = {
   p_GUEST_BLUETOOTH: "υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)",
   nextTry: "επόμενη προσπάθεια", recheck: "Έλεγχος τώρα", executor: "Εκτέλεση", ex_gateway: "υπολογιστής-gateway", ex_tv_agent: "η ίδια η TV (Corali TV 1.13)",
   noBaseline: "χωρίς αρχική κατάσταση", oldApp: "χρειάζεται Corali TV 1.13", ready: "Έτοιμη", pending: "Εκκρεμεί",
-  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
+  st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν",
+  cs_VERIFIED_CLEAN: "VERIFIED CLEAN — όλα καθαρίστηκαν και επιβεβαιώθηκαν από την TV", cs_PARTIAL_CLEAN: "PARTIAL CLEAN — η TV καθάρισε, μένουν στοιχεία για το προσωπικό",
+  cs_MANUAL_ACTION_REQUIRED: "MANUAL ACTION REQUIRED — η TV δεν μπόρεσε να εκτελέσει τον καθαρισμό", cs_UNSUPPORTED: "UNSUPPORTED — ο αυτόματος καθαρισμός δεν είναι διαθέσιμος για αυτή την TV",
+  cs_FAILED: "FAILED — ο καθαρισμός απέτυχε", cs_UNKNOWN: "UNKNOWN — χωρίς αποτέλεσμα ακόμα",
+  d_title: "Λεπτομέρειες", d_profiles: "Προφίλ επισκέπτη", d_detected: "βρέθηκαν", d_left: "έμειναν", d_accounts: "Λογαριασμοί Google επισκέπτη", d_hotel: "Λογαριασμός ξενοδοχείου",
+  d_ambient: "Google Photos / Ambient Mode", d_apps: "Εφαρμογές streaming", d_last: "Τελευταίο αποτέλεσμα", d_missing: "Τι λείπει",
+  pr_NONE: "κανένα", pr_DISABLED: "δεν αφαιρούνται (ο διακόπτης του δωματίου είναι κλειστός)", pr_DONE: "αφαιρέθηκαν και επιβεβαιώθηκαν", pr_PARTIAL: "αφαιρέθηκαν μερικώς", pr_FAILED: "η αφαίρεση απέτυχε", pr_UNREADABLE: "δεν διαβάστηκαν",
+  ar_NONE: "κανένας", ar_UNSUPPORTED: "UNSUPPORTED — η TV δεν μπορεί να αφαιρέσει λογαριασμό Google (χωρίς Device Owner, που έχει αποκλειστεί): αφαιρείται από το προσωπικό",
+  am_SAME: "✓ ίδια ρύθμιση με την αρχική κατάσταση", am_CHANGED: "✗ άλλαξε", am_UNKNOWN: "? δεν επιβεβαιώθηκε (χρειάζεται νέα αρχική κατάσταση με Corali TV 1.28)",
+  ha_PRESENT: "✓ παρών", ha_MISSING: "✗ ΛΕΙΠΕΙ", ha_UNKNOWN: "? άγνωστο",
+  m_ACCOUNT_REMOVAL_UNSUPPORTED: "αυτόματη αφαίρεση λογαριασμού Google: UNSUPPORTED", m_PROFILE_REMOVAL_DISABLED: "αφαίρεση προφίλ: κλειστή για το δωμάτιο",
+  m_PRIVACY_CLEANUP_NOT_VERIFIED: "η δυνατότητα «privacy_cleanup» δεν έχει επιβεβαιωθεί για αυτό το μοντέλο / firmware (χρειάζεται εγκεκριμένη φυσική δοκιμή) — η TV δεν εκτέλεσε τίποτα",
+  p_AMBIENT_CHANGED: "η Ambient Mode (Google Photos) άλλαξε από την αρχική κατάσταση", p_AMBIENT_UNKNOWN: "η Ambient Mode δεν επιβεβαιώθηκε — αποθηκεύστε νέα αρχική κατάσταση (Corali TV 1.28)",
+  p_PROFILE_REMOVAL_FAILED: "η αφαίρεση προφίλ επισκέπτη απέτυχε", p_PROFILE_REMOVAL_PARTIAL: "η αφαίρεση προφίλ επισκέπτη έγινε μερικώς", p_PROFILE_REMOVAL_UNREADABLE: "τα προφίλ δεν διαβάστηκαν",
+  rp_label: "αφαίρεση προφίλ επισκέπτη", needs128: "χρειάζεται Corali TV 1.28", rp_confirm: "Στο check-out η TV του δωματίου {r} θα ΑΦΑΙΡΕΙ τα προφίλ Android που δημιουργήθηκαν μετά την αρχική κατάσταση (ποτέ τον κάτοχο ή προφίλ της αρχικής κατάστασης) και θα το επιβεβαιώνει. Μόνο για εγκεκριμένη δοκιμή. Συνέχεια;", s_RUNNING: "▶ εκτελείται", s_CLEARED_LOCAL_NEEDS_REVIEW: "✓ καθαρίστηκε τοπικά — χρειάζεται έλεγχος", s_PARTIAL: "◐ μερικώς", s_FAILED: "✗ απέτυχε", s_BLOCKED_NEW_GUEST: "⛔ σταμάτησε: νέος επισκέπτης", s_BLOCKED_UNREGISTERED: "⛔ σταμάτησε: η TV/κράτηση άλλαξε", s_BLOCKED_SECURITY: "⛔ σταμάτησε: λάθος συσκευή", s_UNVERIFIED: "? χωρίς επιβεβαίωση", s_DRY_RUN: "δοκιμαστικά (καμία διαγραφή)", s_STAFF_CHECK: "✓ ελέγχθηκε χειροκίνητα (χωρίς αυτόματη εκκαθάριση)",
   uncovered: "Αναχωρήσεις χωρίς εκκαθάριση της TV", uncoveredHelp: "Τελευταία αναχώρηση δωματίων με ενεργή TV για την οποία δεν έγινε αυτόματη εκκαθάριση (π.χ. ο καθαρισμός ενεργοποιήθηκε αργότερα). Ελέγξτε την TV (λογαριασμοί YouTube / Netflix κ.λπ.) και πατήστε «Ελέγχθηκε».",
   a_CLEARED_LOCAL: "καθαρίστηκε", a_NOT_INSTALLED: "δεν υπάρχει", a_FAILED: "απέτυχε", a_BLOCKED_SECURITY: "μπλοκαρίστηκε", a_DRY_RUN: "δοκιμαστικά",
   u_APPROVED: "εγκρίθηκε", u_RUNNING: "εκτελείται", u_REMOVED: "αφαιρέθηκε", u_NOT_INSTALLED: "δεν υπάρχει πια", u_FAILED: "απέτυχε", u_BLOCKED_NEW_GUEST: "σταμάτησε: νέος επισκέπτης", u_BLOCKED_SECURITY: "σταμάτησε: λάθος συσκευή", u_BLOCKED_PROTECTED: "προστατευμένη — δεν αφαιρείται",
@@ -91,7 +105,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   // v162: a TV that clears itself — «pending» until every step is proven; what is missing, and what staff must do.
   const agentStatus = (j: PrivacyJob) => {
     const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
-    if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}</>;
+    if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}{details(j)}</>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
     return (
       <>
@@ -99,10 +113,30 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
         <small className="muted">{tx(`a_${j.status}`)}{j.next_retry_ms && j.status !== "RUNNING" ? ` · ${T.nextTry} ${at(j.next_retry_ms)}` : ""}{j.attempt_count ? ` · ${j.attempt_count}×` : ""}</small>
         {(c.pending ?? []).map((p) => <div key={p}><small className="debit">• {tx(`p_${p}`)}</small></div>)}
         {c.accounts !== undefined && <div><small className="muted">{T.st_cache}: {c.cache ? "✓" : "✗"} · {T.st_accounts}: {c.accounts ?? "?"} · {T.st_profiles}: {c.profiles ?? "?"}{c.profilesRemoved ? ` (${T.st_removed} ${c.profilesRemoved})` : ""} · {T.st_bt}: {c.bluetooth ?? "?"} · {T.st_welcome}: {c.welcome ? "✓" : "✗"}</small></div>}
+        {details(j)}
       </>
     );
   };
 
+  // 1.28 (owner directive 3/12/2026): one honest state + what exactly is missing, profiles / accounts / hotel account / Ambient Mode
+  const details = (j: PrivacyJob) => {
+    if (j.executor !== "tv_agent") return null;
+    const c = j.checks as { profiles?: number | null; profilesDetected?: number | null; profilesRemoved?: number; profileRemoval?: string | null; profileError?: string | null; accounts?: number | null; accountRemoval?: string | null; apps?: { package: string; status: string }[]; protected?: { hotelAccount?: string; ambient?: string } };
+    const cs = cleanupState(j) as { state: string; missing: string[] };
+    const ok = cs.state === "VERIFIED_CLEAN";
+    return (
+      <div className="privacyDetails">
+        <div><small className={ok ? "credit" : "debit"}><b>{tx(`cs_${cs.state}`)}</b></small></div>
+        {cs.missing.length > 0 && <div><small className="muted">{T.d_missing}:</small>{cs.missing.map((m) => <div key={m}><small className="debit">• {T[`m_${m}`] ?? T[`p_${m}`] ?? m}</small></div>)}</div>}
+        {c.profiles !== undefined && <div><small>{T.d_profiles}: {c.profilesDetected ?? "?"} {T.d_detected} · {c.profilesRemoved ?? 0} {T.st_removed} · {c.profiles ?? "?"} {T.d_left}{c.profileRemoval ? ` — ${tx(`pr_${c.profileRemoval}`)}` : ""}{c.profileError ? ` (${c.profileError})` : ""}</small></div>}
+        {c.accounts !== undefined && <div><small>{T.d_accounts}: {c.accounts ?? "?"}{c.accountRemoval && c.accountRemoval !== "NONE" ? ` — ${tx(`ar_${c.accountRemoval}`)}` : ""}</small></div>}
+        {c.protected?.hotelAccount && <div><small>{T.d_hotel}: {tx(`ha_${c.protected.hotelAccount}`)}</small></div>}
+        {c.protected && <div><small>{T.d_ambient}: {tx(`am_${c.protected.ambient ?? "UNKNOWN"}`)}</small></div>}
+        {Array.isArray(c.apps) && c.apps.length > 0 && <div><small>{T.d_apps}: {c.apps.map((a) => `${APP[a.package] ?? a.package} ${tx(`a_${a.status}`)}`).join(" · ")}</small></div>}
+        <div><small className="muted">{T.d_last}: {at(j.ready_at_ms ?? j.finished_at_ms ?? j.created_at_ms)}</small></div>
+      </div>
+    );
+  };
   const jobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
   const roomsTable = (
       <div className="tableWrap"><table>
@@ -123,6 +157,9 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
                 <option value="gateway">{T.ex_gateway}</option><option value="tv_agent">{T.ex_tv_agent}</option></select>
                 {r.executor === "tv_agent" && (() => { const idr = data.identity?.screens.find((x) => x.roomId === r.room_id); const valid = r.baseline_at && (!idr || idr.baselineValid); return <><br /><small className={valid ? "muted" : "debit"}>{!r.baseline_at ? T.noBaseline : valid ? `✓ ${at(r.baseline_at)}` : `${at(r.baseline_at)} · ${T.idOutdated}`}</small></>; })()}
                 {r.executor === "tv_agent" && <>
+                  {/* 1.28: removal of the guest's classified profiles — off by default, only for an approved pilot */}
+                  <br /><label className="inline"><input type="checkbox" checked={Boolean(r.remove_profiles)} disabled={!canAdmin || busy}
+                    onChange={(e) => { if (e.target.checked && !window.confirm(T.rp_confirm.replace("{r}", r.room_code))) return; void post({ action: "removeProfiles", roomId: r.room_id, enabled: e.target.checked }); }} /> <small>{T.rp_label}{r.app_version !== null && r.app_version < 29 ? ` (${T.needs128})` : ""}</small></label>
                   {(r.app_version === null || r.app_version < 14) && <small className="debit"> · {T.oldApp}</small>}
                   {data.identity && !data.identity.screens.find((x) => x.roomId === r.room_id)?.installShort && <><br /><small className="debit">{T.notEnrolled}</small></>}</>}</td>
               <td>{last && stale ? <small className="debit">{T.staleResult.replace("{d}", at(last.ready_at_ms ?? last.finished_at_ms ?? 0))}</small> : !last ? T.none : ready ? <span className="credit">{autoReady(last) ? T.readyTitle : T.staffChecked}</span> : pendingNow ? <span className="debit">{T.pendingTitle}</span> : <small className="muted">{tx(`s_${last.status}`)}</small>}</td>

@@ -15,13 +15,56 @@ public class ParseTest {
     List<String> base = PrivacyParse.accountHashes("Accounts: 1\n    Account {name=hotel@example.com, type=com.google}\n");
     check(PrivacyParse.minus(h, base).size() == 1, "one guest account vs baseline");
     check(PrivacyParse.accountHashes("Error: Can't find service") == null, "not an account dump → unknown");
+    // 1.28: guest profiles — the shape is allowed (10–999) ONLY together with the classification below
+    for (String c : new String[]{"shell:pm remove-user 11", "shell:am get-current-user", "shell:am switch-user 0", "shell:settings get secure screensaver_components", "shell:settings get secure screensaver_enabled"})
+      check(SelfAdbProbe.allowed(c), "allowed (1.28): " + c);
+    String ul = "Users:\n\tUserInfo{0:Κάτοχος:c13} running\n\tUserInfo{10:new_user:410}\n\tUserInfo{11:Guest Fm:410} running\n\tUserInfo{12:Work:1030}\n\tUserInfo{13:Admin2:412}\n\tUserInfo{14:bad}\n";
+    java.util.Map<Integer, Integer> uf = PrivacyParse.userFlags(ul);
+    check(uf.keySet().equals(new java.util.TreeSet<Integer>(Arrays.asList(0, 10, 11, 12, 13))), "userFlags: ids with readable flags only (14 left out)");
+    check(PrivacyParse.guestProfiles(uf, Arrays.asList(0, 10)).equals(Arrays.asList(11)), "guestProfiles: only 11 (10 is in the baseline, 12 managed profile, 13 admin)");
+    check(PrivacyParse.guestProfiles(uf, Arrays.asList(0, 10, 11, 12, 13)).isEmpty(), "guestProfiles: all in baseline → none");
+    check(PrivacyParse.guestProfiles(uf, Arrays.asList(0, 12)).isEmpty(), "guestProfiles: ids not above the highest baseline id → none (10, 11 older than the baseline's 12)");
+    check(PrivacyParse.guestProfiles(uf, Arrays.asList(10)).isEmpty() && PrivacyParse.guestProfiles(uf, null).isEmpty(), "guestProfiles: baseline without user 0 / none → none");
+    check(PrivacyParse.guestProfiles(PrivacyParse.userFlags("UserInfo{0:O:c13}\nUserInfo{10:G:410}\n"), Arrays.asList(0)).equals(Arrays.asList(10)), "guestProfiles: a TV whose baseline is user 0 only → its user 10 is a new guest profile");
+    check(PrivacyParse.currentUser("0\n") == 0 && PrivacyParse.currentUser("11") == 11 && PrivacyParse.currentUser("err") == -1, "currentUser");
+    check(PrivacyParse.userRemoved("Success: removed user\n") && !PrivacyParse.userRemoved("Error: couldn't remove user id 11") && !PrivacyParse.userRemoved(""), "userRemoved");
+    // 1.28: ProfileCleaner against a fake TV (the shell the app uses)
+    final java.util.List<String> sent = new java.util.ArrayList<String>();
+    final String[] users = {"UserInfo{0:O:c13} running\nUserInfo{10:N:410}\nUserInfo{11:G:410} running\n"};
+    final int[] cur = {11};
+    final boolean[] refuse = {false};
+    LockWatch.Shell fake = new LockWatch.Shell() { public SelfAdbProbe.Result run(String cmd) {
+      sent.add(cmd);
+      String out;
+      if (cmd.equals("shell:pm list users")) out = users[0];
+      else if (cmd.equals("shell:am get-current-user")) out = cur[0] + "\n";
+      else if (cmd.equals("shell:am switch-user 0")) { cur[0] = 0; out = ""; }
+      else if (cmd.startsWith("shell:pm remove-user ")) { String id = cmd.substring(21);
+        if (refuse[0]) out = "Error: couldn't remove user id " + id; else { users[0] = users[0].replaceAll("UserInfo\\{" + id + ":[^\\n]*\\n", ""); out = "Success: removed user\n"; } }
+      else out = "";
+      return new SelfAdbProbe.Result(SelfAdbProbe.Status.PASS, true, java.util.Collections.<String>emptyList(), out); } };
+    ProfileCleaner.Result pd = ProfileCleaner.run(fake, Arrays.asList(0, 10), false, 1);
+    check("DISABLED".equals(pd.status) && pd.detected == 1 && pd.remaining == 1 && !sent.toString().contains("remove-user") && !sent.toString().contains("switch-user"), "ProfileCleaner: switch off → detected 1, nothing sent");
+    sent.clear(); refuse[0] = true;
+    ProfileCleaner.Result pf = ProfileCleaner.run(fake, Arrays.asList(0, 10), true, 1);
+    check("FAILED".equals(pf.status) && pf.removed == 0 && pf.failed == 1 && pf.remaining == 1 && pf.switchedToOwner && sent.contains("shell:pm remove-user 11") && !sent.contains("shell:pm remove-user 10"), "ProfileCleaner: Android refuses → FAILED, verified still there, user 10 never sent");
+    sent.clear(); refuse[0] = false;
+    ProfileCleaner.Result pk = ProfileCleaner.run(fake, Arrays.asList(0, 10), true, 1);
+    check("DONE".equals(pk.status) && pk.removed == 1 && pk.remaining == 0 && users[0].contains("{10:") && !users[0].contains("{11:"), "ProfileCleaner: guest 11 removed, verified by a fresh list; 10 kept");
+    sent.clear(); users[0] = "UserInfo{0:O:c13}\nUserInfo{12:X:410} running\n"; cur[0] = 7;
+    ProfileCleaner.Result pu = ProfileCleaner.run(fake, Arrays.asList(0, 12), true, 1);
+    check("NONE".equals(pu.status) && sent.size() == 1, "ProfileCleaner: nothing classified → only the list was read");
+    users[0] = "UserInfo{0:O:c13}\nUserInfo{12:X:410}\nUserInfo{13:G:410}\n"; cur[0] = 12; sent.clear();
+    ProfileCleaner.Result pn = ProfileCleaner.run(fake, Arrays.asList(0, 12), true, 1);
+    check("FAILED".equals(pn.status) && "FOREGROUND_NOT_GUEST".equals(pn.error) && !sent.toString().contains("remove-user") && !sent.toString().contains("switch-user"), "ProfileCleaner: a non-guest profile in the foreground → touch nothing");
     check(PrivacyParse.success("Success\n") && !PrivacyParse.success("Failed\n") && !PrivacyParse.success(""), "success");
     String[] ok = {"shell:pm list packages", "shell:pm list packages -3", "shell:pm list users", "shell:dumpsys account", "shell:pm trim-caches 999G",
         "shell:pm clear com.netflix.ninja", "shell:pm clear com.google.android.youtube.tv", "shell:pm uninstall --user 0 com.spotify.tv.android",
         SelfAdbProbe.START_HOME, SelfAdbProbe.START_WELCOME};
     for (String c : ok) check(SelfAdbProbe.allowed(c), "allowed: " + c);
     String[] no = {"shell:pm clear gr.hotelcorali.tv", "shell:pm clear com.google.android.gms", "shell:pm clear com.android.providers.settings", "shell:pm clear com.realtek.tv",
-        "shell:pm remove-user 0", "shell:pm remove-user 1", "shell:pm remove-user 10", "shell:pm uninstall com.spotify.tv.android",
+        "shell:pm remove-user 0", "shell:pm remove-user 1", "shell:pm remove-user 9", "shell:pm remove-user 1000", "shell:pm remove-user 11; reboot", "shell:pm remove-user --user 0 11",
+        "shell:am switch-user 10", "shell:settings put secure screensaver_enabled 0", "shell:settings get secure android_id", "shell:pm uninstall com.spotify.tv.android",
         // 1.21 (v206): Xiaomi / MediaTek system apps and the Netflix token manager are protected like HORIZON's.
         "shell:pm clear com.xiaomi.mitv.settings", "shell:pm clear com.mitv.tvhome", "shell:pm clear com.netflix.tokenmanager", "shell:pm clear com.mediatek.browservice",
         "shell:pm uninstall --user 0 com.xiaomi.tv.appstore", "shell:pm clear gr.hotelcorali.tv.other", "shell:pm clear com.netflix.ninja; reboot", "shell:pm clear com.netflix.ninja\nreboot",

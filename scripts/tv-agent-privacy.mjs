@@ -89,7 +89,8 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
   await client.query("BEGIN");
   try {
     const j = (await client.query(
-      `SELECT j.* FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
+      `SELECT j.*,COALESCE(d.privacy_remove_profiles,0) AS remove_profiles FROM tv_privacy_jobs j JOIN tv_screens s ON s.id=j.tv_screen_id AND s.owner_id=j.owner_id
+        LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
         WHERE j.owner_id=$1 AND j.room_id=$2 AND j.executor='tv_agent' AND s.active=1 AND s.privacy_clear=1 AND s.privacy_executor='tv_agent'
           AND s.id=$4 AND s.install_id=$5 AND s.binding_version=$6
           AND (j.status='QUEUED' OR (j.status IN ('RETRY_PENDING','NEEDS_STAFF') AND COALESCE(j.next_retry_ms,0)<=$3) OR (j.status='RUNNING' AND j.lease_until_ms<$3))
@@ -114,7 +115,8 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     )).rows.filter((u) => isRemovableGuestPackage(u.package)).map((u) => ({ id: Number(u.id), package: String(u.package) }));
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode };
+    // 1.28: the room's «remove guest profiles» switch (off by default) — older apps ignore it
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1 };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

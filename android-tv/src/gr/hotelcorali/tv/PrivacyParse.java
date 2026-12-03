@@ -48,6 +48,53 @@ final class PrivacyParse {
         return new ArrayList<String>(set);
     }
 
+    // ---- 1.28: guest Android profiles (users) — classification for the check-out removal
+
+    private static final Pattern USER_FULL = Pattern.compile("UserInfo\\{(\\d+):[^\\n]*?:([0-9a-fA-F]{1,8})\\}");
+    /** android.content.pm.UserInfo flags that make a user never removable: PRIMARY, ADMIN, MANAGED_PROFILE, SYSTEM, PROFILE, MAIN. */
+    static final int PROTECTED_USER_FLAGS = 0x1 | 0x2 | 0x20 | 0x800 | 0x1000 | 0x4000;
+
+    /** user id → flags of «pm list users» (all users; a line whose flags cannot be read is left out → never removable). */
+    static java.util.Map<Integer, Integer> userFlags(String out) {
+        java.util.TreeMap<Integer, Integer> m = new java.util.TreeMap<Integer, Integer>();
+        if (out == null) return m;
+        for (String line : out.split("\\r?\\n")) {
+            Matcher x = USER_FULL.matcher(line);
+            if (!x.find()) continue;
+            try { m.put(Integer.parseInt(x.group(1)), (int) Long.parseLong(x.group(2), 16)); } catch (NumberFormatException ignored) { }
+        }
+        return m;
+    }
+
+    /**
+     * The users that are the GUEST's and may be removed: never user 0, never a user of the guest-free baseline (e.g. the
+     * Xiaomi 113's user 10), only ids ABOVE every baseline id (Android gives a new user the next free id: a user created
+     * after the baseline), only with readable flags and none of the protected flags. Not «any id other than 0».
+     */
+    static List<Integer> guestProfiles(java.util.Map<Integer, Integer> now, List<Integer> baseline) {
+        List<Integer> out = new ArrayList<Integer>();
+        if (baseline == null || !baseline.contains(0)) return out; // no trustworthy baseline: nothing is the guest's
+        int max = 0;
+        for (int b : baseline) max = Math.max(max, b);
+        for (java.util.Map.Entry<Integer, Integer> e : now.entrySet()) {
+            int id = e.getKey();
+            if (id <= 0 || id <= max || baseline.contains(id)) continue;
+            if ((e.getValue() & PROTECTED_USER_FLAGS) != 0) continue;
+            out.add(id);
+        }
+        return out;
+    }
+
+    /** «am get-current-user» → the id, or -1. */
+    static int currentUser(String out) {
+        try { return Integer.parseInt(out.trim()); } catch (Exception e) { return -1; }
+    }
+
+    /** «pm remove-user» output: success only with «Success: removed user» and no error. */
+    static boolean userRemoved(String out) {
+        return out != null && out.contains("Success: removed user") && !out.contains("Error") && !out.contains("Exception");
+    }
+
     static boolean success(String out) {
         return out != null && out.trim().startsWith("Success") && !out.contains("Failure") && !out.contains("Exception");
     }

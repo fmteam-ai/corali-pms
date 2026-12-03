@@ -1036,3 +1036,6 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .rtvSection.full{grid-column:1/-1}.rtvExtra{min-width:0;overflow-x:auto}.rtvExtra .tableWrap{max-width:100%}
 .rtvTimed{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 .rtvTimed select{min-height:36px;border-radius:8px;padding:0 8px}
+/* 1.28: check-out clearing details (state, what is missing, profiles / accounts / hotel account / Ambient Mode) */
+.privacyDetails { margin-top: 6px; padding: 6px 8px; border-left: 3px solid var(--line, #d9d4c7); background: rgba(0, 0, 0, 0.02); border-radius: 4px; overflow-wrap: anywhere; }
+.privacyDetails > div + div { margin-top: 2px; }

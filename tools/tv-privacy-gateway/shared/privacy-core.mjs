@@ -17,6 +17,8 @@ export const JOB_STATUSES = Object.freeze([
   'FAILED', 'BLOCKED_NEW_GUEST', 'BLOCKED_UNREGISTERED', 'BLOCKED_SECURITY',
   'UNVERIFIED', 'DRY_RUN',
 ]);
+const code = (v, ok) => (typeof v === 'string' && ok.includes(v) ? v : v === undefined || v === null ? null : 'UNKNOWN');
+
 export function containsNewGuest(bookings, job) {
   return bookings.some(b => Number(b.id) !== Number(job.booking_id) &&
     (b.status === 'checked_in' || (Number(b.checked_in_at ?? 0) > Number(job.checkout_at_ms))));
@@ -150,6 +152,13 @@ export function agentOutcome(report, options = {}) {
     accounts: count(r.accounts),
     profiles: count(r.profiles),
     profilesRemoved: count(r.profilesRemoved) ?? 0,
+    // 1.28: guest profiles the TV classified / removed (removal only with the room's switch on), and the account
+    // removal state (UNSUPPORTED: no mechanism without Device Owner). Counts above are what is LEFT after removal.
+    profilesDetected: count(r.profilesDetected),
+    profileRemoval: code(r.profileRemoval, ['NONE', 'DISABLED', 'DONE', 'PARTIAL', 'FAILED', 'UNREADABLE']),
+    profileError: typeof r.profileError === 'string' ? r.profileError.replace(/[^A-Z0-9_]/g, '').slice(0, 40) || null : null,
+    accountRemoval: code(r.accountRemoval, ['NONE', 'UNSUPPORTED']),
+    agent: count(r.agent),
     bluetooth: count(r.bluetooth),
     welcome: r.welcome === true,
   };
@@ -172,6 +181,8 @@ export function agentOutcome(report, options = {}) {
         apps: st(p.apps, ['SAME', 'CHANGED']),
         // Guest-installed apps with a protected-prefix name (never cleared automatically): must be read and 0.
         protectedGuestApps: count(p.protectedGuestApps),
+        // 1.28: Ambient Mode (Google Photos screensaver) set-up as at the baseline
+        ambient: st(p.ambient, ['SAME', 'CHANGED']),
         // The settings lock now, as the server derived it (LOCKED / PARTIAL / UNLOCKED / UNKNOWN): READY needs LOCKED.
         lockState: st(options.lockState, ['LOCKED', 'PARTIAL', 'UNLOCKED']),
         policy: st(options.policy, ['SAME', 'CHANGED', 'NONE']),
@@ -205,10 +216,44 @@ export function agentOutcome(report, options = {}) {
     if (pr.network !== 'SAME' || pr.lock !== 'SAME' || pr.apps !== 'SAME' || (pr.policy !== 'SAME' && pr.policy !== 'NONE')) staff.push('PROTECTED_SETTINGS');
     if (pr.lockState !== 'LOCKED') staff.push('SETTINGS_NOT_LOCKED');
     if (pr.protectedGuestApps !== 0) staff.push('PROTECTED_GUEST_APP');
+    // 1.28 (agent ≥ 29 reports it): Ambient Mode must be unchanged — UNKNOWN (e.g. a baseline saved by an older app) is never READY
+    if (pr.ambient === 'CHANGED') staff.push('AMBIENT_CHANGED');
+    else if (pr.ambient !== 'SAME' && (checks.agent ?? 0) >= 29) staff.push('AMBIENT_UNKNOWN');
+    if (checks.profileRemoval === 'FAILED' || checks.profileRemoval === 'PARTIAL' || checks.profileRemoval === 'UNREADABLE') staff.push('PROFILE_REMOVAL_' + checks.profileRemoval);
   }
   if (checks.accounts > 0) staff.push('GUEST_GOOGLE_ACCOUNT');
   if (checks.profiles > 0) staff.push('GUEST_PROFILE');
   if (checks.bluetooth > 0) staff.push('GUEST_BLUETOOTH');
   if (staff.length) return { status: 'NEEDS_STAFF', code: staff[0], pending: staff, checks };
   return { status: 'READY', code: '', pending: [], checks };
+}
+
+/**
+ * 1.28 (owner directive 3/12/2026): ONE honest state per clearing, for the PMS panel — never VERIFIED_CLEAN while anything
+ * required is unsupported, unverified or left for staff:
+ *   VERIFIED_CLEAN          the TV cleared and proved every item (job READY)
+ *   PARTIAL_CLEAN           the TV ran and cleared, but items remain for staff (listed in `missing`)
+ *   MANUAL_ACTION_REQUIRED  the TV could not run the clearing (identity / baseline / settings) — staff check by hand
+ *   UNSUPPORTED             the clearing is not available for this TV (capability not verified / no automatic executor)
+ *   FAILED                  the run failed and is not being retried
+ *   UNKNOWN                 queued / running / retrying — no result yet
+ * Staff «checked by hand» is shown as such by the panel (STAFF_CHECK), not as VERIFIED_CLEAN.
+ */
+export function cleanupState(job) {
+  const c = job && job.checks && typeof job.checks === 'object' ? job.checks : {};
+  const pending = Array.isArray(c.pending) ? c.pending.map(String) : [];
+  const missing = [...pending];
+  if (c.accountRemoval === 'UNSUPPORTED' && !missing.includes('ACCOUNT_REMOVAL_UNSUPPORTED')) missing.push('ACCOUNT_REMOVAL_UNSUPPORTED');
+  if (c.profileRemoval === 'DISABLED' && !missing.includes('PROFILE_REMOVAL_DISABLED')) missing.push('PROFILE_REMOVAL_DISABLED');
+  const st = String(job?.status ?? '');
+  const code = String(job?.error_code ?? '');
+  if (st === 'READY') return { state: missing.length ? 'PARTIAL_CLEAN' : 'VERIFIED_CLEAN', missing };
+  if (['QUEUED', 'RUNNING', 'RETRY_PENDING'].includes(st)) return { state: 'UNKNOWN', missing: code ? [code] : [] };
+  if (st === 'FAILED' || st === 'BLOCKED_SECURITY') return { state: 'FAILED', missing: code ? [code] : missing };
+  if (st === 'NEEDS_STAFF') {
+    if (code === 'CAPABILITY_NOT_VERIFIED') return { state: 'UNSUPPORTED', missing: ['PRIVACY_CLEANUP_NOT_VERIFIED'] };
+    const ran = c.adb === 'PASS' && c.baseline === true && Array.isArray(c.apps) && c.apps.some((a) => a && a.status === 'CLEARED_LOCAL');
+    return { state: ran ? 'PARTIAL_CLEAN' : 'MANUAL_ACTION_REQUIRED', missing: missing.length ? missing : code ? [code] : [] };
+  }
+  return { state: 'UNKNOWN', missing: code ? [code] : missing };
 }

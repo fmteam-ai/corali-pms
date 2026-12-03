@@ -97,7 +97,14 @@ public final class SelfAdbProbe {
         Pattern.compile("shell:pm trim-caches 999G"),
         Pattern.compile("shell:pm clear (" + PKG + ")"),
         Pattern.compile("shell:pm uninstall --user 0 (" + PKG + ")"),
-        // 1.21 (v206): «pm remove-user» is no longer allowed — guest profiles are counted, removed only by staff.
+        // 1.21 (v206): «pm remove-user» was withdrawn — guest profiles counted, removed only by staff.
+        // 1.28 (owner directive 3/12/2026): back ONLY for a classified guest profile (ProfileCleaner), only with the
+        // room's «remove guest profiles» switched on in the PMS; never user 0–9 (pattern), never a baseline user (caller).
+        Pattern.compile("shell:pm remove-user [1-9][0-9]{1,2}"),
+        Pattern.compile("shell:am get-current-user"),
+        Pattern.compile("shell:am switch-user 0"),
+        // 1.28: Ambient Mode (Google Photos screensaver) — read only, compared with the baseline
+        Pattern.compile("shell:settings get secure (?:screensaver_components|screensaver_enabled)"),
     };
     /**
      * 1.21 (v206): the protected list — the SAME as the PMS (scripts/tv-privacy-core.mjs PROTECTED_PREFIXES /

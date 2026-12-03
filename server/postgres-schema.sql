@@ -3373,3 +3373,8 @@ DELETE FROM tv_device_sessions2 x WHERE NOT EXISTS (SELECT 1 FROM tv_devices d W
 ALTER TABLE tv_capability_evidence ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'two_person';
 -- the review record of an approval (who, how, when, what was confirmed, which proof commands) — owner review 2/12/2026
 ALTER TABLE tv_capability_evidence ADD COLUMN IF NOT EXISTS review_json TEXT;
+-- v207 / Corali TV 1.28 (owner directive 3/12/2026): per room, the check-out clearing may REMOVE the guest's Android
+-- profiles (classified on the TV: created after the guest-free baseline, no protected flag). OFF by default; turned on
+-- only for a separately approved pilot.
+-- 1.28: per paired device (a re-paired TV starts with it off again); v207-only table, so no v206 row changes
+ALTER TABLE tv_devices ADD COLUMN IF NOT EXISTS privacy_remove_profiles SMALLINT NOT NULL DEFAULT 0;

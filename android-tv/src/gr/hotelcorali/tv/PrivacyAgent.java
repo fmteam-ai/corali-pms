@@ -34,7 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Steps: clear the data of YouTube / Netflix / Prime Video / Disney+ / YouTube Music (local data only — this is NOT a
  * sign-out on the provider's side); clear the data of apps the guest installed (not in the baseline); approved
  * removals; clear all apps' caches; COUNT guest profiles, guest Google accounts and guest Bluetooth pairings (1.21:
- * nothing of these is removed automatically — staff do it, the TV re-checks); back to the welcome home page.
+ * nothing of these is removed automatically — staff do it, the TV re-checks; 1.28: guest PROFILES classified as the
+ * guest's are removed when the room's switch in the PMS is on — ProfileCleaner; Google accounts stay UNSUPPORTED);
+ * back to the welcome home page.
  *
  * 1.21 (v206): only for this installation's verified binding: the run must name this installation, binding version and
  * room; the baseline must have been saved for the same; the PMS is asked once more («authorize») right before the
@@ -83,11 +85,14 @@ final class PrivacyAgent {
                     .put("protectedApps", new JSONArray(protectedApps(PrivacyParse.packages(all.detail))));
             if (lock != null) b.put("lock", lock);
             if (net != null) b.put("network", net);
+            String amb = ambient(dir);
+            if (amb != null) b.put("ambient", amb);
             prefs.setPrivacyBaseline(b.toString());
             BootLog.add(c, "privacy baseline saved: " + pk.size() + " apps, " + acc.size() + " accounts, " + u.size() + " profiles, " + bt.size() + " BT, binding " + prefs.bindingVersion());
             return "✓ " + pk.size() + Prefs.t(" εφαρμογές, ", " apps, ") + acc.size() + Prefs.t(" λογαριασμοί, ", " accounts, ")
                     + u.size() + Prefs.t(" προφίλ, ", " profiles, ") + bt.size() + " Bluetooth"
-                    + (lock == null ? Prefs.t(" · κλείδωμα: άγνωστο", " · lock: unknown") : "") + (net == null ? Prefs.t(" · δίκτυο: άγνωστο", " · network: unknown") : "");
+                    + (lock == null ? Prefs.t(" · κλείδωμα: άγνωστο", " · lock: unknown") : "") + (net == null ? Prefs.t(" · δίκτυο: άγνωστο", " · network: unknown") : "")
+                    + (amb == null ? Prefs.t(" · Ambient: άγνωστο", " · Ambient: unknown") : "");
         } catch (Exception e) {
             return "✗ " + e.getClass().getSimpleName();
         }
@@ -122,7 +127,7 @@ final class PrivacyAgent {
         File dir = c.getFilesDir();
         String iid = prefs.identityId();
         long binding = prefs.bindingVersion();
-        JSONObject report = new JSONObject().put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding);
+        JSONObject report = new JSONObject().put("jobId", id).put("leaseToken", lease).put("installId", iid).put("bindingVersion", binding).put("agent", WakeService.VERSION_CODE);
         BootLog.add(c, "privacy job " + id + ": start");
 
         // 1.21: the run must be for THIS installation, binding and room — otherwise nothing is touched (the PMS
@@ -196,13 +201,18 @@ final class PrivacyAgent {
         SelfAdbProbe.Result cache = SelfAdbProbe.shell(dir, "shell:pm trim-caches 999G");
         report.put("cache", cache.status == SelfAdbProbe.Status.PASS && !cache.detail.contains("Error") && !cache.detail.contains("Exception"));
 
-        // 4. Guest profiles (Android users not in the baseline): COUNTED only (1.21: never removed automatically).
+        // 4. Guest profiles (Android users not in the baseline). 1.28: REMOVED only when the PMS's task says so (the
+        //    room's «remove guest profiles» switch, off by default) and only the ones classified as the guest's
+        //    (ProfileCleaner) — then counted again from a fresh list. Otherwise counted only (as 1.21–1.27).
         List<Integer> baseUsers = ints(base.optJSONArray("users"));
-        SelfAdbProbe.Result users = SelfAdbProbe.shell(dir, "shell:pm list users");
-        if (users.status == SelfAdbProbe.Status.PASS && PrivacyParse.users(users.detail).contains(0)) {
-            report.put("profiles", PrivacyParse.minus(PrivacyParse.users(users.detail), baseUsers).size());
-        }
-        report.put("profilesRemoved", 0);
+        final File adbDir = dir;
+        ProfileCleaner.Result pr = ProfileCleaner.run(new LockWatch.Shell() {
+            @Override public SelfAdbProbe.Result run(String command) { return SelfAdbProbe.shell(adbDir, command); }
+        }, baseUsers, task.optBoolean("removeProfiles", false), 500);
+        BootLog.add(c, "privacy job " + id + ": guest profiles " + pr);
+        if (pr.remaining >= 0 && !"UNREADABLE".equals(pr.status)) report.put("profiles", pr.remaining);
+        report.put("profilesRemoved", pr.removed).put("profilesDetected", pr.detected).put("profileRemoval", pr.status);
+        if (!pr.error.isEmpty()) report.put("profileError", pr.error);
 
         // 5. Google accounts: guest ones counted (never named), the hotel's must all still be there.
         SelfAdbProbe.Result acc = SelfAdbProbe.shell(dir, "shell:dumpsys account");
@@ -210,7 +220,11 @@ final class PrivacyAgent {
         List<String> hotel = strings(base.optJSONArray("accounts"));
         JSONObject prot = new JSONObject();
         if (hashes != null) {
-            report.put("accounts", PrivacyParse.minus(hashes, hotel).size());
+            int guestAccounts = PrivacyParse.minus(hashes, hotel).size();
+            report.put("accounts", guestAccounts);
+            // 1.28: no mechanism removes another app's (Google's) account without Device Owner, which the owner's
+            // directive excludes — reported as such, never as «removed» or «clean».
+            report.put("accountRemoval", guestAccounts > 0 ? "UNSUPPORTED" : "NONE");
             prot.put("hotelAccount", PrivacyParse.minus(hotel, hashes).isEmpty() ? "PRESENT" : "MISSING").put("hotelAccounts", hotel.size());
         } else prot.put("hotelAccount", "UNKNOWN");
 
@@ -235,6 +249,9 @@ final class PrivacyAgent {
             prot.put("apps", PrivacyParse.minus(was, now).isEmpty() ? "SAME" : "CHANGED");
         }
         if (thirdRead.status == SelfAdbProbe.Status.PASS) prot.put("protectedGuestApps", protectedGuest);
+        // 1.28: Ambient Mode (Google Photos screensaver) configured as at the baseline
+        String amb = ambient(dir);
+        prot.put("ambient", amb == null || !base.has("ambient") ? "UNKNOWN" : amb.equals(base.optString("ambient")) ? "SAME" : "CHANGED");
         report.put("protected", prot);
 
         // 8. Back to the room's welcome home page (its set-up and settings unchanged).
@@ -242,6 +259,14 @@ final class PrivacyAgent {
 
         BootLog.add(c, "privacy job " + id + ": done, reporting");
         send(c, report, "privacy");
+    }
+
+    /** 1.28: fingerprint of the Ambient Mode set-up (screensaver component + on/off), or null when not readable. */
+    static String ambient(File dir) {
+        SelfAdbProbe.Result comp = SelfAdbProbe.shell(dir, "shell:settings get secure screensaver_components");
+        SelfAdbProbe.Result on = SelfAdbProbe.shell(dir, "shell:settings get secure screensaver_enabled");
+        if (comp.status != SelfAdbProbe.Status.PASS || on.status != SelfAdbProbe.Status.PASS) return null;
+        return PrivacyParse.sha("ambient|" + comp.detail.trim() + "|" + on.detail.trim());
     }
 
     /** The settings lock as Android reports it, or null when the Settings app's state cannot be read. */
