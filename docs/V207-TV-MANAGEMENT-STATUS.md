@@ -25,7 +25,7 @@
 | C | Ένταση / mute (AudioManager, % → πραγματικό index, read-back) | DEV | Ανάγνωση 8% **ΦΥΣ**· αλλαγή μη μετρημένη | μετά τη δοκιμή |
 | C | Όριο έντασης | DEV — **όριο λογισμικού** | παρακολούθηση και επαναφορά από την εφαρμογή· **όχι** HARD LIMIT | — |
 | D | Καθαρισμός check-out (λίστα εφαρμογών, λογαριασμοί ξενοδοχείου ανέγγιχτοι, χωρίς διαγραφές χωρίς έγκριση) | DEV | χωρίς φυσική δοκιμή → **MANUAL CLEANUP REQUIRED** | όχι (χειροκίνητα) |
-| D | 1.28: αφαίρεση **προφίλ επισκέπτη** στο check-out (διακόπτης ανά TV, κλειστός· μόνο προφίλ εκτός baseline **και** δημιουργημένο μέσα στη διαμονή· επαλήθευση με νέα λίστα) | DEV (1.28) | JVM + εμουλάτορας G1–G7 · **λείπει:** πιλότος με αναλώσιμο προφίλ (χωριστή έγκριση) | όχι |
+| D | 1.28: αφαίρεση **προφίλ Google TV επισκέπτη** στο check-out (τελικός έλεγχος 3/12: μόνο `com.android.tv.profile` 0x1000/0x1010, γονέας 0, εκτός baseline, δημιουργημένο check-in→check-out, ίδιο firmware, σαφής ανάγνωση· διακόπτης ανά TV κλειστός· δεύτερη έγκριση server) | DEV (1.28) | JVM (έξοδος Android 14) + **emulator Android 14 google-tv με πραγματικό προφίλ Google TV** · `V207-128-FINAL-TECHNICAL-REVIEW.md` · **λείπει:** πιλότος με αναλώσιμο προφίλ (χωριστή έγκριση) | όχι |
 | D | Αφαίρεση **λογαριασμού Google** επισκέπτη | **— UNSUPPORTED** | Χωρίς Device Owner δεν υπάρχει ασφαλής μηχανισμός· καταμέτρηση + έλεγχος από το προσωπικό | **όχι** |
 | D | Ambient Mode (Google Photos) ίδιο με το baseline μετά τον καθαρισμό | DEV (1.28) | read-only `settings get secure screensaver_*` | μετά τη δοκιμή |
 | D | Ενιαία κατάσταση καθαρισμού στο PMS (VERIFIED_CLEAN / PARTIAL_CLEAN / MANUAL_ACTION_REQUIRED / FAILED / UNSUPPORTED / UNKNOWN) | DEV | server tests · αναφορά `docs/V207-CHECKOUT-PRIVACY-REPORT.md` | έτοιμο (εμφάνιση) |
