@@ -121,7 +121,9 @@ async function enroll(db: DB, tv: Tv, screen: number, replace = false) {
 const horizonProfile = async (db: DB) => { await tv2.ensureDefaultProfiles(db.c, o); return Number((await db.query(`SELECT id FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer='horizon'`, [o])).rows[0].id); };
 /** PASS recorded by user 1 and approved by admin 2, for (capability, mechanism, firmware). */
 async function verify(db: DB, pid: number, cap: string, fw = FW_A, mech = MECH[cap]) {
-  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23 }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1" })) as Any).id);
+  // privacy_cleanup: only a PASS the TV measured in a supervised trial (the version recorded by the PMS) can certify it
+  const pc = cap === "privacy_cleanup";
+  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, ...(pc ? { proof: { kind: "cleanup_trial" } } : {}) }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1", measured: pc })) as Any).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "admin" })).ok, true);
   return id;
 }
@@ -391,7 +393,12 @@ test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFI
     assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF");
   };
   await tryClaim("no evidence");
-  const eid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23 }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1" })) as Any).id);
+  // post-certification red team: a TYPED PASS naming the app version, approved by a second admin, never certifies cleanup
+  { const t = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" }, measuredProof: true }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "controlled_test", by: "1" })) as Any).id);
+    assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: t, by: "2", role: "admin" })).ok, true);
+    await tryClaim("typed PASS with a version");
+    await db.query(`DELETE FROM tv_capability_evidence`); }
+  const eid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" } }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1", measured: true })) as Any).id);
   await tryClaim("PASS not approved");
   await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [eid]);
   await tryClaim("PASS self-approved");
@@ -429,7 +436,7 @@ test("RT-4b capability no longer verified between authorize and report (a re-tes
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
   { const a = plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)) as { allowed: boolean; removeProfiles?: boolean }; assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
   // a new (re-test) PASS for the same model/firmware/mechanism, recorded but not approved: the capability is no longer verified
-  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23 }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5" });
+  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" } }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5", measured: true });
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
   const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
   assert.notEqual(rep.status, "READY", "READY accepted while privacy_cleanup is not SUPPORTED_VERIFIED");
@@ -784,6 +791,11 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   assert.equal((await approve()).error, "NO_TRIAL_RESULT");
   await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL WHERE id=$1`, [job]);
   assert.notEqual(await state(), "SUPPORTED_VERIFIED");
+  // post-certification red team: the app was updated after the trial → its result is not approved for the new version
+  await reportTv(db, tv, { ...tv.info, appVersion: 24 }, tv.caps);
+  assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null, "the trial ran on another app version");
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  await reportTv(db, tv, { ...tv.info, appVersion: 23 }, tv.caps);
   const ok = await approve();
   assert.deepEqual([ok.ok, ok.approved, ok.mode, ok.jobId], [true, true, "owner_verified", job], JSON.stringify(ok));
   assert.equal(await state(), "SUPPORTED_VERIFIED");

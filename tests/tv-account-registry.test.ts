@@ -93,6 +93,12 @@ test("R1. ownership: only an account PROVEN to appear during the departed guest'
   assert.deepEqual([a2.guestAccounts, a2.hotelAccounts], [[P, G, S], [H, U]]);
   assert.equal((await registryForInstall(client, inst)).find((r) => r.tag === U)?.by, "staff:7");
 
+  // post-certification red team: no account the TV sees now is classified HOTEL (the hotel account is missing) → the
+  // component would have no hotel account to switch to → nothing is handed out for removal; the guest ones are unclassified
+  const nh = await auth({ step: "accounts", seen: [A, G, P, S].join(".") }) as { allowed: boolean; guestAccounts?: string[]; hotelAccounts?: string[] };
+  assert.equal(nh.allowed, true);
+  assert.deepEqual(nh.guestAccounts, [], "no guest account is removed while the hotel account is not on the TV");
+
   // the switch off → no classification is handed out (and the destructive steps are refused)
   await query(`UPDATE tv_devices SET privacy_remove_accounts=0 WHERE device_id='dev1'`);
   const off = await auth({ step: "accounts", seen: G }) as Record<string, unknown>;

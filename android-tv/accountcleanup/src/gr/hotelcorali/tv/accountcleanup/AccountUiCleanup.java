@@ -305,7 +305,12 @@ public class AccountUiCleanup extends Instrumentation {
             if (switched) return "ABORT G_TARGET_STILL_ACTIVE_AFTER_SWITCH";
             String sw = switchToHotel(target, before, protect, L);
             if (!sw.isEmpty()) return sw;
-            return gdrive(target, before, protect, L, true);
+            // post-certification red team: the launcher may restart after a switch — give it time, and a UI mismatch seen
+            // only in this second pass (a screen still settling) stops the run WITHOUT revoking the capability
+            SystemClock.sleep(3000);
+            String again = gdrive(target, before, protect, L, true);
+            if (Selectors.uiMismatch(again)) { say("after the switch: " + again); return "ABORT G_SETTLE_AFTER_SWITCH"; }
+            return again;
         }
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         if (late()) return "ABORT DEADLINE";
@@ -339,6 +344,8 @@ public class AccountUiCleanup extends Instrumentation {
         List<AccessibilityNodeInfo> sums = byIdText(settingsPkg, "summary", hotel.name);
         while (sums.isEmpty() && SystemClock.uptimeMillis() < u) { SystemClock.sleep(300); sums = byIdText(settingsPkg, "summary", hotel.name); }
         dump("g-switch-accounts");
+        // red team: the hotel's row not on screen (scrolled away, list still loading) is a miss, not a changed UI
+        if (sums.isEmpty()) return "ABORT G_SWITCH_HOTEL_ROW_ABSENT";
         if (sums.size() != 1) return "ABORT G_SWITCH_ROW_NOT_UNIQUE " + sums.size();
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         AccessibilityNodeInfo row = clickableUp(sums.get(0));
@@ -398,6 +405,7 @@ public class AccountUiCleanup extends Instrumentation {
             if (Selectors.denied(withoutNames(text(x)))) return "ABORT G_SWITCH_PANE_DENYLIST";
             if (idIs(x, "title")) for (String g : pack.gSwitch) if (text(x).equals(g)) { swNode = x; c++; }
         }
+        if (c == 0) return "ABORT G_SWITCH_ROW_ABSENT"; // (red team) not on screen: a miss, nothing pressed, no revoke
         if (c != 1) return "ABORT G_SWITCH_ROW_NOT_UNIQUE " + c;
         return null;
     }

@@ -236,6 +236,12 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
       const pt = parseTags(data.protectedTags);
       if (seen && pt) await markIdentityHotel(client, { owner, installId: j.install_id, tags: pt.filter((t) => seen.includes(t)), now });
       registry = await classifyForCheckout(client, { owner, installId: j.install_id, screenId: j.tv_screen_id, jobId: j.id, ci, co, now });
+      // post-certification red team: on Google TV the component switches to the hotel account before removing an
+      // ACTIVE guest account. If no account the TV sees now is classified HOTEL, the account it would switch to could be
+      // an unclassified one → nothing is removed this run (every guest account stays, reported as unclassified → staff).
+      if (registry.guest.length > 0 && !(seen ?? []).some((t) => registry.hotel.includes(t))) {
+        registry = { guest: [], hotel: registry.hotel, unknown: [...registry.unknown, ...registry.guest], hotelNotSeen: true };
+      }
     }
     await client.query("COMMIT");
     // final review (red team): the window ends at the CHECK-OUT — a profile created after it (staff, the next guest) is

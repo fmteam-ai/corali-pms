@@ -665,7 +665,7 @@ export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", 
   // (an earlier trial that ran out unclaimed left it at CLEANUP_TRIAL: it may be tried again)
   if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || !["CAPABILITY_NOT_VERIFIED", "CLEANUP_TRIAL"].includes(String(j.error_code)) || j.staff_checked_at_ms !== null) return fail("NO_JOB");
   const until = now + CLEANUP_TRIAL_MS;
-  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id) }, String(by), now);
+  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id), appVersion: Number(d.app_version) }, String(by), now);
   await c.query(`UPDATE tv_privacy_jobs SET error_code='CLEANUP_TRIAL',next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`, [owner, j.id]);
   return ok({ capability: "privacy_cleanup", mechanism, until, jobId: Number(j.id) });
 }
@@ -678,7 +678,9 @@ export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   const x = safeJsonParse(r.detail_json);
   const at = Number(r.at), jobId = Number(x.jobId);
   if (x.capability !== "privacy_cleanup" || !(Number(x.until) > now) || !Number.isInteger(jobId) || jobId <= 0 || String(x.firmware) !== String(d.build_fingerprint)
-    || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)) return null;
+    || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)
+    // post-certification red team: the trial is for the Corali TV version it was started with — an app update ends it
+    || !(Number(x.appVersion) > 0) || Number(x.appVersion) !== Number(d.app_version)) return null;
   // ended for good (not paused): a check-in since the start (or a guest in the room now), a firmware change since the start
   if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id
         WHERE s.owner_id=$1 AND s.id=$2 AND (b.status='checked_in' OR b.checked_in_at>=$3) LIMIT 1`, [owner, d.tv_screen_id, at])).rowCount) return null;
@@ -711,6 +713,8 @@ export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
   const ev = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 AND at<=$4 ORDER BY at DESC, id DESC`, [owner, d.device_id, CLEANUP_TRIAL_EVENT, Number(j.finished_at_ms)])).rows
     .map((r) => ({ x: safeJsonParse(r.detail_json), at: Number(r.at) })).find((r) => Number(r.x.jobId) === Number(j.id));
   if (!ev || String(ev.x.firmware) !== String(d.build_fingerprint) || Number(ev.x.screenId) !== Number(d.tv_screen_id) || Number(ev.x.binding) !== Number(d.binding_version)) return null;
+  // post-certification red team: the approval records the app version of the TRIAL — the app must not have changed since
+  if (!(Number(ev.x.appVersion) > 0) || Number(ev.x.appVersion) !== Number(d.app_version)) return null;
   if ((await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_changed' AND at>=$3 LIMIT 1`, [owner, d.device_id, ev.at])).rowCount) return null;
   return { jobId: Number(j.id), finishedAt: Number(j.finished_at_ms), mechanism: String(ev.x.mechanism), checks: ch };
 }

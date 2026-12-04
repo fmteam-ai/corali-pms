@@ -53,9 +53,10 @@ public class AccountSelectorsTest {
     for (String c : new String[]{"ABORT G_TARGET_IS_ACTIVE_ACCOUNT", "ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM",
         // the switch to the hotel account (active guest target): no UI-mismatch revoke for a state or config refusal
         "ABORT G_TARGET_STILL_ACTIVE_AFTER_SWITCH", "ABORT G_SWITCH_NO_SINGLE_HOTEL_ACCOUNT 2", "ABORT NOT_AUTHORIZED_AT_SWITCH",
-        "ABORT INVENTORY_CHANGED_BEFORE_SWITCH", "ABORT INVENTORY_CHANGED_AFTER_SWITCH", "ABORT G_SWITCH_UNEXPECTED_SCREEN", "ABORT CLICK_FAILED switch"})
+        "ABORT INVENTORY_CHANGED_BEFORE_SWITCH", "ABORT INVENTORY_CHANGED_AFTER_SWITCH", "ABORT G_SWITCH_UNEXPECTED_SCREEN", "ABORT CLICK_FAILED switch",
+        "ABORT G_SWITCH_HOTEL_ROW_ABSENT", "ABORT G_SWITCH_ROW_ABSENT", "ABORT G_SWITCH_ROW_ABSENT (late)", "ABORT G_SETTLE_AFTER_SWITCH"})
       check(!Selectors.uiMismatch(c), "not a UI mismatch: " + c);
-    for (String c : new String[]{"ABORT G_SWITCH_ROW_NOT_UNIQUE 0", "ABORT G_SWITCH_PANE_IDENTITY 2", "ABORT G_SWITCH_PANE_DENYLIST", "ABORT G_SWITCH_ROW_NOT_UNIQUE 2 (late)"})
+    for (String c : new String[]{"ABORT G_SWITCH_PANE_IDENTITY 2", "ABORT G_SWITCH_PANE_DENYLIST", "ABORT G_SWITCH_ROW_NOT_UNIQUE 2 (late)"})
       check(Selectors.uiMismatch(c), "switch screens not as the pack expects → UI mismatch: " + c);
 
     String d = "User UserInfo{0:Owner:c13} running:\n  Accounts: 3\n    Account {name=h@corali.example, type=com.google}\n    Account {name=g1@x.example, type=com.google}\n    Account {name=g2@x.example, type=com.google}\n\nUser UserInfo{10:p:1010} running:\n  Accounts: 1\n    Account {name=k@x, type=com.google}\n";

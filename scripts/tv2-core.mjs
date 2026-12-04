@@ -211,7 +211,11 @@ const safeJson = (s) => { try { return JSON.parse(String(s)); } catch { return {
  */
 export const APP_BOUND = Object.freeze(["privacy_cleanup"]);
 function sameApp(e, appVersion) {
-  const v = Number(safeJson(e.evidence_json).appVersion);
+  const x = safeJson(e.evidence_json);
+  // red team: a TYPED record could name any version — only the version the PMS itself recorded for a supervised trial
+  // the TV measured (confirmCleanupTrial: measuredProof + proof kind cleanup_trial) is trusted
+  if (x.measuredProof !== true || x.proof?.kind !== "cleanup_trial") return false;
+  const v = Number(x.appVersion);
   return Number.isInteger(v) && v > 0 && v === Number(appVersion);
 }
 
