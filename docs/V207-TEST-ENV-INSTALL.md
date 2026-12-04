@@ -1,8 +1,8 @@
 # v207: εγκατάσταση ΜΟΝΟ στο περιβάλλον δοκιμών (`apps-test`)
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-**SHA-256:** `d46ce5015e13891068fc152dd15ac15f35b87fc9e00fd16d0ecfab1248827e86`
-**Τι έχει περάσει πριν (4/12/2026):** QA 24/24 ροές PASS, 717 tests (716 PASS, 0 FAIL, 1 skipped), πρόβα αναβάθμισης 36/36, RELEASE HASH OK. Νέα σε σχέση με το προηγούμενο: κουμπί «✓ Έγκριση αποτελέσματος» μετά από καθαρή δοκιμή καθαρισμού (κεντρικός διαχειριστής, κωδικός + 2FA) — από εκεί και πέρα ο καθαρισμός γίνεται αυτόματα σε κάθε check-out· ελληνικά μηνύματα για firmware αρχικής κατάστασης. Η Corali TV 1.28 και το εξάρτημα αφαίρεσης λογαριασμού μπαίνουν στην TV 113 χωριστά (adb), δεν είναι μέσα στο πακέτο.
+**SHA-256:** `9290aefb04c804b2fc5133433a5d54e2a041df37640a25e029d411ac1a229041`
+**Κώδικας:** commit `ba97d75`. **Τι έχει περάσει πριν (4/12/2026):** QA 24/24 ροές PASS, 733 tests (732 PASS, 0 FAIL, 1 skipped), πρόβα αναβάθμισης 36/36, RELEASE HASH OK. Νέα σε σχέση με το εγκατεστημένο πακέτο `d46ce501` (commit `007b954`): 2FA ιδιοκτήτη για τους διακόπτες αφαίρεσης και τους λογαριασμούς του ξενοδοχείου· πιστοποίηση δεμένη με έκδοση Corali TV, πρόσθετο λογαριασμών και περιβάλλον (η 1.28 της TV 113 μένει VERIFIED)· δοκιμή επαναφοράς σε χωριστή βάση (χειροκίνητη). Χωρίς αλλαγή στο σχήμα της βάσης. Η Corali TV και το πρόσθετο δεν είναι μέσα στο πακέτο και δεν αλλάζουν.
 
 > Αφορά **μόνο** τα `/home/corali/apps-test/*`, το `pms-test.hotelcorali.gr` και το `booking-test.hotelcorali.gr`.
 > **Δεν** αγγίζει την παραγωγή (`/home/corali/apps/*`, v206), τις πραγματικές TV ή το `TV_APP_LATEST` (μένει 1.20).
@@ -19,7 +19,7 @@
 **Βήμα 2.** Στο **WHM → Terminal**, επικολλήστε **αυτή τη μία εντολή** και πατήστε Enter:
 
 ```bash
-f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "e234dc6b5f84c6b35d01e18cb309ac69e67c0cca7674de262a1ae2be0d861a9f  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "ce934d89debc7fe4092eac8922d6876ef2b2c84fffa777d29b3728b53dae548f  $f" | sha256sum -c - && bash "$f"
 ```
 
 Η εντολή ελέγχει πρώτα ότι ο βοηθός είναι ακριβώς αυτός που σας έστειλα (`OK`), και μετά τον τρέχει. Ο βοηθός κάνει μόνος του όλα όσα περιγράφονται παρακάτω (§0–§3):
@@ -89,27 +89,27 @@ for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/co
 Ανεβάστε το `corali-pms-cpanel-v207-root.tar.gz` στο `/home/corali/` με τον File Manager.
 
 ```bash
-mkdir -p -m 755 /opt/corali-release/v207-d46ce501
+mkdir -p -m 755 /opt/corali-release/v207-9290aefb
 ```
 
 ```bash
-setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-d46ce501/corali-pms-cpanel-v207-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-9290aefb/corali-pms-cpanel-v207-root.tar.gz
 ```
 
 ```bash
-cd /opt/corali-release/v207-d46ce501 && echo "d46ce5015e13891068fc152dd15ac15f35b87fc9e00fd16d0ecfab1248827e86  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "d46ce5015e13891068fc152dd15ac15f35b87fc9e00fd16d0ecfab1248827e86  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
+cd /opt/corali-release/v207-9290aefb && echo "9290aefb04c804b2fc5133433a5d54e2a041df37640a25e029d411ac1a229041  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "9290aefb04c804b2fc5133433a5d54e2a041df37640a25e029d411ac1a229041  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
 ```
 
 Πρέπει να γράψει `OK`. Αν όχι, σταματήστε.
 
 ```bash
-tar --no-same-owner -xzf /opt/corali-release/v207-d46ce501/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-d46ce501 && chown -R root:root /opt/corali-release/v207-d46ce501 && chmod -R go-w /opt/corali-release/v207-d46ce501
+tar --no-same-owner -xzf /opt/corali-release/v207-9290aefb/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-9290aefb && chown -R root:root /opt/corali-release/v207-9290aefb && chmod -R go-w /opt/corali-release/v207-9290aefb
 ```
 
 ## 2. Εγκατάσταση στο `apps-test` (όλες οι διαδρομές είναι του test)
 
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-d46ce501/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-9290aefb/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
 
 (Χειροκίνητος τρόπος, χωρίς τον βοηθό.) Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
@@ -164,7 +164,7 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 
 ## 4. Επαναφορά (μόνο αν χρειαστεί)
 
-Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει τη v206 στο `apps-test`.
+Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει στο `apps-test` το πακέτο που ήταν εγκατεστημένο πριν (σήμερα: v207 `d46ce501`).
 
 Οι νέοι πίνακες της v207 μένουν στη βάση δοκιμών. Ελέγχθηκε με tests ότι:
 - η v206 δουλεύει κανονικά πάνω τους·
