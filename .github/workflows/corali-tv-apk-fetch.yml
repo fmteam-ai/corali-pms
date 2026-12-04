@@ -1,10 +1,10 @@
-# v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.27 (artifact «corali-tv-1.27» of the approved run 46983001309,
-# owner approval of 1.27, 2/12/2026) to the development session, whose network cannot reach GitHub's artifact storage. No
-# secret, no environment, no signing, no deploy: it downloads that artifact (read-only), checks that the APK matches the
-# SHA-256 the signing job wrote, verifies the signature / version and prints the APK base64 between markers in this
-# log. APKs are not secrets (they are what TVs download). Runs only on this branch, only when this file changes.
-# (Earlier hand-offs: 1.24 / 1.25 from run 46829938589, 1.26 from run 46933158068.)
-name: Corali TV APK — hand-off of the signed 1.27 (pilot)
+# v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.28 and the account-cleanup component (artifact «corali-tv-1.28» of
+# the approved run 47308282067, owner approval 4/12/2026) to the development session, whose network cannot reach GitHub's
+# artifact storage. No secret, no environment, no signing, no deploy: it downloads that artifact (read-only), checks each
+# APK against the SHA-256 the signing job wrote, verifies the signature (hotel certificate) and prints each APK base64
+# between markers in this log. APKs are not secrets (they are what TVs install). Runs only on this branch, only when this
+# file changes. (Earlier hand-offs: 1.24 / 1.25 from run 46829938589, 1.26 from 46933158068, 1.27 from 46983001309.)
+name: Corali TV APK — hand-off of the signed 1.28 + account-cleanup component (pilot)
 
 on:
   push:
@@ -21,22 +21,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: corali-tv-1.27
-          run-id: 46983001309
+          name: corali-tv-1.28
+          run-id: 47308282067
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk
-      - name: Check SHA-256, signature, version; print the APK (base64) between markers
+      - name: Check SHA-256, signature; print each APK (base64) between markers
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/apk"
-          cat VERIFICATION.txt
-          echo "== .sha256 file =="; cat corali-tv-1.27.apk.sha256
-          sha256sum -c corali-tv-1.27.apk.sha256
+          ls -la
+          cat VERIFICATION.txt || true
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$BT/apksigner" verify --print-certs corali-tv-1.27.apk | grep -E "certificate DN|certificate SHA-256"
-          "$BT/apksigner" verify --print-certs corali-tv-1.27.apk | grep -q "cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81"
-          echo "APK SHA-256: $(sha256sum corali-tv-1.27.apk)"
-          echo "=====BEGIN corali-tv-1.27.apk BASE64====="
-          base64 -w 0 corali-tv-1.27.apk | fold -w 76
-          echo
-          echo "=====END corali-tv-1.27.apk BASE64====="
+          for a in corali-tv-1.28.apk corali-accountcleanup-1.28.apk; do
+            echo "== $a =="; cat "$a.sha256"; sha256sum -c "$a.sha256"
+            "$BT/apksigner" verify --print-certs "$a" | grep -E "certificate DN|certificate SHA-256"
+            "$BT/apksigner" verify --print-certs "$a" | grep -q "cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81"
+            echo "APK SHA-256: $(sha256sum "$a")"
+            echo "=====BEGIN $a BASE64====="
+            base64 -w 0 "$a" | fold -w 76
+            echo
+            echo "=====END $a BASE64====="
+          done
