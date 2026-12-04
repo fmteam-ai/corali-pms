@@ -633,9 +633,17 @@ export function trialProof(capability, rows) {
 // same firmware / room / binding, nothing recorded as FAIL on this firmware. It verifies NOTHING by itself: the result
 // is the job's own evidence (what the TV measured), and VERIFIED still needs an approved physical-test record.
 export const CLEANUP_TRIAL_MS = 30 * 60_000;
+const CLEANUP_TRIAL_EVENT = "capability.cleanup_trial";
+/** TEST database marker (same rule as lib/tv-pilot isTestEnvironment), re-read at every use of a trial. */
+async function testEnvironmentAt(c, owner) {
+  try {
+    if (!(await c.query(`SELECT to_regclass('public.corali_test_environment') AS t`)).rows[0]?.t) return false;
+    return Boolean((await c.query(`SELECT 1 FROM public.corali_test_environment WHERE owner_id=$1`, [owner])).rowCount);
+  } catch { return false; }
+}
 export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, testEnvironment = false, now = Date.now() }) {
   if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
-  if (testEnvironment !== true) return fail("TEST_ENVIRONMENT_ONLY");
+  if (testEnvironment !== true || !(await testEnvironmentAt(c, owner))) return fail("TEST_ENVIRONMENT_ONLY");
   const s = (await c.query(`SELECT * FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 FOR UPDATE`, [owner, roomId])).rows[0];
   if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NOT_ACTIVE");
   const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length), true);
@@ -654,25 +662,33 @@ export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", 
   if (await activeCleanupTrial(c, owner, d, now)) return fail("TRIAL_RUNNING");
   // the room's LATEST clearing, stopped only because the capability is not verified, not settled by staff
   const j = (await c.query(`SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' ORDER BY id DESC LIMIT 1 FOR UPDATE`, [owner, roomId])).rows[0];
-  if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || String(j.error_code) !== "CAPABILITY_NOT_VERIFIED" || j.staff_checked_at_ms !== null) return fail("NO_JOB");
+  // (an earlier trial that ran out unclaimed left it at CLEANUP_TRIAL: it may be tried again)
+  if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || !["CAPABILITY_NOT_VERIFIED", "CLEANUP_TRIAL"].includes(String(j.error_code)) || j.staff_checked_at_ms !== null) return fail("NO_JOB");
   const until = now + CLEANUP_TRIAL_MS;
-  await event(c, owner, d.device_id, "capability.trial", { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id) }, String(by), now);
+  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id) }, String(by), now);
   await c.query(`UPDATE tv_privacy_jobs SET error_code='CLEANUP_TRIAL',next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`, [owner, j.id]);
   return ok({ capability: "privacy_cleanup", mechanism, until, jobId: Number(j.id) });
 }
 /** The device's running supervised cleanup trial { jobId, until, mechanism } or null (same firmware, room, binding; empty room). */
 export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return null;
-  const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4 ORDER BY at DESC`, [owner, d.device_id, now - CLEANUP_TRIAL_MS, now])).rows;
-  for (const r of rows) {
-    const x = safeJsonParse(r.detail_json);
-    if (x.capability !== "privacy_cleanup" || !(Number(x.until) > now) || !Number.isInteger(Number(x.jobId)) || String(x.firmware) !== String(d.build_fingerprint)
-      || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)) continue;
-    // a guest who checks in ends it at once
-    if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in' WHERE s.owner_id=$1 AND s.id=$2 LIMIT 1`, [owner, d.tv_screen_id])).rowCount) return null;
-    return { jobId: Number(x.jobId), until: Number(x.until), mechanism: String(x.mechanism) };
-  }
-  return null;
+  const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$5 AND at>$3 AND at<=$4 ORDER BY at DESC, id DESC LIMIT 1`, [owner, d.device_id, now - CLEANUP_TRIAL_MS, now, CLEANUP_TRIAL_EVENT])).rows;
+  const r = rows[0];
+  if (!r) return null;
+  const x = safeJsonParse(r.detail_json);
+  const at = Number(r.at), jobId = Number(x.jobId);
+  if (x.capability !== "privacy_cleanup" || !(Number(x.until) > now) || !Number.isInteger(jobId) || jobId <= 0 || String(x.firmware) !== String(d.build_fingerprint)
+    || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)) return null;
+  // ended for good (not paused): a check-in since the start (or a guest in the room now), a firmware change since the start
+  if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id
+        WHERE s.owner_id=$1 AND s.id=$2 AND (b.status='checked_in' OR b.checked_in_at>=$3) LIMIT 1`, [owner, d.tv_screen_id, at])).rowCount) return null;
+  if ((await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_changed' AND at>=$3 LIMIT 1`, [owner, d.device_id, at])).rowCount) return null;
+  // ends with its job's result (any result) or a staff check: one run only
+  const j = (await c.query(`SELECT status,error_code,staff_checked_at_ms,tv_screen_id FROM tv_privacy_jobs WHERE owner_id=$1 AND id=$2 AND executor='tv_agent'`, [owner, jobId])).rows[0];
+  if (!j || Number(j.tv_screen_id) !== Number(d.tv_screen_id) || j.staff_checked_at_ms !== null) return null;
+  if (!(j.status === "RUNNING" || j.status === "RETRY_PENDING" || j.status === "QUEUED" || (j.status === "NEEDS_STAFF" && String(j.error_code) === "CLEANUP_TRIAL"))) return null;
+  if (!(await testEnvironmentAt(c, owner))) return null;
+  return { jobId, until: Number(x.until), mechanism: String(x.mechanism) };
 }
 /** For the TV routes: may this device clear now, and (under a supervised trial) which ONE job only. */
 export async function cleanupAllowance(c, owner, deviceId) {
@@ -757,7 +773,8 @@ export async function deviceAllows(c, owner, deviceId, what) {
   const d = await deviceRow(c, owner, deviceId);
   if (!d || d.status !== "ACTIVE") return false;
   const eff = await deviceCapabilities(c, owner, d);
-  if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED" || Boolean(await activeCleanupTrial(c, owner, d));
+  // VERIFIED only: a supervised trial is handled by cleanupAllowance (one job), never by this general check
+  if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED";
   return commandAllowed(what, eff) || (what !== "SCREEN_OFF" && trialAllows(await activeTrials(c, owner, d), what))
     || (what === "MENU_LOCK" && await relockAllowed(c, owner, d));
 }

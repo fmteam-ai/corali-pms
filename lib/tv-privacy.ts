@@ -297,7 +297,7 @@ export async function agentPrivacyReport(ownerId: string, roomId: number, data: 
   }
   const policy = await policyState(ownerId, roomId);
   const client = await db().connect();
-  try { return await reportAgentJob(client, { owner: ownerId, roomId, data, identity, policy }); } finally { client.release(); }
+  try { return await reportAgentJob(client, { owner: ownerId, roomId, data, identity, policy, trial: gate.onlyJobId !== null }); } finally { client.release(); }
 }
 
 /**

@@ -53,6 +53,8 @@ const EL: Record<string, string> = {
   p_ACCOUNT_UNCLASSIFIED: "νέος λογαριασμός που δεν αποδείχθηκε του επισκέπτη — ΔΕΝ αφαιρέθηκε· δηλώστε τον στο μητρώο ή αφαιρέστε τον με το χέρι",
   p_ACCOUNT_REMOVAL_UNCLASSIFIED: "ο λογαριασμός δεν αποδείχθηκε του επισκέπτη — δεν αφαιρέθηκε",
   ar_UNCLASSIFIED: "δεν αποδείχθηκε του επισκέπτη — προστατεύτηκε, από το προσωπικό",
+  p_CLEANUP_TRIAL_RESULT: "δοκιμή υπό επίβλεψη: ο καθαρισμός δεν είναι ακόμη επιβεβαιωμένος για αυτή την TV — δείτε τα αποτελέσματα και ελέγξτε το δωμάτιο (δεν δηλώνεται ποτέ «καθαρό» από δοκιμή)",
+  p_CLEANUP_TRIAL: "δοκιμή καθαρισμού υπό επίβλεψη σε εξέλιξη (30′) — η TV θα εκτελέσει μόνο αυτόν τον καθαρισμό",
   p_ACCOUNT_REMOVAL_UNAUTHORIZED: "η TV ανέφερε αφαίρεση λογαριασμού που δεν εγκρίθηκε από το PMS — έλεγχος από το προσωπικό",
   p_ACCOUNT_OTHER_TYPE: "υπάρχει λογαριασμός άλλου τύπου (όχι Google) — από το προσωπικό",
   p_ACCOUNT_OTHER_TYPE_UNKNOWN: "δεν διαβάστηκαν οι λογαριασμοί άλλου τύπου — έλεγχος από το προσωπικό",
@@ -132,6 +134,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
       <>
         <span className="debit">⏳ {T.pendingTitle}</span><br />
         <small className="muted">{tx(`a_${j.status}`)}{j.next_retry_ms && j.status !== "RUNNING" ? ` · ${T.nextTry} ${at(j.next_retry_ms)}` : ""}{j.attempt_count ? ` · ${j.attempt_count}×` : ""}</small>
+        {j.error_code === "CLEANUP_TRIAL" && <div><small>• {tx("p_CLEANUP_TRIAL")}</small></div>}
         {(c.pending ?? []).map((p) => <div key={p}><small className="debit">• {tx(`p_${p}`)}</small></div>)}
         {c.accounts !== undefined && <div><small className="muted">{T.st_cache}: {c.cache ? "✓" : "✗"} · {T.st_accounts}: {c.accounts ?? "?"} · {T.st_profiles}: {c.profiles ?? "?"}{c.profilesRemoved ? ` (${T.st_removed} ${c.profilesRemoved})` : ""} · {T.st_bt}: {c.bluetooth ?? "?"} · {T.st_welcome}: {c.welcome ? "✓" : "✗"}</small></div>}
         {details(j)}

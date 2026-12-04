@@ -252,7 +252,7 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
  * POST /privacy: the TV's evidence for one run. identity: checkIdentity(…) of this request; policy: SAME | CHANGED |
  * NONE (the room's sound policy is the one the TV applied). Returns { ok, status?, error? }.
  */
-export async function reportAgentJob(client, { owner, roomId, data, identity, policy = "NONE", now = Date.now() }) {
+export async function reportAgentJob(client, { owner, roomId, data, identity, policy = "NONE", trial = false, now = Date.now() }) {
   await client.query("BEGIN");
   try {
     const { j, error } = await leasedJob(client, owner, roomId, data, now);
@@ -273,6 +273,9 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     const lockState = typeof prot.lockNow === "string" ? menuLockState(prot.lockNow) : "UNKNOWN";
     let out = agentOutcome({ ...data, baselineState: bs, protected: { ...prot, lock: lockComparison(prot) } }, { v2: true, identity: "VERIFIED", policy, lockState });
     if (out.status === "READY" && !(Number(j.authorized_at_ms) > 0)) out = { ...out, status: "NEEDS_STAFF", code: "NOT_AUTHORIZED", pending: ["AUTHORIZE"] };
+    // supervised cleanup trial: the capability is NOT verified, so the room is never shown clean from it — staff
+    // look at the evidence (NEEDS STAFF), whatever the TV measured
+    if (trial === true && out.status === "READY") out = { ...out, status: "NEEDS_STAFF", code: "CLEANUP_TRIAL_RESULT", pending: [...(out.pending ?? []).filter((x) => x !== "CLEANUP_TRIAL_RESULT"), "CLEANUP_TRIAL_RESULT"] };
     // v207 review: an account removal the PMS never confirmed (no «account-confirm» per removed account) is reported to
     // staff, whatever the TV says — the evidence must match what this server authorized.
     if (Number(out.checks.accountsRemoved ?? 0) > 0 || out.checks.accountRemoval === "REMOVED_VERIFIED") {

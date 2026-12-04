@@ -153,7 +153,7 @@ async function checkout(db: DB, r: Room, ref = "PREV") {
   return Number(j.id);
 }
 const baselineSeen = (db: DB, r: Room) => db.query(`UPDATE tv_screens SET privacy_baseline_at=$2,privacy_baseline_binding=binding_version WHERE id=$1`, [r.screen, Date.now()]);
-const jobRow = async (db: DB, id: number) => (await db.query(`SELECT status,error_code,claim_hash,authorized_at_ms FROM tv_privacy_jobs WHERE id=$1`, [id])).rows[0];
+const jobRow = async (db: DB, id: number) => (await db.query(`SELECT status,error_code,claim_hash,authorized_at_ms,ready_at_ms,checks FROM tv_privacy_jobs WHERE id=$1`, [id])).rows[0];
 const goodReport = (job: number, lease: string, id: Any) => ({
   jobId: job, leaseToken: lease, installId: id.installId, bindingVersion: id.binding, adb: "PASS", baseline: true, baselineState: "VALID",
   baselineBinding: { installId: id.installId, bindingVersion: id.binding, screenId: id.screenId, room: id.roomCode },
@@ -658,6 +658,8 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
   const id = await tv2Identity((await session(db, tv)).session, r.screen);
   const start = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true, ...x })) as Promise<Any>;
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
   // no check-out yet → nothing to test
   assert.equal((await start()).error, "NO_JOB");
   const older = await checkout(db, r, "OLD");
@@ -682,13 +684,24 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   assert.equal((await start()).error, "NO_JOB");
   await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL WHERE id=$1`, [job]);
 
+  // the TEST marker is re-read at every use: without it the trial never starts its job
+  await db.query(`DROP TABLE corali_test_environment`);
+  assert.equal((await start()).error, "TEST_ENVIRONMENT_ONLY", "no marker table in the database");
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  assert.equal((await start()).error, "TEST_ENVIRONMENT_ONLY", "no marker row for this owner");
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
   const t = await start();
   assert.deepEqual([t.ok, t.jobId, t.mechanism], [true, job, "self_adb"]);
   assert.equal((await start()).error, "TRIAL_RUNNING");
-  // nothing becomes verified, no command rides on it
+  assert.deepEqual(plain(await tv2.cleanupAllowance(db.c, o, tv.deviceId)), { allowed: true, onlyJobId: job });
+  await db.query(`DELETE FROM corali_test_environment`);
+  assert.deepEqual(plain(await tv2.cleanupAllowance(db.c, o, tv.deviceId)), { allowed: false, onlyJobId: null }, "marker gone → the running trial stops");
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  // nothing becomes verified, no command rides on it, and the general check stays VERIFIED-only
   assert.notEqual((await tv2.deviceCapabilities(db.c, o, (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0])).privacy_cleanup.state, "SUPPORTED_VERIFIED");
-  for (const cmd of ["SET_VOLUME", "SCREEN_OFF", "MENU_UNLOCK", "APP_UPDATE"]) assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, cmd), false, cmd);
-  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), true);
+  for (const cmd of ["SET_VOLUME", "SCREEN_OFF", "MENU_UNLOCK", "APP_UPDATE", "privacy_cleanup"]) assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, cmd), false, cmd);
+  const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev(), Date.now() + tv2.CLEANUP_TRIAL_MS + 1000), null, "expired");
   // a report of the TV (same firmware) does not stop the trial's job
   await reportTv(db, tv);
   assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF", "still waiting for the TV (claimable)");
@@ -703,12 +716,35 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   assert.equal((await jobRow(db, job)).status, "RUNNING", "a same-firmware report does not abort the running trial job");
   const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
   assert.equal(rep.ok, true, JSON.stringify(rep));
-  assert.notEqual((await tv2.deviceCapabilities(db.c, o, (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0])).privacy_cleanup.state, "SUPPORTED_VERIFIED", "the trial verifies nothing");
-  // expiry and a check-in end it
-  const d = (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
-  assert.ok(await tv2.activeCleanupTrial(db.c, o, d));
-  assert.equal(await tv2.activeCleanupTrial(db.c, o, d, Date.now() + tv2.CLEANUP_TRIAL_MS + 1000), null, "expired");
-  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G2','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3)`, [o, r.id, Date.now()]);
-  assert.equal(await tv2.activeCleanupTrial(db.c, o, d), null, "a guest checked in");
-  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
+  // a clean run under a trial is NEVER «clean» (READY / VERIFIED_CLEAN): staff look at the evidence
+  assert.notEqual(rep.status, "READY");
+  assert.deepEqual([(await jobRow(db, job)).status, (await jobRow(db, job)).error_code, (await jobRow(db, job)).ready_at_ms], ["NEEDS_STAFF", "CLEANUP_TRIAL_RESULT", null]);
+  assert.ok((((await jobRow(db, job)).checks as Any).pending as string[]).includes("CLEANUP_TRIAL_RESULT"));
+  assert.notEqual((await tv2.deviceCapabilities(db.c, o, await dev())).privacy_cleanup.state, "SUPPORTED_VERIFIED", "the trial verifies nothing");
+  // one run only: the trial ends with its job's result, the job is not handed out again, nor re-trialled
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev()), null, "ended with the result");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null);
+  assert.equal((await jobRow(db, job)).error_code, "CLEANUP_TRIAL_RESULT");
+  assert.equal((await start()).error, "NO_JOB");
+
+  // a check-in after the start ends it for good (not a pause), even once the guest has left
+  const job2 = await checkout(db, r, "N2");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null);
+  const t0 = Date.now() + 2000;
+  assert.equal((await start({ now: t0 })).ok, true);
+  assert.ok(await tv2.activeCleanupTrial(db.c, o, await dev(), t0 + 10));
+  const g2 = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G2','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, r.id, t0 + 20])).rows[0].id);
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev(), t0 + 30), null, "a guest checked in");
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [g2, t0 + 40]);
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev(), t0 + 50), null, "still ended after the guest left");
+  // an unclaimed trial left its job at CLEANUP_TRIAL: a new trial may be started for it (the room's latest job)
+  const job3 = (await db.query(`SELECT id FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2`, [o, g2])).rows[0].id;
+  await db.query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CLEANUP_TRIAL' WHERE id=$1`, [job3]);
+  assert.ok(Number(job3) > job2);
+  const t1 = t0 + 5000;
+  assert.equal((await start({ now: t1 })).jobId, Number(job3));
+  assert.ok(await tv2.activeCleanupTrial(db.c, o, await dev(), t1 + 10));
+  // a firmware change after the start ends it for good
+  await db.query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at) VALUES($1,$2,'device.firmware_changed','{}',$3)`, [o, tv.deviceId, t1 + 20]);
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev(), t1 + 30), null, "firmware changed");
 });
