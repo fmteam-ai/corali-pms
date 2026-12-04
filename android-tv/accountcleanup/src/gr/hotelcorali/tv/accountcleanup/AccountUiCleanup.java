@@ -151,7 +151,7 @@ public class AccountUiCleanup extends Instrumentation {
 
         Map<String, List<String>> L = resolveLabels();
         if (L.get("accounts").isEmpty()) return "ABORT LABEL_UNRESOLVED accounts";
-        if (pack.googleTv) return gdrive(target, before, protect, L);
+        if (pack.googleTv) return gdrive(target, before, protect, L, false);
         for (String k : new String[]{"remove", "confirmTitle", "ok"}) if (L.get(k).isEmpty()) return "ABORT LABEL_UNRESOLVED " + k;
         return drive(target, before, protect, L);
     }
@@ -248,7 +248,7 @@ public class AccountUiCleanup extends Instrumentation {
 
     // ---------------------------------------------------------------- Google TV (Google's «Accounts & Sign In»)
 
-    private String gdrive(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, Map<String, List<String>> L) throws Exception {
+    private String gdrive(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, Map<String, List<String>> L, boolean switched) throws Exception {
         openSettings();
         if (!waitPackage(settingsPkg, 10000)) return "ABORT SETTINGS_NOT_SHOWN " + topPackage();
         AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
@@ -297,9 +297,16 @@ public class AccountUiCleanup extends Instrumentation {
             waitChange(sig, 3000); SystemClock.sleep(600);
         }
         if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
-        // the ACTIVE account: its remove row opens no dialog (Home instead) → refused here, nothing pressed. Not a UI
-        // mismatch (the capability stays): switching to the hotel account first is a separate, not yet piloted step.
-        if (pack.gSwitch.length > 0 && !sawSwitch) { dump("g-target-active"); return "ABORT G_TARGET_IS_ACTIVE_ACCOUNT"; }
+        // the ACTIVE account: its remove row opens no dialog (Home instead) → never pressed. Instead the TV first makes
+        // the hotel's (protected) account the active one — its own pane's «Switch account» row — then starts over;
+        // still active after that → refused, nothing removed (Xiaomi 113 trial 3, 2026-12-04).
+        if (pack.gSwitch.length > 0 && !sawSwitch) {
+            dump("g-target-active");
+            if (switched) return "ABORT G_TARGET_STILL_ACTIVE_AFTER_SWITCH";
+            String sw = switchToHotel(target, before, protect, L);
+            if (!sw.isEmpty()) return sw;
+            return gdrive(target, before, protect, L, true);
+        }
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         if (late()) return "ABORT DEADLINE";
         if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";
@@ -307,6 +314,92 @@ public class AccountUiCleanup extends Instrumentation {
         dump("g-confirm");
         if (Selectors.LAUNCHER.equals(topPackage())) return launcherConfirm(target, before, protect);
         return "ABORT G_CONFIRM_FOREIGN_PACKAGE " + topPackage();
+    }
+
+    /**
+     * Google TV, the guest's account is the ACTIVE one: make the hotel's account active first. Pressed only: the
+     * «Switch account» row (pack.gSwitch, exactly one) in the pane of the ONE protected account of the target's type
+     * (row found by its e-mail as summary, pane by its e-mail as subtitle), Settings package only, no deny-list wording,
+     * no other account named, the PMS asked again right before. Switching is not destructive (no account or data is
+     * removed) and is exactly the state the hotel wants after a check-out. Afterwards nothing else is pressed: whatever
+     * the TV shows, Settings is opened again from scratch and the target's pane must now show the switch row.
+     */
+    private String switchToHotel(Inventory.Acct target, List<Inventory.Acct> before, Set<String> protect, Map<String, List<String>> L) throws Exception {
+        Inventory.Acct hotel = null; int n = 0;
+        for (Inventory.Acct a : before) if (a != target && a.type.equals(target.type) && protect.contains(a.hash)) { hotel = a; n++; }
+        if (n != 1) return "ABORT G_SWITCH_NO_SINGLE_HOTEL_ACCOUNT " + n;
+        for (Inventory.Acct a : before) if (a != hotel && a.name.equals(hotel.name)) return "ABORT AMBIGUOUS_NAME";
+        say("target is the active account → switch to the protected account first");
+        openSettings();
+        if (!waitPackage(settingsPkg, 10000)) return "ABORT SETTINGS_NOT_SHOWN " + topPackage();
+        AccessibilityNodeInfo acc = findUnique(L.get("accounts"), true);
+        if (acc == null) return "ABORT ACCOUNTS_ENTRY_NOT_UNIQUE";
+        if (!activate(acc, true)) return "ABORT CLICK_FAILED accounts";
+        long u = SystemClock.uptimeMillis() + 8000;
+        List<AccessibilityNodeInfo> sums = byIdText(settingsPkg, "summary", hotel.name);
+        while (sums.isEmpty() && SystemClock.uptimeMillis() < u) { SystemClock.sleep(300); sums = byIdText(settingsPkg, "summary", hotel.name); }
+        dump("g-switch-accounts");
+        if (sums.size() != 1) return "ABORT G_SWITCH_ROW_NOT_UNIQUE " + sums.size();
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        AccessibilityNodeInfo row = clickableUp(sums.get(0));
+        if (row == null) return "ABORT G_ROW_NOT_CLICKABLE";
+        String display = "";
+        { List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(row, in); for (AccessibilityNodeInfo x : in) if (idIs(x, "title")) display = text(x); }
+        if (!display.isEmpty()) names.add(display);
+        if (!activate(row, true)) return "ABORT CLICK_FAILED account";
+        SystemClock.sleep(1500);
+        dump("g-switch-pane");
+        String chk = switchRow(hotel, display, target, before);
+        if (chk != null) return chk;
+        if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
+        if (late()) return "ABORT DEADLINE";
+        // the PMS once more (lease, booking, no new guest, still GUEST) right before the press
+        if (!authorized("first", target)) return "ABORT NOT_AUTHORIZED_AT_SWITCH";
+        if (!Inventory.sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_BEFORE_SWITCH";
+        chk = switchRow(hotel, display, target, before);
+        if (chk != null) return chk + " (late)";
+        if (late()) return "ABORT DEADLINE";
+        if (!activate(swNode, false)) return "ABORT CLICK_FAILED switch";
+        // settle: no further press, whatever is shown; a whole-device wording anywhere is recorded and stops the run
+        long until = SystemClock.uptimeMillis() + 15000; String sig = signature();
+        while (SystemClock.uptimeMillis() < until) { SystemClock.sleep(1000); String s2 = signature(); if (s2.equals(sig)) break; sig = s2; }
+        dump("g-switch-after");
+        // system screens only: Settings, the framework, and the launcher only while an ACCOUNT screen of it is resumed
+        // (its Home rows carry content titles — a film called «Offline» is not the device offering offline mode)
+        boolean launcherAccounts = resumedActivityContains(Selectors.LAUNCHER + "/") && resumedActivityContains(".accounts.");
+        for (AccessibilityNodeInfo x : nodes()) {
+            CharSequence xp = x.getPackageName();
+            if (xp == null || !(settingsPkg.contentEquals(xp) || "android".contentEquals(xp) || (launcherAccounts && Selectors.LAUNCHER.contentEquals(xp)))) continue;
+            String d = text(x) + " " + (x.getContentDescription() == null ? "" : x.getContentDescription());
+            if (Selectors.denied(withoutNames(d)) || Selectors.deniedLauncher(withoutNames(d))) return "ABORT G_SWITCH_UNEXPECTED_SCREEN";
+        }
+        if (!Inventory.sameHashes(inventory(), before)) return "ABORT INVENTORY_CHANGED_AFTER_SWITCH";
+        say("switched; checking the target again");
+        return "";
+    }
+
+    private AccessibilityNodeInfo swNode;
+
+    /** The protected account's own pane, exactly one «Switch account» row in it (→ swNode); null when all is right. */
+    private String switchRow(Inventory.Acct hotel, String display, Inventory.Acct target, List<Inventory.Acct> before) {
+        swNode = null;
+        List<AccessibilityNodeInfo> subs = new ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo s0 : byIdText(settingsPkg, "decor_subtitle", hotel.name)) {
+            AccessibilityNodeInfo pn = paneStrict(s0); if (pn == null) return "ABORT G_DETAIL_PANE_NOT_SHOWN";
+            if (display.isEmpty()) { subs.add(s0); continue; }
+            List<AccessibilityNodeInfo> pin = new ArrayList<AccessibilityNodeInfo>(); all(pn, pin);
+            for (AccessibilityNodeInfo x : pin) if (idIs(x, "decor_title") && text(x).equals(display)) { subs.add(s0); break; }
+        }
+        if (subs.size() != 1) return "ABORT G_SWITCH_PANE_IDENTITY " + subs.size();
+        List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(paneStrict(subs.get(0)), in);
+        int c = 0;
+        for (AccessibilityNodeInfo x : in) {
+            for (Inventory.Acct a : before) if (a != hotel && text(x).contains(a.name)) return "ABORT G_SWITCH_PANE_SHOWS_ANOTHER_ACCOUNT";
+            if (Selectors.denied(withoutNames(text(x)))) return "ABORT G_SWITCH_PANE_DENYLIST";
+            if (idIs(x, "title")) for (String g : pack.gSwitch) if (text(x).equals(g)) { swNode = x; c++; }
+        }
+        if (c != 1) return "ABORT G_SWITCH_ROW_NOT_UNIQUE " + c;
+        return null;
     }
 
     /**
@@ -362,6 +455,14 @@ public class AccountUiCleanup extends Instrumentation {
         }
         if (!pack.lActivity.isEmpty() && !resumedActivityIs(Selectors.LAUNCHER + "/" + pack.lActivity)) return "ABORT FOREIGN_ACTIVITY_AT_LAUNCHER_CONFIRM";
         return "";
+    }
+
+    private boolean resumedActivityContains(String part) {
+        try {
+            for (String l : shell("dumpsys activity activities").split("\n"))
+                if (l.contains("topResumedActivity=") || l.contains("mResumedActivity:")) return l.contains(part);
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private boolean resumedActivityIs(String component) {

@@ -50,8 +50,13 @@ public class AccountSelectorsTest {
     check(full.gSwitch.length == 1 && full.devicePinsComplete(), "14-argument pack keeps the guard + dialog pins");
     check(!new Selectors.Pack("t", true, "Xiaomi/x/", 34, "el", new String[0], new String[0], new String[0], new String[0], new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}).devicePinsComplete(),
         "a real device's Google TV pack WITHOUT the pins is refused by the test (the guard is not opt-in on devices)");
-    for (String c : new String[]{"ABORT G_TARGET_IS_ACTIVE_ACCOUNT", "ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM"})
+    for (String c : new String[]{"ABORT G_TARGET_IS_ACTIVE_ACCOUNT", "ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM",
+        // the switch to the hotel account (active guest target): no UI-mismatch revoke for a state or config refusal
+        "ABORT G_TARGET_STILL_ACTIVE_AFTER_SWITCH", "ABORT G_SWITCH_NO_SINGLE_HOTEL_ACCOUNT 2", "ABORT NOT_AUTHORIZED_AT_SWITCH",
+        "ABORT INVENTORY_CHANGED_BEFORE_SWITCH", "ABORT INVENTORY_CHANGED_AFTER_SWITCH", "ABORT G_SWITCH_UNEXPECTED_SCREEN", "ABORT CLICK_FAILED switch"})
       check(!Selectors.uiMismatch(c), "not a UI mismatch: " + c);
+    for (String c : new String[]{"ABORT G_SWITCH_ROW_NOT_UNIQUE 0", "ABORT G_SWITCH_PANE_IDENTITY 2", "ABORT G_SWITCH_PANE_DENYLIST", "ABORT G_SWITCH_ROW_NOT_UNIQUE 2 (late)"})
+      check(Selectors.uiMismatch(c), "switch screens not as the pack expects → UI mismatch: " + c);
 
     String d = "User UserInfo{0:Owner:c13} running:\n  Accounts: 3\n    Account {name=h@corali.example, type=com.google}\n    Account {name=g1@x.example, type=com.google}\n    Account {name=g2@x.example, type=com.google}\n\nUser UserInfo{10:p:1010} running:\n  Accounts: 1\n    Account {name=k@x, type=com.google}\n";
     List<Inventory.Acct> inv = Inventory.parse(d);
