@@ -12,7 +12,9 @@ export type StepUp = { password?: string; code?: string };
 export const STEP_UP_WINDOW_MS = 15 * 60_000, STEP_UP_MAX_FAILS = 5;
 
 /** null = verified; otherwise the reason (STEP_UP_REQUIRED, STEP_UP_LOCKED, STEP_UP_FAILED, SECOND_FACTOR_REQUIRED). */
-export async function verifyStepUp(ownerId: string, userId: number, what: string, s: StepUp | undefined): Promise<string | null> {
+/** opts.requireSecondFactor (v207 final validation plan, owner 4/12/2026): the account MUST have 2FA on — a password alone
+ *  never passes (SECOND_FACTOR_NOT_ENABLED). Used for the guest-removal switches and the protected hotel accounts. */
+export async function verifyStepUp(ownerId: string, userId: number, what: string, s: StepUp | undefined, opts: { requireSecondFactor?: boolean } = {}): Promise<string | null> {
   const now = Date.now();
   if (!s || !s.password) return "STEP_UP_REQUIRED";
   const fails = Number((await db().query(
@@ -26,6 +28,7 @@ export async function verifyStepUp(ownerId: string, userId: number, what: string
   const u = (await db().query(`SELECT password_hash,totp_secret,totp_confirmed_at,active FROM pms_staff_users WHERE owner_id=$1 AND id=$2`, [ownerId, userId])).rows[0];
   let ok = Boolean(u && Number(u.active) === 1) && await verifyPassword(String(u?.password_hash ?? ""), s.password).catch(() => false);
   let reason = ok ? null : "STEP_UP_FAILED";
+  if (ok && !u.totp_confirmed_at && opts.requireSecondFactor) { ok = false; reason = "SECOND_FACTOR_NOT_ENABLED"; }
   if (ok && u.totp_confirmed_at) {
     if (!s.code) { ok = false; reason = "SECOND_FACTOR_REQUIRED"; }
     else {

@@ -7,20 +7,25 @@ import { classifyRoomAccount, privacyOverview } from "@/lib/tv-privacy";
 import { isRemovableGuestPackage } from "../../../../scripts/tv-privacy-core.mjs";
 import { acknowledgeMismatch, approveInstallation, identityOverview, rejectInstallation, releaseBinding } from "../../../../scripts/tv-identity.mjs";
 import { approveLegacyPairing, unpairLegacy } from "../../../../scripts/tv-device-auth.mjs";
+import { verifyStepUp } from "@/lib/step-up";
+import { needsOwner2fa } from "@/lib/tv-privacy-owner-actions";
 import { addProtectedIdentity, identityCount, MAX_IDENTS, removeProtectedIdentity } from "../../../../scripts/tv-account-registry.mjs";
 
+// v207 final validation plan (owner 4/12/2026): changing a guest-removal switch, or the hotel's protected / classified
+// accounts, needs the OWNER with a fresh password + 2FA code (logged). The normal check-out never asks for it.
+const stepUp = z.object({ password: z.string().max(200).optional(), code: z.string().max(20).optional() }).optional();
 const input = z.discriminatedUnion("action", [
   // Admin: which rooms' TVs are cleared at check-out.
   z.object({ action: z.literal("room"), roomId: z.number().int().positive(), enabled: z.boolean(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // 1.28: per room, the TV may remove the guest's classified Android profiles at check-out (off by default; admin only)
-  z.object({ action: z.literal("removeProfiles"), roomId: z.number().int().positive(), enabled: z.boolean() }),
+  z.object({ stepUp, action: z.literal("removeProfiles"), roomId: z.number().int().positive(), enabled: z.boolean() }),
   // v207: per room, the TV may remove guest Google accounts (user 0) through the signed cleanup component (off by default; admin only)
-  z.object({ action: z.literal("removeAccounts"), roomId: z.number().int().positive(), enabled: z.boolean() }),
+  z.object({ stepUp, action: z.literal("removeAccounts"), roomId: z.number().int().positive(), enabled: z.boolean() }),
   // v207 final, admin: an account of the room's TV is the hotel's (never removed) or the guest's (removable at check-out)
-  z.object({ action: z.literal("classifyAccount"), roomId: z.number().int().positive(), tag: z.string().regex(/^[0-9a-f]{16}$/), cls: z.enum(["HOTEL", "GUEST"]) }),
+  z.object({ stepUp, action: z.literal("classifyAccount"), roomId: z.number().int().positive(), tag: z.string().regex(/^[0-9a-f]{16}$/), cls: z.enum(["HOTEL", "GUEST"]) }),
   // certification gates, admin: a hotel Google account protected on EVERY TV (the address is not stored, only its identity)
-  z.object({ action: z.literal("protectIdentity"), email: z.string().trim().min(3).max(254), label: z.string().trim().max(40).optional() }),
-  z.object({ action: z.literal("unprotectIdentity"), ident: z.string().regex(/^[0-9a-f]{64}$/) }),
+  z.object({ stepUp, action: z.literal("protectIdentity"), email: z.string().trim().min(3).max(254), label: z.string().trim().max(40).optional() }),
+  z.object({ stepUp, action: z.literal("unprotectIdentity"), ident: z.string().regex(/^[0-9a-f]{64}$/) }),
   // Admin: the same for several rooms at once (only the fields given change).
   z.object({ action: z.literal("rooms"), roomIds: z.array(z.number().int().positive()).min(1).max(200), enabled: z.boolean().optional(), executor: z.enum(["gateway", "tv_agent"]).optional() }),
   // Reception / housekeeping lead: the app screens were checked on the TV after the clearing.
@@ -58,6 +63,11 @@ async function handlePOST(request: Request) {
   const u = await requireApiUser(x.action === "review" || x.action === "review_departure" || x.action === "ack_identity" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  if (needsOwner2fa(x.action)) {
+    if (u.role !== "owner") return Response.json({ ok: false, error: "OWNER_VERIFICATION_REQUIRED" }, { status: 403 });
+    const why = await verifyStepUp(u.ownerId, u.id, `tv_privacy.${x.action}`, (x as { stepUp?: { password?: string; code?: string } }).stepUp, { requireSecondFactor: true });
+    if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
   if (x.action === "approve_install" || x.action === "reject_install" || x.action === "ack_identity" || x.action === "release_binding" || x.action === "pair_legacy" || x.action === "unpair_legacy") {
     const client = await db().connect();
     let res: { ok: boolean; error?: string };

@@ -3,6 +3,7 @@
 // gateway's last contact, each check-out's result per app as the gateway reported it, guest-installed apps (removal
 // only by explicit approval, one by one), staff review, and the TV capability status (what is and is not proven).
 import { useCallback, useEffect, useState } from "react";
+import { needsOwner2fa } from "@/lib/tv-privacy-owner-actions";
 import type { PrivacyJob } from "@/lib/tv-privacy";
 import { cleanupState, TV_CAPABILITIES } from "../../../scripts/tv-privacy-core.mjs";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
@@ -43,6 +44,10 @@ const EL: Record<string, string> = {
   bulkConfirm: "{a} σε {n} δωμάτια;", history: "Ιστορικό ανά check-out", room: "Δωμάτιο", booking: "Κράτηση", checkout: "Check-out", status: "Αποτέλεσμα", apps: "Εφαρμογές", guestApps: "Εφαρμογές επισκέπτη", review: "Έλεγχος προσωπικού",
   reviewed: "Ελέγχθηκε", markReviewed: "Ελέγχθηκε", retry: "Επανάληψη", remove: "Αφαίρεση", removeConfirm: "Αφαίρεση της εφαρμογής «{p}» από την τηλεόραση του δωματίου {r};\n\nΘα αφαιρεθεί μόνο αυτή η εφαρμογή, μόνο αν δεν έχει κάνει check-in νέος επισκέπτης. Τα δεδομένα της θα χαθούν.",
   none: "—", noJobs: "Δεν υπάρχουν ακόμα check-out με καθαρισμό.", caps: "Κατάσταση δυνατοτήτων τηλεόρασης (όπως έχει τεκμηριωθεί)", failed: "Η ενέργεια δεν επιτράπηκε ή απέτυχε.",
+  // v207 final validation plan: removal switches + hotel accounts need the owner's password AND 2FA code (never at check-out)
+  o2fa: "Επαλήθευση ιδιοκτήτη (κωδικός + 2FA) για αλλαγές στην αφαίρεση λογαριασμών/προφίλ και στους λογαριασμούς ξενοδοχείου", o2faPw: "Κωδικός σύνδεσης", o2faCode: "Κωδικός 2FA",
+  e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο ιδιοκτήτης (κεντρικός διαχειριστής) μπορεί να το αλλάξει.", e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης και τον κωδικό 2FA.", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
+  e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
   pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",
@@ -117,6 +122,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [step, setStep] = useState({ password: "", code: "" });
   const [now, setNow] = useState(() => Date.now());
   const load = useCallback(async () => {
     try { const d = await (await fetch("/api/pms/tv-privacy", { cache: "no-store" })).json(); if (d.ok) { setData(d); setNow(Date.now()); } } catch { /* next tick */ }
@@ -128,11 +134,18 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   }, [load]);
   async function post(body: unknown) {
     setBusy(true); setMsg("");
+    // owner-verified actions carry the step-up (never stored by the page after the call, never in the audit log)
+    const sensitive = needsOwner2fa(String((body as { action?: string }).action ?? ""));
     try {
-      const d = await (await fetch("/api/pms/tv-privacy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({}));
-      if (d.ok) setData(d); else setMsg(`${T.failed}${d.error ? ` (${d.error})` : ""}`);
-    } finally { setBusy(false); }
+      const d = await (await fetch("/api/pms/tv-privacy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sensitive ? { ...(body as object), stepUp: step } : body) })).json().catch(() => ({}));
+      if (d.ok) setData(d); else setMsg(`${T.failed}${d.error ? ` ${T[`e_${d.error}`] ?? `(${d.error})`}` : ""}`);
+    } finally { setBusy(false); if (sensitive) setStep({ password: "", code: "" }); }
   }
+  const ownerStep = canAdmin ? (
+    <p className="inline"><small>{T.o2fa}</small>{" "}
+      <input type="password" autoComplete="current-password" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} placeholder={T.o2faPw} aria-label={T.o2faPw} />
+      <input inputMode="numeric" autoComplete="one-time-code" maxLength={8} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} placeholder={T.o2faCode} aria-label={T.o2faCode} />
+    </p>) : null;
   if (!data) return null;
   const at = (ms: number | null) => (ms ? new Date(ms).toLocaleString(lang === "en" ? "en-GB" : "el-GR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" }) : "—");
   const gwOnline = data.gateway && now - data.gateway.lastSeenAt < 120_000;
@@ -253,7 +266,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
       )}
   </>);
   // owner 2/12/2026: inside a room's own TV screen — this room's check-out cleanup setting and its history
-  if (roomId) return <div>{roomsTable}<div style={{ marginTop: 8 }}><b>{T.history}</b></div>{jobsTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
+  if (roomId) return <div>{ownerStep}{roomsTable}<div style={{ marginTop: 8 }}><b>{T.history}</b></div>{jobsTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
 
   return (
     <Fold card title={T.title} anchor="tv-privacy">
@@ -271,6 +284,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
           <button key={label} type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.bulkConfirm.replace("{a}", label).replace("{n}", String(data.rooms.length)))) void post({ action: "rooms", roomIds: data.rooms.map((r) => r.room_id), ...patch }); }}>{label}</button>
         ))}
       </div>}
+      {ownerStep}
       {roomsTable}
       {protectedTable}
       </Fold>
