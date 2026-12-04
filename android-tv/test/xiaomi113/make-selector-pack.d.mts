@@ -11,7 +11,7 @@ export interface PackCheck { id: string; state: "PASS" | "FAIL" | "MISSING" | "R
 export interface PackResult {
   verdict: "NO_PACK" | "INCOMPLETE" | "READY_FOR_CODE_REVIEW";
   reason?: string;
-  pack: { id: string; googleTv: boolean; fingerprintPrefix: string; sdk: number; language: string; gRemove: string[]; lOk: string[]; labels: Record<string, string[]> };
+  pack: { id: string; googleTv: boolean; fingerprintPrefix: string; sdk: number; language: string; gRemove: string[]; lOk: string[]; gSwitch: string[]; lTitle: string[]; lActivity: string; labels: Record<string, string[]> };
   java: string;
   checks: PackCheck[];
   note: string;

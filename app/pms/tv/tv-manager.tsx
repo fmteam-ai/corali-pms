@@ -196,6 +196,10 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
                 </select></label>
                 {s.power_method === "shelly" && power.plugUse !== "fridge" && plugCell(s)}
                 {s.power_method !== "shelly" && power.plugUse !== "fridge" && s.power_device_id && <small className="muted">{t("tv.plugIdle")}</small>}
+                {/* The room's Shelly plug powers the fridge: shown in the room's own row too (not only in the fridge list). */}
+                {power.plugUse === "fridge" && <div className="tvPlug"><b>🧊 {t("tv.fridgePlug")}</b>{plugCell(s)}
+                  {plugStates[s.room_id]?.power != null && <small className="muted">{Math.round(plugStates[s.room_id].power!)} W</small>}
+                  {s.fridge_alert_at != null && <small className="debit">⚠️ {t("tv.fridgeFault")}</small>}</div>}
                 {s.power_method !== "android_agent" && <small className="muted">{t("tv.agentHint")}</small>}
                 {s.power_method === "android_agent" && (() => {
                   const st = agentState(s.screen_seen_at, s.screen_interactive, now);
