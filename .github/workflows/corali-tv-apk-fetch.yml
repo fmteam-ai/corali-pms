@@ -1,5 +1,5 @@
 # v207 PILOT: hand the ALREADY hotel-signed Corali TV 1.28 and the account-cleanup component (artifact «corali-tv-1.28» of
-# the approved run 47308282067, owner approval 4/12/2026) to the development session, whose network cannot reach GitHub's
+# the approved run 47350580003, owner approval 4/12/2026: component with the switch to the hotel account; earlier 47308282067) to the development session, whose network cannot reach GitHub's
 # artifact storage. No secret, no environment, no signing, no deploy: it downloads that artifact (read-only), checks each
 # APK against the SHA-256 the signing job wrote, verifies the signature (hotel certificate) and prints each APK base64
 # between markers in this log. APKs are not secrets (they are what TVs install). Runs only on this branch, only when this
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: corali-tv-1.28
-          run-id: 47308282067
+          run-id: 47350580003
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk
       - name: Check SHA-256, signature; print each APK (base64) between markers
