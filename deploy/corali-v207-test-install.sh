@@ -15,7 +15,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="2d098c761350d718fc6d479ac2f52d476ea7d6439af99f3e8345735daa17f406"
+PKG_SHA="826f48a5c0bd9bd5f2da4b2dcca948660fc76f6497839cc8dbc4c20136b58c1a"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 TEST_PMS="/home/corali/apps-test/corali-pms"
 TEST_BOOKING="/home/corali/apps-test/corali-booking"
