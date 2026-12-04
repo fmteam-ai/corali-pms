@@ -175,11 +175,14 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
       // approved by a second person — or by the owner alone after a verified step-up (approval_mode «owner_verified»)
       return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by
         && (String(latest.approved_by) !== String(latest.by_user) || latest.approval_mode === "owner_verified")
-        && r && r.mechanisms.includes(m) && r.permission === true;
+        && r && r.mechanisms.includes(m) && r.permission === true
+        && (!APP_BOUND.includes(name) || sameApp(latest, device?.appVersion));
     });
     const verifiedMechanism = verifiedMechanisms[0] ?? null;
     let state, reason;
-    if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
+    const otherApp = !verifiedMechanism && APP_BOUND.includes(name) && rows.some((e) => e.result === "PASS" && e.build_fingerprint === fp && e.approved_at && !sameApp(e, device?.appVersion));
+    if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = APP_BOUND.includes(name) ? "PASS · ίδιο μοντέλο, firmware, μηχανισμός, έκδοση Corali TV · εγκεκριμένο" : "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
+    else if (otherApp && r && r.mechanisms.length > 0) { state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "SUPPORTED_UNVERIFIED"; reason = "επαληθευμένο με άλλη έκδοση Corali TV — νέα δοκιμή υπό επίβλεψη"; }
     else if (!r || r.mechanisms.length === 0) {
       const failed = rows.some((e) => e.build_fingerprint === fp && e.result !== "PASS");
       state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "UNSUPPORTED";
@@ -201,6 +204,16 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
   return out;
 }
 const safeJson = (s) => { try { return JSON.parse(String(s)); } catch { return {}; } };
+/**
+ * Post-certification review (item 7): the automatic check-out cleanup is certified for the EXACT Corali TV version that
+ * ran the approved trial (its evidence records the app's versionCode). Another version — newer or older — clears only
+ * after a new supervised trial on that version. Evidence without a recorded version never counts.
+ */
+export const APP_BOUND = Object.freeze(["privacy_cleanup"]);
+function sameApp(e, appVersion) {
+  const v = Number(safeJson(e.evidence_json).appVersion);
+  return Number.isInteger(v) && v > 0 && v === Number(appVersion);
+}
 
 /** May a command be handed to a v207 device with these effective capabilities? */
 export function commandAllowed(command, effective) {

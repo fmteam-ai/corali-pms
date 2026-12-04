@@ -245,7 +245,7 @@ test("T10/T26/T12: a firmware or permission change drops capabilities at once, c
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen);
   const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
   for (const [cap, mech] of [["volume_control", "audiomanager"], ["privacy_cleanup", "self_adb"]]) {
-    const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test" }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
+    const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23 }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
     await tv2.approveEvidence(db.c, { owner: o, id, by: "2" });
   }
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_VOLUME"), true);

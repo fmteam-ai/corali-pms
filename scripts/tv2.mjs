@@ -319,7 +319,7 @@ export async function profileFor(c, owner, d) {
 export async function deviceCapabilities(c, owner, d) {
   const p = await profileFor(c, owner, d);
   const evidence = p ? (await c.query(`SELECT * FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2`, [owner, p.id])).rows : [];
-  return effectiveCapabilities({ device: { caps: d.caps_json, buildFingerprint: d.build_fingerprint }, profileMatched: Boolean(p), evidence });
+  return effectiveCapabilities({ device: { caps: d.caps_json, buildFingerprint: d.build_fingerprint, appVersion: d.app_version }, profileMatched: Boolean(p), evidence });
 }
 
 /** Cancel a room's waiting commands that its device may no longer run, and stop clearing that is not verified. */

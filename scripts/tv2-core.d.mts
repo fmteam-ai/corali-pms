@@ -35,6 +35,7 @@ export declare function fingerprint(spkiB64: string, identifyNonce?: string): { 
 export declare function normalizeModelKey(v: unknown): string;
 export declare function parseDeviceInfo(d: unknown): Record<string, unknown> | null;
 export declare function parseReportedCaps(c: unknown): Record<string, { mechanisms: string[]; permission: boolean }>;
-export declare function effectiveCapabilities(x: { device: { caps: unknown; buildFingerprint: unknown }; profileMatched: boolean; evidence?: Record<string, unknown>[] }): Record<string, { state: string; mechanism: string | null; mechanisms: string[]; reason: string }>;
+export declare function effectiveCapabilities(x: { device: { caps: unknown; buildFingerprint: unknown; appVersion?: unknown }; profileMatched: boolean; evidence?: Record<string, unknown>[] }): Record<string, { state: string; mechanism: string | null; mechanisms: string[]; reason: string }>;
 export declare function commandAllowed(command: string, effective: unknown): boolean;
 export declare function capabilityRelevantChange(prev: unknown, next: unknown): boolean;
+export declare const APP_BOUND: readonly string[];
