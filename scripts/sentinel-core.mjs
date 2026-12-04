@@ -27,6 +27,7 @@ export const INVENTORY = [
   { id: "cron-sentinel", kind: "job", script: "run-sentinel.mjs", el: "Corali Sentinel (αυτή η παρακολούθηση)", checks: ["health:sentinel", "watchdog:heartbeat"], critical: true },
   { id: "cron-backup", kind: "job", script: "run-db-backup.mjs", el: "Αντίγραφα ασφαλείας βάσης", checks: ["health:backups", "backups"] },
   { id: "cron-restore-rehearsal", kind: "job", script: "run-restore-rehearsal.mjs", el: "Δοκιμαστική επαναφορά", checks: ["backups"] },
+  { id: "manual-isolated-rehearsal", kind: "manual", script: "run-isolated-restore-rehearsal.mjs", el: "Δοκιμή επαναφοράς σε χωριστή βάση (χειροκίνητη, χωρίς cron· η ενεργή βάση μόνο διαβάζεται)", checks: ["backups"] },
   { id: "cron-balance", kind: "job", script: "run-balance-collection.mjs", el: "Είσπραξη υπολοίπων", checks: ["payments"] },
   { id: "cron-mydata", kind: "job", script: "run-mydata-queue.mjs", el: "myDATA (ΑΑΔΕ)", checks: ["mydata"] },
   { id: "cron-birthday", kind: "job", script: "run-birthday-automation.mjs", el: "Ευχές γενεθλίων", checks: ["messaging", "health:steps"] },
