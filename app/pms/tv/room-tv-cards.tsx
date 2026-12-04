@@ -24,7 +24,7 @@ export type RoomEmbed = {
 };
 
 type Cap = { name: string; state: string; mechanism: string | null; reported?: string[]; reason?: string };
-type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; cleanupTrial?: number | null; allow?: Record<string, boolean>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; cleanupTrial?: number | null; cleanupResult?: number | null; allow?: Record<string, boolean>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null; id?: number; delivered_at?: number | null; result_volume?: number | null; result_muted?: number | null; result_text?: string; by?: string | null };
 
@@ -125,8 +125,9 @@ const TRIAL_DO: Record<string, string> = {
 /** A test is offered only where the server can start it: not verified, reported by the TV with permission (review 2/12/2026). */
 const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); if (!x || x.state === "SUPPORTED_VERIFIED" || x.state === "UNSUPPORTED") return false; return (x.reason ?? "").startsWith("δηλώνεται από την TV") || (d.trials?.[cap] ?? 0) > Date.now(); };
 /** v207 (owner 4/12/2026): the supervised check-out clearing test is offered while the clearing is not verified and the TV reports it. */
-const cleanupTrialable = (d: Device) => { const x = d.caps.find((y) => y.name === "privacy_cleanup"); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reported ?? []).length > 0) || (d.cleanupTrial ?? 0) > Date.now(); };
+const cleanupTrialable = (d: Device) => { const x = d.caps.find((y) => y.name === "privacy_cleanup"); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reported ?? []).length > 0) || (d.cleanupTrial ?? 0) > Date.now() || Boolean(d.cleanupResult); };
 const TRIAL_ERR: Record<string, string> = {
+  NO_TRIAL_RESULT: "Δεν υπάρχει καθαρό αποτέλεσμα δοκιμής για έγκριση (μόνο ο τελευταίος καθαρισμός, χωρίς άλλες εκκρεμότητες, τις τελευταίες 24 ώρες).",
   TEST_ENVIRONMENT_ONLY: "Μόνο στο περιβάλλον δοκιμών (pms-test).", NO_JOB: "Δεν υπάρχει check-out αυτού του δωματίου που περιμένει καθαρισμό («Εκκρεμεί…»). Κάντε πρώτα check-in και check-out.",
   TRIAL_RUNNING: "Τρέχει ήδη δοκιμή καθαρισμού.", FAILED_ON_FIRMWARE: "Έχει καταγραφεί αποτυχία σε αυτό το firmware.", NO_PROFILE: "Άγνωστο μοντέλο TV.",
   TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται σε αυτή την TV / με αυτό τον τρόπο σβησίματος.", NOT_ACTIVE: "Η TV δεν είναι ενεργή.", BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα.", NETWORK: "Δεν στάλθηκε (δίκτυο).",
@@ -191,6 +192,15 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
       void load();
     } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); setStep({ key: "", password: "", code: "" }); }
   }
+  /** …and the approval of its result (the TV's own measured clearing): privacy_cleanup VERIFIED → automatic at every check-out. */
+  async function cleanupApprove(roomId: number) {
+    setWhere((w) => ({ ...w, [roomId]: "trial:privacy_cleanup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
+    try {
+      const r = await (await fetch("/api/pms/tv-profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "confirm_cleanup_trial", roomId, stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
+      setMsg((m) => ({ ...m, [roomId]: r.ok ? "✓ Ο καθαρισμός επιβεβαιώθηκε για αυτό το μοντέλο και firmware: από τώρα γίνεται αυτόματα μετά από κάθε check-out." : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      void load();
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); setStep({ key: "", password: "", code: "" }); }
+  }
   async function trial(roomId: number, action: "start_trial" | "confirm_test", d: Device, capability: string) {
     setWhere((w) => ({ ...w, [roomId]: `trial:${capability}` })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
@@ -229,7 +239,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
             { label: "Ακεραιότητα ρυθμίσεων", cap: null, value: integrity(s, d, online) },
             { label: "Ένταση", cap: "volume_control", value: s.volume_percent === null ? "—" : `${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}` },
             { label: "Factory Menu", cap: d && fm ? "factory_menu" : null, value: !d ? "μόνο από την ενότητα «Ήχος και ρυθμίσεις»" : fm === "mediatek_factory" ? "MediaTek (Xiaomi): Factory Menu και Design Menu — ανοίγει μόνο το μενού, δεν αλλάζει τίποτα" : fm === "realtek_factory" ? "Realtek: Factory Menu — ανοίγει μόνο το μενού, δεν αλλάζει τίποτα" : "η εφαρμογή της TV δεν βρίσκει γνωστό μενού (χρειάζεται Corali TV 1.27)" },
-            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος (επιβεβαιωμένος από την TV) · λογαριασμοί Google επισκέπτη: UNSUPPORTED — αφαιρούνται από το προσωπικό" : "UNSUPPORTED — ο αυτόματος καθαρισμός (privacy_cleanup) δεν έχει επιβεβαιωθεί για αυτό το μοντέλο / firmware: η TV δεν εκτελεί τίποτα, έλεγχος από το προσωπικό· λογαριασμοί Google επισκέπτη: UNSUPPORTED (χωρίς Device Owner)" },
+            { label: "Καθαρισμός check-out", cap: "privacy_cleanup", value: d && d.caps.find((c) => c.name === "privacy_cleanup")?.state === "SUPPORTED_VERIFIED" ? "αυτόματος μετά από κάθε check-out (επιβεβαιωμένος σε αυτή την TV) · λογαριασμοί Google επισκέπτη: αφαιρούνται αυτόματα όπου είναι ανοιχτός ο διακόπτης του δωματίου" : "UNSUPPORTED — ο αυτόματος καθαρισμός (privacy_cleanup) δεν έχει επιβεβαιωθεί για αυτό το μοντέλο / firmware: η TV δεν εκτελεί τίποτα, έλεγχος από το προσωπικό· λογαριασμοί Google επισκέπτη: UNSUPPORTED (χωρίς Device Owner)" },
           ];
           const c = commands[s.room_id];
           const relock = relocks[s.room_id];
@@ -349,19 +359,25 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     })}
                     {cleanupTrialable(d) && (() => {
                       const running = (d.cleanupTrial ?? 0) > now;
+                      const result = !running && Boolean(d.cleanupResult);
                       const key = `${s.room_id}:privacy_cleanup`;
                       return (
                         <div className="rtvTrial">
                           <span className="rtvLabel">Καθαρισμός check-out</span>
-                          <span className="rtvValue">{running ? <><span className="rtvPill test">ΣΕ ΔΟΚΙΜΗ έως {at(d.cleanupTrial ?? 0)}</span> <small>η TV τρέχει τον καθαρισμό του τελευταίου check-out· δείτε το αποτέλεσμα στο «Καθαρισμός στο check-out»</small></> : <><span className="rtvPill warn">UNKNOWN</span> <small>μόνο pms-test · άδειο δωμάτιο · μετά από check-out</small></>}</span>
+                          <span className="rtvValue">{running ? <><span className="rtvPill test">ΣΕ ΔΟΚΙΜΗ έως {at(d.cleanupTrial ?? 0)}</span> <small>η TV τρέχει τον καθαρισμό του τελευταίου check-out· δείτε το αποτέλεσμα στο «Καθαρισμός στο check-out»</small></>
+                            : result ? <><span className="rtvPill test">ΑΠΟΤΕΛΕΣΜΑ ΔΟΚΙΜΗΣ</span> <small>η TV καθάρισε χωρίς λάθη — ελέγξτε την TV (μόνο ο λογαριασμός του ξενοδοχείου, internet) και εγκρίνετε: από εκεί και πέρα ο καθαρισμός γίνεται αυτόματα σε κάθε check-out</small></>
+                            : <><span className="rtvPill warn">UNKNOWN</span> <small>μόνο pms-test · άδειο δωμάτιο · μετά από check-out</small></>}</span>
                           {running ? null : step.key === key
                             ? <span className="rtvStep">
                                 <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />
                                 <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />
-                                <button type="button" className="rtvBtn primary" disabled={busy || !step.password} onClick={() => void cleanupTrial(s.room_id)}>Έναρξη</button>
+                                <button type="button" className="rtvBtn primary" disabled={busy || !step.password} onClick={() => void (result ? cleanupApprove(s.room_id) : cleanupTrial(s.room_id))}>{result ? "Έγκριση" : "Έναρξη"}</button>
                                 <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
                               </span>
-                            : <button type="button" className="rtvBtn" disabled={busy || !online} onClick={() => setStep({ key, password: "", code: "" })}>▶ Δοκιμή καθαρισμού 30′</button>}
+                            : <span className="rtvStep">
+                                {result && <button type="button" className="rtvBtn primary" disabled={busy} onClick={() => setStep({ key, password: "", code: "" })}>✓ Έγκριση αποτελέσματος</button>}
+                                {!result && <button type="button" className="rtvBtn" disabled={busy || !online} onClick={() => setStep({ key, password: "", code: "" })}>▶ Δοκιμή καθαρισμού 30′</button>}
+                              </span>}
                           {where[s.room_id] === "trial:privacy_cleanup" && msg[s.room_id] ? <div className={`rtvInline ${msg[s.room_id].startsWith("✗") ? "bad" : "ok"}`} role="status" style={{ gridColumn: "1 / -1" }}>{msg[s.room_id]}</div> : null}
                         </div>
                       );

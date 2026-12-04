@@ -690,6 +690,67 @@ export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   if (!(await testEnvironmentAt(c, owner))) return null;
   return { jobId, until: Number(x.until), mechanism: String(x.mechanism) };
 }
+/**
+ * The result of this TV's supervised cleanup trial, waiting for the central administrator's approval: the room's LATEST
+ * clearing, run under a trial of THIS device (same firmware / screen / binding), finished in the last 24 h, not settled by
+ * staff, and clean in every respect but «it was a trial» (adb PASS, nothing else pending). Else null.
+ */
+export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
+  if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return null;
+  const j = (await c.query(`SELECT j.* FROM tv_privacy_jobs j JOIN tv_screens s ON s.owner_id=j.owner_id AND s.room_id=j.room_id AND s.id=$2
+     WHERE j.owner_id=$1 AND j.executor='tv_agent' ORDER BY j.id DESC LIMIT 1`, [owner, d.tv_screen_id])).rows[0];
+  if (!j || Number(j.tv_screen_id) !== Number(d.tv_screen_id) || j.status !== "NEEDS_STAFF" || String(j.error_code) !== "CLEANUP_TRIAL_RESULT" || j.staff_checked_at_ms !== null) return null;
+  if (!(Number(j.finished_at_ms) > now - 24 * 3_600_000)) return null;
+  const ch = typeof j.checks === "string" ? safeJsonParse(j.checks) : (j.checks ?? {});
+  const pending = Array.isArray(ch.pending) ? ch.pending.map(String) : [];
+  if (ch.adb !== "PASS" || pending.length !== 1 || pending[0] !== "CLEANUP_TRIAL_RESULT") return null;
+  // (READY would have needed these too — checked again here, explicitly: hotel account kept, internet, settings locked)
+  const pr = ch.protected && typeof ch.protected === "object" ? ch.protected : {};
+  if (pr.hotelAccount !== "PRESENT" || pr.internet !== "VALIDATED" || pr.lockState !== "LOCKED") return null;
+  // the run was handed out under a trial of this device for this job — same firmware / screen / binding as now
+  const ev = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 AND at<=$4 ORDER BY at DESC, id DESC`, [owner, d.device_id, CLEANUP_TRIAL_EVENT, Number(j.finished_at_ms)])).rows
+    .map((r) => ({ x: safeJsonParse(r.detail_json), at: Number(r.at) })).find((r) => Number(r.x.jobId) === Number(j.id));
+  if (!ev || String(ev.x.firmware) !== String(d.build_fingerprint) || Number(ev.x.screenId) !== Number(d.tv_screen_id) || Number(ev.x.binding) !== Number(d.binding_version)) return null;
+  if ((await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_changed' AND at>=$3 LIMIT 1`, [owner, d.device_id, ev.at])).rowCount) return null;
+  return { jobId: Number(j.id), finishedAt: Number(j.finished_at_ms), mechanism: String(ev.x.mechanism), checks: ch };
+}
+/**
+ * The central administrator (fresh password + 2FA) approves the supervised trial's result: a PASS MEASURED by the TV
+ * (its own check-out evidence), recorded and approved for this model + firmware + mechanism → privacy_cleanup VERIFIED, and
+ * from then on every check-out of a TV of this model / firmware clears automatically. The trial's job is marked checked
+ * by the administrator (they reviewed it). A partial / failed / non-trial run can never be approved here.
+ */
+export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, testEnvironment = false, now = Date.now() }) {
+  if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
+  if (testEnvironment !== true || !(await testEnvironmentAt(c, owner))) return fail("TEST_ENVIRONMENT_ONLY");
+  const s = (await c.query(`SELECT * FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 FOR UPDATE`, [owner, roomId])).rows[0];
+  if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NOT_ACTIVE");
+  const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length), true);
+  if (!d || d.status !== "ACTIVE" || Number(d.tv_screen_id) !== Number(s.id)) return fail("NOT_ACTIVE");
+  if (Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
+  if ((await deviceCapabilities(c, owner, d)).privacy_cleanup.state === "SUPPORTED_VERIFIED") return fail("ALREADY_VERIFIED");
+  const p = await profileFor(c, owner, d);
+  if (!p) return fail("NO_PROFILE");
+  const r = await cleanupTrialResult(c, owner, d, now);
+  if (!r) return fail("NO_TRIAL_RESULT");
+  const mechanism = await testedMechanism(c, owner, d, "privacy_cleanup");
+  if (!mechanism || mechanism !== r.mechanism) return fail("NOT_REPORTED");
+  const last = (await c.query(`SELECT result FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2 AND capability='privacy_cleanup' AND build_fingerprint=$3 ORDER BY at DESC, id DESC LIMIT 1`, [owner, p.id, String(d.build_fingerprint)])).rows[0];
+  if (last && last.result !== "PASS") return fail("FAILED_ON_FIRMWARE");
+  const ch = r.checks, prot = ch.protected && typeof ch.protected === "object" ? ch.protected : {};
+  const proof = {
+    kind: "cleanup_trial", jobId: r.jobId, room: String((await c.query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [owner, roomId])).rows[0]?.code ?? ""), finishedAt: r.finishedAt,
+    accountRemoval: ch.accountRemoval ?? null, accountsRemoved: num(ch.accountsRemoved), guestAccounts: num(ch.accounts), guestProfiles: num(ch.profiles),
+    hotelAccount: prot.hotelAccount ?? null, ambient: prot.ambient ?? null, internet: prot.internet ?? null, lockState: prot.lockState ?? null, network: prot.network ?? null, cache: ch.cache ?? null, commands: [],
+  };
+  const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability: "privacy_cleanup", mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test",
+    evidence: { deviceId: d.device_id, appVersion: d.app_version, proof }, deviceId: d.device_id, by: String(by), now, measured: true });
+  if (!rec.ok) return rec;
+  const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, note: `supervised cleanup trial, job ${r.jobId}`, now });
+  if (!ap.ok) return ap;
+  await c.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.jobId, now, String(by)]);
+  return ok({ id: rec.id, jobId: r.jobId, mechanism, approved: true, mode: "owner_verified" });
+}
 /** For the TV routes: may this device clear now, and (under a supervised trial) which ONE job only. */
 export async function cleanupAllowance(c, owner, deviceId) {
   const d = await deviceRow(c, owner, deviceId);

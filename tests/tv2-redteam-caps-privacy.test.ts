@@ -748,3 +748,54 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   await db.query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at) VALUES($1,$2,'device.firmware_changed','{}',$3)`, [o, tv.deviceId, t1 + 20]);
   assert.equal(await tv2.activeCleanupTrial(db.c, o, await dev(), t1 + 30), null, "firmware changed");
 });
+
+test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), only the room's clean trial result → privacy_cleanup VERIFIED; then every check-out clears automatically", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  await horizonProfile(db);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const id = await tv2Identity((await session(db, tv)).session, r.screen);
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  const approve = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true, ...x })) as Promise<Any>;
+  const withNet = (x: Any) => ({ ...x, protected: { ...x.protected, internet: "VALIDATED" } });
+  const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  const state = async () => (await tv2.deviceCapabilities(db.c, o, await dev())).privacy_cleanup.state;
+  const job = await checkout(db, r, "T1");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null);
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT", "no trial ran");
+  assert.equal(((await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true }))) as Any).ok, true);
+  const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
+  // a partial run (something else pending) is never approvable
+  const rep = await privacy.agentPrivacyReport(o, r.id, withNet(goodReport(job, task.leaseToken, id)), id);
+  assert.equal(rep.status, "NEEDS_STAFF");
+  assert.ok(await tv2.cleanupTrialResult(db.c, o, await dev()));
+  // who / where
+  assert.equal((await approve({ role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await approve({ ownerVerified: false })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await approve({ testEnvironment: false })).error, "TEST_ENVIRONMENT_ONLY");
+  // another pending item on the job → not approvable
+  const saved = (await db.query(`SELECT checks FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].checks;
+  await db.query(`UPDATE tv_privacy_jobs SET checks=jsonb_set(checks,'{pending}','["CLEANUP_TRIAL_RESULT","ACCOUNT_OTHER_TYPE"]'::jsonb) WHERE id=$1`, [job]);
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify(saved)]);
+  // a staff-settled result is not approvable either
+  await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=1 WHERE id=$1`, [job]);
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL WHERE id=$1`, [job]);
+  assert.notEqual(await state(), "SUPPORTED_VERIFIED");
+  const ok = await approve();
+  assert.deepEqual([ok.ok, ok.approved, ok.mode, ok.jobId], [true, true, "owner_verified", job], JSON.stringify(ok));
+  assert.equal(await state(), "SUPPORTED_VERIFIED");
+  const ev = (await db.query(`SELECT evidence_json,result,method,approved_at FROM tv_capability_evidence WHERE id=$1`, [ok.id])).rows[0];
+  assert.equal(JSON.parse(String(ev.evidence_json)).measuredProof, true);
+  assert.equal(JSON.parse(String(ev.evidence_json)).proof.kind, "cleanup_trial");
+  assert.ok(Number((await db.query(`SELECT staff_checked_at_ms FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].staff_checked_at_ms) > 0, "the reviewed trial job is settled");
+  assert.equal((await approve()).error, "ALREADY_VERIFIED");
+  // from now on: the next check-out clears automatically (no trial), and its clean run is READY
+  const job2 = await checkout(db, r, "T2");
+  const t2 = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.equal(t2?.id, job2, "automatic after check-out");
+  assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job2, leaseToken: t2.leaseToken }, id)).allowed, true);
+  assert.equal((await privacy.agentPrivacyReport(o, r.id, withNet(goodReport(job2, t2.leaseToken, id)), id)).status, "READY");
+});
