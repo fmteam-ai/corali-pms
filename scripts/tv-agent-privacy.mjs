@@ -11,6 +11,7 @@ import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APP
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
 import { classifyForCheckout, identityCount, identityPepper, isGuest, MAX_IDENTS, learnBaselineIdentities, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
+import { componentKey, COMPONENT_REPORT_MIN_VERSION, parseReportedCaps } from "./tv2-core.mjs";
 
 /** v207 review: the longest an account step may keep a claimed job's lease alive (counted from the claim). */
 export const ACCOUNT_RUN_MAX_MS = 60 * 60_000;
@@ -179,13 +180,20 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
     // admin turning it off during the run is obeyed), and how long the departed guest's stay lasted: a profile counts
     // as the guest's only if Android created it within the stay (-1: unknown → no profile is removed).
     const x = (await client.query(
-      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,COALESCE(d.privacy_remove_accounts,0) AS ra,b.checked_in_at,b.checked_out_at FROM tv_screens s
+      `SELECT COALESCE(d.privacy_remove_profiles,0) AS rp,COALESCE(d.privacy_remove_accounts,0) AS ra,d.app_version AS av,d.caps_json AS caps,b.checked_in_at,b.checked_out_at FROM tv_screens s
          LEFT JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND d.status='ACTIVE' AND s.install_id='tv2:'||d.device_id
          LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=$3
         WHERE s.owner_id=$1 AND s.id=$2`,
       [owner, j.tv_screen_id, j.booking_id],
     )).rows[0];
     const ra = Number(x?.ra ?? 0) === 1;
+    // final quality gate (review 2): from 1.29 every account step names the account-cleanup APK installed NOW; it must be
+    // the one the TV last reported (the certified scope is judged on that report) — a replaced APK stops the run here
+    if ((accountStep || data?.step === "accounts") && Number(x?.av) >= COMPONENT_REPORT_MIN_VERSION) {
+      const now0 = componentKey(data?.component);
+      let rep; try { rep = parseReportedCaps(JSON.parse(String(x?.caps || "{}"))).privacy_cleanup?.component; } catch { rep = undefined; }
+      if (now0 === undefined || rep === undefined || now0 !== rep) { await client.query("COMMIT"); return { allowed: false, error: "COMPONENT_CHANGED", removeAccounts: ra }; }
+    }
     // review: a destructive account step with the switch OFF is refused here too (not only by the TV reading removeAccounts)
     if (accountStep && !ra) { await client.query("COMMIT"); return { allowed: false, error: "ACCOUNTS_DISABLED", removeAccounts: false }; }
     // certification review: more protected identities than the TV is sent → the identity override is incomplete → no account step

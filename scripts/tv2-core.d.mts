@@ -41,3 +41,4 @@ export declare function capabilityRelevantChange(prev: unknown, next: unknown): 
 export declare const APP_BOUND: readonly string[];
 export declare function componentKey(x: unknown): string | undefined;
 export declare function scopeDiff(e: Record<string, unknown>, device: Record<string, unknown> | undefined, reportedCap: Record<string, unknown> | undefined): "" | "APP" | "COMPONENT" | "ENV";
+export declare const COMPONENT_REPORT_MIN_VERSION: number;

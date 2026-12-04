@@ -9,7 +9,7 @@
 #   T2 an interrupted stream (half the bytes, then EOF)                     [nothing installed, version unchanged]
 #   T3 another certificate                                                  [INSTALL_FAILED_UPDATE_INCOMPATIBLE]
 #   T4 a corrupt APK                                                        [INSTALL_PARSE_FAILED_*]
-#   P  the SHIPPED AppUpdater.precheck on Android 11 (probe, test APKs as assets) [v30 ok · other key → APK_CERT_MISMATCH
+#   P  the SHIPPED AppUpdater.precheck on Android 11 (probe, test APKs as assets) [v31 ok · other key → APK_CERT_MISMATCH
 #      · corrupt → APK_UNREADABLE · same version → APK_NOT_NEWER · certificates readable]
 #   T5 the stream after those failures (recovery)                           [installed: 30 → 31; the app comes back BY
 #                                                                            ITSELF (package-replaced), checked before any start]

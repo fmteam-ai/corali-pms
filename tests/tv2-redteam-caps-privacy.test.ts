@@ -848,6 +848,11 @@ test("RT-CT3 final quality gate: a 1.29 trial records the account-cleanup APK (v
   await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...base, accountsRemoved: 1, accountEvidence: [] })]);
   assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null, "1.29+: an account removal without the selection evidence is not approvable");
   assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  // review 4: the evidence must be consistent — «target was active» without the switch made / without the target released
+  for (const bad of ["#1:pack=p;t0.sw=0;act=target;h.sw=1", "#1:pack=p;t0.sw=0;act=target;h.sw=1;switched=1;t1.sw=0", "#1:pack=p;t0.sw=0;act=other"]) {
+    await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...base, accountsRemoved: 1, accountEvidence: [bad] })]);
+    assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null, bad);
+  }
   const evid = "#1:pack=xiaomi-river-34-4.7.URTMIXM-el;t0.sw=0;act=target;h.sw=1;switched=1;t1.sw=1";
   await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...base, accountsRemoved: 1, accountEvidence: [evid] })]);
   // the APK changed after the trial started → not approvable

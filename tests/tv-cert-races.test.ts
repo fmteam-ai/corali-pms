@@ -110,3 +110,21 @@ test("G2-R6. certification review: the staff route never writes the protected ad
   // a full list is told as such (not «invalid address»)
   assert.match(route, /identityCount\(db\(\), u\.ownerId\)\) >= MAX_IDENTS\) return Response\.json\(\{ ok: false, error: "IDENTITIES_FULL" \}/);
 });
+
+test("G2-R7. final quality gate (review 2): from 1.29 every account step names the account-cleanup APK installed now — another, unreadable or unnamed APK than the last report stops the step", async () => {
+  const s = await setup();
+  const SHA = "702b16c5af94389cf6ab1aaf4fbe5ed96760e81fe35ef550c624d54961dfd27c";
+  await s.query(`UPDATE tv_devices SET app_version=30,caps_json=$1`, [JSON.stringify({ privacy_cleanup: { mechanisms: ["self_adb"], permission: true, component: `v2:${SHA}` } })]);
+  const t1 = await s.claim(s.now);
+  for (const [component, why] of [[{ versionCode: 2, sha256: "e".repeat(64) }, "another SHA-256"], [{ versionCode: 3, sha256: SHA }, "another version"], ["unreadable", "unreadable"], ["none", "removed"], [undefined, "not named"]] as const) {
+    for (const step of [{ step: "accounts", seen: [T] }, { step: "account-first", target: T, run: RUN_A }]) {
+      const a = await s.auth(t1, { ...step, ...(component === undefined ? {} : { component }) }, s.now + 1000);
+      assert.deepEqual([a.allowed, a.error], [false, "COMPONENT_CHANGED"], `${why} · ${step.step}`);
+    }
+  }
+  const ok = await s.auth(t1, { step: "account-first", target: T, run: RUN_A, component: { versionCode: 2, sha256: SHA } }, s.now + 2000);
+  assert.equal(ok.allowed, true, "the reported APK, still installed");
+  // a pre-1.29 TV (the certified 1.28 on the Xiaomi 113) names none and is not asked to
+  await s.query(`UPDATE tv_devices SET app_version=29,caps_json='{}'`);
+  assert.equal((await s.auth(t1, { step: "account-confirm", target: T, run: RUN_A }, s.now + 3000)).allowed, true);
+});

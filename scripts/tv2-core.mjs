@@ -187,7 +187,11 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
       return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by
         && (String(latest.approved_by) !== String(latest.by_user) || latest.approval_mode === "owner_verified")
         && r && r.mechanisms.includes(m) && r.permission === true
-        && (!APP_BOUND.includes(name) || scopeDiff(latest, device, r) === "");
+        // final quality gate (review 3): the latest record decides PASS / revoked; a scope-bound capability is then
+        // verified by ANY approved TV-measured PASS since the last non-PASS on this firmware whose scope this TV is in
+        // (a new trial for 1.29 does not de-certify the 1.28 TVs of the 4/12 trial)
+        && (!APP_BOUND.includes(name) || forThis.slice(0, forThis.findIndex((e) => e.result !== "PASS") >>> 0)
+          .some((e) => e.approved_at && e.approved_by && (String(e.approved_by) !== String(e.by_user) || e.approval_mode === "owner_verified") && scopeDiff(e, device, r) === ""));
     });
     const verifiedMechanism = verifiedMechanisms[0] ?? null;
     let state, reason;
@@ -238,12 +242,18 @@ function sameApp(e, appVersion) {
  * Evidence approved before 1.29 records no component: it covers only a device that reports none either (an app older
  * than 1.29, which cannot report it — the documented legacy limitation of the 4/12 certification).
  */
+export const COMPONENT_REPORT_MIN_VERSION = 30;
 export function scopeDiff(e, device, reportedCap) {
   if (!sameApp(e, device?.appVersion)) return "APP";
   const x = safeJson(e.evidence_json);
-  if ((typeof x.component === "string" ? x.component : undefined) !== reportedCap?.component) return "COMPONENT";
-  // the trial runs only on a TEST database: a record without an environment is a test one
-  if ((x.environment === "production" ? "production" : "test") !== (device?.environment === "production" ? "production" : "test")) return "ENV";
+  const certified = typeof x.component === "string" ? componentKey(x.component) : undefined;
+  // review 1: from 1.29 the APK MUST be identified (a hash or «none») on both sides — unreadable / malformed / missing
+  // never matches (fail closed); only a pre-1.29 app (which cannot report it) is matched as «not reported»
+  if (Number(device?.appVersion) >= COMPONENT_REPORT_MIN_VERSION && (certified === undefined || reportedCap?.component === undefined)) return "COMPONENT";
+  if (certified !== reportedCap?.component) return "COMPONENT";
+  // the trial runs only on a TEST database: a record without an environment is a test one; review 5: a device whose
+  // environment is not stated is production (never matches a test certification)
+  if ((x.environment === "production" ? "production" : "test") !== (device?.environment === "test" ? "test" : "production")) return "ENV";
   return "";
 }
 const SCOPE_TEXT = Object.freeze({ APP: "άλλη έκδοση Corali TV", COMPONENT: "άλλο πρόσθετο λογαριασμών (έκδοση / SHA-256)", ENV: "άλλο περιβάλλον PMS" });

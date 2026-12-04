@@ -66,3 +66,26 @@ test("Q6. another APK (or none) reported is a relevant change: pending clearing 
   assert.equal(capabilityRelevantChange({ ...p, caps: caps({ versionCode: 1, sha256: SHA }) }, { ...p, caps: caps({ versionCode: 1, sha256: SHA }) }), false);
   assert.equal(capabilityRelevantChange({ ...p, caps: caps() }, { ...p, caps: caps() }), false, "the legacy TV: nothing changes");
 });
+
+test("Q7. review 1: from 1.29 an unidentified APK (unreadable, malformed, missing) never matches — not even a record that names none", () => {
+  const nul = row({ appVersion: 30, measuredProof: true, proof: { kind: "cleanup_trial" }, component: null, environment: "test" });
+  const named = row({ appVersion: 30, measuredProof: true, proof: { kind: "cleanup_trial" }, component: `v1:${SHA}`, environment: "test" });
+  for (const ev of [nul, named]) for (const c of ["unreadable", { versionCode: 1, sha256: "A".repeat(64) }, undefined]) {
+    assert.notEqual(state([ev], { caps: caps(c), appVersion: 30, environment: "test" }).state, "SUPPORTED_VERIFIED", JSON.stringify(c));
+  }
+});
+
+test("Q8. review 3: a newer certification on the same firmware (1.29 + APK) does not de-certify the 1.28 TVs of the 4/12 trial; a later FAIL revokes both", () => {
+  const newer = { ...row({ appVersion: 30, measuredProof: true, proof: { kind: "cleanup_trial" }, component: `v1:${SHA}`, environment: "test" }), at: 5, id: 2 };
+  assert.equal(state([LEGACY, newer], { caps: caps(), appVersion: 29, environment: "test" }).state, "SUPPORTED_VERIFIED", "the legacy 1.28 TV");
+  assert.equal(state([LEGACY, newer], { caps: caps({ versionCode: 1, sha256: SHA }), appVersion: 30, environment: "test" }).state, "SUPPORTED_VERIFIED", "the 1.29 TV");
+  const fail = { ...row({}), result: "FAIL", at: 9, id: 3 };
+  for (const d of [{ caps: caps(), appVersion: 29, environment: "test" }, { caps: caps({ versionCode: 1, sha256: SHA }), appVersion: 30, environment: "test" }]) assert.notEqual(state([LEGACY, newer, fail], d).state, "SUPPORTED_VERIFIED");
+  // an older PASS before a FAIL does not come back after a newer PASS of another scope
+  const newer2 = { ...newer, at: 12, id: 4 };
+  assert.notEqual(state([LEGACY, fail, newer2], { caps: caps(), appVersion: 29, environment: "test" }).state, "SUPPORTED_VERIFIED", "the FAIL cut the legacy record off");
+});
+
+test("Q9. review 5: a device whose environment is not stated is production — never inside a test certification", () => {
+  assert.equal(scopeDiff(LEGACY, { appVersion: 29 }, parseReportedCaps(caps()).privacy_cleanup), "ENV");
+});

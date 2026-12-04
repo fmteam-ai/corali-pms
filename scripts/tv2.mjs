@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import {
   CHALLENGE_TTL_MS, IDENTIFY_MS, MAX_PENDING_TOTAL, PENDING_TTL_MS, PURPOSES, SESSION_MS, WINDOW_DEFAULT_MINUTES, WINDOW_MAX_DEVICES, WINDOW_MAX_MINUTES,
   capabilityRelevantChange, commandAllowed, deviceIdOf, effectiveCapabilities, newNonce, newSession, nonceHash, normalizeDeviceId, normalizeModelKey,
-  normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES,
+  normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES, COMPONENT_REPORT_MIN_VERSION,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
 import { APP_UPDATE_ACK_MS, menuLockState } from "./tv-command-core.mjs";
@@ -659,6 +659,8 @@ export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", 
   if (last && last.result !== "PASS") return fail("FAILED_ON_FIRMWARE");
   const mechanism = await testedMechanism(c, owner, d, "privacy_cleanup");
   if (!mechanism) return fail("NOT_REPORTED");
+  // final quality gate (review 1): from 1.29 the account-cleanup APK must be identified (hash or «none») to be trialled
+  if (Number(d.app_version) >= COMPONENT_REPORT_MIN_VERSION && reportedComponent(d) === undefined) return fail("COMPONENT_NOT_REPORTED");
   if ((await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [owner, roomId])).rowCount) return fail("ROOM_OCCUPIED");
   if (await activeCleanupTrial(c, owner, d, now)) return fail("TRIAL_RUNNING");
   // the room's LATEST clearing, stopped only because the capability is not verified, not settled by staff
@@ -721,7 +723,9 @@ export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
   if ((ev.x.component ?? null) !== (reportedComponent(d) ?? null)) return null;
   // final quality gate (item 3): from Corali TV 1.29 on, a trial that removed a Google TV account must carry the
   // component's name-free evidence of the account-selection state seen BEFORE any switch (act=target|other)
-  if (Number(d.app_version) >= ACTIVE_EVIDENCE_MIN_VERSION && num(ch.accountsRemoved) > 0 && !activeStates(ch).length) return null;
+  // (review 4: one CONSISTENT entry per removed account — act=other, or act=target with the switch made and the target no
+  //  longer active afterwards)
+  if (Number(d.app_version) >= ACTIVE_EVIDENCE_MIN_VERSION && activeStates(ch).length < num(ch.accountsRemoved)) return null;
   if ((await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_changed' AND at>=$3 LIMIT 1`, [owner, d.device_id, ev.at])).rowCount) return null;
   return { jobId: Number(j.id), finishedAt: Number(j.finished_at_ms), mechanism: String(ev.x.mechanism), checks: ch };
 }
@@ -768,7 +772,13 @@ export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin"
 function reportedComponent(d) { return parseReportedCaps(safeJsonParse(d?.caps_json || "{}")).privacy_cleanup?.component; }
 /** Corali TV versionCode from which the component's account-selection evidence is required (1.29). */
 export const ACTIVE_EVIDENCE_MIN_VERSION = 30;
-const activeStates = (ch) => (Array.isArray(ch.accountEvidence) ? ch.accountEvidence : []).map((e) => (/(?:^|;|:)act=(target|other)(?:;|$)/.exec(String(e)) ?? [])[1]).filter(Boolean);
+const evKey = (e, k) => (new RegExp(`(?:^|;|:)${k.replace(".", "\\.")}=([A-Za-z0-9_.-]{1,80})(?:;|$)`).exec(String(e)) ?? [])[1];
+const activeStates = (ch) => (Array.isArray(ch.accountEvidence) ? ch.accountEvidence : []).map((e) => {
+  const act = evKey(e, "act");
+  if (act === "other" && evKey(e, "t0.sw") === "1") return "other";
+  if (act === "target" && evKey(e, "t0.sw") === "0" && evKey(e, "h.sw") === "1" && evKey(e, "switched") === "1" && evKey(e, "t1.sw") === "1") return "target";
+  return null;
+}).filter(Boolean);
 const packsOf = (ch) => [...new Set((Array.isArray(ch.accountEvidence) ? ch.accountEvidence : []).map((e) => (/(?:^|;|:)pack=([A-Za-z0-9_.:-]{1,80})(?:;|$)/.exec(String(e)) ?? [])[1]).filter(Boolean))];
 /** For the TV routes: may this device clear now, and (under a supervised trial) which ONE job only. */
 export async function cleanupAllowance(c, owner, deviceId) {

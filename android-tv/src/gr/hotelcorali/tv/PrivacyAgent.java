@@ -215,7 +215,7 @@ final class PrivacyAgent {
                         AccountCleanup.Run live = asking != null ? asking : AccountCleanup.current;
                         if (asking != null && asking != AccountCleanup.current) return null; // an older run's late call: never sent
                         // v207 final: «account-first» names the account (its registry tag): the PMS checks it is classified GUEST
-                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); q.put("target", tag(live.target)); } // first AND confirm (review: bound to the run)
+                        if (step.startsWith("account-")) { if (live == null) return null; q.put("run", live.runId()); q.put("target", tag(live.target)); q.put("component", Tv2Client.componentInfo(ctx)); } // first AND confirm (review: bound to the run); 1.29: + the APK installed now
                         JSONObject a = send(ctx, q, "authorize");
                         return a == null ? null : new AccountCleanup.Auth(a.optBoolean("allowed"), a.optBoolean("removeAccounts", false), a.optString("error", ""));
                     } catch (Exception e) { return null; }
@@ -223,7 +223,8 @@ final class PrivacyAgent {
                 @Override public AccountCleanup.Auth authorizeAccounts(List<String> seenTags) {
                     try {
                         JSONObject q = new JSONObject().put("op", "authorize").put("jobId", jid).put("leaseToken", lse).put("installId", iidF).put("bindingVersion", bindF)
-                                .put("step", "accounts").put("seen", new JSONArray(seenTags)).put("protectedTags", new JSONArray(protectedTags));
+                                .put("step", "accounts").put("seen", new JSONArray(seenTags)).put("protectedTags", new JSONArray(protectedTags))
+                                .put("component", Tv2Client.componentInfo(ctx)); // 1.29: the account-cleanup APK installed now (the PMS compares)
                         JSONObject a = send(ctx, q, "authorize");
                         if (a == null) return null;
                         JSONArray g = a.optJSONArray("guestAccounts"), h = a.optJSONArray("hotelAccounts");
