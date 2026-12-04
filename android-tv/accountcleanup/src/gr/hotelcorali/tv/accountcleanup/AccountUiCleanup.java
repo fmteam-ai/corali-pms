@@ -94,7 +94,22 @@ public class AccountUiCleanup extends Instrumentation {
         return ok;
     }
 
-    private void report(String result) { if (nonce.isEmpty()) return; Bundle b = new Bundle(); b.putString("result", result); call("report", b); }
+    private void report(String result) { if (nonce.isEmpty()) return; Bundle b = new Bundle(); b.putString("result", result); b.putString("evidence", evidence()); call("report", b); }
+
+    /**
+     * Quality gate (item 3): verifiable, name-free evidence of what the run saw — the selector pack, and on Google TV the
+     * account-selection state BEFORE anything is switched: whether the target's own pane offered «Switch account» (offered =
+     * the target is NOT the active account), whether the protected account's pane offered it, and again after the switch.
+     * Only fixed keys and small numbers: no account name, e-mail, hash or display name ever goes into it.
+     */
+    private final java.util.LinkedHashMap<String, String> ev = new java.util.LinkedHashMap<String, String>();
+    private void ev(String k, Object v) { if (ev.size() < 16) ev.put(k, String.valueOf(v)); }
+    String evidence() {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, String> e : ev.entrySet()) { if (b.length() > 0) b.append(';'); b.append(e.getKey()).append('=').append(e.getValue()); }
+        String r = b.toString().replaceAll("[^A-Za-z0-9_.=;:-]", "");
+        return r.length() > 180 ? r.substring(0, 180) : r;
+    }
 
     private boolean late() { return SystemClock.elapsedRealtime() > deadline; }
 
@@ -134,6 +149,7 @@ public class AccountUiCleanup extends Instrumentation {
         try { pm.getPackageInfo(Selectors.LAUNCHER, 0); launcherx = true; } catch (PackageManager.NameNotFoundException e) { launcherx = false; }
         pack = Selectors.select(Build.FINGERPRINT, Build.VERSION.SDK_INT, lang, twoPanel, launcherx);
         say("firmware sdk " + Build.VERSION.SDK_INT + " lang " + lang + " twoPanel " + twoPanel + " launcherx " + launcherx + " → pack " + (pack == null ? "none" : pack.id));
+        ev("pack", pack == null ? "none" : pack.id);
         if (pack == null) return "ABORT UNSUPPORTED_UI no selector pack for this firmware / language";
 
         if (!shell("am get-current-user").trim().equals("0")) return "ABORT FOREGROUND_USER_NOT_0";
@@ -297,6 +313,11 @@ public class AccountUiCleanup extends Instrumentation {
             waitChange(sig, 3000); SystemClock.sleep(600);
         }
         if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
+        // the target pane's switch row: absent = the target is the ACTIVE account (pass 0 before, pass 1 after a switch)
+        if (pack.gSwitch.length > 0) {
+            ev(switched ? "t1.sw" : "t0.sw", sawSwitch ? 1 : 0);
+            if (!switched) ev("act", sawSwitch ? "other" : "target");
+        }
         // the ACTIVE account: its remove row opens no dialog (Home instead) → never pressed. Instead the TV first makes
         // the hotel's (protected) account the active one — its own pane's «Switch account» row — then starts over;
         // still active after that → refused, nothing removed (Xiaomi 113 trial 3, 2026-12-04).
@@ -357,6 +378,7 @@ public class AccountUiCleanup extends Instrumentation {
         SystemClock.sleep(1500);
         dump("g-switch-pane");
         String chk = switchRow(hotel, display, target, before);
+        ev("h.sw", swNode == null ? 0 : 1);
         if (chk != null) return chk;
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         if (late()) return "ABORT DEADLINE";
@@ -367,6 +389,7 @@ public class AccountUiCleanup extends Instrumentation {
         if (chk != null) return chk + " (late)";
         if (late()) return "ABORT DEADLINE";
         if (!activate(swNode, false)) return "ABORT CLICK_FAILED switch";
+        ev("switched", 1);
         // settle: no further press, whatever is shown; a whole-device wording anywhere is recorded and stops the run
         long until = SystemClock.uptimeMillis() + 15000; String sig = signature();
         while (SystemClock.uptimeMillis() < until) { SystemClock.sleep(1000); String s2 = signature(); if (s2.equals(sig)) break; sig = s2; }

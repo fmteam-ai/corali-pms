@@ -258,6 +258,7 @@ final class PrivacyAgent {
         report.put("accountUi", android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked()) ? "REVOKED" : "AVAILABLE");
         if (!ar.error.isEmpty()) report.put("accountError", ar.error.length() > 160 ? ar.error.substring(0, 160) : ar.error);
         report.put("accountSteps", new JSONArray(ar.steps));
+        if (!ar.evidence.isEmpty()) report.put("accountEvidence", new JSONArray(ar.evidence));
         // 2. Guest profiles (Android users not in the baseline). 1.28: REMOVED only when the PMS's task says so (the
         //    room's «remove guest profiles» switch, off by default) and only the ones classified as the guest's
         //    (ProfileCleaner) — then counted again from a fresh list. Otherwise counted only (as 1.21–1.27).

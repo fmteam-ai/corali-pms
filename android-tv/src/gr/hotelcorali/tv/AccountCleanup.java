@@ -75,6 +75,7 @@ final class AccountCleanup {
     static final class Run {
         final String nonce, target; final List<String> protect; final long deadlineElapsed;
         volatile boolean closed; volatile String reported = "";
+        volatile String evidence = "";   // quality gate: the component's name-free run evidence (pack, account-selection state)
         final Host host;
         Run(String nonce, String target, List<String> protect, long deadlineElapsed, Host host) {
             this.nonce = nonce; this.target = target; this.protect = protect; this.deadlineElapsed = deadlineElapsed; this.host = host;
@@ -110,6 +111,7 @@ final class AccountCleanup {
         boolean stop = false;            // the PMS refused with an error: the whole check-out run stops
         String relock = "NOT_NEEDED";    // NOT_NEEDED | RESTORED | FAILED
         final List<String> steps = new ArrayList<String>();
+        final List<String> evidence = new ArrayList<String>(); // per account: "#n:" + the component's name-free evidence
         int otherTypes;                  // new accounts of a type that is never a target (left for staff)
         int unclassified;                // v207 final: new accounts the registry did not classify GUEST (protected, staff)
         java.util.Set<String> hotelTags = java.util.Collections.emptySet(); // registry HOTEL tags (final count excludes them)
@@ -324,6 +326,7 @@ final class AccountCleanup {
                 boolean intact = after != null && PrivacyParse.minus(PrivacyParse.minus(now, after), java.util.Collections.singletonList(target)).isEmpty();
                 String verdict = after == null ? "UNVERIFIED" : gone && intact ? "VERIFIED" : !intact ? "OTHER_ACCOUNT_LOST" : "STILL_PRESENT";
                 res.steps.add("#" + tries + ":" + code + ":" + verdict);
+                if (!r.evidence.isEmpty()) res.evidence.add("#" + tries + ":" + r.evidence);
                 if ("VERIFIED".equals(verdict)) res.removed++;
                 // review: the UI removed an account that was not the target / claimed what the fresh read denies → the
                 // screens are not what the pack expects: the capability is revoked for this firmware

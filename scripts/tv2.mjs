@@ -319,7 +319,8 @@ export async function profileFor(c, owner, d) {
 export async function deviceCapabilities(c, owner, d) {
   const p = await profileFor(c, owner, d);
   const evidence = p ? (await c.query(`SELECT * FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2`, [owner, p.id])).rows : [];
-  return effectiveCapabilities({ device: { caps: d.caps_json, buildFingerprint: d.build_fingerprint, appVersion: d.app_version }, profileMatched: Boolean(p), evidence });
+  const environment = (await testEnvironmentAt(c, owner)) ? "test" : "production";
+  return effectiveCapabilities({ device: { caps: d.caps_json, buildFingerprint: d.build_fingerprint, appVersion: d.app_version, environment }, profileMatched: Boolean(p), evidence });
 }
 
 /** Cancel a room's waiting commands that its device may no longer run, and stop clearing that is not verified. */
@@ -665,7 +666,7 @@ export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", 
   // (an earlier trial that ran out unclaimed left it at CLEANUP_TRIAL: it may be tried again)
   if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || !["CAPABILITY_NOT_VERIFIED", "CLEANUP_TRIAL"].includes(String(j.error_code)) || j.staff_checked_at_ms !== null) return fail("NO_JOB");
   const until = now + CLEANUP_TRIAL_MS;
-  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id), appVersion: Number(d.app_version) }, String(by), now);
+  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id), appVersion: Number(d.app_version), component: reportedComponent(d) ?? null, environment: "test" }, String(by), now);
   await c.query(`UPDATE tv_privacy_jobs SET error_code='CLEANUP_TRIAL',next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`, [owner, j.id]);
   return ok({ capability: "privacy_cleanup", mechanism, until, jobId: Number(j.id) });
 }
@@ -680,7 +681,9 @@ export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   if (x.capability !== "privacy_cleanup" || !(Number(x.until) > now) || !Number.isInteger(jobId) || jobId <= 0 || String(x.firmware) !== String(d.build_fingerprint)
     || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)
     // post-certification red team: the trial is for the Corali TV version it was started with — an app update ends it
-    || !(Number(x.appVersion) > 0) || Number(x.appVersion) !== Number(d.app_version)) return null;
+    || !(Number(x.appVersion) > 0) || Number(x.appVersion) !== Number(d.app_version)
+    // final quality gate: … and for the account-cleanup APK (version + SHA-256) it was started with
+    || (x.component ?? null) !== (reportedComponent(d) ?? null)) return null;
   // ended for good (not paused): a check-in since the start (or a guest in the room now), a firmware change since the start
   if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id
         WHERE s.owner_id=$1 AND s.id=$2 AND (b.status='checked_in' OR b.checked_in_at>=$3) LIMIT 1`, [owner, d.tv_screen_id, at])).rowCount) return null;
@@ -715,6 +718,10 @@ export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
   if (!ev || String(ev.x.firmware) !== String(d.build_fingerprint) || Number(ev.x.screenId) !== Number(d.tv_screen_id) || Number(ev.x.binding) !== Number(d.binding_version)) return null;
   // post-certification red team: the approval records the app version of the TRIAL — the app must not have changed since
   if (!(Number(ev.x.appVersion) > 0) || Number(ev.x.appVersion) !== Number(d.app_version)) return null;
+  if ((ev.x.component ?? null) !== (reportedComponent(d) ?? null)) return null;
+  // final quality gate (item 3): from Corali TV 1.29 on, a trial that removed a Google TV account must carry the
+  // component's name-free evidence of the account-selection state seen BEFORE any switch (act=target|other)
+  if (Number(d.app_version) >= ACTIVE_EVIDENCE_MIN_VERSION && num(ch.accountsRemoved) > 0 && !activeStates(ch).length) return null;
   if ((await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='device.firmware_changed' AND at>=$3 LIMIT 1`, [owner, d.device_id, ev.at])).rowCount) return null;
   return { jobId: Number(j.id), finishedAt: Number(j.finished_at_ms), mechanism: String(ev.x.mechanism), checks: ch };
 }
@@ -746,15 +753,23 @@ export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin"
     kind: "cleanup_trial", jobId: r.jobId, room: String((await c.query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [owner, roomId])).rows[0]?.code ?? ""), finishedAt: r.finishedAt,
     accountRemoval: ch.accountRemoval ?? null, accountsRemoved: num(ch.accountsRemoved), guestAccounts: num(ch.accounts), guestProfiles: num(ch.profiles),
     hotelAccount: prot.hotelAccount ?? null, ambient: prot.ambient ?? null, internet: prot.internet ?? null, lockState: prot.lockState ?? null, network: prot.network ?? null, cache: ch.cache ?? null, commands: [],
+    // final quality gate: what the component saw (name-free) — the selector pack and the account-selection state
+    accountEvidence: Array.isArray(ch.accountEvidence) ? ch.accountEvidence : [], activeStates: activeStates(ch), packs: packsOf(ch),
   };
   const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability: "privacy_cleanup", mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test",
-    evidence: { deviceId: d.device_id, appVersion: d.app_version, proof }, deviceId: d.device_id, by: String(by), now, measured: true });
+    evidence: { deviceId: d.device_id, appVersion: d.app_version, component: reportedComponent(d) ?? null, environment: "test", selectorPacks: proof.packs, proof }, deviceId: d.device_id, by: String(by), now, measured: true });
   if (!rec.ok) return rec;
   const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, note: `supervised cleanup trial, job ${r.jobId}`, now });
   if (!ap.ok) return ap;
   await c.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.jobId, now, String(by)]);
   return ok({ id: rec.id, jobId: r.jobId, mechanism, approved: true, mode: "owner_verified" });
 }
+/** The account-cleanup APK the device reports ("none" | "v<vc>:<sha256>"), undefined for apps older than 1.29. */
+function reportedComponent(d) { return parseReportedCaps(safeJsonParse(d?.caps_json || "{}")).privacy_cleanup?.component; }
+/** Corali TV versionCode from which the component's account-selection evidence is required (1.29). */
+export const ACTIVE_EVIDENCE_MIN_VERSION = 30;
+const activeStates = (ch) => (Array.isArray(ch.accountEvidence) ? ch.accountEvidence : []).map((e) => (/(?:^|;|:)act=(target|other)(?:;|$)/.exec(String(e)) ?? [])[1]).filter(Boolean);
+const packsOf = (ch) => [...new Set((Array.isArray(ch.accountEvidence) ? ch.accountEvidence : []).map((e) => (/(?:^|;|:)pack=([A-Za-z0-9_.:-]{1,80})(?:;|$)/.exec(String(e)) ?? [])[1]).filter(Boolean))];
 /** For the TV routes: may this device clear now, and (under a supervised trial) which ONE job only. */
 export async function cleanupAllowance(c, owner, deviceId) {
   const d = await deviceRow(c, owner, deviceId);

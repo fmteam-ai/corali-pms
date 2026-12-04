@@ -53,6 +53,9 @@ public final class CleanupProvider extends ContentProvider {
         if ("report".equals(method)) {
             String res = extras == null ? "" : extras.getString("result", "");
             r.reported = res.length() > 200 ? res.substring(0, 200) : res;
+            // quality gate: name-free evidence only (fixed charset; anything else is dropped, never forwarded)
+            String ev = extras == null ? "" : extras.getString("evidence", "");
+            if (ev != null && ev.matches("[A-Za-z0-9_.=;:-]{0,180}")) r.evidence = ev;
             out.putBoolean("ok", true);
             return out;
         }

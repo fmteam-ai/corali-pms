@@ -180,6 +180,10 @@ export function agentOutcome(report, options = {}) {
     accountRelock: code(r.accountRelock, ['NOT_NEEDED', 'RESTORED', 'FAILED']),
     accountUi: code(r.accountUi, ['AVAILABLE', 'REVOKED']),
     accountError: typeof r.accountError === 'string' ? r.accountError.replace(/[^A-Za-z0-9_ ():=.-]/g, '').slice(0, 80) || null : null,
+    // final quality gate (item 3): per account, the component's name-free evidence («#n:pack=…;t0.sw=0;act=target;h.sw=1;
+    // switched=1;t1.sw=1») and the per-account step codes — kept for the audit; anything outside the charset is dropped
+    accountEvidence: Array.isArray(r.accountEvidence) ? r.accountEvidence.filter((x) => typeof x === 'string' && /^#[0-9]{1,2}:[A-Za-z0-9_.=;:-]{1,180}$/.test(x)).slice(0, 8) : [],
+    accountSteps: Array.isArray(r.accountSteps) ? r.accountSteps.filter((x) => typeof x === 'string').map((x) => x.replace(/[^A-Za-z0-9_ ():=.#-]/g, '').slice(0, 100)).slice(0, 8) : [],
     agent: count(r.agent),
     bluetooth: count(r.bluetooth),
     welcome: r.welcome === true,

@@ -87,13 +87,37 @@ final class Tv2Client {
         x.put("standby", new JSONObject().put("mechanisms", new org.json.JSONArray().put("device_admin").put("black_screen")).put("permission", ScreenAdmin.active(c)));
         x.put("wake", new JSONObject().put("mechanisms", new org.json.JSONArray().put("wakelock")).put("permission", Prefs.canAutoStart(c)));
         x.put("settings_lock", new JSONObject().put("mechanisms", new org.json.JSONArray().put("menulock")).put("permission", true));
-        x.put("privacy_cleanup", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb")).put("permission", true));
+        // 1.29 (final quality gate): + the account-cleanup APK this TV would drive — its versionCode and the SHA-256 of the
+        // installed file, or «none» (not installed / not signed with this app's key: never driven). The PMS binds the
+        // certification to it: another APK (or none) needs a new supervised trial.
+        x.put("privacy_cleanup", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb")).put("permission", true).put("component", componentInfo(c)));
         // 1.24: the app updates itself by STREAMING into its own ADB (no file path) — a new mechanism the PMS verifies per firmware
         x.put("app_update", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb_stream")).put("permission", true));
         // 1.27: the TV maker's service menu this TV has (Realtek on the HORIZON, MediaTek on the Xiaomi) — none: not reported
         String fm = MenuLock.factoryKind(c);
         if (!fm.isEmpty()) x.put("factory_menu", new JSONObject().put("mechanisms", new org.json.JSONArray().put(fm)).put("permission", true));
         return x;
+    }
+
+    private static String cachedComponentKey = null; private static Object cachedComponent = null;
+    /** {versionCode, sha256} of the installed account-cleanup APK, or "none". Hashed again only when the file changed. */
+    static Object componentInfo(Context c) {
+        try {
+            android.content.pm.PackageManager pm = c.getPackageManager();
+            android.content.pm.PackageInfo pi = pm.getPackageInfo(AccountCleanup.PKG, 0);
+            if (pm.checkSignatures(c.getPackageName(), AccountCleanup.PKG) != android.content.pm.PackageManager.SIGNATURE_MATCH) return "none";
+            java.io.File f = new java.io.File(pi.applicationInfo.sourceDir);
+            String key = f.getPath() + "|" + f.length() + "|" + f.lastModified() + "|" + pi.lastUpdateTime + "|" + pi.versionCode;
+            synchronized (Tv2Client.class) { if (key.equals(cachedComponentKey)) return cachedComponent; }
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            java.io.InputStream in = new java.io.FileInputStream(f);
+            try { byte[] buf = new byte[65536]; int n; while ((n = in.read(buf)) > 0) md.update(buf, 0, n); } finally { in.close(); }
+            StringBuilder h = new StringBuilder(); for (byte b : md.digest()) h.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+            JSONObject o = new JSONObject().put("versionCode", pi.versionCode).put("sha256", h.toString());
+            synchronized (Tv2Client.class) { cachedComponentKey = key; cachedComponent = o; }
+            return o;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) { return "none"; }
+        catch (Exception e) { return "unreadable"; } // installed but not hashable → matches NO certification (fail closed)
     }
 
     /** Register (a new Keystore key bound to the register challenge). Returns the PMS error code, or "" when accepted. */

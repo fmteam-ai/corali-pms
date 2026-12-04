@@ -152,8 +152,19 @@ export function parseReportedCaps(c) {
     if (!v || typeof v !== "object") continue;
     const mechanisms = (Array.isArray(v.mechanisms) ? v.mechanisms : []).filter((m) => CAPABILITIES[name].mechanisms.includes(m));
     out[name] = { mechanisms: [...new Set(mechanisms)].slice(0, 4), permission: v.permission === true };
+    // quality gate (item 1): Corali TV ≥ 1.29 names the account-cleanup APK it would drive (versionCode + SHA-256 of the
+    // installed file, or «none»); older versions say nothing (undefined)
+    if (name === "privacy_cleanup") { const k = componentKey(v.component); if (k !== undefined) out[name].component = k; }
   }
   return out;
+}
+/** "none" | "v<versionCode>:<sha256>" | undefined (not reported / malformed). */
+export function componentKey(x) {
+  if (x === "none") return "none";
+  if (typeof x === "string") return /^v[1-9][0-9]{0,8}:[0-9a-f]{64}$/.test(x) ? x : undefined; // the stored (normalized) form
+  if (!x || typeof x !== "object") return undefined;
+  const vc = Number(x.versionCode), sha = String(x.sha256 ?? "");
+  return Number.isInteger(vc) && vc > 0 && vc < 1e9 && /^[0-9a-f]{64}$/.test(sha) ? `v${vc}:${sha}` : undefined;
 }
 
 /**
@@ -176,13 +187,14 @@ export function effectiveCapabilities({ device, profileMatched, evidence = [] })
       return latest && latest.result === "PASS" && latest.approved_at && latest.approved_by
         && (String(latest.approved_by) !== String(latest.by_user) || latest.approval_mode === "owner_verified")
         && r && r.mechanisms.includes(m) && r.permission === true
-        && (!APP_BOUND.includes(name) || sameApp(latest, device?.appVersion));
+        && (!APP_BOUND.includes(name) || scopeDiff(latest, device, r) === "");
     });
     const verifiedMechanism = verifiedMechanisms[0] ?? null;
     let state, reason;
-    const otherApp = !verifiedMechanism && APP_BOUND.includes(name) && rows.some((e) => e.result === "PASS" && e.build_fingerprint === fp && e.approved_at && !sameApp(e, device?.appVersion));
-    if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = APP_BOUND.includes(name) ? "PASS · ίδιο μοντέλο, firmware, μηχανισμός, έκδοση Corali TV · εγκεκριμένο" : "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
-    else if (otherApp && r && r.mechanisms.length > 0) { state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "SUPPORTED_UNVERIFIED"; reason = "επαληθευμένο με άλλη έκδοση Corali TV — νέα δοκιμή υπό επίβλεψη"; }
+    const scoped = !verifiedMechanism && APP_BOUND.includes(name) ? rows.filter((e) => e.result === "PASS" && e.build_fingerprint === fp && e.approved_at).map((e) => scopeDiff(e, device, r)).filter((x) => x !== "") : [];
+    const otherApp = scoped.length > 0;
+    if (verifiedMechanism) { state = "SUPPORTED_VERIFIED"; reason = APP_BOUND.includes(name) ? "PASS · ίδιο μοντέλο, firmware, μηχανισμός, έκδοση Corali TV, πρόσθετο λογαριασμών, περιβάλλον PMS · εγκεκριμένο" : "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"; }
+    else if (otherApp && r && r.mechanisms.length > 0) { state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "SUPPORTED_UNVERIFIED"; reason = `επαληθευμένο με ${SCOPE_TEXT[scoped[0]] ?? "άλλη έκδοση Corali TV"} — νέα δοκιμή υπό επίβλεψη`; }
     else if (!r || r.mechanisms.length === 0) {
       const failed = rows.some((e) => e.build_fingerprint === fp && e.result !== "PASS");
       state = CAPABILITIES[name].critical ? "NEEDS_STAFF" : "UNSUPPORTED";
@@ -218,6 +230,23 @@ function sameApp(e, appVersion) {
   const v = Number(x.appVersion);
   return Number.isInteger(v) && v > 0 && v === Number(appVersion);
 }
+/**
+ * Final quality gate (item 1): the certification scope of a supervised-trial PASS. "" = this device is inside it; else
+ * what differs: APP (Corali TV versionCode), COMPONENT (account-cleanup APK versionCode + SHA-256, or none), ENV (the
+ * PMS environment: test / production). Model and firmware are checked by the caller; the selector pack is compiled into
+ * the component and chosen by the firmware, so it is fixed by those two (the trial's pack is recorded for the audit).
+ * Evidence approved before 1.29 records no component: it covers only a device that reports none either (an app older
+ * than 1.29, which cannot report it — the documented legacy limitation of the 4/12 certification).
+ */
+export function scopeDiff(e, device, reportedCap) {
+  if (!sameApp(e, device?.appVersion)) return "APP";
+  const x = safeJson(e.evidence_json);
+  if ((typeof x.component === "string" ? x.component : undefined) !== reportedCap?.component) return "COMPONENT";
+  // the trial runs only on a TEST database: a record without an environment is a test one
+  if ((x.environment === "production" ? "production" : "test") !== (device?.environment === "production" ? "production" : "test")) return "ENV";
+  return "";
+}
+const SCOPE_TEXT = Object.freeze({ APP: "άλλη έκδοση Corali TV", COMPONENT: "άλλο πρόσθετο λογαριασμών (έκδοση / SHA-256)", ENV: "άλλο περιβάλλον PMS" });
 
 /** May a command be handed to a v207 device with these effective capabilities? */
 export function commandAllowed(command, effective) {
@@ -231,5 +260,7 @@ export function capabilityRelevantChange(prev, next) {
   if (!prev) return false;
   if (String(prev.buildFingerprint) !== String(next.buildFingerprint) || normalizeModelKey(prev.model) !== normalizeModelKey(next.model) || normalizeModelKey(prev.manufacturer) !== normalizeModelKey(next.manufacturer)) return true;
   const a = parseReportedCaps(prev.caps), b = parseReportedCaps(next.caps);
-  return CAPABILITY_NAMES.some((n) => (a[n]?.permission === true && b[n]?.permission !== true) || (a[n]?.mechanisms ?? []).some((m) => !(b[n]?.mechanisms ?? []).includes(m)));
+  return CAPABILITY_NAMES.some((n) => (a[n]?.permission === true && b[n]?.permission !== true) || (a[n]?.mechanisms ?? []).some((m) => !(b[n]?.mechanisms ?? []).includes(m)))
+    // quality gate: another account-cleanup APK (or none) is a relevant change — pending clearing is re-checked at once
+    || (a.privacy_cleanup?.component ?? null) !== (b.privacy_cleanup?.component ?? null);
 }

@@ -123,7 +123,7 @@ const horizonProfile = async (db: DB) => { await tv2.ensureDefaultProfiles(db.c,
 async function verify(db: DB, pid: number, cap: string, fw = FW_A, mech = MECH[cap]) {
   // privacy_cleanup: only a PASS the TV measured in a supervised trial (the version recorded by the PMS) can certify it
   const pc = cap === "privacy_cleanup";
-  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, ...(pc ? { proof: { kind: "cleanup_trial" } } : {}) }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1", measured: pc })) as Any).id);
+  const id = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, ...(pc ? { proof: { kind: "cleanup_trial" }, environment: "production" } : {}) }, owner: o, profileId: pid, capability: cap, mechanism: mech, buildFingerprint: fw, result: "PASS", method: "controlled_test", by: "1", measured: pc })) as Any).id);
   assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2", role: "admin" })).ok, true);
   return id;
 }
@@ -398,7 +398,7 @@ test("RT-4 cleanup without full evidence → NEEDS_STAFF / CAPABILITY_NOT_VERIFI
     assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: t, by: "2", role: "admin" })).ok, true);
     await tryClaim("typed PASS with a version");
     await db.query(`DELETE FROM tv_capability_evidence`); }
-  const eid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" } }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1", measured: true })) as Any).id);
+  const eid = Number(((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" }, environment: "production" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "t", by: "1", measured: true })) as Any).id);
   await tryClaim("PASS not approved");
   await db.query(`UPDATE tv_capability_evidence SET approved_at=1,approved_by='1' WHERE id=$1`, [eid]);
   await tryClaim("PASS self-approved");
@@ -436,7 +436,7 @@ test("RT-4b capability no longer verified between authorize and report (a re-tes
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
   { const a = plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)) as { allowed: boolean; removeProfiles?: boolean }; assert.deepEqual([a.allowed, a.removeProfiles], [true, false]); }
   // a new (re-test) PASS for the same model/firmware/mechanism, recorded but not approved: the capability is no longer verified
-  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" } }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5", measured: true });
+  await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: photos + logs of the physical test", appVersion: 23, proof: { kind: "cleanup_trial" }, environment: "production" }, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "PASS", method: "retest", by: "5", measured: true });
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
   const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
   assert.notEqual(rep.status, "READY", "READY accepted while privacy_cleanup is not SUPPORTED_VERIFIED");
@@ -820,4 +820,54 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   assert.equal((await db.query(`SELECT status,error_code FROM tv_privacy_jobs WHERE id=$1`, [job3])).rows[0].error_code, "CAPABILITY_NOT_VERIFIED");
   await reportTv(db, tv, { ...tv.info, appVersion: 23 }, tv.caps);
   assert.equal(await state(), "SUPPORTED_VERIFIED", "back on the certified version: certified again");
+});
+
+test("RT-CT3 final quality gate: a 1.29 trial records the account-cleanup APK (version + SHA-256) and the test environment; an account removal is approvable only with the account-selection evidence; any change of APK or environment ends the certification", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  await horizonProfile(db);
+  const SHA = "702b16c5af94389cf6ab1aaf4fbe5ed96760e81fe35ef550c624d54961dfd27c";
+  const comp = (sha = SHA) => ({ ...CAPS, privacy_cleanup: { mechanisms: ["self_adb"], permission: true, component: { versionCode: 2, sha256: sha } } });
+  const tv = makeTv({ ...INFO, appVersion: 30 }, comp()); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const id = await tv2Identity((await session(db, tv)).session, r.screen);
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  const approve = () => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true })) as Promise<Any>;
+  const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  const caps = async () => tv2.deviceCapabilities(db.c, o, await dev());
+  const job = await checkout(db, r, "T1");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 30, id), null, "not certified yet");
+  { const st = (await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true }))) as Any; assert.equal(st.ok, true, JSON.stringify(st)); }
+  const task = await privacy.agentPrivacyClaim(o, r.id, 30, id);
+  assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
+  const rep = { ...goodReport(job, task.leaseToken, id), protected: { ...goodReport(job, task.leaseToken, id).protected, internet: "VALIDATED" } };
+  assert.equal((await privacy.agentPrivacyReport(o, r.id, rep, id)).status, "NEEDS_STAFF");
+  assert.ok(await tv2.cleanupTrialResult(db.c, o, await dev()), "a clean trial result");
+  // the run (as stored) removed one guest account, but the component's account-selection evidence is missing
+  const ck = (await db.query(`SELECT checks FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].checks;
+  const base = typeof ck === "string" ? JSON.parse(ck) : ck;
+  await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...base, accountsRemoved: 1, accountEvidence: [] })]);
+  assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null, "1.29+: an account removal without the selection evidence is not approvable");
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  const evid = "#1:pack=xiaomi-river-34-4.7.URTMIXM-el;t0.sw=0;act=target;h.sw=1;switched=1;t1.sw=1";
+  await db.query(`UPDATE tv_privacy_jobs SET checks=$2::jsonb WHERE id=$1`, [job, JSON.stringify({ ...base, accountsRemoved: 1, accountEvidence: [evid] })]);
+  // the APK changed after the trial started → not approvable
+  await reportTv(db, tv, tv.info, comp("e".repeat(64)));
+  assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null, "another APK than the trial's");
+  await reportTv(db, tv, tv.info, comp());
+  const ok = await approve();
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  const ev = JSON.parse(String((await db.query(`SELECT evidence_json FROM tv_capability_evidence WHERE id=$1`, [ok.id])).rows[0].evidence_json));
+  assert.deepEqual([ev.appVersion, ev.component, ev.environment, ev.selectorPacks, ev.proof.activeStates], [30, `v2:${SHA}`, "test", ["xiaomi-river-34-4.7.URTMIXM-el"], ["target"]]);
+  assert.equal(JSON.stringify(ev).includes("@"), false, "no e-mail / name in the evidence");
+  assert.equal((await caps()).privacy_cleanup.state, "SUPPORTED_VERIFIED");
+  // any change of scope: another APK SHA-256, the APK removed, the PMS environment → not verified, back → verified
+  await reportTv(db, tv, tv.info, comp("e".repeat(64)));
+  assert.match(String((await caps()).privacy_cleanup.reason), /άλλο πρόσθετο λογαριασμών/);
+  const job2 = await checkout(db, r, "T2");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 30, id), null, "no automatic clearing with another APK");
+  assert.equal((await db.query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [job2])).rows[0].error_code, "CAPABILITY_NOT_VERIFIED");
+  await reportTv(db, tv, tv.info, comp());
+  assert.equal((await caps()).privacy_cleanup.state, "SUPPORTED_VERIFIED");
+  await db.query(`DELETE FROM corali_test_environment`);
+  assert.match(String((await caps()).privacy_cleanup.reason), /άλλο περιβάλλον PMS/, "a certification of the test PMS is not one of production");
 });
