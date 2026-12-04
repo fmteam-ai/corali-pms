@@ -1,6 +1,6 @@
 // v207: PMS side of Corali TV 1.22 devices — overview for the «Τηλεοράσεις» page (fingerprints, capabilities, history).
 import { db } from "@/lib/db";
-import { activeTrials, currentWindow, deviceCapabilities, ensureDefaultProfiles, firmwareChanges, profileFor, TRIAL_CAPABILITIES } from "../scripts/tv2.mjs";
+import { activeCleanupTrial, activeTrials, currentWindow, deviceCapabilities, ensureDefaultProfiles, firmwareChanges, profileFor, TRIAL_CAPABILITIES } from "../scripts/tv2.mjs";
 import { COLOURS, CAPABILITY_NAMES, CAPABILITIES, IDENTIFY_MS, fingerprint } from "../scripts/tv2-core.mjs";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -41,6 +41,8 @@ export async function tv2Overview(ownerId: string) {
       // v207: running owner-verified trials (capability → until) and which capabilities can be tried here
       trials: Object.fromEntries(Object.entries(await activeTrials(c, ownerId, d, now)).map(([k, t]) => [k, t.until])),
       trialCaps: TRIAL_CAPABILITIES,
+      // v207: a running supervised check-out clearing test (until) — null when none
+      cleanupTrial: (await activeCleanupTrial(c, ownerId, d, now))?.until ?? null,
     });
   }
   const profiles = [];

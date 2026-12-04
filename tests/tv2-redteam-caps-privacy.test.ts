@@ -650,3 +650,65 @@ test("1.26 profile security: PROTECTED only with every Android user locked in TH
   assert.match(route, /\/\^\[A-Z0-9_\]\{1,40\}\$\/\.test\(q\.get\("le"\)/);
   assert.match(readFileSync("app/api/monitoring/heartbeat/route.ts", "utf8"), /maybeSweepSilentLockWatch\(process\.env\.PMS_OWNER_ID/);
 });
+
+// ═══════════════════ v207 (owner 4/12/2026): the SUPERVISED check-out clearing test ═══════════════════
+test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the room's LATEST NEEDS_STAFF job only, 30′; never VERIFIED by itself; a check-in or expiry ends it; no command rides on it", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
+  const pid = await horizonProfile(db);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const id = await tv2Identity((await session(db, tv)).session, r.screen);
+  const start = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true, ...x })) as Promise<Any>;
+  // no check-out yet → nothing to test
+  assert.equal((await start()).error, "NO_JOB");
+  const older = await checkout(db, r, "OLD");
+  const job = await checkout(db, r, "NEW");
+  assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null, "not verified: no clearing");
+  for (const j of [older, job]) assert.deepEqual([(await jobRow(db, j)).status, (await jobRow(db, j)).error_code], ["NEEDS_STAFF", "CAPABILITY_NOT_VERIFIED"]);
+  // who / where
+  assert.equal((await start({ role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await start({ ownerVerified: false })).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await start({ testEnvironment: false })).error, "TEST_ENVIRONMENT_ONLY");
+  // a guest in the room
+  const g = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, r.id, Date.now()])).rows[0].id);
+  assert.equal((await start()).error, "ROOM_OCCUPIED");
+  await db.query(`DELETE FROM tv_privacy_jobs WHERE booking_id=$1`, [g]); await db.query(`DELETE FROM bookings WHERE id=$1`, [g]);
+  // a FAIL on this firmware
+  const f = Number(((await tv2.recordEvidence(db.c, { evidence: {}, owner: o, profileId: pid, capability: "privacy_cleanup", mechanism: "self_adb", buildFingerprint: FW_A, result: "FAIL", method: "t", by: "3" })) as Any).id);
+  assert.equal((await start()).error, "FAILED_ON_FIRMWARE");
+  await db.query(`DELETE FROM tv_capability_evidence WHERE id=$1`, [f]);
+  for (const j of [older, job]) await db.query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED' WHERE id=$1`, [j]);
+  // a staff-settled latest job is not reopened
+  await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=1 WHERE id=$1`, [job]);
+  assert.equal((await start()).error, "NO_JOB");
+  await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL WHERE id=$1`, [job]);
+
+  const t = await start();
+  assert.deepEqual([t.ok, t.jobId, t.mechanism], [true, job, "self_adb"]);
+  assert.equal((await start()).error, "TRIAL_RUNNING");
+  // nothing becomes verified, no command rides on it
+  assert.notEqual((await tv2.deviceCapabilities(db.c, o, (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0])).privacy_cleanup.state, "SUPPORTED_VERIFIED");
+  for (const cmd of ["SET_VOLUME", "SCREEN_OFF", "MENU_UNLOCK", "APP_UPDATE"]) assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, cmd), false, cmd);
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), true);
+  // a report of the TV (same firmware) does not stop the trial's job
+  await reportTv(db, tv);
+  assert.equal((await jobRow(db, job)).status, "NEEDS_STAFF", "still waiting for the TV (claimable)");
+  // ONLY the trial's job is handed out; the older one stays with staff
+  await db.query(`UPDATE tv_privacy_jobs SET status='QUEUED',error_code='' WHERE id=$1`, [older]);
+  const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.equal(task?.id, job, "the trial's job, not the older one");
+  assert.deepEqual([(await jobRow(db, older)).status, (await jobRow(db, older)).error_code], ["NEEDS_STAFF", "CAPABILITY_NOT_VERIFIED"]);
+  assert.deepEqual(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: older, leaseToken: task.leaseToken }, id)), { allowed: false, error: "CAPABILITY_NOT_VERIFIED" }, "another job's id");
+  assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
+  await reportTv(db, tv);
+  assert.equal((await jobRow(db, job)).status, "RUNNING", "a same-firmware report does not abort the running trial job");
+  const rep = await privacy.agentPrivacyReport(o, r.id, goodReport(job, task.leaseToken, id), id);
+  assert.equal(rep.ok, true, JSON.stringify(rep));
+  assert.notEqual((await tv2.deviceCapabilities(db.c, o, (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0])).privacy_cleanup.state, "SUPPORTED_VERIFIED", "the trial verifies nothing");
+  // expiry and a check-in end it
+  const d = (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  assert.ok(await tv2.activeCleanupTrial(db.c, o, d));
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, d, Date.now() + tv2.CLEANUP_TRIAL_MS + 1000), null, "expired");
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G2','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3)`, [o, r.id, Date.now()]);
+  assert.equal(await tv2.activeCleanupTrial(db.c, o, d), null, "a guest checked in");
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "privacy_cleanup"), false);
+});

@@ -6,7 +6,8 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
 import { recordAudit } from "@/lib/audit";
 import { verifyStepUp } from "@/lib/step-up";
-import { approveEvidence, confirmTest, createProfile, recordEvidence, revokeCapability, startTrial } from "../../../../scripts/tv2.mjs";
+import { approveEvidence, confirmTest, createProfile, recordEvidence, revokeCapability, startCleanupTrial, startTrial } from "../../../../scripts/tv2.mjs";
+import { isTestEnvironment } from "@/lib/tv-pilot";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
 // v207 (owner decision 2/12/2026): the central administrator verifies EVERY action here (password + 2FA code)
@@ -19,6 +20,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("confirm_test"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap, note: z.string().max(300).optional() }),
   // a 15-minute test of ONE capability on ONE TV (central administrator, verified): its commands may reach that TV
   z.object({ stepUp, action: z.literal("start_trial"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap }),
+  // v207 (owner 4/12/2026): a SUPERVISED test of the check-out clearing — one room, its latest job, 30′, TEST database only
+  z.object({ stepUp, action: z.literal("start_cleanup_trial"), roomId: z.number().int().positive() }),
   z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive(), note: z.string().max(500).optional() }),
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
@@ -38,6 +41,7 @@ async function handlePOST(request: Request) {
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     ownerVerified = true;
   }
+  const testEnvironment = x.action === "start_cleanup_trial" ? await isTestEnvironment(owner) : false;
   const res = await withTransaction((c) => {
     switch (x.action) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
@@ -49,6 +53,10 @@ async function handlePOST(request: Request) {
       // the audit row is written in the SAME transaction: no running trial without its record
       case "start_trial": return startTrial(c, { owner, deviceId: x.deviceId, capability: x.capability, by, role: u.role, ownerVerified }).then(async (t) => {
         if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: t.capability, mechanism: t.mechanism, until: t.until } }, c);
+        return t;
+      });
+      case "start_cleanup_trial": return startCleanupTrial(c, { owner, roomId: x.roomId, by, role: u.role, ownerVerified, testEnvironment }).then(async (t) => {
+        if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.cleanup_trial_started", entity: "tv_privacy_job", entityId: (t as { jobId?: number }).jobId ?? null, after: { roomId: x.roomId, mechanism: t.mechanism, until: t.until } }, c);
         return t;
       });
       case "confirm_test": return confirmTest(c, { owner, deviceId: x.deviceId, capability: x.capability, note: x.note ?? "", by, role: u.role, ownerVerified }).then(async (t) => {

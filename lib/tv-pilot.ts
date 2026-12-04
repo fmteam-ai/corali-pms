@@ -16,7 +16,7 @@ async function pilotFileOk(): Promise<boolean> {
   return ok;
 }
 /** The database is a Corali TEST environment of this owner (the marker table never exists in production). */
-async function isTestEnvironment(ownerId: string): Promise<boolean> {
+export async function isTestEnvironment(ownerId: string): Promise<boolean> {
   try {
     // the table exists only in TEST databases (checked first: no error line in the production database log)
     if (!(await db().query(`SELECT to_regclass('public.corali_test_environment') AS t`)).rows[0]?.t) return false;

@@ -331,9 +331,11 @@ async function enforceCapabilities(c, owner, d, now, reason) {
   // a waiting MENU_LOCK (e.g. the automatic re-lock) is never cancelled here: locking only restores protection
   await cancelRoomCommands(c, owner, s.room_id, now, reason, (cmd) => commandAllowed(cmd, eff) || cmd === "MENU_LOCK");
   if (eff.privacy_cleanup.state !== "SUPPORTED_VERIFIED") {
+    // a running supervised cleanup trial keeps ITS one job (every other job of the room still goes to staff)
+    const ct = await activeCleanupTrial(c, owner, d, now);
     await c.query(
-      `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code=$3,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND tv_screen_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RUNNING','RETRY_PENDING')`,
-      [owner, s.id, reason],
+      `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code=$3,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND tv_screen_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RUNNING','RETRY_PENDING') AND id<>$4`,
+      [owner, s.id, reason, ct ? ct.jobId : 0],
     );
   }
 }
@@ -624,6 +626,63 @@ export function trialProof(capability, rows) {
   return false;
 }
 
+// ───────────── v207 (owner 4/12/2026): a SUPERVISED test of the check-out clearing on ONE TV ─────────────
+// privacy_cleanup has no command to try (it deletes guest data), so it could never get its physical test: a TV only
+// clears with the capability VERIFIED. This opens ONE window, for ONE already-created check-out job, in which that TV
+// may run that job: the central administrator after a fresh verification, a TEST database only, an empty room, the
+// same firmware / room / binding, nothing recorded as FAIL on this firmware. It verifies NOTHING by itself: the result
+// is the job's own evidence (what the TV measured), and VERIFIED still needs an approved physical-test record.
+export const CLEANUP_TRIAL_MS = 30 * 60_000;
+export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, testEnvironment = false, now = Date.now() }) {
+  if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
+  if (testEnvironment !== true) return fail("TEST_ENVIRONMENT_ONLY");
+  const s = (await c.query(`SELECT * FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 FOR UPDATE`, [owner, roomId])).rows[0];
+  if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NOT_ACTIVE");
+  const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length), true);
+  if (!d || d.status !== "ACTIVE" || Number(d.tv_screen_id) !== Number(s.id)) return fail("NOT_ACTIVE");
+  if (Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
+  const eff = await deviceCapabilities(c, owner, d);
+  if (eff.privacy_cleanup.state === "SUPPORTED_VERIFIED") return fail("ALREADY_VERIFIED");
+  const p = await profileFor(c, owner, d);
+  if (!p) return fail("NO_PROFILE");
+  // the latest record for THIS firmware must not be a FAIL / revocation
+  const last = (await c.query(`SELECT result FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2 AND capability='privacy_cleanup' AND build_fingerprint=$3 ORDER BY at DESC, id DESC LIMIT 1`, [owner, p.id, String(d.build_fingerprint)])).rows[0];
+  if (last && last.result !== "PASS") return fail("FAILED_ON_FIRMWARE");
+  const mechanism = await testedMechanism(c, owner, d, "privacy_cleanup");
+  if (!mechanism) return fail("NOT_REPORTED");
+  if ((await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [owner, roomId])).rowCount) return fail("ROOM_OCCUPIED");
+  if (await activeCleanupTrial(c, owner, d, now)) return fail("TRIAL_RUNNING");
+  // the room's LATEST clearing, stopped only because the capability is not verified, not settled by staff
+  const j = (await c.query(`SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' ORDER BY id DESC LIMIT 1 FOR UPDATE`, [owner, roomId])).rows[0];
+  if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || String(j.error_code) !== "CAPABILITY_NOT_VERIFIED" || j.staff_checked_at_ms !== null) return fail("NO_JOB");
+  const until = now + CLEANUP_TRIAL_MS;
+  await event(c, owner, d.device_id, "capability.trial", { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id) }, String(by), now);
+  await c.query(`UPDATE tv_privacy_jobs SET error_code='CLEANUP_TRIAL',next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`, [owner, j.id]);
+  return ok({ capability: "privacy_cleanup", mechanism, until, jobId: Number(j.id) });
+}
+/** The device's running supervised cleanup trial { jobId, until, mechanism } or null (same firmware, room, binding; empty room). */
+export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
+  if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return null;
+  const rows = (await c.query(`SELECT detail_json,at FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='capability.trial' AND at>$3 AND at<=$4 ORDER BY at DESC`, [owner, d.device_id, now - CLEANUP_TRIAL_MS, now])).rows;
+  for (const r of rows) {
+    const x = safeJsonParse(r.detail_json);
+    if (x.capability !== "privacy_cleanup" || !(Number(x.until) > now) || !Number.isInteger(Number(x.jobId)) || String(x.firmware) !== String(d.build_fingerprint)
+      || Number(x.screenId) !== Number(d.tv_screen_id) || Number(x.binding) !== Number(d.binding_version)) continue;
+    // a guest who checks in ends it at once
+    if ((await c.query(`SELECT 1 FROM tv_screens s JOIN bookings b ON b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_in' WHERE s.owner_id=$1 AND s.id=$2 LIMIT 1`, [owner, d.tv_screen_id])).rowCount) return null;
+    return { jobId: Number(x.jobId), until: Number(x.until), mechanism: String(x.mechanism) };
+  }
+  return null;
+}
+/** For the TV routes: may this device clear now, and (under a supervised trial) which ONE job only. */
+export async function cleanupAllowance(c, owner, deviceId) {
+  const d = await deviceRow(c, owner, deviceId);
+  if (!d || d.status !== "ACTIVE") return { allowed: false, onlyJobId: null };
+  if ((await deviceCapabilities(c, owner, d)).privacy_cleanup.state === "SUPPORTED_VERIFIED") return { allowed: true, onlyJobId: null };
+  const t = await activeCleanupTrial(c, owner, d);
+  return t ? { allowed: true, onlyJobId: t.jobId } : { allowed: false, onlyJobId: null };
+}
+
 /**
  * The settings lock may be VERIFIED only by an app that locks and checks EVERY Android user of the TV (review 2/12/2026:
  * on the Xiaomi 113 user 10 keeps Settings enabled while user 0 is locked). Up to 1.25 the app handles user 0 only, so
@@ -698,7 +757,7 @@ export async function deviceAllows(c, owner, deviceId, what) {
   const d = await deviceRow(c, owner, deviceId);
   if (!d || d.status !== "ACTIVE") return false;
   const eff = await deviceCapabilities(c, owner, d);
-  if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED";
+  if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED" || Boolean(await activeCleanupTrial(c, owner, d));
   return commandAllowed(what, eff) || (what !== "SCREEN_OFF" && trialAllows(await activeTrials(c, owner, d), what))
     || (what === "MENU_LOCK" && await relockAllowed(c, owner, d));
 }

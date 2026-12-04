@@ -12,7 +12,7 @@ import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom,
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { soundPolicies } from "@/lib/tv-commands";
-import { activeTrials, deviceAllows, deviceCapabilities, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
+import { activeTrials, cleanupAllowance, deviceAllows, deviceCapabilities, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
 import { commandAllowed, parseReportedCaps } from "../scripts/tv2-core.mjs";
 import { pilotAvailable } from "@/lib/tv-pilot";
 
@@ -165,6 +165,13 @@ export async function tv2Allows(ownerId: string, identity: TvIdentity | null, wh
   return deviceAllows(db(), ownerId, identity!.installId!.slice(4), what);
 }
 export const identityIsTv2 = isTv2;
+/** v207 (owner 4/12/2026): may this device clear now — and, under a supervised cleanup trial, ONLY which job. */
+async function tv2Cleanup(ownerId: string, identity: TvIdentity | null): Promise<{ allowed: boolean; onlyJobId: number | null }> {
+  if (!isTv2(identity)) return { allowed: true, onlyJobId: null };
+  return cleanupAllowance(db(), ownerId, identity!.installId!.slice(4));
+}
+/** The job the TV names (its lease) is the one the trial is about (no trial: any). */
+const trialJob = (gate: { onlyJobId: number | null }, data: Record<string, unknown>) => gate.onlyJobId === null || Number(data?.jobId) === gate.onlyJobId;
 /** v207: for a 1.22 device, the commands it may receive now (null: not a v207 device — v206 rules apply). */
 export async function tv2CommandGate(ownerId: string, identity: TvIdentity | null): Promise<((command: string) => boolean) | null> {
   if (!isTv2(identity)) return null;
@@ -239,17 +246,19 @@ export async function tvLegacySeen(access: TvAccess) {
 /** Called from the TV's 20-second check: the room's pending clearing (once per lease), or null — VERIFIED installations only. */
 export async function agentPrivacyClaim(ownerId: string, roomId: number, version: number | null, identity: TvIdentity | null = null): Promise<AgentPrivacyTask | null> {
   // v207: a 1.22 device clears only with privacy_cleanup SUPPORTED & VERIFIED for its model + firmware (else NEEDS STAFF).
-  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) {
+  const gate = await tv2Cleanup(ownerId, identity);
+  if (!gate.allowed || gate.onlyJobId !== null) {
     // not «the TV has not started» — staff must check this TV by hand (NEEDS STAFF), never READY
+    // (under a supervised trial: every job of the room but the trial's one)
     await db().query(
       `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED',claim_hash=NULL,lease_until_ms=NULL
-        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING')`,
-      [ownerId, roomId],
+        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING') AND id<>$3`,
+      [ownerId, roomId, gate.onlyJobId ?? 0],
     );
-    return null;
+    if (!gate.allowed) return null;
   }
   const client = await db().connect();
-  try { return await claimAgentJob(client, { owner: ownerId, roomId, version, identity }); } finally { client.release(); }
+  try { return await claimAgentJob(client, { owner: ownerId, roomId, version, identity, onlyJobId: gate.onlyJobId }); } finally { client.release(); }
 }
 
 /** v206: the TV asks once more immediately before it clears anything (lease, booking, room, installation, binding). */
@@ -259,7 +268,8 @@ export async function agentPrivacyLeaseHeld(ownerId: string, roomId: number, dat
 }
 
 export async function agentPrivacyAuthorize(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ allowed: boolean; error?: string; removeProfiles?: boolean; removeAccounts?: boolean; guestStayMs?: number; checkoutAgoMs?: number; guestAccounts?: string[]; hotelAccounts?: string[] }> {
-  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) return { allowed: false, error: "CAPABILITY_NOT_VERIFIED" };
+  const gate = await tv2Cleanup(ownerId, identity);
+  if (!gate.allowed || !trialJob(gate, data)) return { allowed: false, error: "CAPABILITY_NOT_VERIFIED" };
   const client = await db().connect();
   try { return await authorizeAgentJob(client, { owner: ownerId, roomId, data, identity }); } finally { client.release(); }
 }
@@ -276,11 +286,12 @@ async function policyState(ownerId: string, roomId: number): Promise<"SAME" | "C
 export async function agentPrivacyReport(ownerId: string, roomId: number, data: Record<string, unknown>, identity: TvIdentity): Promise<{ ok: boolean; status?: string; error?: string }> {
   // v207: the capability must STILL be verified when the result arrives (evidence may have changed since authorize,
   // e.g. a newer unapproved re-test): otherwise the run is never READY — staff check the room (NEEDS STAFF).
-  if (!(await tv2Allows(ownerId, identity, "privacy_cleanup"))) {
+  const gate = await tv2Cleanup(ownerId, identity);
+  if (!gate.allowed || !trialJob(gate, data)) {
     await db().query(
       `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED',claim_hash=NULL,lease_until_ms=NULL
-        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING','RUNNING')`,
-      [ownerId, roomId],
+        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING','RUNNING') AND id<>$3`,
+      [ownerId, roomId, gate.allowed ? gate.onlyJobId ?? 0 : 0],
     );
     return { ok: false, status: "NEEDS_STAFF", error: "CAPABILITY_NOT_VERIFIED" };
   }

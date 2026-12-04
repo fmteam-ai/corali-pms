@@ -24,7 +24,7 @@ export type RoomEmbed = {
 };
 
 type Cap = { name: string; state: string; mechanism: string | null; reported?: string[]; reason?: string };
-type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; allow?: Record<string, boolean>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
+type Device = { deviceId: string; status: string; room: string | null; model: string; firmware: string; app: number | null; lastSeenAt: number; caps: Cap[]; trials?: Record<string, number>; trialCaps?: string[]; cleanupTrial?: number | null; allow?: Record<string, boolean>; firmwareChange?: { from: string; to: string; model: string; at: number } | null };
 type Screen = { room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null; volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null; lock_watch_error?: string | null; lock_watch_seen_at?: number | null; lock_degraded_reason?: string | null };
 type Command = { room_id: number; command: string; status: string; error: string; created_at: number; finished_at: number | null; not_before: number | null; source: string; value?: number | null; id?: number; delivered_at?: number | null; result_volume?: number | null; result_muted?: number | null; result_text?: string; by?: string | null };
 
@@ -124,7 +124,11 @@ const TRIAL_DO: Record<string, string> = {
 };
 /** A test is offered only where the server can start it: not verified, reported by the TV with permission (review 2/12/2026). */
 const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); if (!x || x.state === "SUPPORTED_VERIFIED" || x.state === "UNSUPPORTED") return false; return (x.reason ?? "").startsWith("δηλώνεται από την TV") || (d.trials?.[cap] ?? 0) > Date.now(); };
+/** v207 (owner 4/12/2026): the supervised check-out clearing test is offered while the clearing is not verified and the TV reports it. */
+const cleanupTrialable = (d: Device) => { const x = d.caps.find((y) => y.name === "privacy_cleanup"); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reported ?? []).length > 0) || (d.cleanupTrial ?? 0) > Date.now(); };
 const TRIAL_ERR: Record<string, string> = {
+  TEST_ENVIRONMENT_ONLY: "Μόνο στο περιβάλλον δοκιμών (pms-test).", NO_JOB: "Δεν υπάρχει check-out αυτού του δωματίου που περιμένει καθαρισμό («Εκκρεμεί…»). Κάντε πρώτα check-in και check-out.",
+  TRIAL_RUNNING: "Τρέχει ήδη δοκιμή καθαρισμού.", FAILED_ON_FIRMWARE: "Έχει καταγραφεί αποτυχία σε αυτό το firmware.", NO_PROFILE: "Άγνωστο μοντέλο TV.",
   TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται σε αυτή την TV / με αυτό τον τρόπο σβησίματος.", NOT_ACTIVE: "Η TV δεν είναι ενεργή.", BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα.", NETWORK: "Δεν στάλθηκε (δίκτυο).",
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο.", STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης.", STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
@@ -178,6 +182,15 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   }
 
   /** Start / confirm a physical test from the card (central administrator, with password + 2FA; recorded). */
+  /** v207 (owner 4/12/2026): the supervised check-out clearing test of this room's latest check-out (30′). */
+  async function cleanupTrial(roomId: number) {
+    setWhere((w) => ({ ...w, [roomId]: "trial:privacy_cleanup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
+    try {
+      const r = await (await fetch("/api/pms/tv-profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start_cleanup_trial", roomId, stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
+      setMsg((m) => ({ ...m, [roomId]: r.ok ? "Η δοκιμή καθαρισμού ξεκίνησε (30′): η TV θα τρέξει τον καθαρισμό του τελευταίου check-out σε λίγα λεπτά. Το αποτέλεσμα φαίνεται στο «Καθαρισμός στο check-out»." : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      void load();
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); setStep({ key: "", password: "", code: "" }); }
+  }
   async function trial(roomId: number, action: "start_trial" | "confirm_test", d: Device, capability: string) {
     setWhere((w) => ({ ...w, [roomId]: `trial:${capability}` })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
@@ -311,7 +324,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                   {section("🧹", "Καθαρισμός στο check-out", ["Καθαρισμός check-out"], undefined, embed?.privacy ? <PrivacyManager {...embed.privacy} roomId={s.room_id} /> : null, undefined, "privacy")}
                 </div>
                 {/* owner 2/12/2026: the physical tests on the same screen — start (15′) and «✓ worked» (only with a real change measured by the TV) */}
-                {isOwner && d && (d.trialCaps ?? []).some((cap) => trialable(d, cap)) && (
+                {isOwner && d && ((d.trialCaps ?? []).some((cap) => trialable(d, cap)) || cleanupTrialable(d)) && (
                   <section className="rtvSection wide">
                     <h4><span aria-hidden>🧪</span>Δοκιμές σε αυτή την TV <small>κεντρικός διαχειριστής · κωδικός + 2FA · καταγράφεται</small></h4>
                     {(d.trialCaps ?? []).filter((cap) => trialable(d, cap)).map((cap) => {
@@ -334,6 +347,25 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                         </div>
                       );
                     })}
+                    {cleanupTrialable(d) && (() => {
+                      const running = (d.cleanupTrial ?? 0) > now;
+                      const key = `${s.room_id}:privacy_cleanup`;
+                      return (
+                        <div className="rtvTrial">
+                          <span className="rtvLabel">Καθαρισμός check-out</span>
+                          <span className="rtvValue">{running ? <><span className="rtvPill test">ΣΕ ΔΟΚΙΜΗ έως {at(d.cleanupTrial ?? 0)}</span> <small>η TV τρέχει τον καθαρισμό του τελευταίου check-out· δείτε το αποτέλεσμα στο «Καθαρισμός στο check-out»</small></> : <><span className="rtvPill warn">UNKNOWN</span> <small>μόνο pms-test · άδειο δωμάτιο · μετά από check-out</small></>}</span>
+                          {running ? null : step.key === key
+                            ? <span className="rtvStep">
+                                <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />
+                                <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />
+                                <button type="button" className="rtvBtn primary" disabled={busy || !step.password} onClick={() => void cleanupTrial(s.room_id)}>Έναρξη</button>
+                                <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
+                              </span>
+                            : <button type="button" className="rtvBtn" disabled={busy || !online} onClick={() => setStep({ key, password: "", code: "" })}>▶ Δοκιμή καθαρισμού 30′</button>}
+                          {where[s.room_id] === "trial:privacy_cleanup" && msg[s.room_id] ? <div className={`rtvInline ${msg[s.room_id].startsWith("✗") ? "bad" : "ok"}`} role="status" style={{ gridColumn: "1 / -1" }}>{msg[s.room_id]}</div> : null}
+                        </div>
+                      );
+                    })()}
                   </section>
                 )}
                 {/* owner 2/12/2026: the report of every command with its confirmation, on the room's own screen —

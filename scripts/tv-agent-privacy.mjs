@@ -95,7 +95,7 @@ export function lockComparison(p) {
  * From the TV's 20-second check: the room's pending clearing (once per lease), or null.
  * identity: checkIdentity(…) of this request — only a VERIFIED installation gets a run.
  */
-export async function claimAgentJob(client, { owner, roomId, version, identity, now = Date.now() }) {
+export async function claimAgentJob(client, { owner, roomId, version, identity, onlyJobId = null, now = Date.now() }) {
   if (version === null || version === undefined || version < AGENT_MIN_VERSION || !mayClear(identity)) return null;
   await client.query("BEGIN");
   try {
@@ -108,8 +108,10 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
           -- v206 review: a clearing reception settled by hand («Ελέγχθηκε») is not run again (its re-run would wipe the
           -- staff check and block the room again); «Επανάληψη» clears the staff check and re-queues it.
           AND j.staff_checked_at_ms IS NULL
+          -- v207 supervised cleanup trial: only the ONE job the central administrator opened it for
+          AND ($7::bigint IS NULL OR j.id=$7::bigint)
         ORDER BY j.id ASC FOR UPDATE OF j SKIP LOCKED LIMIT 1`,
-      [owner, roomId, now, identity.screenId, identity.installId, identity.binding],
+      [owner, roomId, now, identity.screenId, identity.installId, identity.binding, onlyJobId],
     )).rows[0];
     if (!j) { await client.query("COMMIT"); return null; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return null; }
