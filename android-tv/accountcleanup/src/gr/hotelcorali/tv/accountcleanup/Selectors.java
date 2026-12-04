@@ -28,9 +28,16 @@ final class Selectors {
         final String[] resAccounts, resRemove, resConfirmTitle, resOk;
         // words NOT in the Settings resources (Google's own screens), pinned in the pack's language
         final String[] gRemove, lOk;
+        // Google TV: the «Switch account» row that a NON-active account's pane shows (Xiaomi 113 evidence 2026-12-03).
+        // Non-empty → the target's pane MUST show it before «remove» is pressed: the ACTIVE account's remove row opens
+        // no dialog (the TV returns to Home), so an active target is refused, never pressed (G_TARGET_IS_ACTIVE_ACCOUNT).
+        final String[] gSwitch;
         Pack(String id, boolean googleTv, String fp, int sdk, String lang, String[] acc, String[] rm, String[] ct, String[] ok, String[] gRemove, String[] lOk) {
+            this(id, googleTv, fp, sdk, lang, acc, rm, ct, ok, gRemove, lOk, new String[0]);
+        }
+        Pack(String id, boolean googleTv, String fp, int sdk, String lang, String[] acc, String[] rm, String[] ct, String[] ok, String[] gRemove, String[] lOk, String[] gSwitch) {
             this.id = id; this.googleTv = googleTv; this.fingerprintPrefix = fp; this.sdk = sdk; this.language = lang;
-            resAccounts = acc; resRemove = rm; resConfirmTitle = ct; resOk = ok; this.gRemove = gRemove; this.lOk = lOk;
+            resAccounts = acc; resRemove = rm; resConfirmTitle = ct; resOk = ok; this.gRemove = gRemove; this.lOk = lOk; this.gSwitch = gSwitch;
         }
     }
 

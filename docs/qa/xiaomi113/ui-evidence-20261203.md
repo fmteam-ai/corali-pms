@@ -58,3 +58,12 @@ Emails and names are hashed (`acct#…`, `name#…`) in the dumps. The dumps the
 - Generator v4 result: **READY_FOR_CODE_REVIEW**. P1–P9 all PASS. Pack: gRemove = «Κατάργηση προφίλ», lOk = «Κατάργηση».
   - This is a proposal only. It is not added to `Selectors.java`.
   - Still needed: code review, the «switch to the hotel account first» step, JVM and emulator tests, then a separately approved pilot that installs the test component on the 113 and removes **only** the disposable account.
+
+## Active-account guard (2026-12-04)
+- `Selectors.Pack.gSwitch`: the «Switch account» row label (launcherx `0x7f1406ed`, «Εναλλαγή λογαριασμού»). On this firmware the row appears only in a **non-active** account's pane.
+- If a pack has `gSwitch` and the target's pane does not show that row, `AccountUiCleanup.gdrive` stops **before** pressing remove with `ABORT G_TARGET_IS_ACTIVE_ACCOUNT`.
+  - Nothing is pressed.
+  - This is not a UI mismatch, so the capability stays. The run is reported as FAILED and staff get the notice.
+- The generator pins `gSwitch` from a non-active account's pane. Evidence v5 uses the pilot1 `ui-02` dump (the hotel account's pane while the disposable account was active) as `ui-04`.
+  - If ui-03/04 are taken only on the active account, P7 is REVIEW and no pack line is produced.
+- Generator v5 result: **READY_FOR_CODE_REVIEW**. The 12-argument pack line is in `selector-pack-proposal-20261204-v5.txt`.

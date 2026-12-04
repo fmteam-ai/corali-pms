@@ -36,7 +36,9 @@ public class AccountSelectorsTest {
 
     for (String c : new String[]{"ABORT UNSUPPORTED_UI no selector pack", "ABORT G_REMOVE_NOT_UNIQUE 2", "ABORT TARGET_NOT_LISTED", "ABORT LABEL_UNRESOLVED accounts", "ABORT FOREIGN_WINDOW x", "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN", "ABORT CONFIRM_TITLE_MISMATCH"})
       check(Selectors.uiMismatch(c), "UI mismatch (capability revoked): " + c);
-    for (String c : new String[]{"ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM"})
+    for (Selectors.Pack p : Selectors.PACKS) check(p.gSwitch != null, "pack " + p.id + ": gSwitch set (empty = no active-account guard)");
+    check(new Selectors.Pack("t", true, "x/", 34, "el", new String[0], new String[0], new String[0], new String[0], new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}).gSwitch.length == 1, "12-argument pack keeps the switch-row word");
+    for (String c : new String[]{"ABORT G_TARGET_IS_ACTIVE_ACCOUNT", "ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM"})
       check(!Selectors.uiMismatch(c), "not a UI mismatch: " + c);
 
     String d = "User UserInfo{0:Owner:c13} running:\n  Accounts: 3\n    Account {name=h@corali.example, type=com.google}\n    Account {name=g1@x.example, type=com.google}\n    Account {name=g2@x.example, type=com.google}\n\nUser UserInfo{10:p:1010} running:\n  Accounts: 1\n    Account {name=k@x, type=com.google}\n";

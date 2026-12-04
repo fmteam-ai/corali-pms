@@ -271,7 +271,7 @@ public class AccountUiCleanup extends Instrumentation {
         SystemClock.sleep(1500);
         dump("g-account");
         // the account's own pane (decor_subtitle = e-mail, decor_title = display name); scroll only its own list
-        AccessibilityNodeInfo rm = null; int rmCount = 0;
+        AccessibilityNodeInfo rm = null; int rmCount = 0; boolean sawSwitch = false;
         for (int sc = 0; ; sc++) {
             List<AccessibilityNodeInfo> subs = new ArrayList<AccessibilityNodeInfo>();
             for (AccessibilityNodeInfo s0 : byIdText(settingsPkg, "decor_subtitle", target.name)) {
@@ -285,6 +285,7 @@ public class AccountUiCleanup extends Instrumentation {
             for (AccessibilityNodeInfo x : in) {
                 for (Inventory.Acct a : before) if (a != target && text(x).contains(a.name)) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
                 if (idIs(x, "title")) for (String g : pack.gRemove) if (text(x).equals(g)) { rm = x; rmCount++; }
+                if (idIs(x, "title")) for (String g : pack.gSwitch) if (text(x).equals(g)) sawSwitch = true;
                 if (idIs(x, "list") && x.isScrollable()) { list = x; lists++; }
             }
             if (rmCount != 0 || sc >= 8) break;
@@ -294,6 +295,9 @@ public class AccountUiCleanup extends Instrumentation {
             waitChange(sig, 3000); SystemClock.sleep(600);
         }
         if (rmCount != 1) return "ABORT G_REMOVE_NOT_UNIQUE " + rmCount;
+        // the ACTIVE account: its remove row opens no dialog (Home instead) → refused here, nothing pressed. Not a UI
+        // mismatch (the capability stays): switching to the hotel account first is a separate, not yet piloted step.
+        if (pack.gSwitch.length > 0 && !sawSwitch) { dump("g-target-active"); return "ABORT G_TARGET_IS_ACTIVE_ACCOUNT"; }
         if (!onlyPackage(settingsPkg)) return "ABORT FOREIGN_WINDOW " + topPackage();
         if (late()) return "ABORT DEADLINE";
         if (!activate(rm, false)) return "ABORT CLICK_FAILED remove";

@@ -13,7 +13,7 @@ const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
 const node = (pkg: string, id: string, text: string, clickable = false) => `<node resource-id="${id ? pkg + ":id/" + id : ""}" class="android.widget.TextView" package="${pkg}" text="${text}" content-desc="" clickable="${clickable}" />`;
 const xml = (...n: string[]) => `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">${n.join("")}</hierarchy>`;
 const STRINGS = `Package name=com.android.tv.settings id=7f
-  type string id=13 entryCount=5
+  type string id=13 entryCount=6
     resource 0x7f130001 string/accounts_category_title
       () "Accounts &amp; Sign In"
       (el) "Λογαριασμοί και σύνδεση"
@@ -29,9 +29,12 @@ const STRINGS = `Package name=com.android.tv.settings id=7f
     resource 0x7f130005 string/remove_short
       () "Remove"
       (el) "Κατάργηση"
+    resource 0x7f130006 string/switch_account
+      () "Switch account"
+      (el) "Εναλλαγή λογαριασμού"
 `;
 
-function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string } = {}) {
+function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string; active?: boolean } = {}) {
   const d = mkdtempSync(join(tmpdir(), "x113-"));
   writeFileSync(join(d, "A1-A3-device-locale.txt"), `ro.build.fingerprint=${o.fp ?? FP}\nro.build.version.sdk=34\npersist.sys.locale=${o.locale ?? "el-GR"}\n`);
   writeFileSync(join(d, "A4-settings-package.txt"), `package:${(o.twoPanel ?? true) ? "/system_ext/priv-app/TvSettingsTwoPanel/TvSettingsTwoPanel.apk" : "/system/priv-app/TvSettings/TvSettings.apk"}=${S}\n`);
@@ -39,7 +42,7 @@ function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launche
   writeFileSync(join(d, "ui-01-settings-home.xml"), xml(node(S, "title", "Λογαριασμοί και σύνδεση", true), node(S, "title", "Οθόνη και ήχος", true)));
   writeFileSync(join(d, "ui-02-accounts-list.xml"), xml(node(S, "title", "name#0a1b2c3d"), node(S, "summary", "acct#11223344")));
   const rm = Array.from({ length: o.removeRows ?? 1 }, () => node(S, "title", "Κατάργηση", true));
-  writeFileSync(join(d, "ui-03-account-detail.xml"), xml(node(S, "decor_title", "name#0a1b2c3d"), node(S, "decor_subtitle", "acct#11223344"), node(S, "title", "Συγχρονισμός"), ...rm, ...(o.detailExtra ?? [])));
+  writeFileSync(join(d, "ui-03-account-detail.xml"), xml(node(S, "decor_title", "name#0a1b2c3d"), node(S, "decor_subtitle", "acct#11223344"), node(S, "title", "Συγχρονισμός"), ...(o.active ? [] : [node(S, "title", "Εναλλαγή λογαριασμού", true)]), ...rm, ...(o.detailExtra ?? [])));
   if (o.confirm) writeFileSync(join(d, "ui-06-confirm-dialog.xml"), o.confirm);
   return d;
 }
@@ -49,7 +52,11 @@ test("X1. complete Greek Google TV evidence + the live (second-account) dialog �
   const r = makePack(evidence({ confirm: xml(node(L, "", "acct#55667788"), node(L, "action_remove", "Κατάργηση", true), node(L, "action_cancel", "Ακύρωση", true)) }), { strings: STRINGS });
   assert.equal(r.verdict, "READY_FOR_CODE_REVIEW", JSON.stringify(r.checks, null, 1));
   assert.equal(r.pack.fingerprintPrefix, FP, "the exact firmware build, not a family prefix");
-  assert.deepEqual([r.pack.sdk, r.pack.language, r.pack.googleTv, r.pack.gRemove, r.pack.lOk], [34, "el", true, ["Κατάργηση"], ["Κατάργηση"]]);
+  assert.deepEqual([r.pack.sdk, r.pack.language, r.pack.googleTv, r.pack.gRemove, r.pack.lOk, r.pack.gSwitch], [34, "el", true, ["Κατάργηση"], ["Κατάργηση"], ["Εναλλαγή λογαριασμού"]]);
+  assert.match(r.java, /new String\[\]\{"Εναλλαγή λογαριασμού"\}\),$/, "the 12-argument pack with the active-account guard");
+  // ui-03 taken on the ACTIVE account (no switch row) → the guard cannot be pinned → REVIEW, no pack line
+  const act = makePack(evidence({ active: true, confirm: xml(node(L, "", "acct#55667788"), node(L, "action_remove", "Κατάργηση", true)) }), { strings: STRINGS });
+  assert.deepEqual([act.verdict, state(act, "P7"), act.java], ["INCOMPLETE", "REVIEW", ""]);
   assert.match(r.java, /^new Pack\("xiaomi-river-34-[^"]+-el", true, "Xiaomi\/river\//);
   assert.match(r.note, /PROPOSAL ONLY/);
 });
@@ -91,7 +98,7 @@ test("X4. the firmware's own whole-device phrases (Greek) are all caught by the 
   assert.equal(denied("Διαγραφή όλων των λογαριασμών"), true);
   assert.equal(deniedLauncher("Διαγραφή όλων των λογαριασμών"), false);
   assert.equal(state(makePack(evidence(), { strings: STRINGS, launcherStrings: ls }), "P9"), "FAIL");
-  assert.equal(Object.keys(parseStrings(STRINGS)).length, 5);
+  assert.equal(Object.keys(parseStrings(STRINGS)).length, 6);
 });
 
 test("X5. off-device only: the tool runs no adb / process and never edits the shipped packs", () => {

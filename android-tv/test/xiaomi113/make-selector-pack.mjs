@@ -27,6 +27,8 @@ export const DENY_EN = DENY.filter((w) => /^[ -~]+$/.test(w));
 // «Remove profile» / «Κατάργηση προφίλ»: the Xiaomi 113 (Google TV, Settings two-panel) shows the account's remove row
 // with this launcherx-provided label (read-only evidence 2026-12-03); exact match only («…προφίλ εργασίας» is NOT it)
 const REMOVE_WORD = /^(remove|remove account|remove profile|κατάργηση|κατάργηση λογαριασμού|κατάργηση προφίλ|αφαίρεση|αφαίρεση λογαριασμού|διαγραφή λογαριασμού)$/i;
+// the «Switch account» row of a NON-active account's pane (Google TV): the pack's active-account guard (gSwitch)
+const SWITCH_WORD = /^(switch account|εναλλαγή λογαριασμού)$/i;
 const LAUNCHER = "com.google.android.apps.tv.launcherx";
 const SETTINGS = "com.android.tv.settings";
 
@@ -111,7 +113,7 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
     add("P6", rows.length >= 1 && !foreign.length ? "PASS" : "FAIL", `${rows.length} account row(s) with the e-mail as «summary»${foreign.length ? ` · other packages on screen: ${foreign.join(", ")}` : ""}`);
   }
   // P7 the account's page: identity ids + exactly ONE remove row, no whole-device wording
-  let gRemove = [];
+  let gRemove = [], gSwitch = [];
   if (!detail.length) add("P7", "MISSING", "ui-03-account-detail.xml");
   else {
     const ids = ["decor_title", "decor_subtitle"].filter((id) => detail.some((x) => idIs(x, id)));
@@ -125,7 +127,10 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
     const fw = [S, launcherStrings ? parseStrings(launcherStrings) : null].filter(Boolean).flatMap((src) => Object.values(src).map((s) => valueOf(s, lang)));
     const unknown = fw.length ? rm.filter((w) => !fw.includes(w)) : [];
     const ok = ids.length === 2 && rm.length === 1 && per.every((k) => k <= 1) && !bad.length && !unknown.length;
-    add("P7", ok ? "PASS" : "FAIL", `identity ids [${ids.join(", ")}] · remove row(s) ${JSON.stringify(rm)} per screen ${JSON.stringify(per)}${unknown.length ? ` · NOT A FIRMWARE STRING: ${JSON.stringify(unknown)}` : ""}${bad.length ? ` · WHOLE-DEVICE WORDING: ${bad.map((x) => x.text).join(" | ")}` : ""}`);
+    // Google TV: the active-account guard needs the «Switch account» row of a NON-active account (a firmware string)
+    gSwitch = googleTv ? [...new Set(detail.filter((x) => idIs(x, "title") && SWITCH_WORD.test(x.text.trim()) && (!fw.length || fw.includes(x.text))).map((x) => x.text))] : [];
+    const sw = !googleTv ? "" : gSwitch.length === 1 ? ` · switch row ${JSON.stringify(gSwitch)} (active-account guard)` : ` · NO single «switch account» row: take ui-03 on a NON-active account`;
+    add("P7", !ok ? "FAIL" : googleTv && gSwitch.length !== 1 ? "REVIEW" : "PASS", `identity ids [${ids.join(", ")}] · remove row(s) ${JSON.stringify(rm)} per screen ${JSON.stringify(per)}${sw}${unknown.length ? ` · NOT A FIRMWARE STRING: ${JSON.stringify(unknown)}` : ""}${bad.length ? ` · WHOLE-DEVICE WORDING: ${bad.map((x) => x.text).join(" | ")}` : ""}`);
   }
   // P8 the confirmation: Google TV's launcher button (lOk) — from the live dialog (B2, default NOT done on the 113) or
   // from the launcher's strings (candidates only: a person must pick, the tool never guesses a destructive button)
@@ -154,8 +159,8 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   const failed = checks.filter((c) => c.state === "FAIL"); const open = checks.filter((c) => c.state === "MISSING" || c.state === "REVIEW");
   const verdict = failed.length ? "NO_PACK" : open.length ? "INCOMPLETE" : "READY_FOR_CODE_REVIEW";
   const q = (a) => `new String[]{${a.map((s) => JSON.stringify(s)).join(", ")}}`;
-  const java = `new Pack(${JSON.stringify(id)}, ${googleTv}, ${JSON.stringify(fp)}, ${sdk}, ${JSON.stringify(lang)}, ACC, RM, CT, OK, ${q(gRemove)}, ${q(lOk)}),`;
-  return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, labels }, java: verdict === "READY_FOR_CODE_REVIEW" ? java : "", checks,
+  const java = `new Pack(${JSON.stringify(id)}, ${googleTv}, ${JSON.stringify(fp)}, ${sdk}, ${JSON.stringify(lang)}, ACC, RM, CT, OK, ${q(gRemove)}, ${q(lOk)}${googleTv ? `, ${q(gSwitch)}` : ""}),`;
+  return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, gSwitch, labels }, java: verdict === "READY_FOR_CODE_REVIEW" ? java : "", checks,
     note: "PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV." };
 }
 
