@@ -20,7 +20,14 @@ public class AccountSelectorsTest {
     check(Selectors.select(ATV, 34, "en", false, false).id.equals("atv-api34-en"), "Android TV API 34, English → its pack");
     check(Selectors.select(GTV, 34, "en", true, true).id.equals("gtv-api34-en"), "Google TV API 34, English → its pack");
     check(Selectors.select(GTV, 34, "el", true, true) == null, "Google TV in GREEK → no pack (words pinned in English only) → UNSUPPORTED_UI");
-    check(Selectors.select(XIAOMI, 31, "en", true, true) == null && Selectors.select(XIAOMI, 31, "el", true, true) == null, "Xiaomi 113 firmware → no pack (needs a read-only exploration first)");
+    check(Selectors.select(XIAOMI, 31, "en", true, true) == null && Selectors.select(XIAOMI, 31, "el", true, true) == null, "another Xiaomi firmware (not the 113 build) → no pack");
+    String X113 = "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys";
+    Selectors.Pack x = Selectors.select(X113, 34, "el", true, true);
+    check(x != null && x.id.startsWith("xiaomi-river-34-") && x.devicePinsComplete(), "Xiaomi 113 exact build, Greek, Google TV → its pack, with every positive pin");
+    check(Arrays.asList(x.gRemove).equals(Arrays.asList("Κατάργηση προφίλ")) && Arrays.asList(x.lOk).equals(Arrays.asList("Κατάργηση")), "Xiaomi 113: remove row «Κατάργηση προφίλ», dialog button «Κατάργηση»");
+    check(Selectors.select(X113, 34, "en", true, true) == null, "Xiaomi 113 in English → no pack (only Greek observed)");
+    check(Selectors.select(X113.replace("V816.0.26.6.4.7", "V816.0.26.6.4.8"), 34, "el", true, true) == null, "Xiaomi 113 after a firmware update → no pack (exact build only)");
+    check(Selectors.select(X113, 34, "el", false, true) == null && Selectors.select(X113, 34, "el", true, false) == null, "Xiaomi 113 fingerprint without Google TV screens → no pack");
     check(Selectors.select(GTV, 33, "en", true, true) == null, "another SDK → no pack");
     check(Selectors.select(GTV, 34, "en", false, true) == null && Selectors.select(GTV, 34, "en", true, false) == null, "Google TV fingerprint but not the two-panel Settings / no launcher → no pack");
     check(Selectors.select(ATV, 34, "en", true, true) == null, "Android TV fingerprint with Google TV screens → no pack");
@@ -37,7 +44,12 @@ public class AccountSelectorsTest {
     for (String c : new String[]{"ABORT UNSUPPORTED_UI no selector pack", "ABORT G_REMOVE_NOT_UNIQUE 2", "ABORT TARGET_NOT_LISTED", "ABORT LABEL_UNRESOLVED accounts", "ABORT FOREIGN_WINDOW x", "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN", "ABORT CONFIRM_TITLE_MISMATCH"})
       check(Selectors.uiMismatch(c), "UI mismatch (capability revoked): " + c);
     for (Selectors.Pack p : Selectors.PACKS) check(p.gSwitch != null, "pack " + p.id + ": gSwitch set (empty = no active-account guard)");
-    check(new Selectors.Pack("t", true, "x/", 34, "el", new String[0], new String[0], new String[0], new String[0], new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}).gSwitch.length == 1, "12-argument pack keeps the switch-row word");
+    for (Selectors.Pack p : Selectors.PACKS) check(p.devicePinsComplete(), "pack " + p.id + ": a real device's Google TV pack carries every positive pin (switch row, dialog title, activity)");
+    Selectors.Pack full = new Selectors.Pack("t", true, "Xiaomi/x/", 34, "el", new String[0], new String[0], new String[0], new String[0], new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"},
+        new String[]{"Εναλλαγή λογαριασμού"}, new String[]{"Να καταργηθεί ο λογαριασμός;"}, ".accounts.sliceprovider.removal.AccountRemovalActivity");
+    check(full.gSwitch.length == 1 && full.devicePinsComplete(), "14-argument pack keeps the guard + dialog pins");
+    check(!new Selectors.Pack("t", true, "Xiaomi/x/", 34, "el", new String[0], new String[0], new String[0], new String[0], new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}).devicePinsComplete(),
+        "a real device's Google TV pack WITHOUT the pins is refused by the test (the guard is not opt-in on devices)");
     for (String c : new String[]{"ABORT G_TARGET_IS_ACTIVE_ACCOUNT", "ABORT NOT_AUTHORIZED_AT_CONFIRM", "ABORT BLOCKED_LAST_ACCOUNT (x)", "ABORT DEADLINE", "ABORT CLICK_FAILED ok", "ABORT PROTECTED_MISSING", "REMOVED_VERIFIED", "ABORT INVENTORY_CHANGED_BEFORE_CONFIRM"})
       check(!Selectors.uiMismatch(c), "not a UI mismatch: " + c);
 

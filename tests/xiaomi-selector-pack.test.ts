@@ -34,7 +34,7 @@ const STRINGS = `Package name=com.android.tv.settings id=7f
       (el) "Εναλλαγή λογαριασμού"
 `;
 
-function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string; active?: boolean } = {}) {
+function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launcher?: boolean; detailExtra?: string[]; removeRows?: number; confirm?: string; active?: boolean; noActiveDump?: boolean; activity?: string } = {}) {
   const d = mkdtempSync(join(tmpdir(), "x113-"));
   writeFileSync(join(d, "A1-A3-device-locale.txt"), `ro.build.fingerprint=${o.fp ?? FP}\nro.build.version.sdk=34\npersist.sys.locale=${o.locale ?? "el-GR"}\n`);
   writeFileSync(join(d, "A4-settings-package.txt"), `package:${(o.twoPanel ?? true) ? "/system_ext/priv-app/TvSettingsTwoPanel/TvSettingsTwoPanel.apk" : "/system/priv-app/TvSettings/TvSettings.apk"}=${S}\n`);
@@ -43,19 +43,31 @@ function evidence(o: { fp?: string; locale?: string; twoPanel?: boolean; launche
   writeFileSync(join(d, "ui-02-accounts-list.xml"), xml(node(S, "title", "name#0a1b2c3d"), node(S, "summary", "acct#11223344")));
   const rm = Array.from({ length: o.removeRows ?? 1 }, () => node(S, "title", "Κατάργηση", true));
   writeFileSync(join(d, "ui-03-account-detail.xml"), xml(node(S, "decor_title", "name#0a1b2c3d"), node(S, "decor_subtitle", "acct#11223344"), node(S, "title", "Συγχρονισμός"), ...(o.active ? [] : [node(S, "title", "Εναλλαγή λογαριασμού", true)]), ...rm, ...(o.detailExtra ?? [])));
-  if (o.confirm) writeFileSync(join(d, "ui-06-confirm-dialog.xml"), o.confirm);
+  // the ACTIVE account's own pane: identity shown, no «switch account» row (the guard's premise)
+  if (!o.noActiveDump) writeFileSync(join(d, "ui-05-active-account-detail.xml"), xml(node(S, "decor_title", "name#99aa88bb"), node(S, "decor_subtitle", "acct#99aa88bb"), node(S, "title", "Προτιμήσεις περιεχομένου")));
+  if (o.confirm) {
+    writeFileSync(join(d, "ui-06-confirm-dialog.xml"), o.confirm);
+    writeFileSync(join(d, "ui-06-confirm-dialog-summary.txt"), `screen=06-confirm-dialog\ntopResumedActivity=ActivityRecord{c5ab261 u0 ${L}/${o.activity ?? ".accounts.sliceprovider.removal.AccountRemovalActivity"} t301}\n`);
+  }
   return d;
 }
 const state = (r: ReturnType<typeof makePack>, id: string) => r.checks.find((c: { id: string }) => c.id === id)?.state;
 
 test("X1. complete Greek Google TV evidence + the live (second-account) dialog → a pack PROPOSAL for this exact build and language", () => {
-  const r = makePack(evidence({ confirm: xml(node(L, "", "acct#55667788"), node(L, "action_remove", "Κατάργηση", true), node(L, "action_cancel", "Ακύρωση", true)) }), { strings: STRINGS });
+  const r = makePack(evidence({ confirm: xml(node(L, "", "acct#55667788"), node(L, "", "Να καταργηθεί ο λογαριασμός;"), node(L, "action_remove", "Κατάργηση", true), node(L, "action_cancel", "Ακύρωση", true)) }), { strings: STRINGS });
   assert.equal(r.verdict, "READY_FOR_CODE_REVIEW", JSON.stringify(r.checks, null, 1));
+  assert.deepEqual([r.pack.lTitle, r.pack.lActivity], [["Να καταργηθεί ο λογαριασμός;"], ".accounts.sliceprovider.removal.AccountRemovalActivity"]);
   assert.equal(r.pack.fingerprintPrefix, FP, "the exact firmware build, not a family prefix");
   assert.deepEqual([r.pack.sdk, r.pack.language, r.pack.googleTv, r.pack.gRemove, r.pack.lOk, r.pack.gSwitch], [34, "el", true, ["Κατάργηση"], ["Κατάργηση"], ["Εναλλαγή λογαριασμού"]]);
-  assert.match(r.java, /new String\[\]\{"Εναλλαγή λογαριασμού"\}\),$/, "the 12-argument pack with the active-account guard");
+  assert.match(r.java, /new String\[\]\{"Εναλλαγή λογαριασμού"\}, new String\[\]\{"Να καταργηθεί ο λογαριασμός;"\}, "\.accounts\.sliceprovider\.removal\.AccountRemovalActivity"\),$/, "the 14-argument pack: guard + positive dialog pins");
+  // the guard's premise is not proven without the active account's pane → REVIEW
+  const noAct = makePack(evidence({ noActiveDump: true, confirm: xml(node(L, "", "acct#55667788"), node(L, "", "Να καταργηθεί ο λογαριασμός;"), node(L, "", "Κατάργηση", true)) }), { strings: STRINGS });
+  assert.deepEqual([noAct.verdict, state(noAct, "P7")], ["INCOMPLETE", "REVIEW"]);
+  // a dialog without its title node → P8 FAIL (no positive pin)
+  const noTitle = makePack(evidence({ confirm: xml(node(L, "", "acct#55667788"), node(L, "", "Κατάργηση", true)) }), { strings: STRINGS });
+  assert.equal(state(noTitle, "P8"), "FAIL");
   // ui-03 taken on the ACTIVE account (no switch row) → the guard cannot be pinned → REVIEW, no pack line
-  const act = makePack(evidence({ active: true, confirm: xml(node(L, "", "acct#55667788"), node(L, "action_remove", "Κατάργηση", true)) }), { strings: STRINGS });
+  const act = makePack(evidence({ active: true, confirm: xml(node(L, "", "acct#55667788"), node(L, "", "Να καταργηθεί ο λογαριασμός;"), node(L, "action_remove", "Κατάργηση", true)) }), { strings: STRINGS });
   assert.deepEqual([act.verdict, state(act, "P7"), act.java], ["INCOMPLETE", "REVIEW", ""]);
   assert.match(r.java, /^new Pack\("xiaomi-river-34-[^"]+-el", true, "Xiaomi\/river\//);
   assert.match(r.note, /PROPOSAL ONLY/);
@@ -109,7 +121,10 @@ test("X5. off-device only: the tool runs no adb / process and never edits the sh
   makePack(evidence(), { strings: STRINGS });
   assert.equal(createHash("sha256").update(readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java")).digest("hex"), before);
   const sel = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java", "utf8");
-  assert.doesNotMatch(sel, /new Pack\("xiaomi/, "no Xiaomi pack is shipped before review + pilot");
+  // the shipped Xiaomi pack is EXACTLY the reviewed generator proposal (v6), nothing hand-edited
+  const prop = readFileSync("docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim();
+  assert.ok(sel.includes(prop), "Selectors.java carries the v6 proposal line verbatim");
+  assert.equal((sel.match(/new Pack\("xiaomi/g) ?? []).length, 1, "one Xiaomi pack only");
 });
 
 test("X6. the 113's real account page: the remove row reads «Κατάργηση προφίλ» (a launcherx string) next to a preview that says «θα διαγραφούν… δεδομένα» — accepted only as an exact firmware string", () => {

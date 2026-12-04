@@ -67,3 +67,17 @@ Emails and names are hashed (`acct#…`, `name#…`) in the dumps. The dumps the
 - The generator pins `gSwitch` from a non-active account's pane. Evidence v5 uses the pilot1 `ui-02` dump (the hotel account's pane while the disposable account was active) as `ui-04`.
   - If ui-03/04 are taken only on the active account, P7 is REVIEW and no pack line is produced.
 - Generator v5 result: **READY_FOR_CODE_REVIEW**. The 12-argument pack line is in `selector-pack-proposal-20261204-v5.txt`.
+
+## Independent review (2026-12-04) and the shipped pack
+The reviewer found no blocking defect on any of the 6 points. Hardening applied:
+1. **Positive dialog pins.** `Pack.lTitle` = «Να καταργηθεί ο λογαριασμός;» and `Pack.lActivity` = `.accounts.sliceprovider.removal.AccountRemovalActivity`.
+   - Exactly one title node is required, and the resumed activity must match.
+   - After the PMS round trip, the target's identity, the absence of any other account and the pins are all re-checked before the click.
+2. **The guard is mandatory on real devices.** `devicePinsComplete()`: a Google TV pack for a non-emulator firmware must carry the switch row, the title and the activity. The JVM test fails otherwise.
+   - The generator's P7 now also requires `ui-05-active-account-detail.xml`, i.e. the active account's pane without the switch row. This is the guard's premise. The evidence is the pilot2 `ui-03` dump.
+3. **Strict pane.** `paneStrict` returns the account's own pane (`main_frame`) or null, and null means `ABORT G_DETAIL_PANE_NOT_SHOWN`. It never falls back to the whole window.
+- Generator v6 result: **READY_FOR_CODE_REVIEW**.
+  - The line is shipped **verbatim** in `Selectors.PACKS`, enforced by test X5.
+  - It is selected only for this exact build in Greek with Google TV screens (AccountSelectorsTest).
+  - It is inert unless the PMS account switch is ON for the room.
+- Not changed (documented): the read-only script redacts names per screen. A display name on a screen without an e-mail, for example the Home profile chip, is not hashed. The manual check before sending stays.

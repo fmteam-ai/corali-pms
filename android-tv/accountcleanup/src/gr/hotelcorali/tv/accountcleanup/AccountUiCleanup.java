@@ -276,11 +276,13 @@ public class AccountUiCleanup extends Instrumentation {
             List<AccessibilityNodeInfo> subs = new ArrayList<AccessibilityNodeInfo>();
             for (AccessibilityNodeInfo s0 : byIdText(settingsPkg, "decor_subtitle", target.name)) {
                 if (display.isEmpty()) { subs.add(s0); continue; }
-                List<AccessibilityNodeInfo> pin = new ArrayList<AccessibilityNodeInfo>(); all(pane(s0), pin);
+                AccessibilityNodeInfo pn = paneStrict(s0); if (pn == null) return "ABORT G_DETAIL_PANE_NOT_SHOWN";
+                List<AccessibilityNodeInfo> pin = new ArrayList<AccessibilityNodeInfo>(); all(pn, pin);
                 for (AccessibilityNodeInfo x : pin) if (idIs(x, "decor_title") && text(x).equals(display)) { subs.add(s0); break; }
             }
             if (subs.size() != 1) return "ABORT G_DETAIL_IDENTITY " + subs.size() + (sc > 0 ? " after scroll " + sc : "");
-            List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(pane(subs.get(0)), in);
+            AccessibilityNodeInfo tp = paneStrict(subs.get(0)); if (tp == null) return "ABORT G_DETAIL_PANE_NOT_SHOWN";
+            List<AccessibilityNodeInfo> in = new ArrayList<AccessibilityNodeInfo>(); all(tp, in);
             rm = null; rmCount = 0; AccessibilityNodeInfo list = null; int lists = 0;
             for (AccessibilityNodeInfo x : in) {
                 for (Inventory.Acct a : before) if (a != target && text(x).contains(a.name)) return "ABORT G_DETAIL_SHOWS_ANOTHER_ACCOUNT";
@@ -328,15 +330,46 @@ public class AccountUiCleanup extends Instrumentation {
         if (btn.size() > 1 && ids == 1 && btn.contains(byId)) { btn.clear(); btn.add(byId); }
         if (!shown) { dump("l-confirm-noid"); return "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN"; }
         if (btn.size() != 1) { dump("l-confirm-btn"); return "ABORT L_CONFIRM_BUTTON_NOT_UNIQUE " + btn.size(); }
+        String pin = launcherPins();
+        if (!pin.isEmpty()) { dump("l-confirm-pin"); return pin; }
         String f = finalCheck(target, before);
         if (!f.isEmpty()) return f;
         if (!Selectors.LAUNCHER.equals(topPackage()) || !btn.get(0).refresh()) return "ABORT L_CONFIRM_GONE";
+        // after the PMS round trip: the same dialog, the same account, no other account, the same pins
+        boolean again = false;
+        for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) {
+            String t = text(n);
+            if (t.equals(target.name)) again = true;
+            for (Inventory.Acct a : before) if (a != target && t.contains(a.name)) return "ABORT L_CONFIRM_SHOWS_ANOTHER_ACCOUNT (late)";
+        }
+        if (!again) return "ABORT L_CONFIRM_IDENTITY_NOT_SHOWN (late)";
+        pin = launcherPins();
+        if (!pin.isEmpty()) return pin + " (late)";
         if (!onlyPackage(Selectors.LAUNCHER)) return "ABORT FOREIGN_WINDOW_AT_LAUNCHER_CONFIRM"; // review: no other app window on screen
         for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) if (Selectors.deniedLauncher(withoutNames(text(n) + " " + (n.getContentDescription() == null ? "" : n.getContentDescription())))) return "ABORT BLOCKED_LAST_ACCOUNT (late)";
         if (stale()) return "ABORT DEADLINE (authorization too old)";
         say("launcher confirm: «" + text(btn.get(0)) + "»");
         if (!btn.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ABORT CLICK_FAILED launcher confirm";
         return verified(target, before, protect, 60000, " (second account)");
+    }
+
+    /** The pack's positive pins of the launcher dialog: exactly one title node, the expected resumed activity. */
+    private String launcherPins() {
+        if (pack.lTitle.length > 0) {
+            int t = 0;
+            for (AccessibilityNodeInfo n : pkgNodes(Selectors.LAUNCHER)) for (String w : pack.lTitle) if (text(n).equals(w)) t++;
+            if (t != 1) return "ABORT L_CONFIRM_TITLE_MISMATCH " + t;
+        }
+        if (!pack.lActivity.isEmpty() && !resumedActivityIs(Selectors.LAUNCHER + "/" + pack.lActivity)) return "ABORT FOREIGN_ACTIVITY_AT_LAUNCHER_CONFIRM";
+        return "";
+    }
+
+    private boolean resumedActivityIs(String component) {
+        try {
+            for (String l : shell("dumpsys activity activities").split("\n"))
+                if (l.contains("topResumedActivity=") || l.contains("mResumedActivity:")) return l.contains(" " + component + " ") || l.contains(" " + component + "}");
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private String paneIdentity(AccessibilityNodeInfo rm, Inventory.Acct target, List<Inventory.Acct> inv) {
@@ -393,6 +426,12 @@ public class AccountUiCleanup extends Instrumentation {
     }
 
     private static boolean idIs(AccessibilityNodeInfo n, String id) { String v = n.getViewIdResourceName(); return v != null && v.endsWith(":id/" + id); }
+
+    /** Google TV: the account's own pane (main_frame) or null — never the whole window (review 2026-12-04). */
+    private static AccessibilityNodeInfo paneStrict(AccessibilityNodeInfo n) {
+        for (AccessibilityNodeInfo c = n; c != null; c = c.getParent()) if (idIs(c, "main_frame")) return c;
+        return null;
+    }
 
     private static AccessibilityNodeInfo pane(AccessibilityNodeInfo n) {
         AccessibilityNodeInfo c = n, last = n;
