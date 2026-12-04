@@ -15,7 +15,7 @@ name: Corali TV APK (v207 test build)
 on:
   push:
     branches: [claude/v207-tv-zero-touch]
-    paths: [android-tv/**, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, scripts/tv2-core.mjs, scripts/tv2-attestation*.mjs, .github/workflows/corali-tv-apk-test.yml]
+    paths: [android-tv/**, docs/V207-FINAL-VALIDATION-PLAN.md, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, scripts/tv2-core.mjs, scripts/tv2-attestation*.mjs, .github/workflows/corali-tv-apk-test.yml]
   workflow_dispatch:
 
 permissions:
@@ -296,7 +296,8 @@ jobs:
           ram-size: 4096M
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
-          script: ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" bash android-tv/test/accountcleanup/emulator-account-cleanup.sh "${{ runner.temp }}/acct" "${{ runner.temp }}/emu"
+          # + the plan's Φ0 read-only commands, exactly as written, through PowerShell (preinstalled on the runner)
+          script: ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" bash android-tv/test/accountcleanup/emulator-account-cleanup.sh "${{ runner.temp }}/acct" "${{ runner.temp }}/emu"; a=$?; pwsh -NoProfile -File android-tv/test/phi0-readonly-check.ps1 docs/V207-FINAL-VALIDATION-PLAN.md "${{ runner.temp }}/emu"; b=$?; exit $((a | b))
       - name: Summary
         if: always()
         run: |
