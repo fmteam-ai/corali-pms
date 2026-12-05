@@ -1,6 +1,7 @@
 import { requireUser } from "@/lib/auth";
 import { can } from "@/lib/security/permissions";
 import { db } from "@/lib/db";
+import { roomRevenueSql } from "@/lib/room-revenue-sql";
 import Link from "next/link";
 
 function money(cents: unknown) {
@@ -28,7 +29,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const [inventory, nights, channels, outcomes, balances, payments, cleaning, previous, roomPerformance] = dateError ? [null, null, null, null, null, null, null, null, null] : await Promise.all([
     db().query("SELECT count(*)::int AS rooms FROM rooms WHERE owner_id=$1 AND active=1", [user.ownerId]),
     db().query(`WITH stays AS (
-      SELECT b.id, b.channel, b.total_cents, b.check_in::date AS arrival, b.check_out::date AS departure,
+      SELECT b.id, b.channel, ${roomRevenueSql("b")} AS total_cents, b.check_in::date AS arrival, b.check_out::date AS departure,
         (b.check_out::date - b.check_in::date) AS stay_nights
       FROM bookings b WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show')
         AND b.check_in::date < $3::date AND b.check_out::date > $2::date
@@ -43,9 +44,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       COALESCE(sum(nightly_cents),0) AS revenue_cents FROM sold GROUP BY report_month ORDER BY report_month`,
       [user.ownerId, from, until]),
     db().query(`WITH stays AS (
-      SELECT channel, total_cents, check_in::date AS arrival, check_out::date AS departure
-      FROM bookings WHERE owner_id=$1 AND status NOT IN ('cancelled','no_show')
-        AND check_in::date < $3::date AND check_out::date > $2::date
+      SELECT b.channel, ${roomRevenueSql("b")} AS total_cents, b.check_in::date AS arrival, b.check_out::date AS departure
+      FROM bookings b WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show')
+        AND b.check_in::date < $3::date AND b.check_out::date > $2::date
     ) SELECT channel, count(*)::int AS bookings,
       COALESCE(sum(total_cents::numeric *
         (LEAST(departure,$3::date)-GREATEST(arrival,$2::date)) /
@@ -55,8 +56,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     db().query(`SELECT count(*)::int AS reservations,COALESCE(sum(balance_cents),0)::bigint AS cents FROM bookings WHERE owner_id=$1 AND status IN ('confirmed','checked_in') AND balance_cents>0 AND check_in::date <=$3::date AND check_out::date >=$2::date`,[user.ownerId,from,to]),
     db().query(`SELECT COALESCE(payment_method,'unspecified') AS method,entry_type,count(*)::int AS transactions,COALESCE(sum(abs(amount_cents)),0)::bigint AS cents FROM folio_entries WHERE owner_id=$1 AND entry_type IN ('payment','refund') AND created_at >= (extract(epoch from ($2::date::timestamp AT TIME ZONE 'Europe/Athens'))*1000)::bigint AND created_at < (extract(epoch from ($3::date::timestamp AT TIME ZONE 'Europe/Athens'))*1000)::bigint GROUP BY method,entry_type ORDER BY method,entry_type`,[user.ownerId,from,until]),
     db().query(`SELECT count(*) FILTER(WHERE status='ready')::int AS approved,count(*) FILTER(WHERE status='out_of_order')::int AS issues,round(avg((completed_at-started_at)/60000.0) FILTER(WHERE completed_at>=started_at AND started_at IS NOT NULL))::int AS average_minutes FROM housekeeping_tasks WHERE owner_id=$1 AND completed_at >=(extract(epoch from ($2::date::timestamp AT TIME ZONE 'Europe/Athens'))*1000)::bigint AND completed_at<(extract(epoch from ($3::date::timestamp AT TIME ZONE 'Europe/Athens'))*1000)::bigint`,[user.ownerId,from,until]),
-    db().query(`SELECT count(*)::int AS sold_nights,COALESCE(sum(b.total_cents::numeric/NULLIF(b.check_out::date-b.check_in::date,0)),0) AS revenue_cents FROM bookings b CROSS JOIN LATERAL generate_series(GREATEST(b.check_in::date,$2::date),LEAST(b.check_out::date,$3::date)-1,interval '1 day') d(night) WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show') AND b.check_in::date<$3::date AND b.check_out::date>$2::date AND b.check_out::date>b.check_in::date`,[user.ownerId,previousFrom,from]),
-    db().query(`SELECT COALESCE(r.code,'Χωρίς δωμάτιο') AS code,COALESCE(r.room_type,'—') AS room_type,count(*)::int AS sold_nights,count(DISTINCT b.id)::int AS bookings,COALESCE(sum(b.total_cents::numeric/NULLIF(b.check_out::date-b.check_in::date,0)),0) AS revenue_cents FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id CROSS JOIN LATERAL generate_series(GREATEST(b.check_in::date,$2::date),LEAST(b.check_out::date,$3::date)-1,interval '1 day') d(night) WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show') AND b.check_in::date<$3::date AND b.check_out::date>$2::date AND b.check_out::date>b.check_in::date GROUP BY r.id,r.code,r.room_type ORDER BY revenue_cents DESC`,[user.ownerId,from,until]),
+    db().query(`SELECT count(*)::int AS sold_nights,COALESCE(sum(${roomRevenueSql("b")}/NULLIF(b.check_out::date-b.check_in::date,0)),0) AS revenue_cents FROM bookings b CROSS JOIN LATERAL generate_series(GREATEST(b.check_in::date,$2::date),LEAST(b.check_out::date,$3::date)-1,interval '1 day') d(night) WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show') AND b.check_in::date<$3::date AND b.check_out::date>$2::date AND b.check_out::date>b.check_in::date`,[user.ownerId,previousFrom,from]),
+    db().query(`SELECT COALESCE(r.code,'Χωρίς δωμάτιο') AS code,COALESCE(r.room_type,'—') AS room_type,count(*)::int AS sold_nights,count(DISTINCT b.id)::int AS bookings,COALESCE(sum(${roomRevenueSql("b")}/NULLIF(b.check_out::date-b.check_in::date,0)),0) AS revenue_cents FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id CROSS JOIN LATERAL generate_series(GREATEST(b.check_in::date,$2::date),LEAST(b.check_out::date,$3::date)-1,interval '1 day') d(night) WHERE b.owner_id=$1 AND b.status NOT IN ('cancelled','no_show') AND b.check_in::date<$3::date AND b.check_out::date>$2::date AND b.check_out::date>b.check_in::date GROUP BY r.id,r.code,r.room_type ORDER BY revenue_cents DESC`,[user.ownerId,from,until]),
   ]);
   const roomCount = Number(inventory?.rows[0]?.rooms ?? 0);
   const available = roomCount * days;

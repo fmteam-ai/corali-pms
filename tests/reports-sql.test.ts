@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import { roomRevenueSql } from "../lib/room-revenue-sql.ts";
 
 test("reports allocate a cross-month stay to its actual nights", async () => {
-  const source = readFileSync("app/pms/reports/page.tsx", "utf8");
+  // C0.5: the page interpolates the shared room-revenue expression; resolve it as the page does.
+  const source = readFileSync("app/pms/reports/page.tsx", "utf8").replaceAll('${roomRevenueSql("b")}', roomRevenueSql("b"));
   const queries = [...source.matchAll(/db\(\)\.query\(`(WITH stays AS \([\s\S]*?)`,\s*\[user\.ownerId/g)].map(match => match[1]);
   assert.equal(queries.length, 2);
   const database = new PGlite();
   try {
-    await database.exec("CREATE TABLE bookings(id integer,owner_id text,channel text,total_cents bigint,check_in text,check_out text,status text,room_id integer); CREATE TABLE rooms(id integer,owner_id text,code text,room_type text)");
+    await database.exec("CREATE TABLE bookings(id integer,owner_id text,channel text,total_cents bigint,check_in text,check_out text,status text,room_id integer); CREATE TABLE rooms(id integer,owner_id text,code text,room_type text); CREATE TABLE booking_nightly_rates(owner_id text,booking_id integer,stay_date text,amount_cents bigint)");
     await database.query("INSERT INTO rooms VALUES(11,'hotel','101','Double')");
     await database.query("INSERT INTO bookings VALUES(1,'hotel','direct',40000,'2026-01-30','2026-02-03','checked_out',11)");
     const monthly = await database.query<{sold_nights: number; revenue_cents: string}>(queries[0], ["hotel", "2026-01-01", "2026-03-01"]);

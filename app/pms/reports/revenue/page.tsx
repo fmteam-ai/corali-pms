@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { roomRevenueSql } from "@/lib/room-revenue-sql";
 import { pmsLocale, type PmsKey } from "@/lib/pms-i18n";
 import { getPmsT } from "@/lib/pms-lang";
 import { addDays, channelYield, compsetIndex, defaultCommissions, lastYear, paceByMonth, paceCurve, variancePercent, type Commission, type Stay } from "@/lib/revenue-analytics";
@@ -47,7 +48,7 @@ export default async function RevenuePage({ searchParams }: { searchParams: Prom
   const horizon = addDays(today, 30);
   const [rooms, stays, commissionRows, competitors, rates, ours] = await Promise.all([
     db().query(`SELECT count(*)::int n,(extract(epoch FROM now())*1000)::bigint AS now FROM rooms WHERE owner_id=$1 AND active=1`, [u.ownerId]),
-    db().query(`SELECT check_in,check_out,total_cents,created_at,cancelled_at,status,channel FROM bookings WHERE owner_id=$1 AND check_out>$2 AND check_in<$3`, [u.ownerId, earliest, latest]),
+    db().query(`SELECT b.check_in,b.check_out,${roomRevenueSql("b")} AS total_cents,b.created_at,b.cancelled_at,b.status,b.channel FROM bookings b WHERE b.owner_id=$1 AND b.check_out>$2 AND b.check_in<$3`, [u.ownerId, earliest, latest]),
     db().query(`SELECT channel,commission_percent,payment_fee_percent FROM channel_commissions WHERE owner_id=$1`, [u.ownerId]),
     db().query(`SELECT id,name,website,source,api_url,active,last_fetch_at,last_fetch_error FROM competitors WHERE owner_id=$1 ORDER BY id`, [u.ownerId]),
     db().query(`SELECT competitor_id,stay_date,rate_cents,previous_rate_cents,sold_out FROM competitor_rates WHERE owner_id=$1 AND stay_date>=$2 AND stay_date<$3`, [u.ownerId, today, horizon]),
