@@ -5,6 +5,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { proposeActionsTool } from "@/lib/assistant-actions-core";
 import { proposeActions, type ProposedAction } from "@/lib/assistant-actions";
 import type { CurrentUser } from "@/lib/auth";
+import { occupiedPerNight, typeNights } from "@/lib/commercial/rates";
 import { db } from "@/lib/db";
 import { builtInAnswer, snapshotText, type PmsSnapshot, type StayRow } from "@/lib/pms-assistant-core";
 import { monthlyRows } from "@/lib/pricing-ai-core";
@@ -25,7 +26,8 @@ export async function loadSnapshot(ownerId: string, financial: boolean): Promise
     db().query(`SELECT count(*)::int AS n FROM rooms WHERE owner_id=$1 AND active=1`, [ownerId]),
     stays("check_in", today), stays("check_in", tomorrow), stays("check_out", today), stays("check_out", tomorrow),
     db().query(`SELECT count(*)::int AS n FROM bookings WHERE owner_id=$1 AND status IN ('confirmed','checked_in') AND check_in<=$2 AND check_out>$2`, [ownerId, today]),
-    db().query(`SELECT d::date::text AS date,(SELECT count(DISTINCT room_id)::int FROM bookings b WHERE b.owner_id=$1 AND b.status IN ('confirmed','checked_in') AND b.check_in<=d::date::text AND b.check_out>d::date::text) AS occupied FROM generate_series($2::date,$2::date+13,interval '1 day') d`, [ownerId, today]),
+    // D-04: same occupancy as the pricing engines (bookings without a room count for their type).
+    typeNights((sql, params) => db().query(sql, params), ownerId, today, addDays(today, 13)).then((n) => ({ rows: occupiedPerNight(n) })),
     db().query(`SELECT ${cols},b.channel,b.created_at FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.owner_id=$1 ORDER BY b.created_at DESC,b.id DESC LIMIT 8`, [ownerId]),
     financial ? db().query(`SELECT ${cols} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.owner_id=$1 AND b.status IN ('confirmed','checked_in') AND b.balance_cents>0 ORDER BY b.check_in LIMIT 200`, [ownerId]) : Promise.resolve({ rows: [] }),
     db().query(`SELECT b.reference,b.guest_name,m.body,m.created_at FROM booking_messages m JOIN bookings b ON b.id=m.booking_id AND b.owner_id=m.owner_id WHERE m.owner_id=$1 AND m.sender='guest' AND m.read_at IS NULL ORDER BY m.created_at DESC LIMIT 10`, [ownerId]),

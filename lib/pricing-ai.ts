@@ -4,6 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
+import { typeNights } from "@/lib/commercial/rates";
 import { db } from "@/lib/db";
 import { ASSISTANT_MODEL } from "@/lib/guest-assistant";
 import { anthropicApiKey } from "@/lib/provider-connections";
@@ -31,28 +32,13 @@ export type PricingOptions = PeriodOptions & { webSearch?: boolean };
 /** Daily figures per room category between two dates (inclusive) plus the rate-shopper competitor rates per date. */
 export async function loadDays(ownerId: string, from: string, until: string): Promise<{ days: DayRow[]; compByDate: Map<string, number[]>; competitorNights: number }> {
   const now = Date.now();
-  const [daily, comp] = await Promise.all([
-    db().query(
-      `SELECT d.day::date::text AS date, r.room_type,
-              count(DISTINCT r.id)::int AS total,
-              count(DISTINCT b.room_id)::int AS occupied,
-              count(DISTINCT b.room_id) FILTER (WHERE b.created_at >= $4)::int AS recent,
-              (SELECT count(DISTINCT ly.room_id)::int FROM bookings ly JOIN rooms r2 ON r2.id=ly.room_id AND r2.owner_id=ly.owner_id
-                WHERE ly.owner_id=$1 AND r2.room_type=r.room_type AND ly.status NOT IN ('cancelled','no_show')
-                  AND ly.check_in<=(d.day - interval '364 days')::date::text AND ly.check_out>(d.day - interval '364 days')::date::text) AS last_year,
-              min(COALESCE((SELECT rr.price_cents FROM rate_rules rr WHERE rr.owner_id=r.owner_id AND rr.active=1 AND (rr.room_type IS NULL OR rr.room_type='' OR rr.room_type=r.room_type) AND rr.starts_on<=d.day::date::text AND rr.ends_on>=d.day::date::text AND rr.price_cents IS NOT NULL ORDER BY rr.id DESC LIMIT 1), NULLIF(r.base_rate_cents,0)))::bigint AS rate
-         FROM generate_series($2::date,$3::date,interval '1 day') AS d(day)
-         JOIN rooms r ON r.owner_id=$1 AND r.active=1 AND r.operational_status<>'out_of_order'
-         LEFT JOIN bookings b ON b.owner_id=r.owner_id AND b.room_id=r.id AND b.status IN ('confirmed','checked_in')
-              AND b.check_in<=d.day::date::text AND b.check_out>d.day::date::text
-        GROUP BY d.day, r.room_type`,
-      [ownerId, from, until, now - 14 * 86_400_000],
-    ),
+  // D-03/D-04: one current price and one occupancy (lib/commercial/rates.ts), shared with suggestions, reports and assistant.
+  const [days, comp] = await Promise.all([
+    typeNights((sql, params) => db().query(sql, params), ownerId, from, until, now - 14 * 86_400_000),
     db().query(`SELECT cr.stay_date,cr.rate_cents FROM competitor_rates cr JOIN competitors c ON c.id=cr.competitor_id AND c.owner_id=cr.owner_id AND c.active=1 WHERE cr.owner_id=$1 AND cr.stay_date>=$2 AND cr.stay_date<=$3 AND cr.sold_out=0 AND cr.rate_cents IS NOT NULL`, [ownerId, from, until]),
   ]);
   const compByDate = new Map<string, number[]>();
   for (const r of comp.rows) compByDate.set(String(r.stay_date), [...(compByDate.get(String(r.stay_date)) ?? []), Number(r.rate_cents)]);
-  const days = daily.rows.map((r) => ({ date: String(r.date), roomType: String(r.room_type), total: Number(r.total), occupied: Number(r.occupied), recent: Number(r.recent), lastYear: r.last_year === null ? null : Number(r.last_year), rateCents: Number(r.rate) || 0 }));
   return { days, compByDate, competitorNights: comp.rowCount ?? 0 };
 }
 

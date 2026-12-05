@@ -1,7 +1,7 @@
 export declare const CHANNEX_HOSTS: { staging: string; production: string };
 export declare function availabilityRanges(days: { date: string; available: number }[]): { date_from: string; date_to: string; availability: number }[];
 export declare function sellable(free: number): number;
-export type NormalizedRevision = { revisionId: string; bookingId: string; status: "new" | "modified" | "cancelled"; channel: string; reference: string; currency: string; paymentCollect: "ota" | "property"; guestName: string; guestEmail: string | null; guestPhone: string; guestCountry: string; guestLanguage: string; notes: string; rooms: { roomType: string | null; externalRoomTypeId: string | null; checkIn: string; checkOut: string; adults: number; children: number; totalCents: number }[] };
+export type NormalizedRevision = { revisionId: string; bookingId: string; status: "new" | "modified" | "cancelled"; channel: string; reference: string; currency: string; paymentCollect: "ota" | "property"; guestName: string; guestEmail: string | null; guestPhone: string; guestCountry: string; guestLanguage: string; notes: string; rooms: { roomType: string | null; externalRoomTypeId: string | null; checkIn: string; checkOut: string; adults: number; children: number; totalCents: number; nights: Record<string, number> | null }[] };
 export declare function normalizeRevision(revision: unknown, roomTypeByExternalId: Record<string, string>): NormalizedRevision;
 export declare const AVAILABILITY_SQL: string;
 type ExistingBooking = { id: number | string; status: string };
@@ -15,3 +15,10 @@ export declare function typeNightlyCents(rules: Record<string, unknown>[], date:
 export declare function otaRate(cents: number, markupPercent: unknown): string | null;
 export declare const PUSH_HORIZON_DAYS: number;
 export declare function planOutbox(rows: { id: number | string; date_from: string; date_to: string }[], today: string, horizonDays?: number): { send: number[]; skipped: number[]; outOfRange: { id: number; retryOn: string }[]; split: { id: number; keepTo: string; restFrom: string; restTo: string; retryOn: string }[]; from: string | null; to: string | null; end: string };
+export declare function channexWarnings(ack: unknown): unknown[];
+export declare function readbackDue(minute: number): boolean;
+export type RestrictionValues = { min_stay_arrival?: number; min_stay_through?: number; stop_sell?: boolean; closed_to_arrival?: boolean; closed_to_departure?: boolean; rate?: string };
+export declare function parseRestrictionKey(key: string): RestrictionValues | null;
+export declare function parseRemoteRestrictions(body: unknown): Record<string, RestrictionValues> | null;
+export type RestrictionMismatch = { ratePlanId: string; date: string; fields: { field: string; pms: unknown; channex: unknown }[] };
+export declare function compareRestrictions(expected: { ratePlanId: string; date: string; values: RestrictionValues }[], remote: Record<string, RestrictionValues>): { counts: { MATCHED: number; MISMATCHED: number; NOT_RETURNED: number }; mismatches: RestrictionMismatch[]; notReturned: { ratePlanId: string; date: string }[]; fullyReconciled: boolean };

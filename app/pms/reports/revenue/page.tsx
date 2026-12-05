@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
+import { lowestRatePerNight, typeNights } from "@/lib/commercial/rates";
 import { db } from "@/lib/db";
 import { roomRevenueSql } from "@/lib/room-revenue-sql";
 import { pmsLocale, type PmsKey } from "@/lib/pms-i18n";
@@ -52,12 +53,8 @@ export default async function RevenuePage({ searchParams }: { searchParams: Prom
     db().query(`SELECT channel,commission_percent,payment_fee_percent FROM channel_commissions WHERE owner_id=$1`, [u.ownerId]),
     db().query(`SELECT id,name,website,source,api_url,active,last_fetch_at,last_fetch_error FROM competitors WHERE owner_id=$1 ORDER BY id`, [u.ownerId]),
     db().query(`SELECT competitor_id,stay_date,rate_cents,previous_rate_cents,sold_out FROM competitor_rates WHERE owner_id=$1 AND stay_date>=$2 AND stay_date<$3`, [u.ownerId, today, horizon]),
-    // Reference public rate per night: the lowest active room price after date-specific rate rules.
-    db().query(
-      `SELECT d::date::text AS date, min(COALESCE((SELECT rr.price_cents FROM rate_rules rr WHERE rr.owner_id=r.owner_id AND rr.active=1 AND (rr.room_type IS NULL OR rr.room_type='' OR rr.room_type=r.room_type) AND rr.starts_on<=d::date::text AND rr.ends_on>=d::date::text AND rr.price_cents IS NOT NULL ORDER BY rr.id DESC LIMIT 1), r.base_rate_cents))::bigint AS rate
-         FROM generate_series($2::date,$3::date - 1,interval '1 day') d CROSS JOIN rooms r WHERE r.owner_id=$1 AND r.active=1 GROUP BY d ORDER BY d`,
-      [u.ownerId, today, horizon],
-    ),
+    // Reference public rate per night: the lowest current room-type price (D-03: lib/commercial/rates.ts, same as the booking engine).
+    typeNights((sql, params) => db().query(sql, params), u.ownerId, today, addDays(horizon, -1)).then((n) => ({ rows: lowestRatePerNight(n) })),
   ]);
   const roomCount = Number(rooms.rows[0]?.n ?? 0);
   const data = stays.rows.map((r) => ({ ...r, total_cents: Number(r.total_cents), created_at: Number(r.created_at), cancelled_at: r.cancelled_at === null ? null : Number(r.cancelled_at) })) as Stay[];
