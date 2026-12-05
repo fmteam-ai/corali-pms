@@ -1,5 +1,9 @@
 // Birthday offer: personal, single-use, non-stackable 10% code for adult guests who consented to marketing.
 import { randomInt } from "node:crypto";
+import { OTA_RELAY_DOMAINS } from "./campaign-core.mjs";
+
+/** OTA relay addresses (and their subdomains), as a PostgreSQL regular expression. */
+const OTA_RELAY_REGEX = `(@|\\.)(${OTA_RELAY_DOMAINS.map((d) => d.replaceAll(".", "\\.")).join("|")})$`;
 
 export const BIRTHDAY_DISCOUNT_PERCENT = 10;
 export const BIRTHDAY_VALID_DAYS = 60;
@@ -71,4 +75,35 @@ export function birthdayMessage(language, values) {
   const parts = body.split("\n\n");
   parts.splice(parts.length - 1, 0, terms.join(" "));
   return { subject: fill(text.subject), body: parts.join("\n\n") };
+}
+
+/**
+ * C0 (D-13): who gets a birthday message today. The guest's LATEST check-in decides (a later "no" withdraws an
+ * earlier "yes"), and an unsubscribe from any hotel message stops the channel. Consent is checked per channel:
+ * email_ok / whatsapp_ok. OTA relay addresses never receive marketing.
+ */
+export function birthdayRecipientsQuery(owner, month, day) {
+  const phone = `regexp_replace(regexp_replace(coalesce(l.phone,''),'[^0-9]','','g'),'^00','')`;
+  const sql = `WITH latest AS (
+      SELECT DISTINCT ON (lower(trim(g.email))) g.id,lower(trim(g.email)) AS email,g.phone,g.first_name,g.preferred_language,g.email_marketing_consent,g.whatsapp_marketing_consent,g.birth_month,g.birth_day,g.adult_at_submission,g.identity_purged_at
+        FROM guest_checkins g WHERE g.owner_id=$1 AND coalesce(g.email,'')<>''
+       ORDER BY lower(trim(g.email)), g.submitted_at DESC NULLS LAST, g.id DESC)
+    SELECT l.id,l.email,l.phone,l.first_name,l.preferred_language,
+      (l.email_marketing_consent=1 AND l.email !~ $4 AND NOT EXISTS(SELECT 1 FROM marketing_unsubscribes u WHERE u.owner_id=$1 AND u.channel='email' AND u.address=l.email))::int AS email_ok,
+      (l.whatsapp_marketing_consent=1 AND length(${phone}) BETWEEN 10 AND 15 AND NOT EXISTS(SELECT 1 FROM marketing_unsubscribes u WHERE u.owner_id=$1 AND u.channel='whatsapp' AND u.address=${phone}))::int AS whatsapp_ok
+      FROM latest l
+     WHERE l.birth_month=$2 AND l.birth_day=$3 AND l.adult_at_submission=1 AND l.identity_purged_at IS NULL`;
+  return { sql: `SELECT * FROM (${sql}) r WHERE r.email_ok=1 OR r.whatsapp_ok=1`, params: [owner, month, day, OTA_RELAY_REGEX] };
+}
+
+/** Unsubscribe link id of a birthday message (a different namespace from campaign recipients: "b" + run id). */
+export const birthdayUnsubscribeId = (runId) => `b${runId}`;
+
+const unsubscribeFooter = {
+  el: "Δεν θέλετε ευχές και προσφορές; Διαγραφή: {url}", en: "Prefer not to receive wishes and offers? Unsubscribe: {url}",
+  fr: "Vous ne souhaitez plus recevoir nos vœux et offres ? Se désabonner : {url}", de: "Keine Glückwünsche und Angebote mehr? Abmelden: {url}",
+  it: "Non vuoi più ricevere auguri e offerte? Annulla l'iscrizione: {url}", es: "¿Prefiere no recibir felicitaciones ni ofertas? Darse de baja: {url}",
+};
+export function birthdayUnsubscribeLine(language, url) {
+  return (unsubscribeFooter[language] ?? unsubscribeFooter.en).replace("{url}", url);
 }

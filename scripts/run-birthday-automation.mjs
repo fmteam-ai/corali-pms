@@ -7,7 +7,8 @@ import nodemailer from "nodemailer";
 import { databaseSsl } from "./database-config.mjs";
 import { normalizeBrand, renderBrandedEmail, withFallbacks } from "./email-brand-core.mjs";
 import { purgeExpiredIdentityData } from "./retention-core.mjs";
-import { BIRTHDAY_MINIMUM_AGE, birthdayCode, birthdayTerms, birthdayLanguage, birthdayMessage } from "./birthday-core.mjs";
+import { BIRTHDAY_MINIMUM_AGE, birthdayCode, birthdayTerms, birthdayLanguage, birthdayMessage, birthdayRecipientsQuery, birthdayUnsubscribeId, birthdayUnsubscribeLine } from "./birthday-core.mjs";
+import { unsubscribeToken } from "./campaign-core.mjs";
 
 if (!process.env.DATABASE_URL) throw Error("DATABASE_URL is required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -42,14 +43,9 @@ async function whatsapp(phone, language, code) {
 
 try {
   await purgeExpiredIdentityData((text, values) => pool.query(text, values), owner);
-  const r = await pool.query(
-    `SELECT DISTINCT ON (lower(g.email)) g.id,g.email,g.phone,g.first_name,g.preferred_language,g.email_marketing_consent,g.whatsapp_marketing_consent
-       FROM guest_checkins g
-      WHERE g.owner_id=$1 AND g.birth_month=$2 AND g.birth_day=$3 AND g.adult_at_submission=1 AND g.identity_purged_at IS NULL
-        AND (g.email_marketing_consent=1 OR g.whatsapp_marketing_consent=1)
-      ORDER BY lower(g.email), g.submitted_at DESC`,
-    [owner, month, day],
-  );
+  // C0 (D-13): latest consent per guest, unsubscribes respected, OTA relay addresses excluded (birthday-core).
+  const q = birthdayRecipientsQuery(owner, month, day);
+  const r = await pool.query(q.sql, q.params);
   const terms = birthdayTerms((await pool.query(`SELECT * FROM birthday_settings WHERE owner_id=$1`, [owner])).rows[0]);
   let sent = 0;
   for (const g of r.rows) {
@@ -73,9 +69,17 @@ try {
     }
     const language = birthdayLanguage(g.preferred_language);
     const message = birthdayMessage(language, { name: g.first_name || "", code, percent: terms.percent, until: until.split("-").reverse().join("/"), stayFrom: terms.stayFrom, stayTo: terms.stayTo, blackout: terms.blackout });
-    let es = "skipped", ws = "skipped";
-    try { if (Number(g.email_marketing_consent)) es = await email(g.email, message); } catch { es = "failed"; }
-    try { if (Number(g.whatsapp_marketing_consent)) ws = await whatsapp(g.phone, language, code); } catch { ws = "failed"; }
+    // Every marketing e-mail carries a working unsubscribe link (signed, no address in the URL).
+    const origin = (process.env.BOOKING_ORIGIN ?? "").replace(/\/$/, ""), secret = process.env.PMS_DOCUMENT_KEY;
+    let noLink = false;
+    if (Number(g.email_ok) && (!origin || !secret)) { noLink = true; g.email_ok = 0; }
+    if (Number(g.email_ok)) {
+      const uid = birthdayUnsubscribeId(claim.rows[0].id), url = `${origin}/unsubscribe?r=${uid}&t=${unsubscribeToken(secret, uid)}&lang=${language}`;
+      message.body = `${message.body}\n\n—\n${birthdayUnsubscribeLine(language, url)}`;
+    }
+    let es = noLink ? "skipped_no_unsubscribe_link" : "skipped", ws = "skipped";
+    try { if (Number(g.email_ok)) es = await email(g.email, message); } catch { es = "failed"; }
+    try { if (Number(g.whatsapp_ok)) ws = await whatsapp(g.phone, language, code); } catch { ws = "failed"; }
     await pool.query(`UPDATE birthday_message_runs SET coupon_id=$1,email_status=$2,whatsapp_status=$3 WHERE id=$4`, [couponId, es, ws, claim.rows[0].id]);
     if (es === "sent" || ws === "sent") sent++;
   }

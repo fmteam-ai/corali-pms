@@ -83,7 +83,8 @@ export function audienceQuery(owner, audience, channel, today) {
   if (a.stayTo) { params.push(a.stayTo); where.push(`b.check_in<=$${params.length}`); }
   if (a.countries.length) { params.push(a.countries); where.push(`upper(coalesce(b.guest_country,'')) = ANY($${params.length})`); }
   const address = channel === "email" ? GUEST_EMAIL_SQL : `cp.phone`;
-  const consent = channel === "email" ? `coalesce(ci.consent,0)` : `coalesce(cp.consent,0)`;
+  // C0: the latest recorded answer counts (a later "no" withdraws an earlier "yes"); stays without a check-in form say nothing.
+  const consent = channel === "email" ? `ci.consent` : `cp.consent`;
   where.push(channel === "email" ? `ci.email IS NOT NULL` : `length(cp.phone) BETWEEN 10 AND 15`);
   if (channel === "email") where.push(`${GUEST_EMAIL_SQL} !~ ${OTA_RELAY_SQL}`);
   params.push(a.minStays);
@@ -91,7 +92,7 @@ export function audienceQuery(owner, audience, channel, today) {
   let langFilter = "";
   if (a.languages.length) { params.push(a.languages); langFilter = `AND g.lang = ANY($${params.length})`; }
   const sql = `WITH s AS (SELECT ${address} AS address,b.guest_name,b.guest_language,b.check_out,${consent} AS consent FROM bookings b ${channel === "email" ? CHECKIN_EMAIL_JOIN : CHECKIN_PHONE_JOIN} WHERE ${where.join(" AND ")}),
- g AS (SELECT address,(array_agg(guest_name ORDER BY check_out DESC))[1] AS name,(array_agg(guest_language ORDER BY check_out DESC))[1] AS lang,count(*)::int AS stays,max(consent) AS consent FROM s GROUP BY address)
+ g AS (SELECT address,(array_agg(guest_name ORDER BY check_out DESC))[1] AS name,(array_agg(guest_language ORDER BY check_out DESC))[1] AS lang,count(*)::int AS stays,coalesce((array_agg(consent ORDER BY check_out DESC) FILTER (WHERE consent IS NOT NULL))[1],0) AS consent FROM s GROUP BY address)
  SELECT g.address,g.name,coalesce(g.lang,'en') AS lang,g.stays FROM g WHERE g.consent=1 AND g.stays>=${minStays} ${langFilter}
   AND NOT EXISTS(SELECT 1 FROM marketing_unsubscribes u WHERE u.owner_id=$1 AND u.channel='${channel}' AND u.address=g.address) ORDER BY g.address LIMIT 20000`;
   return { sql, params };

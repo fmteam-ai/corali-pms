@@ -145,4 +145,19 @@ export async function unsubscribeRecipient(recipientId: number, token: string): 
   return true;
 }
 
+/**
+ * Unsubscribe link of a birthday message ("b" + run id, its own signed namespace): stops marketing on both channels
+ * of that guest (the address the message went to and the check-in mobile number).
+ */
+export async function unsubscribeBirthday(runId: number, token: string): Promise<boolean> {
+  if (!validUnsubscribeToken(documentKey(), `b${runId}`, token)) return false;
+  const owner = env().PMS_OWNER_ID;
+  const r = (await db().query(`SELECT lower(trim(g.email)) AS email,regexp_replace(regexp_replace(coalesce(g.phone,''),'[^0-9]','','g'),'^00','') AS phone FROM birthday_message_runs m JOIN guest_checkins g ON g.owner_id=m.owner_id AND g.id=m.guest_checkin_id WHERE m.owner_id=$1 AND m.id=$2`, [owner, runId])).rows[0];
+  if (!r) return false;
+  const now = Date.now();
+  if (r.email) await db().query(`INSERT INTO marketing_unsubscribes(owner_id,channel,address,source,created_at) VALUES($1,'email',$2,'birthday_link',$3) ON CONFLICT DO NOTHING`, [owner, r.email, now]);
+  if (String(r.phone).length >= 10) await db().query(`INSERT INTO marketing_unsubscribes(owner_id,channel,address,source,created_at) VALUES($1,'whatsapp',$2,'birthday_link',$3) ON CONFLICT DO NOTHING`, [owner, r.phone, now]);
+  return true;
+}
+
 export { unsubscribeToken };
