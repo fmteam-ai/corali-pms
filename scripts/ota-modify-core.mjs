@@ -61,6 +61,7 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
     client.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id]),
   ]);
   const ledger = Boolean(b.folio_initialized_at) || nightRows.rows.length > 0 || entryRows.rows.length > 0;
+  let droppedAdjustmentCents = 0;
   const guest = [rev.guestName, rev.guestEmail, rev.guestPhone, rev.notes];
   if (!ledger) {
     const balance = rev.paymentCollect === "ota" ? 0 : Math.max(0, Number(b.balance_cents) + room.totalCents - Number(b.total_cents));
@@ -94,6 +95,10 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
       return { stay_date: n.stay_date, original_cents: n.amount_cents, amount_cents: Math.max(0, n.amount_cents + adj), payer: o?.payer ?? payer };
     });
     const newRoom = revNights.reduce((s, n) => s + n.amount_cents, 0);
+    // Review W0-2 #6: an adjustment on a date that is no longer in the stay is not silently moved or lost — it is
+    // reported (audit + reception notification) so staff decide whether it still applies.
+    const newDates = new Set(revNights.map((n) => n.stay_date));
+    droppedAdjustmentCents = oldNights.filter((n) => !newDates.has(String(n.stay_date))).reduce((s, n) => s + Number(n.amount_cents) - Number(n.original_cents ?? n.amount_cents), 0);
     await client.query(`DELETE FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id]);
     for (const n of next) await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$5,$6,'channex',$7)`, [owner, b.id, n.stay_date, n.amount_cents, n.original_cents, n.payer, now]);
     const delta = newRoom - oldRoom;
@@ -113,6 +118,6 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
     await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2) WHERE id=$3`, [t.charges, t.balance, b.id]);
   }
   const after = (await client.query(`SELECT * FROM bookings WHERE id=$1`, [b.id])).rows[0];
-  await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'channex','ota_modify',$3,$4,$5)`, [owner, b.id, JSON.stringify({ ...b, revision: rev.revisionId }), JSON.stringify(after), now]);
-  return { ledger, after };
+  await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'channex','ota_modify',$3,$4,$5)`, [owner, b.id, JSON.stringify({ ...b, revision: rev.revisionId }), JSON.stringify({ ...after, droppedAdjustmentCents }), now]);
+  return { ledger, after, droppedAdjustmentCents };
 }

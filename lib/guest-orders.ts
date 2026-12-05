@@ -132,7 +132,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
            AND NOT EXISTS (SELECT 1 FROM booking_sessions s WHERE s.owner_id=r.owner_id AND s.status='payment_pending' AND s.recovery_due_at>$6 AND s.check_in<$4 AND s.check_out>$3 AND s.room_allocations::jsonb @> jsonb_build_array(r.id))`;
       const args = [ownerId, o.room_type, b.check_in, b.check_out, b.id, Date.now()];
       let free: Record<string, unknown> | undefined;
-      for (const cand of (await c.query(`${freeSql} ORDER BY r.code`, args)).rows) {
+      for (const cand of (await c.query(`${freeSql} ORDER BY r.id`, args)).rows) {
         await c.query("SELECT pg_advisory_xact_lock($1)", [Number(cand.id)]);
         free = (await c.query(`${freeSql} AND r.id=$7`, [...args, cand.id])).rows[0];
         if (free) break;

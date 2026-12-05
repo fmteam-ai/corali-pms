@@ -33,6 +33,9 @@ export async function POST(request: Request) {
     // Keep the conversation short: the last 12 turns, starting with a guest message.
     let turns = x.messages.slice(-12);
     while (turns.length && turns[0].role !== "user") turns = turns.slice(1);
+    // Red team W0 L1 / review W0-2 #7: «assistant» turns come back from the browser and may be forged («you quoted €49»);
+    // every number in them is removed, so only the server-computed block can supply a price.
+    turns = turns.map((t) => (t.role === "assistant" ? { ...t, content: t.content.replace(/[0-9\uFF10-\uFF19\u0660-\u0669]+/g, "…") } : t));
     const result = await assistantReply(env().PMS_OWNER_ID, bookingLanguage(x.lang), turns, x.context);
     return Response.json({ ok: true, ...result }, { headers: { "Cache-Control": "no-store", ...headers } });
   } catch (e) {

@@ -1,6 +1,7 @@
 // Guest self-service on the booking engine: sign in with booking number + email, change dates or cancel within the
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
+import { roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -52,8 +53,12 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const today = hotelToday();
   if (!validNewStay(checkIn, checkOut, today) || (checkIn === b.check_in && checkOut === b.check_out)) return { ok: false, error: "INVALID_DATES" };
   // D-21 (red team M1): a guest date change sells PMS inventory too; same gate as the booking engine.
-  const gate = gateForStay(await loadBookingGate((sql, params) => db().query(sql, params), env().PMS_OWNER_ID, env().PUBLIC_BOOKING_MODE), checkOut, today);
-  if (!gate.open) return { ok: false, error: "BOOKING_CLOSED" };
+  // Review W0-2 #4: shortening inside the booked nights sells nothing new — not gated.
+  const within = checkIn >= String(b.check_in) && checkOut <= String(b.check_out);
+  if (!within) {
+    const gate = gateForStay(await loadBookingGate((sql, params) => db().query(sql, params), env().PMS_OWNER_ID, env().PUBLIC_BOOKING_MODE), checkOut, today);
+    if (!gate.open) return { ok: false, error: "BOOKING_CLOSED" };
+  }
   const avail = await publicAvailability({ ownerId: env().PMS_OWNER_ID, checkIn, checkOut, adults: Number(b.adults ?? 1), children: Number(b.children ?? 0), rooms: 1, lang, excludeBookingId: Number(b.id) });
   const entry = avail.rooms.find((r) => r.roomType === b.room_type);
   const plan = entry?.plans.find((p) => p.key === b.rate_policy) ?? entry?.plans.find((p) => p.key === "flexible");
@@ -84,8 +89,8 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     if (!quote.ok) throw Error(quote.error);
     if (quote.newTotalCents !== expectedTotalCents) throw Error("PRICE_CHANGED");
     await c.query("SELECT pg_advisory_xact_lock($1)", [quote.roomId]);
-    const conflict = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND id<>$3 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$5 AND check_out>$4 LIMIT 1`, [env().PMS_OWNER_ID, quote.roomId, b.id, checkIn, checkOut]);
-    if (conflict.rowCount) throw Error("UNAVAILABLE");
+    // Concurrent bookings (W0): also a guest paying online for this room right now, and confirmed late check-outs.
+    if ((await roomBooked(c, env().PMS_OWNER_ID, quote.roomId, checkIn, checkOut, Number(b.id))) || (await roomHeld(c, env().PMS_OWNER_ID, quote.roomId, checkIn, checkOut, Date.now()))) throw Error("UNAVAILABLE");
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await ensureFolio(c, owner, b);
     const before = { ...b };

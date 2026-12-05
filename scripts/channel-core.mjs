@@ -65,8 +65,11 @@ export function normalizeRevision(revision, roomTypeByExternalId) {
   };
 }
 
-/** Longest stay accepted from an OTA revision, and the highest room amount (cents) per night. */
-export const MAX_REVISION_NIGHTS = 60;
+/**
+ * Longest stay accepted from an OTA revision (a year: long Airbnb stays are real bookings and must be imported), and the
+ * highest room amount per night in EUR cents (checked only for EUR revisions — other currencies are not converted here).
+ */
+export const MAX_REVISION_NIGHTS = 366;
 export const MAX_REVISION_NIGHT_CENTS = 5_000_000;
 
 /**
@@ -85,7 +88,7 @@ export function revisionProblems(rev) {
     if (nights < 1) out.push(`ROOM_${i + 1}_CHECKOUT_NOT_AFTER_CHECKIN`);
     else if (nights > MAX_REVISION_NIGHTS) out.push(`ROOM_${i + 1}_TOO_MANY_NIGHTS`);
     if (!Number.isSafeInteger(r.totalCents) || r.totalCents < 0) out.push(`ROOM_${i + 1}_INVALID_AMOUNT`);
-    else if (nights >= 1 && r.totalCents > nights * MAX_REVISION_NIGHT_CENTS) out.push(`ROOM_${i + 1}_AMOUNT_TOO_HIGH`);
+    else if (rev.currency === "EUR" && nights >= 1 && r.totalCents > nights * MAX_REVISION_NIGHT_CENTS) out.push(`ROOM_${i + 1}_AMOUNT_TOO_HIGH`);
     if (!Number.isInteger(r.adults) || r.adults > 20 || !Number.isInteger(r.children) || r.children > 20) out.push(`ROOM_${i + 1}_INVALID_OCCUPANCY`);
   });
   return out;

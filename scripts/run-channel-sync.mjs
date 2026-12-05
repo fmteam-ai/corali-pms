@@ -11,6 +11,7 @@ import { createDecipheriv, createHash } from "node:crypto";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { ROOM_READY_SQL } from "./room-ready-core.mjs";
+import { assignOtaRoom, otaRoomFree } from "./room-hold-core.mjs";
 import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
@@ -44,18 +45,10 @@ async function availability(from, to) {
   return (await pool.query(AVAILABILITY_SQL, [owner, from, to, Date.now()])).rows;
 }
 
-async function roomFree(client, roomId, checkIn, checkOut, exceptBookingId) {
-  await client.query("SELECT pg_advisory_xact_lock($1)", [roomId]);
-  const busy = await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND id<>$5 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$4 AND check_out>$3 LIMIT 1`, [owner, roomId, checkIn, checkOut, exceptBookingId ?? 0]);
-  return !busy.rowCount;
-}
-
-async function assignRoom(client, roomType, checkIn, checkOut, exceptBookingId) {
-  // v186: an OTA booking is never refused; for an arrival today a ready room is given first.
-  const rooms = (await client.query(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND r.room_type=$2 AND r.active=1 AND r.operational_status<>'out_of_order' ORDER BY ${ROOM_READY_SQL} DESC, r.code`, [owner, roomType])).rows;
-  for (const room of rooms) if (await roomFree(client, room.id, checkIn, checkOut, exceptBookingId)) return room.id;
-  return null;
-}
+// Concurrent bookings (W0): the same per-room lock and conditions as the public checkout (scripts/room-hold-core.mjs);
+// rooms held by a guest paying online are used only when no other room of the type is free.
+const roomFree = (client, roomId, checkIn, checkOut, exceptBookingId) => otaRoomFree(client, owner, roomId, checkIn, checkOut, exceptBookingId);
+const assignRoom = (client, roomType, checkIn, checkOut, exceptBookingId) => assignOtaRoom(client, owner, roomType, checkIn, checkOut, exceptBookingId, Date.now(), `${ROOM_READY_SQL} DESC, r.code`);
 
 const outbox = (client, from, to, reason) => client.query(`INSERT INTO channel_sync_outbox(owner_id,date_from,date_to,reason,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5)`, [owner, from, to, reason, Date.now()]);
 
@@ -94,7 +87,8 @@ async function importRevision(rev) {
         if (b.status !== "checked_in" && (!roomId || !sameType || !(await roomFree(client, roomId, checkIn, room.checkOut, b.id)))) roomId = room.roomType ? await assignRoom(client, room.roomType, checkIn, room.checkOut, b.id) : null;
         if (!roomId) unassigned.push(room.externalRoomTypeId ?? "?");
         // D-17: the folio (extras, taxes, payments) survives; nights and totals follow the new stay.
-        await applyOtaStayChange(client, { owner, booking: b, room, rev, stay: { roomId, checkIn, checkOut: room.checkOut, adults: room.adults, children: room.children, roomType: room.roomType } });
+        const changed = await applyOtaStayChange(client, { owner, booking: b, room, rev, stay: { roomId, checkIn, checkOut: room.checkOut, adults: room.adults, children: room.children, roomType: room.roomType } });
+        if (changed.droppedAdjustmentCents) await notify(client, `Τροποποίηση OTA ${rev.reference}: προσαρμογή τιμής ${(changed.droppedAdjustmentCents / 100).toFixed(2)} € σε νύχτες που αφαιρέθηκαν — ελέγξτε το folio`, `OTA modification ${rev.reference}: price adjustment ${(changed.droppedAdjustmentCents / 100).toFixed(2)} € on removed nights — check the folio`, b.id);
         await outbox(client, b.check_in < checkIn ? b.check_in : checkIn, b.check_out > room.checkOut ? b.check_out : room.checkOut, "ota_modify");
         ids.push(Number(b.id));
       }
@@ -123,8 +117,9 @@ async function importRevision(rev) {
     return "imported";
   } catch (error) {
     await client.query("ROLLBACK");
-    const first = !(await pool.query(`SELECT 1 FROM channel_import_log WHERE owner_id=$1 AND revision_id=$2`, [owner, rev.revisionId])).rowCount;
-    await pool.query(`INSERT INTO channel_import_log(owner_id,revision_id,status,error,created_at) VALUES($1,$2,'failed',$3,$4) ON CONFLICT(owner_id,revision_id) DO UPDATE SET status='failed',error=$3`, [owner, rev.revisionId, String(error).slice(0, 500), Date.now()]);
+    const logId = rev.revisionId || `no-id:${rev.channel}:${rev.bookingId}`; // review W0-2 #2: each id-less revision notifies
+    const first = !(await pool.query(`SELECT 1 FROM channel_import_log WHERE owner_id=$1 AND revision_id=$2`, [owner, logId])).rowCount;
+    await pool.query(`INSERT INTO channel_import_log(owner_id,revision_id,status,error,created_at) VALUES($1,$2,'failed',$3,$4) ON CONFLICT(owner_id,revision_id) DO UPDATE SET status='failed',error=$3`, [owner, logId, String(error).slice(0, 500), Date.now()]);
     // Channex keeps an unacknowledged revision in the feed for ~30 minutes only: reception must look now.
     if (first) await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/integrations',$4)`, [owner, `⚠️ Κράτηση OTA δεν εισήχθη (${rev.channel} ${rev.reference}) — ελέγξτε άμεσα στο Channex`, `⚠️ OTA booking not imported (${rev.channel} ${rev.reference}) — check Channex now`, Date.now()]);
     console.error("revision failed", rev.revisionId, String(error));
@@ -334,7 +329,11 @@ try {
 
   // D-19: read-back of restrictions and rates (what Channex holds vs what the PMS last sent), every 15 minutes.
   // A difference clears the stored «sent» state for that day, so the next run sends it again.
-  if (plans.length && readbackNow) {
+  // Review W0-2 #3: while a restrictions/rates push is refused, Channex is NOT in step with the PMS — recorded every run
+  // as a failed read-back, so the D-21 gate closes at once (comparing with the old stored state would look «matched»).
+  if (plans.length && restrictionErrors.length) {
+    await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt: Date.now(), error: `Η αποστολή περιορισμών/τιμών απορρίφθηκε — δεν συγκρίθηκε: ${restrictionErrors.join(" · ").slice(0, 400)}` }).catch(() => {});
+  } else if (plans.length && readbackNow) {
     const rbFrom = today, rbTo = addDays(today, 60), ranAt = Date.now();
     try {
       const fields = ["min_stay_arrival", "min_stay_through", "stop_sell", "closed_to_arrival", "closed_to_departure", ...(pushRates ? ["rate"] : [])];
@@ -342,7 +341,11 @@ try {
       const remote = parseRemoteRestrictions(body);
       if (!remote) throw Error("Άγνωστη μορφή απάντησης του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
       const stored = (await pool.query(`SELECT rate_plan_id,date,values_json FROM channel_restriction_state WHERE owner_id=$1 AND date>=$2 AND date<=$3 AND rate_plan_id=ANY($4::text[])`, [owner, rbFrom, rbTo, plans.map((m) => m.external_rate_plan_id)])).rows;
-      const expected = stored.filter((r) => !justSent.has(`${r.rate_plan_id}|${r.date}`)).map((r) => ({ ratePlanId: r.rate_plan_id, date: r.date, values: parseRestrictionKey(r.values_json) })).filter((e) => e.values);
+      // Review W0-2 #1: when everything stored was just (re)sent (drift / full sync / first run), nothing can be compared
+      // yet — the previous proof is kept instead of being replaced by an empty «ok».
+      const comparable = stored.filter((r) => !justSent.has(`${r.rate_plan_id}|${r.date}`));
+      if (stored.length && !comparable.length) throw Object.assign(Error("SKIP_ALL_JUST_SENT"), { skip: true });
+      const expected = comparable.map((r) => ({ ratePlanId: r.rate_plan_id, date: r.date, values: parseRestrictionKey(r.values_json) })).filter((e) => e.values);
       // Red team W0 L2: an empty answer while days are expected is a response problem, not «all days missing» —
       // nothing is deleted (no mass re-send) and the run is recorded as an error.
       if (expected.length && !Object.keys(remote).length) throw Error("Κενή απάντηση του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
@@ -353,7 +356,8 @@ try {
         ...cmp.notReturned.map((m) => ({ kind: "NOT_RETURNED", level: "warn", reference: m.ratePlanId, amountCents: 0, detail: `${m.date}: το Channex δεν επέστρεψε όλες τις τιμές — δεν επαληθεύτηκε, θα σταλεί ξανά` })),
       ], totals: { ...cmp.counts, fullyReconciled: cmp.fullyReconciled, rates: pushRates, sentThisRun: justSent.size } });
     } catch (e) {
-      await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, error: String(e instanceof Error ? e.message : e) }).catch(() => {});
+      if (e?.skip) console.log("restrictions read-back: every stored day was sent in this run — compared next time");
+      else await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, error: String(e instanceof Error ? e.message : e) }).catch(() => {});
     }
   }
 

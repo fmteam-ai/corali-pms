@@ -1,0 +1,55 @@
+// Commercial 2027, Κύμα 0 (concurrent bookings): the one definition of «this room is taken for these nights», shared by
+// the public checkout (room hold before Stripe) and the Channex OTA import, so both serialise on the same per-room
+// advisory lock (pg_advisory_xact_lock(room id), always taken in ascending id order) and test the same conditions.
+// Alias-free so the real-PostgreSQL concurrency test (tests/concurrency-w0.test.ts) runs this exact code.
+
+/** Locks the rooms in ascending id order (the order every other room-locking path uses, so no deadlock between them). */
+export async function lockRooms(client, roomIds) {
+  for (const id of [...new Set(roomIds.map(Number))].sort((a, b) => a - b)) await client.query("SELECT pg_advisory_xact_lock($1)", [id]);
+}
+
+/**
+ * A stay that occupies the room for any of [checkIn, checkOut) — or (D-15, review W0 #6b) a stay whose confirmed late
+ * check-out keeps the room on its departure day when the new stay arrives that day.
+ */
+export async function roomBooked(client, ownerId, roomId, checkIn, checkOut, exceptBookingId = 0) {
+  const r = await client.query(`SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.id<>$5 AND b.status NOT IN ('cancelled','checked_out','no_show')
+      AND ((b.check_in<$4 AND b.check_out>$3)
+        OR (b.check_out=$3 AND EXISTS (SELECT 1 FROM guest_orders o WHERE o.owner_id=b.owner_id AND o.booking_id=b.id AND o.kind='late_checkout' AND o.status='confirmed')))
+     LIMIT 1`, [ownerId, Number(roomId), checkIn, checkOut, Number(exceptBookingId) || 0]);
+  return Boolean(r.rowCount);
+}
+
+/** An unexpired online payment (booking session) holding the room for any of [checkIn, checkOut). */
+export async function roomHeld(client, ownerId, roomId, checkIn, checkOut, now) {
+  const r = await client.query(`SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$5 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> jsonb_build_array($2::bigint) LIMIT 1`, [ownerId, Number(roomId), checkIn, checkOut, now]);
+  return Boolean(r.rowCount);
+}
+
+/** Public checkout: lock the rooms, then refuse if any is booked or held. Call inside the transaction that inserts the hold. */
+export async function assertRoomsFreeForHold(client, ownerId, roomIds, checkIn, checkOut, now) {
+  await lockRooms(client, roomIds);
+  for (const id of roomIds) if ((await roomBooked(client, ownerId, id, checkIn, checkOut)) || (await roomHeld(client, ownerId, id, checkIn, checkOut, now))) throw new Error("ROOM_UNAVAILABLE");
+}
+
+/** OTA import: is this room free of stays (a held room is still usable — an OTA booking is never refused)? Locks it. */
+export async function otaRoomFree(client, ownerId, roomId, checkIn, checkOut, exceptBookingId) {
+  await lockRooms(client, [roomId]);
+  return !(await roomBooked(client, ownerId, roomId, checkIn, checkOut, exceptBookingId));
+}
+
+/**
+ * OTA import: a room for a new or moved OTA stay. Rooms not held by a guest paying online right now come first, so an
+ * OTA booking takes a held room (and that payment then ends as paid_no_room with one refund) only when nothing else is
+ * free. `orderSql` orders the candidates (e.g. ready rooms first). Returns the room id or null (imported without room).
+ */
+export async function assignOtaRoom(client, ownerId, roomType, checkIn, checkOut, exceptBookingId, now, orderSql = "r.code") {
+  const rooms = (await client.query(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND r.room_type=$2 AND r.active=1 AND r.operational_status<>'out_of_order' ORDER BY ${orderSql}`, [ownerId, roomType])).rows;
+  let heldFallback = null;
+  for (const room of rooms) {
+    if (!(await otaRoomFree(client, ownerId, room.id, checkIn, checkOut, exceptBookingId))) continue;
+    if (!(await roomHeld(client, ownerId, room.id, checkIn, checkOut, now))) return Number(room.id);
+    heldFallback ??= Number(room.id);
+  }
+  return heldFallback;
+}

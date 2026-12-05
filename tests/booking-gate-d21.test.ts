@@ -66,7 +66,9 @@ test("T27 wiring: checkout (before any hold), availability, guest date change an
   assert.match(route, /gateForStay\(await loadBookingGate\(/);
   assert.match(route, /error:"BOOKING_CLOSED"/);
   assert.match(readFileSync("app/api/public/availability/route.ts", "utf8"), /bookingOpen:gate\.open/);
-  assert.match(readFileSync("lib/guest-self-service.ts", "utf8"), /gateForStay\(await loadBookingGate\([\s\S]*error: "BOOKING_CLOSED"/);
+  const gs = readFileSync("lib/guest-self-service.ts", "utf8");
+  assert.match(gs, /gateForStay\(await loadBookingGate\([\s\S]*error: "BOOKING_CLOSED"/);
+  assert.match(gs, /const within = checkIn >= String\(b\.check_in\) && checkOut <= String\(b\.check_out\);\s*if \(!within\)/, "review W0-2 #4: shortening is not gated");
   assert.match(readFileSync("app/api/public/manage-booking/change/route.ts", "utf8"), /"BOOKING_CLOSED"/);
   assert.match(readFileSync("app/book/booking-form.tsx", "utf8"), /disabled=\{loading\|\|data\?\.bookingOpen===false\}/);
   assert.match(readFileSync("lib/env.ts", "utf8"), /PUBLIC_BOOKING_MODE: z\.enum\(\["open", "closed", "auto"\]\)\.default\("auto"\)/);

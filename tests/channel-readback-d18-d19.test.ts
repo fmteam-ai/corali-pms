@@ -54,7 +54,9 @@ test("red team M4/L7: revision validation", async () => {
   assert.deepEqual(revisionProblems(rev({})), []);
   assert.deepEqual(revisionProblems(rev({ checkout_date: "2027-06-01" })), ["ROOM_1_CHECKOUT_NOT_AFTER_CHECKIN"]);
   assert.deepEqual(revisionProblems(rev({ checkin_date: "2027-02-30" })), ["ROOM_1_INVALID_DATES"]);
-  assert.deepEqual(revisionProblems(rev({ checkout_date: "2027-09-01" })), ["ROOM_1_TOO_MANY_NIGHTS"]);
+  assert.deepEqual(revisionProblems(rev({ checkout_date: "2027-09-01" })), [], "review W0-2 #2: a 92-night stay is a real booking");
+  assert.deepEqual(revisionProblems(rev({ checkout_date: "2028-06-04" })), ["ROOM_1_TOO_MANY_NIGHTS"]);
+  assert.deepEqual(revisionProblems(rev({ amount: "60000" }, { currency: "HUF" })), [], "amount cap is for EUR only");
   assert.deepEqual(revisionProblems(rev({ amount: "99999999" })), ["ROOM_1_AMOUNT_TOO_HIGH"]);
   assert.deepEqual(revisionProblems(rev({ amount: "-5" })), ["ROOM_1_INVALID_AMOUNT"]);
   assert.deepEqual(revisionProblems(rev({ amount: "abc" })), ["ROOM_1_INVALID_AMOUNT"]);
@@ -82,4 +84,12 @@ test("review #2/#5, red team L2: one refused rate plan does not stop the others 
   assert.ok(sync.indexOf("if (restrictionErrors.length) throw") > sync.indexOf('"ota_restrictions_readback", { ranAt, issues'), "run fails only after both read-backs");
   assert.match(sync, /stored\.filter\(\(r\) => !justSent\.has\(`\$\{r\.rate_plan_id\}\|\$\{r\.date\}`\)\)/);
   assert.match(sync, /if \(expected\.length && !Object\.keys\(remote\)\.length\) throw/);
+});
+
+test("review W0-2 #1/#3: a failing restrictions push closes the proof at once; an all-just-sent run keeps the previous proof", () => {
+  const sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
+  assert.match(sync, /if \(plans\.length && restrictionErrors\.length\) \{\s*await saveReconciliation\(pool, owner, "ota_restrictions_readback", \{ ranAt: Date\.now\(\), error:/);
+  assert.match(sync, /if \(stored\.length && !comparable\.length\) throw Object\.assign\(Error\("SKIP_ALL_JUST_SENT"\), \{ skip: true \}\)/);
+  assert.match(sync, /if \(e\?\.skip\) console\.log/);
+  assert.match(sync, /const logId = rev\.revisionId \|\| `no-id:/);
 });

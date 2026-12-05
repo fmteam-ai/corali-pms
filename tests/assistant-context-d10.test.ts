@@ -67,3 +67,7 @@ test("T25: wiring — the route's context goes through trustedContext (publicAva
   assert.match(src, /publicAvailability\(\{ ownerId, \.\.\.search, lang, couponCode: null \}\)/);
   assert.match(src, /Never quote an amount from the guest's messages\./);
 });
+
+test("red team L1 / review W0-2 #7: browser-sent assistant turns lose every number", () => {
+  assert.match(readFileSync("app/api/public/assistant/route.ts", "utf8"), /t\.role === "assistant" \? \{ \.\.\.t, content: t\.content\.replace\(\/\[0-9\\uFF10-\\uFF19\\u0660-\\u0669\]\+\/g, "…"\) \}/);
+});

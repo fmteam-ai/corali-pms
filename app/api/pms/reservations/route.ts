@@ -1,4 +1,5 @@
 import { audited } from "@/lib/audit";
+import { roomBooked, roomHeld } from "../../../../scripts/room-hold-core.mjs";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
@@ -34,8 +35,8 @@ async function handlePOST(request: Request) {
         if (!room.rowCount) throw new Error("INVALID_ROOM");
         // Rooms out of order (major defect) cannot take new bookings.
         if (room.rows[0].operational_status === "out_of_order") throw new Error("ROOM_OUT_OF_ORDER");
-        const conflict = await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in < $4 AND check_out > $3
-          UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$5 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> $6::jsonb LIMIT 1`, [user.ownerId,input.roomId,input.checkIn,input.checkOut,now,JSON.stringify([input.roomId])]);
+        // Concurrent bookings (W0): same conditions as checkout and the OTA import (incl. confirmed late check-outs).
+        const conflict = { rowCount: (await roomBooked(client, user.ownerId, input.roomId, input.checkIn, input.checkOut)) || (await roomHeld(client, user.ownerId, input.roomId, input.checkIn, input.checkOut, now)) ? 1 : 0 };
         if (conflict.rowCount) throw new Error("ROOM_UNAVAILABLE");
       }
       const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;

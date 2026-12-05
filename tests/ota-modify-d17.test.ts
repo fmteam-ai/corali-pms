@@ -140,3 +140,13 @@ test("revision per-day amounts are used only when they add up to the total and a
   assert.deepEqual(revisionNights({ totalCents: 0, nights }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 12000], "no total: the days are the only source");
   assert.deepEqual(revisionNights({ totalCents: 20000, nights: { "2027-01-01": 9_000_000_00, "2027-01-02": 1 } }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 10000]);
 });
+
+test("review W0-2 #6: an adjustment on nights that leave the stay is reported, not silently lost", async () => {
+  const t = await setup();
+  const b = await t.booking(20000, 0, "2027-09-01", "2027-09-03", true);
+  for (const day of ["2027-09-01", "2027-09-02"]) await t.night(b.id, day, 10000);
+  await t.d.query(`UPDATE booking_nightly_rates SET amount_cents=7000 WHERE booking_id=$1 AND stay_date='2027-09-02'`, [b.id]);
+  const r = await applyOtaStayChange(t.client, { owner: o, booking: b, room: { totalCents: 20000, nights: null }, rev: t.rev("property"), stay: { roomId: null, checkIn: "2027-09-10", checkOut: "2027-09-12", adults: 2, children: 0, roomType: "double" } });
+  assert.equal(r.droppedAdjustmentCents, -3000);
+  assert.match(readFileSync("scripts/run-channel-sync.mjs", "utf8"), /if \(changed\.droppedAdjustmentCents\) await notify\(/);
+});

@@ -83,7 +83,9 @@ test("v186: the balance reminder goes out even with scheduled automations off, u
 test("v186: the booking site, the open API, OTA room choice and check-in apply the rule", () => {
   assert.match(readFileSync("lib/public-rate.ts", "utf8"), /sellableForArrival\("\$2","\$7","\$5"\)/);
   assert.match(readFileSync("lib/open-api.ts", "utf8"), /sellableForArrival\("d\.day::date::text", "\$4", "\$5"\)/);
-  assert.match(readFileSync("scripts/run-channel-sync.mjs", "utf8"), /ORDER BY \$\{ROOM_READY_SQL\} DESC/);
+  // W0: OTA room choice moved to scripts/room-hold-core.mjs (assignOtaRoom); the ready-first order is passed in.
+  assert.match(readFileSync("scripts/run-channel-sync.mjs", "utf8"), /assignOtaRoom\([\s\S]*?`\$\{ROOM_READY_SQL\} DESC, r\.code`\)/);
+  assert.match(readFileSync("scripts/room-hold-core.mjs", "utf8"), /ORDER BY \$\{orderSql\}/);
   const r = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
   assert.match(r, /throw new Error\("ROOM_NOT_READY"\)/);
   assert.match(r, /enqueueAvailability\(client,user\.ownerId,today,today,"room_ready"\)/);

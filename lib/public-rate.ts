@@ -40,7 +40,7 @@ export async function publicAvailability(input:AvailabilityInput){
       FROM rooms r LEFT JOIN room_categories c ON c.id=r.category_id AND c.owner_id=r.owner_id
       WHERE r.owner_id=$1 AND r.active=1 AND r.operational_status<>'out_of_order' AND r.capacity >= $4
       AND ${sellableForArrival("$2","$7","$5")}
-      AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.owner_id=r.owner_id AND b.room_id=r.id AND b.id<>$6 AND b.status NOT IN ('cancelled','checked_out','no_show') AND b.check_in<$3 AND b.check_out>$2)
+      AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.owner_id=r.owner_id AND b.room_id=r.id AND b.id<>$6 AND b.status NOT IN ('cancelled','checked_out','no_show') AND ((b.check_in<$3 AND b.check_out>$2) OR (b.check_out=$2 AND EXISTS(SELECT 1 FROM guest_orders o WHERE o.owner_id=b.owner_id AND o.booking_id=b.id AND o.kind='late_checkout' AND o.status='confirmed'))))
       AND NOT EXISTS(SELECT 1 FROM booking_sessions s WHERE s.owner_id=r.owner_id AND s.status='payment_pending' AND s.recovery_due_at>$5 AND s.check_in<$3 AND s.check_out>$2 AND s.room_allocations::jsonb @> jsonb_build_array(r.id))
       ORDER BY COALESCE(c.display_order,999),r.code`,[input.ownerId,input.checkIn,input.checkOut,Math.ceil((input.adults+input.children)/input.rooms),Date.now(),input.excludeBookingId??0,hotelToday()]),
     db().query(`SELECT plan_key,name,name_translations_json,adjustment_percent,payment_policy,deposit_percent,balance_mode,balance_days_before,full_prepayment,cancellation_days,refund_percent FROM rate_plans WHERE owner_id=$1 AND active=1 ORDER BY CASE plan_key WHEN 'flexible' THEN 1 WHEN 'direct_web' THEN 2 ELSE 3 END`,[input.ownerId]),
