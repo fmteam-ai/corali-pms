@@ -3439,3 +3439,14 @@ CREATE TABLE IF NOT EXISTS tv_protected_identities (
   created_at_ms BIGINT NOT NULL,
   PRIMARY KEY (owner_id, ident)
 );
+
+-- C0 (commercial 2027): payment hold lifecycle. The Stripe Checkout id lets a cancelled payment be expired at Stripe
+-- before the rooms are released; the booking link lets the return page show the confirmation; an async payment keeps
+-- its hold while it settles; a payment that arrives when no room can be given is kept here for staff to refund.
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS provider_session_id TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS fulfilled_booking_id BIGINT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS async_pending_at BIGINT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_provider TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_reference TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_cents BIGINT;
+CREATE INDEX IF NOT EXISTS idx_booking_sessions_paid_no_room ON booking_sessions (owner_id, status) WHERE status = 'paid_no_room';

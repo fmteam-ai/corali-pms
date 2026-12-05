@@ -34,7 +34,13 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   const payments = splitCents(payment.amountCents, roomIds.length);
   let firstBooking: number | undefined;
   for (const [index, roomId] of roomIds.entries()) {
-    const conflict = await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$4 AND check_out>$3 LIMIT 1`, [ownerId, roomId, source.check_in, source.check_out]);
+    // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
+    // that is being paid for by someone else (no overbooking on late confirmation).
+    const conflict = await client.query(
+      `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$4 AND check_out>$3
+       UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND id<>$5 AND status='payment_pending' AND recovery_due_at>$6 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> $7::jsonb LIMIT 1`,
+      [ownerId, roomId, source.check_in, source.check_out, source.id, Date.now(), JSON.stringify([roomId])],
+    );
     if (conflict.rowCount) throw new Error("ROOM_UNAVAILABLE");
     const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const b = await client.query(
@@ -50,6 +56,6 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   await pushNotification(client, ownerId, { kind: "direct_booking", titleEl: `Νέα απευθείας κράτηση: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, titleEn: `New direct booking: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, link: `/pms/reservations/${firstBooking}` });
   if (source.coupon_code) await client.query(`UPDATE coupons SET usage_count=usage_count+1 WHERE owner_id=$1 AND upper(code)=upper($2)`, [ownerId, source.coupon_code]);
   await enqueueAvailability(client, ownerId, source.check_in, source.check_out, "direct_booking");
-  await client.query(`UPDATE booking_sessions SET status='completed',updated_at=$1 WHERE id=$2`, [Date.now(), source.id]);
+  await client.query(`UPDATE booking_sessions SET status='completed',fulfilled_booking_id=$3,updated_at=$1 WHERE id=$2`, [Date.now(), source.id, firstBooking]);
   return firstBooking!;
 }

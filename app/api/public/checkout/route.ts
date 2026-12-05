@@ -8,6 +8,8 @@ import {balanceChargeDays,calculatePayment,planPaymentTerms} from "@/lib/payment
 import {bookingText} from "@/lib/booking-i18n";
 import {stripeCredentials} from "@/lib/provider-connections";
 import {bookingCheckoutParams,cardFeeCents} from "@/lib/stripe-options";
+import {allowAttempt,clientIp} from "@/lib/request-limit";
+import {checkoutLimits} from "@/lib/booking-session-lifecycle";
 
 const schema=z.object({checkIn:z.iso.date(),checkOut:z.iso.date(),adults:z.number().int().min(1).max(20),children:z.number().int().min(0).max(20),rooms:z.number().int().min(1).max(10),roomType:z.string().min(1).max(120),roomIds:z.array(z.number().int().positive()).min(1).max(10),ratePlanKey:z.string().min(1).max(50),selectedExtraIds:z.array(z.number().int().positive()).max(30).default([]),language:z.enum(["el","en","fr","de","it","es"]),guestFirstName:z.string().trim().min(1).max(80),guestLastName:z.string().trim().min(1).max(80),guestEmail:z.string().email(),guestPhone:z.string().trim().min(5).max(40),country:z.string().trim().min(2).max(80),specialRequests:z.string().trim().max(500).default(""),accessAcknowledged:z.literal(true),policyAccepted:z.literal(true),whatsappOptIn:z.boolean().default(false),emailMarketingOptIn:z.boolean().default(false),couponCode:z.string().trim().max(40).optional()}).refine(x=>x.roomIds.length===x.rooms&&new Set(x.roomIds).size===x.rooms);
 
@@ -16,6 +18,9 @@ export async function POST(request:Request){
   try{
     const c=env(),credentials=await stripeCredentials(c.PMS_OWNER_ID);if(!credentials?.secretKey)return Response.json({ok:false,error:"PAYMENT_NOT_CONFIGURED"},{status:503});
     const i=schema.parse(await request.json());
+    // Each checkout holds rooms for 31 minutes: limit per IP and per guest email so holds cannot be used to block sales.
+    const ip=clientIp(request);
+    if(!(await allowAttempt(`checkout:ip:${ip}`,checkoutLimits.perIp,checkoutLimits.windowMs,checkoutLimits.blockMs))||!(await allowAttempt(`checkout:email:${i.guestEmail.toLowerCase()}`,checkoutLimits.perEmail,checkoutLimits.windowMs,checkoutLimits.blockMs)))return Response.json({ok:false,error:"TOO_MANY"},{status:429});
     const availability=await publicAvailability({ownerId:c.PMS_OWNER_ID,checkIn:i.checkIn,checkOut:i.checkOut,adults:i.adults,children:i.children,rooms:i.rooms,lang:i.language,couponCode:i.couponCode||null,guestEmail:i.guestEmail});
     if(availability.coupon?.problem)return Response.json({ok:false,error:"COUPON_INVALID",reason:availability.coupon.problem},{status:409});
     const room=availability.rooms.find(r=>r.roomType===i.roomType&&i.roomIds.every(id=>r.roomIds.includes(id))),plan=room?.plans.find(p=>p.key===i.ratePlanKey);
@@ -36,7 +41,7 @@ export async function POST(request:Request){
     const stripe=new Stripe(credentials.secretKey);
     const o=credentials.options,meta={...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,token};
     const product={name:`${o.companyName} · ${room.name} · ${i.checkIn}–${i.checkOut}`,...(o.imageUrl?{images:[o.imageUrl]}:{})};
-    const common={expires_at:Math.floor((now+31*60_000)/1000),success_url:`${c.BOOKING_ORIGIN}/book?payment=success`,cancel_url:`${c.BOOKING_ORIGIN}/book?payment=cancelled`,metadata:meta};
+    const common={expires_at:Math.floor((now+31*60_000)/1000),success_url:`${c.BOOKING_ORIGIN}/book?payment=success&s=${token}&lang=${i.language}`,cancel_url:`${c.BOOKING_ORIGIN}/book?payment=cancelled&s=${token}&lang=${i.language}`,metadata:meta};
     let session:Stripe.Checkout.Session;
     if(o.paymentType==="off_session"){
       // Card guarantee only: no charge now, the card is saved for charges from the PMS (and automatic balance collection).
@@ -47,6 +52,8 @@ export async function POST(request:Request){
       const message=o.paymentType==="authorization"?bookingText[i.language].cardHold:saveCard?bookingText[i.language].balanceAutoCharge.replace("{days}",String(terms.autoChargeDays)):null;
       session=await stripe.checkout.sessions.create({...common,...params,mode:"payment",customer_email:i.guestEmail,line_items:[{quantity:1,price_data:{currency:"eur",unit_amount:payment.payableNowCents,product_data:product}}],payment_intent_data:{...params.payment_intent_data,description:product.name,metadata:{...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID}},...(message?{custom_text:{submit:{message}}}:{})});
     }
+    // Kept so a cancelled payment can be expired at Stripe before its rooms are released.
+    await db().query("UPDATE booking_sessions SET provider_session_id=$1,updated_at=$2 WHERE id=$3 AND owner_id=$4",[session.id,Date.now(),bookingSessionId,c.PMS_OWNER_ID]);
     return Response.json({ok:true,url:session.url,payNowCents:credentials.options.paymentType==="capture"?payment.payableNowCents:0,totalCents:total});
   }catch(e){
     if(bookingSessionId)await db().query("UPDATE booking_sessions SET status='payment_creation_failed',updated_at=$1 WHERE id=$2",[Date.now(),bookingSessionId]).catch(()=>undefined);
