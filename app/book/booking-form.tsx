@@ -53,7 +53,7 @@ export function BookingForm(){
  // The last-minute rule always applies, also to policy texts customised in the PMS.
  text=`${text}\n\n${t.lastMinuteTitle}\n${t.lastMinuteNotice}`;
  return text.replace(/\{cancellationDays\}/g,String(plan?.cancellationDays??data.cancellationDays)).replace(/\{deposit\}/g,deposit).replace(/\{balance\}/g,balance).replace(/\{plan\}/g,plan?.name??"")};
- // What the guest sees right now, for the assistant (prices it may quote).
+ // What the guest sees right now, for the assistant. D-10: the server keeps only dates/guests and recomputes prices itself.
  const assistantContext=()=>[`Dates: ${checkIn} to ${checkOut}${data?` (${data.nights} nights)`:""}; adults ${adults}, children ${children}, rooms ${roomsCount}; today ${today}.`,
   ...(data?data.rooms.map(r=>`${r.name}: ${r.availableCount} available; ${r.plans.map(p=>`${p.name} total ${euro(p.totalCents,lang)}${refPrice(p)>p.totalCents?` (instead of ${euro(refPrice(p),lang)})`:""}`).join("; ")}`):["No availability search shown yet."]),
   ...(data&&data.rooms.length===0?["No rooms available for this search."]:[]),
