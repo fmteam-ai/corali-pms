@@ -45,3 +45,11 @@
 Σημείωση εκτέλεσης: το cPanel δεν έχει Terminal. Το ίδιο μπλοκ έτρεξε από το WHM Terminal μέσα σε `setsid -w runuser -u corali -- env -i HOME=/home/corali PATH=/usr/bin:/bin bash -s <<'EOF' … EOF` (χρήστης corali, όχι root, καθαρό περιβάλλον).
 
 **Φ0-Β: PASS.** Αυτό **δεν** είναι πλήρης δοκιμή επαναφοράς (Φ0-Γ, χωριστή έγκριση).
+
+## Εγκατάσταση του server στο pms-test (5/12/2026, 08:57 UTC)
+
+Πακέτο `9290aefb…` (commit `ba97d75`) με τον βοηθό `deploy/corali-v207-test-install.sh` (SHA-256 `ce934d89…`). Log: `/root/corali-v207-test-install-20261205T085759Z.log`.
+
+Έλεγχοι μετά (από τον βοηθό): pms-test = v207 · booking-test = v207 · παραγωγή pms / booking = v206 (ανέγγιχτη) · νέα endpoints μόνο στο test, 404 στην παραγωγή · καμία διεργασία ως root. **ΑΠΟΤΕΛΕΣΜΑ: ΟΛΑ ΕΝΤΑΞΕΙ.**
+
+Εκκρεμεί: η κάρτα της TV 113 ίδια με πριν (VERIFIED), και μετά η Π-2FA στο T999.
