@@ -15,6 +15,8 @@ Comprehensive audit and implementation master plan. These documents come from a 
 | Prioritized Implementation Roadmap | [04 §2, §5](04-COMMERCIAL-MASTER-PLAN-2027.md) |
 | Complete Testing & Acceptance Plan | [04 §4](04-COMMERCIAL-MASTER-PLAN-2027.md) |
 | Owner decisions | [05](05-OWNER-DECISIONS-EL.md) |
+| **Revised plan v2 (after owner answers)** | [06](06-REVISED-PLAN-V2.md) |
+| Legal & tax issues | [07](07-LEGAL-TAX-ISSUES.md) |
 
 The Social Marketing Manager documents are incorporated in full:
 - [P0 audit](../social-manager/P0-AUDIT-GAP-MATRIX.md)
