@@ -12,9 +12,7 @@ async function db() {
   await d.exec(readFileSync("server/postgres-schema.sql", "utf8"));
   return d;
 }
-let seq = 0;
 async function checkin(d: PGlite, x: { email: string; phone?: string; email_c: number; wa_c?: number; at: number; month?: number; day?: number; booking?: number; adult?: number }) {
-  seq++;
   await d.query(
     `INSERT INTO guest_checkins(owner_id,booking_id,first_name,last_name,email,phone,arrival_time,document_number,submitted_at,birth_month,birth_day,adult_at_submission,email_marketing_consent,whatsapp_marketing_consent,status,preferred_language)
      VALUES($1,$2,'Maria','P',$3,$4,'15:00','X',$5,$6,$7,$8,$9,$10,'submitted','el')`,
