@@ -18,7 +18,8 @@ Comprehensive audit and implementation master plan. These documents come from a 
 | **Revised plan v2 (after owner answers)** | [06](06-REVISED-PLAN-V2.md) |
 | Legal & tax issues | [07](07-LEGAL-TAX-ISSUES.md) |
 | **C0 implementation report** | [08](08-C0-REPORT.md) |
-| **Commercial Growth Master Plan 2027 v2.0 (consolidated, current)** | [09](09-MASTER-PLAN-2027-v2.md) |
+| **Commercial Growth Master Plan 2027 v2.1 (unified, current)** | [10](10-MASTER-PLAN-2027-v2.1.md) |
+| Commercial Growth Master Plan 2027 v2.0 (superseded by v2.1) | [09](09-MASTER-PLAN-2027-v2.md) |
 | Gap analysis: Channex, per-OTA pricing, widget, booking engine, Google | [09A](09A-GAP-CHANNEL-WIDGET-BOOKING.md) |
 | Gap analysis: partners, guest pass, commissions, TV/Guests, upselling | [09B](09B-GAP-PARTNERS-PASS-UPSELL.md) |
 | Gap analysis: pricing, AI, CRM, reviews, social, dashboard, leakage, approvals, attribution | [09C](09C-GAP-PRICING-AI-CRM-REVIEWS.md) |
