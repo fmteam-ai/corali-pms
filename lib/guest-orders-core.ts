@@ -44,4 +44,7 @@ export async function assertLateCheckoutFree(c: { query: (sql: string, params?: 
   await c.query("SELECT pg_advisory_xact_lock($1)", [Number(b.room_id)]);
   const next = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND id<>$4 AND status NOT IN ('cancelled','no_show','checked_out') AND check_in<=$3 AND check_out>$3 LIMIT 1`, [ownerId, b.room_id, b.check_out, b.id]);
   if (next.rowCount) throw Error("NEXT_ARRIVAL");
+  // Review W0 #6a: a guest paying at Stripe right now for this room, arriving on the departure day, also blocks it.
+  const held = await c.query(`SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$4 AND check_in<=$3 AND check_out>$3 AND room_allocations::jsonb @> jsonb_build_array($2::bigint) LIMIT 1`, [ownerId, Number(b.room_id), b.check_out, Date.now()]);
+  if (held.rowCount) throw Error("NEXT_ARRIVAL");
 }

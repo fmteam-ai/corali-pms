@@ -46,3 +46,40 @@ test("T22: stored keys round-trip and are compared field by field", () => {
   assert.deepEqual(compareRestrictions([expected[0]], partial).counts, { MATCHED: 0, MISMATCHED: 0, NOT_RETURNED: 1 });
   assert.equal(compareRestrictions([], keyed).fullyReconciled, false, "nothing compared is not «full agreement»");
 });
+
+// Red team W0 M4 / L7: malformed revisions are rejected (marked failed, reception notified), never imported.
+test("red team M4/L7: revision validation", async () => {
+  const { normalizeRevision: norm, revisionProblems } = await import("../scripts/channel-core.mjs");
+  const rev = (room: Record<string, unknown>, extra: Record<string, unknown> = {}) => norm({ id: "r-1", attributes: { status: "new", ota_name: "BookingCom", amount: "300.00", rooms: [{ room_type_id: "x", checkin_date: "2027-06-01", checkout_date: "2027-06-04", amount: "300.00", occupancy: { adults: 2, children: 0 }, ...room }], ...extra } }, { x: "double" });
+  assert.deepEqual(revisionProblems(rev({})), []);
+  assert.deepEqual(revisionProblems(rev({ checkout_date: "2027-06-01" })), ["ROOM_1_CHECKOUT_NOT_AFTER_CHECKIN"]);
+  assert.deepEqual(revisionProblems(rev({ checkin_date: "2027-02-30" })), ["ROOM_1_INVALID_DATES"]);
+  assert.deepEqual(revisionProblems(rev({ checkout_date: "2027-09-01" })), ["ROOM_1_TOO_MANY_NIGHTS"]);
+  assert.deepEqual(revisionProblems(rev({ amount: "99999999" })), ["ROOM_1_AMOUNT_TOO_HIGH"]);
+  assert.deepEqual(revisionProblems(rev({ amount: "-5" })), ["ROOM_1_INVALID_AMOUNT"]);
+  assert.deepEqual(revisionProblems(rev({ amount: "abc" })), ["ROOM_1_INVALID_AMOUNT"]);
+  const noId = norm({ attributes: { status: "cancelled", rooms: [] } }, {});
+  assert.equal(noId.revisionId, "", "no longer the string 'undefined'");
+  assert.deepEqual(revisionProblems(noId), ["MISSING_REVISION_ID"]);
+  const sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
+  assert.match(sync, /const problems = revisionProblems\(rev\);\s*if \(problems\.length\) throw new Error/);
+});
+
+test("red team L3: typed restriction comparison", async () => {
+  const { sameField } = await import("../scripts/channel-core.mjs");
+  assert.equal(sameField("rate", 120, "120.00"), true);
+  assert.equal(sameField("rate", 120, ""), false);
+  assert.equal(sameField("min_stay_arrival", 0, ""), false, "empty string is not 0");
+  assert.equal(sameField("min_stay_arrival", 2, "2"), true);
+  assert.equal(sameField("stop_sell", false, "yes"), false);
+  assert.equal(sameField("stop_sell", false, 0), true);
+  assert.equal(sameField("stop_sell", true, "true"), true);
+});
+
+test("review #2/#5, red team L2: one refused rate plan does not stop the others or the read-backs; just-sent days are not read back; empty answers delete nothing", () => {
+  const sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
+  assert.match(sync, /restrictionErrors\.push\([\s\S]{0,200}continue;/);
+  assert.ok(sync.indexOf("if (restrictionErrors.length) throw") > sync.indexOf('"ota_restrictions_readback", { ranAt, issues'), "run fails only after both read-backs");
+  assert.match(sync, /stored\.filter\(\(r\) => !justSent\.has\(`\$\{r\.rate_plan_id\}\|\$\{r\.date\}`\)\)/);
+  assert.match(sync, /if \(expected\.length && !Object\.keys\(remote\)\.length\) throw/);
+});

@@ -22,3 +22,7 @@ export declare function parseRestrictionKey(key: string): RestrictionValues | nu
 export declare function parseRemoteRestrictions(body: unknown): Record<string, RestrictionValues> | null;
 export type RestrictionMismatch = { ratePlanId: string; date: string; fields: { field: string; pms: unknown; channex: unknown }[] };
 export declare function compareRestrictions(expected: { ratePlanId: string; date: string; values: RestrictionValues }[], remote: Record<string, RestrictionValues>): { counts: { MATCHED: number; MISMATCHED: number; NOT_RETURNED: number }; mismatches: RestrictionMismatch[]; notReturned: { ratePlanId: string; date: string }[]; fullyReconciled: boolean };
+export declare const MAX_REVISION_NIGHTS: number;
+export declare const MAX_REVISION_NIGHT_CENTS: number;
+export declare function revisionProblems(rev: ReturnType<typeof normalizeRevision>): string[];
+export declare function sameField(field: string, a: unknown, b: unknown): boolean;

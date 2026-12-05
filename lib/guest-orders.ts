@@ -125,14 +125,18 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
     const b = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, o.booking_id])).rows[0];
     if (!b || !["confirmed", "checked_in"].includes(String(b.status))) throw Error("BOOKING_CLOSED");
     if (o.kind === "upgrade") {
-      await c.query(`SELECT pg_advisory_xact_lock(hashtext('rooms:' || $1))`, [ownerId]);
-      const free = (await c.query(
-        `SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND r.room_type=$2 AND r.active=1 AND r.operational_status<>'out_of_order'
+      // Red team W0 M5: the same per-room lock as checkout, fulfilment, reservations and the OTA import (the old
+      // hotel-wide hashtext lock did not exclude them); each candidate is re-checked after its lock is held.
+      const freeSql = `SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND r.room_type=$2 AND r.active=1 AND r.operational_status<>'out_of_order'
            AND NOT EXISTS (SELECT 1 FROM bookings x WHERE x.owner_id=r.owner_id AND x.room_id=r.id AND x.id<>$5 AND x.status NOT IN ('cancelled','checked_out','no_show') AND x.check_in<$4 AND x.check_out>$3)
-           AND NOT EXISTS (SELECT 1 FROM booking_sessions s WHERE s.owner_id=r.owner_id AND s.status='payment_pending' AND s.recovery_due_at>$6 AND s.check_in<$4 AND s.check_out>$3 AND s.room_allocations::jsonb @> jsonb_build_array(r.id))
-          ORDER BY r.code LIMIT 1`,
-        [ownerId, o.room_type, b.check_in, b.check_out, b.id, Date.now()],
-      )).rows[0];
+           AND NOT EXISTS (SELECT 1 FROM booking_sessions s WHERE s.owner_id=r.owner_id AND s.status='payment_pending' AND s.recovery_due_at>$6 AND s.check_in<$4 AND s.check_out>$3 AND s.room_allocations::jsonb @> jsonb_build_array(r.id))`;
+      const args = [ownerId, o.room_type, b.check_in, b.check_out, b.id, Date.now()];
+      let free: Record<string, unknown> | undefined;
+      for (const cand of (await c.query(`${freeSql} ORDER BY r.code`, args)).rows) {
+        await c.query("SELECT pg_advisory_xact_lock($1)", [Number(cand.id)]);
+        free = (await c.query(`${freeSql} AND r.id=$7`, [...args, cand.id])).rows[0];
+        if (free) break;
+      }
       if (!free) throw Error("NO_ROOM");
       await c.query(`UPDATE bookings SET room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id]);
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");

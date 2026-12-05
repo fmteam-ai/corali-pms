@@ -37,7 +37,8 @@ export function normalizeRevision(revision, roomTypeByExternalId) {
   const rooms = Array.isArray(a.rooms) ? a.rooms : [];
   const toCents = (v) => Math.round(Number(v ?? 0) * 100);
   return {
-    revisionId: String(revision.id ?? a.id),
+    // Red team W0 L7: a revision without an id is not "undefined" (it would collide); revisionProblems rejects it.
+    revisionId: revision.id ?? a.id ? String(revision.id ?? a.id) : "",
     bookingId: String(a.booking_id ?? a.ota_reservation_code ?? revision.id),
     status: a.status === "cancelled" ? "cancelled" : a.status === "modified" ? "modified" : "new",
     channel: otaChannel(a.ota_name),
@@ -62,6 +63,32 @@ export function normalizeRevision(revision, roomTypeByExternalId) {
       nights: r.days && typeof r.days === "object" ? Object.fromEntries(Object.entries(r.days).map(([d, v]) => [d, toCents(v)])) : null,
     })),
   };
+}
+
+/** Longest stay accepted from an OTA revision, and the highest room amount (cents) per night. */
+export const MAX_REVISION_NIGHTS = 60;
+export const MAX_REVISION_NIGHT_CENTS = 5_000_000;
+
+/**
+ * Red team W0 M4: reasons a normalized revision must not be imported (empty = fine). A malformed revision is marked
+ * failed and reception is notified, instead of writing impossible stays or amounts into bookings and the folio.
+ */
+export function revisionProblems(rev) {
+  const out = [];
+  if (!rev.revisionId) out.push("MISSING_REVISION_ID");
+  if (rev.status === "cancelled") return out;
+  if (!rev.rooms.length) out.push("NO_ROOMS");
+  const iso = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+  rev.rooms.forEach((r, i) => {
+    if (!iso(r.checkIn) || !iso(r.checkOut)) { out.push(`ROOM_${i + 1}_INVALID_DATES`); return; }
+    const nights = Math.round((Date.parse(`${r.checkOut}T00:00:00Z`) - Date.parse(`${r.checkIn}T00:00:00Z`)) / 86_400_000);
+    if (nights < 1) out.push(`ROOM_${i + 1}_CHECKOUT_NOT_AFTER_CHECKIN`);
+    else if (nights > MAX_REVISION_NIGHTS) out.push(`ROOM_${i + 1}_TOO_MANY_NIGHTS`);
+    if (!Number.isSafeInteger(r.totalCents) || r.totalCents < 0) out.push(`ROOM_${i + 1}_INVALID_AMOUNT`);
+    else if (nights >= 1 && r.totalCents > nights * MAX_REVISION_NIGHT_CENTS) out.push(`ROOM_${i + 1}_AMOUNT_TOO_HIGH`);
+    if (!Number.isInteger(r.adults) || r.adults > 20 || !Number.isInteger(r.children) || r.children > 20) out.push(`ROOM_${i + 1}_INVALID_OCCUPANCY`);
+  });
+  return out;
 }
 
 /**
@@ -255,10 +282,14 @@ export function parseRemoteRestrictions(body) {
   return out;
 }
 
-const sameField = (f, a, b) => {
-  if (f === "rate") return Math.round(Number(a) * 100) === Math.round(Number(b) * 100);
-  if (f === "stop_sell" || f === "closed_to_arrival" || f === "closed_to_departure") return Boolean(a === true || a === "true" || a === 1) === Boolean(b === true || b === "true" || b === 1);
-  return Number(a) === Number(b);
+// Red team W0 L3: typed comparison — a value that is not a clean number/boolean (e.g. "", "abc", "yes") never matches.
+const asNumber = (v) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+const asBool = (v) => (v === true || v === "true" || v === 1 ? true : v === false || v === "false" || v === 0 ? false : null);
+export const sameField = (f, a, b) => {
+  if (f === "stop_sell" || f === "closed_to_arrival" || f === "closed_to_departure") { const x = asBool(a), y = asBool(b); return x !== null && x === y; }
+  const x = asNumber(a), y = asNumber(b);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  return f === "rate" ? Math.round(x * 100) === Math.round(y * 100) : x === y;
 };
 
 /**

@@ -77,7 +77,7 @@
       method: "POST",
       // text/plain keeps this a "simple" cross-site request (no CORS preflight); the server reads it as JSON.
       headers: { "Content-Type": "text/plain;charset=UTF-8" },
-      body: JSON.stringify({ lang: lang, messages: turns.slice(-12), context: "The visitor is on the hotel website (not the booking form), page: " + (document.title || "").slice(0, 150) + " " + location.href.slice(0, 200) + ". To see prices for their dates they should press \"" + T.book + "\"." })
+      body: JSON.stringify({ lang: lang, messages: turns.slice(-12), context: "The visitor is on the hotel website (not the booking form)." })
     }).then(function (r) { return r.json(); }).then(function (d) {
       var text = d && d.ok && d.reply ? d.reply : T.error;
       wait.remove();

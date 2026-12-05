@@ -13,6 +13,7 @@ import { publicAvailability } from "@/lib/public-rate";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
+import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
 import type { BookingLanguage } from "@/lib/booking-i18n";
 
 type Q = Pick<PoolClient, "query">;
@@ -43,13 +44,16 @@ export async function loginWithReference(reference: string, email: string): Prom
   return token;
 }
 
-export type ChangeQuote = { ok: true; roomId: number; nights: number; roomCents: number; chargesCents: number; differenceCents: number; newTotalCents: number; newBalanceCents: number; refundDueCents: number; lastMinute: boolean } | { ok: false; error: "NOT_ALLOWED" | "INVALID_DATES" | "UNAVAILABLE" };
+export type ChangeQuote = { ok: true; roomId: number; nights: number; roomCents: number; chargesCents: number; differenceCents: number; newTotalCents: number; newBalanceCents: number; refundDueCents: number; lastMinute: boolean } | { ok: false; error: "BOOKING_CLOSED" | "NOT_ALLOWED" | "INVALID_DATES" | "UNAVAILABLE" };
 
 /** Price of the same room type and rate plan for new dates (the booking's own room does not block itself). */
 export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: string, checkOut: string, lang: BookingLanguage): Promise<ChangeQuote> {
   if (!policyFor(b).canChangeDates) return { ok: false, error: "NOT_ALLOWED" };
   const today = hotelToday();
   if (!validNewStay(checkIn, checkOut, today) || (checkIn === b.check_in && checkOut === b.check_out)) return { ok: false, error: "INVALID_DATES" };
+  // D-21 (red team M1): a guest date change sells PMS inventory too; same gate as the booking engine.
+  const gate = gateForStay(await loadBookingGate((sql, params) => db().query(sql, params), env().PMS_OWNER_ID, env().PUBLIC_BOOKING_MODE), checkOut, today);
+  if (!gate.open) return { ok: false, error: "BOOKING_CLOSED" };
   const avail = await publicAvailability({ ownerId: env().PMS_OWNER_ID, checkIn, checkOut, adults: Number(b.adults ?? 1), children: Number(b.children ?? 0), rooms: 1, lang, excludeBookingId: Number(b.id) });
   const entry = avail.rooms.find((r) => r.roomType === b.room_type);
   const plan = entry?.plans.find((p) => p.key === b.rate_policy) ?? entry?.plans.find((p) => p.key === "flexible");

@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { applyChange, bookingForToken, quoteChange } from "@/lib/guest-self-service";
 
 const input = z.object({ token: z.string().min(32).max(200), checkIn: z.iso.date(), checkOut: z.iso.date(), lang: z.string().max(5).optional(), confirm: z.boolean().default(false), expectedTotalCents: z.number().int().optional() });
-const known = ["NOT_ALLOWED", "INVALID_DATES", "UNAVAILABLE", "PRICE_CHANGED", "INVALID_TOKEN"];
+const known = ["BOOKING_CLOSED", "NOT_ALLOWED", "INVALID_DATES", "UNAVAILABLE", "PRICE_CHANGED", "INVALID_TOKEN"];
 
 /** Guest date change: without `confirm` returns the price for the new dates; with it applies the change at that price. */
 export async function POST(request: Request) {

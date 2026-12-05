@@ -15,7 +15,7 @@ import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
 import { applyOtaStayChange } from "./ota-modify-core.mjs";
-import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions } from "./channel-core.mjs";
+import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -66,6 +66,8 @@ async function notify(client, titleEl, titleEn, bookingId) {
 async function importRevision(rev) {
   const client = await pool.connect();
   try {
+    const problems = revisionProblems(rev);
+    if (problems.length) throw new Error(`INVALID_REVISION: ${problems.join(",")}`);
     await client.query("BEGIN");
     const done = await client.query(`SELECT 1 FROM channel_import_log WHERE owner_id=$1 AND revision_id=$2 AND status='imported'`, [owner, rev.revisionId]);
     if (done.rowCount) { await client.query("ROLLBACK"); return "duplicate"; }
@@ -250,6 +252,9 @@ try {
   // 3) Restrictions per mapped rate plan, today .. +500 days. Partial updates in Channex: only these fields change,
   //    rates set in Channex stay as they are.
   let restrictionDays = 0, rateDays = 0;
+  // Review W0 #2: a refused rate plan no longer stops the others or the read-backs; the run fails at the end.
+  // Review W0 #5: days pushed in this run are not read back in the same run (Channex applies ARI asynchronously).
+  const restrictionErrors = [], justSent = new Set();
   const plans = mappings.filter((m) => m.external_rate_plan_id);
   // Rates go with the restrictions when the hotel switched them on (otherwise rates set in Channex are kept).
   const pushRates = settings.pushRates === "yes", markup = Number(settings.rateMarkupPercent) || 0;
@@ -286,14 +291,16 @@ try {
           [owner, m.external_rate_plan_id, JSON.stringify(changed.map((d) => ({ date: d.date, v: restrictionKey(d) })))],
         );
         await pool.query(`DELETE FROM channel_restriction_state WHERE owner_id=$1 AND rate_plan_id=$2 AND date<$3`, [owner, m.external_rate_plan_id, today]);
+        for (const d of changed) justSent.add(`${m.external_rate_plan_id}|${d.date}`);
         restrictionDays += changed.length;
         if (pushRates) rateDays += changed.filter((d) => d.rate).length;
       } catch (error) {
         // Not stored as sent: the same dates are tried again next run.
         console.error("restrictions push failed", m.room_type, String(error));
-        // v204: the run fails with this reason (written once, by the run's failure handler — so the failure start is
-        // computed from the state as it was before this run).
-        throw new Error(`restrictions ${m.room_type}: ${String(error instanceof Error ? error.message : error).slice(0, 400)}`);
+        // v204: the run fails with this reason (written once, by the run's failure handler); review W0 #2: after the
+        // other plans and the read-backs have run.
+        restrictionErrors.push(`restrictions ${m.room_type}: ${String(error instanceof Error ? error.message : error).slice(0, 400)}`);
+        continue;
       }
     }
   }
@@ -335,17 +342,22 @@ try {
       const remote = parseRemoteRestrictions(body);
       if (!remote) throw Error("Άγνωστη μορφή απάντησης του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
       const stored = (await pool.query(`SELECT rate_plan_id,date,values_json FROM channel_restriction_state WHERE owner_id=$1 AND date>=$2 AND date<=$3 AND rate_plan_id=ANY($4::text[])`, [owner, rbFrom, rbTo, plans.map((m) => m.external_rate_plan_id)])).rows;
-      const expected = stored.map((r) => ({ ratePlanId: r.rate_plan_id, date: r.date, values: parseRestrictionKey(r.values_json) })).filter((e) => e.values);
+      const expected = stored.filter((r) => !justSent.has(`${r.rate_plan_id}|${r.date}`)).map((r) => ({ ratePlanId: r.rate_plan_id, date: r.date, values: parseRestrictionKey(r.values_json) })).filter((e) => e.values);
+      // Red team W0 L2: an empty answer while days are expected is a response problem, not «all days missing» —
+      // nothing is deleted (no mass re-send) and the run is recorded as an error.
+      if (expected.length && !Object.keys(remote).length) throw Error("Κενή απάντηση του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
       const cmp = compareRestrictions(expected, remote);
       for (const m of [...cmp.mismatches, ...cmp.notReturned]) await pool.query(`DELETE FROM channel_restriction_state WHERE owner_id=$1 AND rate_plan_id=$2 AND date=$3`, [owner, m.ratePlanId, m.date]);
       await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, issues: [
         ...cmp.mismatches.map((m) => ({ kind: "MISMATCHED", level: "warn", reference: m.ratePlanId, amountCents: 0, detail: `${m.date}: ${m.fields.map((f) => `${f.field} PMS ${f.pms} / Channex ${f.channex}`).join(", ")} — θα σταλεί ξανά` })),
         ...cmp.notReturned.map((m) => ({ kind: "NOT_RETURNED", level: "warn", reference: m.ratePlanId, amountCents: 0, detail: `${m.date}: το Channex δεν επέστρεψε όλες τις τιμές — δεν επαληθεύτηκε, θα σταλεί ξανά` })),
-      ], totals: { ...cmp.counts, fullyReconciled: cmp.fullyReconciled, rates: pushRates } });
+      ], totals: { ...cmp.counts, fullyReconciled: cmp.fullyReconciled, rates: pushRates, sentThisRun: justSent.size } });
     } catch (e) {
       await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, error: String(e instanceof Error ? e.message : e) }).catch(() => {});
     }
   }
+
+  if (restrictionErrors.length) throw new Error(restrictionErrors.join(" · ").slice(0, 500));
 
   // v204: a run that sent nothing is NOT proof that sending works — while earlier failed changes wait for their
   // retry, the failure continues (otherwise a broken push would look «recovered» between retries).

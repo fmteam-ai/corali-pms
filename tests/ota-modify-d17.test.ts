@@ -108,3 +108,35 @@ test("nightly split and totals match lib/folio.ts", () => {
   const s = summarizeFolio(nights, entries), f = folioTotals(nights, entries);
   assert.deepEqual([f.charges, f.balance], [s.charges, s.balance]);
 });
+
+// Independent review W0 #1 (HIGH): staff edits to nights were erased and the OTA "difference" was invented from them.
+test("T13 / review #1: a comped night survives an OTA modification; no invented OTA payment; payer kept per date", async () => {
+  const t = await setup();
+  const b = await t.booking(25000, 0, "2027-08-01", "2027-08-04", true);
+  for (const day of ["2027-08-01", "2027-08-02", "2027-08-03"]) await t.night(b.id, day, 10000);
+  await t.d.query(`UPDATE booking_nightly_rates SET amount_cents=5000 WHERE booking_id=$1 AND stay_date='2027-08-02'`, [b.id]); // staff comp
+  await t.d.query(`UPDATE booking_nightly_rates SET payer='company' WHERE booking_id=$1 AND stay_date='2027-08-03'`, [b.id]);
+  await t.entry(b.id, "payment", "other", -30000, "ota");
+  // Only the guest's phone changed: same dates, same €300.
+  await applyOtaStayChange(t.client, { owner: o, booking: b, room: { totalCents: 30000, nights: null }, rev: t.rev("ota"), stay: { roomId: null, checkIn: "2027-08-01", checkOut: "2027-08-04", adults: 2, children: 0, roomType: "double" } });
+  assert.deepEqual(await t.nights(b.id), [["2027-08-01", 10000], ["2027-08-02", 5000], ["2027-08-03", 10000]]);
+  const ota = (await t.d.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE booking_id=$1 AND payment_method='ota' ORDER BY id`, [b.id])).rows as Row[];
+  assert.deepEqual(ota.map((x) => [x.entry_type, Number(x.amount_cents)]), [["payment", -30000]], "before: an extra −5000 'paid via booking.com' line");
+  const payers = (await t.d.query(`SELECT stay_date,payer,original_cents FROM booking_nightly_rates WHERE booking_id=$1 ORDER BY stay_date`, [b.id])).rows as Row[];
+  assert.deepEqual(payers.map((p) => [p.payer, Number(p.original_cents)]), [["guest", 10000], ["guest", 10000], ["company", 10000]]);
+  // Extension by one night at €100 through the OTA: the OTA difference is exactly €100; the comp is still there.
+  await applyOtaStayChange(t.client, { owner: o, booking: await t.row(b.id), room: { totalCents: 40000, nights: null }, rev: t.rev("ota", "rev-3"), stay: { roomId: null, checkIn: "2027-08-01", checkOut: "2027-08-05", adults: 2, children: 0, roomType: "double" } });
+  assert.deepEqual(await t.nights(b.id), [["2027-08-01", 10000], ["2027-08-02", 5000], ["2027-08-03", 10000], ["2027-08-04", 10000]]);
+  const ota2 = (await t.d.query(`SELECT amount_cents FROM folio_entries WHERE booking_id=$1 AND payment_method='ota' ORDER BY id`, [b.id])).rows as Row[];
+  assert.deepEqual(ota2.map((x) => Number(x.amount_cents)), [-30000, -10000]);
+});
+
+// Red team W0 M3: per-day amounts must agree with the room total and be plausible.
+test("revision per-day amounts are used only when they add up to the total and are plausible", () => {
+  const nights = { "2027-01-01": 10000, "2027-01-02": 12000 };
+  assert.deepEqual(revisionNights({ totalCents: 22000, nights }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 12000]);
+  assert.deepEqual(revisionNights({ totalCents: 22001, nights }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 12000], "±1 cent per night rounding");
+  assert.deepEqual(revisionNights({ totalCents: 30000, nights }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [15000, 15000], "disagreeing days → even split of the total");
+  assert.deepEqual(revisionNights({ totalCents: 0, nights }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 12000], "no total: the days are the only source");
+  assert.deepEqual(revisionNights({ totalCents: 20000, nights: { "2027-01-01": 9_000_000_00, "2027-01-02": 1 } }, "2027-01-01", "2027-01-03").map((n) => n.amount_cents), [10000, 10000]);
+});

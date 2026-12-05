@@ -10,7 +10,8 @@ import {stripeCredentials} from "@/lib/provider-connections";
 import {bookingCheckoutParams,cardFeeCents} from "@/lib/stripe-options";
 import {allowAttempt,clientIp} from "@/lib/request-limit";
 import {checkoutLimits} from "@/lib/booking-session-lifecycle";
-import {loadBookingGate} from "@/lib/booking-gate-core";
+import {gateForStay,loadBookingGate} from "@/lib/booking-gate-core";
+import {hotelToday} from "@/lib/tape-chart";
 
 const schema=z.object({checkIn:z.iso.date(),checkOut:z.iso.date(),adults:z.number().int().min(1).max(20),children:z.number().int().min(0).max(20),rooms:z.number().int().min(1).max(10),roomType:z.string().min(1).max(120),roomIds:z.array(z.number().int().positive()).min(1).max(10),ratePlanKey:z.string().min(1).max(50),selectedExtraIds:z.array(z.number().int().positive()).max(30).default([]),language:z.enum(["el","en","fr","de","it","es"]),guestFirstName:z.string().trim().min(1).max(80),guestLastName:z.string().trim().min(1).max(80),guestEmail:z.string().email(),guestPhone:z.string().trim().min(5).max(40),country:z.string().trim().min(2).max(80),specialRequests:z.string().trim().max(500).default(""),accessAcknowledged:z.literal(true),policyAccepted:z.literal(true),whatsappOptIn:z.boolean().default(false),emailMarketingOptIn:z.boolean().default(false),couponCode:z.string().trim().max(40).optional()}).refine(x=>x.roomIds.length===x.rooms&&new Set(x.roomIds).size===x.rooms);
 
@@ -18,9 +19,9 @@ export async function POST(request:Request){
   let bookingSessionId:number|undefined;
   try{
     const c=env(),credentials=await stripeCredentials(c.PMS_OWNER_ID);if(!credentials?.secretKey)return Response.json({ok:false,error:"PAYMENT_NOT_CONFIGURED"},{status:503});
-    // D-21: no PMS bookings in production while Reseliva also sells, unless shared availability is proven.
-    const gate=await loadBookingGate((sql,params)=>db().query(sql,params),c.PMS_OWNER_ID,c.PUBLIC_BOOKING_MODE,c.NODE_ENV==="production");if(!gate.open)return Response.json({ok:false,error:"BOOKING_CLOSED",reason:gate.reason},{status:423});
     const i=schema.parse(await request.json());
+    // D-21: no PMS bookings while Reseliva also sells, unless shared availability is proven for this stay (red team H1/M2).
+    const gate=gateForStay(await loadBookingGate((sql,params)=>db().query(sql,params),c.PMS_OWNER_ID,c.PUBLIC_BOOKING_MODE),i.checkOut,hotelToday());if(!gate.open)return Response.json({ok:false,error:"BOOKING_CLOSED",reason:gate.reason},{status:423});
     // Each checkout holds rooms for 31 minutes: limit per IP and per guest email so holds cannot be used to block sales.
     const ip=clientIp(request);
     if(!(await allowAttempt(`checkout:ip:${ip}`,checkoutLimits.perIp,checkoutLimits.windowMs,checkoutLimits.blockMs))||!(await allowAttempt(`checkout:email:${i.guestEmail.toLowerCase()}`,checkoutLimits.perEmail,checkoutLimits.windowMs,checkoutLimits.blockMs)))return Response.json({ok:false,error:"TOO_MANY"},{status:429});
