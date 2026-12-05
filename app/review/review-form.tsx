@@ -16,6 +16,7 @@ export function ReviewForm({ token, initialLang }: { token: string; initialLang:
   const [comment, setComment] = useState("");
   const [contactOk, setContactOk] = useState(true);
   const [links, setLinks] = useState<Links>(null);
+  const [happy, setHappy] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -29,7 +30,7 @@ export function ReviewForm({ token, initialLang }: { token: string; initialLang:
         setName(d.name ?? "");
         if (!initialLang && d.language) setLang(bookingLanguage(d.language));
         if (d.status === "sent") setStage("rate");
-        else if (d.route === "public") { setLinks(d.links); setStage("public"); }
+        else if (d.links?.google || d.links?.tripadvisor) { setHappy(d.route === "public"); setLinks(d.links); setStage("public"); }
         else setStage("already");
       })
       .catch(() => live && setStage("invalid"));
@@ -44,7 +45,9 @@ export function ReviewForm({ token, initialLang }: { token: string; initialLang:
       const d = await r.json().catch(() => ({}));
       if (r.status === 409) { setStage("already"); return; }
       if (!r.ok) { setError(t.error); return; }
-      if (d.route === "public") { setLinks(d.links); setStage("public"); } else setStage("thanks");
+      // C0.6 (R5): the public review links are offered to every guest, whatever the rating (no review gating).
+      setHappy(d.route === "public");
+      if (d.links?.google || d.links?.tripadvisor) { setLinks(d.links); setStage("public"); } else setStage("thanks");
     } finally {
       setBusy(false);
     }
@@ -80,14 +83,14 @@ export function ReviewForm({ token, initialLang }: { token: string; initialLang:
             <div className="starPicker small" aria-hidden="true">{[1, 2, 3, 4, 5].map((n) => <span key={n} className={n <= rating ? "on" : undefined}>★</span>)}</div>
             <h2>{t.sorry}</h2>
             <p>{t.privateIntro}</p>
-            <label>{t.comment}<textarea required minLength={3} maxLength={3000} rows={6} value={comment} onChange={(e) => setComment(e.target.value)} /></label>
+            <label>{t.comment}<textarea maxLength={3000} rows={6} value={comment} onChange={(e) => setComment(e.target.value)} /></label>
             <label className="check"><input type="checkbox" checked={contactOk} onChange={(e) => setContactOk(e.target.checked)} /> {t.contactOk}</label>
-            <button disabled={busy || comment.trim().length < 3}>{t.send}</button>
+            <button disabled={busy}>{t.send}</button>
           </form>
         )}
         {stage === "public" && (
           <>
-            <p className="notice">{t.thanksPublic}</p>
+            <p className="notice">{happy ? t.thanksPublic : t.thanksPrivate}</p>
             {(links?.google || links?.tripadvisor) && <p>{t.sharePublic}</p>}
             <div className="reviewLinks">
               {links?.google && <a className="button" href={links.google} target="_blank" rel="noopener noreferrer" onClick={() => clicked("google")}>{t.google}</a>}

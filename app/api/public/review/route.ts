@@ -23,7 +23,7 @@ export async function GET(request: Request) {
     [c.PMS_OWNER_ID, hashToken(t), Date.now()],
   )).rows[0];
   if (!r) return Response.json({ ok: false, error: "INVALID_TOKEN" }, { status: 401 });
-  return Response.json({ ok: true, name: String(r.guest_name).split(" ")[0], language: r.guest_language, status: r.status, route: r.route, links: r.route === "public" ? await links(c.PMS_OWNER_ID) : null });
+  return Response.json({ ok: true, name: String(r.guest_name).split(" ")[0], language: r.guest_language, status: r.status, route: r.route, links: r.status === "sent" ? null : await links(c.PMS_OWNER_ID) });
 }
 
 export async function POST(request: Request) {
@@ -32,13 +32,13 @@ export async function POST(request: Request) {
     const body = await request.json();
     if (click.safeParse(body).success) {
       const x = click.parse(body);
-      await db().query(`UPDATE review_requests SET public_clicked=concat_ws(',',NULLIF(public_clicked,''),$3::text) WHERE owner_id=$1 AND token_hash=$2 AND route='public'`, [c.PMS_OWNER_ID, hashToken(x.token), x.clicked]);
+      await db().query(`UPDATE review_requests SET public_clicked=concat_ws(',',NULLIF(public_clicked,''),$3::text) WHERE owner_id=$1 AND token_hash=$2 AND status<>'sent'`, [c.PMS_OWNER_ID, hashToken(x.token), x.clicked]);
       return Response.json({ ok: true });
     }
     const x = rate.parse(body);
     const route = reviewRoute(x.rating)!;
-    // Low ratings must explain what went wrong; that text goes only to the management.
-    if (route === "private" && x.comment.length < 3) return Response.json({ ok: false, error: "COMMENT_REQUIRED" }, { status: 400 });
+    // C0.6 (social R5): no review gating. Every guest, whatever the rating, gets the same public review links; a low
+    // rating only also alerts the management (the comment is optional and goes only to the hotel).
     const result = await withTransaction(async (client) => {
       const r = (await client.query(
         `SELECT r.*,b.reference,b.guest_name FROM review_requests r JOIN bookings b ON b.owner_id=r.owner_id AND b.id=r.booking_id WHERE r.owner_id=$1 AND r.token_hash=$2 AND r.expires_at>$3 FOR UPDATE OF r`,
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
       }
       return route;
     });
-    return Response.json({ ok: true, route: result, links: result === "public" ? await links(c.PMS_OWNER_ID) : null });
+    return Response.json({ ok: true, route: result, links: await links(c.PMS_OWNER_ID) });
   } catch (e) {
     const m = e instanceof Error ? e.message : "";
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });

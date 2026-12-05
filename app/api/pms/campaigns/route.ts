@@ -64,14 +64,14 @@ async function handlePOST(request: Request) {
     else if (x.action === "duplicate") extra.id = await duplicateCampaign(u.ownerId, u.id, x.id);
     else if (x.action === "remove") await removeCampaign(u.ownerId, x.id);
     else if (x.action === "image") await setCampaignImage(u.ownerId, x.id, x.image);
-    else if (x.action === "schedule") await scheduleCampaign(u.ownerId, x.id, x.at ?? Date.now());
+    else if (x.action === "schedule") await scheduleCampaign(u.ownerId, x.id, x.at ?? Date.now(), { id: u.id, role: u.role });
     else if (x.action === "cancel") await cancelCampaign(u.ownerId, x.id);
     else if (x.action === "unsub_add") await addUnsubscribe(u.ownerId, x.channel, x.address);
     else await removeUnsubscribe(u.ownerId, x.channel, x.address);
     return Response.json({ ok: true, ...extra, ...(await state(u.ownerId)) });
   } catch (e) {
     const m = e instanceof Error ? e.message : "";
-    return Response.json({ ok: false, error: e instanceof z.ZodError ? "INVALID_INPUT" : ["NOT_FOUND", "NOT_DRAFT", "NOT_RUNNING", "NO_CHANNEL", "NO_CONTENT", "WHATSAPP_NO_TEMPLATE", "INVALID_ADDRESS"].includes(m) ? m : "SAVE_FAILED" }, { status: 400 });
+    return Response.json({ ok: false, error: e instanceof z.ZodError ? "INVALID_INPUT" : ["NOT_FOUND", "NOT_DRAFT", "NOT_RUNNING", "NO_CHANNEL", "NO_CONTENT", "WHATSAPP_NO_TEMPLATE", "INVALID_ADDRESS", "OWNER_APPROVAL_REQUIRED"].includes(m) ? m : "SAVE_FAILED" }, { status: 400 });
   }
 }
 

@@ -3485,3 +3485,8 @@ CREATE TABLE IF NOT EXISTS price_change_log (
  created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_price_change_log ON price_change_log(owner_id,created_at);
+-- C0.6 (commercial 2027, social R1): bulk messages are sent only with the owner's approval of the exact content.
+-- approved_hash covers channels, audience, texts, image, WhatsApp template and rate; any change voids it.
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_by BIGINT;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_at BIGINT;
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_hash TEXT;

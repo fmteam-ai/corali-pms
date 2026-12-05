@@ -7,7 +7,7 @@ import { documentKey, env } from "@/lib/env";
 import { sendEmail } from "@/lib/notifications/email";
 import { loadBrand, logoUrl } from "@/lib/message-brand";
 import { hotelToday } from "@/lib/tape-chart";
-import { audienceQuery, batchSize, normalizeAudience, normalizeContent, normalizeEmail, normalizePhone, renderCampaignEmail, unsubscribeToken, validUnsubscribeToken, type CampaignAudience, type CampaignContent } from "../scripts/campaign-core.mjs";
+import { audienceQuery, batchSize, campaignApprovalHash, normalizeAudience, normalizeContent, normalizeEmail, normalizePhone, renderCampaignEmail, unsubscribeToken, validUnsubscribeToken, type CampaignAudience, type CampaignContent } from "../scripts/campaign-core.mjs";
 
 export type CampaignInput = { name: string; sendEmail: boolean; sendWhatsapp: boolean; audience: unknown; content: unknown; whatsappTemplate: string; whatsappLanguages: string; ratePerMinute: number };
 export type CampaignStats = { email: Record<string, number>; whatsapp: Record<string, number>; unsubscribed: number };
@@ -94,20 +94,27 @@ export async function testCampaignEmail(ownerId: string, id: number, to: string,
   await sendEmail(to, `[TEST] ${m.subject}`, m.text, { html: m.html });
 }
 
-/** Send now (at = now) or later; the worker takes the audience snapshot at that time. */
-export async function scheduleCampaign(ownerId: string, id: number, at: number): Promise<void> {
-  const c = (await db().query(`SELECT send_email,send_whatsapp,content_json,whatsapp_template,whatsapp_languages FROM campaigns WHERE owner_id=$1 AND id=$2 AND status='draft'`, [ownerId, id])).rows[0];
+/**
+ * Send now (at = now) or later; the worker takes the audience snapshot at that time.
+ * C0.6 (R1): only the hotel owner can send. Scheduling IS the owner's approval of the exact content, stored as a
+ * fingerprint; an admin can prepare and test but cannot send, and any later change voids the approval.
+ */
+export async function scheduleCampaign(ownerId: string, id: number, at: number, approver: { id: number; role: string }): Promise<void> {
+  if (approver.role !== "owner") throw Error("OWNER_APPROVAL_REQUIRED");
+  const c = (await db().query(`SELECT send_email,send_whatsapp,audience_json,content_json,image_data,whatsapp_template,whatsapp_languages,rate_per_minute FROM campaigns WHERE owner_id=$1 AND id=$2 AND status='draft'`, [ownerId, id])).rows[0];
   if (!c) throw Error("NOT_DRAFT");
   if (!Number(c.send_email) && !Number(c.send_whatsapp)) throw Error("NO_CHANNEL");
   if (Number(c.send_email) && !Object.values(normalizeContent(parse(c.content_json))).some((x) => x.body)) throw Error("NO_CONTENT");
   if (Number(c.send_whatsapp) && (!String(c.whatsapp_template) || !String(c.whatsapp_languages))) throw Error("WHATSAPP_NO_TEMPLATE");
-  await db().query(`UPDATE campaigns SET status='scheduled',scheduled_at=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [ownerId, id, Math.max(at, Date.now()), Date.now()]);
+  const now = Date.now();
+  const r = await db().query(`UPDATE campaigns SET status='scheduled',scheduled_at=$3,updated_at=$4,approved_by=$5,approved_at=$4,approved_hash=$6 WHERE owner_id=$1 AND id=$2 AND status='draft'`, [ownerId, id, Math.max(at, now), now, approver.id, campaignApprovalHash(c)]);
+  if (!r.rowCount) throw Error("NOT_DRAFT");
 }
 
 /** Stop: a scheduled campaign goes back to draft; a sending one stops (messages not yet sent are skipped). */
 export async function cancelCampaign(ownerId: string, id: number): Promise<void> {
   const now = Date.now();
-  const back = await db().query(`UPDATE campaigns SET status='draft',scheduled_at=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status='scheduled'`, [ownerId, id, now]);
+  const back = await db().query(`UPDATE campaigns SET status='draft',scheduled_at=NULL,approved_by=NULL,approved_at=NULL,approved_hash=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status='scheduled'`, [ownerId, id, now]);
   if (back.rowCount) return;
   const stop = await db().query(`UPDATE campaigns SET status='cancelled',finished_at=$3,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status='sending'`, [ownerId, id, now]);
   if (!stop.rowCount) throw Error("NOT_RUNNING");
@@ -115,7 +122,7 @@ export async function cancelCampaign(ownerId: string, id: number): Promise<void>
 }
 
 export async function campaignFailures(ownerId: string, id: number) {
-  return (await db().query(`SELECT channel,address,name,status,error,updated_at FROM campaign_recipients WHERE owner_id=$1 AND campaign_id=$2 AND status IN ('failed','skipped') ORDER BY id LIMIT 300`, [ownerId, id])).rows.map((r) => ({ channel: String(r.channel), address: String(r.address), name: String(r.name), status: String(r.status), error: String(r.error), at: Number(r.updated_at) }));
+  return (await db().query(`SELECT channel,address,name,status,error,updated_at FROM campaign_recipients WHERE owner_id=$1 AND campaign_id=$2 AND status IN ('failed','skipped','unconfirmed') ORDER BY id LIMIT 300`, [ownerId, id])).rows.map((r) => ({ channel: String(r.channel), address: String(r.address), name: String(r.name), status: String(r.status), error: String(r.error), at: Number(r.updated_at) }));
 }
 
 // ───────────────────────────── unsubscribe list ─────────────────────────────

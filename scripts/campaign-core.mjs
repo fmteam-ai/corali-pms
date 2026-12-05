@@ -1,7 +1,7 @@
 // Bulk messages to past guests (pure; unit tested): who may receive them (marketing consent, not unsubscribed),
 // the message per language with the guest's first name, the e-mail (text + HTML with an unsubscribe link) and the
 // signed unsubscribe token. Used by the PMS (preview, test) and by the cron worker (sending).
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 import { contactLines, normalizeBrand, renderBrandedEmail } from "./email-brand-core.mjs";
 export const campaignLanguages = ["el", "en", "fr", "de", "it", "es"];
@@ -99,6 +99,16 @@ export function audienceQuery(owner, audience, channel, today) {
 }
 
 /** Signed token for the unsubscribe link of one recipient (no address in the URL). */
+/**
+ * C0.6 (R1): fingerprint of everything a guest would receive and who receives it. The owner approves this exact
+ * fingerprint; the worker refuses to start a campaign whose stored content no longer matches it.
+ */
+export function campaignApprovalHash(c) {
+  const image = c.image_data ? createHash("sha256").update(String(c.image_data)).digest("hex") : "";
+  const parts = [Number(c.send_email) ? 1 : 0, Number(c.send_whatsapp) ? 1 : 0, String(c.audience_json ?? ""), String(c.content_json ?? ""), image, String(c.whatsapp_template ?? ""), String(c.whatsapp_languages ?? ""), Number(c.rate_per_minute ?? 0)];
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
 export const unsubscribeToken = (secret, recipientId) => createHmac("sha256", `unsubscribe:${secret}`).update(String(recipientId)).digest("base64url").slice(0, 32);
 export function validUnsubscribeToken(secret, recipientId, token) {
   if (typeof token !== "string" || token.length !== 32) return false;

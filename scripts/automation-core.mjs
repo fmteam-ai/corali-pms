@@ -92,7 +92,8 @@ export function whatsappVariables(event, values) {
   }
 }
 
-// Post-stay review shield: happy guests go to public review sites, unhappy ones to a private recovery form.
+// Post-stay review: a low rating also alerts the management ("private" follow-up). It does NOT hide the public
+// review links: since C0.6 (R5) every guest is offered them (no review gating).
 export const PUBLIC_REVIEW_MIN_RATING = 4;
 
 export function reviewRoute(rating) {

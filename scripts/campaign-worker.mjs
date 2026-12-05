@@ -2,7 +2,7 @@
 // audience snapshot), then sends at most `rate_per_minute` e-mails and WhatsApp messages per campaign per run.
 // The unsubscribe list and consent are checked again right before each message.
 import { normalizeBrand } from "./email-brand-core.mjs";
-import { audienceQuery, batchSize, renderCampaignEmail, unsubscribeToken, whatsappLanguage, firstName } from "./campaign-core.mjs";
+import { audienceQuery, batchSize, campaignApprovalHash, renderCampaignEmail, unsubscribeToken, whatsappLanguage, firstName } from "./campaign-core.mjs";
 
 const hotelToday = (now) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens" }).format(new Date(now));
 
@@ -24,14 +24,25 @@ export async function startCampaign(pool, owner, c, now = Date.now()) {
 
 export async function runCampaigns({ pool, owner, secret, origin, email, whatsappTemplate, now = Date.now() }) {
   const due = (await pool.query(`SELECT * FROM campaigns WHERE owner_id=$1 AND (status='scheduled' AND scheduled_at<=$2::bigint OR status='sending') ORDER BY scheduled_at,id LIMIT 5`, [owner, now])).rows;
-  const out = { campaigns: due.length, sent: 0, failed: 0 };
+  const out = { campaigns: due.length, sent: 0, failed: 0, blocked: 0, unconfirmed: 0 };
   for (const c of due) {
-    if (c.status === "scheduled") await startCampaign(pool, owner, c, now);
+    if (c.status === "scheduled") {
+      // C0.6 (R1): no owner approval of this exact content → back to draft, nothing is sent.
+      if (!c.approved_by || !c.approved_hash || c.approved_hash !== campaignApprovalHash(c)) {
+        await pool.query(`UPDATE campaigns SET status='draft',scheduled_at=NULL,approved_by=NULL,approved_at=NULL,approved_hash=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status='scheduled'`, [owner, c.id, now]);
+        out.blocked++;
+        continue;
+      }
+      await startCampaign(pool, owner, c, now);
+    }
+    // C0.6 (R2): a message left in 'sending' (worker stopped or provider hung) may have been delivered. It is never
+    // sent again: it is marked 'unconfirmed' for the hotel to check instead of risking a duplicate.
+    out.unconfirmed += (await pool.query(`UPDATE campaign_recipients SET status='unconfirmed',error='UNCONFIRMED_NOT_RESENT',updated_at=$3 WHERE owner_id=$1 AND campaign_id=$2 AND status='sending' AND updated_at<$3::bigint-600000`, [owner, c.id, now])).rowCount ?? 0;
     const content = JSON.parse(c.content_json || "{}"), n = batchSize(c.rate_per_minute);
     const imageUrl = c.image_data ? `${origin}/api/public/campaigns/image/${c.id}?v=${c.updated_at}` : "";
     for (const channel of ["email", "whatsapp"]) {
       const batch = (await pool.query(
-        `UPDATE campaign_recipients SET status='sending',attempts=attempts+1,updated_at=$4 WHERE id IN (SELECT id FROM campaign_recipients WHERE owner_id=$1 AND campaign_id=$2 AND channel=$3 AND (status='pending' OR status='sending' AND updated_at<$4::bigint-600000 AND attempts<3) ORDER BY id LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING *`,
+        `UPDATE campaign_recipients SET status='sending',attempts=attempts+1,updated_at=$4 WHERE id IN (SELECT id FROM campaign_recipients WHERE owner_id=$1 AND campaign_id=$2 AND channel=$3 AND status='pending' ORDER BY id LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING *`,
         [owner, c.id, channel, now, n],
       )).rows;
       for (const r of batch) {
