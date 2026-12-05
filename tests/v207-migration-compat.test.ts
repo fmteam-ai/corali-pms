@@ -30,6 +30,10 @@ const { APP_UPDATE_APP, TV_APP_LATEST } = curCmd;
 type Row = Record<string, any>;
 const o = "hotel-corali", origin = "https://booking.example";
 const V206_COMMIT = "e0b36ae";
+// Commercial 2027 C0 (branch claude/commercial-c0): two new tables and new nullable columns on booking_sessions and
+// campaigns. Listed explicitly so every other addition is still refused.
+const C0_TABLES = ["partner_change_requests", "price_change_log"];
+const C0_COLUMNS = ["booking_sessions.provider_session_id", "booking_sessions.fulfilled_booking_id", "booking_sessions.async_pending_at", "booking_sessions.unbooked_payment_provider", "booking_sessions.unbooked_payment_reference", "booking_sessions.unbooked_payment_cents", "campaigns.approved_by", "campaigns.approved_at", "campaigns.approved_hash"];
 const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events", "tv_lock_watch", "tv_privacy_account_runs", "tv_account_registry", "tv_account_sight", "tv_identity_pepper", "tv_protected_identities"];
 
 // ───────────── the v206 release (schema + scripts), exactly as committed ─────────────
@@ -168,12 +172,13 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   await install(cur, db, V207, "v207");
   const once = await snapshot(db.q);
   for (const t of before.tables) assert.deepEqual(once.data[t], before.data[t], `rows of ${t} unchanged`);
-  assert.deepEqual(once.tables, [...before.tables, ...NEW_TABLES].sort(), "only the 8 new tables are added");
-  for (const t of NEW_TABLES) assert.deepEqual(once.data[t], [], `${t} starts empty`);
+  assert.deepEqual(once.tables, [...before.tables, ...NEW_TABLES, ...C0_TABLES].sort(), "only the v207 and C0 tables are added");
+  for (const t of [...NEW_TABLES, ...C0_TABLES]) assert.deepEqual(once.data[t], [], `${t} starts empty`);
   const added = once.shape.filter((k) => !before.shape.includes(k));
   const removed = before.shape.filter((k) => !once.shape.includes(k));
   assert.deepEqual(removed, [], "no v206 column / constraint / index / trigger / function changed or dropped");
-  assert.deepEqual(added.filter((k) => !NEW_TABLES.some((t) => k.includes(t))), [], "everything added belongs to a v207 table");
+  const C0_SHAPE = (k: string) => C0_TABLES.some((t) => k.includes(t)) || C0_COLUMNS.some((c) => { const [t, col] = c.split("."); return k.includes(t) && k.includes(col); }) || k.includes("idx_booking_sessions_paid_no_room");
+  assert.deepEqual(added.filter((k) => !NEW_TABLES.some((t) => k.includes(t)) && !C0_SHAPE(k)), [], "everything added belongs to a v207 or C0 table/column");
 
   await install(cur, db, V207, "v207");
   assert.deepEqual(await snapshot(db.q), once, "the second v207 run changes nothing");
