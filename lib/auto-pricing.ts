@@ -26,8 +26,14 @@ export async function autoPricingStatus(ownerId: string): Promise<AutoPricingSta
 }
 
 /** Save and recompute at once (so the preview and, in "auto" mode, the prices follow the new settings). */
-export async function saveAutoPricing(ownerId: string, raw: unknown): Promise<void> {
+export async function saveAutoPricing(ownerId: string, raw: unknown, actor = ""): Promise<void> {
   const s = normalizeAutoPricing(raw);
+  // C0.4 (D-16): a change of mode (off / suggest / auto) is kept in the price history with who made it.
+  const prev = (await db().query(`SELECT settings_json FROM auto_pricing_settings WHERE owner_id=$1`, [ownerId])).rows[0];
+  let was: { enabled?: boolean; mode?: string } = {};
+  try { was = prev ? normalizeAutoPricing(JSON.parse(String(prev.settings_json))) : {}; } catch { was = {}; }
+  const label = (x: { enabled?: boolean; mode?: string }) => (x.enabled ? String(x.mode) : "off");
+  if (label(was) !== label(s)) await db().query(`INSERT INTO price_change_log(owner_id,source,actor,note,created_at) VALUES($1,'auto_pricing_mode',$2,$3,$4)`, [ownerId, actor, `${label(was)} → ${label(s)}`, Date.now()]);
   await db().query(`INSERT INTO auto_pricing_settings(owner_id,settings_json,updated_at) VALUES($1,$2,$3) ON CONFLICT(owner_id) DO UPDATE SET settings_json=$2,updated_at=$3`, [ownerId, JSON.stringify(s), Date.now()]);
   await runAutoPricing({ pool: db(), owner: ownerId, force: true });
 }

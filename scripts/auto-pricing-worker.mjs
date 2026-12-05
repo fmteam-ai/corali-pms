@@ -9,6 +9,15 @@ const addDays = (date, n) => { const d = new Date(`${date}T00:00:00Z`); d.setUTC
 const codes = (v) => { try { const x = JSON.parse(String(v || "[]")); return Array.isArray(x) ? x : []; } catch { return []; } };
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
 
+/** C0.4 (D-16): append-only price history for every price the automatic run writes or removes. */
+async function logPriceChanges(client, owner, now, rows) {
+  if (!rows.length) return;
+  await client.query(
+    `INSERT INTO price_change_log(owner_id,source,actor,room_type,starts_on,ends_on,old_cents,new_cents,rule_id,note,created_at) SELECT $1,'auto_pricing','cron',x.room_type,x.starts_on,x.ends_on,x.old_cents,x.new_cents,x.rule_id,x.note,$2 FROM jsonb_to_recordset($3::jsonb) AS x(room_type text,starts_on text,ends_on text,old_cents bigint,new_cents bigint,rule_id bigint,note text)`,
+    [owner, now, JSON.stringify(rows.map((r) => ({ room_type: String(r.roomType), starts_on: String(r.startsOn), ends_on: String(r.endsOn), old_cents: r.oldCents, new_cents: r.newCents, rule_id: r.ruleId === null ? null : Number(r.ruleId), note: String(r.note ?? "").slice(0, 300) })))],
+  );
+}
+
 /** Runs when due (hourly, or after the settings changed); `force` runs now. Returns a one-line summary or null. */
 export async function runAutoPricing({ pool, owner, force = false }) {
   const row = (await pool.query(`SELECT settings_json,updated_at,last_run_at FROM auto_pricing_settings WHERE owner_id=$1`, [owner])).rows[0];
@@ -23,7 +32,9 @@ export async function runAutoPricing({ pool, owner, force = false }) {
     await client.query("BEGIN");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext('rate_rules:' || $1))`, [owner]);
     // Old automatic prices are removed when the feature is off, in "suggest" mode, or long past.
-    await client.query(`DELETE FROM rate_rules WHERE owner_id=$1 AND source='auto' AND (ends_on<$2 OR $3::boolean)`, [owner, addDays(today, -7), !(s.enabled && s.mode === "auto")]);
+    const removed = await client.query(`DELETE FROM rate_rules WHERE owner_id=$1 AND source='auto' AND (ends_on<$2 OR $3::boolean) RETURNING id,room_type,starts_on,ends_on,price_cents`, [owner, addDays(today, -7), !(s.enabled && s.mode === "auto")]);
+    // C0.4 (D-16): automatic prices taken off live dates are kept in the price history (past nights are not logged).
+    await logPriceChanges(client, owner, now, removed.rows.filter((x) => String(x.ends_on) >= today).map((x) => ({ roomType: x.room_type, startsOn: x.starts_on, endsOn: x.ends_on, oldCents: Number(x.price_cents), newCents: null, ruleId: x.id, note: "auto off / suggest mode" })));
     const types = s.enabled ? Object.entries(s.types).filter(([, t]) => t.enabled).map(([k]) => k) : [];
     let summary = "off";
     if (types.length) {
@@ -64,10 +75,17 @@ export async function runAutoPricing({ pool, owner, force = false }) {
         const want = new Map(changed.map((d) => [`${d.room_type}|${d.stay_date}`, d]));
         const drop = [...existing].filter(([k]) => !want.has(k)).map(([, x]) => x.id);
         if (drop.length) await client.query(`DELETE FROM rate_rules WHERE owner_id=$1 AND id=ANY($2::bigint[])`, [owner, drop]);
+        const dropped = [...existing].filter(([k]) => !want.has(k)).map(([, x]) => x);
         const update = [...want].filter(([k, d]) => existing.has(k) && Number(existing.get(k).price_cents) !== d.price_cents).map(([k, d]) => ({ id: existing.get(k).id, price: d.price_cents }));
         if (update.length) await client.query(`UPDATE rate_rules r SET price_cents=x.price,updated_at=$2 FROM jsonb_to_recordset($3::jsonb) AS x(id bigint,price bigint) WHERE r.owner_id=$1 AND r.id=x.id`, [owner, now, JSON.stringify(update)]);
         const insert = [...want].filter(([k]) => !existing.has(k)).map(([, d]) => d);
         if (insert.length) await client.query(`INSERT INTO rate_rules(owner_id,name,room_type,room_codes,weekdays,starts_on,ends_on,price_cents,active,updated_at,source) SELECT $1,'AUTO',x.room_type,'[]','[]',x.stay_date,x.stay_date,x.price_cents,1,$2,'auto' FROM jsonb_to_recordset($3::jsonb) AS x(room_type text,stay_date text,price_cents bigint)`, [owner, now, JSON.stringify(insert)]);
+        const before = (k) => Number(existing.get(k).price_cents);
+        await logPriceChanges(client, owner, now, [
+          ...dropped.map((x) => ({ roomType: x.room_type, startsOn: x.starts_on, endsOn: x.starts_on, oldCents: Number(x.price_cents), newCents: null, ruleId: x.id, note: "back to the hotel price" })),
+          ...[...want].filter(([k, d]) => existing.has(k) && before(k) !== d.price_cents).map(([k, d]) => ({ roomType: d.room_type, startsOn: d.stay_date, endsOn: d.stay_date, oldCents: before(k), newCents: d.price_cents, ruleId: existing.get(k).id, note: d.reasons })),
+          ...insert.map((d) => ({ roomType: d.room_type, startsOn: d.stay_date, endsOn: d.stay_date, oldCents: d.base_cents, newCents: d.price_cents, ruleId: null, note: d.reasons })),
+        ]);
         summary = `auto: ${changed.length} night(s) priced, ${insert.length + update.length} changed, ${drop.length} back to the hotel price`;
       } else summary = `suggest: ${changed.length} night(s) with a suggested price`;
     } else await client.query(`DELETE FROM auto_price_days WHERE owner_id=$1`, [owner]);

@@ -3468,3 +3468,20 @@ CREATE TABLE IF NOT EXISTS partner_change_requests (
   reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_partner_change_requests_pending ON partner_change_requests (owner_id, status, created_at);
+-- C0.4 (commercial 2027, D-16): every price written by the system (AI apply, automatic pricing) is kept as history:
+-- who/what changed which nights, from which price to which price. Nothing here is ever rewritten.
+CREATE TABLE IF NOT EXISTS price_change_log (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ source TEXT NOT NULL,
+ actor TEXT NOT NULL DEFAULT '',
+ room_type TEXT NOT NULL DEFAULT '',
+ starts_on TEXT NOT NULL DEFAULT '',
+ ends_on TEXT NOT NULL DEFAULT '',
+ old_cents BIGINT,
+ new_cents BIGINT,
+ rule_id BIGINT,
+ note TEXT NOT NULL DEFAULT '',
+ created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_price_change_log ON price_change_log(owner_id,created_at);

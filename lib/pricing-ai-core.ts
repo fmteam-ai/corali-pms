@@ -54,6 +54,23 @@ export function clampRecommendation(r: RawRecommendation, weeks: WeekRow[]): Pri
   return { ...r, recommended_rate_eur: rate, current_rate_eur: current, change_percent: Math.round(((rate - current) / current) * 100) };
 }
 
+/**
+ * C0.4 (D-02): the server re-checks a price the PMS asks to apply from an AI recommendation. The current price is
+ * recomputed from the database for the same category and dates; a price outside ±35% of it, an unknown category or
+ * a period longer than MAX_WEEKS is refused. The browser's figure is never trusted on its own.
+ */
+export function checkAppliedPrice(item: { roomType: string; startsOn: string; endsOn: string; priceCents: number }, weeks: WeekRow[]): { ok: true; currentCents: number } | { ok: false; error: "INVALID_DATES" | "UNKNOWN_CATEGORY" | "OUT_OF_RANGE" } {
+  if (!isoDate.test(item.startsOn) || !isoDate.test(item.endsOn) || item.endsOn < item.startsOn) return { ok: false, error: "INVALID_DATES" };
+  if ((Date.parse(item.endsOn) - Date.parse(item.startsOn)) / 86_400_000 >= MAX_WEEKS * 7) return { ok: false, error: "INVALID_DATES" };
+  const covered = weeks.filter((w) => w.roomType === item.roomType && w.endsOn >= item.startsOn && w.startsOn <= item.endsOn && w.rateEur > 0);
+  if (!covered.length) return { ok: false, error: "UNKNOWN_CATEGORY" };
+  const current = Math.round(covered.reduce((a, w) => a + w.rateEur, 0) / covered.length);
+  // Whole euros as in clampRecommendation, plus €1 for rounding when the period's weeks are bucketed differently.
+  const low = Math.round(current * (1 - MAX_CHANGE)) - 1, high = Math.round(current * (1 + MAX_CHANGE)) + 1;
+  if (item.priceCents < low * 100 || item.priceCents > high * 100) return { ok: false, error: "OUT_OF_RANGE" };
+  return { ok: true, currentCents: current * 100 };
+}
+
 export type MonthRow = { month: string; roomType: string; rateEur: number; occupancy: number; lastYearOccupancy: number | null; compMedianEur: number | null; compNights: number };
 
 /** Monthly figures per room category (for the staff assistant's pricing questions). */

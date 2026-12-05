@@ -10,6 +10,9 @@ const errors: Record<string, string> = {
   AI_NOT_CONFIGURED: "Δεν έχει οριστεί κλειδί Anthropic (Claude). Προσθέστε το στο ⚙️ Γενικά → Συνδέσεις.",
   TOO_MANY_REQUESTS: "Πολλές αναλύσεις σε λίγο χρόνο· δοκιμάστε ξανά αργότερα.",
   AI_UNAVAILABLE: "Ο AI δεν είναι διαθέσιμος αυτή τη στιγμή. Δοκιμάστε ξανά σε λίγο.",
+  OUT_OF_RANGE: "Η τιμή είναι εκτός ορίου ±35% από την τρέχουσα. Δεν εφαρμόστηκε τίποτα. Για μεγαλύτερη αλλαγή χρησιμοποιήστε τις Τιμές σεζόν.",
+  UNKNOWN_CATEGORY: "Δεν βρέθηκε τρέχουσα τιμή για αυτή την κατηγορία και τις ημερομηνίες. Δεν εφαρμόστηκε τίποτα.",
+  INVALID_DATES: "Μη έγκυρες ημερομηνίες (έως 13 εβδομάδες). Δεν εφαρμόστηκε τίποτα.",
 };
 
 export function AiPricing({ aiConfigured, canApply }: { aiConfigured: boolean; canApply: boolean }) {
@@ -44,7 +47,7 @@ export function AiPricing({ aiConfigured, canApply }: { aiConfigured: boolean; c
       const r = await fetch("/api/pms/pricing-ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "apply", items }) });
       const d = await r.json().catch(() => ({}));
       if (d.ok) { setLines((v) => (v ?? []).filter((l) => !(l.on && l.rate > 0))); setMsg(`Εφαρμόστηκαν ${d.applied} τιμές. Θα τις βρείτε στο Τιμολόγηση → Τιμές περιόδου (με όνομα «AI · …»), όπου μπορείτε να τις αλλάξετε ή να τις διαγράψετε.`); }
-      else setMsg(d.error === "INVALID_INPUT" ? "Ελέγξτε τις τιμές (από €10 έως €5.000)." : "Η εφαρμογή απέτυχε.");
+      else setMsg(d.error === "INVALID_INPUT" ? "Ελέγξτε τις τιμές (από €10 έως €5.000)." : errors[d.error] ? `${errors[d.error]}${d.item ? ` (${d.item.roomType} · ${d.item.startsOn} → ${d.item.endsOn})` : ""}` : "Η εφαρμογή απέτυχε.");
     } finally { setBusy(false); }
   }
   const set = (key: string, patch: Partial<Line>) => setLines((v) => (v ?? []).map((l) => (l.key === key ? { ...l, ...patch } : l)));

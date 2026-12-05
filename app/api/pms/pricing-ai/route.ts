@@ -2,7 +2,8 @@ import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
-import { analysePricing } from "@/lib/pricing-ai";
+import { analysePricing, loadDays } from "@/lib/pricing-ai";
+import { checkAppliedPrice, weeklyRows } from "@/lib/pricing-ai-core";
 import { anthropicApiKey } from "@/lib/provider-connections";
 import { allowAttempt } from "@/lib/request-limit";
 import { can } from "@/lib/security/permissions";
@@ -28,11 +29,21 @@ async function handlePOST(request: Request) {
     }
     if (!can(u.role, "pricing.create", u.permissions)) return forbidden(u, "pricing.create");
     // Applying a recommendation creates a season price (per night, for the category) that can be edited or deleted later.
+    // C0.4 (D-02): every price is re-checked against the current price recomputed here (±35%), all before any write.
     const now = Date.now();
+    const checked: { item: (typeof x.items)[number]; currentCents: number }[] = [];
+    for (const i of x.items) {
+      if (i.endsOn < i.startsOn) throw Error("INVALID_DATES");
+      const { days } = await loadDays(u.ownerId, i.startsOn, i.endsOn);
+      const span = Math.floor((Date.parse(i.endsOn) - Date.parse(i.startsOn)) / 86_400_000) + 1;
+      const r = checkAppliedPrice(i, weeklyRows(i.startsOn, days, new Map(), Math.ceil(span / 7)));
+      if (!r.ok) return Response.json({ ok: false, error: r.error, item: { roomType: i.roomType, startsOn: i.startsOn, endsOn: i.endsOn } }, { status: 400 });
+      checked.push({ item: i, currentCents: r.currentCents });
+    }
     await withTransaction(async (c) => {
-      for (const i of x.items) {
-        if (i.endsOn < i.startsOn) throw Error("INVALID_DATES");
-        await c.query(`INSERT INTO rate_rules(name,starts_on,ends_on,room_type,room_codes,weekdays,price_cents,active,updated_at,owner_id) VALUES($1,$2,$3,$4,'[]','[]',$5,1,$6,$7)`, [`AI · ${i.roomType} · ${i.startsOn}`.slice(0, 120), i.startsOn, i.endsOn, i.roomType, i.priceCents, now, u.ownerId]);
+      for (const { item: i, currentCents } of checked) {
+        const rule = await c.query(`INSERT INTO rate_rules(name,starts_on,ends_on,room_type,room_codes,weekdays,price_cents,active,updated_at,owner_id) VALUES($1,$2,$3,$4,'[]','[]',$5,1,$6,$7) RETURNING id`, [`AI · ${i.roomType} · ${i.startsOn}`.slice(0, 120), i.startsOn, i.endsOn, i.roomType, i.priceCents, now, u.ownerId]);
+        await c.query(`INSERT INTO price_change_log(owner_id,source,actor,room_type,starts_on,ends_on,old_cents,new_cents,rule_id,note,created_at) VALUES($1,'ai_apply',$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [u.ownerId, `user:${u.id}`, i.roomType, i.startsOn, i.endsOn, currentCents, i.priceCents, rule.rows[0].id, i.note.slice(0, 300), now]);
       }
     });
     return Response.json({ ok: true, applied: x.items.length });

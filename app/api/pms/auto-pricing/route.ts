@@ -22,7 +22,7 @@ async function handlePOST(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
-    if (x.action === "save") await saveAutoPricing(u.ownerId, x.settings);
+    if (x.action === "save") await saveAutoPricing(u.ownerId, x.settings, `user:${u.id}`);
     else await runAutoPricingNow(u.ownerId);
     return Response.json({ ok: true, ...(await autoPricingStatus(u.ownerId)) });
   } catch (e) {
