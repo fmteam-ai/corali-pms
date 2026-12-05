@@ -17,6 +17,7 @@ Comprehensive audit and implementation master plan. These documents come from a 
 | Owner decisions | [05](05-OWNER-DECISIONS-EL.md) |
 | **Revised plan v2 (after owner answers)** | [06](06-REVISED-PLAN-V2.md) |
 | Legal & tax issues | [07](07-LEGAL-TAX-ISSUES.md) |
+| **C0 implementation report** | [08](08-C0-REPORT.md) |
 
 The Social Marketing Manager documents are incorporated in full:
 - [P0 audit](../social-manager/P0-AUDIT-GAP-MATRIX.md)

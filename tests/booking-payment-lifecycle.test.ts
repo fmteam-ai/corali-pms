@@ -1,6 +1,7 @@
 // C0.1 (commercial 2027): every payment outcome of the booking engine against a real schema (PGlite).
 // Success, duplicate webhook, guest cancel, provider expiry, failed/async payments, late confirmation with and
 // without a free room, conflicting holds and bookings: never two bookings, never an overbooking, money always visible.
+/* eslint-disable @typescript-eslint/no-explicit-any -- dynamic modules loaded from source for PGlite tests */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
