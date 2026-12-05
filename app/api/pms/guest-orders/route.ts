@@ -8,7 +8,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("confirm"), id: z.number().int().positive() }),
   z.object({ action: z.literal("decline"), id: z.number().int().positive(), reason: z.string().trim().max(300).default("") }),
 ]);
-const errors: Record<string, number> = { NOT_FOUND: 404, ALREADY_HANDLED: 409, BOOKING_CLOSED: 409, NO_ROOM: 409 };
+const errors: Record<string, number> = { NOT_FOUND: 404, ALREADY_HANDLED: 409, BOOKING_CLOSED: 409, NO_ROOM: 409, NEXT_ARRIVAL: 409 };
 
 /** Guest requests from "My booking" / online check-in (PMS → Guest orders, Corali Staff → Reception). */
 export async function GET() {

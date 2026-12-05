@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
-import { extraQuantity, lateCheckoutCents, LATE_CHECKOUT_UNTIL, orderTexts, orderWindow, type OrderKind } from "@/lib/guest-orders-core";
+import { assertLateCheckoutFree, extraQuantity, lateCheckoutCents, LATE_CHECKOUT_UNTIL, orderTexts, orderWindow, type OrderKind } from "@/lib/guest-orders-core";
 import { pushNotification } from "@/lib/pms-notifications";
 import { publicAvailability, translatedText } from "@/lib/public-rate";
 import { hotelToday } from "@/lib/tape-chart";
@@ -137,6 +137,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       await c.query(`UPDATE bookings SET room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id]);
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");
     }
+    if (o.kind === "late_checkout") await assertLateCheckoutFree(c, ownerId, b);
     await ensureFolio(c, ownerId, { id: Number(b.id), total_cents: Number(b.total_cents), balance_cents: Number(b.balance_cents), check_in: b.check_in, check_out: b.check_out, folio_initialized_at: b.folio_initialized_at, created_at: Number(b.created_at) });
     const entry = await c.query(
       `INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest',$6,$7) RETURNING id`,
