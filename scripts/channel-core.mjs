@@ -58,6 +58,8 @@ export function normalizeRevision(revision, roomTypeByExternalId) {
       adults: Math.max(1, Number(r.occupancy?.adults ?? 1)),
       children: Math.max(0, Number(r.occupancy?.children ?? 0)),
       totalCents: toCents(r.amount ?? (rooms.length ? Number(a.amount ?? 0) / rooms.length : a.amount)),
+      // D-17: per-night amounts (Channex `days`), used for the nightly accommodation lines when they cover the stay.
+      nights: r.days && typeof r.days === "object" ? Object.fromEntries(Object.entries(r.days).map(([d, v]) => [d, toCents(v)])) : null,
     })),
   };
 }

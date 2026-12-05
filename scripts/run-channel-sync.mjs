@@ -14,6 +14,7 @@ import { ROOM_READY_SQL } from "./room-ready-core.mjs";
 import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
+import { applyOtaStayChange } from "./ota-modify-core.mjs";
 import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -90,11 +91,8 @@ async function importRevision(rev) {
         const sameType = room.roomType && roomId ? (await client.query(`SELECT 1 FROM rooms WHERE id=$1 AND room_type=$2`, [roomId, room.roomType])).rowCount : 0;
         if (b.status !== "checked_in" && (!roomId || !sameType || !(await roomFree(client, roomId, checkIn, room.checkOut, b.id)))) roomId = room.roomType ? await assignRoom(client, room.roomType, checkIn, room.checkOut, b.id) : null;
         if (!roomId) unassigned.push(room.externalRoomTypeId ?? "?");
-        const balance = rev.paymentCollect === "ota" ? 0 : Math.max(0, Number(b.balance_cents) + room.totalCents - Number(b.total_cents));
-        await client.query(
-          `UPDATE bookings SET room_id=$2,check_in=$3,check_out=$4,total_cents=$5,balance_cents=$6,adults=$7,children=$8,guest_name=$9,guest_email=COALESCE($10,guest_email),guest_phone=$11,special_requests=$12,external_room_type=$13,version=version+1 WHERE id=$1`,
-          [b.id, roomId, checkIn, room.checkOut, room.totalCents, balance, room.adults, room.children, rev.guestName, rev.guestEmail, rev.guestPhone, rev.notes, room.roomType],
-        );
+        // D-17: the folio (extras, taxes, payments) survives; nights and totals follow the new stay.
+        await applyOtaStayChange(client, { owner, booking: b, room, rev, stay: { roomId, checkIn, checkOut: room.checkOut, adults: room.adults, children: room.children, roomType: room.roomType } });
         await outbox(client, b.check_in < checkIn ? b.check_in : checkIn, b.check_out > room.checkOut ? b.check_out : room.checkOut, "ota_modify");
         ids.push(Number(b.id));
       }

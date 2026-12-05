@@ -20,7 +20,7 @@ test("Channex revisions become PMS reservations", () => {
   assert.equal(r.channel, "booking.com");
   assert.equal(r.status, "new");
   assert.equal(r.guestName, "Anna Rossi");
-  assert.deepEqual(r.rooms, [{ roomType: "double", externalRoomTypeId: "rt-double", checkIn: "2026-10-10", checkOut: "2026-10-13", adults: 2, children: 1, totalCents: 45000 }]);
+  assert.deepEqual(r.rooms, [{ roomType: "double", externalRoomTypeId: "rt-double", checkIn: "2026-10-10", checkOut: "2026-10-13", adults: 2, children: 1, totalCents: 45000, nights: null }]);
   assert.equal(normalizeRevision({ id: "x", attributes: { status: "cancelled", ota_name: "Expedia", rooms: [] } }, {}).channel, "expedia");
   assert.equal(normalizeRevision({ id: "x", attributes: { status: "modified", ota_name: "Airbnb", rooms: [{ room_type_id: "unknown" }] } }, {}).rooms[0].roomType, null);
 });
