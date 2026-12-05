@@ -1,0 +1,21 @@
+# Hotel CORALI: AI Commercial Intelligence & Revenue Growth System 2027
+
+Comprehensive audit and implementation master plan. These documents come from a read-only assessment of commit `75f5950`; for the commercial files it is identical to production v206.
+
+| Deliverable (§8 of the brief) | Document |
+|---|---|
+| Complete Commercial System Audit | [01](01-COMMERCIAL-SYSTEM-AUDIT.md) |
+| Functional & Technical Gap Matrix RG-01–RG-10 | [01 §2–§11](01-COMMERCIAL-SYSTEM-AUDIT.md) |
+| Current Architecture Assessment | [01 §12](01-COMMERCIAL-SYSTEM-AUDIT.md) |
+| End-to-End Integration Assessment | [01 §13](01-COMMERCIAL-SYSTEM-AUDIT.md) |
+| Security & Compliance Assessment | [02](02-SECURITY-COMPLIANCE-ASSESSMENT.md) |
+| Revenue Growth Opportunity Report | [03 §2](03-REVENUE-OPPORTUNITY-COST-ROI.md) |
+| Cost & ROI Analysis | [03 §3–§5](03-REVENUE-OPPORTUNITY-COST-ROI.md) |
+| Consolidated Commercial Master Plan 2027 | [04 §1–§2](04-COMMERCIAL-MASTER-PLAN-2027.md) |
+| Prioritized Implementation Roadmap | [04 §2, §5](04-COMMERCIAL-MASTER-PLAN-2027.md) |
+| Complete Testing & Acceptance Plan | [04 §4](04-COMMERCIAL-MASTER-PLAN-2027.md) |
+| Owner decisions | [05](05-OWNER-DECISIONS-EL.md) |
+
+The Social Marketing Manager documents are incorporated in full:
+- [P0 audit](../social-manager/P0-AUDIT-GAP-MATRIX.md)
+- [Implementation plan S0–S8](../social-manager/IMPLEMENTATION-PLAN.md)
