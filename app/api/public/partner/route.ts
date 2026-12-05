@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { z } from "zod";
 import { env } from "@/lib/env";
-import { checkGuestPass, partnerCookie, partnerHome, partnerLogin, partnerLogout, partnerSession, partnersEnabled, proposeOffer, recordRedemption, removeItem, saveItem, subscribePartner, updatePartnerOrder, withdrawOffer } from "@/lib/partners";
+import { checkGuestPass, partnerCookie, partnerHome, partnerLogin, partnerLogout, partnerSession, partnersEnabled, proposeOffer, recordRedemption, removeItem, requestItemChange, subscribePartner, updatePartnerOrder, withdrawOffer } from "@/lib/partners";
 import { itemInput, offerInput } from "@/lib/partners-core";
 import { allowAttempt, clientIp } from "@/lib/request-limit";
 import { assertTrustedOrigin } from "@/lib/security/origin";
@@ -55,7 +55,8 @@ export async function POST(request: Request) {
     else if (x.action === "offer") await proposeOffer(s, x.offer);
     else if (x.action === "offer_withdraw") await withdrawOffer(s, x.id);
     else if (x.action === "order") await updatePartnerOrder(s, x.id, x);
-    else if (x.action === "item_save") await saveItem(s.ownerId, s.partnerId, x.item, x.id);
+    // C0 (D-11): a business's new or changed service/price waits for the hotel's approval; hiding/removing is immediate.
+    else if (x.action === "item_save") await requestItemChange(s, x.item, x.id);
     else if (x.action === "item_remove") await removeItem(s.ownerId, s.partnerId, x.id);
     else await subscribePartner(s, x.subscription);
     return json({ ok: true, ...(await partnerHome(s)) });

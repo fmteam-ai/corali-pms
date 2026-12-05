@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { commissionReport, createPartnerUser, decideOffer, listOffers, listPartnerOrders, listPartners, partnersEnabled, removeItem, removePartner, resetPartnerPassword, saveItem, savePartner, setPartnerLogo, setPartnerUserActive, setPartnersEnabled } from "@/lib/partners";
+import { decideItemChange, listItemChanges, commissionReport, createPartnerUser, decideOffer, listOffers, listPartnerOrders, listPartners, partnersEnabled, removeItem, removePartner, resetPartnerPassword, saveItem, savePartner, setPartnerLogo, setPartnerUserActive, setPartnersEnabled } from "@/lib/partners";
 import { itemInput, partnerInput } from "@/lib/partners-core";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { hotelToday } from "@/lib/tape-chart";
@@ -18,10 +18,11 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("user_reset"), id }),
   z.object({ action: z.literal("user_active"), id, active: z.boolean() }),
   z.object({ action: z.literal("offer_decide"), id, approve: z.boolean(), reason: z.string().trim().max(300).default("") }),
+  z.object({ action: z.literal("change_decide"), id, approve: z.boolean(), reason: z.string().trim().max(300).default("") }),
 ]);
 
 async function state(ownerId: string, month: string) {
-  return { enabled: await partnersEnabled(ownerId), partners: await listPartners(ownerId), offers: await listOffers(ownerId), orders: await listPartnerOrders(ownerId), report: await commissionReport(ownerId, month), month };
+  return { enabled: await partnersEnabled(ownerId), partners: await listPartners(ownerId), offers: await listOffers(ownerId), changes: await listItemChanges(ownerId), orders: await listPartnerOrders(ownerId), report: await commissionReport(ownerId, month), month };
 }
 
 export async function GET(request: Request) {
@@ -48,6 +49,7 @@ async function handlePOST(request: Request) {
     else if (x.action === "user_create") extra.password = await createPartnerUser(u.ownerId, x.partnerId, x.email, x.name);
     else if (x.action === "user_reset") extra.password = await resetPartnerPassword(u.ownerId, x.id);
     else if (x.action === "user_active") await setPartnerUserActive(u.ownerId, x.id, x.active);
+    else if (x.action === "change_decide") await decideItemChange(u.ownerId, x.id, x.approve, x.reason, u.id);
     else await decideOffer(u.ownerId, x.id, x.approve, x.reason, u.id);
     return Response.json({ ok: true, ...extra, ...(await state(u.ownerId, hotelToday().slice(0, 7))) });
   } catch (e) {

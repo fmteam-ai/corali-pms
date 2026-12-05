@@ -5,7 +5,10 @@ import { categoryLabels, partnerCategories, type PartnerInput } from "@/lib/part
 import { pmsLocale, type PmsLang } from "@/lib/pms-i18n";
 
 type Report = { partnerId: number; name: string; percent: number; orders: number; ordersTotalCents: number; uses: number; usesTotalCents: number; commissionCents: number }[];
-type State = { enabled: boolean; partners: PartnerView[]; offers: OfferView[]; orders: OrderView[]; report: Report; month: string };
+type ChangeView = { id: number; partner: string; itemId: number | null; item: { nameEl: string; nameEn: string; priceEur: number; active: boolean; description: string }; before: { name: string; priceCents: number; active: boolean } | null; status: string; createdAt: number; reason: string };
+type State = { enabled: boolean; partners: PartnerView[]; offers: OfferView[]; changes?: ChangeView[]; orders: OrderView[]; report: Report; month: string };
+// C0 (D-11): a business's catalogue changes wait here for approval before guests see them.
+const changeText = { el: { title: "Αλλαγές υπηρεσιών/τιμών για έγκριση", newItem: "Νέα υπηρεσία", was: "πριν", hidden: "κρυφή" }, en: { title: "Service/price changes to approve", newItem: "New service", was: "was", hidden: "hidden" } };
 type Tab = "list" | "offers" | "orders" | "report";
 
 const L = {
@@ -48,7 +51,8 @@ export function Partners({ lang, canEdit }: { lang: PmsLang; canEdit: boolean })
   }
 
   if (!data) return <p className="muted">…</p>;
-  const pending = data.offers.filter((o) => o.status === "pending").length;
+  const pending = data.offers.filter((o) => o.status === "pending").length + (data.changes ?? []).filter((c) => c.status === "pending").length;
+  const ct = changeText[lang === "el" ? "el" : "en"];
   const origin = typeof window === "undefined" ? "" : location.origin.replace("//pms.", "//booking.");
   return (
     <div className="ptPage">
@@ -112,6 +116,23 @@ export function Partners({ lang, canEdit }: { lang: PmsLang; canEdit: boolean })
         </>
       )}
 
+      {tab === "offers" && (data.changes ?? []).length > 0 && (
+        <section className="card">
+          <h3>{ct.title}</h3>
+          {(data.changes ?? []).map((c) => (
+            <article key={c.id} className={`ptOffer st-${c.status}`}>
+              <div className="ptOfferMain">
+                <b>{c.partner}: {lang === "el" ? c.item.nameEl || c.item.nameEn : c.item.nameEn || c.item.nameEl} · €{c.item.priceEur.toFixed(2)}{c.item.active ? "" : ` (${ct.hidden})`}</b>
+                <small className="muted">{c.before ? `${ct.was}: ${c.before.name} · €${(c.before.priceCents / 100).toFixed(2)}${c.before.active ? "" : ` (${ct.hidden})`}` : ct.newItem}</small>
+                {c.item.description && <small>{c.item.description}</small>}
+                {c.status === "rejected" && c.reason && <small className="muted">✕ {c.reason}</small>}
+              </div>
+              <span className={`ptBadge st-${c.status}`}>{l.status[c.status as keyof typeof l.status] ?? c.status}</span>
+              {canEdit && c.status === "pending" && <div className="apRow"><button type="button" className="primaryAction" disabled={busy} onClick={() => void post({ action: "change_decide", id: c.id, approve: true })}>{l.approve}</button><button type="button" className="secondaryButton danger" disabled={busy} onClick={() => { const reason = prompt(l.reason); if (reason !== null) void post({ action: "change_decide", id: c.id, approve: false, reason }); }}>{l.reject}</button></div>}
+            </article>
+          ))}
+        </section>
+      )}
       {tab === "offers" && (
         <section className="card">
           {!data.offers.length && <p className="muted">{l.noOffers}</p>}

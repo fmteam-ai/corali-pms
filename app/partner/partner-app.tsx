@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { urlBase64ToUint8Array } from "@/lib/guest-app-core";
 import type { ItemView, OfferView, OrderView } from "@/lib/partners";
 
-type Home = { me: { name: string; partner: string }; partner: { name: string; delivery: boolean; pickup: boolean; commissionPercent: number }; items: ItemView[]; offers: OfferView[]; orders: OrderView[]; uses: { at: number; amountCents: number | null; offer: string }[]; vapidPublicKey: string };
+type Home = { me: { name: string; partner: string }; partner: { name: string; delivery: boolean; pickup: boolean; commissionPercent: number }; items: ItemView[]; offers: OfferView[]; changes?: { id: number; item: { nameEl: string; nameEn: string; priceEur: number }; status: string; reason: string }[]; orders: OrderView[]; uses: { at: number; amountCents: number | null; offer: string }[]; vapidPublicKey: string };
 type Guest = { bookingId: number; firstName: string; checkOut: string; offers: { id: number; title: string; discountPercent: number | null; maxUses: number | null; used: number; available: boolean }[] };
 type Tab = "orders" | "pass" | "offers" | "menu";
 
@@ -92,7 +92,7 @@ export function PartnerApp() {
       {tab === "orders" && <Orders orders={home.orders} busy={busy} act={act} />}
       {tab === "pass" && <PassCheck busy={busy} act={act} uses={home.uses} />}
       {tab === "offers" && <Offers offers={home.offers} busy={busy} act={act} />}
-      {tab === "menu" && <Menu items={home.items} busy={busy} act={act} />}
+      {tab === "menu" && <Menu items={home.items} changes={home.changes} busy={busy} act={act} />}
     </main>
   );
 }
@@ -248,7 +248,7 @@ function Offers({ offers, busy, act }: { offers: OfferView[]; busy: boolean; act
   );
 }
 
-function Menu({ items, busy, act }: { items: ItemView[]; busy: boolean; act: Act }) {
+function Menu({ items, changes = [], busy, act }: { items: ItemView[]; changes?: NonNullable<Home["changes"]>; busy: boolean; act: Act }) {
   const blank = { section: "", nameEl: "", nameEn: "", description: "", priceEur: "", active: true };
   const [f, setF] = useState(blank);
   const [edit, setEdit] = useState<number | null>(null);
@@ -256,6 +256,8 @@ function Menu({ items, busy, act }: { items: ItemView[]; busy: boolean; act: Act
     <section className="paList">
       <article className="paCard">
         <h2>{edit ? "Επεξεργασία" : "Νέο προϊόν / υπηρεσία"}</h2>
+        <p className="paHint">Οι νέες υπηρεσίες και οι αλλαγές τιμών εμφανίζονται στους πελάτες μόλις τις εγκρίνει το ξενοδοχείο.</p>
+        {changes.filter((c) => c.status === "pending" || c.status === "rejected").map((c) => <p key={c.id} className="paHint">{c.status === "pending" ? "⏳ Περιμένει έγκριση" : "❌ Απορρίφθηκε"}: {c.item.nameEl || c.item.nameEn} · €{c.item.priceEur.toFixed(2)}{c.reason ? ` — ${c.reason}` : ""}</p>)}
         <form className="paForm" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "item_save", id: edit ?? undefined, item: { ...f, priceEur: Number(f.priceEur) || 0 } })) { setF(blank); setEdit(null); } }}>
           <label>Κατηγορία καταλόγου<input maxLength={60} value={f.section} onChange={(e) => setF({ ...f, section: e.target.value })} placeholder="π.χ. Κοκτέιλ, Burgers, Αυτοκίνητα" /></label>
           <div className="paTwo"><label>Όνομα<input maxLength={120} value={f.nameEl} onChange={(e) => setF({ ...f, nameEl: e.target.value })} /></label><label>Name (EN)<input maxLength={120} value={f.nameEn} onChange={(e) => setF({ ...f, nameEn: e.target.value })} /></label></div>

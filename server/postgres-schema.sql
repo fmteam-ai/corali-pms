@@ -3450,3 +3450,21 @@ ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_provider 
 ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_reference TEXT;
 ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS unbooked_payment_cents BIGINT;
 CREATE INDEX IF NOT EXISTS idx_booking_sessions_paid_no_room ON booking_sessions (owner_id, status) WHERE status = 'paid_no_room';
+
+-- C0 (commercial 2027, D-11): a partner's catalogue change (new or edited service/price) waits for the hotel's approval
+-- before guests see it. The live partner_items row is only written on approval.
+CREATE TABLE IF NOT EXISTS partner_change_requests (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  partner_id BIGINT NOT NULL,
+  item_id BIGINT,
+  action TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_by BIGINT,
+  created_at BIGINT NOT NULL,
+  decided_by TEXT,
+  decided_at BIGINT,
+  reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_partner_change_requests_pending ON partner_change_requests (owner_id, status, created_at);

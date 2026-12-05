@@ -78,7 +78,13 @@ export async function setPartnerLogo(ownerId: string, id: number, base64: string
   await db().query(`UPDATE partners SET logo_data=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [ownerId, id, data, Date.now()]);
 }
 
+/** Hotel staff edit (PMS): live at once. Businesses go through requestItemChange instead. */
 export async function saveItem(ownerId: string, partnerId: number, x: ItemInput, id?: number): Promise<number> {
+  return saveItemWith(db(), ownerId, partnerId, x, id);
+}
+
+async function saveItemWith(q: Pick<ReturnType<typeof db>, "query">, ownerId: string, partnerId: number, x: ItemInput, id?: number): Promise<number> {
+  const db = () => q;
   if (!(await db().query(`SELECT 1 FROM partners WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`, [ownerId, partnerId])).rowCount) throw Error("NOT_FOUND");
   const v = [x.section, x.nameEl, x.nameEn, x.description, Math.round(x.priceEur * 100), x.active ? 1 : 0, x.sortOrder, Date.now(), ownerId, partnerId];
   if (id) {
@@ -128,6 +134,47 @@ export async function decideOffer(ownerId: string, id: number, approve: boolean,
   if (!r.rowCount) throw Error("NOT_FOUND");
   const o = r.rows[0];
   partnerPushAfter(ownerId, Number(o.partner_id), { title: approve ? "✅ Η προσφορά εγκρίθηκε" : "❌ Η προσφορά απορρίφθηκε", body: `${o.title_el || o.title_en}${!approve && reason ? ` — ${reason}` : ""}`, url: "/partner?tab=offers" });
+}
+
+// ───────────────────────────── partner catalogue changes (C0, D-11) ─────────────────────────────
+
+export type PartnerChange = { id: number; partnerId: number; partner: string; itemId: number | null; action: "item_save"; item: ItemInput; before: { name: string; priceCents: number; active: boolean } | null; status: string; createdAt: number; reason: string };
+
+/**
+ * A business changed a service or price in its app: nothing changes for guests until the hotel approves.
+ * One open request per item (a newer edit replaces the pending one).
+ */
+export async function requestItemChange(s: { ownerId: string; partnerId: number; userId: number; partner: string }, x: ItemInput, itemId?: number): Promise<number> {
+  return withTransaction(async (c) => {
+    if (itemId && !(await c.query(`SELECT 1 FROM partner_items WHERE owner_id=$1 AND partner_id=$2 AND id=$3 AND deleted_at IS NULL`, [s.ownerId, s.partnerId, itemId])).rowCount) throw Error("NOT_FOUND");
+    if (itemId) await c.query(`UPDATE partner_change_requests SET status='superseded',decided_at=$4 WHERE owner_id=$1 AND partner_id=$2 AND item_id=$3 AND status='pending'`, [s.ownerId, s.partnerId, itemId, Date.now()]);
+    const r = await c.query(`INSERT INTO partner_change_requests(owner_id,partner_id,item_id,action,payload_json,requested_by,created_at) VALUES($1,$2,$3,'item_save',$4,$5,$6) RETURNING id`, [s.ownerId, s.partnerId, itemId ?? null, JSON.stringify(x), s.userId, Date.now()]);
+    await pushNotification(c, s.ownerId, { kind: "system", titleEl: `🛠️ ${s.partner}: αλλαγή υπηρεσίας/τιμής για έγκριση — «${x.nameEl || x.nameEn}» €${x.priceEur.toFixed(2)}`, titleEn: `🛠️ ${s.partner}: service/price change to approve — “${x.nameEn || x.nameEl}” €${x.priceEur.toFixed(2)}`, link: "/pms/partners?tab=offers" });
+    return Number(r.rows[0].id);
+  });
+}
+
+export async function listItemChanges(ownerId: string, partnerId?: number): Promise<PartnerChange[]> {
+  const r = await db().query(
+    `SELECT r.*,p.name AS partner_name,i.name_el AS before_name,i.price_cents AS before_price,i.active AS before_active FROM partner_change_requests r JOIN partners p ON p.owner_id=r.owner_id AND p.id=r.partner_id LEFT JOIN partner_items i ON i.owner_id=r.owner_id AND i.id=r.item_id
+      WHERE r.owner_id=$1 AND ($2::bigint IS NULL OR r.partner_id=$2) AND (r.status='pending' OR r.created_at>$3) ORDER BY (r.status='pending') DESC,r.created_at DESC LIMIT 100`,
+    [ownerId, partnerId ?? null, Date.now() - 30 * 86_400_000],
+  );
+  return r.rows.map((x) => ({ id: Number(x.id), partnerId: Number(x.partner_id), partner: String(x.partner_name), itemId: x.item_id === null ? null : Number(x.item_id), action: "item_save", item: JSON.parse(String(x.payload_json)) as ItemInput, before: x.item_id === null || x.before_name === null ? null : { name: String(x.before_name), priceCents: Number(x.before_price), active: Number(x.before_active) === 1 }, status: String(x.status), createdAt: Number(x.created_at), reason: String(x.reason ?? "") }));
+}
+
+/** The hotel approves (the change goes live exactly as requested) or rejects it; the business is told. */
+export async function decideItemChange(ownerId: string, id: number, approve: boolean, reason: string, userId: number): Promise<void> {
+  const decided = await withTransaction(async (c) => {
+    const r = (await c.query(`SELECT * FROM partner_change_requests WHERE owner_id=$1 AND id=$2 AND status='pending' FOR UPDATE`, [ownerId, id])).rows[0];
+    if (!r) throw Error("NOT_FOUND");
+    const x = JSON.parse(String(r.payload_json)) as ItemInput;
+    let itemId = r.item_id === null ? null : Number(r.item_id);
+    if (approve) itemId = await saveItemWith(c, ownerId, Number(r.partner_id), x, itemId ?? undefined);
+    await c.query(`UPDATE partner_change_requests SET status=$3,decided_by=$4,decided_at=$5,reason=$6,item_id=$7 WHERE id=$2 AND owner_id=$1`, [ownerId, id, approve ? "approved" : "rejected", String(userId), Date.now(), approve ? "" : reason.slice(0, 300), itemId]);
+    return { partnerId: Number(r.partner_id), name: x.nameEl || x.nameEn };
+  });
+  partnerPushAfter(ownerId, decided.partnerId, { title: approve ? "✅ Η αλλαγή εγκρίθηκε" : "❌ Η αλλαγή απορρίφθηκε", body: `${decided.name}${!approve && reason ? ` — ${reason}` : ""}`, url: "/partner?tab=menu" });
 }
 
 /** Commission per business for a month (YYYY-MM): completed orders and recorded guest-offer uses. */
@@ -208,7 +255,7 @@ export async function partnerHome(s: PartnerSession) {
   const items = (await db().query(`SELECT * FROM partner_items WHERE owner_id=$1 AND partner_id=$2 AND deleted_at IS NULL ORDER BY section,sort_order,id`, [s.ownerId, s.partnerId])).rows.map(itemView);
   const uses = (await db().query(`SELECT r.created_at,r.amount_cents,o.title_el,o.title_en FROM partner_redemptions r LEFT JOIN partner_offers o ON o.id=r.offer_id WHERE r.owner_id=$1 AND r.partner_id=$2 ORDER BY r.id DESC LIMIT 30`, [s.ownerId, s.partnerId])).rows;
   return {
-    me: { name: s.name, partner: s.partner }, partner: partnerView(p), items, offers: await listOffers(s.ownerId, s.partnerId), orders: await listPartnerOrders(s.ownerId, s.partnerId),
+    me: { name: s.name, partner: s.partner }, partner: partnerView(p), items, offers: await listOffers(s.ownerId, s.partnerId), changes: await listItemChanges(s.ownerId, s.partnerId), orders: await listPartnerOrders(s.ownerId, s.partnerId),
     uses: uses.map((u) => ({ at: Number(u.created_at), amountCents: u.amount_cents === null ? null : Number(u.amount_cents), offer: String(u.title_el || u.title_en || "") })),
     vapidPublicKey: await vapidPublicKey(s.ownerId),
   };

@@ -15,7 +15,7 @@ import { tvRequestTexts } from "@/lib/tv-requests-core";
 import { webSearchTool } from "@/lib/web-research";
 import { roomClimate } from "@/lib/room-ac";
 import { directionsUrl, HOTEL_LAT, HOTEL_LON, hideList, mentionedSpots, nearbyText, partnersText, type Spot } from "@/lib/tv-nearby-core";
-import { guestPartners, partnersEnabled } from "@/lib/partners";
+import { tvPartners } from "@/lib/partners";
 import { nearbyPlaces } from "@/lib/nearby-places";
 import { beachesForWind, compass, windNames, windyDay, type BeachMode, type TvBeach } from "@/lib/tv-beaches";
 
@@ -136,7 +136,8 @@ async function context(sc: Screen): Promise<{ text: string; itemIds: Set<number>
   const beaches = beachContext(await windForecast(), settings.beaches, settings.beachMode);
   const near = await nearbyPlaces(sc.ownerId, settings.nearbyRadiusKm, hideList(settings.nearbyHide), { lat: settings.hotelLat, lon: settings.hotelLon }).catch(() => ({ source: "osm" as const, places: [] }));
   const nearby = nearbyText(near.places, settings.nearbyRadiusKm, 12, near.source);
-  const partners = partnersText((await partnersEnabled(sc.ownerId).catch(() => false)) ? await guestPartners(sc.ownerId, lang).catch(() => []) : []);
+  // C0 (D-12): the TV assistant only mentions partners when "show on TV" is set (same rule as the TV list).
+  const partners = partnersText(await tvPartners(sc.ownerId, lang).catch(() => []));
   const climate = await roomClimate(sc.ownerId, sc.roomId).catch(() => null);
   const text = `GUEST AND STAY
 - Language: ${languageNames[lang]}. Name: ${firstName(String(b.guest_name))}. Room ${sc.roomCode}. Stay ${b.check_in} → ${b.check_out} (check-out by ${settings.checkOutTime}). Guests: ${Number(b.adults ?? 1)} adult(s)${Number(b.children ?? 0) ? `, ${Number(b.children)} child(ren)` : ""}.
