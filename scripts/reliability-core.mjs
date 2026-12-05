@@ -145,6 +145,20 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     const chans = Array.isArray(t.channels) ? t.channels : [];
     info("channel", `Κανάλια: ${chans.length ? chans.map((ch) => `${ch.title}${ch.active === false ? " (ανενεργό)" : ""} — CHANNEL_NOT_VERIFIED`).join(" · ") : "CHANNEL_NOT_VERIFIED"} (το Channex έχει τις τιμές· η αποδοχή τους από κάθε OTA δεν επιβεβαιώνεται από το PMS)`);
   }
+  // D-19: read-back of restrictions and rates (every 15′). A difference is sent again; «δεν επαληθεύτηκε» is never a match.
+  const rr = recon.find((r) => r.kind === "ota_restrictions_readback");
+  if (channelOn && rr) {
+    let issues = [], t = {};
+    try { issues = JSON.parse(String(rr.issues_json)); } catch { issues = []; }
+    try { t = JSON.parse(String(rr.totals_json ?? "{}")); } catch { t = {}; }
+    const what = t.rates ? "περιορισμών και τιμών" : "περιορισμών";
+    if (rr.status === "error") add("channel", { key: "rreadback:error", level: "warn", text: `Ανάγνωση ${what} από το Channex ${hhmm(rr.ran_at)}: δεν έγινε · ${String(rr.error).slice(0, 140)}`, at: Number(rr.ran_at) });
+    else {
+      for (const i of issues.slice(0, 10)) add("channel", { key: `rreadback:${i.reference}:${String(i.detail).slice(0, 40)}`, level: i.kind === "MISMATCHED" ? "fail" : "warn", text: `Channex ${what} (ανάγνωση ${hhmm(rr.ran_at)}): ${i.detail}`, at: Number(rr.ran_at) });
+      info("channel", `Ανάγνωση ${what} ${hhmm(rr.ran_at)}: ${t.fullyReconciled ? "πλήρης συμφωνία" : "όχι πλήρης συμφωνία"} (ίδιες ${Number(t.MATCHED ?? 0)} · διαφορετικές ${Number(t.MISMATCHED ?? 0)} · δεν επαληθεύτηκαν ${Number(t.NOT_RETURNED ?? 0)})`);
+    }
+    if (now - Number(rr.ran_at) > 2 * HOUR) add("channel", { key: "rreadback:stale", level: "warn", text: `Ανάγνωση ${what} από το Channex: τελευταία ${hhmm(rr.ran_at)} (αναμένεται κάθε 15′)`, at: Number(rr.ran_at) });
+  }
   const syncBeat = beats.find((b) => b.job === "channel-sync");
   if (channelOn && syncBeat) {
     const h = heartbeatState(syncBeat, now);

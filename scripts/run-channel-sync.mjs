@@ -15,7 +15,7 @@ import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
 import { applyOtaStayChange } from "./ota-modify-core.mjs";
-import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate } from "./channel-core.mjs";
+import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -218,7 +218,7 @@ try {
         for (let i = 0; i < values.length; i += 500) {
           const ack = await api(host, key, "/availability", { method: "POST", body: JSON.stringify({ values: values.slice(i, i + 500) }) });
           // v190: HTTP 200 with warnings means some values were not applied — not recorded as sent, retried.
-          const warnings = Array.isArray(ack?.meta?.warnings) ? ack.meta.warnings : [];
+          const warnings = channexWarnings(ack);
           if (warnings.length) throw Error(`CHANNEX_WARNINGS: ${JSON.stringify(warnings).slice(0, 300)}`);
         }
         // v189: what was accepted per room type and date, for the OTA reconciliation (PMS → Αξιοπιστία).
@@ -274,7 +274,12 @@ try {
       if (!changed.length) continue;
       const values = restrictionRanges(changed).map((r) => ({ property_id: propertyId, rate_plan_id: m.external_rate_plan_id, ...r }));
       try {
-        for (let i = 0; i < values.length; i += 500) await api(host, key, "/restrictions", { method: "POST", body: JSON.stringify({ values: values.slice(i, i + 500) }) });
+        for (let i = 0; i < values.length; i += 500) {
+          const ack = await api(host, key, "/restrictions", { method: "POST", body: JSON.stringify({ values: values.slice(i, i + 500) }) });
+          // D-18: HTTP 200 with warnings = some restrictions/rates were NOT applied → not stored as sent, retried.
+          const warnings = channexWarnings(ack);
+          if (warnings.length) throw Error(`CHANNEX_WARNINGS: ${JSON.stringify(warnings).slice(0, 300)}`);
+        }
         await pool.query(
           `INSERT INTO channel_restriction_state(owner_id,rate_plan_id,date,values_json) SELECT $1,$2,x.date,x.v FROM jsonb_to_recordset($3::jsonb) AS x(date text, v text)
            ON CONFLICT(owner_id,rate_plan_id,date) DO UPDATE SET values_json=EXCLUDED.values_json`,
@@ -296,7 +301,8 @@ try {
   // 4) v190 read-back (hourly, and with CHANNEL_READBACK_NOW=1): the availability Channex itself holds for the next
   //    60 days, compared with what the PMS sells now. Differences are queued again and shown in PMS → Αξιοπιστία.
   //    This reads Channex's copy (what it distributes to the OTAs), not each OTA's own extranet.
-  if (mappings.length && (new Date().getMinutes() === 35 || process.env.CHANNEL_READBACK_NOW === "1")) {
+  const readbackNow = readbackDue(new Date().getMinutes()) || process.env.CHANNEL_READBACK_NOW === "1";
+  if (mappings.length && readbackNow) {
     const rbFrom = today, rbTo = addDays(today, 60), ranAt = Date.now();
     try {
       const body = await api(host, key, `/availability?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${rbFrom}&filter[date][lte]=${rbTo}`);
@@ -316,6 +322,28 @@ try {
       ], totals: { ...cmp.counts, responseComplete: cmp.responseComplete, fullyReconciled: cmp.fullyReconciled, channels } });
     } catch (e) {
       await saveReconciliation(pool, owner, "ota_readback", { ranAt, error: String(e instanceof Error ? e.message : e) }).catch(() => {});
+    }
+  }
+
+  // D-19: read-back of restrictions and rates (what Channex holds vs what the PMS last sent), every 15 minutes.
+  // A difference clears the stored «sent» state for that day, so the next run sends it again.
+  if (plans.length && readbackNow) {
+    const rbFrom = today, rbTo = addDays(today, 60), ranAt = Date.now();
+    try {
+      const fields = ["min_stay_arrival", "min_stay_through", "stop_sell", "closed_to_arrival", "closed_to_departure", ...(pushRates ? ["rate"] : [])];
+      const body = await api(host, key, `/restrictions?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${rbFrom}&filter[date][lte]=${rbTo}&filter[restrictions]=${fields.join(",")}`);
+      const remote = parseRemoteRestrictions(body);
+      if (!remote) throw Error("Άγνωστη μορφή απάντησης του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
+      const stored = (await pool.query(`SELECT rate_plan_id,date,values_json FROM channel_restriction_state WHERE owner_id=$1 AND date>=$2 AND date<=$3 AND rate_plan_id=ANY($4::text[])`, [owner, rbFrom, rbTo, plans.map((m) => m.external_rate_plan_id)])).rows;
+      const expected = stored.map((r) => ({ ratePlanId: r.rate_plan_id, date: r.date, values: parseRestrictionKey(r.values_json) })).filter((e) => e.values);
+      const cmp = compareRestrictions(expected, remote);
+      for (const m of [...cmp.mismatches, ...cmp.notReturned]) await pool.query(`DELETE FROM channel_restriction_state WHERE owner_id=$1 AND rate_plan_id=$2 AND date=$3`, [owner, m.ratePlanId, m.date]);
+      await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, issues: [
+        ...cmp.mismatches.map((m) => ({ kind: "MISMATCHED", level: "warn", reference: m.ratePlanId, amountCents: 0, detail: `${m.date}: ${m.fields.map((f) => `${f.field} PMS ${f.pms} / Channex ${f.channex}`).join(", ")} — θα σταλεί ξανά` })),
+        ...cmp.notReturned.map((m) => ({ kind: "NOT_RETURNED", level: "warn", reference: m.ratePlanId, amountCents: 0, detail: `${m.date}: το Channex δεν επέστρεψε όλες τις τιμές — δεν επαληθεύτηκε, θα σταλεί ξανά` })),
+      ], totals: { ...cmp.counts, fullyReconciled: cmp.fullyReconciled, rates: pushRates } });
+    } catch (e) {
+      await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt, error: String(e instanceof Error ? e.message : e) }).catch(() => {});
     }
   }
 

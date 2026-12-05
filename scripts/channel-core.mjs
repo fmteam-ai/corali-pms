@@ -221,3 +221,59 @@ export function planOutbox(rows, today, horizonDays = PUSH_HORIZON_DAYS) {
   const earliest = sendRows.map((r) => r.date_from).sort()[0], latest = sendRows.map((r) => r.date_to).sort().at(-1);
   return { send, skipped, outOfRange, split, from: earliest < today ? today : earliest, to: latest > end ? end : latest, end };
 }
+
+// ── D-18 / D-19 (commercial 2027, Κύμα 0) ──────────────────────────────────────────────────────────────────────────
+/** Channex answers HTTP 200 with meta.warnings when some values were not applied: such a push is NOT sent. */
+export function channexWarnings(ack) {
+  const w = ack?.meta?.warnings ?? ack?.warnings;
+  return Array.isArray(w) ? w : w && typeof w === "object" ? [w] : [];
+}
+
+/** D-19: read-back every 15 minutes (minute 5, 20, 35, 50), not once an hour. */
+export const readbackDue = (minute) => minute % 15 === 5;
+
+/** A stored restriction key (restrictionKey) back to its fields; 6 parts = with rate. */
+export function parseRestrictionKey(key) {
+  const p = String(key ?? "").split("|");
+  if (p.length < 5) return null;
+  const v = { min_stay_arrival: Number(p[0]), min_stay_through: Number(p[1]), stop_sell: p[2] === "true", closed_to_arrival: p[3] === "true", closed_to_departure: p[4] === "true" };
+  if (p.length >= 6) v.rate = p[5];
+  return v;
+}
+
+/**
+ * Channex restrictions read (GET /restrictions?filter[restrictions]=…) → `${ratePlanId}|${date}` → fields.
+ * Accepts the keyed form ({data:{ratePlanId:{date:{…}}}}) and the list form; anything else → null (never a «match»).
+ */
+export function parseRemoteRestrictions(body) {
+  const out = {};
+  const put = (plan, date, v) => { if (plan && /^\d{4}-\d{2}-\d{2}$/.test(String(date)) && v && typeof v === "object") out[`${plan}|${date}`] = v; };
+  const d = body?.data;
+  if (Array.isArray(d)) for (const x of d) { const a = x?.attributes ?? x; put(a?.rate_plan_id, a?.date, a); }
+  else if (d && typeof d === "object") { for (const [plan, dates] of Object.entries(d)) if (dates && typeof dates === "object") for (const [date, v] of Object.entries(dates)) put(plan, date, v); }
+  else return null;
+  return out;
+}
+
+const sameField = (f, a, b) => {
+  if (f === "rate") return Math.round(Number(a) * 100) === Math.round(Number(b) * 100);
+  if (f === "stop_sell" || f === "closed_to_arrival" || f === "closed_to_departure") return Boolean(a === true || a === "true" || a === 1) === Boolean(b === true || b === "true" || b === 1);
+  return Number(a) === Number(b);
+};
+
+/**
+ * D-19: what the PMS last sent per rate plan/date vs what Channex holds. MATCHED only when every sent field was returned
+ * and equal; a field Channex did not return makes the day NOT_RETURNED (not verified), never a match.
+ */
+export function compareRestrictions(expected, remote) {
+  const counts = { MATCHED: 0, MISMATCHED: 0, NOT_RETURNED: 0 };
+  const mismatches = [], notReturned = [];
+  for (const e of expected) {
+    const r = remote[`${e.ratePlanId}|${e.date}`];
+    const fields = Object.keys(e.values);
+    if (!r || fields.some((f) => r[f] === undefined || r[f] === null)) { counts.NOT_RETURNED++; notReturned.push({ ratePlanId: e.ratePlanId, date: e.date }); continue; }
+    const wrong = fields.filter((f) => !sameField(f, e.values[f], r[f]));
+    if (wrong.length) { counts.MISMATCHED++; mismatches.push({ ratePlanId: e.ratePlanId, date: e.date, fields: wrong.map((f) => ({ field: f, pms: e.values[f], channex: r[f] })) }); } else counts.MATCHED++;
+  }
+  return { counts, mismatches, notReturned, fullyReconciled: counts.MATCHED > 0 && counts.MISMATCHED === 0 && counts.NOT_RETURNED === 0 };
+}
