@@ -28,6 +28,8 @@ const schema = z.object({
   PMS_OWNER_ID: z.string().min(3).default("hotel-corali"),
   PMS_DOCUMENT_KEY: z.string().min(32).optional(),
   APP_ROLE: z.enum(["pms", "booking"]).default("pms"),
+  // D-21: closed | open | auto (auto = only with proven shared availability through Channex). See lib/booking-gate-core.ts.
+  PUBLIC_BOOKING_MODE: z.enum(["open", "closed", "auto"]).default("auto"),
   STRIPE_SECRET_KEY: optionalStripeSecret,
   STRIPE_WEBHOOK_SECRET: optionalStripeWebhookSecret,
   VIVA_CLIENT_ID: optionalText,
