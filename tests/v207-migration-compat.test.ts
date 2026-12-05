@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { migrate } from "../scripts/migrate-core.mjs";
 import * as curIdentity from "../scripts/tv-identity.mjs";
@@ -30,10 +30,24 @@ const { APP_UPDATE_APP, TV_APP_LATEST } = curCmd;
 type Row = Record<string, any>;
 const o = "hotel-corali", origin = "https://booking.example";
 const V206_COMMIT = "e0b36ae";
-// Commercial 2027 C0 (branch claude/commercial-c0): two new tables and new nullable columns on booking_sessions and
-// campaigns. Listed explicitly so every other addition is still refused.
+// sha256 of the v207 reconciliation block to the end of the file as of the C0 base 8bb24c5, i.e. before the C0 block was appended.
+const V207_RECONCILIATION_SHA256 = "8721f423a7bee8820e02c489b0c148fbe4a1530ddf413b1eb4ac4e8a63614927";
+// Commercial 2027 C0 (branch claude/commercial-c0): two new tables, and new nullable columns (no default) plus one partial
+// index on the existing tables booking_sessions and campaigns. The changes to existing tables are listed key by key and
+// checked both ways (nothing more, nothing less); the new tables are matched by the structure of each shape key.
 const C0_TABLES = ["partner_change_requests", "price_change_log"];
-const C0_COLUMNS = ["booking_sessions.provider_session_id", "booking_sessions.fulfilled_booking_id", "booking_sessions.async_pending_at", "booking_sessions.unbooked_payment_provider", "booking_sessions.unbooked_payment_reference", "booking_sessions.unbooked_payment_cents", "campaigns.approved_by", "campaigns.approved_at", "campaigns.approved_hash"];
+const C0_COLUMNS: Record<string, string[]> = {
+  booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents"],
+  campaigns: ["approved_by", "approved_at", "approved_hash"],
+};
+const C0_EXISTING = [
+  "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
+  "booking_sessions.unbooked_payment_provider:text:YES:", "booking_sessions.unbooked_payment_reference:text:YES:", "booking_sessions.unbooked_payment_cents:bigint:YES:",
+  "campaigns.approved_by:bigint:YES:", "campaigns.approved_at:bigint:YES:", "campaigns.approved_hash:text:YES:",
+  "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
+].sort();
+/** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
+const ofTable = (k: string, t: string) => k.startsWith(`${t}.`) || k.startsWith(`${t}:`) || k.includes(` ON public.${t} USING `) || k.endsWith(`:${t}`);
 const NEW_TABLES = ["tv_install_windows", "tv_devices", "tv_device_challenges", "tv_device_sessions2", "tv_profiles", "tv_capability_evidence", "tv_device_events", "tv_lock_watch", "tv_privacy_account_runs", "tv_account_registry", "tv_account_sight", "tv_identity_pepper", "tv_protected_identities"];
 
 // ───────────── the v206 release (schema + scripts), exactly as committed ─────────────
@@ -75,7 +89,12 @@ async function snapshot(q: DB["q"]) {
   const tables = (await q(`SELECT relname FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs' ORDER BY 1`)).map((r) => String(r.relname));
   const shape = await shapeOf(q, true);
   const data: Record<string, string[]> = {};
-  for (const t of tables) data[t] = (await q(`SELECT md5(x::text) AS h FROM "${t}" x`)).map((r) => String(r.h)).sort();
+  // Rows are hashed without the C0 columns of booking_sessions / campaigns: adding a nullable column must not count as
+  // a row change, but any change of a value (v206 column) still does.
+  for (const t of tables) {
+    const drop = C0_COLUMNS[t] ? ` - ARRAY[${C0_COLUMNS[t].map((c) => `'${c}'`).join(",")}]::text[]` : "";
+    data[t] = (await q(`SELECT md5((to_jsonb(x)${drop})::text) AS h FROM "${t}" x`)).map((r) => String(r.h)).sort();
+  }
   return { tables, shape, data };
 }
 async function shapeOf(q: DB["q"], noRuns = false) {
@@ -121,6 +140,9 @@ async function v206WithData() {
   await db.q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'CR-OUT','G','2026-11-25','2026-11-30','checked_in',$2,1,0,$3,$3)`, [o, r114.id, now]);
   await db.q(`UPDATE bookings SET status='checked_out',checked_out_at=$1 WHERE reference='CR-OUT'`, [now - 60_000]);
   await db.q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'CR-IN','G','2026-11-29','2026-12-03','checked_in',$2,1,0,$3,$3)`, [o, r112.id, now]);
+  // a booking-engine session and a scheduled + a draft campaign (tables C0 adds columns to), so "rows unchanged" means something
+  await db.q(`INSERT INTO booking_sessions(owner_id,token,guest_first_name,guest_last_name,guest_email,guest_phone,country,check_in,check_out,room_key,room_subtotal_cents,total_cents,status,recovery_due_at,created_at,updated_at) VALUES($1,'tok-bs-1','A','B','a@example.invalid','+300','GR','2027-06-01','2027-06-04','double',30000,30000,'payment_pending',$2,$2,$2)`, [o, now]);
+  await db.q(`INSERT INTO campaigns(owner_id,name,status,scheduled_at,created_at,updated_at) VALUES($1,'Spring','scheduled',$2,$2,$2),($1,'Draft','draft',NULL,$2,$2)`, [o, now]);
   return { db, r113, r112, r114, legacyCookie: `corali_tv_legacy=${req.cookie}` };
 }
 
@@ -177,8 +199,9 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const added = once.shape.filter((k) => !before.shape.includes(k));
   const removed = before.shape.filter((k) => !once.shape.includes(k));
   assert.deepEqual(removed, [], "no v206 column / constraint / index / trigger / function changed or dropped");
-  const C0_SHAPE = (k: string) => C0_TABLES.some((t) => k.includes(t)) || C0_COLUMNS.some((c) => { const [t, col] = c.split("."); return k.includes(t) && k.includes(col); }) || k.includes("idx_booking_sessions_paid_no_room");
-  assert.deepEqual(added.filter((k) => !NEW_TABLES.some((t) => k.includes(t)) && !C0_SHAPE(k)), [], "everything added belongs to a v207 or C0 table/column");
+  for (const t of ["booking_sessions", "campaigns"]) assert.ok(before.data[t].length > 0, `the fixture has rows in ${t}`);
+  const newTable = (k: string) => [...NEW_TABLES, ...C0_TABLES].some((t) => ofTable(k, t));
+  assert.deepEqual(added.filter((k) => !newTable(k)).sort(), C0_EXISTING, "on existing tables exactly the C0 columns + index are added, nothing more or less");
 
   await install(cur, db, V207, "v207");
   assert.deepEqual(await snapshot(db.q), once, "the second v207 run changes nothing");
@@ -192,7 +215,18 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   assert.deepEqual(inline.map((x) => x.trim().slice(0, 80)), []);
   // v207 only appends to the v206 schema file.
   // (the v207 tables after tv_legacy_pairings + the idempotent reconciliation at the very end)
-  assert.ok(V207.replace(/-- v207[\s\S]*?CREATE INDEX IF NOT EXISTS tv_device_events_dev_idx[^\n]*\n/, "").replace(/-- v207: reconciliation[\s\S]*$/, "") === V206, "v207 schema = v206 schema + the v207 blocks only");
+  // The C0 block sits at the very end (after the reconciliation); split it off and allow only additive DDL there.
+  const c0At = V207.indexOf("\n-- C0 (commercial 2027): payment hold lifecycle");
+  assert.ok(c0At > 0, "the C0 block is found");
+  const head = V207.slice(0, c0At), c0 = V207.slice(c0At + 1);
+  assert.ok(head.replace(/-- v207[\s\S]*?CREATE INDEX IF NOT EXISTS tv_device_events_dev_idx[^\n]*\n/, "").replace(/-- v207: reconciliation[\s\S]*$/, "") === V206, "v207 schema = v206 schema + the v207 blocks only");
+  // the reconciliation block itself is unchanged since v207 (pinned by its hash, so nothing can hide in it either)
+  const recon = head.slice(head.indexOf("-- v207: reconciliation"));
+  assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");
+  const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|campaigns) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE INDEX IF NOT EXISTS \\w+ ON (booking_sessions|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
+  assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
+  assert.equal(c0Statements.length, 14, "6 + 3 columns, 2 tables, 3 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

@@ -81,3 +81,20 @@ test("R5: no review gating — public links for every rating; the comment is opt
   assert.doesNotMatch(form, /if \(d\.route === "public"\) \{ setLinks/);
   assert.doesNotMatch(form, /required minLength=\{3\}/);
 });
+
+test("C0.6 R2: campaign messages left 'unconfirmed' show in the Reliability Center (never resent), apart from failures", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { readFileSync } = await import("node:fs");
+  const { checkReliability } = await import("../scripts/reliability-core.mjs");
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+  const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+  await db.query(`INSERT INTO campaigns(id,owner_id,name,status,created_at,updated_at) VALUES(1,$1,'Spring','sent',$2,$2)`, [o, now]);
+  await db.query(`INSERT INTO campaign_recipients(owner_id,campaign_id,channel,address,status,error,updated_at) VALUES($1,1,'email','a@example.invalid','unconfirmed','UNCONFIRMED_NOT_RESENT',$2),($1,1,'email','b@example.invalid','unconfirmed','UNCONFIRMED_NOT_RESENT',$2),($1,1,'email','c@example.invalid','failed','SMTP 550',$2)`, [o, now - 3_600_000]);
+  const r = await checkReliability({ pool, owner: o, now });
+  const items = (r.areas.find((a: { key: string }) => a.key === "messaging") as { items: { key: string; text: string }[] } | undefined)?.items ?? [];
+  const keys = items.map((i) => i.key).sort();
+  assert.deepEqual(keys.filter((k) => k.startsWith("campaign:")), ["campaign:Spring:email", "campaign:Spring:email:unconfirmed"]);
+  assert.match(items.find((i) => i.key.endsWith(":unconfirmed"))!.text, /2 μηνύματα χωρίς επιβεβαίωση/);
+});
