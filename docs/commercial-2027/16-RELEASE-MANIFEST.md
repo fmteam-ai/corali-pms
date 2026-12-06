@@ -7,7 +7,7 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `__PKG_SHA__` |
+| SHA-256 | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
 | Previous test package | `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
@@ -75,7 +75,7 @@ the installer's transaction-safe migration runner (RT-02): the whole migration c
 
 ## 4. Regression results (this build)
 
-`node --experimental-strip-types --test tests/*.test.ts` — __REGRESSION__.
+`node --experimental-strip-types --test tests/*.test.ts` — 887 tests: 886 pass, 0 fail, 1 skipped (Java↔Node TV identity interop: needs the Android build jar, run in the Android CI); the package script's own full run on the built tree + rehearsal acceptance 36 PASS / 0 FAIL; RELEASE HASH OK (archive = .sha256 = QA report).
 `npx tsc --noEmit` — 0 errors. `eslint` on every changed file — 0 problems. `next build` — PASS (inside the package
 script). `scripts/verify-package.sh` — PASS (file list, SHA, no secrets, no `corali-web-installer-*`).
 
