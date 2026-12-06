@@ -15,7 +15,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="52bbf3941af44b11037f0695435bc4a1656b00a2ea6e4c97ef42d433123331df"
+PKG_SHA="fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 TEST_PMS="/home/corali/apps-test/corali-pms"
 TEST_BOOKING="/home/corali/apps-test/corali-booking"
@@ -32,7 +32,9 @@ ok()   { printf 'OK    %s\n' "$*"; }
 stop() { printf '\nΣΤΟΠ: %s\nΔεν άλλαξε τίποτα στην παραγωγή. Στείλτε μου το αρχείο %s\n' "$*" "$LOG"; exit 1; }
 health() { curl -s -m 20 -A "Mozilla/5.0" "https://$1.hotelcorali.gr/api/health" || true; }
 as_corali() { setsid -w runuser -u corali -- env -i PATH="$NODE_BIN:/usr/bin:/bin" "$@" </dev/null; }
-root_procs() { ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test\/|apps\/corali/' | grep -v -e awk -e corali-v207-test-install || true; }
+# cPanel starts the account's cron jobs through «jailshell (corali)», listed as root while the job itself runs as corali:
+# that wrapper is not the application running as root, so it is not counted.
+root_procs() { ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test\/|apps\/corali/' | grep -v -e awk -e corali-v207-test-install | grep -Ev '^root +[0-9]+ jailshell \(corali\) ' || true; }
 
 [[ "$(id -u)" == 0 ]] || stop "πρέπει να τρέξει ως root (WHM → Terminal)"
 [[ "$PKG_SHA" =~ ^[0-9a-f]{64}$ ]] || stop "λάθος έκδοση του script"
@@ -132,5 +134,5 @@ else
   echo "ΑΠΟΤΕΛΕΣΜΑ: ΠΡΟΣΟΧΗ — $fails έλεγχοι απέτυχαν. Μην κάνετε τίποτα άλλο· στείλτε μου το $LOG"
 fi
 echo "Η εντολή rollback του test είναι πιο πάνω (γραμμή «Rollback command»). Στείλτε μου το αρχείο: $LOG"
-echo "Επόμενο (στο browser, pms-test): Corali TV → «Τηλεοράσεις δωματίων — μία κάρτα ανά δωμάτιο» → ανοίγει· κράτηση + folio ανοίγουν."
+echo "Επόμενο (στο browser, pms-test): Corali TV → ενότητα «Τηλεοράσεις δωματίων» → ανοίγει· κράτηση + folio ανοίγουν."
 exit $((fails > 0))
