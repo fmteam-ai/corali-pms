@@ -15,7 +15,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="9290aefb04c804b2fc5133433a5d54e2a041df37640a25e029d411ac1a229041"
+PKG_SHA="8d10b2ea8b51383fc29eeb60f242571ab8f116394741a50f1a3186f69a6a871d"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 TEST_PMS="/home/corali/apps-test/corali-pms"
 TEST_BOOKING="/home/corali/apps-test/corali-booking"
@@ -70,6 +70,19 @@ tar --no-same-owner -xzf "$REL/$PKG" -C "$REL" && chown -R root:root "$REL" && c
 [[ "$(cat "$REL/DEPLOY_VERSION.txt" 2>/dev/null)" == "v207" ]] || stop "το πακέτο δεν είναι v207"
 ok "αποσυμπιέστηκε στο $REL"
 
+# ── 2b. booking engine open in the TEST environment only (Wave 0, D-21) ──────────────────────────────────────────
+# Since Wave 0 the PMS booking engine is closed unless shared availability with Channex is proven or
+# PUBLIC_BOOKING_MODE=open is set. T1–T8 (Stripe test mode) need it open — set ONLY in the two apps-test files.
+# The installer keeps the existing runtime.env, so this survives the install. Production files are never written.
+say "2b/4 Κρατήσεις ανοιχτές μόνο στο test (PUBLIC_BOOKING_MODE=open)"
+for f in "$TEST_PMS/runtime.env" "$TEST_BOOKING/runtime.env"; do
+  [[ "$f" == /home/corali/apps-test/* ]] || stop "λάθος διαδρομή $f"
+  if grep -q '^PUBLIC_BOOKING_MODE=' "$f"; then as_corali sed -i 's/^PUBLIC_BOOKING_MODE=.*/PUBLIC_BOOKING_MODE=open/' "$f"
+  else as_corali sh -c 'printf "\nPUBLIC_BOOKING_MODE=open\n" >> "$1"' sh "$f"; fi
+  [[ "$(grep -c '^PUBLIC_BOOKING_MODE=open$' "$f")" == 1 ]] || stop "δεν γράφτηκε PUBLIC_BOOKING_MODE στο $f"
+  ok "PUBLIC_BOOKING_MODE=open στο $f"
+done
+
 # ── 3. install (apps-test only) ─────────────────────────────────────────────────────────────────────────────────
 say "3/4 Εγκατάσταση στο apps-test"
 cat <<SUMMARY
@@ -110,6 +123,7 @@ chk "νέο endpoint στο test: challenge εγγραφής" '[[ "$(curl -s -m 
 chk "νέο endpoint στο test: άγνωστη συσκευή → NOT_FOUND" '[[ "$(curl -s -m 20 -A "Mozilla/5.0" "https://booking-test.hotelcorali.gr/$u&purpose=session")" == *NOT_FOUND* ]]'
 chk "στην παραγωγή το endpoint ΔΕΝ υπάρχει (404)" '[[ "$(curl -s -o /dev/null -w "%{http_code}" -m 20 -A "Mozilla/5.0" "https://booking.hotelcorali.gr/$u&purpose=session")" == 404 ]]'
 chk "καμία διεργασία της εφαρμογής ως root" '[[ -z "$(root_procs)" ]]'
+chk "η παραγωγή ΔΕΝ έχει PUBLIC_BOOKING_MODE=open" '! grep -qs "^PUBLIC_BOOKING_MODE=open" "$PROD_PMS_ENV" "$PROD_BOOKING_ENV"'
 
 echo
 if [[ $fails == 0 ]]; then
