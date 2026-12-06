@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { confirmOrder, declineOrder } from "@/lib/guest-orders";
 import { decideItemChange, decideOffer } from "@/lib/partners";
 import { can, type Permission } from "@/lib/security/permissions";
-import { decide, decisionHistory, loadDecidableItems, type DecisionInput, type Executor } from "@/lib/approval-center-core";
+import { decide, decisionHistory, loadDecidableItems, releaseStuck, type DecisionInput, type Executor } from "@/lib/approval-center-core";
 
 const q = (sql: string, params: unknown[]) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>;
 export const mayFor = (u: CurrentUser) => (perm: string) => can(u.role, perm as Permission, u.permissions);
@@ -17,11 +17,12 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     assistant_actions: async ({ itemId, approve }) => { const r = await decideAction(u, itemId, approve); if (r.status === "failed") throw Error("ACTION_FAILED"); },
     guest_orders: ({ ownerId, itemId, approve, reason, actorId }) => (approve ? confirmOrder(ownerId, itemId, actorId) : declineOrder(ownerId, itemId, actorId, reason)),
     partner_changes: ({ ownerId, itemId, approve, reason, actorId }) => decideItemChange(ownerId, itemId, approve, reason, actorId),
-    partner_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideOffer(ownerId, itemId, approve, reason, actorId),
+    partner_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideOffer(ownerId, itemId, approve, reason, actorId, true),
   };
 }
 
 /** The decidable items plus the server time they were read at (the STALE_VIEW check uses it). */
 export const pendingDecisions = async (u: CurrentUser, lang: "el" | "en") => ({ ...(await loadDecidableItems(q, u.ownerId, mayFor(u), lang)), viewedAt: Date.now() });
 export const history = (ownerId: string) => decisionHistory(q, ownerId, 50);
+export const releaseFromCenter = (u: CurrentUser, decisionId: number) => releaseStuck(q, u.ownerId, decisionId, { id: u.id, may: mayFor(u) });
 export const decideFromCenter = (u: CurrentUser, x: Omit<DecisionInput, "ownerId" | "actor">) => decide(q, { ...x, ownerId: u.ownerId, actor: { id: u.id, may: mayFor(u) } }, executorsFor(u));

@@ -57,6 +57,9 @@ export function periodsIn(sentence: string, year: number): Period[] {
 
 const NUM = String.raw`\d[\d.,]*(?:\s\d{3})*`;
 const PATTERNS: { unit: Unit; re: RegExp }[] = [
+  // Review §8-12: a price without a currency sign but «per night», and the first number of a range («120-150€»).
+  { unit: "EUR", re: new RegExp(String.raw`(${NUM})\s?(?:per\s+night\b|a\s+night\b|\/\s?night\b|ανά\s+(?:βράδυ|νύχτα|διανυκτέρευση)|το\s+βράδυ|τη\s+βραδιά|τη\s+νύχτα|τη\s+διανυκτέρευση)`, "giu") },
+  { unit: "EUR", re: new RegExp(String.raw`(${NUM})(?=\s?[-–]\s?${NUM}\s?(?:€|ευρώ|ευρω|euros?\b|eur\b))`, "giu") },
   { unit: "EUR", re: new RegExp(String.raw`(?:€|\beur\b|\beuro\b)\s?(${NUM})|(${NUM})\s?(?:€|ευρώ|ευρω|euros?\b|eur\b)`, "giu") },
   { unit: "%", re: new RegExp(String.raw`(${NUM})\s?(?:%|τοις\s+εκατό|percent\b)`, "giu") },
   { unit: "nights", re: new RegExp(String.raw`(${NUM})\s(?:νύχτες|νύχτα|νυχτες|νυχτα|διανυκτερεύσεις|διανυκτέρευση|nights?\b)`, "giu") },

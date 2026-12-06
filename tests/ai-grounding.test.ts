@@ -59,3 +59,11 @@ test("wiring: the guest assistant grounds every € in the AI reply and falls ba
   assert.match(src, /eurFactsFromTrustedText\(`\$\{searchContext\}\\n\$\{await assistantSystem\(ownerId, lang\)\}`, nights\)/);
   assert.match(src, /if \(!check\.ok\) \{[\s\S]{0,300}return faq\(\);/);
 });
+
+test("review §8-12: «per night» prices without a currency sign and the first number of a range are checked too", () => {
+  const u = (t: string) => extractClaims(t, 2027).map((c) => [c.unit, c.value]);
+  assert.deepEqual(u("Η τιμή είναι 120 τη βραδιά."), [["EUR", 120]]);
+  assert.deepEqual(u("Price 95 per night"), [["EUR", 95]]);
+  assert.deepEqual(u("Rooms from 120-150€ in July."), [["EUR", 120], ["EUR", 150]]);
+  assert.deepEqual(u("We have 3 nights left."), [["nights", 3]], "a count of nights is not a price");
+});

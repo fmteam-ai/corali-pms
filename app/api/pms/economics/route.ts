@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { withTransaction } from "@/lib/db";
 import { addCommissionVersion, addCostVersion, lockSnapshot, setOtaInvoice } from "@/lib/economics-ledger-core";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 
@@ -27,12 +27,16 @@ async function handlePOST(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
-    const q = (sql: string, p: unknown[]) => db().query(sql, p) as Promise<{ rows: Record<string, unknown>[] }>;
-    if (x.action === "commission") await addCommissionVersion(q, u.ownerId, x, u.id);
-    else if (x.action === "cost") await addCostVersion(q, u.ownerId, x, u.id);
-    else if (x.action === "ota_invoice") await setOtaInvoice(q, u.ownerId, x, u.id);
-    else return Response.json({ ok: true, snapshot: await lockSnapshot(q, u.ownerId, x.month, u.id) });
-    return Response.json({ ok: true });
+    // One transaction per save: the per-owner economics lock (review §8-7) holds until it commits.
+    const snapshot = await withTransaction(async (c) => {
+      const q = (sql: string, p: unknown[]) => c.query(sql, p) as Promise<{ rows: Record<string, unknown>[] }>;
+      if (x.action === "commission") await addCommissionVersion(q, u.ownerId, x, u.id);
+      else if (x.action === "cost") await addCostVersion(q, u.ownerId, x, u.id);
+      else if (x.action === "ota_invoice") await setOtaInvoice(q, u.ownerId, x, u.id);
+      else return lockSnapshot(q, u.ownerId, x.month, u.id);
+      return null;
+    });
+    return Response.json(snapshot ? { ok: true, snapshot } : { ok: true });
   } catch (e) {
     const known = e instanceof Error && KNOWN.test(e.message) ? e.message : null;
     if (!known && !(e instanceof z.ZodError)) console.error("economics save failed", e);

@@ -73,6 +73,9 @@ if (cmd === "preflight") {
   const e = readEnv(file);
   if (!e) fail(`${file} missing`);
   for (const k of INTEGRATION_KEYS) if (e.get(k)) fail(`${k} is set in the test runtime.env — test environments have no external integrations`);
+  // Directive 2027 §2: Channex STAGING only — an override host must be the staging host (or absent).
+  const cbu = (e.get("CHANNEX_BASE_URL") || "").trim().replace(/\/+$/, "");
+  if (cbu && cbu !== "https://staging.channex.io") fail("CHANNEX_BASE_URL in the test runtime.env is not https://staging.channex.io");
   for (const k of SECRET_KEYS) if ((e.get(k) || "").length < 32) fail(`${k} missing or shorter than 32 characters`);
   for (const f of [prodPms, prodBooking]) {
     const p = readEnv(f);
@@ -80,7 +83,7 @@ if (cmd === "preflight") {
     for (const k of SECRET_KEYS) if (p.get(k) && hash(p.get(k)) === hash(e.get(k))) fail(`${k} equals the production value`);
   }
   console.log(`runtime.env OK — fresh secrets, no integration keys (${file.split("/").slice(-2).join("/")})`);
-} else if (cmd === "database" || cmd === "mark") {
+} else if (cmd === "database" || cmd === "mark" || cmd === "credentials") {
   const { default: pg } = await import("pg");
   const url = process.env.DATABASE_URL, owner = process.env.PMS_OWNER_ID;
   if (!url || !owner) fail("DATABASE_URL / PMS_OWNER_ID missing");
@@ -90,7 +93,22 @@ if (cmd === "preflight") {
   try {
     const db = (await client.query("SELECT current_database() AS d, current_user AS u")).rows[0];
     if (db.d !== id.database || !/test/i.test(db.d)) fail(`connected to «${db.d}», expected the test database «${id.database}»`);
-    if (cmd === "database") {
+    if (cmd === "credentials") {
+      // Directive 2027 §2: what the TEST database holds as provider credentials — kinds only, never values.
+      const { credentialVerdict, decryptField } = await import("./test-credentials-core.mjs");
+      const key = process.env.PMS_DOCUMENT_KEY;
+      const rows = (await client.query(`SELECT provider_key,active,settings_json,secrets_encrypted FROM provider_connections WHERE owner_id=$1 ORDER BY provider_key`, [owner])).rows.map((r) => {
+        let secrets = null;
+        try { secrets = r.secrets_encrypted ? JSON.parse(decryptField(r.secrets_encrypted, key || "")) : {}; } catch { secrets = null; }
+        let settings = {};
+        try { settings = JSON.parse(r.settings_json || "{}"); } catch { settings = {}; }
+        return { provider_key: r.provider_key, active: r.active, settings, secrets };
+      });
+      const v = credentialVerdict(rows, { CHANNEX_BASE_URL: process.env.CHANNEX_BASE_URL });
+      for (const l of v.lines) console.log(l);
+      if (!v.ok) fail(v.problems.join("; "));
+      console.log(`credentials OK — no production credentials in «${db.d}» (Stripe test / Channex staging only)`);
+    } else if (cmd === "database") {
       const tables = Number((await client.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public'`)).rows[0].n);
       const marker = tables ? (await client.query(`SELECT to_regclass('public.corali_test_environment') AS t`)).rows[0].t : null;
       if (tables && !marker) fail(`the test database «${db.d}» is not empty (${tables} tables) and is not marked as a Corali TEST environment — refusing (it could be a production copy)`);
@@ -109,5 +127,5 @@ if (cmd === "preflight") {
     }
   } finally { await client.end(); }
 } else {
-  fail("usage: test-env-check.mjs preflight|envfile|database|mark …");
+  fail("usage: test-env-check.mjs preflight|envfile|database|mark|credentials …");
 }

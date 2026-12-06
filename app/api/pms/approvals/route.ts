@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { decideFromCenter } from "@/lib/approval-center";
+import { decideFromCenter, releaseFromCenter } from "@/lib/approval-center";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 
 const input = z.object({
@@ -18,7 +18,15 @@ async function handlePOST(request: Request) {
   if (u instanceof Response) return u;
   try {
     assertTrustedOrigin(request);
-    const x = input.parse(await request.json());
+    const body = await request.json();
+    if (body?.action === "release") {
+      // An owner/admin releases a decision stuck in «executing» (review §8-6).
+      if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 });
+      const id = z.number().int().positive().parse(body.decisionId);
+      const r = await releaseFromCenter(u, id);
+      return Response.json(r, { status: r.ok ? 200 : r.code === "FORBIDDEN" ? 403 : 409 });
+    }
+    const x = input.parse(body);
     const r = await decideFromCenter(u, x);
     const status = r.outcome === "approved" || r.outcome === "rejected" ? 200 : r.code === "FORBIDDEN" ? 403 : r.outcome === "failed" ? 500 : 409;
     return Response.json({ ok: status === 200, ...r }, { status });

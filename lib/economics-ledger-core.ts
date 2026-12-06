@@ -65,7 +65,9 @@ export function commissionOn(channel: string, date: string, p: Params): { rate: 
   if (own.length) {
     const v = own.filter((x) => x.validFrom <= date).at(-1);
     if (v) return { rate: { commissionPercent: v.commissionPercent, paymentFeePercent: v.paymentFeePercent }, basis: "configured", validFrom: v.validFrom };
-  } else if (p.legacy[key]) return { rate: p.legacy[key], basis: "configured", validFrom: null };
+  }
+  // Review §8-8: no version valid on that date (or none at all) → the configured single rate, as the Revenue page shows it.
+  if (p.legacy[key]) return { rate: p.legacy[key], basis: "configured", validFrom: null };
   if (ASSUMED_RATES[key]) return { rate: ASSUMED_RATES[key], basis: OWN.has(key) ? "none" : "assumed", validFrom: null };
   return { rate: { commissionPercent: 0, paymentFeePercent: 0 }, basis: OWN.has(key) ? "none" : "unknown", validFrom: null };
 }
@@ -82,7 +84,15 @@ export type StayResult = {
   commissionBasis: CostBasis; commissionFrom: string | null; flags: string[];
 };
 
-const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+// Review §8-9: days and months are the hotel's (Europe/Athens), not UTC — a payment at 01:30 on the 1st (Greek time)
+// belongs to the new month. `dateOf` gives the hotel date of an instant; `msOf` the instant the hotel date begins.
+const HOTEL_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" });
+const HOTEL_PARTS = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const dateOf = (ms: number) => HOTEL_DAY.format(new Date(ms));
+const offsetAt = (ms: number) => {
+  const p = Object.fromEntries(HOTEL_PARTS.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second)) - Math.floor(ms / 1000) * 1000;
+};
 
 /** One booking: GBV, the per-night room / commission / fee lines, and its contribution (whole stay). */
 export function stayLedger(b: LedgerBooking, p: Params): StayResult {
@@ -108,7 +118,8 @@ export function stayLedger(b: LedgerBooking, p: Params): StayResult {
   let lines: NightLine[];
   if (counted) {
     const room = allocate(roomTotal, nights.map((n) => n.cents));
-    const comm = allocate(pct(roomTotal, c.rate.commissionPercent), room);
+    // Review §8-5: a discount larger than the nights gives no room revenue — and no (negative) commission.
+    const comm = allocate(pct(Math.max(0, roomTotal), c.rate.commissionPercent), room.map((x) => Math.max(0, x)));
     const fees = allocate(fee, room);
     lines = nights.map((n, i) => ({ date: n.date, roomCents: room[i], commissionCents: comm[i], feeCents: fees[i] }));
     if (roomTotal <= 0) flags.push("NO_ROOM_REVENUE");
@@ -130,7 +141,11 @@ export function stayLedger(b: LedgerBooking, p: Params): StayResult {
 
 export type Period = { from: string; to: string }; // [from, to) as YYYY-MM-DD
 const inP = (d: string, p: Period) => d >= p.from && d < p.to;
-const msOf = (d: string) => Date.parse(`${d}T00:00:00Z`);
+const msOf = (d: string) => {
+  const utc = Date.parse(`${d}T00:00:00Z`);
+  const first = utc - offsetAt(utc);
+  return utc - offsetAt(first);
+};
 
 export type BookingRow = { id: number; reference: string; channel: string; gbvCents: number; gbvCancelledCents: number; roomCents: number; commissionCents: number; feeCents: number; netChannelCents: number; contributionCents: number | null; flags: string[] };
 export type Metrics = {
@@ -338,8 +353,16 @@ export async function monthEconomics(q: Q, ownerId: string, month: string) {
   return { month, params: p, ledger, metrics, rows };
 }
 
+/**
+ * Review §8-7: versions and month locks of one owner are serialised — call inside ONE transaction (the API route uses
+ * withTransaction), so a back-dated version cannot slip in between the «is it locked?» check and its insert, and a
+ * lock is computed with the parameters as they are after every earlier version is in.
+ */
+export const ECON_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtext('corali_economics:' || $1))`;
+
 // ───────────── snapshots: insert-only; a new lock of the same month is a new row, the old one stays ─────────────
 export async function lockSnapshot(q: Q, ownerId: string, month: string, actor: number, now = Date.now()) {
+  await q(ECON_LOCK_SQL, [ownerId]);
   const x = await monthEconomics(q, ownerId, month);
   if (monthPeriod(month).to > new Date(now).toISOString().slice(0, 10)) throw Error("MONTH_NOT_ENDED");
   const r = await q(`INSERT INTO economics_snapshots(owner_id,period,engine_version,params_json,params_hash,rows_json,rows_hash,totals_json,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
@@ -358,19 +381,28 @@ export async function listSnapshots(q: Q, ownerId: string) {
  * and (b) with today's parameters, which must give the same result because versions never act retroactively.
  */
 export async function reproduceSnapshot(q: Q, ownerId: string, id: number) {
-  const s = (await q(`SELECT period,params_json,rows_json,rows_hash,params_hash,engine_version FROM economics_snapshots WHERE owner_id=$1 AND id=$2`, [ownerId, id])).rows[0];
+  const s = (await q(`SELECT period,params_json,rows_json,rows_hash,params_hash,engine_version,totals_json FROM economics_snapshots WHERE owner_id=$1 AND id=$2`, [ownerId, id])).rows[0];
   if (!s) throw Error("NOT_FOUND");
   const period = monthPeriod(String(s.period)), locked = JSON.parse(String(s.rows_json)) as BookingRow[], stored = JSON.parse(String(s.params_json)) as Params;
   const ledger = await loadLedger(q, ownerId, period);
-  const withStored = periodMetrics(ledger, stored, period).rows;
+  const a = periodMetrics(ledger, stored, period), withStored = a.rows;
   const current = await loadParams(q, ownerId);
-  const withCurrent = periodMetrics(ledger, current, period).rows;
+  const b = periodMetrics(ledger, current, period), withCurrent = b.rows;
   const integrity = sha256(canonical(locked)) === String(s.rows_hash) && paramsHash(stored) === String(s.params_hash);
+  // Review §8-4: Collected / Outstanding / refunds have no booking row — the stored measures are compared as well.
+  const lockedTotals = JSON.parse(String(s.totals_json)) as Record<string, unknown>;
+  const totalsChanges = diffTotals(lockedTotals, a.metrics as unknown as Record<string, unknown>);
   return {
     id, period: String(s.period), integrity, engineSame: String(s.engine_version) === ENGINE_VERSION,
-    reproduced: integrity && rowsHash(withStored) === String(s.rows_hash), dataChanges: compareRows(locked, withStored),
-    parametersRetroactive: rowsHash(withCurrent) !== rowsHash(withStored), parameterChanges: compareRows(withStored, withCurrent),
+    reproduced: integrity && rowsHash(withStored) === String(s.rows_hash) && !totalsChanges.length, dataChanges: compareRows(locked, withStored), totalsChanges,
+    parametersRetroactive: rowsHash(withCurrent) !== rowsHash(withStored) || diffTotals(a.metrics as unknown as Record<string, unknown>, b.metrics as unknown as Record<string, unknown>).length > 0,
+    parameterChanges: compareRows(withStored, withCurrent),
   };
+}
+
+/** The measures whose value differs between two snapshots of the seven measures (canonical compare per key). */
+export function diffTotals(was: Record<string, unknown>, now: Record<string, unknown>) {
+  return [...new Set([...Object.keys(was), ...Object.keys(now)])].sort().filter((k) => canonical(was[k]) !== canonical(now[k])).map((k) => ({ measure: k, was: was[k] ?? null, now: now[k] ?? null }));
 }
 
 // ───────────── parameter versions (never retroactive into a locked month) ─────────────
@@ -380,6 +412,7 @@ async function lockedFrom(q: Q, ownerId: string, validFrom: string): Promise<boo
 }
 async function checkStart(q: Q, ownerId: string, validFrom: string, reason: string, today: string) {
   if (!DATE_RE.test(validFrom) || Number.isNaN(Date.parse(`${validFrom}T00:00:00Z`))) throw Error("INVALID_DATE");
+  await q(ECON_LOCK_SQL, [ownerId]);
   if (validFrom < today) {
     if (reason.trim().length < 5) throw Error("REASON_REQUIRED");
     if (await lockedFrom(q, ownerId, validFrom)) throw Error("PERIOD_LOCKED");

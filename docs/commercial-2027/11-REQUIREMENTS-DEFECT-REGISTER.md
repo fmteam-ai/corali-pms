@@ -156,7 +156,7 @@
 | ATTR-1 | Marketing Attribution | `cid` / UTM / `offer_id` / `lead_id` από `booking_sessions` σε `bookings`· χωρίς tracking/remarketing χωρίς νομική έγκριση | — | OPEN |
 | REP-1 | Reputation Management | Εισαγωγή κριτικών, απάντηση μόνο με έγκριση, **όχι** review gating | S0 | OPEN |
 | CPS-1 | Channel Pricing Safety | Καμία τιμή OTA κάτω από όριο/καθαρό κόστος· όχι διπλό markup (D-22)· read-back μετά από κάθε αλλαγή· ιστορικό | R-CH1, R-CH3, R-CH4 | OPEN |
-| CRM-1 | CRM / Guest Identity (D-14) | Μία ταυτότητα ανά πελάτη με έλεγχο συγχώνευσης από άνθρωπο· καμία LTV πριν από αυτό· συναίνεση marketing ανά κανάλι | — | OPEN (= R-CRM1) |
+| CRM-1 | CRM / Guest Identity (D-14) | Μία ταυτότητα ανά πελάτη με έλεγχο συγχώνευσης από άνθρωπο· καμία LTV πριν από αυτό· συναίνεση marketing ανά κανάλι | — | IMPLEMENTED v1 (`lib/guest-identity-core.ts`, /pms/guests/identities, tests/guest-identity 5/5): ίδιο πραγματικό e-mail = ίδιος· διευθύνσεις relay OTA ποτέ· τηλέφωνο / όνομα+χώρα μόνο πρόταση· «διαφορετικοί» υπερισχύει· η συναίνεση μένει ανά e-mail. Πιστοποίηση: σε pms-test |
 
 ### Beach & Weather Guide (§12)
 
@@ -172,6 +172,25 @@
 | BG-8 | Mobile PWA + QR handoff | Καμία προσωπική πληροφορία στο QR | OPEN |
 | BG-9 | Ανεξαρτησία | Πίνακες `destination_*`, δικός worker, δικός διακόπτης· με τον διακόπτη κλειστό καμία επίπτωση σε PMS/TV | OPEN |
 | BG-10 | TV | **Μόνο** με ξεχωριστή έγκριση και πλήρη κύκλο πιστοποίησης TV· καμία αλλαγή στην Corali TV σήμερα | HOLD (Οδηγία §10) |
+
+### Ανεξάρτητος έλεγχος f9eb4ca..HEAD (Οδηγία §8)
+
+Αναλυτικά: [16 · Release manifest](16-RELEASE-MANIFEST.md) §1. Κάθε εύρημα έκλεισε με κώδικα + τεστ στην ίδια παράδοση.
+
+| ID | Εύρημα | Κατάσταση |
+|---|---|---|
+| RV-1 | Μπλοκάρισμα AI χωρίς ειδοποίηση 100 % | FIXED (ai-gateway «review §5-1») |
+| RV-2 | Αποτυχημένες κλήσεις χρεώνονταν στο μέγιστο | FIXED (ai-gateway «review §5-2») |
+| RV-3 | Προσφορά συνεργάτη: αντιστροφή απόφασης από το Κέντρο Εγκρίσεων | FIXED (approval-center) |
+| RV-4 | Αναπαραγωγή στιγμιότυπου αγνοούσε Collected/Outstanding | FIXED (economics-ledger) |
+| RV-5 | Αρνητική προμήθεια | FIXED |
+| RV-6 | Απόφαση κολλημένη σε «executing» | FIXED (Αποδέσμευση από owner/admin, ελέγχει την ενότητα) |
+| RV-7 | Αναδρομική έκδοση παράλληλα με κλείδωμα μήνα | FIXED (advisory lock + ενιαία συναλλαγή) |
+| RV-8 | Ασυνέπεια προμήθειας μεταξύ των δύο μηχανών | FIXED |
+| RV-9 | Όρια μήνα σε UTC | FIXED (ώρα Ελλάδας) |
+| RV-10 | Κράτηση χωρίς folio και χωρίς υπόλοιπο σε παλιό μήνα | OBSERVATION — δεν βρέθηκε διαδρομή που την παράγει· επανέλεγχος στο pms-test (σύγκριση με λογιστήριο) |
+| RV-11 | Σειρά κλειδωμάτων δωματίου/κράτησης (deadlock → ακύρωση, όχι αλλοίωση) | OBSERVATION — καμία αλλοίωση δεδομένων· επανέλεγχος στο M2b |
+| RV-12 | Grounding: τιμές «ανά βράδυ» χωρίς € | FIXED (ai-grounding «review §8-12»)· ποσά ολογράφως: εκτός v1 |
 
 ## 3Γ. Διορθώσεις ασυνεπειών του Master Plan (χωρίς νέο Master Plan)
 

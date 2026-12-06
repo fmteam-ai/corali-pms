@@ -3,7 +3,7 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { APPROVAL_SOURCES, DECIDABLE, loadApprovals, totalWaiting } from "@/lib/approval-center-core";
 import { history, pendingDecisions } from "@/lib/approval-center";
-import { DecideList } from "./decide-list";
+import { DecideList, ReleaseButton } from "./decide-list";
 import { db } from "@/lib/db";
 import { getPmsLang } from "@/lib/pms-lang";
 import { can, type Permission } from "@/lib/security/permissions";
@@ -34,7 +34,7 @@ export default async function ApprovalsPage() {
       {past.length > 0 && <>
         <h2>{el ? "Ιστορικό αποφάσεων" : "Decision history"}</h2>
         <table className="table"><thead><tr><th>{el ? "Πότε" : "When"}</th><th>{el ? "Ποιος" : "Who"}</th><th>{el ? "Τι" : "What"}</th><th>{el ? "Απόφαση" : "Decision"}</th><th>{el ? "Αποτέλεσμα" : "Result"}</th></tr></thead>
-          <tbody>{past.map((h) => <tr key={h.id}><td>{new Date(h.at).toISOString().slice(0, 16).replace("T", " ")}</td><td>{h.actor}</td><td>{h.source} #{h.itemId}</td><td>{h.decision}{h.reason ? ` — ${h.reason}` : ""}</td><td>{h.stuck ? (el ? "⚠️ διακόπηκε — ελέγξτε στην ενότητα" : "⚠️ interrupted — check the module") : `${h.outcome}${h.code ? ` (${h.code})` : ""}`}</td></tr>)}</tbody></table>
+          <tbody>{past.map((h) => <tr key={h.id}><td>{new Date(h.at).toISOString().slice(0, 16).replace("T", " ")}</td><td>{h.actor}</td><td>{h.source} #{h.itemId}</td><td>{h.decision}{h.reason ? ` — ${h.reason}` : ""}</td><td>{h.stuck ? <>{el ? "⚠️ διακόπηκε " : "⚠️ interrupted "}<ReleaseButton id={h.id} el={el} /></> : `${h.outcome}${h.code ? ` (${h.code})` : ""}`}</td></tr>)}</tbody></table>
       </>}
     </section>
   );

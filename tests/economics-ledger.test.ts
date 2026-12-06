@@ -134,6 +134,14 @@ test("snapshot: insert-only, reproduces exactly; a later version cannot reach a 
   r = await reproduceSnapshot(q, o, s1.id);
   assert.equal(r.reproduced, false);
   assert.deepEqual(r.dataChanges.map((c) => [c.reference, c.field, c.locked, c.now]), [["B-1", "contributionCents", 27500, 28200]]);
+  // Review §8-4: a payment dated inside the locked month moves Collected / Outstanding only (no booking row) — reported.
+  const id2 = await booking(d, { ref: "B-2", channel: "direct", ci: "2027-03-20", co: "2027-03-22", total: 5000, created: ms("2027-01-10"), nights: [["2027-03-20", 2500], ["2027-03-21", 2500]] });
+  const s2 = await lockSnapshot(q, o, "2027-03", 1, now);
+  assert.equal((await reproduceSnapshot(q, o, s2.id)).reproduced, true);
+  await fe(d, id2, "payment", "other", -5000, ms("2027-03-05"), { method: "cash" });
+  const r2 = await reproduceSnapshot(q, o, s2.id);
+  assert.equal(r2.reproduced, false, "Collected changed after the lock");
+  assert.deepEqual(r2.totalsChanges.map((c) => c.measure).filter((m) => /collected|outstanding/i.test(m)).sort(), ["collectedCents", "outstandingBookings", "outstandingCents"]);
   // Tampering with a stored snapshot is detected by its hash.
   await d.query(`UPDATE economics_snapshots SET rows_json=replace(rows_json,'27500','99999') WHERE id=$1`, [s1.id]);
   assert.equal((await reproduceSnapshot(q, o, s1.id)).integrity, false);
@@ -196,4 +204,23 @@ test("baseline 2025–2026: per month measures + reconciliation counts, aggregat
   const runner = readFileSync("scripts/run-economics-baseline.ts", "utf8");
   assert.match(runner, /default_transaction_read_only=on/); assert.match(runner, /ANALYSIS_DATABASE_URL equals DATABASE_URL/);
   assert.doesNotMatch(runner, /connectionString: process\.env\.DATABASE_URL/);
+});
+
+test("review §8-5/§8-8: no negative commission; a channel whose versions start later keeps its configured rate before them", () => {
+  const p: Params = { commissions: [{ channel: "expedia", commissionPercent: 20, paymentFeePercent: 0, validFrom: "2027-06-01" }], legacy: { expedia: { commissionPercent: 15, paymentFeePercent: 0 } }, costs: [] } as unknown as Params;
+  assert.deepEqual([commissionOn("expedia", "2027-03-01", p).rate.commissionPercent, commissionOn("expedia", "2027-03-01", p).basis], [15, "configured"]);
+  assert.equal(commissionOn("expedia", "2027-07-01", p).rate.commissionPercent, 20);
+  const b: LedgerBooking = { id: 9, reference: "N-1", channel: "booking.com", status: "checked_out", checkIn: "2027-03-01", checkOut: "2027-03-03", createdAt: Date.UTC(2027, 0, 1), totalCents: 0, balanceCents: 0, folioOpened: true,
+    nights: [{ date: "2027-03-01", cents: 5000 }, { date: "2027-03-02", cents: 5000 }], charges: [], payments: [], refunds: [], discountsCents: 12000, roomAdjustCents: 0, extrasCents: 0, passThroughCents: 0 } as unknown as LedgerBooking;
+  const s = stayLedger(b, { commissions: [], legacy: { "booking.com": { commissionPercent: 15, paymentFeePercent: 0 } }, costs: [] } as unknown as Params);
+  assert.ok(s.nights.every((n) => n.commissionCents === 0), "a discount larger than the nights: no negative commission");
+  assert.ok(s.flags.includes("NO_ROOM_REVENUE"));
+});
+
+test("review §8-9: months are the hotel's (Europe/Athens): a payment at 00:30 Greek time on 1 April is April's", async () => {
+  const { d, q } = await db();
+  const id = await booking(d, { ref: "TZ-1", channel: "direct", ci: "2027-04-02", co: "2027-04-04", total: 8000, created: ms("2027-02-01"), nights: [["2027-04-02", 4000], ["2027-04-03", 4000]] });
+  await fe(d, id, "payment", "other", -8000, Date.UTC(2027, 2, 31, 21, 30), { method: "cash" }); // 2027-04-01 00:30 EEST
+  assert.equal((await monthEconomics(q, o, "2027-03")).metrics.collectedCents, 0);
+  assert.equal((await monthEconomics(q, o, "2027-04")).metrics.collectedCents, 8000);
 });

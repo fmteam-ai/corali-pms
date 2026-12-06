@@ -62,6 +62,19 @@ If an API-only arrangement is not possible, please say so explicitly; that is a 
 | C3 | Which OTAs are included in the base price; which cost extra. |
 | C4 | Cost of an optional parity / disparity report (not the widget), if separate. |
 | C5 | Exit: data export, termination fees, what happens to cached data at termination. |
+| C6 | **API cost bands** (please quote each separately): up to 5 000 calls / month, up to 20 000, up to 50 000, up to 100 000; price per call above each band; whether a call that returns "no price / not comparable" is charged. |
+| C7 | The **real cost per API request** on your side: is it billed per search, per OTA returned, or per date combination? Is a cached answer (within the age you allow) charged again? |
+
+### E. Seasonality, scale and future use (added by Directive 2027 §6)
+
+| # | Question |
+|---|---|
+| E1 | **Seasonal pricing:** the hotel is open about May–October. Do you offer a seasonal price (only the open months), or a lower price for low-volume months? |
+| E2 | **Pausing off-season:** can the subscription be paused (no fee) for the closed months and resumed without a new set-up fee or a new minimum term? Notice needed to pause / resume? |
+| E3 | If pausing is not possible: what is the cheapest way to keep the account (and our room / rate mapping) during the closed months? |
+| E4 | **Multi-property:** if the owner later adds a second property, what is the price for a second hotel on the same API account? Shared or separate call bands? |
+| E5 | **White-label / reseller:** our PMS may in future be offered to other small hotels. Do you allow use of your API inside a third-party PMS for other hotels (each with its own contract, or under ours)? Any partner / reseller terms? We are not asking for this now — only whether it is possible and on what basis. |
+| E6 | Price changes: how much notice before a price increase, and is there a cap on yearly increases? |
 
 ### D. PMS integration
 
@@ -83,7 +96,7 @@ Each answer is recorded per provider in the table below and scored only on docum
 | Data age + timestamps (A6) | 15% | — | — | — |
 | Accuracy evidence (A7) | 10% | — | — | — |
 | GDPR / security (B) | 15% | — | — | — |
-| Total cost 24 months (C) | 20% | — | — | — |
+| Total cost 24 months (C, with E1–E3 for the closed months) | 20% | — | — | — |
 | API-only integration (D) | 15% | — | — | — |
 
 **Gate:** a provider that cannot document a lawful source and display rights (A1–A2) is not selected, whatever its score. The final legal assessment is made by the owner's lawyer on the written answers; this document does not conclude on legality.
@@ -97,6 +110,10 @@ Each answer is recorded per provider in the table below and scored only on docum
 | THN / Lighthouse Direct | "100% price accuracy"; disparity monitoring with screenshots; 30-day trial; parent Lighthouse (Ghent) crawls "200 million+" pages daily. | Widget data source and licence; API-only option; prices. |
 
 Sources and links: `12-PRICE-COMPARISON-PROVIDERS.md`, appendix rows 4–9 and 15. These are vendor marketing or third-party pages, **not** legal documentation.
+
+## Emails ready to send (after approval)
+
+The three covering emails (one per provider, with the hotel's real details and the questions above) are in `14-RFQ-EMAILS.md`. They are **drafts**: nothing has been sent.
 
 ## Sending (only after approval)
 

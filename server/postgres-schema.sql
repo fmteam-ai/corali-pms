@@ -3628,3 +3628,15 @@ CREATE TABLE IF NOT EXISTS economics_snapshots (
  created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_economics_snapshots_owner_period ON economics_snapshots(owner_id,period);
+-- Directive 2027 §7 Γ+ (1) — Guest Identity: staff decisions «same guest» / «different guests» for a pair of identity keys
+-- (e:<real e-mail> or b:<booking id>). Identities are computed from bookings + these decisions; nothing else is stored.
+CREATE TABLE IF NOT EXISTS guest_identity_decisions (
+ owner_id TEXT NOT NULL,
+ key_a TEXT NOT NULL,
+ key_b TEXT NOT NULL,
+ same BOOLEAN NOT NULL,
+ decided_by BIGINT,
+ decided_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id, key_a, key_b),
+ CHECK (key_a < key_b)
+);

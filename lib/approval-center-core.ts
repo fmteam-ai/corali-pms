@@ -157,8 +157,13 @@ export async function decide(q: Q, x: DecisionInput, executors: Record<string, E
     [x.ownerId, x.source, x.itemId, x.approve ? "approve" : "reject", x.hash, x.actor.id, key, String(x.reason ?? "").slice(0, 300), now]);
   if (!claim.rows.length) return (await replay()) ?? { outcome: "already_decided", code: "IN_PROGRESS_OR_DECIDED", replay: false };
   const id = Number(claim.rows[0].id);
+  // Review §8-6: the module's action has already run (or failed) — recording it is retried, and a final failure to
+  // record does not turn a done action into an error for the user (the claim is then released from the history).
   const finish = async (outcome: DecisionResult["outcome"], code: string): Promise<DecisionResult> => {
-    await q(`UPDATE approval_decisions SET outcome=$3,code=$4,finished_at=$5 WHERE owner_id=$1 AND id=$2`, [x.ownerId, id, outcome, code, Date.now()]);
+    for (let i = 0; i < 3; i++) {
+      try { await q(`UPDATE approval_decisions SET outcome=$3,code=$4,finished_at=$5 WHERE owner_id=$1 AND id=$2`, [x.ownerId, id, outcome, code, Date.now()]); break; }
+      catch (e) { if (i === 2) console.error("approval decision not recorded", id, e); else await new Promise((r) => setTimeout(r, 200 * (i + 1))); }
+    }
     return { outcome, code, replay: false };
   };
   try {
@@ -168,6 +173,25 @@ export async function decide(q: Q, x: DecisionInput, executors: Record<string, E
     const m = e instanceof Error ? e.message : "FAILED";
     return DECIDED_ELSEWHERE.test(m) ? finish("already_decided", m) : finish("failed", /^[A-Z_]{3,40}$/.test(m) ? m : "FAILED");
   }
+}
+
+/**
+ * Review §8-6: release a decision stuck in «executing» (the worker stopped between the claim and the record) once it
+ * is older than STALE_EXECUTING_MS. The module is the truth: if the item is still pending there, the action did not
+ * run — the claim becomes «failed / RELEASED» and the item can be decided again; if it is no longer pending, the
+ * module decided it — recorded as «already_decided / RELEASED_DECIDED_IN_MODULE». Needs the source's permission.
+ */
+export async function releaseStuck(q: Q, ownerId: string, decisionId: number, actor: { id: number; may: (permission: string) => boolean }, now = Date.now()) {
+  const d = (await q(`SELECT source,item_id,outcome,created_at FROM approval_decisions WHERE owner_id=$1 AND id=$2`, [ownerId, decisionId])).rows[0];
+  if (!d) return { ok: false, code: "NOT_FOUND" };
+  const src = DECIDABLE[String(d.source)];
+  if (!src || !actor.may(src.permission)) return { ok: false, code: "FORBIDDEN" };
+  if (String(d.outcome) !== "executing") return { ok: false, code: "NOT_STUCK" };
+  if (now - Number(d.created_at) <= STALE_EXECUTING_MS) return { ok: false, code: "TOO_EARLY" };
+  const pending = (await q(ONE_SQL[String(d.source)], [ownerId, Number(d.item_id)])).rows.length > 0;
+  const [outcome, code] = pending ? ["failed", "RELEASED"] : ["already_decided", "RELEASED_DECIDED_IN_MODULE"];
+  const r = await q(`UPDATE approval_decisions SET outcome=$3,code=$4,finished_at=$5,reason=left(reason || $6,300) WHERE owner_id=$1 AND id=$2 AND outcome='executing' RETURNING id`, [ownerId, decisionId, outcome, code, now, ` [released by #${actor.id}]`]);
+  return r.rows.length ? { ok: true, code } : { ok: false, code: "NOT_STUCK" };
 }
 
 /** The decision history (newest first) and decisions stuck in «executing» (a worker stopped mid-way: check the module). */

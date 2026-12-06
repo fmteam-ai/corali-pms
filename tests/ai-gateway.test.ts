@@ -163,10 +163,11 @@ test("per-feature cap blocks only that feature; 50/80/100 alerts once per month 
   await dbGatewayFetch(q, o, "translate", api, tx)("https://api/x", reqBody("claude-haiku-5-5", 10));
   assert.deepEqual(await alerts(), [50, 80, 100]);
   const notes = (await d.query<{ title_el: string }>(`SELECT title_el FROM pms_notifications WHERE owner_id=$1 ORDER BY id`, [o])).rows.map((r) => r.title_el);
-  assert.equal(notes.length, 3, "each threshold told once");
-  assert.match(notes[2], /εξαντλήθηκε.*χωρίς AI/);
+  assert.equal(notes.length, 4, "the feature stop once + each threshold once");
+  assert.match(notes[0], /Όριο AI για «social_writer»/);
+  assert.match(notes[3], /εξαντλήθηκε.*χωρίς AI/);
   await refused(dbGatewayFetch(q, o, "translate", api, tx)("https://api/x", reqBody("claude-haiku-5-5", 10)), /AI_BUDGET_EXCEEDED/);
-  assert.equal((await d.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1`, [o])).rows.length, 3, "no repeat notification");
+  assert.equal((await d.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1`, [o])).rows.length, 4, "no repeat notification");
 });
 
 test("invoice check: estimate vs Anthropic's invoice per month; no future months", async () => {
@@ -217,4 +218,34 @@ test("wiring: no Claude client is created outside the gateway; every call site n
   const used = spawnSync("grep", ["-rhoE", "(aiClient\\([^,]+, |dbGatewayFetch\\(.*,owner,)\"[a-z_]+\"", "lib", "scripts", "app"], { encoding: "utf8" }).stdout.match(/"[a-z_]+"/g)!.map((x) => x.slice(1, -1));
   const listed = /const FEATURES = \[([^\]]+)\]/.exec(readFileSync("app/pms/ai-usage/page.tsx", "utf8"))![1].match(/"[a-z_]+"/g)!.map((x) => x.slice(1, -1));
   assert.deepEqual([...new Set(used)].sort(), [...listed].sort());
+});
+
+test("review §5-1: a refusal under the cap still sends the 100 % alert and the page shows «blocked» until the cap changes", async () => {
+  const { d, q, tx } = await pg();
+  const o = "h";
+  const api = async () => json({ model: "claude-haiku-5-5", usage: { input_tokens: 0, output_tokens: 1_800_000 } }); // 900000 micros
+  await setAiBudget(q, o, 100, 80, 1); // $1.00
+  await dbGatewayFetch(q, o, "x", api, tx)("https://api/x", reqBody("claude-haiku-5-5", 1_900_000));
+  assert.equal((await aiSpend(q, o)).state, "warn", "$0.90 of $1.00");
+  await refused(dbGatewayFetch(q, o, "x", api, tx)("https://api/x", reqBody("claude-opus-5-5", 8000)), /AI_BUDGET_EXCEEDED/);
+  const al = (await d.query<{ threshold: number }>(`SELECT threshold FROM ai_budget_alerts WHERE owner_id=$1 ORDER BY threshold`, [o])).rows.map((r) => r.threshold);
+  assert.deepEqual(al, [50, 80, 100], "AI stopped → the owner is told");
+  const notes = (await d.query<{ title_el: string }>(`SELECT title_el FROM pms_notifications WHERE owner_id=$1 ORDER BY id`, [o])).rows.map((r) => r.title_el);
+  assert.match(notes.at(-1) ?? "", /σταμάτησαν/);
+  assert.equal((await aiSpend(q, o)).state, "blocked");
+  await new Promise((r) => setTimeout(r, 5));
+  await setAiBudget(q, o, 500, 80, 1); // the owner raises the cap
+  assert.equal((await aiSpend(q, o)).state, "ok", "a new cap clears the stop");
+});
+
+test("review §5-2: an error answer (429/5xx) stops counting; only an unknown outcome keeps the reserved worst case", async () => {
+  const { q, tx } = await pg();
+  const o = "h";
+  await setAiBudget(q, o, 100, 80, 1);
+  const overloaded = async () => json({ type: "error", error: { type: "overloaded_error", message: "x" } }, 529);
+  await dbGatewayFetch(q, o, "x", overloaded, tx)("https://api/x", reqBody("claude-opus-5-5", 8000));
+  assert.equal((await aiSpend(q, o)).spentMicros, 0, "Anthropic does not bill a rejected request");
+  const down = async () => { throw new Error("ECONNRESET"); };
+  await assert.rejects(dbGatewayFetch(q, o, "x", down, tx)("https://api/x", reqBody("claude-haiku-5-5", 1000)));
+  assert.ok((await aiSpend(q, o)).spentMicros > 0, "no answer: the worst case keeps counting");
 });

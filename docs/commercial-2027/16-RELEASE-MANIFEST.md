@@ -1,0 +1,96 @@
+# 16 — Release manifest: pms-test package (Directive 2027 «Implementation Review & Next Delivery»)
+
+**Status:** a test package for **pms-test only**. **Not** for production. Production v206 and HORIZON 112 are untouched.
+The Corali TV, air conditioners and myDATA are untouched. Wave 0 stays **IMPLEMENTED, not CERTIFIED** until T1–T28 and
+M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
+
+| | |
+|---|---|
+| Package | `corali-pms-cpanel-v207-root.tar.gz` |
+| SHA-256 | `__PKG_SHA__` |
+| Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
+| Previous test package | `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
+| Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
+| Install helper | `deploy/corali-v207-test-install.sh` (pins the SHA above; refuses any other file) |
+| Install guide | `docs/V207-TEST-ENV-INSTALL.md` + `15-PMS-TEST-CERTIFICATION-GUIDE.md` |
+
+## 1. What changed since f9eb4ca (exact list)
+
+| Commit | Change |
+|---|---|
+| 4b02d26 | One «room free» definition for every booking path; read-backs / D-21 gate cover 400 days |
+| d83cb0d | Booking Economics Engine + Financial Intelligence page (read-only) |
+| e3e084e | Unified Approval Center + Unified AI Gateway & cost control |
+| 3b7720e | RFQ draft (not sent) + OTA Data Provider Adapter (null provider) |
+| e7b225e, 8b0ee0c | Register / M2b staging plan; OTA price max age 60′ |
+| 9317af4, ffca57e | Staging safety: a TEST environment accepts only Stripe test keys |
+| 609cee1 | AI Gateway v2 (reservation before sending, per-feature caps, 50/80/100 % alerts, €, invoice check), M-AICALL grounding, Approval Center decisions |
+| 751e490 | Booking Economics: seven measures, dated commission / cost versions, immutable snapshots, reconciliation, dashboard |
+| this release | Independent-review fixes (below); Guest Identity v1 (CRM §7 Γ+ 1); staging credential check; PG 10 static check; RFQ questions + 3 draft e-mails; certification guide; this manifest |
+
+### Independent review of f9eb4ca..HEAD — findings and fixes
+
+| # | Finding | Fix | Test |
+|---|---|---|---|
+| 1 | A refused AI call (worst case over the cap) sent no «cap reached» alert; page showed «warn» | Refusal records 402/403; first refusal → 100 % alert + notification; one notice per feature cap; page «blocked» until the cap changes or a call goes through | ai-gateway «review §5-1» |
+| 2 | Error answers (429/5xx/529) counted at the full worst case | An answered error counts 0; only «no answer / unknown» keeps the reservation | ai-gateway «review §5-2» |
+| 3 | Partner offer: a center decision could reverse/repeat a decision made on the partners page | The center decides only a still-pending offer (`NOT_PENDING` otherwise) | approval-center |
+| 4 | Snapshot reproduction ignored Collected / Outstanding | Reproduction also compares the stored seven measures (`totalsChanges`) | economics-ledger snapshot test |
+| 5 | Negative room revenue → negative commission | Commission on `max(0, room)` | economics-ledger «review §8-5/§8-8» |
+| 6 | A claim stuck in «executing» could never be decided again | `finish` retried; owner/admin «Release» after 10′, decided by the module's own status | approval-center «review §8-6» |
+| 7 | Back-dated version could slip past a concurrent month lock | Per-owner advisory lock; every economics save in one transaction | code + route |
+| 8 | Channel with later versions fell back to the assumed rate | Falls back to the configured single rate first | economics-ledger |
+| 9 | Month boundaries were UTC | Hotel time (Europe/Athens) for payments, refunds, booking dates | economics-ledger «review §8-9» |
+| 12 | Grounding missed «120 per night» / «120-150€» | Both are now checked | ai-grounding «review §8-12» |
+| 10, 11 | Booking with no folio and no balance at a past month end; lock-order deadlock (aborts, no corruption) | Recorded in the register as low-risk observations; no path found that produces #10 | — |
+
+Snapshots are insert-only by code; any change to a stored snapshot is detected by its sha256 (`integrity: false`).
+
+## 2. Database changes (all additive; nothing dropped, renamed or rewritten)
+
+New tables: `ai_usage`, `ai_budget`, `ai_reservations`, `ai_feature_budget`, `ai_budget_alerts`, `ai_invoices`,
+`approval_decisions`, `channel_commission_versions`, `economics_cost_versions`, `ota_invoices`, `economics_snapshots`,
+`guest_identity_decisions` (+ `partner_change_requests`, `price_change_log` from C0).
+New columns: `ai_budget.eur_per_usd NUMERIC(8,4)`, `ai_budget.eur_rate_set_at BIGINT` (`ADD COLUMN IF NOT EXISTS`).
+New indexes: `CREATE [UNIQUE] INDEX IF NOT EXISTS` only (one partial unique index on `approval_decisions`).
+
+**ai_usage / ai_budget safety.** Both are `CREATE TABLE IF NOT EXISTS`: on a database that already has them (pms-test
+from an earlier v207 package) nothing is recreated or emptied; the two new `ai_budget` columns are added with
+`IF NOT EXISTS` and are nullable (no rewrite of existing rows, no default backfill). `ai_usage.status` keeps its CHECK
+list; a refusal is still `status='blocked'`, now with `http_status` 402 / 403 (an existing nullable column).
+
+Guarded by `tests/v207-migration-compat.test.ts` (34 statements in the C0 block, only additive forms allowed) and by
+the installer's transaction-safe migration runner (RT-02): the whole migration commits or nothing does.
+
+## 3. PostgreSQL 10.23 compatibility
+
+- Static check `tests/pg10-compat.test.ts` over the schema and the new SQL: no generated columns, `INCLUDE`,
+  procedures / `CALL`, `NULLS NOT DISTINCT`, `MERGE`, SQL/JSON path or constructors, `WITH TIES`, `MATERIALIZED`
+  CTEs, `gen_random_uuid()`, window `GROUPS`/`EXCLUDE`, `ADD COLUMN … DEFAULT … NOT NULL` (fast default, 11),
+  hash/default partitions, or 14+ functions. Features used: `ADD COLUMN IF NOT EXISTS` (9.6+), `FILTER` (9.4+), partial unique index, `ON CONFLICT … DO
+  NOTHING` without a target (9.5+), `pg_advisory_xact_lock` (8.2+), `NUMERIC`.
+- **Live confirmation** is the pms-test install itself (same server, PostgreSQL 10.23) and the upgrade rehearsal the
+  installer runs first on a private copy. This container has no PostgreSQL 10, so «PG 10 PASS» is recorded only after
+  that install — not from this build.
+
+## 4. Regression results (this build)
+
+`node --experimental-strip-types --test tests/*.test.ts` — __REGRESSION__.
+`npx tsc --noEmit` — 0 errors. `eslint` on every changed file — 0 problems. `next build` — PASS (inside the package
+script). `scripts/verify-package.sh` — PASS (file list, SHA, no secrets, no `corali-web-installer-*`).
+
+## 5. Install on pms-test, backup and rollback
+
+Follow `docs/V207-TEST-ENV-INSTALL.md` with the helper `deploy/corali-v207-test-install.sh`. In short:
+1. The helper checks the package SHA-256 above, refuses production paths and production credentials, and checks
+   `runtime.env` (`node scripts/test-env-check.mjs envfile|database|credentials`).
+2. **Backup first** (automatic): `pg_dump` of the test database + a copy of the current release directory, both with
+   SHA-256, before anything changes.
+3. Rehearsal: the migration runs on a private copy of the test database; any error stops the install, nothing changed.
+4. Install: migrations in one transaction, then the new release is switched in atomically.
+5. **Rollback** (automatic on any failed step; by hand with the exact «Rollback command» line the installer prints
+   and writes to its log): the previous release directory is switched back and the database is restored from the
+   backup taken in step 2 (backups in `/home/corali/backups-test`).
+
+Nothing in this package installs on production, connects a real OTA, makes a real payment, sends e-mail to anyone,
+or touches the TVs, air conditioners or myDATA.

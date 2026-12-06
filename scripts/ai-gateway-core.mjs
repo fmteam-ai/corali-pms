@@ -144,10 +144,19 @@ async function spendOf(q, ownerId, now, feature = null) {
   return { measuredMicros: Number(r.measured ?? 0), heldMicros: Number(r.held ?? 0), openReservations: Number(r.open_n ?? 0) };
 }
 
+const refusedSince = (r, capSetAt) => {
+  const b = r?.blocked_at === null || r?.blocked_at === undefined ? null : Number(r.blocked_at);
+  if (b === null) return false;
+  const sent = r?.sent_at === null || r?.sent_at === undefined ? -1 : Number(r.sent_at);
+  return b > sent && b >= Number(capSetAt ?? 0);
+};
 export async function aiSpend(q, ownerId, now = Date.now()) {
-  const [s, cap] = await Promise.all([
+  const [s, cap, lastBlock] = await Promise.all([
     spendOf(q, ownerId, now),
-    q(`SELECT monthly_cap_cents,warn_percent,eur_per_usd,eur_rate_set_at FROM ai_budget WHERE owner_id=$1`, [ownerId]),
+    q(`SELECT monthly_cap_cents,warn_percent,eur_per_usd,eur_rate_set_at,updated_at FROM ai_budget WHERE owner_id=$1`, [ownerId]),
+    // The latest refusal by the MONTHLY cap (http_status 402) and the latest attempt that went through, this month.
+    q(`SELECT max(created_at) FILTER (WHERE status='blocked' AND http_status=402) AS blocked_at, max(created_at) FILTER (WHERE status<>'blocked') AS sent_at
+       FROM ai_usage WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3`, [ownerId, monthStart(now), nextMonth(monthStart(now))]),
   ]);
   const row = cap.rows[0] ?? {};
   const capCents = row.monthly_cap_cents === null || row.monthly_cap_cents === undefined ? null : Number(row.monthly_cap_cents);
@@ -156,7 +165,10 @@ export async function aiSpend(q, ownerId, now = Date.now()) {
   const eurPerUsd = row.eur_per_usd === null || row.eur_per_usd === undefined ? null : Number(row.eur_per_usd);
   return {
     spentMicros, measuredMicros: s.measuredMicros, heldMicros: s.heldMicros, openReservations: s.openReservations,
-    capCents, warnPercent, state: budgetState(spentMicros, capCents, warnPercent),
+    capCents, warnPercent,
+    // Review §5-1: a call refused because its worst case would pass the cap means AI is stopped even while the measured
+    // spend is still under it — «blocked» until the cap is changed or a later attempt goes through.
+    state: refusedSince(lastBlock.rows[0], row.updated_at) ? "blocked" : budgetState(spentMicros, capCents, warnPercent),
     eurPerUsd, eurRateSetAt: row.eur_rate_set_at === null || row.eur_rate_set_at === undefined ? null : Number(row.eur_rate_set_at),
   };
 }
@@ -175,8 +187,26 @@ export async function reserve(tx, ownerId, feature, req, now = Date.now()) {
       q(`SELECT monthly_cap_cents FROM ai_feature_budget WHERE owner_id=$1 AND feature=$2`, [ownerId, feature]),
     ]);
     const capRaw = cap.rows[0]?.monthly_cap_cents, fRaw = fcap.rows[0]?.monthly_cap_cents;
+    // A refusal is recorded with http_status 402 (monthly cap) or 403 (feature cap) — answered locally, nothing sent.
+    // Review §5-1: the owner is told the first time AI stops in a month, even when the measured spend is under the cap
+    // (the refused call's worst case would have passed it): the 100 % alert for the monthly cap, one notice per feature.
     const block = async (code) => {
-      await q(`INSERT INTO ai_usage(owner_id,feature,model,cost_micros,status,created_at) VALUES($1,$2,$3,NULL,'blocked',$4)`, [ownerId, feature, req.model.slice(0, 80), now]);
+      const monthly = code === "AI_BUDGET_EXCEEDED";
+      const first = monthly ? null : await q(`SELECT 1 FROM ai_usage WHERE owner_id=$1 AND feature=$2 AND status='blocked' AND http_status=403 AND created_at>=$3 AND created_at<$4 LIMIT 1`, [ownerId, feature, monthStart(now), nextMonth(monthStart(now))]);
+      await q(`INSERT INTO ai_usage(owner_id,feature,model,cost_micros,status,http_status,created_at) VALUES($1,$2,$3,NULL,'blocked',$4,$5)`, [ownerId, feature, req.model.slice(0, 80), monthly ? 402 : 403, now]);
+      const spent = s.measuredMicros + s.heldMicros;
+      if (monthly) {
+        const a = await q(`INSERT INTO ai_budget_alerts(owner_id,month_start,threshold,spent_micros,created_at) VALUES($1,$2,100,$3,$4) ON CONFLICT DO NOTHING RETURNING threshold`, [ownerId, monthStart(now), spent, now]);
+        if (a.rows.length) {
+          const usd = `$${(spent / 1_000_000).toFixed(2)} / $${(Number(capRaw) / 100).toFixed(2)}`;
+          await q(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/ai-usage',$4)`, [ownerId,
+            `⛔ Όριο AI: οι κλήσεις AI σταμάτησαν (${usd}) — η επόμενη κλήση θα ξεπερνούσε το μηνιαίο όριο. Το PMS λειτουργεί χωρίς AI`,
+            `⛔ AI cap: AI calls stopped (${usd}) — the next call would pass the monthly cap. The PMS keeps working without AI`, now]);
+        }
+      } else if (!first?.rows.length) {
+        await q(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/ai-usage',$4)`, [ownerId,
+          `⛔ Όριο AI για «${feature}»: οι κλήσεις αυτής της λειτουργίας σταμάτησαν για τον μήνα`, `⛔ AI cap for «${feature}»: calls of this feature stopped for the month`, now]);
+      }
       return { blocked: code };
     };
     if (capRaw !== null && capRaw !== undefined && s.measuredMicros + s.heldMicros + amount > Number(capRaw) * 10_000) return block("AI_BUDGET_EXCEEDED");
@@ -201,8 +231,13 @@ const q0 = (tx) => (sql, p) => tx((q) => q(sql, p));
 export async function settle(tx, ownerId, feature, reservation, attempt, now = Date.now()) {
   const t = tokensOf(attempt.usage);
   const cost = attempt.status === "ok" ? costMicros(attempt.model, attempt.usage) : null;
+  // Review §5-2: an error ANSWER (4xx/5xx/529 came back) is not billed by Anthropic — it stops counting. Only an attempt
+  // whose outcome is unknown (no response: network error, timeout; or a 2xx with no usage, e.g. a stream) keeps its
+  // reserved worst case.
+  const answeredError = cost === null && attempt.status === "error" && Number.isInteger(attempt.httpStatus) && attempt.httpStatus >= 400;
+  const counted = cost !== null || answeredError ? 0 : reservation.amount;
   await tx(async (q) => {
-    const open = await q(`UPDATE ai_reservations SET settled_at=$3,counted_micros=$4 WHERE owner_id=$1 AND id=$2 AND settled_at IS NULL RETURNING id`, [ownerId, reservation.id, now, cost === null ? reservation.amount : 0]);
+    const open = await q(`UPDATE ai_reservations SET settled_at=$3,counted_micros=$4 WHERE owner_id=$1 AND id=$2 AND settled_at IS NULL RETURNING id`, [ownerId, reservation.id, now, counted]);
     if (!open.rows.length) return;
     await q(`INSERT INTO ai_usage(owner_id,feature,model,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,cost_micros,status,http_status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
       [ownerId, feature, String(attempt.model).slice(0, 80), t.input, t.output, t.cacheWrite, t.cacheRead, cost, cost === null && attempt.status === "ok" ? "unmetered" : attempt.status, attempt.httpStatus, now]);

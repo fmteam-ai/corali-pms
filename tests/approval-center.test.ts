@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { APPROVAL_SOURCES, contentHash, decide, decisionHistory, loadApprovals, loadDecidableItems, totalWaiting, type Executor } from "../lib/approval-center-core.ts";
+import { APPROVAL_SOURCES, STALE_EXECUTING_MS, contentHash, decide, decisionHistory, loadApprovals, loadDecidableItems, releaseStuck, totalWaiting, type Executor } from "../lib/approval-center-core.ts";
 
 test("approval center: real schema, counts per owner, permission filter, error never shown as zero", async () => {
   const d = new PGlite();
@@ -116,5 +116,29 @@ test("wiring: the API route and the page use the one decision procedure; executo
   const route = readFileSync("app/api/pms/approvals/route.ts", "utf8");
   assert.match(route, /assertTrustedOrigin\(request\)/); assert.match(route, /export const POST = audited\("approval_center"/); assert.match(route, /decideFromCenter\(u, x\)/);
   const lib = readFileSync("lib/approval-center.ts", "utf8");
-  for (const f of ["decideAction(u, itemId, approve)", "confirmOrder(ownerId, itemId, actorId)", "declineOrder(ownerId, itemId, actorId, reason)", "decideItemChange(ownerId, itemId, approve, reason, actorId)", "decideOffer(ownerId, itemId, approve, reason, actorId)"]) assert.ok(lib.includes(f), f);
+  for (const f of ["decideAction(u, itemId, approve)", "confirmOrder(ownerId, itemId, actorId)", "declineOrder(ownerId, itemId, actorId, reason)", "decideItemChange(ownerId, itemId, approve, reason, actorId)", "decideOffer(ownerId, itemId, approve, reason, actorId, true)"]) assert.ok(lib.includes(f), f);
+});
+
+test("review §8-6: a claim stuck in «executing» is released by the module's truth; review §8-3: offers decided only while pending", async () => {
+  const { d, q, o, now } = await seeded();
+  const it = (await loadDecidableItems(q, o, may, "el", now)).items.find((i) => i.id === 7)!;
+  // A worker died after the claim: the row stays «executing» and the item cannot be decided from the center.
+  await d.query(`INSERT INTO approval_decisions(owner_id,source,item_id,decision,content_hash,actor_id,idempotency_key,outcome,code,reason,created_at) VALUES($1,'guest_orders',7,'approve',$2,5,'stuck-key-00000001','executing','','',$3)`, [o, it.hash, now]);
+  const id = Number((await d.query<{ id: number }>(`SELECT id FROM approval_decisions WHERE idempotency_key='stuck-key-00000001'`)).rows[0].id);
+  const base = { ownerId: o, source: "guest_orders", itemId: 7, approve: true, reason: "", hash: it.hash, viewedAt: now - 60_000, actor: { id: 5, may } };
+  const ok: Record<string, Executor> = { guest_orders: async ({ itemId }) => { await d.query(`UPDATE guest_orders SET status='confirmed' WHERE id=$1`, [itemId]); } };
+  assert.equal((await decide(q, { ...base, idempotencyKey: key(50) }, ok, now)).code, "IN_PROGRESS_OR_DECIDED");
+  assert.equal((await releaseStuck(q, o, id, { id: 1, may }, now + 60_000)).code, "TOO_EARLY");
+  assert.equal((await releaseStuck(q, o, id, { id: 1, may: () => false }, now + STALE_EXECUTING_MS + 1)).code, "FORBIDDEN");
+  assert.deepEqual(await releaseStuck(q, o, id, { id: 1, may }, now + STALE_EXECUTING_MS + 1), { ok: true, code: "RELEASED" }, "still pending in the module: the action never ran");
+  assert.equal((await decide(q, { ...base, idempotencyKey: key(51) }, ok, now + STALE_EXECUTING_MS + 2)).outcome, "approved", "decidable again");
+  // Stuck again, but the module decided meanwhile: recorded as decided in the module, never re-run.
+  await d.query(`UPDATE approval_decisions SET outcome='failed' WHERE owner_id=$1 AND outcome='approved'`, [o]);
+  await d.query(`INSERT INTO approval_decisions(owner_id,source,item_id,decision,content_hash,actor_id,idempotency_key,outcome,code,reason,created_at) VALUES($1,'guest_orders',7,'approve',$2,5,'stuck-key-00000002','executing','','',$3)`, [o, it.hash, now]);
+  const id2 = Number((await d.query<{ id: number }>(`SELECT id FROM approval_decisions WHERE idempotency_key='stuck-key-00000002'`)).rows[0].id);
+  assert.deepEqual(await releaseStuck(q, o, id2, { id: 1, may }, now + STALE_EXECUTING_MS + 1), { ok: true, code: "RELEASED_DECIDED_IN_MODULE" });
+  assert.equal((await releaseStuck(q, o, id2, { id: 1, may }, now + STALE_EXECUTING_MS + 1)).code, "NOT_STUCK");
+  const route = readFileSync("app/api/pms/approvals/route.ts", "utf8");
+  assert.match(route, /u\.role !== "owner" && u\.role !== "admin"/);
+  assert.match(readFileSync("lib/partners.ts", "utf8"), /status IN \('pending',\$7\)[\s\S]*onlyPending \? "pending" : "approved"/);
 });

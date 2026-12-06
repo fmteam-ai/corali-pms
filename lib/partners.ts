@@ -129,9 +129,11 @@ export async function listOffers(ownerId: string, partnerId?: number): Promise<O
 }
 
 /** The hotel approves (guests see it) or rejects (with a reason the business sees). */
-export async function decideOffer(ownerId: string, id: number, approve: boolean, reason: string, userId: number): Promise<void> {
-  const r = await db().query(`UPDATE partner_offers SET status=$3,reject_reason=$4,decided_by=$5,decided_at=$6 WHERE owner_id=$1 AND id=$2 AND status IN ('pending','approved') RETURNING partner_id,title_el,title_en`, [ownerId, id, approve ? "approved" : "rejected", approve ? "" : reason.slice(0, 300), userId, Date.now()]);
-  if (!r.rowCount) throw Error("NOT_FOUND");
+// `onlyPending` (the Approval Center): decide a still-pending offer only — never reverse or repeat a decision made
+// meanwhile on the partners page (review §8-3). The partners page itself may still revoke an approved offer.
+export async function decideOffer(ownerId: string, id: number, approve: boolean, reason: string, userId: number, onlyPending = false): Promise<void> {
+  const r = await db().query(`UPDATE partner_offers SET status=$3,reject_reason=$4,decided_by=$5,decided_at=$6 WHERE owner_id=$1 AND id=$2 AND status IN ('pending',$7) RETURNING partner_id,title_el,title_en`, [ownerId, id, approve ? "approved" : "rejected", approve ? "" : reason.slice(0, 300), userId, Date.now(), onlyPending ? "pending" : "approved"]);
+  if (!r.rowCount) throw Error(onlyPending ? "NOT_PENDING" : "NOT_FOUND");
   const o = r.rows[0];
   partnerPushAfter(ownerId, Number(o.partner_id), { title: approve ? "✅ Η προσφορά εγκρίθηκε" : "❌ Η προσφορά απορρίφθηκε", body: `${o.title_el || o.title_en}${!approve && reason ? ` — ${reason}` : ""}`, url: "/partner?tab=offers" });
 }

@@ -16,6 +16,17 @@ const CODES: Record<string, [string, string]> = {
   REASON_REQUIRED: ["Γράψτε λόγο απόρριψης.", "Write a reason for rejecting."],
 };
 
+/** Release a decision stuck in «executing» (owner/admin; the server checks the module before releasing). */
+export function ReleaseButton({ id, el }: { id: number; el: boolean }) {
+  const [msg, setMsg] = useState("");
+  async function release() {
+    const r = await fetch("/api/pms/approvals", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "release", decisionId: id }) });
+    const j = await r.json().catch(() => ({}));
+    setMsg(j.ok ? (j.code === "RELEASED" ? (el ? "Αποδεσμεύτηκε — μπορεί να αποφασιστεί ξανά" : "Released — can be decided again") : (el ? "Είχε ήδη αποφασιστεί στην ενότητα" : "Already decided in its module")) : `${el ? "Όχι" : "No"}: ${j.code || j.error || r.status}`);
+  }
+  return msg ? <span>{msg}</span> : <button type="button" onClick={release}>{el ? "Αποδέσμευση" : "Release"}</button>;
+}
+
 const newKey = () => (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9_-]/g, "").padEnd(16, "0");
 
 export function DecideList({ items, viewedAt, el }: { items: Item[]; viewedAt: number; el: boolean }) {
