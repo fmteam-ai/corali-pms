@@ -72,6 +72,8 @@ the installer's transaction-safe migration runner (RT-02): the whole migration c
 - **Live confirmation** is the pms-test install itself (same server, PostgreSQL 10.23) and the upgrade rehearsal the
   installer runs first on a private copy. This container has no PostgreSQL 10, so «PG 10 PASS» is recorded only after
   that install — not from this build.
+- **Recorded 6/12/2026 11:43 UTC:** installed on pms-test (PostgreSQL 10.23) with this exact package — rehearsal,
+  migrations and post-install checks «ΟΛΑ ΕΝΤΑΞΕΙ»; production stayed v206. PG 10.23 migration: **PASS**.
 
 ## 4. Regression results (this build)
 
