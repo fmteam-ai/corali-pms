@@ -13,7 +13,7 @@ Prepared: 6 December 2026. Basis: public research in `12-PRICE-COMPARISON-PROVID
 
 ## What we are asking for
 
-A licensed, **API-only** feed of OTA prices for Hotel Corali (Agios Nikolaos, Crete; ~20 rooms, seasonal), consumed server-side by our own PMS and shown in our own booking widget next to our direct price. We do **not** want:
+A licensed, **API-only** feed of OTA prices for Hotel Corali (Paros, Cyclades; small seasonal hotel — room count stated in the covering email), consumed server-side by our own PMS and shown in our own booking widget next to our direct price. We do **not** want:
 
 - an external booking engine, or a mandatory hosted widget / JavaScript tag on our site;
 - guest tracking, retargeting pixels, or any personal data of our visitors sent to the provider;
@@ -39,7 +39,7 @@ If an API-only arrangement is not possible, please say so explicitly; that is a 
 | A3 | What usage rights do you grant us: display only in our widget? storage? for how long? any attribution or logo requirement? |
 | A4 | Has any OTA objected to, restricted, or taken action against your price-comparison product in the EU in the last 5 years? |
 | A5 | Comparability: does each returned price match **the same** dates, number of adults/children, room type, board, cancellation policy, taxes/fees included, currency, and point of sale (country / logged-out / non-member)? Which of these are matched, which approximated, which not handled? |
-| A6 | Data age: is each price fetched live per search, or served from cache? Maximum age of a price you return? Do you return a timestamp per price? |
+| A6 | Data age: is each price fetched live per search, or served from cache? Maximum age of a price you return? Do you return a timestamp per price? (Our rule: we show a price only if it is at most 60 minutes old, target 15 minutes.) |
 | A7 | Accuracy: measured accuracy rate, how measured, and do you provide evidence per disputed price (e.g. screenshot / capture log)? |
 | A8 | What do you return when a price is unavailable, sold out, or not comparable — an explicit status, or nothing? (We must never show a stale or non-comparable price.) |
 | A9 | Member / mobile / genius-type discounted prices: are they included, excluded, or flagged? |
