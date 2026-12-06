@@ -5,6 +5,11 @@ import { publicProvider } from "@/lib/provider-public";
 export { publicProvider, validateProviderFields } from "@/lib/provider-public";
 import { documentKey, env } from "@/lib/env";
 import { decryptField, encryptField } from "@/lib/security/encryption";
+import { stripeKeyAllowed, testEnvironmentAt } from "../scripts/stripe-mode-core.mjs";
+
+const q = (sql: string, params: unknown[]) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>;
+/** In a Corali TEST environment only Stripe test keys are used (a live key there = Stripe not configured). */
+export const testEnvironment = (ownerId: string) => testEnvironmentAt(q, ownerId);
 
 export type ProviderRecord = { provider_key: ProviderKey; active: number; status: string; settings_json: string; secrets_encrypted: string; last_test_at: number | null; last_test_result: string | null };
 
@@ -25,6 +30,11 @@ export async function providerCredentials(ownerId: string, providerKey: Provider
 }
 
 export async function stripeCredentials(ownerId: string) {
+  const found = await stripeCredentialsUnchecked(ownerId);
+  if (found && !stripeKeyAllowed(found.secretKey, await testEnvironment(ownerId))) return null;
+  return found;
+}
+async function stripeCredentialsUnchecked(ownerId: string) {
   const configured = await providerCredentials(ownerId,"stripe");
   if (configured) return configured.active ? { secretKey: configured.secrets.secretKey, webhookSecret: configured.secrets.webhookSecret, options: stripeOptions(configured.settings) } : null;
   const legacy = env();

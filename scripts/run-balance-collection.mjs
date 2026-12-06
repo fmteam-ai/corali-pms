@@ -4,6 +4,7 @@
 // When the charge fails (declined, authentication needed, no saved card) the guest is emailed a payment link valid for
 // 48 hours and reception is alerted; a booking still unpaid after the deadline is cancelled automatically.
 // Run it hourly so the 48-hour deadline is applied on time, e.g. `5 * * * *`.
+import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import process from "node:process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import nodemailer from "nodemailer";
@@ -118,8 +119,9 @@ async function cancelExpired() {
 
 async function stripeKey() {
   const r = await pool.query(`SELECT active,secrets_encrypted FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe'`, [owner]);
-  if (r.rowCount) return Number(r.rows[0].active) ? JSON.parse(unseal(r.rows[0].secrets_encrypted)).secretKey : null;
-  return process.env.STRIPE_SECRET_KEY || null;
+  const key = r.rowCount ? (Number(r.rows[0].active) ? JSON.parse(unseal(r.rows[0].secrets_encrypted)).secretKey : null) : process.env.STRIPE_SECRET_KEY || null;
+  // a TEST environment never charges with a live key
+  return key && stripeKeyAllowed(key, await testEnvironmentAt((s, p) => pool.query(s, p), owner)) ? key : null;
 }
 async function notify(titleEl, titleEn, bookingId) {
   await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, titleEl, titleEn, `/pms/reservations/${bookingId}`, Date.now()]);

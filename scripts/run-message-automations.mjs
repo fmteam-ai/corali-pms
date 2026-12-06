@@ -1,5 +1,6 @@
 import process from "node:process";
 import { dbGatewayFetch } from "./ai-gateway-core.mjs";
+import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import {randomBytes,createHash,createDecipheriv,createCipheriv} from "node:crypto";
 import pg from "pg";
 import nodemailer from "nodemailer";
@@ -96,7 +97,7 @@ async function emailAlert(row){await assertCurrentLease(pool,owner);await email(
 // payments once a day at 04:12 Athens time (Stripe itself and the folio, last 3 days).
 async function runReconciliations(){const t=athens(),out={};const ota=await otaReconcile({pool,owner});if(ota.active&&ota.mismatches.length){await queueOtaResync({pool,owner,mismatches:ota.mismatches});await saveReconciliation(pool,owner,"ota",{issues:ota.mismatches.map(m=>({kind:"ota_mismatch",level:"warn",reference:m.roomType,amountCents:0,detail:`${m.roomType} ${m.from}${m.to!==m.from?` → ${m.to}`:""}: PMS ${m.pms}, ${m.ota===null?"δεν είχε σταλεί ποτέ":`OTA ${m.ota}`} — στάλθηκε αυτόματα`})),totals:{checked:ota.checked}});out.ota=ota.mismatches.length}
  if(t.hour===4&&t.minute===12||process.env.RECONCILE_NOW==="1"){const toMs=Date.now(),fromMs=toMs-3*86400000;const f=await reconcile({pool,owner,fromMs,toMs});await saveReconciliation(pool,owner,"folio",{fromMs,toMs,issues:f.issues.map(i=>({...i,level:"fail"})),totals:f.totals});out.folio=f.issues.length;
-  const c=await credentials("stripe").catch(()=>null),key=c?(!c.disabled?c.secrets?.secretKey:null):process.env.STRIPE_SECRET_KEY;if(key){try{const sr=await stripeReconcile({pool,owner,secretKey:String(key),fromMs,toMs});await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,issues:sr.issues,totals:sr.totals});out.stripe=sr.issues.length}catch(e){await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,error:e instanceof Error?e.message:String(e)});throw e}}}
+  const c=await credentials("stripe").catch(()=>null),rawKey=c?(!c.disabled?c.secrets?.secretKey:null):process.env.STRIPE_SECRET_KEY,key=rawKey&&stripeKeyAllowed(rawKey,await testEnvironmentAt((s,p)=>pool.query(s,p),owner))?rawKey:null;if(key){try{const sr=await stripeReconcile({pool,owner,secretKey:String(key),fromMs,toMs});await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,issues:sr.issues,totals:sr.totals});out.stripe=sr.issues.length}catch(e){await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,error:e instanceof Error?e.message:String(e)});throw e}}}
  return out}
 try{
  // v173: room devices first — fast, and never held up by the e-mail / WhatsApp steps below.

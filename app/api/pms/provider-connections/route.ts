@@ -7,7 +7,8 @@ import { requireApiUser } from "@/lib/auth";
 import { db, withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { providerFields, providerKeySchema } from "@/lib/provider-fields";
-import { listProviders, providerCredentials, sealProviderSecrets, unsealProviderSecrets, validateProviderFields } from "@/lib/provider-connections";
+import { listProviders, providerCredentials, sealProviderSecrets, testEnvironment, unsealProviderSecrets, validateProviderFields } from "@/lib/provider-connections";
+import { stripeKeyAllowed } from "../../../../scripts/stripe-mode-core.mjs";
 import { testVivaCredentials, testWhatsAppCredentials } from "@/lib/provider-tests";
 import { omadaCheck, privateController } from "../../../../scripts/omada-core.mjs";
 import { openImap } from "../../../../scripts/imap-core.mjs";
@@ -64,6 +65,7 @@ async function handlePUT(request:Request) {
         // v204: the integration lifecycle's table is the authority for the providers it covers (one source).
         ...REQUIRED_CREDENTIALS,
       };
+      if (input.providerKey==="stripe" && secrets.secretKey && !stripeKeyAllowed(secrets.secretKey, await testEnvironment(user.ownerId))) throw new Error("LIVE_KEY_IN_TEST_ENVIRONMENT");
       const needed=required[input.providerKey] ?? {secrets:[],settings:[]};
       if (input.active && (needed.secrets.some(key => !secrets[key])||needed.settings.some(key => !input.settings[key]))) throw new Error("CREDENTIALS_REQUIRED");
       const now=Date.now();
@@ -75,7 +77,7 @@ async function handlePUT(request:Request) {
     });
     return Response.json({ok:true});
   } catch(error) {
-    const code=error instanceof z.ZodError||error instanceof Error&&error.message==="INVALID_FIELDS"?"INVALID_INPUT":error instanceof Error&&error.message==="CREDENTIALS_REQUIRED"?"CREDENTIALS_REQUIRED":"SAVE_FAILED";
+    const code=error instanceof z.ZodError||error instanceof Error&&error.message==="INVALID_FIELDS"?"INVALID_INPUT":error instanceof Error&&error.message==="CREDENTIALS_REQUIRED"?"CREDENTIALS_REQUIRED":error instanceof Error&&error.message==="LIVE_KEY_IN_TEST_ENVIRONMENT"?"LIVE_KEY_IN_TEST_ENVIRONMENT":"SAVE_FAILED";
     return Response.json({ok:false,error:code},{status:code==="SAVE_FAILED"?500:400});
   }
 }
@@ -94,6 +96,7 @@ async function handlePOST(request:Request) {
       if (providerKey==="stripe") {
         const key=connection.secrets.secretKey;
         if (!key) throw new Error("MISSING_KEY");
+        if (!stripeKeyAllowed(key, await testEnvironment(user.ownerId))) throw new Error("LIVE_KEY_IN_TEST_ENVIRONMENT");
         await new Stripe(key).balance.retrieve();
       } else if(providerKey==="smtp") {
         const {host,port,username,from}=connection.settings;
