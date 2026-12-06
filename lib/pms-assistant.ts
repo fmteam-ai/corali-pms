@@ -2,6 +2,7 @@
 // users allowed to see it); it cannot change anything. Claude when an Anthropic key is configured, otherwise the
 // built-in answers in lib/pms-assistant-core.
 import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { proposeActionsTool } from "@/lib/assistant-actions-core";
 import { proposeActions, type ProposedAction } from "@/lib/assistant-actions";
 import type { CurrentUser } from "@/lib/auth";
@@ -111,7 +112,7 @@ export async function staffAssistantReply(ownerId: string, financial: boolean, l
     return { reply: basic === builtInAnswer("", snapshot, lang) ? note : `${note}\n\n${basic}`, source: "builtin" as const };
   };
   try {
-    const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 120_000 });
+    const client = aiClient(ownerId, "pms_assistant", { apiKey, maxRetries: 1, timeout: 120_000 });
     const prices = pricing ? await pricingContext(ownerId, snapshot.today).catch((e) => { console.error("PMS assistant pricing data failed", e); return ""; }) : "";
     const params: Anthropic.Beta.MessageCreateParamsNonStreaming = {
       model: PMS_ASSISTANT_MODEL,

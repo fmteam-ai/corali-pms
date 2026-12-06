@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { ASSISTANT_MODEL } from "@/lib/guest-assistant";
 import { anthropicApiKey } from "@/lib/provider-connections";
 import { cleanTranslations, TRANSLATE_RULES, translationPrompt, translationTool, type TranslateLang } from "@/lib/translate-core";
@@ -9,7 +9,7 @@ export async function translateFields(ownerId: string, from: TranslateLang, to: 
   if (!apiKey) throw Error("NO_AI");
   const keys = Object.keys(fields);
   const tool = translationTool(keys, to);
-  const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 90_000 });
+  const client = aiClient(ownerId, "translate", { apiKey, maxRetries: 1, timeout: 90_000 });
   const response = await client.messages.create({
     model: ASSISTANT_MODEL,
     max_tokens: 16_000,

@@ -1,7 +1,7 @@
 // Voice / typed commands (Corali Staff): Claude turns the sentence into actions (built-in rules when there is no API
 // key or on error); each action is then matched with the room's open task / stay so the app can run it after the
 // person confirms. Nothing is changed here.
-import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { CurrentUser } from "@/lib/auth";
@@ -35,7 +35,7 @@ async function claudeParse(ownerId: string, text: string, rooms: string[]): Prom
   const key = await anthropicApiKey(ownerId);
   if (!key) return null;
   try {
-    const client = new Anthropic({ apiKey: key, timeout: 25_000, maxRetries: 1 });
+    const client = aiClient(ownerId, "staff_voice", { apiKey: key, timeout: 25_000, maxRetries: 1 });
     const response = await client.beta.messages.parse({
       model: ASSISTANT_MODEL,
       max_tokens: 2000,

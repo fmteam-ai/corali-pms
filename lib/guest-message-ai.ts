@@ -3,6 +3,7 @@
 // details. Anything about money, changes, cancellations, complaints or special requests is never answered
 // automatically: it is left for reception (the model's own classification and a keyword guard must both allow it).
 import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { bookingLanguage } from "@/lib/booking-i18n";
@@ -61,7 +62,7 @@ export async function draftGuestReply(ownerId: string, bookingId: number): Promi
   while (turns.length && turns.at(-1)!.role !== "user") turns.pop();
   if (!turns.length) return null;
   try {
-    const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
+    const client = aiClient(ownerId, "guest_message_draft", { apiKey, maxRetries: 1, timeout: 60_000 });
     const response = await client.beta.messages.parse({
       model: ASSISTANT_MODEL,
       max_tokens: 4096,

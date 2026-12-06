@@ -1,0 +1,18 @@
+export type Usage = { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
+export type Price = { input: number; output: number; cacheWrite: number; cacheRead: number };
+export type BudgetState = "no_cap" | "ok" | "warn" | "blocked";
+export type Attempt = { model: string; usage: Usage | null; httpStatus: number | null; status: "ok" | "error" | "unmetered" };
+type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+export declare const PRICES: Record<string, Price>;
+export declare const PRICES_AS_OF: string;
+export declare function tokensOf(u: Usage | null | undefined): { input: number; output: number; cacheWrite: number; cacheRead: number };
+export declare function costMicros(model: string, u: Usage | null | undefined): number | null;
+export declare function budgetState(spentMicros: number, capCents: number | null, warnPercent?: number): BudgetState;
+export declare const monthStart: (now: number) => number;
+export declare function gatewayFetch(base: FetchFn, hooks: { before: () => Promise<void>; after: (a: Attempt) => Promise<void> }): FetchFn;
+export declare function aiSpend(q: Q, ownerId: string, now?: number): Promise<{ spentMicros: number; capCents: number | null; warnPercent: number; state: BudgetState }>;
+export declare function dbGatewayFetch(q: Q, ownerId: string, feature: string, base?: FetchFn): FetchFn;
+export type AiFeatureUsage = { feature: string; attempts: number; blocked: number; unpriced: number; inputTokens: number; outputTokens: number; costMicros: number };
+export declare function aiUsageByFeature(q: Q, ownerId: string, now?: number): Promise<AiFeatureUsage[]>;
+export declare function setAiBudget(q: Q, ownerId: string, capCents: number | null, warnPercent: number, actorId: number | string | null, now?: number): Promise<void>;

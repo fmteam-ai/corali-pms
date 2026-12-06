@@ -2,6 +2,7 @@
 // availability and booking pace, last year's occupancy and the competitor rates from the rate shopper, and proposes a
 // nightly price with its reasoning. Nothing changes on its own: the manager applies the chosen lines as season prices.
 import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { typeNights } from "@/lib/commercial/rates";
@@ -74,7 +75,7 @@ export async function analysePricing(ownerId: string, options: PricingOptions = 
   const weeks = weeklyRows(startsOn, days, compByDate, count);
   if (!weeks.length) return { summary: "", recommendations: [], weeks, competitorNights, startsOn, endsOn, web: null };
   const types = [...new Set(weeks.map((w) => `${w.roomType} (${w.rooms} rooms, now ~€${w.rateEur})`))].join(", ");
-  const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 150_000 });
+  const client = aiClient(ownerId, "pricing_ai", { apiKey, maxRetries: 1, timeout: 150_000 });
   // Step 1 (optional): market research on the web. A failure here doesn't stop the analysis.
   let web: WebAnswer | null = null;
   if (options.webSearch) {

@@ -3,6 +3,7 @@
 // key, or if the AI is unavailable, it answers from the policy text (lib/assistant-faq). It has no tools: it cannot
 // book, change or cancel anything and points guests to the booking form or the "My booking" page instead.
 import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { amenityName } from "@/lib/amenity-icons";
 import { faqAnswer, type FaqText } from "@/lib/assistant-faq";
 import { bookingText, type BookingLanguage } from "@/lib/booking-i18n";
@@ -90,7 +91,7 @@ export async function assistantReply(ownerId: string, lang: BookingLanguage, tur
   const apiKey = await anthropicApiKey(ownerId);
   if (!apiKey) return faq();
   try {
-    const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 45_000 });
+    const client = aiClient(ownerId, "guest_assistant", { apiKey, maxRetries: 1, timeout: 45_000 });
     const response = await client.beta.messages.create({
       model: ASSISTANT_MODEL,
       max_tokens: 4096,

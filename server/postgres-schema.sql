@@ -3490,3 +3490,29 @@ CREATE INDEX IF NOT EXISTS idx_price_change_log ON price_change_log(owner_id,cre
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_by BIGINT;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_at BIGINT;
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS approved_hash TEXT;
+
+-- Commercial 2027 §7 — Unified AI Gateway and cost control (additive). Every Claude call made by the PMS goes through
+-- lib/ai-gateway.ts: one row per API attempt (feature, model, tokens, estimated cost in micro-USD from the published
+-- list price), and an optional monthly cap set by the owner. No cap row = no limit (calls are still recorded).
+CREATE TABLE IF NOT EXISTS ai_usage (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ feature TEXT NOT NULL,
+ model TEXT NOT NULL DEFAULT '',
+ input_tokens BIGINT NOT NULL DEFAULT 0,
+ output_tokens BIGINT NOT NULL DEFAULT 0,
+ cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+ cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+ cost_micros BIGINT,
+ status TEXT NOT NULL CHECK (status IN ('ok','error','blocked','unmetered')),
+ http_status INT,
+ created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_owner_time ON ai_usage(owner_id,created_at);
+CREATE TABLE IF NOT EXISTS ai_budget (
+ owner_id TEXT PRIMARY KEY,
+ monthly_cap_cents BIGINT CHECK (monthly_cap_cents IS NULL OR monthly_cap_cents BETWEEN 0 AND 10000000),
+ warn_percent INT NOT NULL DEFAULT 80 CHECK (warn_percent BETWEEN 1 AND 100),
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);

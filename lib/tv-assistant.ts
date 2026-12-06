@@ -2,6 +2,7 @@
 // hotel's facts, the stay, the hotel's services and the area (web search). It can propose one request to reception or
 // one order / appointment, stored as pending; it runs only when the guest presses Confirm on the screen.
 import Anthropic from "@anthropic-ai/sdk";
+import { aiClient } from "@/lib/ai-gateway";
 import { ASSISTANT_MODEL, guestPolicy, hotelCatalog } from "@/lib/guest-assistant";
 import { freeSlots, placeDeptOrder, portalData } from "@/lib/guest-portal";
 import { db } from "@/lib/db";
@@ -209,7 +210,7 @@ export async function askTvAssistant(token: string, question: string, langOverri
   await db().query(`UPDATE tv_assistant_actions SET status='declined',decided_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND status='pending'`, [sc.ownerId, sc.booking.id, Date.now()]);
   const history = trimHistory((await conversation(sc)).map((m) => ({ role: m.role, content: m.action ? `${m.content}\n[Proposed: ${m.action.summary} — ${m.action.status}]` : m.content })));
   const ctx = await context(sc);
-  const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
+  const client = aiClient(sc.ownerId, "tv_assistant", { apiKey, maxRetries: 1, timeout: 60_000 });
   const messages: Anthropic.Beta.BetaMessageParam[] = [...history.map((t) => ({ role: t.role, content: t.content })), { role: "user", content: q }];
   let text = "", actionId: number | null = null;
   try {
