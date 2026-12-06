@@ -16,7 +16,7 @@ import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
 import { applyOtaStayChange } from "./ota-modify-core.mjs";
-import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems } from "./channel-core.mjs";
+import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems, READBACK_HORIZON_DAYS, readbackWindows } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -301,15 +301,19 @@ try {
   }
 
   // 4) v190 read-back (hourly, and with CHANNEL_READBACK_NOW=1): the availability Channex itself holds for the next
-  //    60 days, compared with what the PMS sells now. Differences are queued again and shown in PMS → Αξιοπιστία.
+  //    READBACK_HORIZON_DAYS (400) days, read window by window, compared with what the PMS sells now. Differences are queued again and shown in PMS → Αξιοπιστία.
   //    This reads Channex's copy (what it distributes to the OTAs), not each OTA's own extranet.
   const readbackNow = readbackDue(new Date().getMinutes()) || process.env.CHANNEL_READBACK_NOW === "1";
   if (mappings.length && readbackNow) {
-    const rbFrom = today, rbTo = addDays(today, 60), ranAt = Date.now();
+    const rbFrom = today, rbTo = addDays(today, READBACK_HORIZON_DAYS), ranAt = Date.now();
     try {
-      const body = await api(host, key, `/availability?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${rbFrom}&filter[date][lte]=${rbTo}`);
-      const remote = parseRemoteAvailability(body, typeByExternal);
-      if (!remote) throw Error("Άγνωστη μορφή απάντησης του Channex — δεν συγκρίθηκε");
+      const remote = {};
+      for (const w of readbackWindows(rbFrom)) {
+        const body = await api(host, key, `/availability?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${w.from}&filter[date][lte]=${w.to}`);
+        const part = parseRemoteAvailability(body, typeByExternal);
+        if (!part) throw Error(`Άγνωστη μορφή απάντησης του Channex (${w.from} → ${w.to}) — δεν συγκρίθηκε`);
+        Object.assign(remote, part);
+      }
       const [current, open] = await Promise.all([availability(rbFrom, rbTo), pool.query(`SELECT date_from,date_to FROM channel_sync_outbox WHERE owner_id=$1 AND status IN ('pending','failed','processing')`, [owner]).then((r) => r.rows)]);
       const cmp = compareRemote(current, remote, open);
       // Which OTAs Channex distributes to (shown as CHANNEL_NOT_VERIFIED: their own acceptance is not read here).
@@ -334,12 +338,16 @@ try {
   if (plans.length && restrictionErrors.length) {
     await saveReconciliation(pool, owner, "ota_restrictions_readback", { ranAt: Date.now(), error: `Η αποστολή περιορισμών/τιμών απορρίφθηκε — δεν συγκρίθηκε: ${restrictionErrors.join(" · ").slice(0, 400)}` }).catch(() => {});
   } else if (plans.length && readbackNow) {
-    const rbFrom = today, rbTo = addDays(today, 60), ranAt = Date.now();
+    const rbFrom = today, rbTo = addDays(today, READBACK_HORIZON_DAYS), ranAt = Date.now();
     try {
       const fields = ["min_stay_arrival", "min_stay_through", "stop_sell", "closed_to_arrival", "closed_to_departure", ...(pushRates ? ["rate"] : [])];
-      const body = await api(host, key, `/restrictions?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${rbFrom}&filter[date][lte]=${rbTo}&filter[restrictions]=${fields.join(",")}`);
-      const remote = parseRemoteRestrictions(body);
-      if (!remote) throw Error("Άγνωστη μορφή απάντησης του Channex για περιορισμούς/τιμές — δεν συγκρίθηκε");
+      const remote = {};
+      for (const w of readbackWindows(rbFrom)) {
+        const body = await api(host, key, `/restrictions?filter[property_id]=${encodeURIComponent(propertyId)}&filter[date][gte]=${w.from}&filter[date][lte]=${w.to}&filter[restrictions]=${fields.join(",")}`);
+        const part = parseRemoteRestrictions(body);
+        if (!part) throw Error(`Άγνωστη μορφή απάντησης του Channex για περιορισμούς/τιμές (${w.from} → ${w.to}) — δεν συγκρίθηκε`);
+        Object.assign(remote, part);
+      }
       const stored = (await pool.query(`SELECT rate_plan_id,date,values_json FROM channel_restriction_state WHERE owner_id=$1 AND date>=$2 AND date<=$3 AND rate_plan_id=ANY($4::text[])`, [owner, rbFrom, rbTo, plans.map((m) => m.external_rate_plan_id)])).rows;
       // Review W0-2 #1: when everything stored was just (re)sent (drift / full sync / first run), nothing can be compared
       // yet — the previous proof is kept instead of being replaced by an empty «ok».

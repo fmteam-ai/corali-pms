@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { pushNotification } from "@/lib/pms-notifications";
 
@@ -54,14 +55,10 @@ export async function extendHoldForAsyncPayment(client: Queryable, ownerId: stri
  * Used before honouring a payment that arrives after its own hold has ended (no overbooking on late confirmation).
  */
 export async function roomsStillFree(client: Queryable, ownerId: string, source: { id: number; room_allocations: string; check_in: string; check_out: string }, now = Date.now()): Promise<boolean> {
+  // Directive §3: the shared definition (scripts/room-hold-core.mjs), incl. confirmed late check-outs.
   const roomIds = JSON.parse(source.room_allocations) as number[];
   for (const roomId of roomIds) {
-    const conflict = await client.query(
-      `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$4 AND check_out>$3
-       UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND id<>$5 AND status='payment_pending' AND recovery_due_at>$6 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> $7::jsonb LIMIT 1`,
-      [ownerId, roomId, source.check_in, source.check_out, source.id, now, JSON.stringify([roomId])],
-    );
-    if (conflict.rowCount) return false;
+    if ((await roomBooked(client, ownerId, roomId, source.check_in, source.check_out)) || (await roomHeld(client, ownerId, roomId, source.check_in, source.check_out, now, Number(source.id)))) return false;
   }
   return true;
 }

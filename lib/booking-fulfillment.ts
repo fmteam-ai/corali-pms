@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { assertRoomsFree, lockRooms } from "../scripts/room-hold-core.mjs";
 import { postOnlineFolio } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
 import { splitCents } from "@/lib/stripe-fulfillment";
@@ -29,19 +30,15 @@ export type ConfirmedPayment = {
  */
 export async function fulfillBookingSession(client: Queryable, ownerId: string, source: BookingSessionRow, payment: ConfirmedPayment): Promise<number> {
   const roomIds = JSON.parse(source.room_allocations) as number[];
-  for (const roomId of [...roomIds].sort((a, b) => a - b)) await client.query("SELECT pg_advisory_xact_lock($1)", [roomId]);
+  // Directive §3: the shared lock + definition (scripts/room-hold-core.mjs), incl. confirmed late check-outs.
+  await lockRooms(client, roomIds);
   const charges = splitCents(Number(source.total_cents), roomIds.length);
   const payments = splitCents(payment.amountCents, roomIds.length);
   let firstBooking: number | undefined;
   for (const [index, roomId] of roomIds.entries()) {
     // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
     // that is being paid for by someone else (no overbooking on late confirmation).
-    const conflict = await client.query(
-      `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$4 AND check_out>$3
-       UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND id<>$5 AND status='payment_pending' AND recovery_due_at>$6 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> $7::jsonb LIMIT 1`,
-      [ownerId, roomId, source.check_in, source.check_out, source.id, Date.now(), JSON.stringify([roomId])],
-    );
-    if (conflict.rowCount) throw new Error("ROOM_UNAVAILABLE");
+    await assertRoomsFree(client, ownerId, [roomId], String(source.check_in), String(source.check_out), { now: Date.now(), exceptSessionId: Number(source.id) });
     const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const b = await client.query(
       `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,rate_policy,cancellation_days,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days,refund_percent)

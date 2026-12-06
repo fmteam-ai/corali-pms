@@ -20,16 +20,25 @@ export async function roomBooked(client, ownerId, roomId, checkIn, checkOut, exc
   return Boolean(r.rowCount);
 }
 
-/** An unexpired online payment (booking session) holding the room for any of [checkIn, checkOut). */
-export async function roomHeld(client, ownerId, roomId, checkIn, checkOut, now) {
-  const r = await client.query(`SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$5 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> jsonb_build_array($2::bigint) LIMIT 1`, [ownerId, Number(roomId), checkIn, checkOut, now]);
+/** An unexpired online payment (booking session) holding the room for any of [checkIn, checkOut); `exceptSessionId` is the caller's own. */
+export async function roomHeld(client, ownerId, roomId, checkIn, checkOut, now, exceptSessionId = 0) {
+  const r = await client.query(`SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND id<>$6 AND status='payment_pending' AND recovery_due_at>$5 AND check_in<$4 AND check_out>$3 AND room_allocations::jsonb @> jsonb_build_array($2::bigint) LIMIT 1`, [ownerId, Number(roomId), checkIn, checkOut, now, Number(exceptSessionId) || 0]);
   return Boolean(r.rowCount);
+}
+
+/**
+ * Directive 2027 §3: every path that creates or changes a stay with a room (public checkout hold, payment fulfilment,
+ * PMS reservation create/edit, guest self-service date change, OTA import) uses this one definition. Locks the rooms
+ * (ascending id), then refuses if any is booked (incl. a confirmed late check-out) or held by another online payment.
+ */
+export async function assertRoomsFree(client, ownerId, roomIds, checkIn, checkOut, { now, exceptBookingId = 0, exceptSessionId = 0 }) {
+  await lockRooms(client, roomIds);
+  for (const id of roomIds) if ((await roomBooked(client, ownerId, id, checkIn, checkOut, exceptBookingId)) || (await roomHeld(client, ownerId, id, checkIn, checkOut, now, exceptSessionId))) throw new Error("ROOM_UNAVAILABLE");
 }
 
 /** Public checkout: lock the rooms, then refuse if any is booked or held. Call inside the transaction that inserts the hold. */
 export async function assertRoomsFreeForHold(client, ownerId, roomIds, checkIn, checkOut, now) {
-  await lockRooms(client, roomIds);
-  for (const id of roomIds) if ((await roomBooked(client, ownerId, id, checkIn, checkOut)) || (await roomHeld(client, ownerId, id, checkIn, checkOut, now))) throw new Error("ROOM_UNAVAILABLE");
+  await assertRoomsFree(client, ownerId, roomIds, checkIn, checkOut, { now });
 }
 
 /** OTA import: is this room free of stays (a held room is still usable — an OTA booking is never refused)? Locks it. */

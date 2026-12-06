@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import pg from "pg";
-import { assertRoomsFreeForHold, assignOtaRoom, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { assertRoomsFree, assertRoomsFreeForHold, assignOtaRoom, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { assertLateCheckoutFree } from "../lib/guest-orders-core.ts";
 
 const binDir = (() => {
@@ -138,10 +138,58 @@ test("W0: staff bookings and guest date changes see payment holds and confirmed 
     await tx(pool, (c) => hold(c, [7], "2027-06-20", "2027-06-22", now));
     assert.equal(await tx(pool, (c) => roomHeld(c, o, 7, "2027-06-21", "2027-06-23", now)), true);
     const staffRoute = readFileSync("app/api/pms/reservations/route.ts", "utf8"), guestChange = readFileSync("lib/guest-self-service.ts", "utf8"), checkout = readFileSync("app/api/public/checkout/route.ts", "utf8"), sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
-    assert.match(staffRoute, /roomBooked\(client, user\.ownerId, input\.roomId[\s\S]{0,120}roomHeld\(client/);
-    assert.match(guestChange, /roomBooked\(c, env\(\)\.PMS_OWNER_ID, quote\.roomId[\s\S]{0,140}roomHeld\(c/);
+    assert.match(staffRoute, /await assertRoomsFree\(client, user\.ownerId, \[input\.roomId\], input\.checkIn, input\.checkOut, \{ now \}\)/);
+    assert.match(guestChange, /await assertRoomsFree\(c, env\(\)\.PMS_OWNER_ID, \[quote\.roomId\], checkIn, checkOut, \{ now: Date\.now\(\), exceptBookingId: Number\(b\.id\) \}\)/);
     assert.match(checkout, /await assertRoomsFreeForHold\(client,c\.PMS_OWNER_ID,i\.roomIds,i\.checkIn,i\.checkOut,now\)/);
     assert.match(sync, /assignOtaRoom\(client, owner, roomType/);
     assert.match(readFileSync("lib/public-rate.ts", "utf8"), /b\.check_out=\$2 AND EXISTS\(SELECT 1 FROM guest_orders o[^)]*o\.kind='late_checkout' AND o\.status='confirmed'/);
+  });
+});
+
+// Directive 2027 §3: every create/change path uses the one definition (scripts/room-hold-core.mjs assertRoomsFree).
+test("§3 inventory: no booking path keeps its own conflict SQL", () => {
+  const paths: Record<string, RegExp> = {
+    "app/api/public/checkout/route.ts": /assertRoomsFreeForHold\(/,
+    "lib/booking-fulfillment.ts": /assertRoomsFree\(client, ownerId, \[roomId\][^\n]*exceptSessionId: Number\(source\.id\)/,
+    "app/api/pms/reservations/route.ts": /assertRoomsFree\(/,
+    "app/api/pms/reservations/[id]/route.ts": /assertRoomsFree\(client,user\.ownerId,\[Number\(next\.roomId\)\][^\n]*exceptBookingId:id/,
+    "lib/guest-self-service.ts": /assertRoomsFree\(/,
+    "lib/booking-session-lifecycle.ts": /roomHeld\(client, ownerId, roomId, source\.check_in, source\.check_out, now, Number\(source\.id\)\)/,
+    "scripts/run-channel-sync.mjs": /assignOtaRoom\(|otaRoomFree\(/,
+  };
+  const all = ["app", "lib", "scripts"].flatMap((d) => String(spawnSync("grep", ["-rlE", "UNION ALL SELECT 1 FROM booking_sessions", d], { encoding: "utf8" }).stdout).split("\n").filter(Boolean)).filter((f) => !/release-qa|verify-schema/.test(f));
+  assert.deepEqual(all, [], "inline «booked or held» SQL outside room-hold-core");
+  for (const [f, re] of Object.entries(paths)) {
+    const src = readFileSync(f, "utf8");
+    assert.match(src, re, f);
+    assert.doesNotMatch(src, /FROM bookings[^`]*check_in<\$\d+ AND check_out>\$\d+[^`]*UNION ALL SELECT 1 FROM booking_sessions/, `${f}: inline conflict SQL`);
+  }
+});
+
+test("§3 race 5: payment fulfilment (own hold excluded) racing staff moves into the same room → exactly one stay", { skip }, async () => {
+  await withCluster(async (pool) => {
+    await room(pool, 7, "107"); await room(pool, 8, "108");
+    const now = Date.now();
+    const sid = Number((await tx(pool, (c) => hold(c, [7], "2027-08-01", "2027-08-05", now).then(() => c.query(`SELECT max(id) id FROM booking_sessions`)))).rows[0].id);
+    const others = await Promise.all(Array.from({ length: 6 }, () => tx(pool, (c) => book(c, 8, "2027-08-02", "2027-08-03")).then((r) => Number(r.rows[0].id))));
+    await pool.query(`UPDATE bookings SET room_id=NULL WHERE id=ANY($1)`, [others]);
+    const fulfil = tx(pool, async (c) => { await assertRoomsFree(c, o, [7], "2027-08-01", "2027-08-05", { now, exceptSessionId: sid }); await book(c, 7, "2027-08-01", "2027-08-05"); });
+    const moves = others.map((id) => tx(pool, async (c) => { await assertRoomsFree(c, o, [7], "2027-08-02", "2027-08-03", { now, exceptBookingId: id }); await c.query(`UPDATE bookings SET room_id=7 WHERE id=$1`, [id]); }));
+    const r = await settle([fulfil, ...moves]);
+    assert.ok(r.every((x) => x.status === "fulfilled" || /ROOM_UNAVAILABLE/.test(String(x.reason))));
+    const n = (await pool.query(`SELECT count(*)::int n FROM bookings WHERE room_id=7`)).rows[0].n;
+    assert.equal(n, 1, "one stay in room 7");
+    // Another guest's live hold still blocks the fulfilment of a different session (late confirmation → no overbooking).
+    await tx(pool, (c) => hold(c, [8], "2027-09-01", "2027-09-03", now));
+    await assert.rejects(tx(pool, (c) => assertRoomsFree(c, o, [8], "2027-09-01", "2027-09-03", { now, exceptSessionId: sid })), /ROOM_UNAVAILABLE/);
+  });
+});
+
+test("§3: a stay 365 days ahead is locked and checked like any other", { skip }, async () => {
+  await withCluster(async (pool) => {
+    await room(pool, 7, "107");
+    const now = Date.now(), ci = new Date(now + 365 * 86_400_000).toISOString().slice(0, 10), co = new Date(now + 372 * 86_400_000).toISOString().slice(0, 10);
+    const r = await settle(Array.from({ length: 10 }, () => tx(pool, async (c) => { await assertRoomsFreeForHold(c, o, [7], ci, co, now); await hold(c, [7], ci, co, now); })));
+    assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
   });
 });

@@ -1,7 +1,7 @@
 // Guest self-service on the booking engine: sign in with booking number + email, change dates or cancel within the
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
-import { roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -64,9 +64,8 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const plan = entry?.plans.find((p) => p.key === b.rate_policy) ?? entry?.plans.find((p) => p.key === "flexible");
   if (!entry || !plan) return { ok: false, error: "UNAVAILABLE" };
   // Keep the same room when it is free for the new dates; otherwise another room of the same type.
-  const sameFree = !(await q.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND id<>$3 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$5 AND check_out>$4
-      UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$6 AND check_in<$5 AND check_out>$4 AND room_allocations::jsonb @> $7::jsonb LIMIT 1`,
-    [env().PMS_OWNER_ID, b.room_id, b.id, checkIn, checkOut, Date.now(), JSON.stringify([Number(b.room_id)])])).rowCount;
+  // Directive §3: the shared definition (read-only here; applyChange locks and checks again).
+  const sameFree = Boolean(b.room_id) && !(await roomBooked(q, env().PMS_OWNER_ID, Number(b.room_id), checkIn, checkOut, Number(b.id))) && !(await roomHeld(q, env().PMS_OWNER_ID, Number(b.room_id), checkIn, checkOut, Date.now()));
   const roomId = sameFree ? Number(b.room_id) : Number(entry.roomIds[0]);
   const chargesCents = avail.charges.reduce((sum, c) => sum + Number(c.total_cents), 0);
   const old = (await q.query(`SELECT COALESCE((SELECT sum(amount_cents) FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2),0)::bigint AS room,
@@ -88,9 +87,9 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const quote = await quoteChange(c, b, checkIn, checkOut, lang);
     if (!quote.ok) throw Error(quote.error);
     if (quote.newTotalCents !== expectedTotalCents) throw Error("PRICE_CHANGED");
-    await c.query("SELECT pg_advisory_xact_lock($1)", [quote.roomId]);
-    // Concurrent bookings (W0): also a guest paying online for this room right now, and confirmed late check-outs.
-    if ((await roomBooked(c, env().PMS_OWNER_ID, quote.roomId, checkIn, checkOut, Number(b.id))) || (await roomHeld(c, env().PMS_OWNER_ID, quote.roomId, checkIn, checkOut, Date.now()))) throw Error("UNAVAILABLE");
+    // Concurrent bookings (W0, directive §3): the shared lock + definition — also a guest paying online for this room
+    // right now, and confirmed late check-outs.
+    await assertRoomsFree(c, env().PMS_OWNER_ID, [quote.roomId], checkIn, checkOut, { now: Date.now(), exceptBookingId: Number(b.id) }).catch((e) => { throw e instanceof Error && e.message === "ROOM_UNAVAILABLE" ? Error("UNAVAILABLE") : e; });
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await ensureFolio(c, owner, b);
     const before = { ...b };

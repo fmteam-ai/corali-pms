@@ -14,8 +14,9 @@ export type ReadbackRun = { kind: string; ran_at: number | string; status: strin
 
 export const PROOF_KINDS = ["ota_readback", "ota_restrictions_readback"] as const;
 export const PROOF_MAX_AGE_MS = 2 * 60 * 60_000;
-/** The read-backs cover today … today+60 (scripts/run-channel-sync.mjs). */
-export const PROOF_HORIZON_DAYS = 60;
+/** The read-backs cover today … today+400 (READBACK_HORIZON_DAYS in scripts/channel-core.mjs; equal by test).
+ *  Directive 2027 §3: sales at least 365 days ahead are not limited by the proof window. */
+export const PROOF_HORIZON_DAYS = 400;
 
 export function bookingMode(value: unknown): BookingMode {
   const v = String(value ?? "").trim().toLowerCase();

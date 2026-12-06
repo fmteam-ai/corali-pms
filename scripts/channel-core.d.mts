@@ -26,3 +26,6 @@ export declare const MAX_REVISION_NIGHTS: number;
 export declare const MAX_REVISION_NIGHT_CENTS: number;
 export declare function revisionProblems(rev: ReturnType<typeof normalizeRevision>): string[];
 export declare function sameField(field: string, a: unknown, b: unknown): boolean;
+export const READBACK_HORIZON_DAYS: number;
+export const READBACK_WINDOW_DAYS: number;
+export function readbackWindows(from: string, horizon?: number, size?: number): { from: string; to: string }[];

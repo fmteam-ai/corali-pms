@@ -262,6 +262,19 @@ export function channexWarnings(ack) {
 /** D-19: read-back every 15 minutes (minute 5, 20, 35, 50), not once an hour. */
 export const readbackDue = (minute) => minute % 15 === 5;
 
+// Directive 2027 §3: commercial sales at least 365 days ahead. Both read-backs (availability, restrictions/rates) cover
+// today … today+READBACK_HORIZON_DAYS, read in windows of READBACK_WINDOW_DAYS so no single API answer grows too large.
+// lib/booking-gate-core.ts PROOF_HORIZON_DAYS must equal this (tests/booking-horizon-365.test.ts).
+export const READBACK_HORIZON_DAYS = 400;
+export const READBACK_WINDOW_DAYS = 100;
+const plusDay = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+/** Consecutive, non-overlapping [from,to] windows (inclusive) covering from … from+horizon. */
+export function readbackWindows(from, horizon = READBACK_HORIZON_DAYS, size = READBACK_WINDOW_DAYS) {
+  const out = [];
+  for (let start = 0; start <= horizon; start += size) out.push({ from: plusDay(from, start), to: plusDay(from, Math.min(start + size - 1, horizon)) });
+  return out;
+}
+
 /** A stored restriction key (restrictionKey) back to its fields; 6 parts = with rate. */
 export function parseRestrictionKey(key) {
   const p = String(key ?? "").split("|");

@@ -39,10 +39,11 @@ test("T27 / red team H1, L4: only a real, recent, complete comparison is proof",
   assert.equal(auto([{ ...proof("ota_readback"), ran_at: now + 3_600_000 }, proof("ota_restrictions_readback")]).reason, "CHANNEL_PROOF_STALE");
 });
 
-test("T27 / red team M2: a stay ending after the 60-day read-back window is not proven", () => {
+test("T27 / red team M2: a stay ending after the 400-day read-back window is not proven (365+ days are)", () => {
   const open = auto(both());
-  assert.deepEqual(gateForStay(open, "2027-03-02", "2027-01-01"), open);
-  assert.deepEqual(gateForStay(open, "2027-03-03", "2027-01-01"), { open: false, reason: "BEYOND_PROOF_HORIZON" });
+  assert.deepEqual(gateForStay(open, "2028-01-02", "2027-01-01"), open, "365 days ahead");
+  assert.deepEqual(gateForStay(open, "2028-02-05", "2027-01-01"), open, "day 400");
+  assert.deepEqual(gateForStay(open, "2028-02-06", "2027-01-01"), { open: false, reason: "BEYOND_PROOF_HORIZON" });
   assert.deepEqual(gateForStay({ open: true, reason: "MODE_OPEN" }, "2028-01-01", "2027-01-01"), { open: true, reason: "MODE_OPEN" }, "owner-approved open mode is not limited");
 });
 

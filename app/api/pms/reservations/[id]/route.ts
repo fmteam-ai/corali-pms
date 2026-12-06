@@ -1,4 +1,5 @@
 import { audited } from "@/lib/audit";
+import { assertRoomsFree } from "../../../../../scripts/room-hold-core.mjs";
 import { reservationSnapshot } from "@/lib/audit-snapshots";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { can } from "@/lib/security/permissions";
@@ -83,9 +84,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       }
       if(input.action==="check_in"){next.status="checked_in";next.checkedInAt=now;} if(input.action==="check_out"){next.status="checked_out";next.checkedOutAt=now;} if(input.action==="cancel")next.status="cancelled"; if(input.action==="no_show")next.status="no_show"; if(input.action==="confirm")next.status="confirmed";
       if(next.roomId && !["cancelled","checked_out","no_show"].includes(next.status)){
-        const conflict=await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND id<>$3 AND status NOT IN ('cancelled','checked_out','no_show') AND check_in<$5 AND check_out>$4
-          UNION ALL SELECT 1 FROM booking_sessions WHERE owner_id=$1 AND status='payment_pending' AND recovery_due_at>$6 AND check_in<$5 AND check_out>$4 AND room_allocations::jsonb @> $7::jsonb LIMIT 1`,[user.ownerId,next.roomId,id,next.checkIn,next.checkOut,now,JSON.stringify([next.roomId])]);
-        if(conflict.rowCount) throw new Error("ROOM_UNAVAILABLE");
+        // Directive §3: the shared definition (incl. confirmed late check-outs); the room lock is already held.
+        await assertRoomsFree(client,user.ownerId,[Number(next.roomId)],String(next.checkIn),String(next.checkOut),{now,exceptBookingId:id});
       }
       const result=await client.query(`UPDATE bookings SET room_id=$1,check_in=$2,check_out=$3,status=$4,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version]);
       if(!result.rowCount) throw new Error("VERSION_CONFLICT");

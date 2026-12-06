@@ -1,5 +1,5 @@
 import { audited } from "@/lib/audit";
-import { roomBooked, roomHeld } from "../../../../scripts/room-hold-core.mjs";
+import { assertRoomsFree } from "../../../../scripts/room-hold-core.mjs";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
@@ -29,15 +29,12 @@ async function handlePOST(request: Request) {
     assertTrustedOrigin(request); const input = createSchema.parse(await request.json()); const now = Date.now();
     const booking = await withTransaction(async (client) => {
       if (input.roomId) {
-        // Use the same transaction lock as public checkout before checking availability.
-        await client.query("SELECT pg_advisory_xact_lock($1)", [input.roomId]);
+        // Directive §3: the shared lock + definition (scripts/room-hold-core.mjs), taken before reading the room.
+        await assertRoomsFree(client, user.ownerId, [input.roomId], input.checkIn, input.checkOut, { now });
         const room = await client.query("SELECT operational_status FROM rooms WHERE owner_id=$1 AND id=$2 AND active=1", [user.ownerId,input.roomId]);
         if (!room.rowCount) throw new Error("INVALID_ROOM");
         // Rooms out of order (major defect) cannot take new bookings.
         if (room.rows[0].operational_status === "out_of_order") throw new Error("ROOM_OUT_OF_ORDER");
-        // Concurrent bookings (W0): same conditions as checkout and the OTA import (incl. confirmed late check-outs).
-        const conflict = { rowCount: (await roomBooked(client, user.ownerId, input.roomId, input.checkIn, input.checkOut)) || (await roomHeld(client, user.ownerId, input.roomId, input.checkIn, input.checkOut, now)) ? 1 : 0 };
-        if (conflict.rowCount) throw new Error("ROOM_UNAVAILABLE");
       }
       const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
       const inserted = await client.query(`INSERT INTO bookings (owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in)
