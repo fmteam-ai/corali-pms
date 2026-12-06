@@ -3,6 +3,7 @@
 // key, or if the AI is unavailable, it answers from the policy text (lib/assistant-faq). It has no tools: it cannot
 // book, change or cancel anything and points guests to the booking form or the "My booking" page instead.
 import Anthropic from "@anthropic-ai/sdk";
+import { eurFactsFromTrustedText, extractClaims, groundClaims } from "@/lib/ai-grounding-core";
 import { aiClient } from "@/lib/ai-gateway";
 import { amenityName } from "@/lib/amenity-icons";
 import { faqAnswer, type FaqText } from "@/lib/assistant-faq";
@@ -106,7 +107,17 @@ export async function assistantReply(ownerId: string, lang: BookingLanguage, tur
     });
     if (response.stop_reason === "refusal") return faq();
     const text = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
-    return text ? { reply: text, source: "ai" } : faq();
+    if (!text) return faq();
+    // M-AICALL: every € amount in the reply must be one the server computed (or the hotel's own catalogue/policy states),
+    // or that total ÷ nights. Otherwise the guest gets the built-in answer, never an invented price.
+    const nights = Number(/\((\d+) nights\)/.exec(searchContext)?.[1] ?? 0) || null;
+    const facts = eurFactsFromTrustedText(`${searchContext}\n${await assistantSystem(ownerId, lang)}`, nights);
+    const check = groundClaims(extractClaims(text).filter((c) => c.unit === "EUR"), facts);
+    if (!check.ok) {
+      console.error(`Assistant: ungrounded amount(s) ${check.findings.filter((f) => f.reason !== "ok").map((f) => f.claim.text).join(", ").slice(0, 120)} — built-in answer used`);
+      return faq();
+    }
+    return { reply: text, source: "ai" };
   } catch (error) {
     if (error instanceof Anthropic.AuthenticationError) console.error("Assistant: invalid Anthropic API key");
     else if (error instanceof Anthropic.RateLimitError) console.error("Assistant: rate limited by the API");

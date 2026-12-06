@@ -3,6 +3,7 @@
 import { pushHotelMessageAfter } from "@/lib/guest-push";
 import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
+import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { assertLateCheckoutFree, extraQuantity, lateCheckoutCents, LATE_CHECKOUT_UNTIL, orderTexts, orderWindow, type OrderKind } from "@/lib/guest-orders-core";
@@ -132,10 +133,14 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
            AND NOT EXISTS (SELECT 1 FROM booking_sessions s WHERE s.owner_id=r.owner_id AND s.status='payment_pending' AND s.recovery_due_at>$6 AND s.check_in<$4 AND s.check_out>$3 AND s.room_allocations::jsonb @> jsonb_build_array(r.id))`;
       const args = [ownerId, o.room_type, b.check_in, b.check_out, b.id, Date.now()];
       let free: Record<string, unknown> | undefined;
+      // Review 6 Dec 2026: each candidate is re-checked with the shared «room free» rule (roomBooked / roomHeld), which
+      // also counts a confirmed late check-out on the arrival day. Locks are taken one by one in ascending id order.
       for (const cand of (await c.query(`${freeSql} ORDER BY r.id`, args)).rows) {
-        await c.query("SELECT pg_advisory_xact_lock($1)", [Number(cand.id)]);
-        free = (await c.query(`${freeSql} AND r.id=$7`, [...args, cand.id])).rows[0];
-        if (free) break;
+        await lockRooms(c, [Number(cand.id)]);
+        if (await roomBooked(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Number(b.id))) continue;
+        if (await roomHeld(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Date.now())) continue;
+        free = cand;
+        break;
       }
       if (!free) throw Error("NO_ROOM");
       await c.query(`UPDATE bookings SET room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id]);

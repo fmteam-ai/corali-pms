@@ -23,7 +23,9 @@ test("test-environment marker: absent table = production; marked owner only; err
   await d.exec(`CREATE TABLE corali_test_environment(owner_id TEXT PRIMARY KEY); INSERT INTO corali_test_environment VALUES('hotel-corali-test')`);
   assert.equal(await testEnvironmentAt(q, "hotel-corali-test"), true);
   assert.equal(await testEnvironmentAt(q, "hotel-corali"), false);
-  assert.equal(await testEnvironmentAt(async () => { throw new Error("x"); }, "o"), false);
+  assert.equal(await testEnvironmentAt(async () => { throw new Error("x"); }, "o"), null, "a failed check is «unknown», not «production»");
+  assert.equal(stripeKeyAllowed("sk_live_x", null), false, "unknown environment: a live key is refused (fail safe)");
+  assert.equal(stripeKeyAllowed("sk_test_x", null), true);
 });
 
 test("wiring: every Stripe key read goes through the guard", () => {

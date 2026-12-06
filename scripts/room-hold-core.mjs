@@ -54,9 +54,12 @@ export async function otaRoomFree(client, ownerId, roomId, checkIn, checkOut, ex
  */
 export async function assignOtaRoom(client, ownerId, roomType, checkIn, checkOut, exceptBookingId, now, orderSql = "r.code") {
   const rooms = (await client.query(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND r.room_type=$2 AND r.active=1 AND r.operational_status<>'out_of_order' ORDER BY ${orderSql}`, [ownerId, roomType])).rows;
+  // Review 6 Dec 2026: lock every candidate first, in ascending id order like every other path (locking in readiness
+  // order could deadlock with a multi-room checkout), then choose in readiness order.
+  await lockRooms(client, rooms.map((r) => r.id));
   let heldFallback = null;
   for (const room of rooms) {
-    if (!(await otaRoomFree(client, ownerId, room.id, checkIn, checkOut, exceptBookingId))) continue;
+    if (await roomBooked(client, ownerId, room.id, checkIn, checkOut, exceptBookingId)) continue;
     if (!(await roomHeld(client, ownerId, room.id, checkIn, checkOut, now))) return Number(room.id);
     heldFallback ??= Number(room.id);
   }

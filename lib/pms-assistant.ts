@@ -1,6 +1,7 @@
 // Staff AI assistant on the PMS dashboard. Answers from a read-only snapshot of today's operations (money only for
 // users allowed to see it); it cannot change anything. Claude when an Anthropic key is configured, otherwise the
 // built-in answers in lib/pms-assistant-core.
+import { budgetBlocked } from "../scripts/ai-gateway-core.mjs";
 import Anthropic from "@anthropic-ai/sdk";
 import { aiClient } from "@/lib/ai-gateway";
 import { proposeActionsTool } from "@/lib/assistant-actions-core";
@@ -132,6 +133,7 @@ export async function staffAssistantReply(ownerId: string, financial: boolean, l
     } catch (error) {
       // Web search unavailable (not enabled, unsupported, …): answer without it and say why.
       const reason = apiErrorText(error);
+      if (budgetBlocked(error)) return failed(reason); // the cap: no second attempt without web search
       console.error("PMS assistant web search failed:", reason);
       if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.RateLimitError) throw error;
       if (user) {

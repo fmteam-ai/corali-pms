@@ -3516,3 +3516,65 @@ CREATE TABLE IF NOT EXISTS ai_budget (
  updated_by BIGINT,
  updated_at BIGINT NOT NULL
 );
+-- Directive 2027 §5 — AI Gateway v2 (additive, new tables only + 2 columns on the v207 ai_budget). Each attempt reserves
+-- its worst-case cost before it is sent (ai_reservations, under a per-owner advisory lock) and is settled after; a
+-- reservation with no known cost (stream, error, interrupted worker) keeps counting. Per-feature caps; 50/80/100 %
+-- alerts once per month; € shown with the owner's own rate; Anthropic's invoice per month for the estimate check.
+ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS eur_per_usd NUMERIC(8,4);
+ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS eur_rate_set_at BIGINT;
+CREATE TABLE IF NOT EXISTS ai_reservations (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ feature TEXT NOT NULL,
+ model TEXT NOT NULL DEFAULT '',
+ reserved_micros BIGINT NOT NULL,
+ counted_micros BIGINT,
+ created_at BIGINT NOT NULL,
+ settled_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_reservations_owner_time ON ai_reservations(owner_id,created_at);
+CREATE TABLE IF NOT EXISTS ai_feature_budget (
+ owner_id TEXT NOT NULL,
+ feature TEXT NOT NULL,
+ monthly_cap_cents BIGINT NOT NULL CHECK (monthly_cap_cents BETWEEN 0 AND 10000000),
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id,feature)
+);
+CREATE TABLE IF NOT EXISTS ai_budget_alerts (
+ owner_id TEXT NOT NULL,
+ month_start BIGINT NOT NULL,
+ threshold INT NOT NULL,
+ spent_micros BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id,month_start,threshold)
+);
+CREATE TABLE IF NOT EXISTS ai_invoices (
+ owner_id TEXT NOT NULL,
+ month_start BIGINT NOT NULL,
+ invoiced_cents BIGINT NOT NULL CHECK (invoiced_cents BETWEEN 0 AND 100000000),
+ entered_by BIGINT,
+ entered_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id,month_start)
+);
+-- Directive 2027 §4 — Unified Approval Center decisions (additive, new table only). One row per attempt (approved,
+-- rejected, refused, failed, already decided); at most one live decision per item (partial unique index, PostgreSQL
+-- 9.5+/10 compatible) and one result per idempotency key.
+CREATE TABLE IF NOT EXISTS approval_decisions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ source TEXT NOT NULL,
+ item_id BIGINT NOT NULL,
+ decision TEXT NOT NULL,
+ content_hash TEXT NOT NULL,
+ actor_id BIGINT,
+ idempotency_key TEXT NOT NULL,
+ outcome TEXT NOT NULL,
+ code TEXT NOT NULL DEFAULT '',
+ reason TEXT NOT NULL DEFAULT '',
+ created_at BIGINT NOT NULL,
+ finished_at BIGINT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_decisions_key ON approval_decisions(owner_id,idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_decisions_live ON approval_decisions(owner_id,source,item_id) WHERE outcome IN ('executing','approved','rejected');
+CREATE INDEX IF NOT EXISTS idx_approval_decisions_owner ON approval_decisions(owner_id,id);

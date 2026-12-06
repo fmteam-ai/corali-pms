@@ -1,5 +1,6 @@
 // Claude with web search (server tool) for staff features that need outside information, such as what similar
 // properties in Piso Livadi / Paros currently ask per night. Handles pause_turn and collects the sources it used.
+import { budgetBlocked } from "../scripts/ai-gateway-core.mjs";
 import Anthropic from "@anthropic-ai/sdk";
 
 export type WebSource = { title: string; url: string };
@@ -34,6 +35,8 @@ export async function withWebSearch(client: Anthropic, params: Omit<Anthropic.Be
 
 /** A short, staff-readable reason from an Anthropic API error (status + the API's own message; no secrets). */
 export function apiErrorText(error: unknown): string {
+  // Directive §5: a refusal by the AI Gateway is not a technical failure — say plainly that the monthly cap was reached.
+  if (budgetBlocked(error)) return /FEATURE/.test(String((error as Error)?.message)) ? "Το μηνιαίο όριο κόστους AI αυτής της λειτουργίας εξαντλήθηκε (PMS → Χρήση AI) · AI feature cap reached" : "Το μηνιαίο όριο κόστους AI εξαντλήθηκε (PMS → Χρήση AI) · monthly AI cap reached";
   if (error instanceof Anthropic.APIError) {
     const body = error.error as { error?: { message?: string } } | undefined;
     const message = body?.error?.message || error.message || "";

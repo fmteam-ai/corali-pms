@@ -36,7 +36,9 @@ const V207_RECONCILIATION_SHA256 = "8721f423a7bee8820e02c489b0c148fbe4a1530ddf41
 // index on the existing tables booking_sessions and campaigns. The changes to existing tables are listed key by key and
 // checked both ways (nothing more, nothing less); the new tables are matched by the structure of each shape key.
 // C0 + Commercial 2027 §7 (AI Gateway: ai_usage, ai_budget) — new tables only, nothing existing changes.
-const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "ai_usage"];
+// + Directive 2027 §4/§5 (AI Gateway v2 reservations/caps/alerts/invoices, Approval Center decisions) — new tables only;
+// the two ai_budget columns are on a C0 table that v206 never had.
+const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "ai_usage", "ai_reservations", "ai_feature_budget", "ai_budget_alerts", "ai_invoices", "approval_decisions"];
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents"],
   campaigns: ["approved_by", "approved_at", "approved_hash"],
@@ -225,9 +227,9 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const recon = head.slice(head.indexOf("-- v207: reconciliation"));
   assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");
   const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|campaigns) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE INDEX IF NOT EXISTS \\w+ ON (booking_sessions|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
+  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|campaigns) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
-  assert.equal(c0Statements.length, 17, "6 + 3 columns, 2 + 2 tables (C0 + §7 AI Gateway), 3 + 1 indexes");
+  assert.equal(c0Statements.length, 28, "6 + 3 + 2 columns, 2 + 2 + 5 tables (C0 + §7 AI Gateway + §4/§5), 3 + 1 + 4 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

@@ -84,7 +84,9 @@ export async function gatherAdvisorStats({ pool, owner, now = Date.now() }) {
 }
 
 /** Claude through the Messages API (plain fetch, so the cron needs no SDK): a JSON answer in ADVISOR_SCHEMA. */
-export async function askClaude(apiKey, stats, fetchImpl = fetch) {
+export async function askClaude(apiKey, stats, fetchImpl) {
+  // Directive §5: every Claude call goes through the AI Gateway — no default to the global fetch.
+  if (typeof fetchImpl !== "function") throw Error("AI_GATEWAY_REQUIRED");
   const r = await fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
@@ -111,7 +113,7 @@ async function insertSuggestion(pool, owner, runId, s, now) {
  * One run of the advisor. `apiKey` null = rules only. Returns { runId, added, ai, error }. Rule suggestions that are
  * already open (same rule and department, last 3 days) are not added again; open ones older than 7 days expire.
  */
-export async function runSalesAdvisor({ pool, owner, apiKey = null, now = Date.now(), actor = null, notify = true, fetchImpl = fetch }) {
+export async function runSalesAdvisor({ pool, owner, apiKey = null, now = Date.now(), actor = null, notify = true, fetchImpl = null }) {
   const stats = await gatherAdvisorStats({ pool, owner, now });
   const rules = ruleSuggestions(stats);
   let ai = null, error = "";

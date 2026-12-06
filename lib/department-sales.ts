@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import { addDays, daysBetween, playbookFor, normalizePosSale, parseSalesCsv, salesSummary, suggestionWindow, type PosSale, type SalesSummary } from "../scripts/department-sales-core.mjs";
 import { newPosKey, parsePosKey, posKeyHash, samePosHash } from "../scripts/pos-key-core.mjs";
 import { loadSales, runSalesAdvisor } from "../scripts/sales-advisor-worker.mjs";
+import { dbGatewayFetch, poolTx } from "../scripts/ai-gateway-core.mjs";
 import { db, withTransaction } from "@/lib/db";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { createAnnouncement } from "@/lib/guest-portal";
@@ -253,7 +254,8 @@ export async function advisorState(ownerId: string) {
 
 export async function runAdvisorNow(ownerId: string, userId: number, useAi: boolean) {
   const apiKey = useAi ? await anthropicApiKey(ownerId) : null;
-  return runSalesAdvisor({ pool: db(), owner: ownerId, apiKey, actor: userId, notify: false });
+  const pool = db();
+  return runSalesAdvisor({ pool, owner: ownerId, apiKey, actor: userId, notify: false, fetchImpl: dbGatewayFetch((sql: string, p: unknown[]) => pool.query(sql, p) as Promise<{ rows: Record<string, unknown>[] }>, ownerId, "sales_advisor", undefined, poolTx(pool)) });
 }
 
 export async function dismissSuggestion(ownerId: string, id: number, userId: number): Promise<void> {

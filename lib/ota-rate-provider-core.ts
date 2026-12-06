@@ -20,6 +20,8 @@ export type OtaQuote = {
   fetchedAt: number;                 // ms — when the provider obtained this price
   matched: { dates: boolean; party: boolean; roomType: boolean; board: boolean; cancellation: boolean; taxesIncluded: boolean };
   memberOnly?: boolean;              // member / app / genius-type price
+  /** The search this price answers, repeated by the provider (review 6 Dec: never trust «matched» alone). */
+  query: { checkIn: string; checkOut: string; adults: number; children: number; roomType: string };
 };
 
 export type ProviderInfo = {
@@ -46,7 +48,7 @@ export const OUR_MAX_AGE_MS = 60 * 60_000;
 export const TARGET_AGE_MS = 15 * 60_000;
 export const PROVIDER_TIMEOUT_MS = 2_000;
 
-export type Dropped = { ota: string; reason: "rights_not_approved" | "status" | "stale" | "future_timestamp" | "not_comparable" | "currency" | "member_only" | "invalid_amount" | "duplicate" };
+export type Dropped = { ota: string; reason: "rights_not_approved" | "status" | "stale" | "future_timestamp" | "not_comparable" | "currency" | "member_only" | "invalid_amount" | "duplicate" | "query_mismatch" | "no_ota" };
 export type Comparison = { shown: { ota: string; totalCents: number; fetchedAt: number }[]; dropped: Dropped[]; provider: string; error: string | null };
 
 /** Which quotes may be shown, and why each other quote is not. Pure. */
@@ -58,6 +60,9 @@ export function comparableQuotes(info: ProviderInfo, q: OtaQuery, quotes: OtaQuo
     const ota = String(x.ota ?? "").toLowerCase().slice(0, 40);
     const drop = (reason: Dropped["reason"]) => out.dropped.push({ ota, reason });
     if (!info.rightsApprovedAt) { drop("rights_not_approved"); continue; }
+    if (!/^[a-z0-9][a-z0-9.\- ]*$/.test(ota)) { drop("no_ota"); continue; }
+    const k = x.query;
+    if (!k || k.checkIn !== q.checkIn || k.checkOut !== q.checkOut || k.adults !== q.adults || k.children !== q.children || k.roomType !== q.roomType) { drop("query_mismatch"); continue; }
     if (seen.has(ota)) { drop("duplicate"); continue; }
     seen.add(ota);
     if (x.status !== "available") { drop("status"); continue; }
@@ -92,9 +97,13 @@ export async function compareWithOtas(provider: OtaRateProvider, q: OtaQuery, no
   }
 }
 
-/** Our direct price vs the cheapest comparable OTA price shown. null when nothing comparable is shown. */
-export function directAdvantage(directCents: number, c: Comparison): { cheapestOta: string; otaCents: number; savingCents: number } | null {
+/**
+ * Our direct price vs the cheapest comparable OTA price shown. null when nothing comparable is shown. savingCents < 0
+ * means an OTA is cheaper: the widget must never present that as a saving (`showSaving` is false).
+ */
+export function directAdvantage(directCents: number, c: Comparison): { cheapestOta: string; otaCents: number; savingCents: number; showSaving: boolean } | null {
   if (!c.shown.length) return null;
   const best = c.shown.reduce((a, b) => (b.totalCents < a.totalCents ? b : a));
-  return { cheapestOta: best.ota, otaCents: best.totalCents, savingCents: best.totalCents - directCents };
+  const savingCents = best.totalCents - directCents;
+  return { cheapestOta: best.ota, otaCents: best.totalCents, savingCents, showSaving: savingCents > 0 };
 }
