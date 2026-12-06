@@ -44,7 +44,7 @@ export default async function EconomicsPage({ searchParams }: { searchParams: Pr
   const b = baseline(base, ["2025", "2026"]);
   return (
     <section className="revenuePage">
-      <div className="pageTitle"><div><h1>{s.title}</h1><p>{s.sub} {s.vat}</p></div><Link className="secondaryLink" href="/pms/reports">{lang === "el" ? "Αναφορές" : "Reports"}</Link></div>
+      <div className="pageTitle"><div><h1>{s.title}</h1><p>{s.sub} {s.vat}</p></div><span><Link className="secondaryLink" href="/pms/reports/financial">{lang === "el" ? "Οικονομική εικόνα (7 μεγέθη)" : "Financial intelligence (7 measures)"}</Link> <Link className="secondaryLink" href="/pms/reports">{lang === "el" ? "Αναφορές" : "Reports"}</Link></span></div>
       <form className="inline">
         <label>{s.from} <input type="date" name="from" defaultValue={from} /></label> <label>{s.to} <input type="date" name="to" defaultValue={to} /></label> <button type="submit">{s.show}</button>
       </form>

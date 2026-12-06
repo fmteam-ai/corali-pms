@@ -3,6 +3,7 @@ import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { saveLegacyCommission } from "@/lib/economics-ledger-core";
 
 const input = z.object({ rows: z.array(z.object({ channel: z.string().trim().min(1).max(40).regex(/^[a-z0-9._-]+$/), commissionPercent: z.number().min(0).max(60), paymentFeePercent: z.number().min(0).max(20) })).max(30) });
 
@@ -12,14 +13,10 @@ async function handlePUT(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
+    // Directive 2027 §3: every change is also a dated version from today, so past results never move.
     await withTransaction(async (c) => {
-      for (const r of x.rows) {
-        await c.query(
-          `INSERT INTO channel_commissions(owner_id,channel,commission_percent,payment_fee_percent,updated_by,updated_at) VALUES($1,$2,$3,$4,$5,$6)
-           ON CONFLICT(owner_id,channel) DO UPDATE SET commission_percent=$3,payment_fee_percent=$4,updated_by=$5,updated_at=$6`,
-          [u.ownerId, r.channel, r.commissionPercent, r.paymentFeePercent, u.id, Date.now()],
-        );
-      }
+      const q = (sql: string, p: unknown[]) => c.query(sql, p) as Promise<{ rows: Record<string, unknown>[] }>;
+      for (const r of x.rows) await saveLegacyCommission(q, u.ownerId, r, u.id);
     });
     return Response.json({ ok: true });
   } catch (e) {

@@ -79,7 +79,9 @@ test("economics loader: real schema, folio signs, Stripe payments, configured ra
   await d.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,updated_at) VALUES($1,$2,'2026-08-01',10000,10000,1),($1,$2,'2026-08-02',12000,12000,1)`, [o, b]);
   const fe = (type: string, cat: string, cents: number) => d.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,actor_id,created_at) VALUES($1,$2,$3,$4,'x',$5,'t',1)`, [o, b, type, cat, cents]);
   await fe("charge", "extras", 2500); await fe("charge", "tax", 300); await fe("discount", "other", -500); await fe("adjustment", "other", 100);
-  await fe("payment", "other", -10000); await fe("refund", "other", 1000);
+  await fe("refund", "other", 1000);
+  // Review finding 8: the card fee base is the folio's Stripe lines (per room), not payment_transactions (first booking only).
+  await d.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other','x',-10000,'t',1,'stripe'),($1,$2,'payment','other','x',-4000,'t',1,'cash')`, [o, b]);
   await d.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','payment','succeeded',10000,1),($1,$2,'stripe','payment','failed',5000,1)`, [o, b]);
   await d.query(`INSERT INTO channel_commissions(owner_id,channel,commission_percent,payment_fee_percent,updated_at) VALUES($1,'booking.com',16,0,1)`, [o]);
   const before = (await d.query(`SELECT md5(string_agg(t::text,'')) h FROM (SELECT * FROM bookings UNION ALL SELECT * FROM bookings) t`)).rows;
@@ -88,7 +90,7 @@ test("economics loader: real schema, folio signs, Stripe payments, configured ra
   assert.equal(e.channel, "booking.com");
   assert.equal(e.roomRevenueCents, 22000, "D-01 nightly rates, not total_cents");
   assert.equal(e.extrasCents, 2500); assert.equal(e.passThroughCents, 300); assert.equal(e.discountsCents, 500); assert.equal(e.adjustmentsCents, 100);
-  assert.equal(e.cardPaidCents, 10000, "failed Stripe attempt not counted"); assert.equal(e.paidCents, 10000); assert.equal(e.refundedCents, 1000);
+  assert.equal(e.cardPaidCents, 10000, "Stripe folio lines only (no cash, no failed attempt)"); assert.equal(e.paidCents, 14000); assert.equal(e.refundedCents, 1000);
   assert.equal(e.commissionCents, 3520); assert.equal(e.commissionBasis, "configured");
   assert.equal(e.grossRevenueCents, 22000 + 2500 + 100 - 500);
   assert.deepEqual((await d.query(`SELECT md5(string_agg(t::text,'')) h FROM (SELECT * FROM bookings UNION ALL SELECT * FROM bookings) t`)).rows, before);

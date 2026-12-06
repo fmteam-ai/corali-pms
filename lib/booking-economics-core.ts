@@ -129,16 +129,19 @@ export function baseline(rows: BookingEconomics[], years: [string, string]) {
 }
 
 /**
- * Per booking, everything the engine needs in one query (read-only): D-01 room revenue, folio by kind, card payments
- * received (Stripe) and refunds. `$1` owner, `$2` from (check-in ≥), `$3` to (check-in <).
+ * Per booking, everything the engine needs in one query (read-only): D-01 room revenue (+ room-price lines posted to the
+ * folio: category accommodation and the online «Pricing adjustment»), folio by kind, card payments received (Stripe,
+ * from the folio lines — one Stripe payment for several rooms is split per room there, not put on the first booking)
+ * and refunds. `$1` owner, `$2` from (check-in ≥), `$3` to (check-in <).
  */
 export const ECONOMICS_SQL = `SELECT b.id,b.reference,COALESCE(NULLIF(lower(b.channel),''),'direct') AS channel,b.status,b.check_in,b.check_out,
-  COALESCE((SELECT sum(nr.amount_cents) FROM booking_nightly_rates nr WHERE nr.owner_id=b.owner_id AND nr.booking_id=b.id),b.total_cents)::bigint AS room_cents,
-  COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type NOT IN ('payment','refund','discount','adjustment') AND f.category NOT IN ('accommodation','tax','fee')),0)::bigint AS extras_cents,
+  (COALESCE((SELECT sum(nr.amount_cents) FROM booking_nightly_rates nr WHERE nr.owner_id=b.owner_id AND nr.booking_id=b.id),b.total_cents)
+   + COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type NOT IN ('payment','refund','discount','adjustment') AND (f.category='accommodation' OR (f.entry_type='charge' AND f.category='other' AND f.description LIKE '%Pricing adjustment%'))),0))::bigint AS room_cents,
+  COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type NOT IN ('payment','refund','discount','adjustment') AND f.category NOT IN ('accommodation','tax','fee') AND NOT (f.category='accommodation' OR (f.entry_type='charge' AND f.category='other' AND f.description LIKE '%Pricing adjustment%'))),0)::bigint AS extras_cents,
   COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type='adjustment'),0)::bigint AS adjustments_cents,
   COALESCE((SELECT sum(-f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type='discount'),0)::bigint AS discounts_cents,
   COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type NOT IN ('payment','refund','discount','adjustment') AND f.category IN ('tax','fee')),0)::bigint AS pass_cents,
-  COALESCE((SELECT sum(p.amount_cents) FROM payment_transactions p WHERE p.owner_id=b.owner_id AND p.booking_id=b.id AND p.provider='stripe' AND p.kind='payment' AND p.status='succeeded'),0)::bigint AS card_cents,
+  COALESCE((SELECT sum(-f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type='payment' AND f.payment_method='stripe'),0)::bigint AS card_cents,
   COALESCE((SELECT sum(-f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type='payment'),0)::bigint AS paid_cents,
   COALESCE((SELECT sum(f.amount_cents) FROM folio_entries f WHERE f.owner_id=b.owner_id AND f.booking_id=b.id AND f.entry_type='refund'),0)::bigint AS refunded_cents
  FROM bookings b WHERE b.owner_id=$1 AND b.check_in>=$2 AND b.check_in<$3 ORDER BY b.check_in,b.id`;

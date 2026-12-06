@@ -3578,3 +3578,53 @@ CREATE TABLE IF NOT EXISTS approval_decisions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_decisions_key ON approval_decisions(owner_id,idempotency_key);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_decisions_live ON approval_decisions(owner_id,source,item_id) WHERE outcome IN ('executing','approved','rejected');
 CREATE INDEX IF NOT EXISTS idx_approval_decisions_owner ON approval_decisions(owner_id,id);
+-- Directive 2027 §3 — Booking Economics: commission and direct-cost parameters as dated versions (a booking uses the
+-- version valid on its check-in / check-out date; a version never reaches into a locked month), the OTA's own monthly
+-- commission invoice (entered by the owner), and immutable monthly snapshots (insert-only; a re-lock is a new row).
+CREATE TABLE IF NOT EXISTS channel_commission_versions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ channel TEXT NOT NULL,
+ commission_percent NUMERIC(5,2) NOT NULL CHECK (commission_percent BETWEEN 0 AND 60),
+ payment_fee_percent NUMERIC(5,2) NOT NULL CHECK (payment_fee_percent BETWEEN 0 AND 20),
+ valid_from TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '',
+ set_by BIGINT,
+ set_at BIGINT NOT NULL,
+ UNIQUE (owner_id, channel, valid_from)
+);
+CREATE TABLE IF NOT EXISTS economics_cost_versions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('per_stay','per_night')),
+ amount_cents BIGINT NOT NULL CHECK (amount_cents >= 0),
+ valid_from TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '',
+ set_by BIGINT,
+ set_at BIGINT NOT NULL,
+ UNIQUE (owner_id, kind, valid_from)
+);
+CREATE TABLE IF NOT EXISTS ota_invoices (
+ owner_id TEXT NOT NULL,
+ channel TEXT NOT NULL,
+ month TEXT NOT NULL,
+ invoiced_cents BIGINT NOT NULL CHECK (invoiced_cents >= 0),
+ reference TEXT NOT NULL DEFAULT '',
+ set_by BIGINT,
+ set_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id, channel, month)
+);
+CREATE TABLE IF NOT EXISTS economics_snapshots (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ period TEXT NOT NULL,
+ engine_version TEXT NOT NULL,
+ params_json TEXT NOT NULL,
+ params_hash TEXT NOT NULL,
+ rows_json TEXT NOT NULL,
+ rows_hash TEXT NOT NULL,
+ totals_json TEXT NOT NULL,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_economics_snapshots_owner_period ON economics_snapshots(owner_id,period);
