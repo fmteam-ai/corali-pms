@@ -41,7 +41,9 @@ export const nullProvider: OtaRateProvider = {
   quotes: async () => [],
 };
 
-export const OUR_MAX_AGE_MS = 6 * 3_600_000;
+// Register V-3: an OTA price on the site is fresh (target ≤ 15′) and never older than 60′.
+export const OUR_MAX_AGE_MS = 60 * 60_000;
+export const TARGET_AGE_MS = 15 * 60_000;
 export const PROVIDER_TIMEOUT_MS = 2_000;
 
 export type Dropped = { ota: string; reason: "rights_not_approved" | "status" | "stale" | "future_timestamp" | "not_comparable" | "currency" | "member_only" | "invalid_amount" | "duplicate" };
