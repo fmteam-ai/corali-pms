@@ -2,7 +2,7 @@
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
 **SHA-256:** `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d`
-**Κώδικας:** commit `9317af4` (+ ασφάλεια: στο περιβάλλον δοκιμών μόνο δοκιμαστικά κλειδιά Stripe · Κύμα 0 + §3 κοινός κανόνας δέσμευσης / ορίζοντας 400 ημερών + §7 οικονομικά, κέντρο εγκρίσεων, AI Gateway + §6 adapter τιμών OTA με κενό πάροχο). **Τι έχει περάσει πριν (6/12/2026):** 846 tests (845 PASS, 0 FAIL, 1 skipped — TV, χρειάζεται Android JAR), εγκατάσταση, αυτόματο και χειροκίνητο rollback PASS, πρόβα αναβάθμισης 36/36, RELEASE HASH OK. Σχήμα βάσης: μόνο 2 **νέοι** πίνακες (`ai_usage`, `ai_budget`) — κανένας υπάρχων πίνακας δεν αλλάζει. Η Corali TV, τα κλιματιστικά και το myDATA δεν αλλάζουν.
+**Κώδικας:** commit `9da2a97` (Οδηγία 2027: διορθώσεις ανεξάρτητου ελέγχου, Ταυτότητα επισκεπτών, έλεγχος κλειδιών test, οικονομικά, κέντρο εγκρίσεων, AI Gateway — λίστα: `docs/commercial-2027/16-RELEASE-MANIFEST.md`). **Τι έχει περάσει πριν (6/12/2026):** 887 tests (886 PASS, 0 FAIL, 1 skipped — TV, χρειάζεται Android JAR), build, πρόβα αναβάθμισης 36/36, RELEASE HASH OK. Σχήμα βάσης: μόνο **νέοι** πίνακες και 2 νέες προαιρετικές στήλες στο `ai_budget` — κανένα υπάρχον δεδομένο δεν αλλάζει ή σβήνεται. Η Corali TV, τα κλιματιστικά και το myDATA δεν αλλάζουν.
 
 **Νέο στον βοηθό:** γράφει `PUBLIC_BOOKING_MODE=open` **μόνο** στα δύο `runtime.env` του `apps-test`, ώστε να ανοίξουν οι δοκιμαστικές κρατήσεις (T1–T8). Στην παραγωγή δεν γράφει τίποτα· στο τέλος ελέγχει ότι η παραγωγή **δεν** έχει αυτή τη ρύθμιση.
 
@@ -21,7 +21,7 @@
 **Βήμα 2.** Στο **WHM → Terminal**, επικολλήστε **αυτή τη μία εντολή** και πατήστε Enter:
 
 ```bash
-f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "65d68b3a24074d84e9da34484833551254ddf47af3829936563d316af8852124  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "e27f4ee506072d6d92b3113afd109e1771f68c2824934f59ab0161e92d2c6890  $f" | sha256sum -c - && bash "$f"
 ```
 
 Η εντολή ελέγχει πρώτα ότι ο βοηθός είναι ακριβώς αυτός που σας έστειλα (`OK`), και μετά τον τρέχει. Ο βοηθός κάνει μόνος του όλα όσα περιγράφονται παρακάτω (§0–§3):
