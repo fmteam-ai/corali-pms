@@ -109,11 +109,15 @@ export async function cancelCheckout(
 /** What the return page may show: state, the booking reference once confirmed, the stay dates. Nothing else. */
 export async function checkoutStatusForGuest(client: Queryable, ownerId: string, token: string, now = Date.now()) {
   const r = await client.query(
-    `SELECT s.status,s.recovery_due_at,s.check_in,s.check_out,b.reference FROM booking_sessions s LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=s.fulfilled_booking_id WHERE s.owner_id=$1 AND s.token=$2`,
+    `SELECT s.status,s.recovery_due_at,s.check_in,s.check_out,s.guests,s.children,s.rooms_count,s.guest_first_name,s.total_cents,s.payable_cents,b.reference FROM booking_sessions s LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=s.fulfilled_booking_id WHERE s.owner_id=$1 AND s.token=$2`,
     [ownerId, token],
   );
   const row = r.rows[0];
   if (!row) return { state: "unknown" as GuestCheckoutState };
   const state = guestCheckoutState(String(row.status), Number(row.recovery_due_at), now);
-  return { state, checkIn: String(row.check_in), checkOut: String(row.check_out), reference: state === "confirmed" && row.reference ? String(row.reference) : null };
+  const base = { state, checkIn: String(row.check_in), checkOut: String(row.check_out), adults: Number(row.guests), children: Number(row.children ?? 0), rooms: Number(row.rooms_count ?? 1) };
+  if (state !== "confirmed") return { ...base, reference: null };
+  // Thank-you page: only the guest's own confirmed stay (the token is the unguessable one from the return URL).
+  const total = Number(row.total_cents), paid = row.payable_cents === null || row.payable_cents === undefined ? total : Number(row.payable_cents);
+  return { ...base, reference: row.reference ? String(row.reference) : null, firstName: String(row.guest_first_name ?? "").slice(0, 60), totalCents: total, paidCents: paid, balanceCents: Math.max(0, total - paid) };
 }

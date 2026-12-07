@@ -72,6 +72,10 @@ test("successful payment creates exactly one booking; a duplicate webhook change
   const view = await t.lifecycle.checkoutStatusForGuest(t.pool, o, h.token);
   assert.equal(view.state, "confirmed");
   assert.equal(view.reference, b[0].reference);
+  // Thank-you page (/book/result): the guest's own stay, amounts once confirmed.
+  assert.equal(typeof view.paidCents, "number");
+  assert.equal(view.totalCents - view.paidCents, view.balanceCents);
+  assert.ok(view.adults >= 1 && view.rooms >= 1);
   assert.equal((await t.lifecycle.checkoutStatusForGuest(t.pool, o, "00000000-0000-4000-8000-999999999999")).state, "unknown");
 });
 
@@ -83,6 +87,12 @@ test("guest cancels: Stripe checkout is closed first, then the room is released 
   assert.equal(state, "cancelled");
   assert.deepEqual(expired, [`cs_test_${h.id}`]);
   assert.equal((await t.status(h.id)).status, "payment_cancelled");
+  // Result page «try again»: dates come back, but no name or amounts for a stay that was not booked.
+  const back = await t.lifecycle.checkoutStatusForGuest(t.pool, o, h.token) as Record<string, unknown>;
+  assert.equal(back.checkIn, IN);
+  assert.equal(back.checkOut, OUT);
+  assert.equal(back.reference, null);
+  assert.equal("firstName" in back || "paidCents" in back, false);
   assert.ok(t.availability.some((x) => x.endsWith("hold_payment_cancelled")), "OTA availability re-pushed");
   // The same room is free for a new attempt (D-08: no more 31-minute block on retry).
   const retry = await t.hold([1]);
@@ -206,6 +216,8 @@ test("guest-facing states and checkout limits", async () => {
   assert.match(route, /allowAttempt\(`checkout:ip:/);
   assert.match(route, /allowAttempt\(`checkout:email:/);
   assert.match(route, /payment=success&s=\$\{token\}/);
+  assert.match(route, /\/book\/result\?payment=success&s=\$\{token\}/);
+  assert.match(route, /\/book\/result\?payment=cancelled&s=\$\{token\}/);
   assert.match(route, /provider_session_id=\$1/);
   const hook = readFileSync("app/api/webhooks/stripe/route.ts", "utf8");
   assert.match(hook, /checkout\.session\.expired/);

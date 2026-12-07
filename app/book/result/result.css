@@ -1,0 +1,41 @@
+/* Booking result page (/book/result) — Hotel Corali colours: sea #103e49 / #1b5968, terracotta #b64b31, sand #faf9f6. */
+.brPage{min-height:100vh;background:radial-gradient(1200px 500px at 50% 110%,#f3ece1 0,#faf9f6 60%);color:#1d2b30;font-family:inherit;padding-bottom:40px}
+.brHero{position:relative;height:250px;display:flex;justify-content:center;align-items:flex-start;padding-top:42px;box-sizing:border-box;background:linear-gradient(135deg,#0e3843 0%,#1b5968 55%,#2a7484 100%);overflow:hidden}
+.brHero::before{content:"";position:absolute;inset:0;background:radial-gradient(420px 220px at 85% 10%,#ffd77a33,transparent 70%),radial-gradient(500px 260px at 10% 90%,#ffffff14,transparent 70%)}
+.brLogo{position:relative;z-index:1;display:inline-block;padding:12px 20px;background:#fff;border-radius:18px;box-shadow:0 10px 30px #0b2a3040}
+.brLogo img{display:block;width:min(230px,52vw);height:auto}
+.brWave{position:absolute;left:0;right:0;bottom:-1px;width:100%;height:70px;fill:#faf9f6}
+.brCard{position:relative;z-index:2;box-sizing:border-box;width:min(640px,calc(100% - 32px));margin:-110px auto 0;padding:44px 44px 36px;text-align:center;background:#fff;border:1px solid #ece4d8;border-radius:28px;box-shadow:0 24px 60px #173e4722;animation:brIn .45s ease-out both}
+.brCard h1{margin:18px 0 10px;font-size:clamp(28px,5vw,38px);line-height:1.15;color:#103e49;letter-spacing:-.01em}
+.brLead{margin:0 auto;max-width:480px;font-size:17px;line-height:1.6;color:#4a5b61}
+.brIcon{display:inline-grid;place-items:center;width:84px;height:84px;border-radius:50%;margin-top:-86px;border:6px solid #fff;box-shadow:0 10px 26px #173e4726}
+.br-ok{background:linear-gradient(135deg,#2e8b6e,#1f6f58);color:#fff;animation:brPop .5s .15s ease-out both}
+.br-info{background:#eef3f5;color:#1b5968}
+.br-alert{background:#fff3e8;color:#b64b31}
+.brWait{background:#eef3f5}
+.brSpinner{width:34px;height:34px;border-radius:50%;border:4px solid #c9dade;border-top-color:#1b5968;animation:brSpin .9s linear infinite}
+.brTicket{display:inline-flex;flex-direction:column;gap:4px;margin:26px auto 4px;padding:14px 28px;border:2px dashed #d8c7ae;border-radius:16px;background:#fdfaf4}
+.brTicket span{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8a7a62}
+.brTicket strong{font-size:clamp(20px,4.4vw,26px);letter-spacing:.04em;color:#103e49;font-variant-numeric:tabular-nums}
+.brDetails{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:22px 0 0;padding:0;text-align:left}
+.brDetails>div{display:block;padding:14px 16px;border-radius:14px;background:#f6f8f8;border:1px solid #e6ecee}
+.brDetails .brWide{grid-column:1/-1}
+.brDetails dt{display:block;padding:0;border:0;margin:0 0 4px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7d83}
+.brDetails dd{display:block;padding:0;border:0;text-align:left;margin:0;font-size:16px;font-weight:700;color:#1d2b30}
+.brDetails dd small{font-weight:600;color:#6b7d83}
+.brDetails .brPaid{color:#1f6f58}
+.brNote{margin:18px auto 0;max-width:460px;font-size:14px;line-height:1.5;color:#6b7d83}
+.brActions{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin-top:26px}
+.brBtn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:0 26px;border-radius:14px;font-weight:800;font-size:16px;text-decoration:none;transition:transform .15s ease,box-shadow .15s ease,background .15s ease}
+.brPrimary{background:#b64b31;color:#fff;box-shadow:0 8px 20px #b64b3140}
+.brPrimary:hover{background:#a04128;transform:translateY(-1px)}
+.brGhost{background:#fff;color:#103e49;border:2px solid #cbd9dd}
+.brGhost:hover{border-color:#1b5968}
+.brBtn:focus-visible{outline:3px solid #ffb703;outline-offset:2px}
+.brSeeYou{margin:28px 0 0;padding-top:20px;border-top:1px solid #efe7db;font-size:18px;font-weight:700;color:#b64b31}
+.brFoot{margin-top:28px;text-align:center;font-size:13px;letter-spacing:.04em;color:#8a979b}
+@keyframes brIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes brPop{0%{transform:scale(.6)}70%{transform:scale(1.08)}100%{transform:scale(1)}}
+@keyframes brSpin{to{transform:rotate(360deg)}}
+@media(max-width:560px){.brHero{height:210px;padding-top:30px}.brCard{margin-top:-90px;padding:36px 20px 28px;border-radius:22px}.brDetails{grid-template-columns:1fr}.brBtn{width:100%}.brLead{font-size:16px}}
+@media(prefers-reduced-motion:reduce){.brCard,.br-ok{animation:none}.brSpinner{animation-duration:2.4s}.brBtn{transition:none}}

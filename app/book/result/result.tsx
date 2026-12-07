@@ -1,0 +1,86 @@
+"use client";
+import Image from "next/image";
+import {bookingLocale,type BookingLanguage} from "@/lib/booking-i18n";
+import {paymentReturnText} from "@/lib/payment-return-i18n";
+import {paymentResultText} from "@/lib/payment-result-i18n";
+import {usePaymentReturn,type ReturnView} from "../payment-return";
+
+const WEBSITE="https://www.hotelcorali.gr";
+const DATE=/^\d{4}-\d{2}-\d{2}$/;
+
+const money=(cents:number|undefined,lang:BookingLanguage)=>typeof cents==="number"&&Number.isFinite(cents)?new Intl.NumberFormat(bookingLocale[lang],{style:"currency",currency:"EUR"}).format(cents/100):"";
+const day=(iso:string|undefined,lang:BookingLanguage)=>iso&&DATE.test(iso)?new Intl.DateTimeFormat(bookingLocale[lang],{weekday:"short",day:"numeric",month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(`${iso}T12:00:00Z`)):"";
+const nightsOf=(a?:string,b?:string)=>a&&b&&DATE.test(a)&&DATE.test(b)?Math.round((Date.parse(b)-Date.parse(a))/864e5):0;
+
+/** The same search again (dates, guests, rooms), so a failed payment is one click from a new try. */
+function retryHref(v:ReturnView){
+ const s=v.stay,q=new URLSearchParams({lang:v.lang});
+ if(s.checkIn&&s.checkOut&&DATE.test(s.checkIn)&&DATE.test(s.checkOut)){q.set("checkIn",s.checkIn);q.set("checkOut",s.checkOut)}
+ if(Number.isInteger(s.adults))q.set("adults",String(s.adults));
+ if(Number.isInteger(s.children))q.set("children",String(s.children));
+ if(Number.isInteger(s.rooms))q.set("rooms",String(s.rooms));
+ return `/book?${q}`;
+}
+
+function Icon({kind}:{kind:"ok"|"wait"|"info"|"alert"}){
+ if(kind==="wait")return <span className="brIcon brWait" aria-hidden="true"><span className="brSpinner"/></span>;
+ const path=kind==="ok"?"M7 13.5l3.5 3.5L18 9":kind==="info"?"M12 7.5v.01M12 11v6":"M12 7v6.5M12 17v.01";
+ return <span className={`brIcon br-${kind}`} aria-hidden="true"><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d={path}/></svg></span>;
+}
+
+export function PaymentResult(){
+ const view=usePaymentReturn();
+ const lang:BookingLanguage=view&&view!=="none"?view.lang:"en";
+ const t=paymentResultText[lang],m=paymentReturnText[lang];
+ let body:React.ReactNode;
+ if(view===null||(view!=="none"&&view.state==="processing"))body=<>
+  <Icon kind="wait"/><h1>{t.waitTitle}</h1><p className="brLead">{m.processing}</p>
+ </>;
+ else if(view==="none")body=<>
+  <Icon kind="info"/><h1>Hotel Corali</h1>
+  <div className="brActions"><a className="brBtn brPrimary" href="/book">{t.newSearch}</a><a className="brBtn brGhost" href={WEBSITE}>{t.website}</a></div>
+ </>;
+ else if(view.state==="confirmed"){
+  const s=view.stay,n=nightsOf(s.checkIn,s.checkOut),name=(s.firstName??"").trim();
+  const guests=[s.adults?`${s.adults} ${t.adults}`:"",s.children?`${s.children} ${t.children}`:""].filter(Boolean).join(" · ");
+  body=<>
+   <Icon kind="ok"/>
+   <h1>{name?t.thanksName.replace("{name}",name):t.thanksTitle}</h1>
+   <p className="brLead">{t.thanksBody}</p>
+   {view.reference?<div className="brTicket"><span>{t.bookingNo}</span><strong>{view.reference}</strong></div>:null}
+   <dl className="brDetails">
+    {s.checkIn&&s.checkOut?<div className="brWide"><dt>{t.stay}</dt><dd>{day(s.checkIn,lang)} → {day(s.checkOut,lang)}{n>0?<small> · {n} {t.nights}</small>:null}</dd></div>:null}
+    {guests?<div><dt>{t.guests}</dt><dd>{guests}</dd></div>:null}
+    {s.rooms?<div><dt>{t.rooms}</dt><dd>{s.rooms}</dd></div>:null}
+    {typeof s.paidCents==="number"?<div><dt>{t.paid}</dt><dd className="brPaid">{money(s.paidCents,lang)}</dd></div>:null}
+    {s.balanceCents?<div><dt>{t.balance}</dt><dd>{money(s.balanceCents,lang)}</dd></div>:typeof s.totalCents==="number"?<div><dt>{t.total}</dt><dd>{money(s.totalCents,lang)}</dd></div>:null}
+   </dl>
+   <p className="brNote">{t.emailNote}</p>
+   <div className="brActions">
+    <a className="brBtn brPrimary" href={`/manage-booking?lang=${lang}${view.reference?`&ref=${encodeURIComponent(view.reference)}`:""}`}>{t.manage}</a>
+    <a className="brBtn brGhost" href={WEBSITE}>{t.website}</a>
+   </div>
+   <p className="brSeeYou">☀️ {t.seeYou}</p>
+  </>;
+ }else if(view.state==="needs_attention")body=<>
+  <Icon kind="alert"/><h1>{t.attentionTitle}</h1><p className="brLead">{m.needs_attention}</p>
+  <div className="brActions"><a className="brBtn brGhost" href={WEBSITE}>{t.website}</a></div>
+ </>;
+ else body=<>
+  <Icon kind="info"/>
+  <h1>{view.state==="unknown"?"Hotel Corali":t.notDoneTitle}</h1>
+  <p className="brLead">{m[view.state]}</p>
+  <div className="brActions">
+   {view.state!=="unknown"?<a className="brBtn brPrimary" href={retryHref(view)}>{t.tryAgain}</a>:null}
+   <a className={`brBtn ${view.state==="unknown"?"brPrimary":"brGhost"}`} href={`/book?lang=${lang}`}>{t.newSearch}</a>
+  </div>
+ </>;
+ return <main className="brPage" lang={lang}>
+  <section className="brHero">
+   <a className="brLogo" href={WEBSITE}><Image src="/hotel-corali-logo.png" alt="Hotel Corali · Piso Livadi, Paros" width={602} height={151} priority/></a>
+   <svg className="brWave" viewBox="0 0 1440 90" preserveAspectRatio="none" aria-hidden="true"><path d="M0 50c180 35 360 40 540 18S900 5 1080 22s270 45 360 40v28H0z"/></svg>
+  </section>
+  <article className="brCard" role="status" aria-live="polite">{body}</article>
+  <footer className="brFoot">Hotel Corali · Piso Livadi · Paros · Greece</footer>
+ </main>;
+}

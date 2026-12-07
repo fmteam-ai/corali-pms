@@ -43,7 +43,7 @@ export async function POST(request:Request){
     const stripe=new Stripe(credentials.secretKey);
     const o=credentials.options,meta={...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,token};
     const product={name:`${o.companyName} · ${room.name} · ${i.checkIn}–${i.checkOut}`,...(o.imageUrl?{images:[o.imageUrl]}:{})};
-    const common={expires_at:Math.floor((now+31*60_000)/1000),success_url:`${c.BOOKING_ORIGIN}/book?payment=success&s=${token}&lang=${i.language}`,cancel_url:`${c.BOOKING_ORIGIN}/book?payment=cancelled&s=${token}&lang=${i.language}`,metadata:meta};
+    const common={expires_at:Math.floor((now+31*60_000)/1000),success_url:`${c.BOOKING_ORIGIN}/book/result?payment=success&s=${token}&lang=${i.language}`,cancel_url:`${c.BOOKING_ORIGIN}/book/result?payment=cancelled&s=${token}&lang=${i.language}`,metadata:meta};
     let session:Stripe.Checkout.Session;
     if(o.paymentType==="off_session"){
       // Card guarantee only: no charge now, the card is saved for charges from the PMS (and automatic balance collection).
