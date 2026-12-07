@@ -19,8 +19,8 @@
 | Ανεξάρτητη αναθεώρηση κώδικα | **Ολοκληρώθηκε** · 2 γύροι, 16 ευρήματα, όλα διορθωμένα (§4) | — |
 | Red Team | **Ολοκληρώθηκε** · 14 ευρήματα, 13 διορθωμένα, 1 αποδεκτό με τεκμηρίωση (§5) | — |
 | Ταυτόχρονες κρατήσεις | **PASS** σε πραγματική PostgreSQL (6 σενάρια, 3 επαναλήψεις) (§6) | Επανάληψη στο pms-test |
-| T1–T28 στο pms-test | **ΔΕΝ έτρεξε** | Εγκατάσταση του πακέτου στο pms-test από τον ιδιοκτήτη |
-| Stripe test mode | **ΔΕΝ έτρεξε** | Κλειδί Stripe **test** στο pms-test |
+| T1–T28 στο pms-test | **Σε εξέλιξη:** T1 PASS (7/12/2026)· τα υπόλοιπα δεν έτρεξαν ακόμη | Εγκατάσταση του πακέτου στο pms-test από τον ιδιοκτήτη |
+| Stripe test mode | **Ρυθμίστηκε** (Β2, 7/12/2026)· T1 PASS | Κλειδί Stripe **test** στο pms-test |
 | Channex staging | **BLOCKED** | Κλειδί staging στις ρυθμίσεις περιβάλλοντος |
 | Backup και αποδεδειγμένο rollback | **PASS σε τοπική πρόβα** (πακέτο `3b74719`: εγκατάσταση, αυτόματο και χειροκίνητο rollback, πρόβα αναβάθμισης 36/36 PASS)· καμία αλλαγή σχήματος | Επανάληψη στο pms-test |
 
@@ -32,7 +32,7 @@
 
 | # | Σενάριο | Αυτόματο | pms-test | Τεστ |
 |---|---|---|---|---|
-| T1 | Επιτυχής πληρωμή | PASS | NOT RUN | `booking-payment-lifecycle`, `stripe-fulfillment` |
+| T1 | Επιτυχής πληρωμή | PASS | **PASS** 7/12/2026 ([αποδείξεις](pms-test/T1/README.md)) | `booking-payment-lifecycle`, `stripe-fulfillment` |
 | T2 | Ακύρωση / «πίσω» | PASS | NOT RUN | `booking-payment-lifecycle` |
 | T3 | Αποτυχία κάρτας | PASS | NOT RUN | `booking-payment-lifecycle` |
 | T4 | Λήξη checkout | PASS | NOT RUN | `booking-payment-lifecycle` |
