@@ -7,9 +7,9 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` |
+| SHA-256 | `9c246d3f3baaefd1a974f4f14bdb0274dc0cf45865dd589ed9fde577a654bd7e` (commit d1ca4ac, 8/12/2026) |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
-| Previous test package | `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
+| Previous test packages | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` (commit 9da2a97, installed 6/12/2026) · `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
 | Install helper | `deploy/corali-v207-test-install.sh` (pins the SHA above; refuses any other file) |
 | Install guide | `docs/V207-TEST-ENV-INSTALL.md` + `15-PMS-TEST-CERTIFICATION-GUIDE.md` |
@@ -26,7 +26,10 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | 9317af4, ffca57e | Staging safety: a TEST environment accepts only Stripe test keys |
 | 609cee1 | AI Gateway v2 (reservation before sending, per-feature caps, 50/80/100 % alerts, €, invoice check), M-AICALL grounding, Approval Center decisions |
 | 751e490 | Booking Economics: seven measures, dated commission / cost versions, immutable snapshots, reconciliation, dashboard |
-| this release | Independent-review fixes (below); Guest Identity v1 (CRM §7 Γ+ 1); staging credential check; PG 10 static check; RFQ questions + 3 draft e-mails; certification guide; this manifest |
+| 19c74b5 | Payment result page `/book/result` (thank-you / not charged), 6 languages; Stripe success/cancel URLs point to it |
+| 3a94d7c | Channex: rate plan room type read from JSON:API `relationships`; lists up to 100; mapping selects show saved values |
+| d1ca4ac | «Environment» label names myDATA demo/live and Channex staging/production |
+| 9da2a97 (55608c4a) | Independent-review fixes (below); Guest Identity v1 (CRM §7 Γ+ 1); staging credential check; PG 10 static check; RFQ questions + 3 draft e-mails; certification guide; this manifest |
 
 ### Independent review of f9eb4ca..HEAD — findings and fixes
 
