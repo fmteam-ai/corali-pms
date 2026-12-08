@@ -77,10 +77,13 @@ the installer's transaction-safe migration runner (RT-02): the whole migration c
   that install — not from this build.
 - **Recorded 6/12/2026 11:43 UTC:** installed on pms-test (PostgreSQL 10.23) with this exact package — rehearsal,
   migrations and post-install checks «ΟΛΑ ΕΝΤΑΞΕΙ»; production stayed v206. PG 10.23 migration: **PASS**.
+- **Recorded 8/12/2026 10:53 UTC:** package `9c246d3f` installed on pms-test by the owner with the pinned helper — post-install
+  checks 9/9 OK, «ΟΛΑ ΕΝΤΑΞΕΙ — v207 στο test, η παραγωγή παραμένει v206»; production pms/booking stayed v206; no app process as
+  root; production has no `PUBLIC_BOOKING_MODE=open`. Log: `/root/corali-v207-test-install-20261208T105302Z.log` (on the server).
 
 ## 4. Regression results (this build)
 
-`node --experimental-strip-types --test tests/*.test.ts` — 887 tests: 886 pass, 0 fail, 1 skipped (Java↔Node TV identity interop: needs the Android build jar, run in the Android CI); the package script's own full run on the built tree + rehearsal acceptance 36 PASS / 0 FAIL; RELEASE HASH OK (archive = .sha256 = QA report).
+`node --experimental-strip-types --test tests/*.test.ts` — 888 tests: 887 pass, 0 fail, 1 skipped (Java↔Node TV identity interop: needs the Android build jar, run in the Android CI); the package script's own full run on the built tree + rehearsal acceptance 36 PASS / 0 FAIL; RELEASE HASH OK (archive = .sha256 = QA report).
 `npx tsc --noEmit` — 0 errors. `eslint` on every changed file — 0 problems. `next build` — PASS (inside the package
 script). `scripts/verify-package.sh` — PASS (file list, SHA, no secrets, no `corali-web-installer-*`).
 
