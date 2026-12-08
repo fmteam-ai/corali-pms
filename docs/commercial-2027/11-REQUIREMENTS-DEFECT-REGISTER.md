@@ -40,13 +40,13 @@
 
 ## 2. C0 · Σενάρια πιστοποίησης T1–T28
 
-Όλα απαιτούν pms-test (Δ1). VERIFIED μέχρι σήμερα: **T1** (7/12/2026). Τα υπόλοιπα εκκρεμούν. Αναλυτικά αποτελέσματα: [W0-VERIFICATION-REPORT §2](../qa/wave0/W0-VERIFICATION-REPORT.md#2-t1t28--αναλυτικά-αποτελέσματα).
+Όλα απαιτούν pms-test (Δ1). VERIFIED μέχρι σήμερα: **T1, T2, T3** (7–8/12/2026). Τα υπόλοιπα εκκρεμούν. Αναλυτικά αποτελέσματα: [W0-VERIFICATION-REPORT §2](../qa/wave0/W0-VERIFICATION-REPORT.md#2-t1t28--αναλυτικά-αποτελέσματα).
 
 | # | Σενάριο (σύντομα) | Κώδικας / τεστ που το καλύπτει | Αυτόματο | pms-test | Κατάσταση |
 |---|---|---|---|---|---|
 | T1 | Επιτυχής πληρωμή | `booking-payment-lifecycle`, `stripe-fulfillment` | PASS | **PASS** 7/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T1/README.md)) | **VERIFIED** (pms-test, Stripe test: CR-2026-E07DFE1D, folio υπόλοιπο 0, ίδιο `pi_`) |
-| T2 | Ακύρωση / «πίσω» | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
-| T3 | Αποτυχία κάρτας | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
+| T2 | Ακύρωση / «πίσω» | `booking-payment-lifecycle` | PASS | **PASS** 8/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T2/README.md)) | **VERIFIED** (pms-test: μήνυμα «not charged», καμία κράτηση) |
+| T3 | Αποτυχία κάρτας | `booking-payment-lifecycle` | PASS | **PASS** 8/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T3/README.md)) | **VERIFIED** (pms-test: Stripe decline, καμία κράτηση) |
 | T4 | Λήξη checkout | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
 | T5 | Αργό webhook, `paid_no_room` | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
 | T6 | Επίλυση `paid_no_room`, μία επιστροφή | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
