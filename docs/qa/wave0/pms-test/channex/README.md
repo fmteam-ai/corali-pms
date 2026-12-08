@@ -11,6 +11,8 @@
 | Νέος έλεγχος: όλα ✅ — «Η διαθεσιμότητα στο Channex ταιριάζει με το PMS για τις επόμενες 14 ημέρες», καμία κράτηση OTA σε αναμονή, «Τελευταία επιτυχής εκτέλεση πριν 1′»· ουρά 0 σε αναμονή · 14 εστάλησαν · 0 αποτυχίες | ✅ | `4-check-all-green-after-first-sync.png` |
 
 | Cron στο cPanel (8/12/2026): `* * * * *` `cd /home/corali/apps-test/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-channel-sync.mjs >/dev/null 2>&1` — μόνο **apps-test**· τα 6 cron της παραγωγής (`apps`, wp-cron) αμετάβλητα, η παραγωγή **δεν** έχει channel-sync | ✅ | `5-cpanel-cron-apps-test-channel-sync.png` |
+| Έλεγχος μετά το cron: όλα ✅, «Τελευταία επιτυχής εκτέλεση πριν 1′» (το cron τρέχει μόνο του) | ✅ | `6-check-cron-running.png` |
+| **Προϋποθέσεις ενεργοποίησης (500 ημέρες)**, 8/12/2026 3:10:08 μ.μ.: ✅ «Επαληθευμένη αντιστοίχιση τύπων δωματίων και rate plans με το Channex — 2 αντιστοιχίσεις τύπων / rate plans επαληθεύτηκαν» · ✅ «Αρχική πλήρης σύγκριση διαθεσιμότητας PMS ↔ Channex χωρίς διαφορές — ταιριάζει για τις επόμενες 500 ημέρες»· κατάσταση ακόμη TESTING, το κουμπί «Ενεργοποίηση» ενεργό | ✅ | `7-activation-prerequisites-500d-ok.png` |
 Επόμενα αρχικά (μόνο προς staging, δοκιμαστικό property — καμία πραγματική OTA): «Πλήρης συγχρονισμός» (μόνο βάζει στην ουρά) → μία χειροκίνητη εκτέλεση του cron ως χρήστης corali → νέος έλεγχος → cron κάθε λεπτό. «Ενεργοποίηση» **όχι** ακόμη.
 
 ## SHA-256
@@ -21,4 +23,6 @@ f47282bfea7899972dc351c9a9e0335920094f62f1a58bf10920492e66aeb576  2-connection-c
 619fbe06528663c8676e8da4963a530c1eb0e05ff5417ce6f726d1a9311d95d0  3-check-after-rateplan-fix-9c246d3f.png
 928772b1fbd0560f066941abe765cfd3c0ee927ecf37332acd387f939d2ae55c  4-check-all-green-after-first-sync.png
 bafa0eeaf9aaa74c688e8703533356074e62ad1c3b857060d90fd187ec3dac0e  5-cpanel-cron-apps-test-channel-sync.png
+7e0e0aee7277e349f2d108f9678dcc26bf95cabde9069592aa7b3f7261279f2b  6-check-cron-running.png
+233327ca5a895fc31fdc1943ac7f0edacd40e587fecd0967117daf32d3963db7  7-activation-prerequisites-500d-ok.png
 ```
