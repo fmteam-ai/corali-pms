@@ -40,18 +40,18 @@
 
 ## 2. C0 · Σενάρια πιστοποίησης T1–T28
 
-Όλα απαιτούν pms-test (Δ1). VERIFIED μέχρι σήμερα: **T1, T2, T3** (7–8/12/2026). Τα υπόλοιπα εκκρεμούν. Αναλυτικά αποτελέσματα: [W0-VERIFICATION-REPORT §2](../qa/wave0/W0-VERIFICATION-REPORT.md#2-t1t28--αναλυτικά-αποτελέσματα).
+Όλα απαιτούν pms-test (Δ1). VERIFIED μέχρι σήμερα: **T1, T2, T3, T8** (7–8/12/2026). Τα υπόλοιπα εκκρεμούν. Αναλυτικά αποτελέσματα: [W0-VERIFICATION-REPORT §2](../qa/wave0/W0-VERIFICATION-REPORT.md#2-t1t28--αναλυτικά-αποτελέσματα).
 
 | # | Σενάριο (σύντομα) | Κώδικας / τεστ που το καλύπτει | Αυτόματο | pms-test | Κατάσταση |
 |---|---|---|---|---|---|
 | T1 | Επιτυχής πληρωμή | `booking-payment-lifecycle`, `stripe-fulfillment` | PASS | **PASS** 7/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T1/README.md)) | **VERIFIED** (pms-test, Stripe test: CR-2026-E07DFE1D, folio υπόλοιπο 0, ίδιο `pi_`) |
 | T2 | Ακύρωση / «πίσω» | `booking-payment-lifecycle` | PASS | **PASS** 8/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T2/README.md)) | **VERIFIED** (pms-test: μήνυμα «not charged», καμία κράτηση) |
 | T3 | Αποτυχία κάρτας | `booking-payment-lifecycle` | PASS | **PASS** 8/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T3/README.md)) | **VERIFIED** (pms-test: Stripe decline, καμία κράτηση) |
-| T4 | Λήξη checkout | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
+| T4 | Λήξη checkout | `booking-payment-lifecycle` | PASS | Σε εξέλιξη ([αποδείξεις](../qa/wave0/pms-test/T4/README.md)) | IMPLEMENTED (Stripe expiry OK, καμία κράτηση· εκκρεμεί διαθεσιμότητα) |
 | T5 | Αργό webhook, `paid_no_room` | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
 | T6 | Επίλυση `paid_no_room`, μία επιστροφή | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
 | T7 | Διπλό webhook | `booking-payment-lifecycle` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
-| T8 | Ασύγχρονη πληρωμή | `booking-payment-lifecycle`, `stripe-options` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β2) |
+| T8 | Ασύγχρονη πληρωμή | `booking-payment-lifecycle`, `stripe-options` | PASS | **PASS** 8/12/2026 ([αποδείξεις](../qa/wave0/pms-test/T8/README.md)) | **VERIFIED** (pms-test: 3-D Secure, κράτηση μετά την επιβεβαίωση) |
 | T9 | Ταυτόχρονη OTA + booking engine, τελευταίο δωμάτιο | `concurrency-w0`, `channel-sync` | PASS (πραγματική PostgreSQL) | NOT RUN | IMPLEMENTED · BLOCKED (Β1, Β3) |
 | T10 | Τιμή AI εκτός ±35% | `pricing-safety`, `ai-guards` | PASS | NOT RUN | IMPLEMENTED (C0.4) · BLOCKED (Β1) |
 | T11 | Αλλαγή τρόπου αυτόματης τιμολόγησης | `pricing-safety` | PASS | NOT RUN | IMPLEMENTED · BLOCKED (Β1) |

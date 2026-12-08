@@ -19,7 +19,7 @@
 | Ανεξάρτητη αναθεώρηση κώδικα | **Ολοκληρώθηκε** · 2 γύροι, 16 ευρήματα, όλα διορθωμένα (§4) | — |
 | Red Team | **Ολοκληρώθηκε** · 14 ευρήματα, 13 διορθωμένα, 1 αποδεκτό με τεκμηρίωση (§5) | — |
 | Ταυτόχρονες κρατήσεις | **PASS** σε πραγματική PostgreSQL (6 σενάρια, 3 επαναλήψεις) (§6) | Επανάληψη στο pms-test |
-| T1–T28 στο pms-test | **Σε εξέλιξη:** T1, T2, T3 PASS (7–8/12/2026)· τα υπόλοιπα δεν έτρεξαν ακόμη | Εγκατάσταση του πακέτου στο pms-test από τον ιδιοκτήτη |
+| T1–T28 στο pms-test | **Σε εξέλιξη:** T1, T2, T3, T8 PASS· T4 μισό (7–8/12/2026)· τα υπόλοιπα δεν έτρεξαν ακόμη | Εγκατάσταση του πακέτου στο pms-test από τον ιδιοκτήτη |
 | Stripe test mode | **Ρυθμίστηκε** (Β2, 7/12/2026)· T1–T3 PASS | Κλειδί Stripe **test** στο pms-test |
 | Channex staging | **BLOCKED** | Κλειδί staging στις ρυθμίσεις περιβάλλοντος |
 | Backup και αποδεδειγμένο rollback | **PASS σε τοπική πρόβα** (πακέτο `3b74719`: εγκατάσταση, αυτόματο και χειροκίνητο rollback, πρόβα αναβάθμισης 36/36 PASS)· καμία αλλαγή σχήματος | Επανάληψη στο pms-test |
@@ -35,11 +35,11 @@
 | T1 | Επιτυχής πληρωμή | PASS | **PASS** 7/12/2026 ([αποδείξεις](pms-test/T1/README.md)) | `booking-payment-lifecycle`, `stripe-fulfillment` |
 | T2 | Ακύρωση / «πίσω» | PASS | **PASS** 8/12/2026 ([αποδείξεις](pms-test/T2/README.md)) | `booking-payment-lifecycle` |
 | T3 | Αποτυχία κάρτας | PASS | **PASS** 8/12/2026 ([αποδείξεις](pms-test/T3/README.md)) | `booking-payment-lifecycle` |
-| T4 | Λήξη checkout | PASS | NOT RUN | `booking-payment-lifecycle` |
+| T4 | Λήξη checkout | PASS | Σε εξέλιξη: Stripe OK, εκκρεμεί διαθεσιμότητα ([αποδείξεις](pms-test/T4/README.md)) | `booking-payment-lifecycle` |
 | T5 | Αργό webhook, `paid_no_room` | PASS | NOT RUN | `booking-payment-lifecycle` |
 | T6 | Μία μόνο επιστροφή | PASS | NOT RUN | `booking-payment-lifecycle` |
 | T7 | Διπλό webhook | PASS | NOT RUN | `booking-payment-lifecycle` |
-| T8 | Ασύγχρονη πληρωμή | PASS | NOT RUN | `booking-payment-lifecycle`, `stripe-options` |
+| T8 | Ασύγχρονη πληρωμή | PASS | **PASS** 8/12/2026 ([αποδείξεις](pms-test/T8/README.md)) | `booking-payment-lifecycle`, `stripe-options` |
 | T9 | Ταυτόχρονη OTA + booking engine, τελευταίο δωμάτιο | **PASS σε πραγματική PostgreSQL** | NOT RUN (χρειάζεται και Channex) | `concurrency-w0` (race 1, 3, OTA preference) |
 | T10 | Τιμή AI εκτός ±35% | PASS | NOT RUN | `pricing-safety`, `ai-guards` |
 | T11 | Αλλαγή τρόπου τιμολόγησης | PASS | NOT RUN | `pricing-safety` |
