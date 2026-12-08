@@ -29,3 +29,6 @@ export declare function sameField(field: string, a: unknown, b: unknown): boolea
 export const READBACK_HORIZON_DAYS: number;
 export const READBACK_WINDOW_DAYS: number;
 export function readbackWindows(from: string, horizon?: number, size?: number): { from: string; to: string }[];
+export declare function channexRoomTypeList(body: unknown): { id: string; title: string; rooms: number }[];
+export declare function channexRatePlanList(body: unknown): { id: string; title: string; roomTypeId: string }[];
+export declare const CHANNEX_LIST_PAGE: string;

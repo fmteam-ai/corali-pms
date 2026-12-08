@@ -324,3 +324,22 @@ export function compareRestrictions(expected, remote) {
   }
   return { counts, mismatches, notReturned, fullyReconciled: counts.MATCHED > 0 && counts.MISMATCHED === 0 && counts.NOT_RETURNED === 0 };
 }
+
+/**
+ * Channex JSON:API lists (GET /room_types, /rate_plans). A rate plan's room type is in
+ * relationships.room_type.data.id (docs.channex.io «Rate Plans Collection»); attributes.room_type_id is read only as a
+ * fallback. Found on pms-test with Channex staging (8/12/2026): reading only attributes left every plan without a
+ * room type, so no plan could be mapped.
+ */
+export function channexRoomTypeList(body) {
+  return (Array.isArray(body?.data) ? body.data : []).map((x) => ({ id: String(x?.id ?? x?.attributes?.id ?? ""), title: String(x?.attributes?.title ?? ""), rooms: Number(x?.attributes?.count_of_rooms ?? 0) })).filter((x) => x.id);
+}
+export function channexRatePlanList(body) {
+  return (Array.isArray(body?.data) ? body.data : []).map((x) => ({
+    id: String(x?.id ?? x?.attributes?.id ?? ""),
+    title: String(x?.attributes?.title ?? ""),
+    roomTypeId: String(x?.relationships?.room_type?.data?.id ?? x?.attributes?.room_type_id ?? ""),
+  })).filter((x) => x.id);
+}
+/** Lists default to 10 items in Channex; ask for one page of 100 (more than any hotel here has). */
+export const CHANNEX_LIST_PAGE = "pagination[page]=1&pagination[limit]=100";

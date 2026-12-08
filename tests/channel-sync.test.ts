@@ -94,3 +94,16 @@ test("Channex rate follows the PMS season price for the room type (rules on sing
   assert.equal(otaRate(10000, 500), "200.00");
   assert.equal(otaRate(0, 10), null);
 });
+
+test("Channex room types and rate plans are read from the JSON:API shape (room type in relationships)", async () => {
+  const { channexRoomTypeList, channexRatePlanList, CHANNEX_LIST_PAGE } = await import("../scripts/channel-core.mjs");
+  assert.deepEqual(channexRoomTypeList({ data: [{ type: "room_type", id: "rt-1", attributes: { id: "rt-1", title: "test", count_of_rooms: 3 } }, { attributes: {} }] }), [{ id: "rt-1", title: "test", rooms: 3 }]);
+  // Docs sample (Rate Plans Collection): the room type is under relationships, not attributes.
+  const plans = channexRatePlanList({ data: [
+    { type: "rate_plan", id: "rp-1", attributes: { id: "rp-1", title: "Standard" }, relationships: { room_type: { data: { type: "room_type", id: "rt-1" } }, property: { data: { id: "p-1" } } } },
+    { id: "rp-2", attributes: { title: "Legacy", room_type_id: "rt-2" } },
+  ] });
+  assert.deepEqual(plans, [{ id: "rp-1", title: "Standard", roomTypeId: "rt-1" }, { id: "rp-2", title: "Legacy", roomTypeId: "rt-2" }]);
+  assert.deepEqual(channexRatePlanList(null), []);
+  assert.match(CHANNEX_LIST_PAGE, /pagination\[limit\]=100/);
+});

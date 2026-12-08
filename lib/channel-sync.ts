@@ -5,7 +5,7 @@ import { decryptField, encryptField } from "@/lib/security/encryption";
 import { providerCredentials } from "@/lib/provider-connections";
 import { addDays, hotelToday } from "@/lib/tape-chart";
 import type { PoolClient } from "pg";
-import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, sellable } from "../scripts/channel-core.mjs";
+import { AVAILABILITY_SQL, CHANNEX_HOSTS, CHANNEX_LIST_PAGE, PUSH_HORIZON_DAYS, channexRatePlanList, channexRoomTypeList, sellable } from "../scripts/channel-core.mjs";
 import { PREREQUISITES, STATE_EL, activationReadiness, activateIntegration, channelSyncHealthy, configChangedAt, deactivateIntegration, integrationStates, recordIntegrationCheck } from "../scripts/integration-state-core.mjs";
 
 type Queryable = Pick<PoolClient, "query">;
@@ -87,8 +87,7 @@ export async function checkChannelConnection(ownerId: string, opts: { readbackDa
   };
   let remote: { id: string; title: string; rooms: number }[] = [];
   try {
-    const rt = await api(`/room_types?filter[property_id]=${encodeURIComponent(property)}`);
-    remote = (rt.data ?? []).map((x: { id: string; attributes?: { title?: string; count_of_rooms?: number } }) => ({ id: String(x.id), title: String(x.attributes?.title ?? ""), rooms: Number(x.attributes?.count_of_rooms ?? 0) }));
+    remote = channexRoomTypeList(await api(`/room_types?filter[property_id]=${encodeURIComponent(property)}&${CHANNEX_LIST_PAGE}`));
     add("api", true, `Σύνδεση με ${host}: OK · ${remote.length} τύποι δωματίων στο Channex.`);
   } catch (e) {
     add("api", false, `Σύνδεση με ${host} απέτυχε: ${e instanceof Error ? e.message : e} (ελέγξτε API key, property id και environment).`);
@@ -100,8 +99,7 @@ export async function checkChannelConnection(ownerId: string, opts: { readbackDa
   ]);
   let plans: { id: string; title: string; roomTypeId: string }[] = [];
   try {
-    const rp = await api(`/rate_plans?filter[property_id]=${encodeURIComponent(property)}`);
-    plans = (rp.data ?? []).map((x: { id: string; attributes?: { title?: string; room_type_id?: string } }) => ({ id: String(x.id), title: String(x.attributes?.title ?? ""), roomTypeId: String(x.attributes?.room_type_id ?? "") }));
+    plans = channexRatePlanList(await api(`/rate_plans?filter[property_id]=${encodeURIComponent(property)}&${CHANNEX_LIST_PAGE}`));
   } catch (e) {
     add("rate_plans", null, `Δεν διαβάστηκαν τα rate plans: ${e instanceof Error ? e.message : e}`);
   }
