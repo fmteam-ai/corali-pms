@@ -24,6 +24,10 @@
 - Κανένα email δεν στάλθηκε (το test δεν έχει αποστολή email) — σωστό.
 - Η καταχώριση στο folio γίνεται από τον κοινό κώδικα εκπλήρωσης (webhook ή σελίδα επιστροφής, ό,τι φτάσει πρώτο, `ON CONFLICT DO NOTHING`). Η παράδοση του webhook με **200** στο Stripe → Webhooks → Event deliveries είναι συμπληρωματική απόδειξη· ζητήθηκε από τον ιδιοκτήτη και επανελέγχεται στα T5–T7 (webhook με Stripe CLI).
 
+## Επανέλεγχος με το πακέτο `9c246d3f` (8/12/2026)
+
+Νέα σελίδα αποτελέσματος `/book/result`: κράτηση `CR-2026-B4F3D9F0` (δοκιμαστικός «TES5»), 15 → 17/12/2026, 2 νύχτες, 2 ενήλικες, 1 δωμάτιο, κάρτα `4242…`. Η σελίδα δείχνει «Thank you, TES5!», αριθμό κράτησης, διαμονή, «Paid €200.00», «Total €200.00», κουμπιά «My booking» / «Back to the website» — `6-result-page-pkg-9c246d3f.png`.
+
 ## SHA-256 αποδείξεων
 
 ```
@@ -32,4 +36,5 @@
 c8252d61058cf2107e05753d664e1b7325a05f45fbe837b9cf70bf8e406dd8f9  3-pms-folio-summary.png
 ef7d7fb62ea505280e4ccaa522432e69aa0531c48b1e165cbf36ae4a75a51831  4-pms-folio-movements.png
 a7e1ab46d779eb79530e4af16091ee8d08167e4d699437c29dfe46b7c79405f3  5-stripe-test-events.png
+5b6fe8daa4ea8a6884e6e12d48842a960e7bdbbd689808158b6155c42a7e852b  6-result-page-pkg-9c246d3f.png
 ```
