@@ -308,8 +308,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                 )}
                 <div className="rtvGrid">
                   {section("📺", "Τηλεόραση", ["Οθόνη", "Factory Menu"], <>
-                    {btn("wake", "⏻", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }, "tv"), "primary")}
-                    {btn("standby", "⏾", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }, "tv"))}
+                    {btn("wake", "🔆", "Άναμμα", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }, "tv"), "primary")}
+                    {btn("standby", "🌙", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }, "tv"))}
                     {isOwner && d && <span key="offon" className="rtvTimed"><select aria-label="Σβηστή για" value={offFor[s.room_id] ?? 60} disabled={busy} onChange={(e) => { const v = Number(e.target.value); setOffFor((x) => ({ ...x, [s.room_id]: v })); }}>{OFF_FOR.map((m) => <option key={m} value={m}>{m < 60 ? `${m}′` : `${m / 60} ώρ.`}</option>)}</select>
                       {btn("standby", "⏱", "Σβήσιμο → άναμμα", canScreen && verified("wake") && verified("standby"), () => { const m = offFor[s.room_id] ?? 60; if (window.confirm(`Η TV του ${s.room_code} σβήνει ΤΩΡΑ και το PMS την ανάβει μετά από ${m < 60 ? `${m}′` : `${m / 60} ώρ.`} Συνέχεια;`)) void send(s.room_id, "/api/pms/tv/standby", { action: "start_test", roomId: s.room_id, minutes: m }, "tv"); })}</span>}
                     {/* 1.27 (owner 2/12/2026): the service menus — owner only, only where the server allows OPEN_FACTORY_MENU */}

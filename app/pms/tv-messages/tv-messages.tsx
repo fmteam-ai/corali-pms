@@ -114,7 +114,7 @@ export function TvMessages({ lang, rooms, initialMessages, canSend }: { lang: Pm
             <label className="inline"><input type="checkbox" checked={sound} onChange={(e) => setSound(e.target.checked)} /> <b>🔔 {t("tvm.sound")}</b></label>
             <button type="button" className="secondaryButton" onClick={() => void new Audio(messageSound(theme, urgent)).play().catch(() => {})}>▶ {t("tvm.soundPreview")}</button>
             <label className="inline"><input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} /> <b>{t("tvm.urgent")}</b></label>
-            {urgent && <label className="inline"><input type="checkbox" checked={wake} onChange={(e) => setWake(e.target.checked)} /> <b>⏻ {t("tvm.wake")}</b></label>}
+            {urgent && <label className="inline"><input type="checkbox" checked={wake} onChange={(e) => setWake(e.target.checked)} /> <b>🔆 {t("tvm.wake")}</b></label>}
           </div>
           {urgent && wake && <small className="tvmWakeHelp">{t("tvm.wakeHelp")}</small>}
           <small>{t("tvm.soundHelp")}</small>
@@ -132,7 +132,7 @@ export function TvMessages({ lang, rooms, initialMessages, canSend }: { lang: Pm
             return (
               <tr key={m.id}>
                 <td className="tvmWhen">{when(m.createdAt)}{m.createdBy && <small>{m.createdBy}</small>}</td>
-                <td className="tvmText">{m.hasImage && <img className="tvmThumb" src={`/api/pms/tv-messages/${m.id}/image`} alt="" />}{m.urgent && <b className="debit">{t("tvm.urgentTag")} </b>}{m.sound && <span title={t("tvm.sound")} aria-label={t("tvm.sound")}>🔔 </span>}{m.wake && <span title={t("tvm.wake")} aria-label={t("tvm.wake")}>⏻ </span>}{m.body.el ?? m.body.en}{m.body.el && m.body.en && <small>{m.body.en}</small>}</td>
+                <td className="tvmText">{m.hasImage && <img className="tvmThumb" src={`/api/pms/tv-messages/${m.id}/image`} alt="" />}{m.urgent && <b className="debit">{t("tvm.urgentTag")} </b>}{m.sound && <span title={t("tvm.sound")} aria-label={t("tvm.sound")}>🔔 </span>}{m.wake && <span title={t("tvm.wake")} aria-label={t("tvm.wake")}>🔆 </span>}{m.body.el ?? m.body.en}{m.body.el && m.body.en && <small>{m.body.en}</small>}</td>
                 <td><div className="tvmSeen">{m.rooms.map((r) => (
                   <span key={r.roomId} className={r.seenAt ? "credit" : ""} title={r.seenAt ? `${t("tvm.seen")} ${when(r.seenAt)}` : `${t("tvm.until")} ${when(r.expiresAt)}`}>
                     {r.roomCode} {r.seenAt ? `✓ ${when(r.seenAt)}` : m.cancelledAt ? "✕" : r.expiresAt > Date.now() ? "…" : "—"}
