@@ -107,6 +107,6 @@ or touches the TVs, air conditioners or myDATA.
 ### Πακέτο 71ec1d09 (12/12/2026, commit b857d4d)
 
 - Αλλαγή κώδικα από το 9c246d3f: μόνο `scripts/tv2.mjs` (προφίλ TV «Expressluck / HORIZON 4K TV», μετρημένο με ADB στην 112, χωρίς αποδείξεις) + `tests/tv2.test.ts`. Καμία αλλαγή βάσης/σχήματος.
-- Έλεγχοι: 889 τεστ — 888 pass, 0 fail, 1 skipped · RELEASE HASH OK · πρόβα αναβάθμισης στο τελικό αρχείο (βλ. παρακάτω).
+- Έλεγχοι: 889 τεστ — 888 pass, 0 fail, 1 skipped · RELEASE HASH OK · πρόβα αναβάθμισης στο τελικό αρχείο 36 PASS / 0 FAIL · `RELEASE HASH OK` στο τέλος.
 - Σημείωση: το `finalize` του build διακόπηκε επειδή μετακίνησα (stash) την αναφορά QA κατά τη διάρκεια του build· ξανατρέχτηκε χειροκίνητα πάνω στο ίδιο αρχείο με την αναφορά του build (commit b857d4d) → `RELEASE HASH OK`, και μετά τα υπόλοιπα βήματα (QA evidence, diagnostics, watchdog, πρόβα στο τελικό αρχείο, check).
 - Helper `deploy/corali-v207-test-install.sh` SHA-256: `993da5862bc678dd0e47947061e5a2a2027c163479cac17be7544fc860116b45`.
