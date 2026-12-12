@@ -10,7 +10,9 @@ import {
 export type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 
 export class AssetError extends Error {
-  constructor(public code: string, public details: string[] = []) { super(code); }
+  code: string;
+  details: string[];
+  constructor(code: string, details: string[] = []) { super(code); this.code = code; this.details = details; }
 }
 
 export const ASSET_MAX_BYTES = 2_500_000;
