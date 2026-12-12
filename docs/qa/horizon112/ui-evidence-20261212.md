@@ -76,3 +76,9 @@ Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPul
 - Fix (component versionCode 3): `Selectors.ACCOUNT_DATA_PREVIEWS` takes out ONLY that exact sentence before the deny check. The sibling previews «…will require you to reset your device…» / «…signed-out offline mode…» and any other «delete all» stay refused. JVM AccountSelectorsTest 90/90; the generator mirrors it (P9 PASS, en pack unchanged).
 - Lesson: a derived pack also needs the over-deny check (an «en» word on the panes the run reads must not be denied) — confirmed here on screen, which is why the English trial was required.
 - Signed component c3 (versionCode 3, commit 110ee5f): sign run 49024822336, hand-off run 49026916730; `corali-accountcleanup-c3.apk` SHA-256 `5bab279a9f0ab18c91cde8580ea134770a4efe29485138e8fdf6f391873def91`, cert cee37ab0…db81 (hotel key). Sent to the owner for `adb install -r` on 112.
+
+## Trial 3 — English, c3 installed (12/12/2026, CR-2026-906B515F, check-out 23:25)
+
+- Not a test of c3: the TV log shows `accounts CAPABILITY_REVOKED` for job 10 from 22:56 (earlier lines rotated out) and for job 11 at 23:25 — the component was never started. Mytest and the hotel account untouched.
+- Cause: a retry of the failed trial-2 job (CR-2026-2CE8E58B) aborted on the account pane with the same English preview, this time through the pane check (`ABORT G_SWITCH_PANE_DENYLIST` — contains DENYLIST → `gtvUiMismatch` → revoke on this firmware). That path also calls `Selectors.denied`, so c3 covers it.
+- Re-enable path (by design, no shortcut): staff save the baseline again on a guest-free, locked TV (`setPrivacyBaseline` clears `account_ui_revoked`). Then re-add Mytest and repeat the English check-out.
