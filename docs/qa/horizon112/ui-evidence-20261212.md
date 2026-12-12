@@ -82,3 +82,9 @@ Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPul
 - Not a test of c3: the TV log shows `accounts CAPABILITY_REVOKED` for job 10 from 22:56 (earlier lines rotated out) and for job 11 at 23:25 — the component was never started. Mytest and the hotel account untouched.
 - Cause: a retry of the failed trial-2 job (CR-2026-2CE8E58B) aborted on the account pane with the same English preview, this time through the pane check (`ABORT G_SWITCH_PANE_DENYLIST` — contains DENYLIST → `gtvUiMismatch` → revoke on this firmware). That path also calls `Selectors.denied`, so c3 covers it.
 - Re-enable path (by design, no shortcut): staff save the baseline again on a guest-free, locked TV (`setPrivacyBaseline` clears `account_ui_revoked`). Then re-add Mytest and repeat the English check-out.
+
+## Trial 4 — English, c3, baseline re-saved 23:32 (CR-2026-EC816196, check-out 23:43)
+
+- Component log: pack `horizon-…-en` chosen; labels resolved; «target is the active account → switch to the protected account first»; then `ABORT G_SWITCH_UNEXPECTED_SCREEN` (STILL_PRESENT, relock RESTORED, hotel account present). The 0x7f1404ce exemption did not clear it → a second whole-device phrase is on the post-switch screen.
+- Leading hypothesis (to be confirmed by a read-only dump of the hotel pane in English): with two accounts the now-active hotel account's «Remove profile» preview is 0x7f14065c «Removing this account will require you to reset your device to default settings.» («reset» → denied). That is a description of removing the HOTEL account, which the component never presses.
+- **Safety finding:** the Greek form of the same sentence, «…θα πρέπει να επαναφέρετε τη συσκευή…», is NOT caught by the Greek stem «επαναφορ» (επαναφέρ- ≠ επαναφορ-). The Greek deny list must add «επαναφέρ» (stricter). Also 0x7f14065b «Remove and reset device» / «Κατάργηση και επαναφορά συσκευής» is caught (reset / επαναφορ).
