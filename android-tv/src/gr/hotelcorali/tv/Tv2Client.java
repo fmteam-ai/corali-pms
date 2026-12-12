@@ -93,6 +93,8 @@ final class Tv2Client {
         x.put("privacy_cleanup", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb")).put("permission", true).put("component", componentInfo(c)));
         // 1.24: the app updates itself by STREAMING into its own ADB (no file path) — a new mechanism the PMS verifies per firmware
         x.put("app_update", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb_stream")).put("permission", true));
+        // 1.29: the TV's Android language (el / en) through its own ADB — the PMS verifies it per firmware with a test
+        x.put("language", new JSONObject().put("mechanisms", new org.json.JSONArray().put("self_adb_locale")).put("permission", true));
         // 1.27: the TV maker's service menu this TV has (Realtek on the HORIZON, MediaTek on the Xiaomi) — none: not reported
         String fm = MenuLock.factoryKind(c);
         if (!fm.isEmpty()) x.put("factory_menu", new JSONObject().put("mechanisms", new org.json.JSONArray().put(fm)).put("permission", true));

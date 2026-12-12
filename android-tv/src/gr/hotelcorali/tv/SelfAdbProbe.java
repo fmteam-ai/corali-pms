@@ -52,6 +52,14 @@ public final class SelfAdbProbe {
      */
     static final String MTK_FACTORY_MENU = "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.factorymenu.FactoryMenuActivity";
     static final String MTK_DESIGN_MENU = "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.designmenu.DesignMenuActivity";
+    /**
+     * 1.29 (owner approval 12/12/2026): the TV's Android language from the PMS — ONLY this app's own LocaleTool, run from
+     * this app's own installed APK (the path the app reads from Android, never one from the PMS), ONLY el-GR / en-US.
+     */
+    static final Pattern SET_LOCALE = Pattern.compile("shell:CLASSPATH=(/data/app/[A-Za-z0-9._~=+-]+(?:/[A-Za-z0-9._~=+-]+)?/base\\.apk) app_process /system/bin gr\\.hotelcorali\\.tv\\.LocaleTool (el-GR|en-US)");
+    /** This app's own base.apk (ApplicationInfo.sourceDir), set by WakeService; null: no language command is allowed. */
+    static volatile String ownApk = null;
+    static String setLocale(String apk, String tag) { return "shell:CLASSPATH=" + apk + " app_process /system/bin gr.hotelcorali.tv.LocaleTool " + tag; }
     /** 1.18: Settings lock from the PMS — the TV's Settings app off / on for user 0. Two fixed commands, nothing else. */
     static final String SETTINGS_DISABLE = "shell:pm disable-user --user 0 com.android.tv.settings";
     static final String SETTINGS_ENABLE = "shell:pm enable --user 0 com.android.tv.settings";
@@ -131,6 +139,8 @@ public final class SelfAdbProbe {
         // 1.15 (v164): read-only power / foreground state, and the TV's own sleep / wake keys (what the remote sends).
         if (DUMP_ACTIVITIES.equals(command) || DUMP_POWER.equals(command) || KEY_WAKEUP.equals(command) || KEY_SLEEP.equals(command)) return true;
         if (MTK_FACTORY_MENU.equals(command) || MTK_DESIGN_MENU.equals(command)) return true;
+        java.util.regex.Matcher lm = SET_LOCALE.matcher(command);
+        if (lm.matches()) { String own = ownApk; return own != null && own.equals(lm.group(1)) && !own.contains(".."); }
         if (SETTINGS_DISABLE.equals(command) || SETTINGS_ENABLE.equals(command) || STORE_DISABLE.equals(command) || STORE_ENABLE.equals(command)) return true;
         if (LOCK_USER.matcher(command).matches() || LIST_USER.matcher(command).matches()) return true;
         if (AccountCleanup.STOP_COMPONENT.equals(command)) return true; // v207 review: only the cleanup component itself

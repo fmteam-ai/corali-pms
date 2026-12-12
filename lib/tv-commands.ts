@@ -35,8 +35,9 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // its steps together (supersede only before the first), delivered oldest first, one per check.
   // v206: a scheduled re-lock after a maintenance unlock is never replaced by other commands of the room.
   // v207 / 1.26: nor a waiting MENU_LOCK (locking only restores protection — a volume press must not cancel it)
+  // 1.29: nor the automatic language of a check-in / check-out (sent once per stay event, never re-queued)
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3`, [ownerId, roomId, now]);
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto')`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(
@@ -179,7 +180,7 @@ export async function saveSoundPolicy(ownerId: string, roomIds: number[], raw: u
 }
 
 /** The app's report for a delivered command; applied once. */
-export async function agentReport(ownerId: string, roomId: number, id: number, report: { status?: string; interactive?: boolean; error?: string; volume?: number; muted?: boolean; fixed?: boolean; opened?: boolean; detail?: string; menuLock?: string; version?: number }): Promise<string | null> {
+export async function agentReport(ownerId: string, roomId: number, id: number, report: { status?: string; interactive?: boolean; error?: string; volume?: number; muted?: boolean; fixed?: boolean; opened?: boolean; detail?: string; menuLock?: string; version?: number; locale?: string }): Promise<string | null> {
   // v207 review: a report that arrives after the ack window is judged after expiry (UNVERIFIED / TIMEOUT), never EXECUTED
   await expire(ownerId, roomId, Date.now());
   const r = (await db().query(`SELECT id,command,status,value,cap,created_at FROM tv_screen_commands WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [id, ownerId, roomId])).rows[0];

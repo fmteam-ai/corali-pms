@@ -627,7 +627,7 @@ test("P6 (owner 2/12/2026): one card per room — commands only where the TV's c
   // 1.27 (owner 2/12/2026): Factory / Design Menu on the room screen — owner only, only where the server allows OPEN_FACTORY_MENU
   assert.match(src, /isOwner && d && fm && btn\("factory_menu", "🛠", "Factory Menu"/);
   assert.match(src, /isOwner && d && fm === "mediatek_factory" && btn\("factory_menu", "🧩", "Design Menu"/);
-  assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU"\];/);
+  assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU", "SET_LANGUAGE"\];/);
   assert.match(readFileSync("app/pms/tv/page.tsx", "utf8"), /<RoomTvCards canSound=/);
   // owner 2/12/2026: EVERYTHING for a TV on the one card — lock / unlock, sound + mute, on / off, the tests and the record
   for (const label of ["Κλείδωμα", "Ξεκλείδωμα", '"+", "Ένταση"', '"−", "Ένταση"', "Σίγαση", "Άναμμα", "Σβήσιμο", "▶ Δοκιμή 15′", "✓ Δοκιμάστηκε και δούλεψε", "Αναφορές εντολών και επιβεβαιώσεις", "έφτασε στην TV", "Μέτρηση TV", "Αναφορά TV"]) assert.ok(src.includes(label), label);

@@ -40,6 +40,9 @@ export const CAPABILITIES = {
   // (changes nothing by itself). HORIZON: the Realtek / Expressluck activity; Xiaomi MiTV-MZTU0: the MediaTek
   // mediatek.factorymenu.ui activities (Factory / Design Menu), started through the TV's own ADB like the manual command.
   factory_menu: { critical: true, mechanisms: ["realtek_factory", "mediatek_factory"] },
+  // Corali TV 1.29 (owner approval 12/12/2026): the TV's whole Android language (el / en), set through the TV's own ADB
+  // (LocaleTool via app_process as the shell user) and read back by the app. Not critical: a wrong language harms nothing.
+  language: { critical: false, mechanisms: ["self_adb_locale"] },
 };
 export const CAPABILITY_NAMES = Object.keys(CAPABILITIES);
 export const STATES = ["SUPPORTED_VERIFIED", "SUPPORTED_UNVERIFIED", "UNSUPPORTED", "NEEDS_STAFF"];
@@ -54,6 +57,7 @@ export const COMMAND_CAPABILITY = {
   // device only when VERIFIED for its model + firmware (a test proved the menu really came to the front) or in a test.
   OPEN_FACTORY_MENU: "factory_menu",
   APP_UPDATE: "app_update",
+  SET_LANGUAGE: "language",
 };
 
 const sha = (b) => createHash("sha256").update(b).digest();

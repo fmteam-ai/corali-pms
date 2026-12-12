@@ -23,6 +23,8 @@ const input = z.object({
   blank: z.boolean().optional(),
   // ≥ 1.20: APP_UPDATE — the versionCode the app runs after the update (reported by the restarted app).
   version: z.number().int().min(1).max(100000).optional(),
+  // ≥ 1.29: SET_LANGUAGE — the language Android uses after the change, read back by the app (BCP-47, e.g. «el-GR»).
+  locale: z.string().max(20).regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/).optional(),
   // ≥ 1.21 (v206): the installation id and binding version — a result from a mismatching client is refused.
   installId: z.string().max(64).optional(),
   bindingVersion: z.number().int().min(0).max(1_000_000_000).optional(),

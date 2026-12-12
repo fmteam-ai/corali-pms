@@ -13,7 +13,7 @@ import {
   normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES, COMPONENT_REPORT_MIN_VERSION,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
-import { APP_UPDATE_ACK_MS, menuLockState } from "./tv-command-core.mjs";
+import { APP_UPDATE_ACK_MS, autoLanguageDecision, LANGUAGE_VALUES, menuLockState } from "./tv-command-core.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 export const TV2_PREFIX = "tv2:";
@@ -511,9 +511,9 @@ export const TRIAL_MS = 15 * 60_000;
 // v207 (owner review 2/12/2026): standby / wake join the trials, with a proof of a REAL state change — the PMS records
 // a screen event tied to the command only when the screen state it reports differs from the one before
 // (lib/tv-commands.ts agentReport → tv_power_events {commandId, on}); «the screen IS off» alone proves nothing.
-export const TRIAL_CAPABILITIES = ["volume_control", "settings_lock", "standby", "wake", "factory_menu"];
+export const TRIAL_CAPABILITIES = ["volume_control", "settings_lock", "standby", "wake", "factory_menu", "language"];
 /** Commands a trial lets through (the Factory Menu is NOT part of a settings-lock test). */
-const TRIAL_COMMANDS = { volume_control: ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"], settings_lock: ["MENU_LOCK", "MENU_UNLOCK"], standby: ["SCREEN_OFF"], wake: ["SCREEN_ON"], factory_menu: ["OPEN_FACTORY_MENU"] };
+const TRIAL_COMMANDS = { volume_control: ["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"], settings_lock: ["MENU_LOCK", "MENU_UNLOCK"], standby: ["SCREEN_OFF"], wake: ["SCREEN_ON"], factory_menu: ["OPEN_FACTORY_MENU"], language: ["SET_LANGUAGE"] };
 const reportedOf = (d, capability) => parseReportedCaps(typeof d.caps_json === "string" ? safeJsonParse(d.caps_json) : d.caps_json)[capability];
 /** The mechanism a test of `capability` on this TV is about (standby: the off mode the room really uses). */
 async function testedMechanism(c, owner, d, capability) {
@@ -627,6 +627,13 @@ export function trialProof(capability, rows) {
   if (capability === "wake") return rows.some((r) => r.command === "SCREEN_ON" && r.changed === true);
   // an OPEN_FACTORY_MENU is EXECUTED only when the TV saw the menu come to the front (reportStatus: opened === true)
   if (capability === "factory_menu") return rows.some((r) => r.command === "OPEN_FACTORY_MENU");
+  // 1.29: the TV read the language back and it CHANGED (before ≠ after, after = the requested one)
+  if (capability === "language") return rows.some((r) => {
+    if (r.command !== "SET_LANGUAGE") return false;
+    const m = /^before=(\S+) after=(\S+)/.exec(String(r.result_text ?? ""));
+    const want = Number(r.value) === 1 ? "el" : Number(r.value) === 2 ? "en" : null;
+    return Boolean(m && want && m[2].toLowerCase().startsWith(want) && m[1].slice(0, 2).toLowerCase() !== m[2].slice(0, 2).toLowerCase());
+  });
   return false;
 }
 
@@ -820,7 +827,7 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
     if (!t || t.mechanism !== mechanism) return fail("NO_TRIAL");
     const s = await screenRow(c, owner, d.tv_screen_id);
     const rows = s ? (await c.query(
-      `SELECT k.id,k.command,k.result_text,k.result_volume,k.finished_at,
+      `SELECT k.id,k.command,k.value,k.result_text,k.result_volume,k.finished_at,
               EXISTS (SELECT 1 FROM tv_power_events e WHERE e.owner_id=k.owner_id AND e.room_id=k.room_id AND e.kind='SCREEN'
                        AND (e.detail->>'commandId')=k.id::text AND (e.detail->>'on')::boolean = (k.command='SCREEN_ON')) AS changed
          FROM tv_screen_commands k WHERE k.owner_id=$1 AND k.room_id=$2 AND k.command = ANY($3::text[]) AND k.status='EXECUTED' AND k.created_at>=$4 AND k.finished_at<=$5 ORDER BY k.id`,
@@ -870,6 +877,29 @@ export async function deviceAllows(c, owner, deviceId, what) {
   if (what === "privacy_cleanup") return eff.privacy_cleanup.state === "SUPPORTED_VERIFIED";
   return commandAllowed(what, eff) || (what !== "SCREEN_OFF" && trialAllows(await activeTrials(c, owner, d), what))
     || (what === "MENU_LOCK" && await relockAllowed(c, owner, d));
+}
+// ───────────── Corali TV 1.29 (owner 12/12/2026): the TV's language follows the stay — ONLY once VERIFIED ─────────────
+const LANGUAGE_AUTO_EVENT = "language.auto";
+/**
+ * What the PMS should send this device now, by itself: on a check-in the guest's language (Greek for a Greek booking,
+ * English otherwise), on a check-out the hotel's (Greek) — once per stay event. null: nothing (language not VERIFIED
+ * for this TV — a trial is NOT enough —, no stay event, or already done). Pure decision: autoLanguageDecision.
+ */
+export async function languageAutoPlan(c, owner, deviceId) {
+  const d = await deviceRow(c, owner, deviceId);
+  if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return null;
+  if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
+  const s = await screenRow(c, owner, d.tv_screen_id);
+  if (!s) return null;
+  const stay = (await c.query(`SELECT id,guest_language FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const out = stay ? null : (await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const done = new Set((await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows.map((r) => String(safeJsonParse(r.detail_json).key ?? "")));
+  const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null } : null, out ? { id: Number(out.id) } : null, done);
+  return pick ? { ...pick, roomId: Number(s.room_id), value: LANGUAGE_VALUES[pick.lang] } : null;
+}
+/** Record that the automatic language of this stay event was queued (so it is never sent twice, nor undone later). */
+export async function recordLanguageAuto(c, owner, deviceId, plan, commandId, now = Date.now()) {
+  await event(c, owner, deviceId, LANGUAGE_AUTO_EVENT, { key: plan.key, lang: plan.lang, commandId: commandId ?? null }, null, now);
 }
 export { COMMAND_CAPABILITY };
 export const fingerprintHash = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 12);

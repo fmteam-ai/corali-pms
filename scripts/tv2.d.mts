@@ -37,7 +37,7 @@ export declare function activeTrials(c: Q, owner: string, d: Record<string, unkn
 export declare function relockAllowed(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<boolean>;
 export declare function trialUnlockEndsAt(c: Q, owner: string, roomId: number, now?: number): Promise<number | null>;
 export declare function trialAllows(trials: Record<string, Trial> | null | undefined, command: string, offMode?: string | null): boolean;
-export declare function trialProof(capability: string, rows: { command: string; result_text?: string | null; result_volume?: number | null; changed?: boolean }[]): boolean;
+export declare function trialProof(capability: string, rows: { command: string; value?: number | null; result_text?: string | null; result_volume?: number | null; changed?: boolean }[]): boolean;
 export declare const CLEANUP_TRIAL_MS: number;
 export declare function startCleanupTrial(c: Q, x: { owner: string; roomId: number; by: string; role?: string; ownerVerified?: boolean; testEnvironment?: boolean; now?: number }): Promise<R>;
 export declare function cleanupTrialResult(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<{ jobId: number; finishedAt: number; mechanism: string; checks: Record<string, unknown> } | null>;
@@ -50,3 +50,5 @@ export declare function fingerprintHash(s: string): string;
 export declare const FIRMWARE_ALERT_MS: number;
 export declare function firmwareChanges(c: Q, owner: string, now?: number): Promise<{ deviceId: string; roomCode: string; from: string; to: string; model: string; at: number }[]>;
 export declare function ackFirmware(c: Q, x: { owner: string; deviceId: unknown; by: string; now?: number }): Promise<Record<string, unknown>>;
+export declare function languageAutoPlan(c: Q, owner: string, deviceId: string): Promise<{ key: string; lang: "el" | "en"; roomId: number; value: number } | null>;
+export declare function recordLanguageAuto(c: Q, owner: string, deviceId: string, plan: { key: string; lang: string }, commandId: number | null, now?: number): Promise<void>;

@@ -6,7 +6,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
 import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
-import { MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
+import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
 import { trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 
@@ -27,6 +27,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("factory_menu"), roomId: z.number().int().positive(), confirm: z.literal(true), menu: z.enum(["factory", "design"]).optional() }),
   // v167: «Lock Menu Key» on / off through Corali TV 1.16, one room or several (owner / admin, confirmed in the browser).
   z.object({ action: z.literal("menu_lock"), roomIds: rooms, lock: z.boolean(), confirm: z.literal(true), maintenance: z.boolean().optional(), reason: z.string().max(400).optional() }),
+  // 1.29 (owner 12/12/2026): the TV's whole Android language for ONE room (reception too: it follows the guest)
+  z.object({ action: z.literal("language"), roomId: z.number().int().positive(), lang: z.enum(["el", "en"]) }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
   z.object({ action: z.literal("preset"), preset: z.object({ defaultVolume: z.number().int().min(0).max(100), maxVolume: z.number().int().min(0).max(100), enforceMax: z.boolean() }) }),
 ]);
@@ -47,9 +49,18 @@ async function handlePOST(request: Request) {
   const parsed = input.safeParse(body);
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   const x = parsed.data;
-  const u = await requireApiUser(x.action === "command" || x.action === "restore_sound" || x.action === "reset_status" ? "reservations.write" : "integrations.write");
+  const u = await requireApiUser(x.action === "command" || x.action === "restore_sound" || x.action === "reset_status" || x.action === "language" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  if (x.action === "language") {
+    // Queued is not success: EXECUTED only when the TV read the new language back. The TV gets it only where its
+    // «language» capability is verified (or under its 15′ test) — the delivery gate in lib/tv-privacy.ts.
+    const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [u.ownerId, x.roomId])).rows[0];
+    if (!app) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
+    if (app.app_version === null || Number(app.app_version) < LANGUAGE_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
+    const cmd = await queueCommand(u.ownerId, x.roomId, "SET_LANGUAGE", "manual", u.id, LANGUAGE_VALUES[x.lang], { ttlMs: 5 * 60_000 });
+    return Response.json({ ok: Boolean(cmd), id: cmd?.id, commands: await latestCommands(u.ownerId) });
+  }
   if (x.action === "factory_menu") {
     // Owner only. The command opens the TV maker's menu and changes nothing by itself; the technician sets
     // Engineer Mode Option → Lock Menu Key there. Never Hotel Status / other factory settings from the PMS.

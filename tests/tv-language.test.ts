@@ -1,0 +1,136 @@
+// Corali TV 1.29 (owner approval 12/12/2026): the TV's whole Android language from the PMS — el / en, with read-back,
+// a 15′ test → VERIFIED, and the automatic language of a stay (check-in: the guest's; check-out: Ελληνικά) ONLY once
+// verified. Pure rules + the real schema (PGlite) + the Android allow-list source.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import * as tv2 from "../scripts/tv2.mjs";
+import { CAPABILITIES, COMMAND_CAPABILITY, signedMessage, deviceIdOf } from "../scripts/tv2-core.mjs";
+import { ALL_COMMANDS, autoLanguageDecision, guestTvLanguage, LANGUAGE_VALUES, languageOfValue, reportStatus } from "../scripts/tv-command-core.mjs";
+
+test("L1. command → capability «language» (not critical); values el=1 / en=2; part of the trials", () => {
+  assert.equal(COMMAND_CAPABILITY.SET_LANGUAGE, "language");
+  assert.deepEqual(CAPABILITIES.language, { critical: false, mechanisms: ["self_adb_locale"] });
+  assert.ok(ALL_COMMANDS.includes("SET_LANGUAGE"));
+  assert.deepEqual([LANGUAGE_VALUES.el, LANGUAGE_VALUES.en, languageOfValue(1), languageOfValue(2), languageOfValue(3)], [1, 2, "el", "en", null]);
+  assert.ok(tv2.TRIAL_CAPABILITIES.includes("language"));
+  const trial = { language: { start: Date.now(), until: Date.now() + 60_000, mechanism: "self_adb_locale" } };
+  assert.equal(tv2.trialAllows(trial, "SET_LANGUAGE"), true);
+  assert.equal(tv2.trialAllows(trial, "MENU_UNLOCK"), false, "a language test opens nothing else");
+});
+
+test("L2. EXECUTED only with the read-back language = the requested one; proof of a test = a real change", () => {
+  const d = (value: number) => ({ status: "DELIVERED", command: "SET_LANGUAGE", value, cap: null });
+  assert.equal(reportStatus(d(2), { status: "EXECUTED", locale: "en-US" }), "EXECUTED");
+  assert.equal(reportStatus(d(1), { status: "EXECUTED", locale: "el-GR" }), "EXECUTED");
+  assert.equal(reportStatus(d(1), { status: "EXECUTED", locale: "en-US" }), "FAILED", "the TV says done but still English");
+  assert.equal(reportStatus(d(2), { status: "EXECUTED" }), "FAILED", "no read-back → not success");
+  assert.equal(reportStatus(d(9), { status: "EXECUTED", locale: "en-US" }), "FAILED", "unknown value");
+  assert.equal(reportStatus(d(2), { status: "FAILED", error: "LANGUAGE_NOT_SUPPORTED" }), "FAILED");
+  assert.equal(tv2.trialProof("language", [{ command: "SET_LANGUAGE", value: 2, result_text: "before=el-GR after=en-US" }]), true);
+  assert.equal(tv2.trialProof("language", [{ command: "SET_LANGUAGE", value: 2, result_text: "before=en-US after=en-US" }]), false, "no change proves nothing");
+  assert.equal(tv2.trialProof("language", [{ command: "SET_LANGUAGE", value: 1, result_text: "before=el-GR after=en-US" }]), false, "not the requested one");
+  assert.equal(tv2.trialProof("language", []), false);
+});
+
+test("L3. automatic choice: Greek booking → el, anyone else → en; check-out → el; once per stay event", () => {
+  for (const [g, want] of [["el", "el"], ["EL", "el"], ["el-GR", "el"], ["en", "en"], ["de", "en"], ["fr", "en"], [null, "en"], ["", "en"], ["elx", "en"]]) assert.equal(guestTvLanguage(g), want, String(g));
+  assert.deepEqual(autoLanguageDecision({ id: 7, guestLanguage: "de" }, { id: 3 }), { key: "in:7", lang: "en" }, "a stay wins over an older check-out");
+  assert.deepEqual(autoLanguageDecision(null, { id: 7 }), { key: "out:7", lang: "el" }, "check-out → back to Ελληνικά");
+  assert.equal(autoLanguageDecision({ id: 7, guestLanguage: "en" }, null, new Set(["in:7"])), null, "never twice (a staff change in the stay stays)");
+  assert.equal(autoLanguageDecision(null, null), null);
+});
+
+// ───────────── the real schema ─────────────
+const o = "hotel-corali", origin = "https://booking.example";
+type Row = Record<string, unknown>;
+async function fresh() {
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
+  let chain: Promise<void> = Promise.resolve();
+  const tx = async <T>(fn: (c: { query: typeof query }) => Promise<T>): Promise<T> => {
+    let release!: () => void; const prev = chain; chain = new Promise<void>((r) => { release = r; }); await prev;
+    try { await query("BEGIN"); const r = await fn({ query }); await query("COMMIT"); return r; } catch (e) { await query("ROLLBACK"); throw e; } finally { release(); }
+  };
+  return { c: { query }, query, tx };
+}
+type DB = Awaited<ReturnType<typeof fresh>>;
+const INFO = { manufacturer: "HORIZON", model: "43HQ8590U/D", deviceName: "tv", androidRelease: "14", sdkInt: 34, buildFingerprint: "horizon/fw:14/X/1:user/release-keys", appVersion: 30, keySecurity: "TEE" };
+const CAPS = { volume_control: { mechanisms: ["audiomanager"], permission: true }, language: { mechanisms: ["self_adb_locale"], permission: true } };
+function makeTv() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const deviceId = deviceIdOf(spki);
+  const signFor = (purpose: string, nonce: string, ts: number, body: unknown = null) => sign("sha256", Buffer.from(signedMessage({ owner: o, origin, deviceId, purpose, nonce, ts, body })), { key: privateKey, dsaEncoding: "der" }).toString("base64");
+  return { spki, deviceId, signFor };
+}
+type Tv = ReturnType<typeof makeTv>;
+const ch = async (db: DB, tv: Tv, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: tv.deviceId, purpose })) as unknown as { nonce: string }).nonce;
+async function enrolled(db: DB) {
+  const now = Date.now();
+  const roomId = Number((await db.query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'112','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await db.query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active) VALUES($1,$2,$3,$4,1) RETURNING id`, [o, roomId, `tok-112-${now}-abcdefgh`, now])).rows[0].id);
+  await db.tx((c) => tv2.openWindow(c, { owner: o, minutes: 30, maxDevices: 2, by: "1" }));
+  await tv2.ensureDefaultProfiles(db.c, o);
+  const tv = makeTv();
+  const pre = deviceIdOf(Buffer.from(generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" })).toString("base64"));
+  const nonce = ((await tv2.issueChallenge(db.c, { owner: o, deviceId: pre, purpose: "register" })) as unknown as { nonce: string }).nonce; const ts = Date.now();
+  const payload = JSON.stringify({ spki: tv.spki, device: INFO, caps: CAPS, attestation: null });
+  await db.tx((c) => tv2.register(c, { owner: o, origin, payload, challengeId: pre, nonce, ts, sig: tv.signFor("register", nonce, ts, payload), ip: "10.0.0.5" }));
+  assert.equal((await db.tx((c) => tv2.requestIdentify(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
+  { const n = await ch(db, tv, "session"); const t = Date.now(); await db.tx((c) => tv2.createSession(c, { owner: o, origin, deviceId: tv.deviceId, nonce: n, ts: t, sig: tv.signFor("session", n, t) })); }
+  { const n = await ch(db, tv, "identify-ack"); const t = Date.now(); assert.equal((await db.tx((c) => tv2.identifyAck(c, { owner: o, origin, deviceId: tv.deviceId, nonce: n, ts: t, sig: tv.signFor("identify-ack", n, t) }))).ok, true); }
+  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
+  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: tv.deviceId, screenId: screen, replace: false, by: "1" }))).ok, true);
+  return { tv, roomId };
+}
+async function verifyLanguage(db: DB) {
+  const pid = Number((await db.query(`SELECT id FROM tv_profiles WHERE match_manufacturer='horizon'`)).rows[0].id);
+  const id = Number((await tv2.recordEvidence(db.c, { evidence: { evidenceRef: "QA: test on the TV", appVersion: INFO.appVersion }, owner: o, profileId: pid, capability: "language", mechanism: "self_adb_locale", buildFingerprint: INFO.buildFingerprint, result: "PASS", method: "controlled_test", by: "1" }) as unknown as { id: number }).id);
+  assert.equal((await tv2.approveEvidence(db.c, { owner: o, id, by: "2" })).ok, true);
+}
+const booking = async (db: DB, roomId: number, status: string, lang: string) =>
+  Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_language,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at) VALUES($1,$2,'QA',$3,'2026-12-12','2026-12-14',$4,$5,1,0,$6,$6,$7) RETURNING id`,
+    [o, `L-${Math.random()}`, lang, status, roomId, Date.now(), status === "checked_out" ? Date.now() : null])).rows[0].id);
+
+test("L4. no automatic language while «language» is not VERIFIED (a running test is not enough); then check-in → guest's, check-out → el, once each", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  const b = await booking(db, roomId, "checked_in", "de");
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "unverified → nothing is sent by itself");
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_LANGUAGE"), false, "nor delivered");
+  await verifyLanguage(db);
+  assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_LANGUAGE"), true);
+  const plan = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
+  assert.deepEqual(plan, { key: `in:${b}`, lang: "en", roomId, value: 2 });
+  await tv2.recordLanguageAuto(db.c, o, tv.deviceId, plan!, 1);
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "once per check-in");
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
+  const out = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
+  assert.deepEqual(out, { key: `out:${b}`, lang: "el", roomId, value: 1 }, "check-out → back to Ελληνικά");
+  await tv2.recordLanguageAuto(db.c, o, tv.deviceId, out!, 2);
+  const g = await booking(db, roomId, "checked_in", "el");
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
+});
+
+test("L5. wiring: delivery gate, auto hook before the check, never superseded, manual route, Android allow-list", () => {
+  const urgent = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
+  assert.ok(urgent.indexOf("tvAutoLanguage(room.ownerId, identity)") < urgent.indexOf("agentCheck(room.ownerId"), "queued before the command hand-out");
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /queueCommand\(ownerId, plan\.roomId, "SET_LANGUAGE", "auto", null, plan\.value, \{ ttlMs: 60 \* 60_000, supersede: false \}\)/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /AND NOT \(command='SET_LANGUAGE' AND source='auto'\)/);
+  const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
+  assert.match(route, /z\.object\(\{ action: z\.literal\("language"\), roomId: z\.number\(\)\.int\(\)\.positive\(\), lang: z\.enum\(\["el", "en"\]\) \}\)/);
+  assert.match(route, /queueCommand\(u\.ownerId, x\.roomId, "SET_LANGUAGE", "manual", u\.id, LANGUAGE_VALUES\[x\.lang\]/);
+  assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU", "SET_LANGUAGE"\];/);
+  assert.match(readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8"), /locale: z\.string\(\)\.max\(20\)/);
+  const cards = readFileSync("app/pms/tv/room-tv-cards.tsx", "utf8");
+  for (const l of ["Γλώσσα TV: Ελληνικά", "Γλώσσα TV: English", "LANGUAGE_NOT_SUPPORTED", "LANGUAGE_NOT_APPLIED"]) assert.ok(cards.includes(l), l);
+  const java = readFileSync("android-tv/src/gr/hotelcorali/tv/SelfAdbProbe.java", "utf8");
+  assert.match(java, /gr\\\\\.hotelcorali\\\\\.tv\\\\\.LocaleTool \(el-GR\|en-US\)"\);/, "only el-GR / en-US, only LocaleTool");
+  assert.match(java, /return own != null && own\.equals\(lm\.group\(1\)\)/, "only this app's own APK path");
+  const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
+  assert.match(ws, /report\(id, same, pm\.isInteractive\(\), same \? "" : "LANGUAGE_NOT_APPLIED"/, "success only after the read-back");
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Tv2Client.java", "utf8"), /x\.put\("language", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_locale"\)\)/);
+});

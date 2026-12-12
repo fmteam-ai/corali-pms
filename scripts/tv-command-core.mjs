@@ -66,7 +66,30 @@ export const STREAM_INSTALL_MIN_VERSION = 25;
 // 46933158068, commit bf08edd, certificate CE:E3…DB:81); offered only in a TEST database with exactly this file
 // (lib/tv-pilot.ts). Earlier pilot: 1.25 from 1.24 (run 46829938589) — done, its file removed.
 export const TV_APP_PILOT = { versionCode: 28, name: "1.27", file: "corali-tv-1.27-pilot.apk", sha256: "57d5d55d19e4060e0f9df0681654294462759618681e786e7c9928e0982b02c7", fromVersion: 27 };
-export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS];
+/**
+ * Corali TV 1.29 (owner approval 12/12/2026): the TV's whole Android language. value 1 = Ελληνικά (el-GR), 2 = English
+ * (en-US). EXECUTED only when the app read back that Android now uses the requested language.
+ */
+export const LANGUAGE_COMMANDS = ["SET_LANGUAGE"];
+export const LANGUAGE_VALUES = { el: 1, en: 2 };
+/** Corali TV versionCode that runs SET_LANGUAGE (1.29). */
+export const LANGUAGE_APP = 30;
+export const HOTEL_TV_LANGUAGE = "el";
+export const languageOfValue = (v) => (Number(v) === 1 ? "el" : Number(v) === 2 ? "en" : null);
+/** The TV language for a guest: Greek for a Greek booking, English for everyone else. */
+export function guestTvLanguage(guestLanguage) {
+  return /^el\b/i.test(String(guestLanguage ?? "").trim()) ? "el" : "en";
+}
+/**
+ * The automatic language for the room's newest stay event (pure). stay: the checked-in booking (or null); lastOut: the
+ * newest checked-out booking (or null); done: keys already acted on. Check-in → the guest's language; check-out → the
+ * hotel's (Greek). Once per event (key), so a staff change during the stay is never undone.
+ */
+export function autoLanguageDecision(stay, lastOut, done = new Set()) {
+  const pick = stay ? { key: `in:${stay.id}`, lang: guestTvLanguage(stay.guestLanguage) } : lastOut ? { key: `out:${lastOut.id}`, lang: HOTEL_TV_LANGUAGE } : null;
+  return pick && !done.has(pick.key) ? pick : null;
+}
+export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS, ...LANGUAGE_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;
 export const COMMAND_STATUSES = ["PENDING", "DELIVERED", "EXECUTED", "FAILED", "TIMEOUT", "UNVERIFIED", "CANCELLED"];
@@ -108,6 +131,10 @@ export function reportStatus(cmd, report) {
   if (cmd.command === "NETWORK_DIAGNOSTICS") return typeof report?.detail === "string" && report.detail.length > 0 ? "EXECUTED" : "UNVERIFIED";
   if (cmd.command === "OPEN_FACTORY_MENU") return report?.opened === true ? "EXECUTED" : report?.opened === false ? "FAILED" : "UNVERIFIED";
   if (MENU_LOCK_COMMANDS.includes(cmd.command)) return menuLockVerdict(cmd.command, report).status;
+  if (cmd.command === "SET_LANGUAGE") {
+    const want = languageOfValue(cmd.value);
+    return want && typeof report?.locale === "string" && report.locale.toLowerCase().startsWith(want) ? "EXECUTED" : "FAILED";
+  }
   if (cmd.command === "APP_UPDATE") return Number.isInteger(report?.version) && report.version >= Number(cmd.value ?? Infinity) ? "EXECUTED" : "FAILED";
   if (interactive === null) return "UNVERIFIED";
   // v167: «off» as a black screen (Corali TV 1.16): the TV stays on, the app reports the black screen in front.

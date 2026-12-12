@@ -132,6 +132,11 @@ public class WakeService extends Service {
             soundCommand(id, type, c);
             return;
         }
+        if ("SET_LANGUAGE".equals(type)) {
+            final int value = c.optInt("value", 0);
+            background.post(new Runnable() { @Override public void run() { setLanguage(id, value, pm); } });
+            return;
+        }
         if ("OPEN_FACTORY_MENU".equals(type)) {
             factoryMenu(id, c.optInt("value", 0) == 1, pm);
             return;
@@ -245,6 +250,52 @@ public class WakeService extends Service {
     }
 
     /** POST /api/public/tv/<token>/command {id, status, interactive, error}; the server decides EXECUTED / FAILED. */
+    /** The language Android uses now, as a BCP-47 tag (e.g. «el-GR»), read in this process. */
+    static String systemLocale() {
+        try {
+            java.util.Locale l = android.content.res.Resources.getSystem().getConfiguration().getLocales().get(0);
+            return l == null ? "" : l.toLanguageTag();
+        } catch (Exception e) { return ""; }
+    }
+
+    /**
+     * 1.29 (owner approval 12/12/2026): SET_LANGUAGE — value 1 = Ελληνικά (el-GR), 2 = English (en-US). Runs LocaleTool
+     * through the TV's own ADB, then reads the language back; EXECUTED only when Android really uses the requested one.
+     */
+    private void setLanguage(final long id, final int value, final PowerManager pm) {
+        final String tag = value == 1 ? "el-GR" : value == 2 ? "en-US" : "";
+        if (tag.isEmpty()) { report(id, false, pm.isInteractive(), "LANGUAGE_NOT_SUPPORTED"); return; }
+        final String before = systemLocale();
+        String apk = null;
+        try { apk = getPackageManager().getApplicationInfo(getPackageName(), 0).sourceDir; } catch (Exception ignored) { }
+        if (apk == null) { report(id, false, pm.isInteractive(), "LANGUAGE_NOT_SUPPORTED"); return; }
+        SelfAdbProbe.ownApk = apk;
+        SelfAdbProbe.Result r = SelfAdbProbe.shell(getFilesDir(), SelfAdbProbe.setLocale(apk, tag));
+        final String out = r.detail == null ? "" : r.detail.replace('\n', ' ').trim();
+        BootLog.add(this, "language " + tag + ": " + r.status.name() + " " + out);
+        if (r.status != SelfAdbProbe.Status.PASS || !out.startsWith("OK ")) {
+            report(id, false, pm.isInteractive(), out.contains("DENIED") || out.contains("UNSUPPORTED") || r.status != SelfAdbProbe.Status.PASS ? "LANGUAGE_NOT_SUPPORTED" : "LANGUAGE_NOT_APPLIED");
+            return;
+        }
+        // the new configuration reaches this process shortly after: read it back for up to ~8 s
+        final String want = tag.substring(0, 2);
+        final long until = System.currentTimeMillis() + 8_000;
+        background.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                String now = systemLocale();
+                boolean same = now.startsWith(want);
+                if (!same && System.currentTimeMillis() < until) { background.postDelayed(this, 1_000); return; }
+                try {
+                    report(id, same, pm.isInteractive(), same ? "" : "LANGUAGE_NOT_APPLIED",
+                            new JSONObject().put("locale", now).put("detail", "before=" + (before.isEmpty() ? "?" : before) + " after=" + (now.isEmpty() ? "?" : now)));
+                } catch (Exception e) {
+                    report(id, false, pm.isInteractive(), "REPORT_ERROR");
+                }
+            }
+        }, 1_000);
+    }
+
     private boolean report(long id, boolean done, boolean interactive, String error) { return report(id, done, interactive, error, null); }
 
     /** As report(), with the sound state read back after a sound command. True when no retry is needed: 2xx, or a 4xx that will never change (1.22: the update result is sent again until then). */
@@ -268,6 +319,7 @@ public class WakeService extends Service {
                 if (sound.has("menuLock")) body.put("menuLock", sound.getString("menuLock"));
                 if (sound.has("blank")) body.put("blank", sound.getBoolean("blank"));
                 if (sound.has("version")) body.put("version", sound.getInt("version"));
+                if (sound.has("locale")) body.put("locale", sound.getString("locale"));
             }
             URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/command");
             http = (HttpURLConnection) url.openConnection();
@@ -999,6 +1051,7 @@ public class WakeService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        try { SelfAdbProbe.ownApk = getPackageManager().getApplicationInfo(getPackageName(), 0).sourceDir; } catch (Exception ignored) { }
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);

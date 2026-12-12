@@ -34,7 +34,7 @@ const at = (ms: number | null) => (ms ? new Date(ms).toLocaleString("el-GR", { d
 
 const CMD: Record<string, string> = {
   SCREEN_ON: "Άναμμα οθόνης", SCREEN_OFF: "Σβήσιμο οθόνης", SHOW_WELCOME: "Καλωσόρισμα", MENU_LOCK: "Κλείδωμα ρυθμίσεων", MENU_UNLOCK: "Ξεκλείδωμα ρυθμίσεων",
-  VOLUME_UP: "Ένταση +", VOLUME_DOWN: "Ένταση −", SET_VOLUME: "Ένταση", MUTE: "Σίγαση", UNMUTE: "Ήχος", OPEN_FACTORY_MENU: "Factory Menu", APP_UPDATE: "Ενημέρωση εφαρμογής", NETWORK_DIAGNOSTICS: "Διάγνωση δικτύου",
+  VOLUME_UP: "Ένταση +", VOLUME_DOWN: "Ένταση −", SET_VOLUME: "Ένταση", MUTE: "Σίγαση", UNMUTE: "Ήχος", OPEN_FACTORY_MENU: "Factory Menu", SET_LANGUAGE: "Γλώσσα TV", APP_UPDATE: "Ενημέρωση εφαρμογής", NETWORK_DIAGNOSTICS: "Διάγνωση δικτύου",
 };
 const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
 /** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
@@ -53,6 +53,8 @@ const WHY: Record<string, string> = {
   HOTEL_MODE_ON: "Το εργοστασιακό Hotel Mode είναι ενεργό — δεν έγινε τίποτα. Επόμενο: τεχνικός.",
   HOTEL_MODE_CHANGED: "Άλλαξε το εργοστασιακό Hotel Mode — ελέγξτε αμέσως την TV.",
   FACTORY_MENU_NOT_SUPPORTED: "Αυτό το μοντέλο δεν έχει γνωστό Factory Menu που ανοίγει από το PMS.",
+  LANGUAGE_NOT_SUPPORTED: "Αυτή η TV δεν δέχεται αλλαγή γλώσσας από το PMS (το Android την αρνήθηκε). Επόμενο: η γλώσσα αλλάζει μόνο από τις Ρυθμίσεις της TV.",
+  LANGUAGE_NOT_APPLIED: "Η εντολή στάλθηκε αλλά η TV δεν άλλαξε γλώσσα. Επόμενο: ξαναδοκιμάστε μία φορά· αν επαναληφθεί, η αλλαγή γλώσσας δεν δουλεύει σε αυτό το μοντέλο.",
   FACTORY_MENU_NOT_IN_FRONT: "Η εντολή στάλθηκε αλλά το μενού δεν ήρθε μπροστά στην οθόνη. Επόμενο: η οθόνη αναμμένη στο καλωσόρισμα και ξανά.",
   FACTORY_MENU_NOT_AVAILABLE: "Η TV δεν άνοιξε το μενού (το Android το αρνήθηκε). Επόμενο: τεχνικός.",
   WELCOME_NOT_IN_FRONT: "Η οθόνη καλωσορίσματος δεν ήταν μπροστά — δεν μπορεί να επιβεβαιωθεί ότι άνοιξε το μενού. Επόμενο: ξανά με την TV στο καλωσόρισμα.",
@@ -73,7 +75,7 @@ const WHY: Record<string, string> = {
 /** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
 const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
 /** the same OPEN_FACTORY_MENU opens the Design Menu with value 1 */
-const cmdName = (x: { command: string; value?: number | null }) => (x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : CMD[x.command] ?? x.command);
+const cmdName = (x: { command: string; value?: number | null }) => (x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : x.command === "SET_LANGUAGE" ? (x.value === 1 ? "Γλώσσα TV: Ελληνικά" : x.value === 2 ? "Γλώσσα TV: English" : "Γλώσσα TV") : CMD[x.command] ?? x.command);
 /** «sent, waiting for the TV» stops being shown once the TV answered (the status line says the rest) */
 const SENT = "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV.";
 const live = (m: string | undefined, x: { status: string } | null | undefined) => (m && !(m === SENT && x && !["PENDING", "DELIVERED"].includes(x.status)) ? m : "");
@@ -114,8 +116,9 @@ function integrity(s: Screen, d: Device | null, online: boolean): string {
 const DEGRADED: Record<string, string> = { TV_OFFLINE: "η TV δεν επικοινωνεί (οθόνη αναμμένη)", WATCH_STALE: "ο έλεγχος της TV δεν έτρεξε πρόσφατα", USER_UNLOCKED: "ένας χρήστης / προφίλ Android είναι ξεκλείδωτος", STATE_UNKNOWN: "άγνωστη κατάσταση κλειδώματος", UNEXPECTED_UNLOCK: "ξεκλείδωτη χωρίς εντολή από το PMS", USERS_UNREADABLE: "δεν διαβάζονται οι χρήστες Android", USER_COMMAND_REFUSED: "το Android αρνήθηκε το κλείδωμα ενός χρήστη", STATE_NOT_CONFIRMED: "δεν επιβεβαιώθηκε το κλείδωμα", HOTEL_MODE_ON: "ενεργό εργοστασιακό Hotel Mode", WATCH_ERROR: "σφάλμα του τοπικού ελέγχου", SELF_ADB_PORT_CLOSED: "το ADB της TV είναι κλειστό", SELF_ADB_TIMEOUT: "το ADB της TV δεν απαντά", SELF_ADB_AUTH_REJECTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", ADB_NOT_TRUSTED: "η TV δεν εμπιστεύεται το ADB της εφαρμογής", SELF_ADB_COMMAND_FAILED: "το Android απέρριψε εντολή" };
 
 /** The physical test of one function, started and confirmed on the same card (owner 2/12/2026: one screen for everything). */
-const TRIAL_LABEL: Record<string, string> = { settings_lock: "Κλείδωμα ρυθμίσεων", volume_control: "Ένταση", standby: "Σβήσιμο οθόνης", wake: "Άναμμα οθόνης", factory_menu: "Factory / Design Menu" };
+const TRIAL_LABEL: Record<string, string> = { settings_lock: "Κλείδωμα ρυθμίσεων", volume_control: "Ένταση", standby: "Σβήσιμο οθόνης", wake: "Άναμμα οθόνης", factory_menu: "Factory / Design Menu", language: "Γλώσσα TV (Ελληνικά / English)" };
 const TRIAL_DO: Record<string, string> = {
+  language: "πατήστε «Γλώσσα TV: English» → «✓ εκτελέστηκε» (τα μενού της TV αλλάζουν γλώσσα), μετά «Γλώσσα TV: Ελληνικά» → «✓ εκτελέστηκε»",
   factory_menu: "με την οθόνη αναμμένη πατήστε «Factory Menu» → «✓ εκτελέστηκε» (το μενού ήρθε μπροστά)· ΜΗΝ αλλάξετε τίποτα μέσα, Πίσω για έξοδο",
   settings_lock: "πατήστε «Ξεκλείδωμα» → «✓ εκτελέστηκε», μετά «Κλείδωμα» → «✓ εκτελέστηκε»",
   volume_control: "αλλάξτε την ένταση δύο φορές («Ένταση +» / «−») → «✓ εκτελέστηκε»",
@@ -222,7 +225,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
           // allowed: a v207 TV only with the capability VERIFIED or in a running test; a v206 TV (no v207 identity) as before
           // review 2/12/2026: the server's own delivery gate per command (verified + the room's off mode, a trial, the relock
           // rule) — a button is never enabled for a command the server would refuse; older PMS data: the capability rule
-          const CMD_OF: Record<string, string> = { wake: "SCREEN_ON", standby: "SCREEN_OFF", volume_control: "VOLUME_UP", settings_lock: "MENU_UNLOCK", factory_menu: "OPEN_FACTORY_MENU" };
+          const CMD_OF: Record<string, string> = { wake: "SCREEN_ON", standby: "SCREEN_OFF", volume_control: "VOLUME_UP", settings_lock: "MENU_UNLOCK", factory_menu: "OPEN_FACTORY_MENU", language: "SET_LANGUAGE" };
           const verified = (cap: string) => Boolean(d?.caps.find((y) => y.name === cap)?.state === "SUPPORTED_VERIFIED");
           const allowed = (cap: string) => !d || (d.allow ? Boolean(d.allow[CMD_OF[cap] ?? cap]) : d.caps.find((c) => c.name === cap)?.state === "SUPPORTED_VERIFIED" || (d.trials?.[cap] ?? 0) > now);
           const lockAllowed = !d || !d.allow || Boolean(d.allow.MENU_LOCK);
@@ -259,7 +262,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
           const bad = (st: string) => ["FAILED", "TIMEOUT", "UNVERIFIED"].includes(st);
           const row = (label: string) => { const r = rows.find((x) => x.label === label); return r ? <div key={label} className="rtvRow"><span className="rtvLabel">{r.label}</span><span className="rtvValue">{r.value}</span>{pill(r.cap)}</div> : null; };
           // the outcome of the last action of THIS section, right under its buttons: what was sent and the TV's answer
-          const AREA: Record<string, string[]> = { tv: ["SCREEN_ON", "SCREEN_OFF", "OPEN_FACTORY_MENU"], sound: ["VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE"], lock: ["MENU_LOCK", "MENU_UNLOCK"] };
+          const AREA: Record<string, string[]> = { tv: ["SCREEN_ON", "SCREEN_OFF", "OPEN_FACTORY_MENU", "SET_LANGUAGE"], sound: ["VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE"], lock: ["MENU_LOCK", "MENU_UNLOCK"] };
           const inline = (area: string) => {
             if (where[s.room_id] !== area) return null;
             const own = c && (AREA[area] ?? []).includes(c.command) ? c : null;
@@ -312,6 +315,10 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {btn("standby", "🌙", "Σβήσιμο", canScreen, () => void send(s.room_id, "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }, "tv"))}
                     {isOwner && d && <span key="offon" className="rtvTimed"><select aria-label="Σβηστή για" value={offFor[s.room_id] ?? 60} disabled={busy} onChange={(e) => { const v = Number(e.target.value); setOffFor((x) => ({ ...x, [s.room_id]: v })); }}>{OFF_FOR.map((m) => <option key={m} value={m}>{m < 60 ? `${m}′` : `${m / 60} ώρ.`}</option>)}</select>
                       {btn("standby", "⏱", "Σβήσιμο → άναμμα", canScreen && verified("wake") && verified("standby"), () => { const m = offFor[s.room_id] ?? 60; if (window.confirm(`Η TV του ${s.room_code} σβήνει ΤΩΡΑ και το PMS την ανάβει μετά από ${m < 60 ? `${m}′` : `${m / 60} ώρ.`} Συνέχεια;`)) void send(s.room_id, "/api/pms/tv/standby", { action: "start_test", roomId: s.room_id, minutes: m }, "tv"); })}</span>}
+                    {/* 1.29 (owner 12/12/2026): the TV's whole Android language — only where the server lets SET_LANGUAGE through
+                        (verified on this TV, or its 15′ test); by itself on check-in (guest's language) / check-out (Ελληνικά) once verified */}
+                    {d && d.caps.some((x) => x.name === "language") && btn("language", "🇬🇷", "Γλώσσα TV: Ελληνικά", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "el" }, "tv"))}
+                    {d && d.caps.some((x) => x.name === "language") && btn("language", "🇬🇧", "Γλώσσα TV: English", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "en" }, "tv"))}
                     {/* 1.27 (owner 2/12/2026): the service menus — owner only, only where the server allows OPEN_FACTORY_MENU */}
                     {isOwner && d && fm && btn("factory_menu", "🛠", "Factory Menu", true, () => { if (window.confirm(`Άνοιγμα Factory Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "factory" }, "tv"); })}
                     {isOwner && d && fm === "mediatek_factory" && btn("factory_menu", "🧩", "Design Menu", true, () => { if (window.confirm(`Άνοιγμα Design Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "design" }, "tv"); })}</>,

@@ -11,8 +11,8 @@ import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, 
 import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
-import { soundPolicies } from "@/lib/tv-commands";
-import { activeTrials, cleanupAllowance, deviceAllows, deviceCapabilities, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
+import { queueCommand, soundPolicies } from "@/lib/tv-commands";
+import { activeTrials, cleanupAllowance, deviceAllows, deviceCapabilities, languageAutoPlan, recordLanguageAuto, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
 import { commandAllowed, parseReportedCaps } from "../scripts/tv2-core.mjs";
 import { pilotAvailable } from "@/lib/tv-pilot";
 
@@ -194,6 +194,20 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
     || (command === "APP_UPDATE" && pilotUpdate)
     || trialAllows(trials, command, offMode)
     || (command === "MENU_LOCK" && relock);
+}
+
+/**
+ * Corali TV 1.29 (owner 12/12/2026): the TV's language follows the stay — check-in → the guest's language, check-out →
+ * Ελληνικά — once per stay event, and ONLY for a v207 device whose «language» capability is VERIFIED (never on a trial,
+ * never on a v206 TV). Staff changes during the stay are never undone (one automatic command per event).
+ */
+export async function tvAutoLanguage(ownerId: string, identity: TvIdentity | null): Promise<void> {
+  if (!isTv2(identity)) return;
+  const deviceId = identity!.installId!.slice(4);
+  const plan = await languageAutoPlan(db(), ownerId, deviceId);
+  if (!plan) return;
+  const cmd = await queueCommand(ownerId, plan.roomId, "SET_LANGUAGE", "auto", null, plan.value, { ttlMs: 60 * 60_000, supersede: false });
+  await recordLanguageAuto(db(), ownerId, deviceId, plan, cmd?.id ?? null);
 }
 
 /**
