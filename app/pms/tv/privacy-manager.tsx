@@ -79,7 +79,7 @@ const EL: Record<string, string> = {
   p_GUEST_GOOGLE_ACCOUNT: "υπάρχει λογαριασμός Google επισκέπτη — αφαιρέστε τον από τη TV: Ρυθμίσεις → Λογαριασμοί και σύνδεση (όχι τον λογαριασμό του ξενοδοχείου)",
   p_GUEST_PROFILE: "υπάρχει προφίλ επισκέπτη που δεν αφαιρέθηκε — Ρυθμίσεις → Λογαριασμοί και σύνδεση",
   p_GUEST_BLUETOOTH: "υπάρχει συσκευή Bluetooth επισκέπτη — Ρυθμίσεις → Τηλεχειριστήρια και αξεσουάρ → κατάργηση σύζευξης (όχι το τηλεχειριστήριο)",
-  nextTry: "επόμενη προσπάθεια", recheck: "Έλεγχος τώρα", executor: "Εκτέλεση", ex_gateway: "υπολογιστής-gateway", ex_tv_agent: "η ίδια η TV (Corali TV 1.13)",
+  nextTry: "επόμενη προσπάθεια", recheck: "Έλεγχος τώρα", executor: "Εκτέλεση", ex_gateway: "υπολογιστής-gateway", ex_tv_agent: "η ίδια η TV (Corali TV 1.13 ή νεότερη)",
   noBaseline: "χωρίς αρχική κατάσταση", oldApp: "χρειάζεται Corali TV 1.13", ready: "Έτοιμη", pending: "Εκκρεμεί",
   st_cache: "προσωρινά αρχεία", st_accounts: "λογαριασμοί επισκέπτη", st_profiles: "προφίλ επισκέπτη", st_bt: "Bluetooth επισκέπτη", st_welcome: "καλωσόρισμα", st_removed: "αφαιρέθηκαν",
   cs_VERIFIED_CLEAN: "VERIFIED CLEAN — όλα καθαρίστηκαν και επιβεβαιώθηκαν από την TV", cs_PARTIAL_CLEAN: "PARTIAL CLEAN — η TV καθάρισε, μένουν στοιχεία για το προσωπικό",
