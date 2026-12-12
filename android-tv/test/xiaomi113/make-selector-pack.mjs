@@ -39,9 +39,15 @@ const SETTINGS = "com.android.tv.settings";
 // the account's own removal preview, exact sentence only (Selectors.ACCOUNT_DATA_PREVIEWS — HORIZON 112 en pilot)
 export const ACCOUNT_DATA_PREVIEWS = javaList("ACCOUNT_DATA_PREVIEWS");
 const noPreview = (s) => ACCOUNT_DATA_PREVIEWS.reduce((t, p) => t.split(p).join(" "), String(s ?? ""));
-export function denied(s) { const l = noPreview(s).toLowerCase(); return DENY.some((d) => l.includes(d)); }
+/** Mirror of Selectors.containsWord: a Latin deny word must start a word («wipe» is not in «Swipe»). */
+export function containsWord(l, d) {
+  const latin = /^[a-z]/i.test(d);
+  for (let i = l.indexOf(d); i >= 0; i = l.indexOf(d, i + 1)) if (!latin || i === 0 || !/\p{L}/u.test(l[i - 1])) return true;
+  return false;
+}
+export function denied(s) { const l = noPreview(s).toLowerCase(); return DENY.some((d) => containsWord(l, d)); }
 /** The launcher dialog is judged as the TV judges it (AccountUiCleanup: deniedLauncher → DENY_LAUNCHER only). */
-export function deniedLauncher(s) { const l = noPreview(s).toLowerCase(); return DENY_LAUNCHER.some((d) => l.includes(d)); }
+export function deniedLauncher(s) { const l = noPreview(s).toLowerCase(); return DENY_LAUNCHER.some((d) => containsWord(l, d)); }
 
 export function kv(text) {
   const o = {};

@@ -89,6 +89,12 @@ public class AccountSelectorsTest {
     check(Inventory.verifyRemoval(inv, inv, inv.get(1), protect).equals("TARGET_STILL_PRESENT"), "target still there → not verified");
     List<Inventory.Acct> lostHotel = Inventory.parse(d.replace("  Accounts: 3", "  Accounts: 1").replace("    Account {name=g1@x.example, type=com.google}\n", "").replace("    Account {name=h@corali.example, type=com.google}\n", ""));
     check(Inventory.verifyRemoval(inv, lostHotel, inv.get(1), protect).equals("PROTECTED_LOST"), "the hotel account gone too → PROTECTED_LOST");
+    // HORIZON 112 English trial 4: «Swipe» is not «wipe»; whole words still are; the Greek verb stem is caught
+    check(!Selectors.denied("Rate movies & shows, Swipe left or right on movies and shows to give us a better sense of what you like to watch"), "«Swipe left or right» is not whole-device wording");
+    check(Selectors.denied("Wipe the device") && Selectors.denied("wipe all data") && Selectors.denied("Factory-reset") && Selectors.denied("Resetting your device"), "«wipe», «reset» at a word start still denied");
+    check(Selectors.deniedLauncher("Rate movies & shows, Swipe left") == false && Selectors.deniedLauncher("Remove and reset device"), "launcher list: Swipe allowed, «Remove and reset device» denied");
+    check(Selectors.denied("Αν καταργήσετε αυτόν τον λογαριασμό, θα πρέπει να επαναφέρετε τη συσκευή στις προεπιλεγμένες ρυθμίσεις.") && Selectors.deniedLauncher("θα πρέπει να επαναφέρετε τη συσκευή"), "Greek «επαναφέρετε τη συσκευή» denied (stem gap closed)");
+    check(Selectors.denied("Removing this account will require you to reset your device to default settings."), "English «require you to reset your device» still denied");
     System.out.println("AccountSelectorsTest: PASS (" + n + " checks)");
   }
 }

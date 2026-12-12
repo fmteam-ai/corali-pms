@@ -8,8 +8,8 @@
      every authorization come from Corali TV's provider, protected by a SIGNATURE permission: same signing key only). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="gr.hotelcorali.tv.accountcleanup"
-    android:versionCode="3"
-    android:versionName="0.3">
+    android:versionCode="4"
+    android:versionName="0.4">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
     <uses-permission android:name="gr.hotelcorali.tv.permission.ACCOUNT_CLEANUP" />
     <uses-feature android:name="android.software.leanback" android:required="false" />

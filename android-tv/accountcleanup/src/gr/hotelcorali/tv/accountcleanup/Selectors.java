@@ -80,7 +80,7 @@ final class Selectors {
     /** Words that must never be on a screen whose button is pressed: whole-DEVICE changes. */
     static final String[] DENY = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv", "delete all",
         // certification gate 4: the Greek stems the Xiaomi 113 procedure stops on (a Greek pack needs them; stricter only)
-        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
+        "επαναφορ", "επαναφέρ", "επαναφερ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
         "βασική τηλεόραση", "βασικη τηλεοραση", "διαγραφή όλων", "διαγραφη ολων",
         // Xiaomi 113 firmware strings (read-only evidence 2026-12-03): «Διαγραφή και μορφοποίηση» (Erase & format)
         "μορφοποίηση", "μορφοποιηση",
@@ -91,7 +91,7 @@ final class Selectors {
     /** On Google TV's launcher confirmation (observed, H4): «delete … this account's related data» is the guest's own
      *  data and is exactly what a check-out wants — only whole-DEVICE words are refused there. */
     static final String[] DENY_LAUNCHER = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv",
-        "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
+        "επαναφορ", "επαναφέρ", "επαναφερ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
         "βασική τηλεόραση", "βασικη τηλεοραση", "μορφοποίηση", "μορφοποιηση", "and format", "& format", "format as"};
 
     /**
@@ -117,7 +117,21 @@ final class Selectors {
     private static boolean has(String s, String[] words) {
         if (s == null) return false;
         String l = s.toLowerCase(Locale.ROOT);
-        for (String d : words) if (l.contains(d)) return true;
+        for (String d : words) if (containsWord(l, d)) return true;
+        return false;
+    }
+
+    /**
+     * A deny word that starts with a Latin letter must start a word: «wipe» is not found in «Swipe left or right»
+     * (HORIZON 112, English: the hotel account's «Rate movies & shows» row stopped the run). The match is not
+     * bounded at the end, so «reset» still catches «resetting» and «factory» «factory-reset». Greek stems are
+     * matched anywhere, as before.
+     */
+    static boolean containsWord(String l, String d) {
+        boolean latin = !d.isEmpty() && d.charAt(0) < 128 && Character.isLetter(d.charAt(0));
+        for (int i = l.indexOf(d); i >= 0; i = l.indexOf(d, i + 1)) {
+            if (!latin || i == 0 || !Character.isLetter(l.charAt(i - 1))) return true;
+        }
         return false;
     }
 

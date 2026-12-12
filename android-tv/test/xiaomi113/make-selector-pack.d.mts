@@ -21,3 +21,4 @@ export const FAMILIES: [string, string][];
 export interface DerivedPack { verdict: "NO_PACK" | "DERIVED_FROM_FIRMWARE_STRINGS"; reason?: string; pack: PackResult["pack"]; java: string; note: string }
 export function derivePack(r: PackResult | { verdict: string }, opt: { strings?: string | null; launcherStrings?: string | null; toLang: string }): DerivedPack;
 export const ACCOUNT_DATA_PREVIEWS: string[];
+export function containsWord(l: string, d: string): boolean;
