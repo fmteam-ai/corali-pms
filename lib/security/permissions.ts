@@ -31,6 +31,14 @@ export const permissionKeys = [
   "audit.read",
   // Corali Staff phone app (/staff): messages, own shifts; other sections still need their own permissions.
   "staff.app",
+  // Social Manager 2027 (docs/social-manager/IMPLEMENTATION-PLAN.md §2). Approval and spend are the owner's alone:
+  // whoever prepares (marketing.draft) can never approve their own work.
+  "marketing.draft",
+  "marketing.approve",
+  "marketing.spend",
+  "marketing.inbox",
+  "marketing.analytics",
+  "marketing.killswitch",
 ] as const;
 
 export type Permission = (typeof permissionKeys)[number];
@@ -39,23 +47,26 @@ export type Role = "owner" | "admin" | "reception" | "housekeeping" | "readonly"
 /** Staff roles from the specification: Owner, Manager (stored as "admin"), Reception, Housekeeping, Read-only. */
 export const roleOrder: Role[] = ["owner", "admin", "reception", "housekeeping", "readonly", "staff"];
 
+/** Owner-only by default (plan §2): approve marketing content / rules and activate spend. */
+const ownerOnly = new Set<Permission>(["marketing.approve", "marketing.spend"]);
+
 const rolePermissions: Record<Role, ReadonlySet<Permission>> = {
   // Unrestricted.
   owner: new Set(permissionKeys),
-  // Manager: full operational, financial, reporting and integration access.
-  admin: new Set(permissionKeys),
+  // Manager: full operational, financial, reporting and integration access; prepares marketing but does not approve or spend.
+  admin: new Set(permissionKeys.filter((key) => !ownerOnly.has(key))),
   // Reception: reservations, front desk, guest CRM, basic billing and a view of housekeeping, rooms and rates.
   reception: new Set<Permission>([
     "dashboard.read", "dashboard.write",
     "reservations.read", "reservations.write", "reservations.create", "reservations.edit", "reservations.delete",
     "folios.read", "folios.write",
     "rooms.read", "housekeeping.read", "pricing.read",
-    "maintenance.resolve", "staff.app",
+    "maintenance.resolve", "staff.app", "marketing.inbox",
   ]),
   // Housekeeping: mobile room status, checklists and damage reports.
   housekeeping: new Set<Permission>(["dashboard.read", "rooms.read", "housekeeping.read", "housekeeping.write", "maintenance.resolve", "staff.app"]),
   // Read-only: occupancy, calendars and non-financial reporting.
-  readonly: new Set<Permission>(["dashboard.read", "reservations.read", "rooms.read", "housekeeping.read", "pricing.read", "reports.read", "staff.app"]),
+  readonly: new Set<Permission>(["dashboard.read", "reservations.read", "rooms.read", "housekeeping.read", "pricing.read", "reports.read", "staff.app", "marketing.analytics"]),
   // Staff (bar, kitchen, maintenance, …): only the Corali Staff phone app; specialties and permission overrides add more.
   staff: new Set<Permission>(["staff.app"]),
 };
@@ -101,4 +112,6 @@ export const permissionMatrix: { module: string; cells: Partial<Record<Permissio
   { module: "reports", cells: { reports: "reports.read", financials: "reports.financial" } },
   { module: "integrations", cells: { view: "integrations.read", settings: "integrations.write" } },
   { module: "users", cells: { settings: "users.manage", view: "audit.read" } },
+  { module: "marketing", cells: { view: "marketing.analytics", create: "marketing.draft", approve: "marketing.approve", financials: "marketing.spend", settings: "marketing.killswitch" } },
+  { module: "marketingInbox", cells: { edit: "marketing.inbox" } },
 ];

@@ -5,9 +5,11 @@ import { auditActionName, clientAddress, redactForAudit } from "../lib/audit-red
 import { changedFields } from "../lib/audit-diff.ts";
 
 test("role defaults follow the specification", () => {
+  // Social Manager plan §2: approving marketing and activating spend are the owner's alone.
+  const ownerOnly = new Set<string>(["marketing.approve", "marketing.spend"]);
   for (const key of permissionKeys) {
     assert.equal(can("owner", key), true, `owner ${key}`);
-    assert.equal(can("admin", key), true, `manager ${key}`);
+    assert.equal(can("admin", key), !ownerOnly.has(key), `manager ${key}`);
   }
   // Reception: reservations, front desk, CRM, basic billing, housekeeping view.
   for (const key of ["reservations.create", "reservations.edit", "reservations.delete", "folios.write", "housekeeping.read", "pricing.read"] as const) assert.equal(can("reception", key), true, key);
@@ -22,7 +24,7 @@ test("role defaults follow the specification", () => {
   // Read-only: views and non-financial reports only.
   for (const key of permissionKeys) {
     const allowed = can("readonly", key);
-    if (allowed) assert.match(key, /\.read$|^staff\.app$/, key);
+    if (allowed) assert.match(key, /\.read$|^staff\.app$|^marketing\.analytics$/, key);
   }
   assert.equal(can("readonly", "reports.read"), true);
   assert.equal(can("readonly", "reports.financial"), false);

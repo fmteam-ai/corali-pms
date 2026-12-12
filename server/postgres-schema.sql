@@ -3640,3 +3640,61 @@ CREATE TABLE IF NOT EXISTS guest_identity_decisions (
  PRIMARY KEY (owner_id, key_a, key_b),
  CHECK (key_a < key_b)
 );
+-- S2 marketing assets (Social Manager · Media Asset & Rights Management, owner decision 9).
+-- Every photo / video used publicly carries who made it, where it came from, the licence and its end, whether people
+-- are pictured and the consent record. Status PENDING_RIGHTS → APPROVED (a person, never the AI) → EXPIRED / WITHDRAWN.
+-- The CHECKs make the database itself refuse an APPROVED row without a person's confirmation and the required facts.
+-- asset_versions keeps every change (who, when, the full rights snapshot). Only new tables; nothing existing changes.
+CREATE TABLE IF NOT EXISTS marketing_assets (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ title TEXT NOT NULL DEFAULT '',
+ kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image','video')),
+ origin TEXT NOT NULL CHECK (origin IN ('room_photo','upload')),
+ origin_ref TEXT NOT NULL,
+ mime TEXT NOT NULL DEFAULT '',
+ byte_size BIGINT NOT NULL DEFAULT 0,
+ sha256 TEXT NOT NULL DEFAULT '',
+ data_base64 TEXT,
+ public_data_base64 TEXT,
+ metadata_json TEXT NOT NULL DEFAULT '{}',
+ has_location BOOLEAN NOT NULL DEFAULT false,
+ needs_location_strip BOOLEAN NOT NULL DEFAULT true,
+ creator TEXT NOT NULL DEFAULT '',
+ source TEXT NOT NULL DEFAULT '',
+ licence TEXT NOT NULL DEFAULT '',
+ licence_expires_at BIGINT,
+ people_pictured TEXT NOT NULL DEFAULT 'unknown' CHECK (people_pictured IN ('yes','no','unknown')),
+ consent_ref TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'PENDING_RIGHTS' CHECK (status IN ('PENDING_RIGHTS','APPROVED','EXPIRED','WITHDRAWN')),
+ confirmed_by BIGINT,
+ confirmed_at BIGINT,
+ withdrawn_by BIGINT,
+ withdrawn_at BIGINT,
+ withdrawn_reason TEXT NOT NULL DEFAULT '',
+ expired_at BIGINT,
+ version BIGINT NOT NULL DEFAULT 1,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL,
+ UNIQUE (owner_id, origin, origin_ref),
+ CONSTRAINT marketing_assets_approved_by_person CHECK (status <> 'APPROVED' OR (confirmed_by IS NOT NULL AND confirmed_at IS NOT NULL AND creator <> '' AND source <> '' AND licence <> '' AND people_pictured <> 'unknown' AND NOT needs_location_strip)),
+ CONSTRAINT marketing_assets_consent CHECK (people_pictured <> 'yes' OR status NOT IN ('APPROVED','EXPIRED') OR consent_ref <> '')
+);
+CREATE INDEX IF NOT EXISTS idx_marketing_assets_status ON marketing_assets(owner_id,status,licence_expires_at);
+CREATE TABLE IF NOT EXISTS asset_versions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ asset_id BIGINT NOT NULL REFERENCES marketing_assets(id) ON DELETE CASCADE,
+ version BIGINT NOT NULL,
+ change TEXT NOT NULL CHECK (change IN ('registered','rights_confirmed','withdrawn','expired')),
+ status TEXT NOT NULL,
+ actor_kind TEXT NOT NULL CHECK (actor_kind IN ('staff','system')),
+ actor_id BIGINT,
+ snapshot_json TEXT NOT NULL,
+ created_at BIGINT NOT NULL,
+ UNIQUE (asset_id, version),
+ CHECK (actor_kind = 'system' OR actor_id IS NOT NULL),
+ CHECK (change <> 'rights_confirmed' OR actor_kind = 'staff')
+);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(owner_id,asset_id,version);

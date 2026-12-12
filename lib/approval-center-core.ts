@@ -32,6 +32,10 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM social_posts WHERE owner_id=$1 AND status='draft' AND approved_by IS NULL` },
   { key: "campaigns", permission: "integrations.write", href: "/pms/campaigns", el: "Μαζικά μηνύματα (πρόχειρα, χωρίς έγκριση περιεχομένου)", en: "Bulk messages (drafts, content not approved)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM campaigns WHERE owner_id=$1 AND status='draft' AND approved_hash IS NULL` },
+  // S2: photos / videos waiting for a person to confirm rights (creator, licence, people pictured, consent). Not
+  // decidable from the center: the confirmation needs its required fields, filled in on the assets page.
+  { key: "asset_rights", permission: "marketing.draft", href: "/pms/marketing/assets", el: "Φωτογραφίες / βίντεο χωρίς επιβεβαίωση δικαιωμάτων", en: "Photos / videos without confirmed rights",
+    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_assets WHERE owner_id=$1 AND status='PENDING_RIGHTS'` },
   { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
 ];
