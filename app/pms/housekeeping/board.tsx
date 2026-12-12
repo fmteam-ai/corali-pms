@@ -44,6 +44,24 @@ export function HousekeepingBoard({ lang, initialTasks, rooms, userId, canWrite,
     }
   }
 
+  // v207 (owner 12/12/2026): a room marked dirty with no open task (e.g. after a test or an old data state) had no way
+  // back to «clean» from the UI, so check-in stayed blocked; the board now opens a cleaning task for it.
+  const orphanDirty = rooms.filter((r) => r.operational_status === "dirty" && r.open_task_status == null && !tasks.some((x) => Number(x.room_id) === Number(r.id) && x.status !== "ready"));
+  async function openCleaning(room: Room) {
+    setBusy(-Number(room.id));
+    try {
+      const r = await fetch("/api/pms/housekeeping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roomId: Number(room.id), taskType: "departure_clean" }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.task) { setMsg(t("desk.actionFailed")); return; }
+      setTasks((a) => [{ ...d.task, room_code: room.code, room_type: "", assigned_name: null, inspector_id: null }, ...a]);
+      setChecks((c) => ({ ...c, [Number(d.task.id)]: {} }));
+      setFilter("all");
+      setMsg(`${room.code}: ${lang === "en" ? "cleaning task opened." : "άνοιξε εργασία καθαρισμού."}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   // Guests can switch on "Do not disturb" from the room TV (Corali TV → Requests).
   const dndRooms = new Set(rooms.filter((r) => r.dnd_since != null).map((r) => Number(r.id)));
   // v185: the room's second person, or anyone with «Έγκριση» (owner / admin), approves.
@@ -58,6 +76,7 @@ export function HousekeepingBoard({ lang, initialTasks, rooms, userId, canWrite,
       </div>
       {/* v176: rooms whose guest asked for cleaning (TV or phone); closed when the cleaning is completed. */}
       {rooms.some((r) => r.clean_req != null) && <p className="notice hkCleanReq">🧹 {t("hk.cleanReq")}: {rooms.filter((r) => r.clean_req != null).map((r) => <b key={r.id}>{r.code} ({new Date(Number(r.clean_req)).toLocaleTimeString(lang === "en" ? "en-GB" : "el-GR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Europe/Athens" })}) </b>)}</p>}
+      {canWrite && orphanDirty.length > 0 && <p className="notice hkCleanReq">{lang === "en" ? "Dirty rooms without a cleaning task:" : "Δωμάτια «προς καθαρισμό» χωρίς εργασία:"} {orphanDirty.map((r) => <button key={r.id} type="button" className="secondary" disabled={busy !== null} onClick={() => void openCleaning(r)}>＋ {lang === "en" ? "Cleaning" : "Καθαρισμός"} {r.code}</button>)}</p>}
       <div className="segmented hkFilters" role="group">
         {(["mine", "all", "review", "ooo"] as const).map((f) => <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}>{t(f === "mine" ? "hkb.mine" : f === "all" ? "hkb.all" : f === "review" ? "hkb.review" : "hkb.ooo")} · {counts[f]}</button>)}
       </div>
