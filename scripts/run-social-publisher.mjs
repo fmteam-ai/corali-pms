@@ -7,6 +7,7 @@ import { createDecipheriv, createHash } from "node:crypto";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { GraphError, graphCall, publishDue } from "./social-publish-core.mjs";
+import { META_GRAPH_VERSION } from "./meta-graph-version.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -28,7 +29,7 @@ try {
   // reliable answer is UNCERTAIN — never published a second time automatically.
   const send = async (channel, post) => {
     if (!meta?.secrets.pageAccessToken) throw new GraphError("Meta is not configured", "rejected");
-    const version = meta.settings.graphVersion || "v21.0", token = meta.secrets.pageAccessToken;
+    const version = meta.settings.graphVersion || META_GRAPH_VERSION, token = meta.secrets.pageAccessToken;
     const text = post.link_url ? `${post.caption}\n\n${post.link_url}` : post.caption;
     if (channel === "facebook") {
       const r = post.image_url

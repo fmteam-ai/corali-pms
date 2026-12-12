@@ -3745,3 +3745,128 @@ CREATE TABLE IF NOT EXISTS marketing_offers (
 );
 CREATE INDEX IF NOT EXISTS idx_marketing_offers_owner_status ON marketing_offers(owner_id,status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_marketing_offers_owner_code ON marketing_offers(owner_id,code);
+-- S4 ads (Social Manager S4 · Meta Ads, owner decision 8). Only new tables; nothing existing changes.
+-- ads_settings: the ad account (sandbox by default), the encrypted token, the app daily limit (the monthly limit is
+-- marketing_settings.maxMonthlyAdsCents, default 0 = no ads) and the Ads kill switch. ad_campaigns: proposal (exact
+-- approved content + hash), lifecycle draft → pending_approval → approved → creating/uncertain → created (PAUSED on
+-- Meta) → active → paused / ended, Meta ids saved step by step (idempotent creation), spend totals and reconciliation.
+-- The CHECKs make the database refuse an approved / created / active / paused row without a matching owner approval,
+-- and an active row without the person who activated it. No Pixel / CAPI / custom audience column exists.
+CREATE TABLE IF NOT EXISTS ads_settings (
+ owner_id TEXT PRIMARY KEY,
+ ad_account_id TEXT NOT NULL DEFAULT '',
+ page_id TEXT NOT NULL DEFAULT '',
+ sandbox BOOLEAN NOT NULL DEFAULT true,
+ token_encrypted TEXT,
+ token_expires_at BIGINT,
+ daily_limit_cents BIGINT NOT NULL DEFAULT 0 CHECK (daily_limit_cents >= 0),
+ near_limit_percent BIGINT NOT NULL DEFAULT 90 CHECK (near_limit_percent BETWEEN 50 AND 100),
+ kill_switch BOOLEAN NOT NULL DEFAULT false,
+ kill_switch_at BIGINT,
+ kill_switch_by BIGINT,
+ kill_switch_reason TEXT NOT NULL DEFAULT '',
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ad_campaigns (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ cid TEXT NOT NULL,
+ objective TEXT NOT NULL CHECK (objective IN ('OUTCOME_TRAFFIC','OUTCOME_AWARENESS','OUTCOME_ENGAGEMENT')),
+ stay_from TEXT NOT NULL,
+ stay_to TEXT NOT NULL,
+ run_from TEXT NOT NULL,
+ run_until TEXT NOT NULL,
+ daily_budget_cents BIGINT NOT NULL CHECK (daily_budget_cents > 0),
+ lifetime_budget_cents BIGINT NOT NULL CHECK (lifetime_budget_cents >= daily_budget_cents),
+ expected_cost_cents BIGINT NOT NULL CHECK (expected_cost_cents >= 0 AND expected_cost_cents <= lifetime_budget_cents),
+ measurement TEXT NOT NULL CHECK (measurement IN ('cid_clicks_bookings')),
+ asset_id BIGINT,
+ proposal_json TEXT NOT NULL,
+ content_hash TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending_approval','approved','rejected','creating','uncertain','created','active','paused','ended')),
+ submitted_at BIGINT,
+ approval_request_id BIGINT,
+ approved_hash TEXT,
+ approved_by BIGINT,
+ approved_at BIGINT,
+ decision_reason TEXT NOT NULL DEFAULT '',
+ idempotency_key TEXT,
+ meta_mode TEXT CHECK (meta_mode IN ('fake','sandbox','live')),
+ meta_campaign_id TEXT,
+ meta_adset_id TEXT,
+ meta_creative_id TEXT,
+ meta_ad_id TEXT,
+ meta_image_hash TEXT,
+ meta_creative_version BIGINT,
+ needs_meta_update BOOLEAN NOT NULL DEFAULT false,
+ create_step TEXT,
+ uncertain_step TEXT,
+ create_started_at BIGINT,
+ create_attempts BIGINT NOT NULL DEFAULT 0,
+ activated_by BIGINT,
+ activated_at BIGINT,
+ paused_reason TEXT NOT NULL DEFAULT '',
+ paused_by BIGINT,
+ paused_at BIGINT,
+ pause_requested_at BIGINT,
+ ended_at BIGINT,
+ spend_cents BIGINT NOT NULL DEFAULT 0,
+ impressions BIGINT NOT NULL DEFAULT 0,
+ clicks BIGINT NOT NULL DEFAULT 0,
+ last_sync_at BIGINT,
+ last_sync_error TEXT NOT NULL DEFAULT '',
+ sync_failures BIGINT NOT NULL DEFAULT 0,
+ reconcile_diff_cents BIGINT NOT NULL DEFAULT 0,
+ last_error TEXT NOT NULL DEFAULT '',
+ version BIGINT NOT NULL DEFAULT 1,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL,
+ UNIQUE (owner_id, cid),
+ CONSTRAINT ad_campaigns_owner_approval CHECK (status NOT IN ('approved','creating','uncertain','created','active','paused') OR (approved_by IS NOT NULL AND approved_hash = content_hash)),
+ CONSTRAINT ad_campaigns_activated_by_person CHECK (status <> 'active' OR activated_by IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_ad_campaigns_owner_status ON ad_campaigns(owner_id,status);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ad_campaigns_idempotency ON ad_campaigns(owner_id,idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ad_campaigns_meta_campaign ON ad_campaigns(owner_id,meta_campaign_id) WHERE meta_campaign_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS ad_campaign_events (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ campaign_id BIGINT NOT NULL REFERENCES ad_campaigns(id) ON DELETE CASCADE,
+ event TEXT NOT NULL,
+ from_status TEXT,
+ to_status TEXT,
+ actor_kind TEXT NOT NULL CHECK (actor_kind IN ('staff','system')),
+ actor_id BIGINT,
+ detail_json TEXT,
+ created_at BIGINT NOT NULL,
+ CHECK (actor_kind = 'system' OR actor_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_ad_campaign_events_campaign ON ad_campaign_events(owner_id,campaign_id,id);
+-- One row per submission for approval: the Approval Center decides a submission (item = this id), so a changed
+-- campaign is a NEW item that needs a new decision; earlier submissions of the same campaign become «superseded».
+CREATE TABLE IF NOT EXISTS ad_approval_requests (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ campaign_id BIGINT NOT NULL REFERENCES ad_campaigns(id) ON DELETE CASCADE,
+ content_hash TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','superseded')),
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ decided_by BIGINT,
+ decided_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_ad_approval_requests_pending ON ad_approval_requests(owner_id,status,campaign_id);
+CREATE TABLE IF NOT EXISTS ad_spend_daily (
+ owner_id TEXT NOT NULL,
+ campaign_id BIGINT NOT NULL REFERENCES ad_campaigns(id) ON DELETE CASCADE,
+ day TEXT NOT NULL,
+ spend_cents BIGINT NOT NULL DEFAULT 0 CHECK (spend_cents >= 0),
+ impressions BIGINT NOT NULL DEFAULT 0,
+ clicks BIGINT NOT NULL DEFAULT 0,
+ synced_at BIGINT NOT NULL,
+ PRIMARY KEY (owner_id, campaign_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_ad_spend_daily_day ON ad_spend_daily(owner_id,day);

@@ -1,6 +1,9 @@
 // PMS → Ενσωματώσεις → Facebook / Instagram → «Γρήγορη σύνδεση» (pure; unit tested): from the short token copied
 // out of Graph API Explorer the PMS finds the Page, its permanent token and the linked Instagram account itself.
-export const DEFAULT_GRAPH_VERSION = "v26.0";
+import { META_GRAPH_VERSION } from "../scripts/meta-graph-version.mjs";
+
+/** Alias of the one shared version constant (scripts/meta-graph-version.mjs). */
+export const DEFAULT_GRAPH_VERSION = META_GRAPH_VERSION;
 
 export type MetaPage = { id: string; name: string; accessToken: string; instagramId: string; instagramName: string };
 

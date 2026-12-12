@@ -39,6 +39,9 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
   // Social Manager S3: promo codes for marketing — inactive until the owner approves the exact proposal (never automatic).
   { key: "marketing_offers", permission: "marketing.approve", href: "/pms/marketing/opportunities", el: "Προσφορές marketing (κωδικοί έκπτωσης προς έγκριση)", en: "Marketing offers (promo codes to approve)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_offers WHERE owner_id=$1 AND status='pending'` },
+  // Social Manager S4: Meta ad campaigns — created on Meta (PAUSED) only after the owner approves the exact proposal.
+  { key: "ad_campaigns", permission: "marketing.approve", href: "/pms/marketing/ads", el: "Διαφημίσεις Meta (προτάσεις προς έγκριση)", en: "Meta ads (proposals to approve)",
+    sql: `SELECT count(*)::int n,min(r.created_at)::bigint oldest FROM ad_approval_requests r JOIN ad_campaigns c ON c.owner_id=r.owner_id AND c.id=r.campaign_id WHERE r.owner_id=$1 AND r.status='pending' AND c.status='pending_approval' AND c.approval_request_id=r.id` },
   { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
 ];
@@ -93,6 +96,10 @@ const SQL = {
   marketing_offers: pendingItems("marketing_offers x",
     `x.id,('Προσφορά marketing: ' || x.code) AS title_el,('Marketing offer: ' || x.code) AS title_en,x.proposal_json AS content,x.created_at`,
     `x.owner_id=$1 AND x.status='pending'`),
+  // Item = one submission (ad_approval_requests.id): a changed campaign is a new item needing a new decision.
+  ad_campaigns: pendingItems("ad_approval_requests x JOIN ad_campaigns c ON c.owner_id=x.owner_id AND c.id=x.campaign_id",
+    `x.id,('Διαφήμιση Meta: ' || c.name) AS title_el,('Meta ad: ' || c.name) AS title_en,c.proposal_json AS content,x.created_at`,
+    `x.owner_id=$1 AND x.status='pending' AND c.status='pending_approval' AND c.approval_request_id=x.id`),
 };
 
 export const DECIDABLE: Record<string, Decidable> = {
@@ -101,6 +108,7 @@ export const DECIDABLE: Record<string, Decidable> = {
   partner_changes: { key: "partner_changes", permission: "integrations.write", maxAgeDays: 30, reasonRequired: true, itemsSql: "" },
   partner_offers: { key: "partner_offers", permission: "integrations.write", maxAgeDays: 30, reasonRequired: true, itemsSql: "" },
   marketing_offers: { key: "marketing_offers", permission: "marketing.approve", maxAgeDays: 14, reasonRequired: false, itemsSql: "" },
+  ad_campaigns: { key: "ad_campaigns", permission: "marketing.approve", maxAgeDays: 7, reasonRequired: false, itemsSql: "" },
 };
 for (const k of Object.keys(DECIDABLE)) DECIDABLE[k].itemsSql = SQL[k as keyof typeof SQL](false);
 const ONE_SQL = Object.fromEntries(Object.keys(SQL).map((k) => [k, SQL[k as keyof typeof SQL](true)]));

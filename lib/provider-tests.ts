@@ -1,3 +1,4 @@
+import { META_GRAPH_VERSION } from "../scripts/meta-graph-version.mjs";
 type Connection={settings:Record<string,string>;secrets:Record<string,string>};
 
 export async function testVivaCredentials(connection:Connection, request:typeof fetch=fetch){
@@ -13,7 +14,7 @@ export async function testVivaCredentials(connection:Connection, request:typeof 
 }
 
 export async function testWhatsAppCredentials(connection:Connection,request:typeof fetch=fetch){
-  const {businessAccountId,phoneNumberId,apiVersion="v26.0"}=connection.settings;
+  const {businessAccountId,phoneNumberId,apiVersion=META_GRAPH_VERSION}=connection.settings;
   const token=connection.secrets.accessToken;
   if(!token||!/^\d{5,30}$/.test(businessAccountId??"")||!/^\d{5,30}$/.test(phoneNumberId??"")||!/^v\d+\.\d+$/.test(apiVersion))return false;
   const response=await request(`https://graph.facebook.com/${apiVersion}/${businessAccountId}/phone_numbers?fields=id&limit=100`,{headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(8000)});

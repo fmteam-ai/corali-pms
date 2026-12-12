@@ -1,0 +1,157 @@
+"use client";
+// Social Manager S4 — ads actions, proposal form, kill switch and owner settings (Greek first; one column on the phone).
+import { useRouter } from "next/navigation";
+import { useMemo, useState } from "react";
+
+const field: React.CSSProperties = { display: "grid", gap: 4, fontSize: 14 };
+const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8, alignItems: "end" };
+const euro = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100);
+
+const ERR: Record<string, [string, string]> = {
+  FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You are not allowed to do this."],
+  VALIDATION_FAILED: ["Η πρόταση δεν περνά τους ελέγχους:", "The proposal fails the checks:"],
+  ACTIVATION_REFUSED: ["Η ενεργοποίηση δεν επιτρέπεται τώρα:", "Activation is not allowed now:"],
+  LANDING_UNAVAILABLE: ["Η σελίδα κράτησης δεν είναι διαθέσιμη για αυτές τις ημερομηνίες:", "The booking page is not available for these dates:"],
+  KILL_SWITCH: ["Οι διαφημίσεις είναι σταματημένες (kill switch).", "Ads are stopped (kill switch)."],
+  LIVE_CONFIRMATION_REQUIRED: ["Για πραγματικό λογαριασμό γράψτε ακριβώς: ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ", "For a real account type exactly: ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ"],
+  PAUSE_FIRST: ["Σταματήστε πρώτα την καμπάνια.", "Pause the campaign first."],
+  INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."],
+};
+const PROBLEM: Record<string, [string, string]> = {
+  ADS_LIMIT_NOT_SET: ["Δεν έχει οριστεί μηνιαίο όριο διαφημίσεων (0 = καμία διαφήμιση).", "No monthly ads limit set (0 = no ads)."],
+  DAILY_ABOVE_APP_LIMIT: ["Το ημερήσιο budget ξεπερνά το ημερήσιο όριο.", "Daily budget above the daily limit."],
+  LIFETIME_ABOVE_MONTHLY_LIMIT: ["Το συνολικό budget ξεπερνά το μηνιαίο όριο.", "Lifetime budget above the monthly limit."],
+  ROOMS_UNAVAILABLE: ["Δεν υπάρχουν διαθέσιμα δωμάτια για αυτές τις ημερομηνίες.", "No rooms available for these dates."],
+  ROOMS_SOLD_OUT: ["Τα δωμάτια εξαντλήθηκαν.", "Rooms sold out."],
+  ROOMS_UNKNOWN: ["Άγνωστη διαθεσιμότητα (έως 120 ημέρες μπροστά).", "Availability unknown (up to 120 days ahead)."],
+  ASSET_NOT_USABLE: ["Η φωτογραφία δεν έχει εγκεκριμένα δικαιώματα.", "The photo has no approved rights."],
+  TRACKING_DISABLED: ["Custom / lookalike κοινά και Pixel είναι κλειστά μέχρι νομική έγκριση.", "Custom / lookalike audiences and Pixel are closed until legal approval."],
+  RUN_AFTER_STAY: ["Η προβολή πρέπει να τελειώνει πριν από την αναχώρηση.", "Ads must end before the stay ends."],
+  DAILY_LIMIT_EXCEEDED: ["Θα ξεπεραστεί το ημερήσιο όριο.", "The daily limit would be exceeded."],
+  MONTHLY_LIMIT_NEAR: ["Η δαπάνη του μήνα είναι κοντά στο όριο.", "This month's spend is near the limit."],
+  ACCOUNT_NOT_RESPONDING: ["Ο λογαριασμός διαφημίσεων δεν απαντά.", "The ad account is not responding."],
+  TOKEN_EXPIRED: ["Το token της Meta έληξε.", "The Meta token has expired."],
+  APPROVAL_INVALID: ["Η έγκριση δεν ισχύει πια (άλλαξε η πρόταση).", "The approval is no longer valid (the proposal changed)."],
+  MODE_CHANGED: ["Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική / sandbox / πραγματική).", "The campaign was created in another mode (test / sandbox / real)."],
+};
+const describe = (j: { error?: string; problems?: string[] }, el: boolean) => [ERR[j.error ?? ""]?.[el ? 0 : 1] ?? j.error ?? "", ...(j.problems ?? []).map((p) => PROBLEM[p]?.[el ? 0 : 1] ?? p)].join(" ");
+
+async function post(body: unknown) {
+  const r = await fetch("/api/pms/marketing/ads", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return r.json().catch(() => ({ ok: false, error: "FAILED" }));
+}
+
+function useAction(el: boolean) {
+  const router = useRouter();
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (body: Record<string, unknown>, done?: string) => {
+    setBusy(true); setMsg("");
+    const j = await post(body);
+    setBusy(false);
+    if (j.ok) {
+      const r = j.result as { status?: string; code?: string; ok?: boolean } | null;
+      setMsg(r?.status === "uncertain" ? (el ? "Αβέβαιη απάντηση από τη Meta — γίνεται έλεγχος, μην ξαναπατήσετε." : "Uncertain answer from Meta — being checked, do not retry.") : r?.status === "failed" || r?.ok === false ? `${el ? "Απέτυχε" : "Failed"}: ${r.code ?? ""}` : (done ?? (el ? "Έγινε." : "Done.")));
+      router.refresh();
+    } else setMsg(describe(j, el));
+  };
+  return { msg, busy, run };
+}
+
+export function AdsActions({ el, id, status, mayDraft, maySpend, mayStop }: { el: boolean; id: number; status: string; mayDraft: boolean; maySpend: boolean; mayStop: boolean }) {
+  const { msg, busy, run } = useAction(el);
+  const b = (label: string, body: Record<string, unknown>, confirmText?: string) => <button type="button" disabled={busy} onClick={() => { if (!confirmText || window.confirm(confirmText)) void run({ id, ...body }); }}>{label}</button>;
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+      {mayDraft && (status === "draft" || status === "rejected") && b(el ? "Υποβολή για έγκριση" : "Submit for approval", { action: "submit" })}
+      {mayDraft && status === "approved" && b(el ? "Δημιουργία στη Meta (σε παύση)" : "Create on Meta (paused)", { action: "create" })}
+      {maySpend && (status === "created" || status === "paused") && b(el ? "Ενεργοποίηση (ξεκινά η δαπάνη)" : "Activate (spend starts)", { action: "activate" }, el ? "Να ενεργοποιηθεί η διαφήμιση; Από εδώ και πέρα υπάρχει δαπάνη έως τα εγκεκριμένα όρια." : "Activate this ad? From now on it spends, up to the approved limits.")}
+      {mayStop && (status === "active" || status === "created") && b(el ? "Παύση" : "Pause", { action: "pause", reason: "MANUAL" })}
+      {mayStop && ["created", "paused", "active", "approved", "draft", "rejected"].includes(status) && b(el ? "Λήξη" : "End", { action: "end", reason: "MANUAL" }, el ? "Οριστική λήξη της καμπάνιας;" : "End this campaign for good?")}
+      {msg && <p role="status" style={{ width: "100%", margin: 0 }}>{msg}</p>}
+    </div>
+  );
+}
+
+export function KillSwitch({ el, on, mayTurnOff }: { el: boolean; on: boolean; mayTurnOff: boolean }) {
+  const { msg, busy, run } = useAction(el);
+  const [reason, setReason] = useState("");
+  return (
+    <div style={{ border: "1px solid var(--border, #ddd)", borderRadius: 10, padding: 10, display: "grid", gap: 6 }}>
+      <strong>{el ? "Kill switch διαφημίσεων" : "Ads kill switch"}: {on ? (el ? "ΣΤΑΜΑΤΗΜΕΝΕΣ" : "STOPPED") : (el ? "επιτρέπονται" : "allowed")}</strong>
+      <input placeholder={el ? "Λόγος" : "Reason"} value={reason} onChange={(e) => setReason(e.target.value)} />
+      {!on && <button type="button" disabled={busy} onClick={() => window.confirm(el ? "Να σταματήσουν ΟΛΕΣ οι διαφημίσεις τώρα;" : "Stop ALL ads now?") && void run({ action: "kill", on: true, reason })}>{el ? "Σταμάτημα όλων των διαφημίσεων" : "Stop all ads"}</button>}
+      {on && mayTurnOff && <button type="button" disabled={busy} onClick={() => void run({ action: "kill", on: false, reason })}>{el ? "Επιτρέπονται ξανά (καμία δεν ενεργοποιείται αυτόματα)" : "Allow again (nothing re-activates automatically)"}</button>}
+      <button type="button" disabled={busy} onClick={() => void run({ action: "run" }, el ? "Έλεγχος ολοκληρώθηκε." : "Check completed.")}>{el ? "Έλεγχος τώρα (δαπάνη & αυτόματη παύση)" : "Check now (spend & auto-pause)"}</button>
+      {msg && <p role="status" style={{ margin: 0 }}>{msg}</p>}
+    </div>
+  );
+}
+
+export function ProposalForm({ el, assets, roomTypes, limits }: { el: boolean; assets: { id: number; title: string }[]; roomTypes: string[]; limits: { monthlyCents: number; dailyCents: number } }) {
+  const { msg, busy, run } = useAction(el);
+  const [v, setV] = useState({ name: "", objective: "OUTCOME_TRAFFIC", stayFrom: "", stayTo: "", runFrom: "", runUntil: "", countries: "GR", ageMin: 25, ageMax: 65, languages: "el", rooms: [] as string[], daily: 10, lifetime: 100, assetId: assets[0]?.id ?? 0, headline: "", primaryText: "", cta: "BOOK_TRAVEL", lang: "el" });
+  const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setV({ ...v, [k]: ["ageMin", "ageMax", "daily", "lifetime", "assetId"].includes(k) ? Number(e.target.value) : e.target.value });
+  const days = useMemo(() => (v.runFrom && v.runUntil && v.runUntil >= v.runFrom ? Math.round((Date.parse(v.runUntil) - Date.parse(v.runFrom)) / 86_400_000) + 1 : 0), [v.runFrom, v.runUntil]);
+  const expected = Math.min(Math.round(v.lifetime * 100), Math.round(v.daily * 100) * days);
+  if (limits.monthlyCents <= 0) return <p>{el ? "Πρώτα ο ιδιοκτήτης ορίζει μηνιαίο όριο διαφημίσεων (Ευκαιρίες εσόδων → Στόχοι και όρια). Χωρίς όριο δεν γίνεται καμία διαφήμιση." : "The owner must first set a monthly ads limit (Revenue opportunities → Targets and limits). Without a limit there are no ads."}</p>;
+  if (!assets.length) return <p>{el ? "Χρειάζεται τουλάχιστον μία φωτογραφία με εγκεκριμένα δικαιώματα." : "At least one photo with approved rights is needed."}</p>;
+  const submit = () => run({
+    action: "propose", name: v.name, objective: v.objective, stayFrom: v.stayFrom, stayTo: v.stayTo, runFrom: v.runFrom, runUntil: v.runUntil,
+    audience: { countries: v.countries.split(/[\s,]+/).map((c) => c.trim().toUpperCase()).filter(Boolean), ageMin: v.ageMin, ageMax: v.ageMax, languages: v.languages.split(/[\s,]+/).map((c) => c.trim().toLowerCase()).filter(Boolean) },
+    roomTypes: v.rooms, dailyBudgetCents: Math.round(v.daily * 100), lifetimeBudgetCents: Math.round(v.lifetime * 100), measurement: "cid_clicks_bookings",
+    creative: { assetId: v.assetId, headline: v.headline, primaryText: v.primaryText, cta: v.cta, lang: v.lang },
+  }, el ? "Το πρόχειρο αποθηκεύτηκε. Υποβάλετέ το για έγκριση." : "Draft saved. Submit it for approval.");
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <div style={grid}>
+        <label style={field}>{el ? "Όνομα" : "Name"}<input value={v.name} onChange={set("name")} /></label>
+        <label style={field}>{el ? "Στόχος" : "Objective"}<select value={v.objective} onChange={set("objective")}><option value="OUTCOME_TRAFFIC">{el ? "Επισκέψεις στη σελίδα κράτησης" : "Traffic to the booking page"}</option><option value="OUTCOME_AWARENESS">{el ? "Αναγνωρισιμότητα" : "Awareness"}</option><option value="OUTCOME_ENGAGEMENT">{el ? "Αλληλεπίδραση" : "Engagement"}</option></select></label>
+        <label style={field}>{el ? "Διαμονή από" : "Stay from"}<input type="date" value={v.stayFrom} onChange={set("stayFrom")} /></label>
+        <label style={field}>{el ? "Διαμονή έως" : "Stay to"}<input type="date" value={v.stayTo} onChange={set("stayTo")} /></label>
+        <label style={field}>{el ? "Προβολή από" : "Run from"}<input type="date" value={v.runFrom} onChange={set("runFrom")} /></label>
+        <label style={field}>{el ? "Προβολή έως" : "Run until"}<input type="date" value={v.runUntil} onChange={set("runUntil")} /></label>
+        <label style={field}>{el ? "Χώρες (π.χ. GR, DE)" : "Countries (e.g. GR, DE)"}<input value={v.countries} onChange={set("countries")} /></label>
+        <label style={field}>{el ? "Ηλικία από" : "Age from"}<input type="number" min={18} max={65} value={v.ageMin} onChange={set("ageMin")} /></label>
+        <label style={field}>{el ? "Ηλικία έως" : "Age to"}<input type="number" min={18} max={65} value={v.ageMax} onChange={set("ageMax")} /></label>
+        <label style={field}>{el ? "Γλώσσες κοινού (el, en…)" : "Audience languages (el, en…)"}<input value={v.languages} onChange={set("languages")} /></label>
+        <label style={field}>{el ? "Ημερήσιο budget €" : "Daily budget €"}<input type="number" min={1} step="1" value={v.daily} onChange={set("daily")} /></label>
+        <label style={field}>{el ? "Συνολικό budget €" : "Lifetime budget €"}<input type="number" min={1} step="1" value={v.lifetime} onChange={set("lifetime")} /></label>
+      </div>
+      <fieldset><legend>{el ? "Διαθέσιμα δωμάτια που προβάλλονται" : "Available rooms promoted"}</legend>
+        {roomTypes.map((t) => <label key={t} style={{ marginRight: 12 }}><input type="checkbox" checked={v.rooms.includes(t)} onChange={(e) => setV({ ...v, rooms: e.target.checked ? [...v.rooms, t] : v.rooms.filter((x) => x !== t) })} /> {t}</label>)}
+      </fieldset>
+      <div style={grid}>
+        <label style={field}>{el ? "Φωτογραφία (μόνο εγκεκριμένες)" : "Photo (approved only)"}<select value={v.assetId} onChange={set("assetId")}>{assets.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}</select></label>
+        <label style={field}>{el ? "Τίτλος" : "Headline"}<input maxLength={80} value={v.headline} onChange={set("headline")} /></label>
+        <label style={field}>{el ? "Κουμπί" : "Button"}<select value={v.cta} onChange={set("cta")}><option value="BOOK_TRAVEL">{el ? "Κράτηση" : "Book now"}</option><option value="LEARN_MORE">{el ? "Μάθετε περισσότερα" : "Learn more"}</option></select></label>
+        <label style={field}>{el ? "Γλώσσα σελίδας κράτησης" : "Booking page language"}<select value={v.lang} onChange={set("lang")}>{["el", "en", "de", "it", "fr", "es"].map((l) => <option key={l}>{l}</option>)}</select></label>
+      </div>
+      <label style={field}>{el ? "Κείμενο διαφήμισης" : "Ad text"}<textarea rows={3} maxLength={500} value={v.primaryText} onChange={set("primaryText")} /></label>
+      <p><small>{el ? "Μέθοδος μέτρησης: κλικ στη σελίδα κράτησης με cid + κρατήσεις στο PMS (χωρίς Pixel). Αναμενόμενο κόστος έως" : "Measurement: clicks to the booking page with cid + PMS bookings (no Pixel). Expected cost up to"} <strong>{euro(expected)}</strong> ({days} {el ? "ημέρες" : "days"}). {el ? "Όρια: ημερήσιο" : "Limits: daily"} {euro(limits.dailyCents)}, {el ? "μηνιαίο" : "monthly"} {euro(limits.monthlyCents)}.</small></p>
+      <button type="button" disabled={busy || !v.name || !v.rooms.length || !v.stayFrom || !v.stayTo || !v.runFrom || !v.runUntil} onClick={() => void submit()}>{el ? "Αποθήκευση πρότασης" : "Save proposal"}</button>
+      {msg && <p role="status">{msg}</p>}
+    </div>
+  );
+}
+
+export function AdsSettingsForm({ el, settings }: { el: boolean; settings: { adAccountId: string; pageId: string; sandbox: boolean; tokenConfigured: boolean; dailyLimitCents: number; nearLimitPercent: number } }) {
+  const { msg, busy, run } = useAction(el);
+  const [v, setV] = useState({ adAccountId: settings.adAccountId, pageId: settings.pageId, sandbox: settings.sandbox, token: "", daily: settings.dailyLimitCents / 100, near: settings.nearLimitPercent, confirmLive: "" });
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <p><small>{el ? "Χωρίς λογαριασμό και token όλα τρέχουν σε δοκιμαστική λειτουργία (καμία κλήση στη Meta). Για δοκιμή χρησιμοποιήστε sandbox ad account της Meta. Το token αποθηκεύεται κρυπτογραφημένο." : "Without an account and a token everything runs in test mode (no Meta calls). For a trial use a Meta sandbox ad account. The token is stored encrypted."}</small></p>
+      <div style={grid}>
+        <label style={field}>Ad account ID<input value={v.adAccountId} placeholder="act_123…" onChange={(e) => setV({ ...v, adAccountId: e.target.value })} /></label>
+        <label style={field}>Facebook Page ID<input value={v.pageId} onChange={(e) => setV({ ...v, pageId: e.target.value })} /></label>
+        <label style={field}>{el ? "Access token" : "Access token"} {settings.tokenConfigured ? "✓" : ""}<input type="password" autoComplete="off" value={v.token} placeholder={settings.tokenConfigured ? (el ? "αποθηκευμένο — κενό = διατήρηση" : "stored — empty keeps it") : ""} onChange={(e) => setV({ ...v, token: e.target.value })} /></label>
+        <label style={field}>{el ? "Ημερήσιο όριο εφαρμογής € (0 = μηνιαίο / 30)" : "App daily limit € (0 = monthly / 30)"}<input type="number" min={0} value={v.daily} onChange={(e) => setV({ ...v, daily: Number(e.target.value) })} /></label>
+        <label style={field}>{el ? "Αυτόματη παύση στο % του ορίου" : "Auto-pause at % of the limit"}<input type="number" min={50} max={100} value={v.near} onChange={(e) => setV({ ...v, near: Number(e.target.value) })} /></label>
+        <label style={field}><span><input type="checkbox" checked={v.sandbox} onChange={(e) => setV({ ...v, sandbox: e.target.checked })} /> {el ? "Sandbox (χωρίς πραγματική δαπάνη)" : "Sandbox (no real spend)"}</span></label>
+      </div>
+      {!v.sandbox && settings.sandbox && <label style={field}>{el ? "Γράψτε ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ για πραγματικό λογαριασμό" : "Type ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ for a real account"}<input value={v.confirmLive} onChange={(e) => setV({ ...v, confirmLive: e.target.value })} /></label>}
+      <button type="button" disabled={busy} onClick={() => void run({ action: "settings", adAccountId: v.adAccountId.trim(), pageId: v.pageId.trim(), sandbox: v.sandbox, ...(v.token.trim() ? { token: v.token.trim() } : {}), dailyLimitCents: Math.round(v.daily * 100), nearLimitPercent: v.near, ...(v.confirmLive ? { confirmLive: v.confirmLive } : {}) }, el ? "Αποθηκεύτηκε." : "Saved.")}>{el ? "Αποθήκευση" : "Save"}</button>
+      {msg && <p role="status">{msg}</p>}
+    </div>
+  );
+}

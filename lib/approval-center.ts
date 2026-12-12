@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { confirmOrder, declineOrder } from "@/lib/guest-orders";
 import { decideItemChange, decideOffer } from "@/lib/partners";
 import { decideMarketingOffer } from "@/lib/marketing/offers";
+import { decideAdCampaignFromCenter } from "@/lib/marketing/ads";
 import { can, type Permission } from "@/lib/security/permissions";
 import { decide, decisionHistory, loadDecidableItems, releaseStuck, type DecisionInput, type Executor } from "@/lib/approval-center-core";
 
@@ -21,6 +22,8 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     partner_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideOffer(ownerId, itemId, approve, reason, actorId, true),
     // Social Manager S3: the code is activated only here, after the guard rails are re-checked (never automatic).
     marketing_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideMarketingOffer(ownerId, itemId, approve, reason, actorId),
+    // Social Manager S4: approval of the exact ad proposal (content hash); creation on Meta stays PAUSED, activation is separate.
+    ad_campaigns: ({ ownerId, itemId, approve, reason, actorId }) => decideAdCampaignFromCenter(ownerId, itemId, approve, reason, actorId),
   };
 }
 

@@ -4,6 +4,7 @@ import { audited } from "@/lib/audit";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { providerCredentials } from "@/lib/provider-connections";
+import { DEFAULT_GRAPH_VERSION } from "@/lib/meta-connect-core";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { canApprove, postTransition, socialChannels } from "@/lib/social";
@@ -67,7 +68,7 @@ async function handlePOST(request: Request) {
       if (!can(u.role, "reservations.write", u.permissions)) return forbidden(u, "reservations.write", "social.reply");
       const meta = await providerCredentials(u.ownerId, "meta");
       if (!meta?.active || !meta.secrets.pageAccessToken) return Response.json({ ok: false, error: "META_NOT_CONFIGURED" }, { status: 409 });
-      const version = meta.settings.graphVersion || "v21.0";
+      const version = meta.settings.graphVersion || DEFAULT_GRAPH_VERSION;
       const target = x.platform === "instagram" ? meta.settings.instagramAccountId : meta.settings.pageId;
       const r = await fetch(`https://graph.facebook.com/${version}/${target}/messages`, { method: "POST", headers: { Authorization: `Bearer ${meta.secrets.pageAccessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ recipient: { id: x.senderId }, message: { text: x.text }, messaging_type: "RESPONSE" }), signal: AbortSignal.timeout(15_000) });
       const d = await r.json().catch(() => ({}));

@@ -3,6 +3,8 @@
 // it with the stored verify token) and the app is subscribed to the hotel's WhatsApp account. The result is saved on
 // the connection and shown in PMS → Συνδέσεις → WhatsApp.
 
+import { META_GRAPH_VERSION } from "./meta-graph-version.mjs";
+
 const graphError = (j) => String(j?.error?.error_user_msg || j?.error?.message || "Άγνωστο σφάλμα της Meta").slice(0, 300);
 
 async function graph(fetchImpl, url, init) {
@@ -30,7 +32,7 @@ export async function runWhatsAppInboxSetup({ pool, owner, credentials, origin, 
     await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/integrations',$4)`, [owner, result === "ok" ? "✓ Τα εισερχόμενα WhatsApp ενεργοποιήθηκαν" : `Τα εισερχόμενα WhatsApp δεν ενεργοποιήθηκαν: ${result}`.slice(0, 300), result === "ok" ? "✓ WhatsApp inbox enabled" : `WhatsApp inbox not enabled: ${result}`.slice(0, 300), now]);
     return { ran: true, result };
   };
-  const appId = String(s.appId ?? ""), waba = String(s.businessAccountId ?? ""), version = /^v\d+\.\d+$/.test(String(s.apiVersion ?? "")) ? s.apiVersion : "v26.0";
+  const appId = String(s.appId ?? ""), waba = String(s.businessAccountId ?? ""), version = /^v\d+\.\d+$/.test(String(s.apiVersion ?? "")) ? s.apiVersion : META_GRAPH_VERSION;
   if (!/^\d{5,25}$/.test(appId) || !x.appSecret) return save("λείπει το App ID ή το App secret");
   if (!x.accessToken || !/^\d{5,30}$/.test(waba)) return save("λείπει ο κωδικός πρόσβασης ή το Business account ID");
   if (!x.verifyToken) return save("λείπει το verify token");
