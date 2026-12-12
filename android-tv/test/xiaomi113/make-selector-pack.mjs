@@ -32,6 +32,8 @@ const SWITCH_WORD = /^(switch account|εναλλαγή λογαριασμού)$/
 // the launcher dialog's title, pinned positively (exactly one node on the TV)
 const TITLE_WORD = /^(remove account\?|να καταργηθεί ο λογαριασμός;)$/i;
 const LAUNCHER = "com.google.android.apps.tv.launcherx";
+// fingerprint prefix → pack id prefix. 2026-12-12: the HORIZON 112 (Expressluck, Google TV) joined with its own read-only evidence.
+export const FAMILIES = [["Xiaomi/", "xiaomi"], ["HORIZON/", "horizon"]];
 const SETTINGS = "com.android.tv.settings";
 
 export function denied(s) { const l = String(s ?? "").toLowerCase(); return DENY.some((d) => l.includes(d)); }
@@ -78,7 +80,9 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   const sdk = Number(dev["ro.build.version.sdk"]);
   const loc = (dev["persist.sys.locale"] || dev["settings system system_locales"] || dev["ro.product.locale"] || "").split(",")[0];
   const lang = /^[a-z]{2}/.test(loc) ? loc.slice(0, 2) : "";
-  if (!fp.startsWith("Xiaomi/")) return { verdict: "NO_PACK", reason: "NOT_XIAOMI_FIRMWARE", checks: [{ id: "P1", state: "FAIL", detail: `fingerprint «${fp || "missing"}»` }] };
+  // the firmware families a read-only procedure exists for (xiaomi113-/horizon112-account-readonly.ps1); anything else: no pack
+  const family = FAMILIES.find(([prefix]) => fp.startsWith(prefix));
+  if (!family) return { verdict: "NO_PACK", reason: "NOT_XIAOMI_FIRMWARE", checks: [{ id: "P1", state: "FAIL", detail: `fingerprint «${fp || "missing"}» is not a known family (${FAMILIES.map(([p]) => p).join(", ")})` }] };
   add("P1", "PASS", `fingerprint ${fp} (the pack matches this exact build only)`);
   add("P2", Number.isInteger(sdk) && sdk > 0 && ["el", "en"].includes(lang) ? "PASS" : "FAIL", `sdk ${dev["ro.build.version.sdk"] ?? "?"} · UI language «${loc || "?"}»`);
   const sp = read("A4-settings-package.txt") ?? ""; const la = (read("A7-launcher.txt") ?? "") + (read("A5-settings-launcher-packages.txt") ?? "");
@@ -157,6 +161,20 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
       const okP8 = lOk.length === 1 && lTitle.length === 1 && !!lActivity;
       add("P8", okP8 ? "PASS" : "FAIL", `launcher confirmation button(s) ${JSON.stringify(lOk)} · title ${JSON.stringify(titles.map((x) => x.text))} · activity «${lActivity || "missing (ui-06-confirm-dialog-summary.txt)"}»`);
     }
+  } else if (read("ui-06-confirm-observed.txt") !== null && launcherStrings) {
+    // 2026-12-12 (HORIZON 112): the dialog closes too fast for a UI dump; it was observed on video (title + button) and
+    // its activity in the system log («Displayed …»). Accepted ONLY when the title and the button are the launcher's own
+    // strings in the TV's language, the button is the remove word, nothing whole-device, and the source is named.
+    const ob = kv(read("ui-06-confirm-observed.txt"));
+    const Lw = Object.values(parseStrings(launcherStrings)).map((x) => valueOf(x, lang)).filter(Boolean);
+    const t = (ob.title ?? "").trim(), b = (ob.button ?? "").trim(), act = (ob.activity ?? "").trim(), src = (ob.source ?? "").trim();
+    const why = [];
+    if (!TITLE_WORD.test(t) || !Lw.includes(t)) why.push(`title «${t}» is not the launcher's remove-account title in «${lang}»`);
+    if (!REMOVE_WORD.test(b) || !Lw.includes(b) || deniedLauncher(b)) why.push(`button «${b}» is not a plain launcher remove word in «${lang}»`);
+    if (!/^\.[A-Za-z0-9_.$]+$/.test(act)) why.push(`activity «${act}» missing / malformed`);
+    if (!src) why.push("source (how it was observed) missing");
+    if (!why.length) { lOk = [b]; lTitle = [t]; lActivity = act; }
+    add("P8", why.length ? "FAIL" : "PASS", why.length ? why.join(" · ") : `observed (${src}): button ${JSON.stringify(lOk)} · title ${JSON.stringify(lTitle)} · activity «${lActivity}» — all launcher strings of this firmware`);
   } else if (launcherStrings) {
     const L = parseStrings(launcherStrings);
     const cand = [...new Set(Object.values(L).map((s) => valueOf(s, lang)).filter((v) => v && REMOVE_WORD.test(v.trim())))];
@@ -171,13 +189,47 @@ export function makePack(evDir, { strings = null, launcherStrings = null } = {})
   }
   add("P9", !S ? "MISSING" : uncovered.length ? "FAIL" : "PASS", !S ? "needs the strings" : uncovered.length ? `whole-device words NOT caught by the deny list: ${JSON.stringify(uncovered)}` : `${new Set(denyWords).size} whole-device phrases of the firmware are all caught by the deny list`);
 
-  const id = `xiaomi-${(fp.split("/")[1] || "x").replace(/[^a-z0-9]/gi, "")}-${sdk}-${(fp.split("/")[4] || "").split(":")[0].replace(/[^A-Za-z0-9.]/g, "").slice(-12).replace(/^\.+/, "")}-${lang}`;
+  const id = `${family[1]}-${(fp.split("/")[1] || "x").replace(/[^a-z0-9]/gi, "")}-${sdk}-${(fp.split("/")[4] || "").split(":")[0].replace(/[^A-Za-z0-9.]/g, "").slice(-12).replace(/^\.+/, "")}-${lang}`;
   const failed = checks.filter((c) => c.state === "FAIL"); const open = checks.filter((c) => c.state === "MISSING" || c.state === "REVIEW");
   const verdict = failed.length ? "NO_PACK" : open.length ? "INCOMPLETE" : "READY_FOR_CODE_REVIEW";
   const q = (a) => `new String[]{${a.map((s) => JSON.stringify(s)).join(", ")}}`;
   const java = `new Pack(${JSON.stringify(id)}, ${googleTv}, ${JSON.stringify(fp)}, ${sdk}, ${JSON.stringify(lang)}, ACC, RM, CT, OK, ${q(gRemove)}, ${q(lOk)}${googleTv ? `, ${q(gSwitch)}, ${q(lTitle)}, ${JSON.stringify(lActivity)}` : ""}),`;
   return { verdict, pack: { id, googleTv, fingerprintPrefix: fp, sdk, language: lang, gRemove, lOk, gSwitch, lTitle, lActivity, labels }, java: verdict === "READY_FOR_CODE_REVIEW" ? java : "", checks,
     note: "PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV." };
+}
+
+/**
+ * The SAME pack in another UI language of the SAME firmware, from the firmware's own string tables: every pinned word
+ * of a READY pack is looked up in the launcher strings (by value in the observed language) and replaced by that
+ * resource's value in {@code toLang}. Refused when a word maps to zero or several values, a Settings role has no word,
+ * or a whole-device phrase of {@code toLang} escapes the deny list. NOT observed on screen: the pilot must confirm it.
+ */
+export function derivePack(r, { strings, launcherStrings, toLang }) {
+  if (!r || r.verdict !== "READY_FOR_CODE_REVIEW") return { verdict: "NO_PACK", reason: "SOURCE_PACK_NOT_READY" };
+  const from = r.pack.language, S = parseStrings(strings ?? ""), L = parseStrings(launcherStrings ?? "");
+  const why = [];
+  const map = (w) => {
+    const hits = [...new Set(Object.values(L).filter((x) => valueOf(x, from) === w).map((x) => valueOf(x, toLang)).filter(Boolean))];
+    if (hits.length !== 1) { why.push(`«${w}» → ${JSON.stringify(hits)} in «${toLang}» (need exactly one)`); return null; }
+    return hits[0];
+  };
+  const tr = (a) => a.map(map);
+  const p = { ...r.pack, id: r.pack.id.replace(new RegExp(`-${from}$`), `-${toLang}`), language: toLang, gRemove: tr(r.pack.gRemove), lOk: tr(r.pack.lOk), gSwitch: tr(r.pack.gSwitch), lTitle: tr(r.pack.lTitle) };
+  for (const [role, names] of Object.entries(ROLES)) if (!names.some((n) => valueOf(S[n], toLang))) why.push(`Settings role ${role}: no «${toLang}» word`);
+  if (p.lOk.some((w) => w && (!REMOVE_WORD.test(w) || deniedLauncher(w)))) why.push(`button ${JSON.stringify(p.lOk)} is not a plain remove word`);
+  if (p.gRemove.some((w) => w && !REMOVE_WORD.test(w))) why.push(`remove row ${JSON.stringify(p.gRemove)} is not a remove word`);
+  if (p.gSwitch.some((w) => w && !SWITCH_WORD.test(w))) why.push(`switch row ${JSON.stringify(p.gSwitch)} is not the switch word`);
+  if (p.lTitle.some((w) => w && !TITLE_WORD.test(w))) why.push(`title ${JSON.stringify(p.lTitle)} is not the remove-account title`);
+  const uncovered = [];
+  for (const [src, judge] of [[S, denied], [L, deniedLauncher]]) for (const x of Object.values(src)) {
+    const en = x[""] ?? x.en; const v = valueOf(x, toLang);
+    if (en && v && DENY_EN.some((d) => new RegExp(`\\b${d}`, "i").test(en)) && v.length <= 60 && !judge(v) && !uncovered.includes(v.toLowerCase())) uncovered.push(v.toLowerCase());
+  }
+  if (uncovered.length) why.push(`whole-device words of «${toLang}» NOT caught by the deny list: ${JSON.stringify(uncovered)}`);
+  if (why.length) return { verdict: "NO_PACK", reason: why.join(" · ") };
+  const q = (a) => `new String[]{${a.map((s) => JSON.stringify(s)).join(", ")}}`;
+  const java = `new Pack(${JSON.stringify(p.id)}, ${p.googleTv}, ${JSON.stringify(p.fingerprintPrefix)}, ${p.sdk}, ${JSON.stringify(toLang)}, ACC, RM, CT, OK, ${q(p.gRemove)}, ${q(p.lOk)}${p.googleTv ? `, ${q(p.gSwitch)}, ${q(p.lTitle)}, ${JSON.stringify(p.lActivity)}` : ""}),`;
+  return { verdict: "DERIVED_FROM_FIRMWARE_STRINGS", pack: p, java, note: `Words of «${toLang}» taken from this firmware's string tables (same resources as the observed «${from}» pack); not observed on screen — the pilot confirms them in «${toLang}».` };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -192,5 +244,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const txt = [`VERDICT: ${r.verdict}${r.reason ? " (" + r.reason + ")" : ""}`, ...r.checks.map((c) => `${c.state.padEnd(8)} ${c.id}  ${c.detail}`), "", r.java ? "proposed line for Selectors.PACKS:\n  " + r.java : "", "", r.note ?? ""].join("\n");
   writeFileSync(join(out, "selector-pack-proposal.txt"), txt + "\n");
   console.log(txt);
+  const dl = (() => { const i = rest.indexOf("--derive-lang"); return i >= 0 ? rest[i + 1] : null; })();
+  if (dl) {
+    const d = derivePack(r, { strings: opt("--strings"), launcherStrings: opt("--launcher-strings"), toLang: dl });
+    const t2 = [`DERIVED (${dl}): ${d.verdict}${d.reason ? " (" + d.reason + ")" : ""}`, d.java ? "proposed line for Selectors.PACKS:\n  " + d.java : "", d.note ?? ""].join("\n");
+    writeFileSync(join(out, `selector-pack-proposal-${dl}.txt`), t2 + "\n");
+    console.log("\n" + t2);
+  }
   process.exit(r.verdict === "NO_PACK" ? 1 : 0);
 }

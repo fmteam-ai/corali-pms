@@ -42,3 +42,18 @@ Firmware: `HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user
 | Settings entry | «Λογαριασμοί και προφίλ» (read from `accounts_category_title` on the TV) | read from the firmware |
 
 Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPull`) for the generator (P7: the words must be firmware strings in el), generator run, independent review, JVM tests, signed component build (owner approval), install, supervised trial with a new disposable sign-in, owner approval.
+
+## Selector packs (12/12/2026) — Greek AND English, chosen automatically by the TV's language
+
+| Pack | Source | Words (remove row · button · switch row · dialog title) |
+|---|---|---|
+| `horizon-HORIZON4KRATV3-34-15128738-el` | observed: UI dumps 01/02/04/05 + dialog on owner video + system log (P1–P9 PASS) | Κατάργηση προφίλ · Κατάργηση · Εναλλαγή λογαριασμού · Να καταργηθεί ο λογαριασμός; |
+| `horizon-HORIZON4KRATV3-34-15128738-en` | derived: same firmware resources in English (`--derive-lang en`) | Remove profile · Remove · Switch account · Remove account? |
+| `xiaomi-river-34-4.7.URTMIXM-en` | derived from the 113's firmware string tables of 03/12 (its «el» line re-derives identical to the shipped one) | Remove profile · Remove · Switch account · Remove account? |
+
+- The owner confirmed on screen the English labels «Accounts & Profiles» and «Remove profile».
+- Evidence files mapped for the generator: our ui-05 (Mytest, NON-active, has «Εναλλαγή λογαριασμού») → `ui-03-account-detail.xml`; our ui-04 (hotel, active, no switch row) → `ui-05-active-account-detail.xml`; dialog → `ui-06-confirm-observed.txt` (the dialog closed before a dump could be taken).
+- Deny list made stricter for English: «and format», «& format», «format as» (firmware: «Delete and format as device storage»); «format» alone is not used because «information» contains it.
+- **Language not captured** (e.g. German) on a known firmware → `ABORT LANGUAGE_NOT_PACKED <lang>`: nothing pressed, staff notice, **capability NOT revoked** (before: UNSUPPORTED_UI revoked it for the firmware).
+- The English packs are **not yet observed on screen**: the supervised pilot confirms them once with the TV in English (disposable account only).
+- Proposals stored verbatim: `docs/qa/horizon112/selector-pack-proposal-20261212-{el,en}.txt`, `docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt`; test X5 requires Selectors.java to carry exactly these four lines (with the 113 v6).

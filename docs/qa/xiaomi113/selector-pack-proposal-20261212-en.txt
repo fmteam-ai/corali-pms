@@ -1,0 +1,4 @@
+DERIVED (en): DERIVED_FROM_FIRMWARE_STRINGS
+proposed line for Selectors.PACKS:
+  new Pack("xiaomi-river-34-4.7.URTMIXM-en", true, "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+Words of «en» taken from this firmware's string tables (same resources as the observed «el» pack); not observed on screen — the pilot confirms them in «en».

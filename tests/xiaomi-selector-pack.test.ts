@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makePack, parseStrings, denied, deniedLauncher, DENY, DENY_LAUNCHER } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
+import { makePack, derivePack, parseStrings, denied, deniedLauncher, DENY, DENY_LAUNCHER } from "../android-tv/test/xiaomi113/make-selector-pack.mjs";
 
 const FP = "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys";
 const S = "com.android.tv.settings", L = "com.google.android.apps.tv.launcherx";
@@ -124,7 +124,11 @@ test("X5. off-device only: the tool runs no adb / process and never edits the sh
   // the shipped Xiaomi pack is EXACTLY the reviewed generator proposal (v6), nothing hand-edited
   const prop = readFileSync("docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim();
   assert.ok(sel.includes(prop), "Selectors.java carries the v6 proposal line verbatim");
-  assert.equal((sel.match(/new Pack\("xiaomi/g) ?? []).length, 1, "one Xiaomi pack only");
+  // 2026-12-12: every real-device pack (Xiaomi 113 el/en, HORIZON 112 el/en) is a stored generator proposal, verbatim
+  const props = ["docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-el.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-en.txt"]
+    .map((f) => readFileSync(f, "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim());
+  const shipped = sel.split("\n").map((l) => l.trim()).filter((l) => /^new Pack\("(xiaomi|horizon)/.test(l));
+  assert.deepEqual(shipped.sort(), props.sort(), "exactly the four reviewed proposals, nothing hand-edited, nothing extra");
 });
 
 test("X6. the 113's real account page: the remove row reads «Κατάργηση προφίλ» (a launcherx string) next to a preview that says «θα διαγραφούν… δεδομένα» — accepted only as an exact firmware string", () => {
@@ -165,4 +169,36 @@ test("X8. the 113's live second-account dialog (pilot 2026-12-03): obfuscated id
   const java = readFileSync("android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/AccountUiCleanup.java", "utf8");
   assert.match(java, /for \(String g : pack\.lOk\) if \(t\.equals\(g\)\)/, "exact text, not «contains» (the title «Να καταργηθεί…» is never the button)");
   assert.match(java, /ABORT L_CONFIRM_IDENTITY_NOT_SHOWN/, "the ACTIVE account's remove row returns to Home (no dialog) → abort, nothing pressed");
+});
+
+// 2026-12-12: the HORIZON 112 (Expressluck, Google TV). Its dialog closed too fast for a dump: observed on video + system log.
+const HFP = "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys";
+const LS = ["0x7f140181|Remove profile|Κατάργηση προφίλ", "0x7f1406ed|Switch account|Εναλλαγή λογαριασμού", "0x7f140194|Remove account?|Να καταργηθεί ο λογαριασμός;", "0x7f14065d|Remove|Κατάργηση", "0x7f140200|Cancel|Ακύρωση"]
+  .map((l) => { const [id, en, el] = l.split("|"); return `    resource ${id} string/obf_${id.slice(2)}\n      () "${en}"\n      (el) "${el}"\n`; }).join("");
+function horizon(observed: Record<string, string> | null) {
+  const d = evidence({ fp: HFP, removeRows: 0, detailExtra: [node(S, "title", "Κατάργηση προφίλ", true)] });
+  if (observed) writeFileSync(join(d, "ui-06-confirm-observed.txt"), Object.entries(observed).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+  return d;
+}
+const OBS = { title: "Να καταργηθεί ο λογαριασμός;", button: "Κατάργηση", activity: ".accounts.sliceprovider.removal.AccountRemovalActivity", source: "video + logcat" };
+
+test("X9. HORIZON 112: a known family (id «horizon-…»); the dialog observed on video + log is accepted only with the firmware's own words", () => {
+  const r = makePack(horizon(OBS), { strings: STRINGS, launcherStrings: LS });
+  assert.equal(r.verdict, "READY_FOR_CODE_REVIEW", JSON.stringify(r.checks, null, 1));
+  assert.match(r.pack.id, /^horizon-/);
+  assert.deepEqual([r.pack.lOk, r.pack.lTitle, r.pack.lActivity], [["Κατάργηση"], ["Να καταργηθεί ο λογαριασμός;"], OBS.activity]);
+  for (const bad of [{ button: "Κατάργηση και επαναφορά" }, { button: "OK" }, { title: "Κάτι άλλο;" }, { activity: "AccountRemovalActivity" }, { source: "" }])
+    assert.equal(state(makePack(horizon({ ...OBS, ...bad }), { strings: STRINGS, launcherStrings: LS }), "P8"), "FAIL", JSON.stringify(bad));
+  assert.equal(makePack(evidence({ fp: "Samsung/x" })).reason, "NOT_XIAOMI_FIRMWARE", "other families still refused");
+});
+
+test("X10. --derive-lang en: the same pack in English from the firmware's string tables; refused when a word is missing or ambiguous", () => {
+  const r = makePack(horizon(OBS), { strings: STRINGS, launcherStrings: LS });
+  const d = derivePack(r, { strings: STRINGS, launcherStrings: LS, toLang: "en" });
+  assert.equal(d.verdict, "DERIVED_FROM_FIRMWARE_STRINGS", d.reason);
+  assert.deepEqual([d.pack.id.endsWith("-en"), d.pack.gRemove, d.pack.lOk, d.pack.gSwitch, d.pack.lTitle], [true, ["Remove profile"], ["Remove"], ["Switch account"], ["Remove account?"]]);
+  assert.equal(derivePack(r, { strings: STRINGS, launcherStrings: LS.replace('() "Switch account"', '(de) "Konto wechseln"'), toLang: "en" }).verdict, "NO_PACK", "a word with no English value");
+  assert.equal(derivePack(r, { strings: STRINGS, launcherStrings: LS + `    resource 0x7f140999 string/obf\n      () "Delete"\n      (el) "Κατάργηση"\n`, toLang: "en" }).verdict, "NO_PACK", "«Κατάργηση» maps to two English words → ambiguous");
+  assert.equal(derivePack({ verdict: "INCOMPLETE" }, { strings: STRINGS, launcherStrings: LS, toLang: "en" }).verdict, "NO_PACK", "only from a READY pack");
+  assert.equal(denied("Delete and format as device storage") && !denied("Payment information"), true, "English whole-device «and format» caught, «information» not");
 });

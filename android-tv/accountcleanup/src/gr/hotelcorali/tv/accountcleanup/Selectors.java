@@ -67,6 +67,14 @@ final class Selectors {
         // read-only evidence + the disposable-account dialog of 2026-12-03 (docs/qa/xiaomi113/, proposal v6), reviewed
         // 2026-12-04. Inert unless the PMS account switch is ON for the room; an ACTIVE guest account: hotel account made active first.
         new Pack("xiaomi-river-34-4.7.URTMIXM-el", true, "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys", 34, "el", ACC, RM, CT, OK, new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}, new String[]{"Να καταργηθεί ο λογαριασμός;"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+        // Xiaomi 113 in English (2026-12-12): the SAME firmware resources as the observed «el» pack, derived from the
+        // firmware's string tables of 03/12 (make-selector-pack.mjs --derive-lang en; the «el» line re-derives identical)
+        new Pack("xiaomi-river-34-4.7.URTMIXM-en", true, "Xiaomi/river/river:14/UKN1.240806.017/V816.0.26.6.4.7.URTMIXM:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+        // HORIZON 112 (Expressluck, Google TV) — read-only evidence 2026-12-12 (docs/qa/horizon112/ui-evidence-20261212.md):
+        // «el» observed on screen (dialog: owner video + system log); «en» = the SAME firmware resources in English,
+        // derived by make-selector-pack.mjs --derive-lang en — confirmed on screen at the supervised pilot
+        new Pack("horizon-HORIZON4KRATV3-34-15128738-el", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys", 34, "el", ACC, RM, CT, OK, new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}, new String[]{"Να καταργηθεί ο λογαριασμός;"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+        new Pack("horizon-HORIZON4KRATV3-34-15128738-en", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
     };
 
     /** Words that must never be on a screen whose button is pressed: whole-DEVICE changes. */
@@ -75,13 +83,16 @@ final class Selectors {
         "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
         "βασική τηλεόραση", "βασικη τηλεοραση", "διαγραφή όλων", "διαγραφη ολων",
         // Xiaomi 113 firmware strings (read-only evidence 2026-12-03): «Διαγραφή και μορφοποίηση» (Erase & format)
-        "μορφοποίηση", "μορφοποιηση"};
+        "μορφοποίηση", "μορφοποιηση",
+        // HORIZON 112 firmware strings in English (2026-12-12): «Delete and format as device storage» — not «format»
+        // alone, which «information» contains
+        "and format", "& format", "format as"};
 
     /** On Google TV's launcher confirmation (observed, H4): «delete … this account's related data» is the guest's own
      *  data and is exactly what a check-out wants — only whole-DEVICE words are refused there. */
     static final String[] DENY_LAUNCHER = {"reset", "erase", "factory", "wipe", "offline", "basic mode", "basic tv",
         "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
-        "βασική τηλεόραση", "βασικη τηλεοραση", "μορφοποίηση", "μορφοποιηση"};
+        "βασική τηλεόραση", "βασικη τηλεοραση", "μορφοποίηση", "μορφοποιηση", "and format", "& format", "format as"};
 
     static boolean denied(String s) { return has(s, DENY); }
     static boolean deniedLauncher(String s) { return has(s, DENY_LAUNCHER); }
@@ -107,6 +118,18 @@ final class Selectors {
             hit = p;
         }
         return hit;
+    }
+
+    /**
+     * A pack exists for this firmware, only not in the TV's current UI language (e.g. staff switched the TV to a
+     * language nobody captured). The component then stops with {@code LANGUAGE_NOT_PACKED}: nothing is pressed, staff
+     * get a notice, and — unlike {@code UNSUPPORTED_UI} — the capability is NOT revoked for this firmware.
+     */
+    static boolean hasPackForFirmware(String fingerprint, int sdk, boolean twoPanel, boolean launcherx) {
+        if (fingerprint == null) return false;
+        for (Pack p : PACKS)
+            if (fingerprint.startsWith(p.fingerprintPrefix) && p.sdk == sdk && p.googleTv == twoPanel && p.googleTv == launcherx) return true;
+        return false;
     }
 
     /**

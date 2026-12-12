@@ -1,0 +1,15 @@
+VERDICT: READY_FOR_CODE_REVIEW
+PASS     P1  fingerprint HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys (the pack matches this exact build only)
+PASS     P2  sdk 34 · UI language «el-GR»
+PASS     P3  Settings two-panel (Google TV) · launcherx installed
+PASS     P4  accounts=["Λογαριασμοί και προφίλ"] · remove=["Κατάργηση λογαριασμού","Κατάργηση λογαριασμού"] · confirmTitle=["Κατάργηση λογαριασμού"]
+PASS     P5  accounts entry «Λογαριασμοί και προφίλ» shown 1× on the Settings home (pane headers not counted)
+PASS     P6  1 account row(s) with the e-mail as «summary»
+PASS     P7  identity ids [decor_title, decor_subtitle] · remove row(s) ["Κατάργηση προφίλ"] per screen [1] · switch row ["Εναλλαγή λογαριασμού"] (active-account guard; absent on the active account's pane)
+PASS     P8  observed (owner video 12/12/2026 20:51 + logcat Displayed launcherx/.accounts.sliceprovider.removal.AccountRemovalActivity): button ["Κατάργηση"] · title ["Να καταργηθεί ο λογαριασμός;"] · activity «.accounts.sliceprovider.removal.AccountRemovalActivity» — all launcher strings of this firmware
+PASS     P9  21 whole-device phrases of the firmware are all caught by the deny list
+
+proposed line for Selectors.PACKS:
+  new Pack("horizon-HORIZON4KRATV3-34-15128738-el", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys", 34, "el", ACC, RM, CT, OK, new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}, new String[]{"Να καταργηθεί ο λογαριασμός;"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+
+PROPOSAL ONLY. Not added to Selectors.java by this tool. Even with READY_FOR_CODE_REVIEW: code review + JVM tests + a separately approved pilot with DISPOSABLE accounts before anything is pressed on a hotel TV.

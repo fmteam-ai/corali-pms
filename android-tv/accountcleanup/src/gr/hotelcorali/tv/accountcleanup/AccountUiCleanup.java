@@ -150,6 +150,8 @@ public class AccountUiCleanup extends Instrumentation {
         pack = Selectors.select(Build.FINGERPRINT, Build.VERSION.SDK_INT, lang, twoPanel, launcherx);
         say("firmware sdk " + Build.VERSION.SDK_INT + " lang " + lang + " twoPanel " + twoPanel + " launcherx " + launcherx + " → pack " + (pack == null ? "none" : pack.id));
         ev("pack", pack == null ? "none" : pack.id);
+        if (pack == null && Selectors.hasPackForFirmware(Build.FINGERPRINT, Build.VERSION.SDK_INT, twoPanel, launcherx))
+            return "ABORT LANGUAGE_NOT_PACKED " + lang; // known firmware, other language: stop this once, no revoke
         if (pack == null) return "ABORT UNSUPPORTED_UI no selector pack for this firmware / language";
 
         if (!shell("am get-current-user").trim().equals("0")) return "ABORT FOREGROUND_USER_NOT_0";
