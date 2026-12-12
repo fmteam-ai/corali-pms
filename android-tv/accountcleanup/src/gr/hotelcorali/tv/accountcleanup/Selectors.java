@@ -94,8 +94,25 @@ final class Selectors {
         "επαναφορ", "εργοστασ", "εκτός σύνδεσης", "εκτος συνδεσης", "χωρίς σύνδεση", "χωρις συνδεση", "βασική λειτουργία", "βασικη λειτουργια",
         "βασική τηλεόραση", "βασικη τηλεοραση", "μορφοποίηση", "μορφοποιηση", "and format", "& format", "format as"};
 
-    static boolean denied(String s) { return has(s, DENY); }
-    static boolean deniedLauncher(String s) { return has(s, DENY_LAUNCHER); }
+    /**
+     * The launcher's preview under «Remove profile» on the account's OWN pane, word for word (firmware resource
+     * 0x7f1404ce, HORIZON 112 and Xiaomi 113): «delete all» there is that account's related data — the guest's, which is
+     * what a check-out removes — not the device. HORIZON 112 pilot 12/12/2026 in English stopped on it
+     * (G_SWITCH_UNEXPECTED_SCREEN). Only this exact sentence is taken out before the deny check: the sibling previews
+     * «…will require you to reset your device…» / «…signed-out offline mode…» stay refused, and any other «delete all»
+     * on the screen still stops the run.
+     */
+    static final String[] ACCOUNT_DATA_PREVIEWS = {
+        "Removing this account will delete all the related data from your device including associated kids accounts."};
+
+    private static String withoutAccountPreview(String s) {
+        if (s == null) return null;
+        for (String p : ACCOUNT_DATA_PREVIEWS) s = s.replace(p, " ");
+        return s;
+    }
+
+    static boolean denied(String s) { return has(withoutAccountPreview(s), DENY); }
+    static boolean deniedLauncher(String s) { return has(withoutAccountPreview(s), DENY_LAUNCHER); }
 
     private static boolean has(String s, String[] words) {
         if (s == null) return false;

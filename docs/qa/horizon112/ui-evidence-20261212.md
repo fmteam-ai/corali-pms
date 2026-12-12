@@ -67,3 +67,11 @@ Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPul
   - `com.wbd.stream` (Max), firstInstallTime 20:36:58 — installed by Google Play when Mytest first signed in (account app restore). A real guest's sign-in will do the same; the check-out panel offers «Αφαίρεση».
   - a «com.google.*» app flagged as guest-installed: read-only lastUpdateTime shows only updates of preinstalled Google apps today; the one inside the Mytest window is `com.google.android.play.games` 22:02:57. These are system-app updates, not removable guest data.
 - Finding: signing in a guest Google account triggers Play auto-install of that account's apps; the cleanup detects them (baseline diff) and staff remove them from the panel.
+
+## Supervised trial 2 — English (12/12/2026, CR-2026-2CE8E58B, check-out 22:45, result 22:46)
+
+- TV in English, Mytest (#3806f6) re-classified GUEST, hotel #a7aa42. The previous check-out's retry was stopped by the new check-in («σταμάτησε: νέος επισκέπτης», BLOCKED_NEW_GUEST) — the guard against touching a new guest works on the real TV.
+- **Result: Google accounts 1 found · 0 removed · 1 left — `ABORT G_SWITCH_UNEXPECTED_SCREEN`.** Nothing pressed after the switch row; hotel account present; capability not revoked (code is not a UI mismatch).
+- Cause: after «Switch account» the account pane shows the launcher preview under «Remove profile»: «Removing this account will delete all the related data from your device including associated kids accounts.» (resource 0x7f1404ce). «delete all» is in the Settings deny list. The Greek preview («…θα διαγραφούν όλα τα σχετικά δεδομένα…») was never denied, so trial 1 passed.
+- Fix (component versionCode 3): `Selectors.ACCOUNT_DATA_PREVIEWS` takes out ONLY that exact sentence before the deny check. The sibling previews «…will require you to reset your device…» / «…signed-out offline mode…» and any other «delete all» stay refused. JVM AccountSelectorsTest 90/90; the generator mirrors it (P9 PASS, en pack unchanged).
+- Lesson: a derived pack also needs the over-deny check (an «en» word on the panes the run reads must not be denied) — confirmed here on screen, which is why the English trial was required.

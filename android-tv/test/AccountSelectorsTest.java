@@ -40,6 +40,10 @@ public class AccountSelectorsTest {
     check(!Selectors.hasPackForFirmware(H112.replace("15128738", "15128739"), 34, true, true) && !Selectors.hasPackForFirmware(H112, 34, false, true) && !Selectors.hasPackForFirmware(null, 34, true, true), "another HORIZON build / not Google TV / null → firmware unknown → UNSUPPORTED_UI as before");
     check(Selectors.select(H112.replace("15128738", "15128739"), 34, "el", true, true) == null, "HORIZON after a firmware update → no pack (exact build only)");
     check(Selectors.denied("Delete and format as device storage") && Selectors.deniedLauncher("Delete and format") && !Selectors.denied("Payment information"), "English «… and format …» is whole-device wording; «information» is not");
+    String PREV = "Removing this account will delete all the related data from your device including associated kids accounts.";
+    check(!Selectors.denied(PREV) && !Selectors.deniedLauncher(PREV) && !Selectors.denied("Remove profile, Remove account?, " + PREV), "HORIZON 112 en pilot: the account's own removal preview («delete all the related data») is not whole-device wording");
+    check(Selectors.denied("Removing this account will require you to reset your device to default settings.") && Selectors.denied("Removing this account will switch this device to signed-out offline mode.") && Selectors.denied(PREV + " Delete all device data"), "the reset / offline previews and any other «delete all» stay refused");
+    check(Selectors.denied(PREV.replace("related", "device")), "only the exact sentence is taken out (a changed sentence is refused)");
     check(Selectors.select(GTV, 33, "en", true, true) == null, "another SDK → no pack");
     check(Selectors.select(GTV, 34, "en", false, true) == null && Selectors.select(GTV, 34, "en", true, false) == null, "Google TV fingerprint but not the two-panel Settings / no launcher → no pack");
     check(Selectors.select(ATV, 34, "en", true, true) == null, "Android TV fingerprint with Google TV screens → no pack");

@@ -36,9 +36,12 @@ const LAUNCHER = "com.google.android.apps.tv.launcherx";
 export const FAMILIES = [["Xiaomi/", "xiaomi"], ["HORIZON/", "horizon"]];
 const SETTINGS = "com.android.tv.settings";
 
-export function denied(s) { const l = String(s ?? "").toLowerCase(); return DENY.some((d) => l.includes(d)); }
+// the account's own removal preview, exact sentence only (Selectors.ACCOUNT_DATA_PREVIEWS — HORIZON 112 en pilot)
+export const ACCOUNT_DATA_PREVIEWS = javaList("ACCOUNT_DATA_PREVIEWS");
+const noPreview = (s) => ACCOUNT_DATA_PREVIEWS.reduce((t, p) => t.split(p).join(" "), String(s ?? ""));
+export function denied(s) { const l = noPreview(s).toLowerCase(); return DENY.some((d) => l.includes(d)); }
 /** The launcher dialog is judged as the TV judges it (AccountUiCleanup: deniedLauncher → DENY_LAUNCHER only). */
-export function deniedLauncher(s) { const l = String(s ?? "").toLowerCase(); return DENY_LAUNCHER.some((d) => l.includes(d)); }
+export function deniedLauncher(s) { const l = noPreview(s).toLowerCase(); return DENY_LAUNCHER.some((d) => l.includes(d)); }
 
 export function kv(text) {
   const o = {};
