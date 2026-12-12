@@ -12,10 +12,10 @@ factory reset, root, Device Owner. Το πρόσθετο λογαριασμών 
 
 | # | Τι | Αλλάζει κάτι; | Αποτέλεσμα |
 |---|---|---|---|
-| Α | Ανάγνωση στην TV με ADB: `ro.product.manufacturer/brand/model`, `ro.build.fingerprint`, έκδοση Corali TV | όχι | εκκρεμεί |
-| Β | Έλεγχος ότι το PMS θα ταιριάξει το προφίλ (`DEFAULT_PROFILES`: `HORIZON` / `43HQ8590U/D` — **ποτέ μετρημένο**) | όχι | εκκρεμεί |
-| Γ | `certutil` της 1.28 = `94aeace6185d699b2bc5536e9b2c6a1308d2ca626a6565fc88ff1a04cf92ddfe` (ίδιο αρχείο με την 113) | όχι | εκκρεμεί |
-| Δ | `adb install -r` (αναβάθμιση, ίδιο πιστοποιητικό· αλλιώς `INSTALL_FAILED_UPDATE_INCOMPATIBLE` → STOP) | ναι | εκκρεμεί |
+| Α | Ανάγνωση στην TV με ADB: `ro.product.manufacturer/brand/model`, `ro.build.fingerprint`, έκδοση Corali TV | όχι | **OK** — Expressluck / HORIZON 4K TV, 1.20 (βλ. κάτω) |
+| Β | Έλεγχος ότι το PMS θα ταιριάξει το προφίλ (`DEFAULT_PROFILES`: `HORIZON` / `43HQ8590U/D` — **ποτέ μετρημένο**) | όχι | **ΔΕΝ ταίριαζε** → προστέθηκε «Expressluck / HORIZON 4K TV» (54a741f) |
+| Γ | `certutil` της 1.28 = `94aeace6185d699b2bc5536e9b2c6a1308d2ca626a6565fc88ff1a04cf92ddfe` (ίδιο αρχείο με την 113) | όχι | **OK** — ίδιο SHA-256 |
+| Δ | `adb install -r` (αναβάθμιση, ίδιο πιστοποιητικό· αλλιώς `INSTALL_FAILED_UPDATE_INCOMPATIBLE` → STOP) | ναι | **OK** — «Performing Streamed Install · Success» (12/12/2026) |
 | Ε | Οθόνη ρύθμισης: server `https://booking-test.hotelcorali.gr` + κωδικός εφαρμογής του 112 από το pms-test | ναι | εκκρεμεί |
 | Ζ | pms-test: εγγραφή v207 (αποτύπωμα στην TV = PMS), έγκριση, κάρτα δείχνει μοντέλο/firmware | ναι (μόνο pms-test) | εκκρεμεί |
 
