@@ -81,6 +81,13 @@ async function handlePOST(request: Request) {
       return Response.json({ ok: !error, error: error || undefined, screens: await listScreens(u.ownerId) }, { status: error ? 502 : 200 });
     }
     if (x.action === "screenCommand") {
+      // 12/12/2026 (TV 112): screen on / off is handed out only in rooms run by the app («android_agent», lib/tv-commands.ts
+      // agentCheck) — refuse now with the reason instead of queueing a command that would end TIMEOUT · NOT_DELIVERED.
+      if (x.command !== "SHOW_WELCOME") {
+        const m = (await db().query(`SELECT power_method FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [u.ownerId, x.roomId])).rows[0];
+        if (!m) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
+        if (String(m.power_method) !== "android_agent") return Response.json({ ok: false, error: "NOT_ANDROID_AGENT" }, { status: 409 });
+      }
       // Queued only: the PMS shows PENDING → DELIVERED → EXECUTED / FAILED / TIMEOUT as the room's app reports back.
       const cmd = await queueCommand(u.ownerId, x.roomId, x.command, "manual", u.id);
       return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });

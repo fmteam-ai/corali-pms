@@ -39,7 +39,7 @@ const CMD: Record<string, string> = {
 const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
 /** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
 const WHY: Record<string, string> = {
-  NOT_ANDROID_AGENT: "Το «σβήσιμο και άναμμα μετά από…» θέλει μέθοδο ρεύματος «Corali TV (android_agent)». Επόμενο: «Σύνδεση και ρυθμίσεις της TV».",
+  NOT_ANDROID_AGENT: "Το σβήσιμο / άναμμα από το PMS θέλει μέθοδο ρεύματος «Εφαρμογή Corali TV». Επόμενο: «Σύνδεση και ρυθμίσεις της TV» → στήλη «Μέθοδος» → «Εφαρμογή Corali TV».",
   APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά για αυτή τη λειτουργία. Επόμενο: ενημέρωση εφαρμογής.",
   CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV v207)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — δεν ξεκλειδώνεται. Επόμενο: ξεκλείδωμα συντήρησης με αιτιολογία στην ενότητα «Ήχος και ρυθμίσεις».",
