@@ -652,3 +652,13 @@ test("1.27 (owner 2/12/2026): the Factory / Design Menu is its own capability �
   assert.match(ws, /design && !"mediatek_factory"\.equals\(kind\)\)\) \{ report\(id, false, pm\.isInteractive\(\), "FACTORY_MENU_NOT_SUPPORTED"\)/);
   assert.match(readFileSync("app/api/pms/tv/sound/route.ts", "utf8"), /x\.menu === "design" \? 1 : null/);
 });
+
+test("v207: the HORIZON «112» identity measured by ADB (Expressluck / HORIZON 4K TV) matches a default profile with no evidence", async () => {
+  const db = await fresh(); await tv2.ensureDefaultProfiles(db.c, o);
+  const p = await tv2.profileFor(db.c, o, { manufacturer: "Expressluck", model: "HORIZON 4K TV" });
+  assert.ok(p, "measured identity must match a profile");
+  assert.equal(p.label, "HORIZON 4K TV (Expressluck, Android 14)");
+  assert.equal((await db.query(`SELECT count(*)::int n FROM tv_capability_evidence WHERE profile_id=$1`, [p.id])).rows[0].n, 0);
+  await tv2.ensureDefaultProfiles(db.c, o); // idempotent
+  assert.equal((await db.query(`SELECT count(*)::int n FROM tv_profiles WHERE owner_id=$1`, [o])).rows[0].n, tv2.DEFAULT_PROFILES.length);
+});

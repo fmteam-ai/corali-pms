@@ -427,6 +427,9 @@ export const DEFAULT_PROFILES = [
   // v207 (physical test 2/12/2026): the Xiaomi test TV «113» reports ro.product.model «MiTV-MZTU0» (Android 14)
   { manufacturer: "Xiaomi", model: "MiTV-MZTU0", label: "Xiaomi MiTV-MZTU0 (Android 14)", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
   { manufacturer: "HORIZON", model: "43HQ8590U/D", label: "HORIZON 43HQ8590U/D", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
+  // v207 (ADB read-only, 12/12/2026): the HORIZON test TV «112» reports ro.product.manufacturer «Expressluck»,
+  // ro.product.model «HORIZON 4K TV» (brand HORIZON, Android 14) — the sticker model above never reaches the PMS
+  { manufacturer: "Expressluck", model: "HORIZON 4K TV", label: "HORIZON 4K TV (Expressluck, Android 14)", limits: { volume: { min: 5, max: 60, defaultOn: 20 } } },
 ];
 /** The known models — match and limits only; NO evidence (every capability starts inactive). */
 export async function ensureDefaultProfiles(c, owner, now = Date.now()) {

@@ -21,3 +21,20 @@ factory reset, root, Device Owner. Το πρόσθετο λογαριασμών 
 
 **Επαναφορά:** στην οθόνη ρύθμισης το κουμπί «… προηγούμενος σύνδεσμος» γυρίζει την TV στην κανονική λειτουργία (ίδιο
 δωμάτιο/server/σύνδεσμος) χωρίς απεγκατάσταση.
+
+
+## Αποτέλεσμα Φάσης Α — ανάγνωση ADB (12/12/2026, μόνο ανάγνωση)
+
+| Πεδίο | Τιμή |
+|---|---|
+| ro.product.manufacturer | `Expressluck` |
+| ro.product.brand | `HORIZON` |
+| ro.product.model | `HORIZON 4K TV` |
+| ro.build.fingerprint | `HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys` |
+| Corali TV | 1.20 (versionCode 21) |
+
+**Εύρημα:** η TV στέλνει `Build.MANUFACTURER`=«Expressluck», `Build.MODEL`=«HORIZON 4K TV». Το προεπιλεγμένο προφίλ
+«HORIZON / 43HQ8590U/D» (μοντέλο της ετικέτας) **δεν θα ταίριαζε** → η 112 θα εμφανιζόταν «άγνωστο μοντέλο».
+**Διόρθωση:** προστέθηκε στο `DEFAULT_PROFILES` (`scripts/tv2.mjs`) το μετρημένο προφίλ «Expressluck / HORIZON 4K TV»,
+χωρίς καμία απόδειξη (όλες οι δυνατότητες ανενεργές) + τεστ στο `tests/tv2.test.ts`. Ενεργό στο pms-test με το επόμενο πακέτο.
+Μέχρι τότε η 112, αν συνδεθεί, εμφανίζεται «άγνωστο μοντέλο — ασφαλείς προεπιλογές» (ασφαλές, τίποτα δεν ενεργοποιείται).
