@@ -110,3 +110,6 @@ or touches the TVs, air conditioners or myDATA.
 - Έλεγχοι: 889 τεστ — 888 pass, 0 fail, 1 skipped · RELEASE HASH OK · πρόβα αναβάθμισης στο τελικό αρχείο 36 PASS / 0 FAIL · `RELEASE HASH OK` στο τέλος.
 - Σημείωση: το `finalize` του build διακόπηκε επειδή μετακίνησα (stash) την αναφορά QA κατά τη διάρκεια του build· ξανατρέχτηκε χειροκίνητα πάνω στο ίδιο αρχείο με την αναφορά του build (commit b857d4d) → `RELEASE HASH OK`, και μετά τα υπόλοιπα βήματα (QA evidence, diagnostics, watchdog, πρόβα στο τελικό αρχείο, check).
 - Helper `deploy/corali-v207-test-install.sh` SHA-256: `993da5862bc678dd0e47947061e5a2a2027c163479cac17be7544fc860116b45`.
+- **Recorded 12/12/2026 15:33 UTC:** package `71ec1d09` installed on pms-test by the owner with the pinned helper (`993da586…`) —
+  post-install 9/9 OK (pms-test/booking-test v207, production pms/booking v206 untouched, new endpoints test-only, no root process,
+  production not PUBLIC_BOOKING_MODE=open). Log: `/root/corali-v207-test-install-20261212T153316Z.log`.
