@@ -11,7 +11,10 @@ export type BookingSessionRow = {
   id: number; room_allocations: string; total_cents: number; check_in: string; check_out: string;
   guest_first_name: string; guest_last_name: string; guest_email: string; guest_phone: string; country: string; language: string;
   rate_policy: string; guests: number; children: number; special_requests: string; whatsapp_opt_in: number | null; email_marketing_opt_in: number | null;
-  coupon_code: string | null; balance_charge_days?: number | null; cancellation_days?: number | null; refund_percent?: number | null; room_subtotal_cents: number; extras_cents: number; charge_breakdown: string;
+  coupon_code: string | null; balance_charge_days?: number | null;
+  // S3 attribution (sanitised at checkout; copied as is, never used for amounts).
+  utm_source?: string | null; utm_medium?: string | null; utm_campaign?: string | null; utm_content?: string | null; utm_term?: string | null;
+  cid?: string | null; lead_id?: string | null; landing_at?: number | null; cancellation_days?: number | null; refund_percent?: number | null; room_subtotal_cents: number; extras_cents: number; charge_breakdown: string;
 };
 
 export type ConfirmedPayment = {
@@ -41,9 +44,9 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     await assertRoomsFree(client, ownerId, [roomId], String(source.check_in), String(source.check_out), { now: Date.now(), exceptSessionId: Number(source.id) });
     const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const b = await client.query(
-      `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,rate_policy,cancellation_days,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days,refund_percent)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'direct','confirmed',$11,$12,$13,$24,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25) RETURNING id`,
-      [ownerId, reference, `${source.guest_first_name} ${source.guest_last_name}`, source.guest_email, source.guest_phone, source.country, source.language, roomId, source.check_in, source.check_out, charges[index], Math.max(0, charges[index] - payments[index]), source.rate_policy, source.guests, source.children, source.special_requests, Date.now(), source.whatsapp_opt_in ?? 0, source.email_marketing_opt_in ?? 0, payment.provider, payment.customerRef ?? null, payment.paymentMethodRef ?? null, source.balance_charge_days ?? null, Number(source.cancellation_days ?? 7), source.refund_percent ?? null],
+      `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,rate_policy,cancellation_days,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days,refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'direct','confirmed',$11,$12,$13,$24,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25,$26,$27,$28,$29,$30,$31,$32,$33) RETURNING id`,
+      [ownerId, reference, `${source.guest_first_name} ${source.guest_last_name}`, source.guest_email, source.guest_phone, source.country, source.language, roomId, source.check_in, source.check_out, charges[index], Math.max(0, charges[index] - payments[index]), source.rate_policy, source.guests, source.children, source.special_requests, Date.now(), source.whatsapp_opt_in ?? 0, source.email_marketing_opt_in ?? 0, payment.provider, payment.customerRef ?? null, payment.paymentMethodRef ?? null, source.balance_charge_days ?? null, Number(source.cancellation_days ?? 7), source.refund_percent ?? null, source.utm_source ?? null, source.utm_medium ?? null, source.utm_campaign ?? null, source.utm_content ?? null, source.utm_term ?? null, source.cid ?? null, source.lead_id ?? null, source.landing_at ?? null],
     );
     const bookingId = Number(b.rows[0].id);
     firstBooking ??= bookingId;

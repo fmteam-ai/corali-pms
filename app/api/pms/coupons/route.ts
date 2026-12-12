@@ -66,7 +66,8 @@ async function handlePATCH(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = toggle.parse(await request.json());
-    const r = await db().query(`UPDATE coupons SET active=$1,updated_at=$2 WHERE owner_id=$3 AND id=$4`, [x.active ? 1 : 0, Date.now(), u.ownerId, x.id]);
+    // Social Manager S3: a marketing code is switched ON only through the owner's approval (switching off is always allowed).
+    const r = await db().query(`UPDATE coupons SET active=$1,updated_at=$2 WHERE owner_id=$3 AND id=$4 AND (purpose<>'marketing' OR $1=0 OR EXISTS (SELECT 1 FROM marketing_offers m WHERE m.owner_id=coupons.owner_id AND m.coupon_id=coupons.id AND m.status='approved'))`, [x.active ? 1 : 0, Date.now(), u.ownerId, x.id]);
     return r.rowCount ? Response.json({ ok: true }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
   } catch (e) {
     return fail(e);

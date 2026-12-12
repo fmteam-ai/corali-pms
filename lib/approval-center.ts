@@ -5,6 +5,7 @@ import type { CurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { confirmOrder, declineOrder } from "@/lib/guest-orders";
 import { decideItemChange, decideOffer } from "@/lib/partners";
+import { decideMarketingOffer } from "@/lib/marketing/offers";
 import { can, type Permission } from "@/lib/security/permissions";
 import { decide, decisionHistory, loadDecidableItems, releaseStuck, type DecisionInput, type Executor } from "@/lib/approval-center-core";
 
@@ -18,6 +19,8 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     guest_orders: ({ ownerId, itemId, approve, reason, actorId }) => (approve ? confirmOrder(ownerId, itemId, actorId) : declineOrder(ownerId, itemId, actorId, reason)),
     partner_changes: ({ ownerId, itemId, approve, reason, actorId }) => decideItemChange(ownerId, itemId, approve, reason, actorId),
     partner_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideOffer(ownerId, itemId, approve, reason, actorId, true),
+    // Social Manager S3: the code is activated only here, after the guard rails are re-checked (never automatic).
+    marketing_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideMarketingOffer(ownerId, itemId, approve, reason, actorId),
   };
 }
 

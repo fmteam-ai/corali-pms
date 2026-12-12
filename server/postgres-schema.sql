@@ -3698,3 +3698,50 @@ CREATE TABLE IF NOT EXISTS asset_versions (
  CHECK (change <> 'rights_confirmed' OR actor_kind = 'staff')
 );
 CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(owner_id,asset_id,version);
+-- S3 attribution (Social Manager S3 · Revenue Intelligence & Direct Booking Booster). Only new nullable columns and new
+-- tables; nothing existing changes. Attribution is recorded by the booking engine's own checkout (sanitised, length-
+-- limited, never used as money input) and copied to the bookings it creates. PostgreSQL 10 compatible.
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS utm_source TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS utm_medium TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS utm_campaign TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS utm_content TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS utm_term TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS cid TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS lead_id TEXT;
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS landing_at BIGINT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS utm_source TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS utm_medium TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS utm_campaign TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS utm_content TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS utm_term TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cid TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS lead_id TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS landing_at BIGINT;
+CREATE INDEX IF NOT EXISTS idx_bookings_owner_cid ON bookings(owner_id,cid);
+-- Owner-set targets for the opportunity engine and the guard rails of marketing offers (one row per owner).
+CREATE TABLE IF NOT EXISTS marketing_settings (
+ owner_id TEXT PRIMARY KEY,
+ occupancy_target_percent BIGINT NOT NULL DEFAULT 75 CHECK (occupancy_target_percent BETWEEN 1 AND 100),
+ settings_json TEXT NOT NULL DEFAULT '{}',
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);
+-- Marketing offers: a proposal with its guard-rail result; the promo code itself lives in coupons (purpose 'marketing')
+-- and stays INACTIVE until the owner approves the exact proposal (content_hash). Never an automatic discount.
+CREATE TABLE IF NOT EXISTS marketing_offers (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ coupon_id BIGINT NOT NULL,
+ code TEXT NOT NULL,
+ proposal_json TEXT NOT NULL,
+ content_hash TEXT NOT NULL,
+ guard_json TEXT NOT NULL DEFAULT '{}',
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','withdrawn')),
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ decided_by BIGINT,
+ decided_at BIGINT,
+ decision_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_marketing_offers_owner_status ON marketing_offers(owner_id,status);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_marketing_offers_owner_code ON marketing_offers(owner_id,code);

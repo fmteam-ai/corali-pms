@@ -39,15 +39,21 @@ const V207_RECONCILIATION_SHA256 = "8721f423a7bee8820e02c489b0c148fbe4a1530ddf41
 // + Directive 2027 §4/§5 (AI Gateway v2 reservations/caps/alerts/invoices, Approval Center decisions) — new tables only;
 // the two ai_budget columns are on a C0 table that v206 never had.
 // + Social Manager S2 (marketing_assets, asset_versions) — new tables only.
-const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "ai_usage", "ai_reservations", "ai_feature_budget", "ai_budget_alerts", "ai_invoices", "approval_decisions", "channel_commission_versions", "economics_cost_versions", "ota_invoices", "economics_snapshots", "guest_identity_decisions", "marketing_assets", "asset_versions"];
+const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "ai_usage", "ai_reservations", "ai_feature_budget", "ai_budget_alerts", "ai_invoices", "approval_decisions", "channel_commission_versions", "economics_cost_versions", "ota_invoices", "economics_snapshots", "guest_identity_decisions", "marketing_assets", "asset_versions", "marketing_settings", "marketing_offers"];
 const C0_COLUMNS: Record<string, string[]> = {
-  booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents"],
+  booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
+    // S3 attribution (nullable)
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"],
+  bookings: ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"],
   campaigns: ["approved_by", "approved_at", "approved_hash"],
 };
 const C0_EXISTING = [
   "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
   "booking_sessions.unbooked_payment_provider:text:YES:", "booking_sessions.unbooked_payment_reference:text:YES:", "booking_sessions.unbooked_payment_cents:bigint:YES:",
   "campaigns.approved_by:bigint:YES:", "campaigns.approved_at:bigint:YES:", "campaigns.approved_hash:text:YES:",
+  // S3 attribution: nullable columns + one index on bookings.
+  "booking_sessions.utm_source:text:YES:", "booking_sessions.utm_medium:text:YES:", "booking_sessions.utm_campaign:text:YES:", "booking_sessions.utm_content:text:YES:", "booking_sessions.utm_term:text:YES:", "booking_sessions.cid:text:YES:", "booking_sessions.lead_id:text:YES:", "booking_sessions.landing_at:bigint:YES:", "bookings.utm_source:text:YES:", "bookings.utm_medium:text:YES:", "bookings.utm_campaign:text:YES:", "bookings.utm_content:text:YES:", "bookings.utm_term:text:YES:", "bookings.cid:text:YES:", "bookings.lead_id:text:YES:", "bookings.landing_at:bigint:YES:",
+  "CREATE INDEX idx_bookings_owner_cid ON public.bookings USING btree (owner_id, cid)",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
@@ -228,9 +234,9 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const recon = head.slice(head.indexOf("-- v207: reconciliation"));
   assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");
   const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|campaigns) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
+  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
-  assert.equal(c0Statements.length, 38, "6 + 3 + 2 columns, 2 + 2 + 5 + 4 + 1 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets), 3 + 1 + 4 + 1 + 2 indexes");
+  assert.equal(c0Statements.length, 59, "6 + 3 + 2 + 16 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution), 3 + 1 + 4 + 1 + 2 + 3 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

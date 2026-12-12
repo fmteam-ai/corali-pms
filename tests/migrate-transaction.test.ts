@@ -86,10 +86,12 @@ for (const failAt of ["early", "middle", "final"] as const) {
   });
 }
 
+const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"];
 test("RT-02: v204 → v206 keeps every reservation, payment, room and the settings the owner edited; a second run changes nothing", async () => {
   const x = await v204WithData();
   const keep = async () => ({
-    bookings: await x.q(`SELECT * FROM bookings ORDER BY id`),
+    // S3 attribution columns are new and nullable: adding them is not a change of a reservation (values are compared).
+    bookings: (await x.q(`SELECT * FROM bookings ORDER BY id`)).map((b) => Object.fromEntries(Object.entries(b).filter(([k, v]) => !(S3_ATTRIBUTION.includes(k) && v === null)))),
     payments: await x.q(`SELECT * FROM payment_transactions ORDER BY id`),
     rooms: await x.q(`SELECT id,code,room_type,capacity,active,base_rate_cents FROM rooms ORDER BY id`),
   });
