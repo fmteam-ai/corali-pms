@@ -10,6 +10,12 @@ on:
   push:
     branches: [claude/v207-tv-zero-touch]
     paths: [.github/workflows/corali-tv-apk-fetch.yml]
+  # 12/12/2026: hand-off of a component_only run (input run_id; artifact «corali-accountcleanup-component»)
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run id of the approved component_only signing run"
+        required: true
 
 permissions:
   actions: read
@@ -21,8 +27,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: corali-tv-1.28
-          run-id: 47350580003
+          name: ${{ inputs.run_id && 'corali-accountcleanup-component' || 'corali-tv-1.28' }}
+          run-id: ${{ inputs.run_id || '47350580003' }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk
       - name: Check SHA-256, signature; print each APK (base64) between markers
@@ -32,7 +38,7 @@ jobs:
           ls -la
           cat VERIFICATION.txt || true
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          for a in corali-tv-1.28.apk corali-accountcleanup-1.28.apk; do
+          for a in *.apk; do
             echo "== $a =="; cat "$a.sha256"; sha256sum -c "$a.sha256"
             "$BT/apksigner" verify --print-certs "$a" | grep -E "certificate DN|certificate SHA-256"
             "$BT/apksigner" verify --print-certs "$a" | grep -q "cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81"

@@ -17,6 +17,11 @@ on:
     branches: [claude/hotel-pms-booking-engine-hw69hr]
     paths: [android-tv/**, scripts/build-tv-app.sh, scripts/make-tv-version-variant.sh, .github/workflows/corali-tv-apk.yml]
   workflow_dispatch:
+    inputs:
+      component_only:
+        description: "Sign ONLY the account-cleanup component (Corali TV itself is built/checked but NOT signed)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +88,7 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::no versionName"; exit 1; }
           echo "TV_VER=$v" >> "$GITHUB_ENV"
       - name: Build, sign and verify (refuses any certificate but the hotel's)
+        if: ${{ !inputs.component_only }}
         env:
           CORALI_TV_KEYSTORE_PASS: ${{ secrets.CORALI_TV_KEYSTORE_PASS }}
           CORALI_TV_KEY_ALIAS: ${{ secrets.CORALI_TV_KEY_ALIAS }}
@@ -92,7 +98,7 @@ jobs:
           ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}" ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar" \
           CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk" bash scripts/build-tv-app.sh
       - name: v207 — the 1.25 test update of 1.24 (only the version differs; proven unsigned, then signed)
-        if: env.TV_VER == '1.24'
+        if: env.TV_VER == '1.24' && !inputs.component_only
         env:
           CORALI_TV_KEYSTORE_PASS: ${{ secrets.CORALI_TV_KEYSTORE_PASS }}
           CORALI_TV_KEY_ALIAS: ${{ secrets.CORALI_TV_KEY_ALIAS }}
@@ -108,8 +114,10 @@ jobs:
           grep -q "^VARIANT CHECK: PASS" "$O/VARIANT-1.25.txt"
           ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" CORALI_TV_KEYSTORE="$RUNNER_TEMP/corali-tv.jks" CORALI_TV_OUT="$O/corali-tv-1.25-pilot.apk" bash "$RUNNER_TEMP/v126/scripts/build-tv-app.sh"
           rm -rf "$U" "$RUNNER_TEMP/v126"
-      - name: v207 1.28 — the account-cleanup component (same hotel key; Corali TV trusts it only on SIGNATURE_MATCH)
-        if: env.TV_VER == '1.28'
+      - name: The account-cleanup component (same hotel key; Corali TV trusts it only on SIGNATURE_MATCH)
+        # 1.28: signed with the app (runs 47308282067 / 47350580003). 12/12/2026 (owner approval): component_only run for
+        # its versionCode 2 (HORIZON 112 el/en + Xiaomi 113 en packs, LANGUAGE_NOT_PACKED) — Corali TV is not re-signed.
+        if: env.TV_VER == '1.28' || inputs.component_only
         env:
           CORALI_TV_KEYSTORE_PASS: ${{ secrets.CORALI_TV_KEYSTORE_PASS }}
           CORALI_TV_KEY_ALIAS: ${{ secrets.CORALI_TV_KEY_ALIAS }}
@@ -117,16 +125,35 @@ jobs:
         run: |
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; J="$ANDROID_HOME/platforms/android-30/android.jar"; O="$RUNNER_TEMP/out"
+          mkdir -p "$O"
+          if [ "${{ inputs.component_only }}" = "true" ]; then
+            cc="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' android-tv/accountcleanup/AndroidManifest.xml)"; CN="corali-accountcleanup-c$cc.apk"
+          else CN="corali-accountcleanup-1.28.apk"; fi
+          echo "CC_APK=$CN" >> "$GITHUB_ENV"
           ANDROID_BUILD_TOOLS="$BT" ANDROID_JAR="$J" bash android-tv/accountcleanup/build.sh "$RUNNER_TEMP/acu-unsigned.apk"
           args=(--v4-signing-enabled false --ks "$RUNNER_TEMP/corali-tv.jks" --ks-pass env:CORALI_TV_KEYSTORE_PASS)
           [ -n "${CORALI_TV_KEY_ALIAS:-}" ] && args+=(--ks-key-alias "$CORALI_TV_KEY_ALIAS")
           [ -n "${CORALI_TV_KEY_PASS:-}" ] && args+=(--key-pass env:CORALI_TV_KEY_PASS)
-          "$BT/apksigner" sign "${args[@]}" --out "$O/corali-accountcleanup-1.28.apk" "$RUNNER_TEMP/acu-unsigned.apk"
+          "$BT/apksigner" sign "${args[@]}" --out "$O/$CN" "$RUNNER_TEMP/acu-unsigned.apk"
           rm -f "$RUNNER_TEMP/acu-unsigned.apk"
-          c="$("$BT/apksigner" verify --verbose --print-certs "$O/corali-accountcleanup-1.28.apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ': ' | tr 'A-F' 'a-f')"
-          [ "$c" = "cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81" ] || { rm -f "$O/corali-accountcleanup-1.28.apk"; echo "::error::component not signed with the hotel certificate"; exit 1; }
-          (cd "$O" && sha256sum corali-accountcleanup-1.28.apk > corali-accountcleanup-1.28.apk.sha256)
+          c="$("$BT/apksigner" verify --verbose --print-certs "$O/$CN" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ': ' | tr 'A-F' 'a-f')"
+          [ "$c" = "cee37ab00d563e521b86b2f1a67ee5da413e4e9169a91906cf349bb3539bdb81" ] || { rm -f "$O/$CN"; echo "::error::component not signed with the hotel certificate"; exit 1; }
+          (cd "$O" && sha256sum "$CN" > "$CN.sha256")
+      - name: Verification report (component only)
+        if: ${{ inputs.component_only }}
+        run: |
+          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; A="$RUNNER_TEMP/out/$CC_APK"
+          {
+            echo "Account-cleanup component — signed build verification (component only; Corali TV NOT signed)"
+            echo "commit: $GITHUB_SHA  ·  run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            "$BT/aapt2" dump badging "$A" | head -1
+            "$BT/apksigner" verify --verbose --print-certs "$A" | grep -E "Verified using|certificate SHA-256"
+            cat "$A.sha256"
+            echo "Pilot only: installed next to Corali TV 1.28 on the HORIZON 112 (pms-test); never on a production TV without approval."
+          } > "$RUNNER_TEMP/out/VERIFICATION.txt"
+          cat "$RUNNER_TEMP/out/VERIFICATION.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Verification report
+        if: ${{ !inputs.component_only }}
         run: |
           BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"; APK="$RUNNER_TEMP/out/corali-tv-$TV_VER.apk"
           {
@@ -160,6 +187,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/corali-tv.jks"
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.component_only }}
+        with:
+          name: corali-accountcleanup-component
+          path: |
+            ${{ runner.temp }}/out/corali-accountcleanup-c*.apk*
+            ${{ runner.temp }}/out/VERIFICATION.txt
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.component_only }}
         with:
           name: corali-tv-${{ env.TV_VER }}
           path: |
