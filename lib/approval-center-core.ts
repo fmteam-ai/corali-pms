@@ -46,6 +46,10 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
   // from the center: the reply is written / checked in the inbox.
   { key: "inbox_leads", permission: "marketing.inbox", href: "/pms/marketing/inbox", el: "Μηνύματα / σχόλια social που περιμένουν απάντηση από άνθρωπο", en: "Social messages / comments waiting for a person's reply",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_leads WHERE owner_id=$1 AND status IN ('new','assigned') AND needs_human` },
+  // Social Manager S5: content items (post / Story / Reel / TikTok package) whose checks passed — the owner approves
+  // the exact content, one by one or the whole week / month (each item keeps its own hash).
+  { key: "marketing_content", permission: "marketing.approve", href: "/pms/marketing/calendar", el: "Περιεχόμενο social προς έγκριση (Content Studio)", en: "Social content to approve (Content Studio)",
+    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM content_items WHERE owner_id=$1 AND status='pending_approval'` },
   { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
 ];
@@ -104,6 +108,9 @@ const SQL = {
   ad_campaigns: pendingItems("ad_approval_requests x JOIN ad_campaigns c ON c.owner_id=x.owner_id AND c.id=x.campaign_id",
     `x.id,('Διαφήμιση Meta: ' || c.name) AS title_el,('Meta ad: ' || c.name) AS title_en,c.proposal_json AS content,x.created_at`,
     `x.owner_id=$1 AND x.status='pending' AND c.status='pending_approval' AND c.approval_request_id=x.id`),
+  marketing_content: pendingItems("content_items x",
+    `x.id,('Περιεχόμενο: ' || x.format || ' · ' || x.language || ' · ' || left(x.caption,60)) AS title_el,('Content: ' || x.format || ' · ' || x.language || ' · ' || left(x.caption,60)) AS title_en,x.canonical_content AS content,x.created_at`,
+    `x.owner_id=$1 AND x.status='pending_approval'`),
 };
 
 export const DECIDABLE: Record<string, Decidable> = {
@@ -113,6 +120,7 @@ export const DECIDABLE: Record<string, Decidable> = {
   partner_offers: { key: "partner_offers", permission: "integrations.write", maxAgeDays: 30, reasonRequired: true, itemsSql: "" },
   marketing_offers: { key: "marketing_offers", permission: "marketing.approve", maxAgeDays: 14, reasonRequired: false, itemsSql: "" },
   ad_campaigns: { key: "ad_campaigns", permission: "marketing.approve", maxAgeDays: 7, reasonRequired: false, itemsSql: "" },
+  marketing_content: { key: "marketing_content", permission: "marketing.approve", maxAgeDays: 30, reasonRequired: false, itemsSql: "" },
 };
 for (const k of Object.keys(DECIDABLE)) DECIDABLE[k].itemsSql = SQL[k as keyof typeof SQL](false);
 const ONE_SQL = Object.fromEntries(Object.keys(SQL).map((k) => [k, SQL[k as keyof typeof SQL](true)]));

@@ -188,11 +188,11 @@ const FACT_EL: Record<string, string> = {
   "The Climate Crisis Resilience Fee is charged per room per night by Greek law.": "Το Τέλος Ανθεκτικότητας στην Κλιματική Κρίση χρεώνεται ανά δωμάτιο και διανυκτέρευση, σύμφωνα με τον νόμο.",
 };
 /** Guest-assistant facts → inbox fact lines (instructions meant for the model, in parentheses, are left out). */
-export function factLinesFromAssistant(facts: readonly { topic: string; text: string }[]): HotelFactLine[] {
+export function factLinesFromAssistant(facts: readonly { topic: string; text: string; el?: string }[]): HotelFactLine[] {
   const out: HotelFactLine[] = [];
   for (const f of facts) {
     const en = f.text.replace(/\s*\((mention|see) [^)]*\)/g, "").trim();
-    const el = FACT_EL[f.text] ?? en;
+    const el = FACT_EL[f.text] ?? f.el ?? en;
     const topics: FactTopic[] = f.topic === "checkin_checkout" ? ["checkin", "checkout"] : (FACT_TOPICS as readonly string[]).includes(f.topic) ? [f.topic as FactTopic] : [];
     for (const topic of topics) out.push({ topic, el, en });
   }

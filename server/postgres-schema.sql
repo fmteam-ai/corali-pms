@@ -4014,3 +4014,94 @@ CREATE TABLE IF NOT EXISTS ugc_mentions (
  UNIQUE (owner_id, platform, external_id),
  CHECK (permission_status <> 'granted' OR (answered_by IS NOT NULL AND permission_evidence <> ''))
 );
+-- S5 content studio (Social Manager S5 · AI Content Studio & Content Calendar, owner decisions 5-7). New tables and
+-- new nullable columns on social_posts only; nothing existing changes. brand_profiles = the one source of the hotel's
+-- official facts (guest assistant, studio, truth check). content_items = one platform / format / language variant;
+-- the owner approves the SHA-256 of canonical_content (Approval Center, also in a weekly / monthly batch: a changed
+-- item loses only its own approval). An approved Graph item becomes a social_posts row in status 'scheduled'
+-- (account, asset, format per post); TikTok stays a manual package (URL stored when posted). Kill switches per
+-- channel / campaign stop the publisher and cancel what waits; only the owner releases them. social_publish_log
+-- feeds the publisher's rate limit. PostgreSQL 10 compatible.
+CREATE TABLE IF NOT EXISTS brand_profiles (
+ owner_id TEXT PRIMARY KEY,
+ profile_json TEXT NOT NULL DEFAULT '{}',
+ version BIGINT NOT NULL DEFAULT 1,
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS content_items (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ format TEXT NOT NULL CHECK (format IN ('facebook_feed','facebook_story','facebook_reel','instagram_feed','instagram_reel','instagram_story','tiktok_video')),
+ platform TEXT NOT NULL CHECK (platform IN ('facebook','instagram','tiktok')),
+ language TEXT NOT NULL CHECK (language IN ('el','en','fr','de','it','es')),
+ market TEXT NOT NULL DEFAULT 'INTL',
+ topic TEXT NOT NULL DEFAULT 'general',
+ caption TEXT NOT NULL DEFAULT '',
+ hashtags_json TEXT NOT NULL DEFAULT '[]',
+ cta TEXT NOT NULL DEFAULT '',
+ brief TEXT NOT NULL DEFAULT '',
+ video_script TEXT NOT NULL DEFAULT '',
+ staff_brief TEXT NOT NULL DEFAULT '',
+ link_url TEXT NOT NULL DEFAULT '',
+ link_check_json TEXT,
+ asset_id BIGINT,
+ account_key TEXT NOT NULL DEFAULT '',
+ campaign_key TEXT NOT NULL DEFAULT '',
+ opportunity_id TEXT,
+ suggestion_key TEXT,
+ scheduled_at BIGINT,
+ status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending_approval','approved','scheduled','rejected','cancelled','published')),
+ written_by TEXT NOT NULL DEFAULT 'staff' CHECK (written_by IN ('ai','fallback','staff')),
+ checks_json TEXT NOT NULL DEFAULT '{}',
+ ready BOOLEAN NOT NULL DEFAULT false,
+ canonical_content TEXT NOT NULL DEFAULT '',
+ content_hash TEXT NOT NULL DEFAULT '',
+ approved_hash TEXT,
+ approved_by BIGINT,
+ approved_at BIGINT,
+ social_post_id BIGINT,
+ expires_at BIGINT,
+ manual_url TEXT,
+ manual_published_by BIGINT,
+ manual_published_at BIGINT,
+ blocked_reason TEXT,
+ decision_reason TEXT NOT NULL DEFAULT '',
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL,
+ UNIQUE (owner_id, suggestion_key),
+ CONSTRAINT content_items_approved_hash CHECK (status NOT IN ('approved','scheduled','published') OR (approved_hash IS NOT NULL AND approved_by IS NOT NULL AND approved_hash = content_hash))
+);
+CREATE INDEX IF NOT EXISTS idx_content_items_owner_sched ON content_items(owner_id,scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_content_items_owner_status ON content_items(owner_id,status);
+CREATE TABLE IF NOT EXISTS marketing_kill_switches (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ scope TEXT NOT NULL CHECK (scope IN ('channel','campaign')),
+ scope_key TEXT NOT NULL,
+ active BOOLEAN NOT NULL DEFAULT true,
+ reason TEXT NOT NULL DEFAULT '',
+ engaged_by BIGINT,
+ engaged_at BIGINT NOT NULL,
+ released_by BIGINT,
+ released_at BIGINT,
+ UNIQUE (owner_id, scope, scope_key)
+);
+CREATE TABLE IF NOT EXISTS social_publish_log (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ account_key TEXT NOT NULL,
+ channel TEXT NOT NULL,
+ post_id BIGINT NOT NULL,
+ at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_social_publish_log_rate ON social_publish_log(owner_id,account_key,at);
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS content_item_id BIGINT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS asset_id BIGINT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS account_key TEXT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS format TEXT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS campaign_key TEXT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS cancelled_at BIGINT;

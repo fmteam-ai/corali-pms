@@ -43,7 +43,10 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // Social Manager S4 (Meta Ads) — new tables only.
   "ads_settings", "ad_campaigns", "ad_campaign_events", "ad_approval_requests", "ad_spend_daily",
   // + Social Manager S6 inbox (new tables only)
-  "marketing_leads", "marketing_lead_events", "inbox_suggestions", "inbox_outbox", "inbox_settings", "marketing_review_drafts", "ugc_mentions"];
+  "marketing_leads", "marketing_lead_events", "inbox_suggestions", "inbox_outbox", "inbox_settings", "marketing_review_drafts", "ugc_mentions",
+  // Social Manager S5 (content studio) — new tables.
+  "brand_profiles", "content_items", "marketing_kill_switches", "social_publish_log"];
+
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
     // S3 attribution (nullable)
@@ -52,6 +55,8 @@ const C0_COLUMNS: Record<string, string[]> = {
   campaigns: ["approved_by", "approved_at", "approved_hash"],
   // S6 inbox (nullable): comment / mention kind, lead link, thread reference
   social_messages: ["kind", "lead_id", "thread_ref"],
+  // S5 content studio (nullable, no default)
+  social_posts: ["content_item_id", "asset_id", "account_key", "format", "campaign_key", "blocked_reason", "expires_at", "cancelled_at"],
 };
 const C0_EXISTING = [
   "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
@@ -63,6 +68,8 @@ const C0_EXISTING = [
   // S6 inbox: nullable columns + one index on social_messages.
   "social_messages.kind:text:YES:", "social_messages.lead_id:bigint:YES:", "social_messages.thread_ref:text:YES:",
   "CREATE INDEX idx_social_messages_lead ON public.social_messages USING btree (owner_id, lead_id)",
+  // S5 content studio: nullable columns on social_posts.
+  "social_posts.content_item_id:bigint:YES:", "social_posts.asset_id:bigint:YES:", "social_posts.account_key:text:YES:", "social_posts.format:text:YES:", "social_posts.campaign_key:text:YES:", "social_posts.blocked_reason:text:YES:", "social_posts.expires_at:bigint:YES:", "social_posts.cancelled_at:bigint:YES:",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
@@ -243,9 +250,9 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const recon = head.slice(head.indexOf("-- v207: reconciliation"));
   assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");
   const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns|social_messages) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|social_messages|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
+  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns|social_messages|social_posts) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|social_messages|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
-  assert.equal(c0Statements.length, 85, "6 + 3 + 2 + 16 + 3 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 indexes");
+  assert.equal(c0Statements.length, 100, "6 + 3 + 2 + 16 + 3 + 8 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

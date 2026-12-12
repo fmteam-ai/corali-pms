@@ -3,14 +3,17 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const socialChannels = ["facebook", "instagram", "tiktok"] as const;
 export type SocialChannel = (typeof socialChannels)[number];
-export type PostStatus = "draft" | "pending_approval" | "approved" | "published" | "partially_published" | "failed" | "rejected";
+// S5: 'scheduled' (approved Content Studio item, with account / asset / format) and 'cancelled' (never sent).
+export type PostStatus = "draft" | "pending_approval" | "approved" | "scheduled" | "published" | "partially_published" | "failed" | "rejected" | "cancelled";
 
-/** Allowed workflow moves. Publishing is only done by the worker for approved posts. */
-export function postTransition(status: string, action: "submit" | "approve" | "reject" | "edit" | "withdraw"): PostStatus | null {
+/** Allowed workflow moves. Publishing is only done by the worker for approved / scheduled posts. */
+export function postTransition(status: string, action: "submit" | "approve" | "reject" | "edit" | "withdraw" | "cancel"): PostStatus | null {
+  // Cancel: anything not yet sent (never processing / uncertain / published — those need a person's check first).
+  if (action === "cancel") return ["draft", "pending_approval", "approved", "scheduled", "failed", "rejected"].includes(status) ? "cancelled" : null;
   if (action === "submit" && (status === "draft" || status === "rejected")) return "pending_approval";
   if ((action === "approve" || action === "reject") && status === "pending_approval") return action === "approve" ? "approved" : "rejected";
   if (action === "edit" && ["draft", "rejected", "pending_approval"].includes(status)) return "draft";
-  if (action === "withdraw" && (status === "approved" || status === "pending_approval")) return "draft";
+  if (action === "withdraw" && (status === "approved" || status === "pending_approval" || status === "scheduled")) return "draft";
   return null;
 }
 

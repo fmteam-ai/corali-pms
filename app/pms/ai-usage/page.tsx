@@ -7,7 +7,7 @@ import { PRICES_AS_OF } from "../../../scripts/ai-gateway-core.mjs";
 import { BudgetForm, FeatureCapForm, InvoiceForm } from "./budget-form";
 
 /** Every feature name passed to aiClient / dbGatewayFetch (tests/ai-gateway.test.ts keeps the list honest). */
-const FEATURES = ["guest_assistant", "pms_assistant", "tv_assistant", "pricing_ai", "translate", "staff_voice", "guest_message_draft", "sales_advisor", "marketing_inbox"];
+const FEATURES = ["guest_assistant", "pms_assistant", "tv_assistant", "pricing_ai", "translate", "staff_voice", "guest_message_draft", "sales_advisor", "marketing_inbox", "marketing_content"];
 
 const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
 

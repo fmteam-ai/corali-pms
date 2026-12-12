@@ -15,7 +15,7 @@ const post = z.object({ caption: z.string().trim().min(1).max(2200), imageUrl: z
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), ...post.shape }),
   z.object({ action: z.literal("edit"), id: z.number().int().positive(), ...post.shape }),
-  z.object({ action: z.enum(["submit", "approve", "reject", "withdraw"]), id: z.number().int().positive() }),
+  z.object({ action: z.enum(["submit", "approve", "reject", "withdraw", "cancel"]), id: z.number().int().positive() }),
   z.object({ action: z.literal("suggest"), messageId: z.number().int().positive() }),
   // v201: a person resolves a platform the publisher could not confirm (checked on Facebook / Instagram).
   z.object({ action: z.literal("resolve_uncertain"), id: z.number().int().positive(), channel: z.enum(["facebook", "instagram"]), outcome: z.enum(["published", "not_published"]), externalId: z.string().trim().max(100).optional() }),
@@ -84,9 +84,17 @@ async function handlePOST(request: Request) {
         if (!row) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
         const next = postTransition(row.status, x.action);
         if (!next) return Response.json({ ok: false, error: "INVALID_TRANSITION" }, { status: 409 });
+        // S5: posts made from a Content Studio item are changed there (approval by the owner on the exact content); here
+        // they can only be cancelled. A post blocked because its photo may no longer be used needs an edit first.
+        if (row.content_item_id && x.action !== "cancel") return Response.json({ ok: false, error: "MANAGED_IN_STUDIO" }, { status: 409 });
+        if (x.action === "approve" && row.blocked_reason) return Response.json({ ok: false, error: "ASSET_BLOCKED" }, { status: 409 });
         if (x.action === "approve" && !canApprove(Number(row.created_by), u.id, u.role)) return Response.json({ ok: false, error: "SECOND_APPROVER_REQUIRED" }, { status: 409 });
         if (x.action === "approve" && JSON.parse(row.channels).includes("instagram") && !row.image_url) return Response.json({ ok: false, error: "INSTAGRAM_NEEDS_IMAGE" }, { status: 409 });
-        if (x.action === "edit") await db().query(`UPDATE social_posts SET channels=$1,caption=$2,image_url=$3,link_url=$4,scheduled_at=$5,status='draft',approved_by=NULL,approved_at=NULL,updated_at=$6 WHERE id=$7`, [JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, now, x.id]);
+        if (x.action === "edit") await db().query(`UPDATE social_posts SET channels=$1,caption=$2,image_url=$3,link_url=$4,scheduled_at=$5,status='draft',approved_by=NULL,approved_at=NULL,blocked_reason=NULL,updated_at=$6 WHERE id=$7`, [JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, now, x.id]);
+        else if (x.action === "cancel") {
+          await db().query(`UPDATE social_posts SET status='cancelled',cancelled_at=$1,updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status IN ('draft','pending_approval','approved','scheduled','failed','rejected')`, [now, u.ownerId, x.id]);
+          if (row.content_item_id) await db().query(`UPDATE content_items SET status='cancelled',updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status<>'published'`, [now, u.ownerId, row.content_item_id]);
+        }
         else await db().query(`UPDATE social_posts SET status=$1,approved_by=CASE WHEN $1='approved' THEN $2::bigint ELSE NULL END,approved_at=CASE WHEN $1='approved' THEN $3::bigint ELSE NULL END,updated_at=$3 WHERE id=$4`, [next, u.id, now, x.id]);
       }
     }

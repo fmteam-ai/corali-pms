@@ -6,6 +6,7 @@ import {
   assetTransition, assetUnusableReason, expirySweep, extractImageMetadata, isAssetUsable, metadataSuggestions, prepareAssetFile,
   validateRightsConfirmation, validateWithdrawal, type Actor, type ImageMetadata, type RightsInput,
 } from "./assets-core.ts";
+import { blockPostsWithUnusableAsset, blockSocialPosts } from "./post-blocks.ts";
 
 export type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 
@@ -253,5 +254,8 @@ export async function publicAssetFile(q: Q, ownerId: string, id: number, now = D
 /** The assets page / API state: run the expiry sweep, then list (both at the same `now`). */
 export async function assetsState(q: Q, ownerId: string, now = Date.now()): Promise<{ assets: AssetView[]; blockedSocialPostIds: number[] }> {
   const sweep = await runExpirySweep(q, ownerId, now);
+  // S5: the posts the sweep lists are actually taken out of the queue (and those naming an unusable asset by id).
+  await blockSocialPosts(q, ownerId, sweep.blockedSocialPostIds, "ASSET_NOT_USABLE", now);
+  await blockPostsWithUnusableAsset(q, ownerId, now);
   return { assets: await listAssets(q, ownerId, now), blockedSocialPostIds: sweep.blockedSocialPostIds };
 }

@@ -7,6 +7,8 @@ import { confirmOrder, declineOrder } from "@/lib/guest-orders";
 import { decideItemChange, decideOffer } from "@/lib/partners";
 import { decideMarketingOffer } from "@/lib/marketing/offers";
 import { decideAdCampaignFromCenter } from "@/lib/marketing/ads";
+import { decideItem } from "@/lib/marketing/studio";
+import { studioDeps, studioQ } from "@/lib/marketing/studio-app";
 import { can, type Permission } from "@/lib/security/permissions";
 import { decide, decisionHistory, loadDecidableItems, releaseStuck, type DecisionInput, type Executor } from "@/lib/approval-center-core";
 
@@ -24,6 +26,9 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     marketing_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideMarketingOffer(ownerId, itemId, approve, reason, actorId),
     // Social Manager S4: approval of the exact ad proposal (content hash); creation on Meta stays PAUSED, activation is separate.
     ad_campaigns: ({ ownerId, itemId, approve, reason, actorId }) => decideAdCampaignFromCenter(ownerId, itemId, approve, reason, actorId),
+    // Social Manager S5: the content item is re-checked (truth, platform, asset, kill switch, live link) and, if a Graph
+    // format, becomes a scheduled social post; TikTok becomes a ready manual package.
+    marketing_content: async ({ ownerId, itemId, approve, reason, actorId }) => decideItem(studioQ, ownerId, itemId, approve, reason, actorId, await studioDeps(ownerId)),
   };
 }
 

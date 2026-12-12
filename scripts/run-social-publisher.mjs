@@ -2,11 +2,17 @@
 //   cd /home/corali/apps/corali-pms && /usr/bin/node --env-file=runtime.env scripts/run-social-publisher.mjs
 // Publishes only posts a person has APPROVED whose time has come. Facebook Page and Instagram via the Meta Graph API;
 // TikTok requires a video upload through TikTok's reviewed Content Posting API and is marked for manual posting.
+// S5 (Content Studio): posts made from an approved content item carry their account, asset and format (feed / Story /
+// Reel). They are claimed ONLY when allowed: SOCIAL_S5_LIVE=1 (the owner switched live publishing on), or the
+// connected Meta account is the owner's TEST page / test Instagram account (settings.testPage === true, or
+// SOCIAL_S5_TEST_PAGE_ID / SOCIAL_S5_TEST_IG_ID equal to the connected ids) — plan §S5: no test post ever goes to
+// Corali's real channels. Before any retry the recent posts are read back (reconciliation) so nothing is posted twice.
+// Tests never run this file (no network, no real posts): they exercise scripts/social-publish-core.mjs with fakes.
 import process from "node:process";
 import { createDecipheriv, createHash } from "node:crypto";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
-import { GraphError, graphCall, publishDue } from "./social-publish-core.mjs";
+import { GraphError, graphCall, matchRecentPost, publishDue, s5Gate } from "./social-publish-core.mjs";
 import { META_GRAPH_VERSION } from "./meta-graph-version.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -27,9 +33,72 @@ try {
   const meta = row && Number(row.active) ? { settings: JSON.parse(row.settings_json), secrets: JSON.parse(unseal(row.secrets_encrypted)) } : null;
   // v201: atomic claim + lease + write-ahead per platform (scripts/social-publish-core.mjs). A Meta call without a
   // reliable answer is UNCERTAIN — never published a second time automatically.
+  const version = meta?.settings.graphVersion || META_GRAPH_VERSION, token = meta?.secrets.pageAccessToken;
+  const graphGet = async (path, params) => {
+    const r = await fetch(`https://graph.facebook.com/${version}/${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) });
+    const body = await r.json().catch(() => null);
+    if (!r.ok || !body || body.error) throw Error(String(body?.error?.message ?? `HTTP ${r.status}`).slice(0, 200));
+    return body;
+  };
+  // Is the connected account a test account (or did the owner switch live on)? Only then are S5 posts claimed.
+  const allowS5 = !!meta && (process.env.SOCIAL_S5_LIVE === "1" || meta.settings.testPage === true
+    || (!!process.env.SOCIAL_S5_TEST_PAGE_ID && process.env.SOCIAL_S5_TEST_PAGE_ID === String(meta.settings.pageId))
+    || (!!process.env.SOCIAL_S5_TEST_IG_ID && process.env.SOCIAL_S5_TEST_IG_ID === String(meta.settings.instagramAccountId)));
+  // Reconciliation before a retry: the page's / account's most recent posts (read only).
+  const reconcile = async (channel, post, since) => {
+    const caption = post.link_url && channel === "facebook" && post.image_url ? `${post.caption}\n\n${post.link_url}` : post.caption;
+    if (channel === "facebook") {
+      const r = await graphGet(`${meta.settings.pageId}/published_posts`, { fields: "id,message,created_time", limit: "25" });
+      return matchRecentPost((r.data ?? []).map((x) => ({ id: x.id, text: x.message ?? "", at: Date.parse(x.created_time) })), caption, since);
+    }
+    if (channel === "instagram") {
+      const r = await graphGet(`${meta.settings.instagramAccountId}/media`, { fields: "id,caption,timestamp", limit: "25" });
+      return matchRecentPost((r.data ?? []).map((x) => ({ id: x.id, text: x.caption ?? "", at: Date.parse(x.timestamp) })), caption, since);
+    }
+    return null;
+  };
+  // Instagram video containers must finish processing before media_publish (status_code FINISHED).
+  const waitContainer = async (id) => {
+    for (let i = 0; i < 20; i++) {
+      const r = await graphGet(id, { fields: "status_code" });
+      if (r.status_code === "FINISHED") return;
+      if (r.status_code === "ERROR" || r.status_code === "EXPIRED") throw new GraphError(`Instagram container ${r.status_code}`, "rejected");
+      await new Promise((ok) => setTimeout(ok, 5_000));
+    }
+    throw new GraphError("Instagram container not ready", "rejected");
+  };
+  const s5Send = async (channel, post) => {
+    const gate = s5Gate(post, channel, meta.settings, process.env);
+    if (!gate.ok) throw new GraphError(`S5 ${gate.code}`, "rejected");
+    const video = /reel|tiktok/.test(String(post.format)) || /\.(mp4|mov)(\?|$)/i.test(String(post.image_url));
+    const caption = post.caption;
+    if (post.format === "facebook_story") {
+      // Stories: an unpublished photo first (publishes nothing), then the story.
+      let photo;
+      try { photo = await graphCall({ version, path: `${meta.settings.pageId}/photos`, token, params: { url: post.image_url, published: "false" } }); }
+      catch (e) { throw new GraphError(`Facebook story photo: ${e.message}`, "rejected"); }
+      const r = await graphCall({ version, path: `${meta.settings.pageId}/photo_stories`, token, params: { photo_id: photo.id } });
+      return { id: r.post_id ?? r.id };
+    }
+    if (post.format === "facebook_reel" || (channel === "facebook" && video)) {
+      const r = await graphCall({ version, path: `${meta.settings.pageId}/videos`, token, params: { file_url: post.image_url, description: caption } });
+      return { id: r.id };
+    }
+    if (channel === "instagram") {
+      const params = post.format === "instagram_reel" ? { media_type: "REELS", video_url: post.image_url, caption }
+        : post.format === "instagram_story" ? (video ? { media_type: "STORIES", video_url: post.image_url } : { media_type: "STORIES", image_url: post.image_url })
+        : { image_url: post.image_url, caption };
+      let container;
+      try { container = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media`, token, params }); if (params.video_url) await waitContainer(container.id); }
+      catch (e) { throw new GraphError(`Instagram container: ${e.message}`, "rejected"); }
+      const r = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media_publish`, token, params: { creation_id: container.id } });
+      return { id: r.id };
+    }
+    return null;
+  };
   const send = async (channel, post) => {
     if (!meta?.secrets.pageAccessToken) throw new GraphError("Meta is not configured", "rejected");
-    const version = meta.settings.graphVersion || META_GRAPH_VERSION, token = meta.secrets.pageAccessToken;
+    if (post.content_item_id) { const r = await s5Send(channel, post); if (r) return r; }
     const text = post.link_url ? `${post.caption}\n\n${post.link_url}` : post.caption;
     if (channel === "facebook") {
       const r = post.image_url
@@ -47,7 +116,7 @@ try {
     }
     throw new GraphError(`unknown channel ${channel}`, "rejected");
   };
-  const run = await publishDue({ pool, owner, send });
+  const run = await publishDue({ pool, owner, send, reconcile: meta?.secrets.pageAccessToken ? reconcile : null, allowS5 });
   console.log(`Social publisher: ${run.claimed} claimed by ${run.workerId.slice(0, 8)} · ${run.results.map((r) => `#${r.id} ${r.status}`).join(", ") || "nothing due"}`);
 } finally {
   await pool.end();

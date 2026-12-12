@@ -21,6 +21,7 @@ import {
 } from "../lib/marketing/inbox.ts";
 import { attributionFromSearch, type LinkSpec, type LiveAvailability } from "../lib/marketing/booking-links-core.ts";
 import { can } from "../lib/security/permissions.ts";
+import { DEFAULT_BRAND, hotelFactEntries } from "../lib/marketing/brand-core.ts";
 import { APPROVAL_SOURCES, loadApprovals } from "../lib/approval-center-core.ts";
 
 const O = "hotel-corali";
@@ -118,8 +119,9 @@ test("AI output: strict validation (extra keys / bad values rejected) and merge 
 
 // ───────────── pure: facts, composition, pre-send checks ─────────────
 test("hotel facts come from the guest-assistant facts (same English source, Greek wording)", () => {
-  const src = readFileSync("lib/guest-assistant.ts", "utf8");
-  for (const f of ASSISTANT_FACTS) assert.ok(src.includes(f.text), `guest-assistant still has: ${f.text}`);
+  // S5: the facts now live in the brand profile (defaults = these lines, word for word), shared with the guest assistant.
+  const defaults = hotelFactEntries(DEFAULT_BRAND).map((f) => f.text);
+  for (const f of ASSISTANT_FACTS) assert.ok(defaults.includes(f.text), `brand profile defaults still have: ${f.text}`);
   const access = FACTS.lines.find((l) => l.topic === "access")!;
   assert.doesNotMatch(access.en, /mention/);
   assert.match(access.el, /50 σκαλιά/);
