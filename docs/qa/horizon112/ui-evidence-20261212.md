@@ -57,3 +57,13 @@ Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPul
 - **Language not captured** (e.g. German) on a known firmware → `ABORT LANGUAGE_NOT_PACKED <lang>`: nothing pressed, staff notice, **capability NOT revoked** (before: UNSUPPORTED_UI revoked it for the firmware).
 - The English packs are **not yet observed on screen**: the supervised pilot confirms them once with the TV in English (disposable account only).
 - Proposals stored verbatim: `docs/qa/horizon112/selector-pack-proposal-20261212-{el,en}.txt`, `docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt`; test X5 requires Selectors.java to carry exactly these four lines (with the 113 v6).
+
+## Supervised trial 1 — Greek (12/12/2026, CR-2026-28B64B46, check-out 22:18, result 22:19)
+
+- Component c2 installed by adb at 21:56. The first two installs were rejected by Play Protect (verdict 3, dialog → REJECT); the third, with someone at the TV, succeeded. No security setting was changed.
+- Room switch: account removal ON, profile removal OFF. Registry: #3806f6 (Mytest) marked GUEST by the owner (2FA), #a7aa42 hotel.
+- **Google accounts of the guest: 1 found · 1 removed · 0 left (removed and verified). Hotel account: present.** Profiles 0, Bluetooth 0, streaming cleared, Ambient as baseline, welcome ✓.
+- Overall PARTIAL CLEAN, not because of the account:
+  - `com.wbd.stream` (Max), firstInstallTime 20:36:58 — installed by Google Play when Mytest first signed in (account app restore). A real guest's sign-in will do the same; the check-out panel offers «Αφαίρεση».
+  - a «com.google.*» app flagged as guest-installed: read-only lastUpdateTime shows only updates of preinstalled Google apps today; the one inside the Mytest window is `com.google.android.play.games` 22:02:57. These are system-app updates, not removable guest data.
+- Finding: signing in a guest Google account triggers Play auto-install of that account's apps; the cleanup detects them (baseline diff) and staff remove them from the panel.
