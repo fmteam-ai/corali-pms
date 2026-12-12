@@ -7,7 +7,7 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `71ec1d09bb37c2cd529b2fab3eb8784cfc7811042464b31ef65edb9fd185f9ee` (commit b857d4d, 12/12/2026; προηγούμενο `9c246d3f` / d1ca4ac) |
+| SHA-256 | `6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8` (commit 7a3d2fd, 12/12/2026; προηγούμενο `71ec1d09` / b857d4d) |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
 | Previous test packages | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` (commit 9da2a97, installed 6/12/2026) · `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
@@ -103,6 +103,12 @@ Follow `docs/V207-TEST-ENV-INSTALL.md` with the helper `deploy/corali-v207-test-
 Nothing in this package installs on production, connects a real OTA, makes a real payment, sends e-mail to anyone,
 or touches the TVs, air conditioners or myDATA.
 
+
+### Πακέτο 6f40be6f (12/12/2026, commit 7a3d2fd)
+
+- Αλλαγές από `71ec1d09`: `app/api/pms/tv/route.ts` (SCREEN_ON/OFF → 409 NOT_ANDROID_AGENT αν η μέθοδος ≠ android_agent), `app/pms/tv/room-tv-cards.tsx` (μήνυμα + εικονίδια 🔆/🌙), `app/pms/tv-messages/tv-messages.tsx` (εικονίδιο), `app/pms/housekeeping/board.tsx` («＋ Καθαρισμός» για dirty δωμάτιο χωρίς εργασία), τεστ `tv-screen-command-method`, `hk-orphan-dirty`. Καμία αλλαγή βάσης/μεταναστεύσεων.
+- Τεστ: 891 · pass 890 · fail 0 · skipped 1. Πρόβα αναβάθμισης στο τελικό αρχείο: 36 PASS / 0 FAIL. RELEASE HASH OK (archive = .sha256 = QA report).
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `47b25158b3e11b504d108a5a7fc247768e3e06750ee5b3c9dd99c2e101d2e92a`.
 
 ### Πακέτο 71ec1d09 (12/12/2026, commit b857d4d)
 
