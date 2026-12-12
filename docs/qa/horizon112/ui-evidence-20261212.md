@@ -25,3 +25,20 @@ Firmware: `HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user
 - First OK on Mytest's «Κατάργηση προφίλ»: a dialog flashed and the TV went to Home; read-only check right after: `0/com.google=2`, users 0,10 — nothing removed.
 - Second OK, filmed by the owner (video, frames reviewed, not committed — e-mails visible): the dialog opened — title **«Να καταργηθεί ο λογαριασμός;»**, text «Αυτή η ενέργεια θα καταργήσει τον λογαριασμό σας και δεν θα είστε πλέον συνδεδεμένοι στις υπηρεσίες Google σε αυτή τη συσκευή.», buttons **«Κατάργηση»** (focused by default) and «Ακύρωση» — identical to the 113. About 0.5 s later the dialog closed by itself, the row became «Mytest (αποσυνδεδεμένος)» with a spinner on «Κατάργηση προφίλ», and Mytest disappeared from the list. **The disposable account was removed by the physical OK** (most likely the same key press reaching the default-focused «Κατάργηση»), not by any script. The hotel account stayed in the list. To verify read-only: account count, users, hotel acct hash.
 - Lesson for the procedure: on this firmware the confirmation's default button is «Κατάργηση»; a held/double OK can confirm. Future live-dialog evidence must be taken with a single short press, or read from the system log (Displayed …) instead of a UI dump.
+
+## After the removal (read-only, `horizon112-ro-after`)
+- `0/com.google = 1`, the remaining account is **acct#27b291d8 = the hotel account** (same hash as ui-02/03). User 10: 0 accounts. Users `0,10`, current 0 — unchanged. Component not installed.
+- System log (`adb logcat -d ActivityTaskManager:I`, read-only, owner's PC), 20:51:04: `START u0 {cmp=com.google.android.apps.tv.launcherx/.accounts.sliceprovider.removal.AccountRemovalActivity (has extras)} … from uid 10040 (realCallingUid=1000)` → `Displayed …/.accounts.sliceprovider.removal.AccountRemovalActivity for user 0: +253ms`. **lActivity = `.accounts.sliceprovider.removal.AccountRemovalActivity`**, identical to the 113 pack.
+- Also in the log: on entering Settings (20:49:53) the launcher started `.profile.core.AccountVerificationActivity` (`ACTIVE_ACCOUNT_REAUTH`) — noted for the component (a re-auth screen may appear when Settings opens; it must be treated as «unknown screen → stop»).
+
+## Pins observed on this firmware vs the shipped 113 pack
+| Pin | HORIZON 112 | Xiaomi 113 pack |
+|---|---|---|
+| gRemove (remove row) | «Κατάργηση προφίλ» | «Κατάργηση προφίλ» |
+| gSwitch (non-active pane) | «Εναλλαγή λογαριασμού» | «Εναλλαγή λογαριασμού» |
+| lTitle (dialog title) | «Να καταργηθεί ο λογαριασμός;» (video) | same |
+| lOk (confirm button) | «Κατάργηση», focused by default (video) | «Κατάργηση» |
+| lActivity | `.accounts.sliceprovider.removal.AccountRemovalActivity` (log) | same |
+| Settings entry | «Λογαριασμοί και προφίλ» (read from `accounts_category_title` on the TV) | read from the firmware |
+
+Open before a pack line: the redacted XML dumps + firmware strings (`-WithApkPull`) for the generator (P7: the words must be firmware strings in el), generator run, independent review, JVM tests, signed component build (owner approval), install, supervised trial with a new disposable sign-in, owner approval.
