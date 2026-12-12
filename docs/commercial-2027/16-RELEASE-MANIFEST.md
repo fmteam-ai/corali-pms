@@ -109,6 +109,7 @@ or touches the TVs, air conditioners or myDATA.
 - Αλλαγές από `71ec1d09`: `app/api/pms/tv/route.ts` (SCREEN_ON/OFF → 409 NOT_ANDROID_AGENT αν η μέθοδος ≠ android_agent), `app/pms/tv/room-tv-cards.tsx` (μήνυμα + εικονίδια 🔆/🌙), `app/pms/tv-messages/tv-messages.tsx` (εικονίδιο), `app/pms/housekeeping/board.tsx` («＋ Καθαρισμός» για dirty δωμάτιο χωρίς εργασία), τεστ `tv-screen-command-method`, `hk-orphan-dirty`. Καμία αλλαγή βάσης/μεταναστεύσεων.
 - Τεστ: 891 · pass 890 · fail 0 · skipped 1. Πρόβα αναβάθμισης στο τελικό αρχείο: 36 PASS / 0 FAIL. RELEASE HASH OK (archive = .sha256 = QA report).
 - Helper `deploy/corali-v207-test-install.sh` SHA-256 `47b25158b3e11b504d108a5a7fc247768e3e06750ee5b3c9dd99c2e101d2e92a`.
+- **Recorded 12/12/2026 17:37 UTC:** package `6f40be6f` installed on pms-test by the owner with the pinned helper (`47b25158…`) — 4/4 checks: 9/9 OK (pms-test/booking-test v207, production pms/booking v206 untouched, no app process as root, production without PUBLIC_BOOKING_MODE=open). Log `/root/corali-v207-test-install-20261212T173730Z.log`.
 
 ### Πακέτο 71ec1d09 (12/12/2026, commit b857d4d)
 
