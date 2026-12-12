@@ -17,7 +17,7 @@ factory reset, root, Device Owner. Το πρόσθετο λογαριασμών 
 | Γ | `certutil` της 1.28 = `94aeace6185d699b2bc5536e9b2c6a1308d2ca626a6565fc88ff1a04cf92ddfe` (ίδιο αρχείο με την 113) | όχι | **OK** — ίδιο SHA-256 |
 | Δ | `adb install -r` (αναβάθμιση, ίδιο πιστοποιητικό· αλλιώς `INSTALL_FAILED_UPDATE_INCOMPATIBLE` → STOP) | ναι | **OK** — «Performing Streamed Install · Success» (12/12/2026) |
 | Ε | Οθόνη ρύθμισης: server `https://booking-test.hotelcorali.gr` + κωδικός εφαρμογής του 112 από το pms-test | ναι | εκκρεμεί |
-| Ζ | pms-test: εγγραφή v207 (αποτύπωμα στην TV = PMS), έγκριση, κάρτα δείχνει μοντέλο/firmware | ναι (μόνο pms-test) | εκκρεμεί |
+| Ζ | pms-test: εγγραφή v207 (αποτύπωμα στην TV = PMS), έγκριση, κάρτα δείχνει μοντέλο/firmware | ναι (μόνο pms-test) | **OK** — η κάρτα γράφει αυτόματα «Expressluck HORIZON 4K TV · Corali TV 1.28 · firmware …15128738:user/release-keys» (12/12 17:16) |
 
 **Επαναφορά:** στην οθόνη ρύθμισης το κουμπί «… προηγούμενος σύνδεσμος» γυρίζει την TV στην κανονική λειτουργία (ίδιο
 δωμάτιο/server/σύνδεσμος) χωρίς απεγκατάσταση.
@@ -49,3 +49,7 @@ factory reset, root, Device Owner. Το πρόσθετο λογαριασμών 
 - Μετά την αλλαγή server σε booking-test + νέος κωδικός: «συνδέθηκε» (ιδιοκτήτης). pms-test → Τηλεοράσεις δωματίων:
   **112 · Σε σύνδεση · Ξεκλείδωτη · Αναμμένη · 8% · SECURITY DEGRADED** (12/12 17:15· `2-pms-test-room-row-online.png`).
   Το SECURITY DEGRADED/ξεκλείδωτη είναι αναμενόμενο: καμία δυνατότητα (κλείδωμα κ.λπ.) δεν έχει ενεργοποιηθεί για το μοντέλο.
+- Κάρτα 112 (12/12 17:16, `3-pms-test-card-auto-identified.png`): **«Expressluck HORIZON 4K TV · Corali TV 1.28 · firmware …15128738:user/release-keys»**
+  — μοντέλο/firmware διαβάστηκαν αυτόματα από την TV. Όλες οι λειτουργίες **UNKNOWN** (οθόνη, Factory Menu «Realtek», ένταση,
+  κλείδωμα) — σωστό fail-closed. Ακεραιότητα ρυθμίσεων: DRIFT (η 112 δεν έχει κλειδωθεί από την 1.28 ακόμα).
+- Επόμενα (ξεχωριστή έγκριση το καθένα): εγκατάσταση πακέτου με το προφίλ → δοκιμές λειτουργιών μία-μία (πρώτα κλείδωμα ρυθμίσεων).
