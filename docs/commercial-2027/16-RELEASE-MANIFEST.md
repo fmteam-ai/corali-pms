@@ -7,7 +7,7 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `9c246d3f3baaefd1a974f4f14bdb0274dc0cf45865dd589ed9fde577a654bd7e` (commit d1ca4ac, 8/12/2026) |
+| SHA-256 | `71ec1d09bb37c2cd529b2fab3eb8784cfc7811042464b31ef65edb9fd185f9ee` (commit b857d4d, 12/12/2026; προηγούμενο `9c246d3f` / d1ca4ac) |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
 | Previous test packages | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` (commit 9da2a97, installed 6/12/2026) · `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
@@ -102,3 +102,11 @@ Follow `docs/V207-TEST-ENV-INSTALL.md` with the helper `deploy/corali-v207-test-
 
 Nothing in this package installs on production, connects a real OTA, makes a real payment, sends e-mail to anyone,
 or touches the TVs, air conditioners or myDATA.
+
+
+### Πακέτο 71ec1d09 (12/12/2026, commit b857d4d)
+
+- Αλλαγή κώδικα από το 9c246d3f: μόνο `scripts/tv2.mjs` (προφίλ TV «Expressluck / HORIZON 4K TV», μετρημένο με ADB στην 112, χωρίς αποδείξεις) + `tests/tv2.test.ts`. Καμία αλλαγή βάσης/σχήματος.
+- Έλεγχοι: 889 τεστ — 888 pass, 0 fail, 1 skipped · RELEASE HASH OK · πρόβα αναβάθμισης στο τελικό αρχείο (βλ. παρακάτω).
+- Σημείωση: το `finalize` του build διακόπηκε επειδή μετακίνησα (stash) την αναφορά QA κατά τη διάρκεια του build· ξανατρέχτηκε χειροκίνητα πάνω στο ίδιο αρχείο με την αναφορά του build (commit b857d4d) → `RELEASE HASH OK`, και μετά τα υπόλοιπα βήματα (QA evidence, diagnostics, watchdog, πρόβα στο τελικό αρχείο, check).
+- Helper `deploy/corali-v207-test-install.sh` SHA-256: `993da5862bc678dd0e47947061e5a2a2027c163479cac17be7544fc860116b45`.
