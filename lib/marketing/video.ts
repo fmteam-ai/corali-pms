@@ -15,8 +15,10 @@ import { loadBrand } from "./brand.ts";
 import { asData, truthCheck, type Topic } from "./content-core.ts";
 import { createItems, editItem, getItem, submitItem, StudioError, type ItemView, type NewItemsRequest, type StudioDeps } from "./studio.ts";
 import { transcribeVideo, trimClipSegments, type Segment, type VideoTranscribeOpts } from "./video-subtitles.ts";
-import { ASPECTS, PLATFORM_PRESETS, recipeAssetIds, recipeHash, validateRecipe, type PlatformKey, type Recipe, type RecipeError } from "../../scripts/video-core.mjs";
-import { enqueueRender, sourceVersions } from "../../scripts/video-render-core.mjs";
+import { ASPECTS, capSegments, PLATFORM_PRESETS, recipeAssetIds, recipeHash, validateRecipe, type PlatformKey, type Recipe, type RecipeError } from "../../scripts/video-core.mjs";
+import { DEFAULT_PREVIEW_USER_DAILY_MAX, enqueueRender, previewsRequestedToday, sourceVersions } from "../../scripts/video-render-core.mjs";
+
+const previewUserLimit = () => (Number(process.env.VIDEO_PREVIEW_USER_DAILY_MAX) > 0 ? Number(process.env.VIDEO_PREVIEW_USER_DAILY_MAX) : DEFAULT_PREVIEW_USER_DAILY_MAX);
 
 export type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 
@@ -110,6 +112,11 @@ export async function requestRender(q: Q, ownerId: string, actorId: number, reci
   if (!rv) throw new VideoError("NOT_FOUND");
   const p = await prepareRecipe(q, ownerId, rv.recipe, { requireUsable: kind === "final", now });
   if (p.hash !== rv.hash) throw new VideoError("RECIPE_STALE");
+  if (kind === "preview") {
+    // Per staff member: a bounded number of new preview renders a day (an already queued / done one costs nothing).
+    const existing = (await q(`SELECT status FROM video_render_jobs WHERE owner_id=$1 AND recipe_hash=$2 AND kind='preview'`, [ownerId, p.hash])).rows[0];
+    if ((!existing || existing.status === "failed" || existing.status === "cancelled") && (await previewsRequestedToday(pool(q), ownerId, actorId, now)) >= previewUserLimit()) throw new VideoError("PREVIEW_LIMIT");
+  }
   const job = await enqueueRender(pool(q), { owner: ownerId, recipeId, recipeHash: p.hash, recipe: p.recipe, sources: p.sources, kind, requestedBy: actorId, now });
   return jobView(job);
 }
@@ -200,7 +207,7 @@ export async function autoSubtitles(q: Q, ownerId: string, recipeId: number, lan
   // One clip: the transcription module's own trim re-timing (shiftSegments), then the speed.
   if (rv.recipe.clips.length === 1) {
     const c = rv.recipe.clips[0];
-    return { status: "ok", segments: trimClipSegments(byAsset.get(c.assetId) ?? [], c.in, c.out, rv.recipe.speed).map((g) => ({ ...g, text: g.text.slice(0, 200) })), language: lang };
+    return { status: "ok", segments: capSegments(trimClipSegments(byAsset.get(c.assetId) ?? [], c.in, c.out, rv.recipe.speed)), language: lang };
   }
   // Several clips: each source range mapped onto the joined output timeline.
   const out: Segment[] = [];
@@ -209,11 +216,12 @@ export async function autoSubtitles(q: Q, ownerId: string, recipeId: number, lan
     for (const g of byAsset.get(c.assetId) ?? []) {
       const s = Math.max(g.start, c.in), e = Math.min(g.end, c.out);
       if (e - s < 0.2) continue;
-      out.push({ start: Math.round(((s - c.in) / rv.recipe.speed + offset) * 1000) / 1000, end: Math.round(((e - c.in) / rv.recipe.speed + offset) * 1000) / 1000, text: g.text.slice(0, 200) });
+      out.push({ start: Math.round(((s - c.in) / rv.recipe.speed + offset) * 1000) / 1000, end: Math.round(((e - c.in) / rv.recipe.speed + offset) * 1000) / 1000, text: g.text });
     }
     offset += (c.out - c.in) / rv.recipe.speed;
   }
-  return { status: "ok", segments: out, language: lang };
+  // A long video's cues are joined to fit the recipe limit (400), so saving never fails with TOO_MANY_SEGMENTS.
+  return { status: "ok", segments: capSegments(out), language: lang };
 }
 
 /** Editor page state: recipes, their jobs, the media the editor may use, the video items of the Content Studio. */

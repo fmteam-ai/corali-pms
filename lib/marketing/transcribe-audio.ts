@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { parseFfmpegDuration } from "./transcribe-core.ts";
+import { detectMediaType, mediaInputArgs } from "../../scripts/video-core.mjs";
 
 export class AudioError extends Error {
   code: string;
@@ -68,8 +69,14 @@ export function ffmpegAudioTools(opts: { bin?: string | null; timeoutMs?: number
   let dir: string | null = null;
   let input: string | null = null;
   let n = 0;
+  // The input demuxer is pinned to the container the bytes really are (magic number), files only, media formats only:
+  // a "media" file that is in truth an ffconcat / HLS playlist can never make ffmpeg read other files.
+  let pinned: string[] = [];
   const ensureInput = async (media: Uint8Array) => {
     if (!bin) throw new AudioError("FFMPEG_MISSING");
+    const type = detectMediaType(media.subarray(0, 64));
+    if (!type) throw new AudioError("NOT_MEDIA");
+    pinned = mediaInputArgs(type.ext);
     if (!dir) dir = await mkdtemp(join(tmpdir(), "corali-stt-"));
     if (!input) { input = join(dir, "input.media"); await writeFile(input, media, { mode: 0o600 }); }
     return input;
@@ -78,7 +85,7 @@ export function ffmpegAudioTools(opts: { bin?: string | null; timeoutMs?: number
     async probe(media) {
       const inp = await ensureInput(media);
       let r: { code: number | null; stderr: string };
-      try { r = await runFfmpeg(bin!, ["-hide_banner", "-nostdin", "-i", inp], opts.timeoutMs ?? 60_000); } catch { throw new AudioError("FFMPEG_MISSING"); }
+      try { r = await runFfmpeg(bin!, ["-hide_banner", "-nostdin", ...pinned, "-i", inp], opts.timeoutMs ?? 60_000); } catch { throw new AudioError("FFMPEG_MISSING"); }
       if (!/Stream #\d+:\d+.*Audio:/.test(r.stderr)) throw new AudioError(parseFfmpegDuration(r.stderr) === null ? "NOT_MEDIA" : "NO_AUDIO");
       const d = parseFfmpegDuration(r.stderr);
       if (d === null || !(d > 0)) throw new AudioError("NO_DURATION");
@@ -87,7 +94,7 @@ export function ffmpegAudioTools(opts: { bin?: string | null; timeoutMs?: number
     async extract(media, start, len) {
       const inp = await ensureInput(media);
       n += 1;
-      const base = ["-hide_banner", "-nostdin", "-y", "-ss", sec(start), "-t", sec(len), "-i", inp, "-vn", "-sn", "-dn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000"];
+      const base = ["-hide_banner", "-nostdin", "-y", "-ss", sec(start), "-t", sec(len), ...pinned, "-i", inp, "-vn", "-sn", "-dn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000"];
       const ogg = join(dir!, `chunk-${n}.ogg`);
       let r = await runFfmpeg(bin!, [...base, "-c:a", "libopus", "-b:a", "24k", ogg], opts.timeoutMs ?? 300_000).catch(() => ({ code: -1, stderr: "" }));
       if (r.code === 0) return { audio: new Uint8Array(await readFile(ogg)), mime: "audio/ogg", filename: `chunk-${n}.ogg` };

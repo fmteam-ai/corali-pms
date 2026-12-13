@@ -9,16 +9,24 @@ import { createReadStream, existsSync, mkdirSync, openSync, closeSync, readSync,
 import { join } from "node:path";
 import { addVersion, AssetError, getAsset, type AssetView, type Q } from "./assets.ts";
 import type { Actor } from "./assets-core.ts";
-import { detectMediaType, hasRoom, mediaPath, posterArgs, probeFile, runProcess, stripArgs, type ProbeFacts } from "../../scripts/video-core.mjs";
+import { DEFAULT_AUDIO_MAX_SOURCE_SEC, DEFAULT_VIDEO_MAX_SOURCE_SEC, detectMediaType, hasRoom, mediaPath, posterArgs, probeFile, runProcess, sourceProblem, stripArgs, type ProbeFacts } from "../../scripts/video-core.mjs";
 
 export const UPLOAD_CHUNK_BYTES = 8 * 1_048_576; // below the proxy's 15 MB body buffer
 export const UPLOAD_TTL_MS = 24 * 3_600_000;
-export const MAX_SOURCE_SEC = 3600;
+export const MAX_SOURCE_SEC = DEFAULT_VIDEO_MAX_SOURCE_SEC;
 
 export type StoreOpts = {
   mediaRoot: string;
   bins: { ffmpeg: string; ffprobe: string };
-  limits: { videoMaxBytes: number; audioMaxBytes: number; minFreeMb: number };
+  limits: {
+    videoMaxBytes: number; audioMaxBytes: number; minFreeMb: number;
+    /** Stored media per hotel (registered files + open uploads). Default 20 GB. */
+    storageMaxBytes?: number;
+    /** Open upload sessions per person / per hotel. Defaults 3 / 10. */
+    openPerUser?: number; openPerOwner?: number;
+    /** Longest accepted source, seconds. Defaults 900 (video) / 600 (music). */
+    videoMaxSec?: number; audioMaxSec?: number;
+  };
   now?: number;
 };
 
@@ -50,12 +58,26 @@ export async function startUpload(q: Q, ownerId: string, actor: Actor, input: { 
   if (input.size > max) throw new AssetError("FILE_TOO_LARGE", [String(Math.round(max / 1_048_576))]);
   mkdirSync(join(opts.mediaRoot, "uploads"), { recursive: true });
   if (!hasRoom(opts.mediaRoot, input.size * 2, opts.limits.minFreeMb)) throw new AssetError("DISK_FULL");
+  await checkQuota(q, ownerId, actor, input.size, opts, now);
   const token = randomBytes(24).toString("base64url");
   const temp = `uploads/part-${token}.bin`;
   closeSync(openSync(mediaPath(opts.mediaRoot, temp), "w"));
   await q(`INSERT INTO video_upload_sessions(owner_id,token,kind,title,expected_bytes,received_bytes,temp_name,status,created_by,created_at,updated_at,expires_at) VALUES($1,$2,$3,$4,$5,0,$6,'open',$7,$8,$8,$9)`,
     [ownerId, token, input.kind, String(input.title ?? "").trim().slice(0, 200), input.size, temp, actor.id, now, now + UPLOAD_TTL_MS]);
   return { token, chunkBytes: UPLOAD_CHUNK_BYTES, received: 0 };
+}
+
+/**
+ * Abuse / disk guard: at most N open upload sessions per person and per hotel, and the hotel's stored media
+ * (registered video + music + renders, plus bytes reserved by open uploads) stays under the storage limit.
+ */
+async function checkQuota(q: Q, ownerId: string, actor: Actor, size: number, opts: StoreOpts, now: number) {
+  const open = (await q(`SELECT COUNT(*)::int AS n, COUNT(*) FILTER (WHERE created_by=$3)::int AS mine, COALESCE(SUM(expected_bytes),0)::bigint AS reserved
+    FROM video_upload_sessions WHERE owner_id=$1 AND status='open' AND expires_at>=$2`, [ownerId, now, actor.id])).rows[0] ?? {};
+  if (Number(open.mine) >= (opts.limits.openPerUser ?? 3) || Number(open.n) >= (opts.limits.openPerOwner ?? 10)) throw new AssetError("TOO_MANY_UPLOADS");
+  const stored = (await q(`SELECT COALESCE(SUM(byte_size),0)::bigint AS b FROM marketing_assets WHERE owner_id=$1 AND kind IN ('video','audio') AND status<>'WITHDRAWN'`, [ownerId])).rows[0];
+  const max = opts.limits.storageMaxBytes ?? 20 * 1_073_741_824;
+  if (Number(stored?.b ?? 0) + Number(open.reserved ?? 0) + size > max) throw new AssetError("STORAGE_FULL", [String(Math.round(max / 1_073_741_824))]);
 }
 
 async function session(q: Q, ownerId: string, actor: Actor, token: string, now: number) {
@@ -79,6 +101,8 @@ export async function putChunk(q: Q, ownerId: string, actor: Actor, token: strin
   if (offset + bytes.length <= received) return { received, expected };
   if (offset !== received) throw new AssetError("OFFSET_MISMATCH", [String(received)]);
   if (received + bytes.length > expected) throw new AssetError("FILE_TOO_LARGE");
+  // The disk may have filled since the session started (other uploads, renders): re-check before every write.
+  if (!hasRoom(opts.mediaRoot, bytes.length * 2, opts.limits.minFreeMb)) throw new AssetError("DISK_FULL");
   if (offset === 0) {
     if (!typeFor(bytes.subarray(0, 64), String(s.kind) as "video" | "audio")) throw new AssetError("INVALID_FILE");
   }
@@ -118,21 +142,21 @@ export async function finishUpload(q: Q, ownerId: string, actor: Actor, token: s
     const type = typeFor(head(temp), kind);
     if (!type) throw new AssetError("INVALID_FILE");
     const stored = await oneAtATime(async () => {
-      const facts = await probeFile(opts.bins.ffprobe, temp);
-      if (kind === "video" && (!facts.hasVideo || !facts.width || !facts.height)) throw new AssetError("NOT_A_VIDEO");
-      if (kind === "audio" && (!facts.hasAudio || facts.hasVideo && facts.videoCodec !== "mjpeg" && facts.videoCodec !== "png")) throw new AssetError("NOT_AUDIO");
-      if (!facts.durationSec || facts.durationSec > MAX_SOURCE_SEC) throw new AssetError("DURATION_UNSUPPORTED");
+      // The demuxer is pinned to the detected container (an ID3-prefixed ffconcat "mp3" cannot become a playlist).
+      const facts = await probeFile(opts.bins.ffprobe, temp, 60_000, type.ext);
+      const problem = sourceProblem(facts, kind, { videoMaxSec: opts.limits.videoMaxSec ?? DEFAULT_VIDEO_MAX_SOURCE_SEC, audioMaxSec: opts.limits.audioMaxSec ?? DEFAULT_AUDIO_MAX_SOURCE_SEC });
+      if (problem) throw new AssetError(problem);
       const clean = mediaPath(opts.mediaRoot, `uploads/clean-${token}.${type.ext}`);
       cleanup.push(clean);
       const st = await runProcess(opts.bins.ffmpeg, stripArgs(temp, clean, type.ext, kind), { timeoutMs: 10 * 60_000 });
       if (st.code !== 0) throw new AssetError("PROCESSING_FAILED");
-      const after = await probeFile(opts.bins.ffprobe, clean);
+      const after = await probeFile(opts.bins.ffprobe, clean, 60_000, type.ext);
       const sha = await sha256File(clean);
       let poster: string | null = null;
       if (kind === "video") {
         const p = mediaPath(opts.mediaRoot, `uploads/poster-${token}.jpg`);
         cleanup.push(p);
-        const r = await runProcess(opts.bins.ffmpeg, posterArgs(clean, p, Math.min(1, (after.durationSec ?? 2) / 2)), { timeoutMs: 60_000 });
+        const r = await runProcess(opts.bins.ffmpeg, posterArgs(clean, p, Math.min(1, (after.durationSec ?? 2) / 2), type.ext), { timeoutMs: 60_000 });
         if (r.code === 0 && existsSync(p)) poster = readFileSync(p).toString("base64");
       }
       return { facts: after, before: facts, sha, clean, ext: type.ext, mime: type.mime, poster, bytes: statSync(clean).size };

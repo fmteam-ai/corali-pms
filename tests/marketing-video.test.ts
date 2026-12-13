@@ -4,7 +4,8 @@
 // ffmpeg build is installed, a real end-to-end run on PGlite: chunked upload with location removed, licensed music,
 // preview + final render (9:16, text, music), idempotent queue, derived asset usable only while its sources are.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,8 +13,9 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   ASPECTS, PLATFORM_PRESETS, buildRenderArgs, canonicalJson, chooseBinaries, detectMediaType, filterPath, mediaPath, parseProbe, parseProgress, problemText,
   recipeHash, resolveBinaries, runProcess, stripArgs, validateForPlatform, validateRecipe, type Recipe,
+  MEDIA_FORMAT_WHITELIST, basicWrap, capSegments, isExecutable, posterArgs, probeArgs, probeFile, sourceProblem,
 } from "../scripts/video-core.mjs";
-import { claimRenderJob, cleanupExpiredUploads, completeFinal, enqueueRender, processNextJob, renderBlocked } from "../scripts/video-render-core.mjs";
+import { claimRenderJob, cleanupExpiredUploads, cleanupOldRenders, completeFinal, enqueueRender, processNextJob, renderBlocked, renderKindsAllowed } from "../scripts/video-render-core.mjs";
 import { assetUsableRow, ruploadFromUrl, s5Route } from "../scripts/social-publish-core.mjs";
 import { isAssetUsable } from "../lib/marketing/assets-core.ts";
 import { AssetError, confirmRights, getAsset, publicMediaFile, validateAudioLicence, withdrawAsset, type Q } from "../lib/marketing/assets.ts";
@@ -23,7 +25,8 @@ import { mediaFingerprint } from "../lib/marketing/studio.ts";
 import { finishUpload, putChunk, startUpload, type StoreOpts } from "../lib/marketing/video-store.ts";
 import { autoSubtitles, requestRender, saveRecipe, VideoError } from "../lib/marketing/video.ts";
 import { setTranscriber, toSrt, transcribeVideo, trimClipSegments } from "../lib/marketing/video-subtitles.ts";
-import { saveTranscribeSettings } from "../lib/marketing/transcribe.ts";
+import { loadTranscribeSettings, saveTranscribeSettings, TRANSCRIBE_ALLOWED_HOSTS } from "../lib/marketing/transcribe.ts";
+import { AudioError, ffmpegAudioTools } from "../lib/marketing/transcribe-audio.ts";
 import { fakeProvider, type ChunkInput } from "../lib/marketing/transcribe-provider.ts";
 
 const OWNER = "hotel-corali";
@@ -257,7 +260,11 @@ test("render queue: idempotent by recipe hash, previews first, kill switch and d
     const r = await processNextJob({ pool, tx: async (w) => w(pool.query), owner: OWNER, bins: { ffmpeg: "/nonexistent", ffprobe: "/nonexistent" }, mediaRoot: "/nonexistent", fontFile: "/x.ttf", now: () => now });
     assert.equal(r.status, "skipped"); assert.equal(r.reason, "KILL_SWITCH");
     await pool.query(`UPDATE marketing_kill_switches SET active=false`);
-    assert.equal(await renderBlocked(pool, OWNER, { now, dailyMax: 0 }), "DAILY_BUDGET");
+    // Finals and previews have separate daily budgets: a used-up final budget still lets previews run (and back).
+    assert.equal(await renderBlocked(pool, OWNER, { now, dailyMax: 0 }), null);
+    assert.deepEqual(await renderKindsAllowed(pool, OWNER, { now, dailyMax: 0 }), ["preview"]);
+    assert.deepEqual(await renderKindsAllowed(pool, OWNER, { now, previewDailyMax: 0 }), ["final"]);
+    assert.equal(await renderBlocked(pool, OWNER, { now, dailyMax: 0, previewDailyMax: 0 }), "DAILY_BUDGET");
     assert.equal(await renderBlocked(pool, OWNER, { now }), null);
 
     // Abandoned phone uploads are closed by the worker's housekeeping (partial file removed).
@@ -274,7 +281,10 @@ test("render queue: idempotent by recipe hash, previews first, kill switch and d
 
 // ───────────────────────────── real ffmpeg, end to end ─────────────────────────────
 
-const bins = await resolveBinaries(process.env);
+// ffmpeg-static (optional dependency) → FFMPEG_PATH / FFPROBE_PATH → a system ffmpeg: the real-ffmpeg tests only skip
+// when there is no ffmpeg at all on the machine.
+const sysBin = (n: string) => ["/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"].map((d) => d + n).find((p) => existsSync(p));
+const bins = await resolveBinaries({ ...process.env, FFMPEG_PATH: process.env.FFMPEG_PATH || sysBin("ffmpeg"), FFPROBE_PATH: process.env.FFPROBE_PATH || sysBin("ffprobe") });
 const haveFfmpeg = bins.ffmpeg.startsWith("/") && existsSync(bins.ffmpeg) && bins.ffprobe.startsWith("/") && existsSync(bins.ffprobe);
 
 async function uploadFile(q: Q, file: string, kind: "video" | "audio", opts: StoreOpts, title: string) {
@@ -292,7 +302,7 @@ async function uploadFile(q: Q, file: string, kind: "video" | "audio", opts: Sto
 
 const rights = { creator: "Corali", source: "Δική μας λήψη", licence: "Ιδιοκτησία ξενοδοχείου", licenceExpiresAt: null, peoplePictured: "no" as const, consentRef: "", attested: true };
 
-test("end to end with the real ffmpeg: upload (location removed), licensed music, preview + final 9:16 render with text and music, derived asset", { skip: !haveFfmpeg && "ffmpeg-static not installed" }, async () => {
+test("end to end with the real ffmpeg: upload (location removed), licensed music, preview + final 9:16 render with text and music, derived asset", { skip: !haveFfmpeg && "no ffmpeg (ffmpeg-static, FFMPEG_PATH or /usr/bin)" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "corali-video-test-"));
   const { d, q, pool, tx } = await freshDb();
   try {
@@ -327,7 +337,8 @@ test("end to end with the real ffmpeg: upload (location removed), licensed music
 
     // Recipe: 9:16 Reel, title overlay, music with ducking, burned subtitle, end card.
     const recipe = { platform: "instagram_reel", clips: [{ assetId: v.id, in: 0, out: 2 }, { assetId: v.id, in: 0.5, out: 2 }], aspect: "9:16", music: { assetId: m.id, volume: 0.4, fadeIn: 0.2, fadeOut: 0.5 },
-      overlays: [{ text: "Πάρος · Piso Livadi", start: 0, end: 2, position: "top", style: "title" }], subtitles: { mode: "burn", segments: [{ start: 0.2, end: 1.5, text: "Καλωσήρθατε!" }] }, endCard: { text: "Κρατήσεις: hotelcorali.gr", seconds: 1 }, cover: { time: 1 } };
+      // «%» and «\\» are drawn as typed (drawtext expansion=none): without it «-20%» breaks the render, «%{localtime}» is evaluated.
+      overlays: [{ text: "Πάρος · Piso Livadi -20% \\ %{localtime}", start: 0, end: 2, position: "top", style: "title" }], subtitles: { mode: "burn", segments: [{ start: 0.2, end: 1.5, text: "Καλωσήρθατε!" }] }, endCard: { text: "Κρατήσεις: hotelcorali.gr", seconds: 1 }, cover: { time: 1 } };
     await assert.rejects(saveRecipe(q, OWNER, 1, { title: "t", recipe: { ...recipe, aspect: "16:9" } }), (e: VideoError) => e.code === "INVALID_RECIPE" && e.details.some((x) => /[α-ω]/.test(x)));
     const rv = await saveRecipe(q, OWNER, 1, { title: "Reel", recipe });
     const again = await saveRecipe(q, OWNER, 1, { id: rv.id, title: "Reel", recipe });
@@ -343,6 +354,14 @@ test("end to end with the real ffmpeg: upload (location removed), licensed music
     const pf = parseProbe(JSON.parse((await runProcess(bins.ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", mediaPath(opts.mediaRoot, String(prow.output_path))], { timeoutMs: 30_000 })).stdout));
     assert.equal(pf.width, ASPECTS["9:16"].pw); assert.equal(pf.height, ASPECTS["9:16"].ph);
     assert.equal(await run().then((x) => x.status), "idle", "nothing left: a done job is not rendered again");
+    // Per-person preview limit (VIDEO_PREVIEW_USER_DAILY_MAX): a NEW preview over it is refused; the done one is free.
+    process.env.VIDEO_PREVIEW_USER_DAILY_MAX = "1";
+    try {
+      await saveRecipe(q, OWNER, 1, { id: rv.id, title: "Reel", recipe: { ...recipe, speed: 1.25 } });
+      await assert.rejects(requestRender(q, OWNER, 1, rv.id, "preview"), (e: VideoError) => e.code === "PREVIEW_LIMIT");
+      await saveRecipe(q, OWNER, 1, { id: rv.id, title: "Reel", recipe });
+      assert.equal((await requestRender(q, OWNER, 1, rv.id, "preview")).id, pj.id, "the existing preview costs nothing");
+    } finally { delete process.env.VIDEO_PREVIEW_USER_DAILY_MAX; }
 
     const fj = await requestRender(q, OWNER, 1, rv.id, "final");
     const f = await run();
@@ -430,4 +449,211 @@ test("«Αυτόματοι υπότιτλοι» uses the real transcription modu
     await d.close();
     rmSync(media, { recursive: true, force: true });
   }
+});
+
+// ───────────────────────────── review fixes: packaging, ffmpeg hardening, quotas, subtitles ─────────────────────────────
+
+test("cPanel permissions: both fix scripts keep the bundled ffmpeg / ffprobe executable; a 644 binary is skipped, not run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-perm-"));
+  try {
+    for (const f of ["app.js", "server.js", "scripts/run.sh", "node_modules/ffmpeg-static/ffmpeg", "node_modules/ffprobe-static/bin/linux/x64/ffprobe", "node_modules/x/index.js"]) {
+      mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), "#!/bin/sh\n"); chmodSync(join(dir, f), 0o644);
+    }
+    const user = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+    execFileSync("bash", ["scripts/fix-cpanel-permissions.sh", dir, user], { stdio: "pipe" });
+    const mode = (f: string) => statSync(join(dir, f)).mode & 0o777;
+    assert.equal(mode("node_modules/ffmpeg-static/ffmpeg"), 0o755);
+    assert.equal(mode("node_modules/ffprobe-static/bin/linux/x64/ffprobe"), 0o755);
+    assert.equal(mode("node_modules/x/index.js"), 0o644, "everything else stays 644");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  // ROLLBACK-CPANEL.sh fix_perms: the binaries get 755 AFTER the blanket 644.
+  const rb = readFileSync("ROLLBACK-CPANEL.sh", "utf8");
+  const fn = rb.slice(rb.indexOf("fix_perms() {"), rb.indexOf("restart_both() {"));
+  assert.ok(fn.indexOf("chmod 644") > 0 && fn.indexOf("ffmpeg-static") > fn.indexOf("chmod 644") && /-name ffmpeg -o -name ffprobe \\\) -exec chmod 755/.test(fn));
+  assert.match(readFileSync("INSTALL-CPANEL.sh", "utf8"), /fix-cpanel-permissions\.sh/);
+  // chooseBinaries checks X_OK: a non-executable static copy falls back to FFMPEG_PATH / PATH instead of EACCES.
+  const tmp = mkdtempSync(join(tmpdir(), "corali-bin-"));
+  try {
+    const f = join(tmp, "ffmpeg"); writeFileSync(f, "x"); chmodSync(f, 0o644);
+    assert.equal(isExecutable(f), false);
+    assert.deepEqual(chooseBinaries({}, { ffmpeg: f, ffprobe: null }), { ffmpeg: "ffmpeg", ffprobe: "ffprobe" });
+    chmodSync(f, 0o755);
+    assert.equal(chooseBinaries({}, { ffmpeg: f, ffprobe: null }).ffmpeg, f);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  // ffmpeg-static / ffprobe-static are optional: a failed GitHub download never breaks the install.
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.ok(pkg.optionalDependencies["ffmpeg-static"] && pkg.optionalDependencies["ffprobe-static"] && !pkg.dependencies["ffmpeg-static"]);
+});
+
+test("ffmpeg hardening: drawtext expansion=none everywhere; every input pinned to its demuxer, files only, media formats only", () => {
+  const r = validateRecipe(base({ endCard: { text: "x", seconds: 1 } })).recipe!;
+  const b = buildRenderArgs(r, { ...inputs(), texts: { ...inputs().texts, endCard: "/tmp/job/end.txt" } });
+  const graph = b.args[b.args.indexOf("-filter_complex") + 1];
+  const draws = graph.match(/drawtext=[^,;\]]*/g) ?? [];
+  assert.equal(draws.length, 3, graph);
+  assert.ok(draws.every((d) => /:expansion=none\b/.test(d)), "no %{...} expansion, «%» and «\\» literal");
+  const inputsOf = (args: string[]) => args.flatMap((a, i) => (a === "-i" ? [args.slice(Math.max(0, i - 6), i)] : []));
+  for (const pre of inputsOf(b.args).slice(0, 2)) {
+    assert.deepEqual(pre.slice(0, 4), ["-protocol_whitelist", "file", "-format_whitelist", MEDIA_FORMAT_WHITELIST]);
+  }
+  assert.deepEqual(inputsOf(b.args)[0].slice(4), ["-f", "mov"], "an .mp4 clip is read by the mov demuxer only");
+  assert.deepEqual(inputsOf(b.args)[1].slice(4), ["-f", "mp3"]);
+  for (const args of [stripArgs("/m/a.mp3", "/m/b.mp3", "mp3", "audio"), posterArgs("/m/a.webm", "/m/p.jpg", 1), probeArgs("/m/uploads/part-x.bin", "mp3")]) {
+    const i = args.indexOf("-i"); const pre = args.slice(0, i);
+    assert.ok(pre.includes("-protocol_whitelist") && pre.includes("-format_whitelist") && pre.includes("-f"), args.join(" "));
+  }
+  assert.equal(probeArgs("/m/uploads/part-x.bin", "mp3")[probeArgs("/m/uploads/part-x.bin", "mp3").indexOf("-f") + 1], "mp3");
+  assert.doesNotMatch(MEDIA_FORMAT_WHITELIST, /concat|hls|lavfi|image2|tee|data/);
+  assert.match(readFileSync("lib/marketing/transcribe-audio.ts", "utf8"), /\.\.\.pinned, "-i", inp/);
+});
+
+test("source checks at upload: codec whitelist, ≤ 4096 px, ≤ 120 fps, duration limits (configurable)", () => {
+  const v = { hasVideo: true, hasAudio: true, width: 1920, height: 1080, fps: 30, videoCodec: "h264", audioCodec: "aac", durationSec: 60 };
+  assert.equal(sourceProblem(v, "video"), null);
+  for (const c of ["hevc", "vp8", "vp9", "av1"]) assert.equal(sourceProblem({ ...v, videoCodec: c }, "video"), null, c);
+  assert.equal(sourceProblem({ ...v, videoCodec: "prores" }, "video"), "CODEC_UNSUPPORTED");
+  assert.equal(sourceProblem({ ...v, audioCodec: "dts" }, "video"), "CODEC_UNSUPPORTED");
+  assert.equal(sourceProblem({ ...v, width: 7680, height: 4320 }, "video"), "RESOLUTION_TOO_LARGE");
+  assert.equal(sourceProblem({ ...v, fps: 240 }, "video"), "RESOLUTION_TOO_LARGE");
+  assert.equal(sourceProblem({ ...v, durationSec: 901 }, "video"), "DURATION_UNSUPPORTED");
+  assert.equal(sourceProblem({ ...v, durationSec: 901 }, "video", { videoMaxSec: 1200 }), null);
+  assert.equal(sourceProblem({ ...v, hasVideo: false }, "video"), "NOT_A_VIDEO");
+  const a = { hasVideo: false, hasAudio: true, audioCodec: "mp3", durationSec: 200 };
+  assert.equal(sourceProblem(a, "audio"), null);
+  assert.equal(sourceProblem({ ...a, durationSec: 601 }, "audio"), "DURATION_UNSUPPORTED");
+  assert.equal(sourceProblem({ ...v }, "audio"), "NOT_AUDIO");
+  for (const code of ["CODEC_UNSUPPORTED", "RESOLUTION_TOO_LARGE", "TOO_MANY_UPLOADS", "STORAGE_FULL", "PREVIEW_LIMIT"]) assert.match(readFileSync("lib/marketing/video-labels.ts", "utf8"), new RegExp(code));
+});
+
+test("upload quotas: open sessions per person / per hotel, stored bytes per hotel", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-quota-"));
+  const { d, q } = await freshDb();
+  try {
+    const opts: StoreOpts = { mediaRoot: join(dir, "media"), bins: { ffmpeg: "/x", ffprobe: "/x" }, limits: { videoMaxBytes: 50 * 1_048_576, audioMaxBytes: 10 * 1_048_576, minFreeMb: 1, openPerUser: 2, openPerOwner: 3, storageMaxBytes: 10 * 1_048_576 } };
+    const up = (id: number, size = 1_000) => startUpload(q, OWNER, { kind: "staff", id }, { kind: "video", title: "v", size }, opts);
+    await up(1); await up(1);
+    await assert.rejects(up(1), (e: AssetError) => e.code === "TOO_MANY_UPLOADS");
+    await up(2);
+    await assert.rejects(up(3), (e: AssetError) => e.code === "TOO_MANY_UPLOADS", "hotel-wide limit");
+    await q(`UPDATE video_upload_sessions SET status='failed'`, []);
+    await q(`INSERT INTO marketing_assets(owner_id,title,kind,origin,origin_ref,byte_size,created_at,updated_at) VALUES($1,'big','video','upload','sha256:big',$2,1,1)`, [OWNER, 9 * 1_048_576]);
+    await assert.rejects(up(1, 2 * 1_048_576), (e: AssetError) => e.code === "STORAGE_FULL");
+    assert.ok((await up(1, 500_000)).token, "still room for a small one");
+  } finally { await d.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("render housekeeping: previews older than 7 days deleted; superseded, unreferenced finals withdrawn; referenced ones kept", async () => {
+  const media = mkdtempSync(join(tmpdir(), "corali-renders-"));
+  const { d, pool } = await freshDb();
+  try {
+    const now = Date.UTC(2027, 5, 20, 10), old = now - 8 * 86_400_000;
+    mkdirSync(join(media, "renders"), { recursive: true });
+    const job = async (kind: "preview" | "final", hash: string, extra: { output?: string; asset?: number; at: number }) => {
+      const j = await enqueueRender(pool, { owner: OWNER, recipeId: 7, recipeHash: hash, recipe: {}, sources: [], kind, requestedBy: 1, now: extra.at });
+      await pool.query(`UPDATE video_render_jobs SET status='done',output_path=$2,output_asset_id=$3,finished_at=$4 WHERE id=$1`, [j.id, extra.output ?? null, extra.asset ?? null, extra.at]);
+      return Number(j.id);
+    };
+    const asset = async (name: string, at: number) => {
+      const a = Number((await pool.query(`INSERT INTO marketing_assets(owner_id,title,kind,origin,origin_ref,created_at,updated_at) VALUES($1,$2,'video','upload',$3,$4,$4) RETURNING id`, [OWNER, name, `render:${name}`, at])).rows[0].id);
+      await pool.query(`INSERT INTO marketing_media_files(asset_id,owner_id,storage_path,probe_json,duration_ms,width,height,created_at) VALUES($1,$2,$3,'{}',1000,1080,1920,$4)`, [a, OWNER, `renders/${name}.mp4`, at]);
+      writeFileSync(join(media, "renders", `${name}.mp4`), "v");
+      return a;
+    };
+    writeFileSync(join(media, "renders", "p-old.mp4"), "p"); writeFileSync(join(media, "renders", "p-new.mp4"), "p");
+    const pOld = await job("preview", "a".repeat(64), { output: "renders/p-old.mp4", at: old });
+    await job("preview", "b".repeat(64), { output: "renders/p-new.mp4", at: now - 86_400_000 });
+    const f1 = await asset("f1", old), f2 = await asset("f2", old), f3 = await asset("f3", now);
+    await job("final", "c".repeat(64), { asset: f1, at: old });
+    await job("final", "d".repeat(64), { asset: f2, at: old });
+    await job("final", "e".repeat(64), { asset: f3, at: now });
+    // f2 is still used by a Content Studio item → kept even though superseded by f3.
+    await pool.query(`INSERT INTO content_items(owner_id,format,platform,language,caption,status,asset_id,created_by,created_at,updated_at) VALUES($1,'instagram_reel','instagram','el','x','draft',$2,1,$3,$3)`, [OWNER, f2, now]);
+    const r = await cleanupOldRenders(pool, OWNER, media, now);
+    assert.equal(r.previews, 1);
+    assert.ok(!existsSync(join(media, "renders", "p-old.mp4")) && existsSync(join(media, "renders", "p-new.mp4")));
+    assert.equal((await pool.query(`SELECT output_path FROM video_render_jobs WHERE id=$1`, [pOld])).rows[0].output_path, null);
+    const st = async (id: number) => String((await pool.query(`SELECT status FROM marketing_assets WHERE id=$1`, [id])).rows[0].status);
+    assert.equal(await st(f1), "WITHDRAWN"); assert.ok(!existsSync(join(media, "renders", "f1.mp4")));
+    assert.notEqual(await st(f3), "WITHDRAWN", "the newest render stays");
+    assert.notEqual(await st(f2), "WITHDRAWN", "still used by a Content Studio item"); assert.ok(existsSync(join(media, "renders", "f2.mp4")));
+    assert.deepEqual(await cleanupOldRenders(pool, OWNER, media, now), { previews: 0, finals: 0 }, "idempotent");
+  } finally { await d.close(); rmSync(media, { recursive: true, force: true }); }
+});
+
+test("long subtitles: a 175-character Greek cue is split into timed cues with no text lost; auto-subtitles capped at 400", () => {
+  const text = "Καλώς ήρθατε στο ξενοδοχείο μας στην Πάρο, λίγα βήματα από την παραλία του Πίσω Λιβαδιού, με πρωινό από ντόπια προϊόντα και θέα στο Αιγαίο κάθε μέρα του καλοκαιριού.";
+  const long = text.padEnd(175, " Ναι!").slice(0, 175);
+  assert.equal([...long].length, 175);
+  const cues = basicWrap([{ start: 1, end: 10, text: long }], { maxChars: 30, maxLines: 2 });
+  assert.ok(cues.length >= 3, String(cues.length));
+  assert.equal(cues.map((c) => c.text.replace(/\n/g, " ")).join(" ").replace(/\s+/g, " "), long.replace(/\s+/g, " "), "every word is drawn");
+  assert.ok(cues.every((c) => c.text.split("\n").length <= 2 && c.text.split("\n").every((l) => [...l].length <= 30)));
+  assert.equal(cues[0].start, 1); assert.equal(cues.at(-1)!.end, 10);
+  for (let i = 1; i < cues.length; i++) assert.equal(cues[i].start, cues[i - 1].end, "contiguous");
+  // The render draws one text file per cue (same index): files ≠ cues is refused.
+  const r = validateRecipe(base({ subtitles: { mode: "burn", segments: [{ start: 0.5, end: 5, text: long }] } })).recipe!;
+  const files = cues.map((_c, i) => `/tmp/job/s${i}.txt`);
+  const shifted = basicWrap(r.subtitles.segments, { maxChars: 30, maxLines: 2 });
+  const b = buildRenderArgs(r, { ...inputs(), texts: { ...inputs().texts, subtitles: files.slice(0, shifted.length) }, subtitleCues: shifted });
+  assert.equal((b.args.join(" ").match(/s\d+\.txt/g) ?? []).length, shifted.length);
+  assert.throws(() => buildRenderArgs(r, { ...inputs(), subtitleCues: shifted }), /SUBTITLE_FILES_MISMATCH/);
+  // A 40-minute transcription (one cue every 2.5 s ≈ 960 cues) fits the 400-cue limit after joining.
+  const many = Array.from({ length: 960 }, (_v, i) => ({ start: i * 2.5, end: i * 2.5 + 2.4, text: `φράση ${i}` }));
+  const capped = capSegments(many);
+  assert.ok(capped.length <= 400 && capped.length >= 300, String(capped.length));
+  assert.equal(capped[0].start, 0); assert.equal(capped.at(-1)!.end, many.at(-1)!.end);
+  assert.ok(capped.every((c) => c.text.length <= 200));
+  assert.equal(validateRecipe(base({ subtitles: { mode: "burn", segments: capped.filter((c) => c.end <= 6) } })).ok, true);
+});
+
+test("transcription key never follows a changed destination; hosts outside the allowlist need the key typed again", async () => {
+  const { d, q } = await freshDb();
+  const SECRET_K = "k".repeat(64), KEY = "sk-test-SECRET-abcdef0123456789", NOW_T = Date.UTC(2027, 0, 1);
+  try {
+    assert.deepEqual([...TRANSCRIBE_ALLOWED_HOSTS], ["api.openai.com"]);
+    await saveTranscribeSettings(q, OWNER, 1, { provider: "openai", apiKey: KEY, capCents: 500, enabled: true }, SECRET_K, NOW_T);
+    // Another host without the key → refused, nothing changes.
+    await assert.rejects(saveTranscribeSettings(q, OWNER, 1, { endpointHost: "evil.example.com" }, SECRET_K, NOW_T), /KEY_REENTRY_REQUIRED/);
+    let s = await loadTranscribeSettings(q, OWNER);
+    assert.deepEqual([s.endpointHost, s.keyConfigured, s.enabled], ["api.openai.com", true, true]);
+    // With the key typed again → accepted (the owner deliberately points their own key there).
+    s = await saveTranscribeSettings(q, OWNER, 1, { endpointHost: "proxy.example.com", apiKey: "sk-other-key-0123456789" }, SECRET_K, NOW_T);
+    assert.deepEqual([s.endpointHost, s.keyConfigured], ["proxy.example.com", true]);
+    // Back to an allowlisted host without a key → the stored key is dropped (and the feature switched off).
+    s = await saveTranscribeSettings(q, OWNER, 1, { endpointHost: "api.openai.com" }, SECRET_K, NOW_T);
+    assert.deepEqual([s.endpointHost, s.keyConfigured, s.enabled], ["api.openai.com", false, false]);
+    // A provider change also drops it; asking to stay on without a key → KEY_REQUIRED.
+    await saveTranscribeSettings(q, OWNER, 1, { apiKey: KEY, enabled: true }, SECRET_K, NOW_T);
+    await assert.rejects(saveTranscribeSettings(q, OWNER, 1, { provider: "fake", enabled: true }, SECRET_K, NOW_T), /KEY_REQUIRED/);
+    s = await saveTranscribeSettings(q, OWNER, 1, { provider: "fake" }, SECRET_K, NOW_T);
+    assert.deepEqual([s.provider, s.keyConfigured, s.enabled], ["fake", false, false]);
+    // Same destination: an empty key field keeps the stored key (unchanged behaviour).
+    await saveTranscribeSettings(q, OWNER, 1, { provider: "openai", apiKey: KEY }, SECRET_K, NOW_T);
+    assert.equal((await saveTranscribeSettings(q, OWNER, 1, { endpointHost: "api.openai.com", apiKey: "" }, SECRET_K, NOW_T)).keyConfigured, true);
+  } finally { await d.close(); }
+});
+
+test("polyglot refused (real ffmpeg): an ID3-prefixed ffconcat «mp3» never becomes a playlist of other uploads", { skip: !haveFfmpeg && "no ffmpeg (ffmpeg-static, FFMPEG_PATH or /usr/bin)" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-poly-"));
+  const { d, q } = await freshDb();
+  try {
+    const opts: StoreOpts = { mediaRoot: join(dir, "media"), bins, limits: { videoMaxBytes: 50 * 1_048_576, audioMaxBytes: 10 * 1_048_576, minFreeMb: 1 } };
+    const music = join(dir, "m.mp3");
+    assert.equal((await runProcess(bins.ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=500:duration=3", "-c:a", "libmp3lame", music], { timeoutMs: 60_000 })).code, 0);
+    const m = await uploadFile(q, music, "audio", opts, "track");
+    const stored = String((await q(`SELECT storage_path FROM marketing_media_files WHERE asset_id=$1`, [m.id])).rows[0].storage_path);
+    // The polyglot names the stored track relative to uploads/ (where the partial upload lives).
+    const poly = join(dir, "poly.mp3");
+    writeFileSync(poly, Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]), Buffer.from(`ffconcat version 1.0\nfile ${stored.replace("uploads/", "")}\nfile ${stored.replace("uploads/", "")}\n`), Buffer.alloc(80, 0x20)]));
+    assert.equal(detectMediaType(readFileSync(poly))?.ext, "mp3", "it passes the magic-number check");
+    await assert.rejects(uploadFile(q, poly, "audio", opts, "poly"), (e: AssetError) => ["NOT_AUDIO", "PROCESSING_FAILED", "DURATION_UNSUPPORTED"].includes(e.code));
+    assert.equal(Number((await q(`SELECT count(*) n FROM marketing_assets WHERE kind='audio'`, [])).rows[0].n), 1, "nothing registered");
+    // Pinned probe of the same bytes: not readable as a playlist.
+    const facts = await probeFile(bins.ffprobe, poly, 30_000, "mp3").catch(() => null);
+    assert.ok(!facts || !(facts.durationSec && facts.durationSec > 5), JSON.stringify(facts));
+    // The transcription audio path is pinned the same way.
+    const tools = ffmpegAudioTools({ bin: bins.ffmpeg });
+    try { await assert.rejects(tools.probe(new Uint8Array(readFileSync(poly))), (e: unknown) => e instanceof AudioError); } finally { await tools.close(); }
+    await assert.rejects(ffmpegAudioTools({ bin: bins.ffmpeg }).probe(new Uint8Array(Buffer.from("ffconcat version 1.0\nfile x.mp3\n"))), (e: unknown) => e instanceof AudioError && e.code === "NOT_MEDIA");
+  } finally { await d.close(); rmSync(dir, { recursive: true, force: true }); }
 });

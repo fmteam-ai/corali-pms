@@ -10,7 +10,7 @@
 //    (ffmpeg-static / ffprobe-static, then FFMPEG_PATH / FFPROBE_PATH, then PATH).
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, statfsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, statfsSync } from "node:fs";
 import { setPriority } from "node:os";
 import { join } from "node:path";
 
@@ -112,6 +112,23 @@ export const SUBTITLE_STYLES = ["classic", "bold", "boxed"];
 export const SUBTITLE_MODES = ["off", "burn", "srt", "both"];
 export const LOGO_POSITIONS = ["top-left", "top-right", "bottom-left", "bottom-right"];
 export const RECIPE_LIMITS = Object.freeze({ clips: 10, overlays: 12, segments: 400, textMax: 160, segmentTextMax: 200, endCardMax: 120, maxSourceSec: 3600 });
+
+/**
+ * Automatic subtitles of a long video can exceed the recipe's cue limit: neighbouring cues are joined (k at a time,
+ * the fewest needed) so the list fits and can be saved; joined text over the cue limit is cut with «…».
+ */
+export function capSegments(segs, max = RECIPE_LIMITS.segments, textMax = RECIPE_LIMITS.segmentTextMax) {
+  const list = Array.isArray(segs) ? segs : [];
+  if (list.length <= max) return list.map((g) => ({ ...g, text: clipText(g.text, textMax) }));
+  const k = Math.ceil(list.length / max);
+  const out = [];
+  for (let i = 0; i < list.length; i += k) {
+    const group = list.slice(i, i + k);
+    out.push({ start: group[0].start, end: group[group.length - 1].end, text: clipText(group.map((g) => String(g.text ?? "").trim()).filter(Boolean).join(" "), textMax) });
+  }
+  return out;
+}
+function clipText(t, max) { const s = String(t ?? ""); return s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`; }
 
 /** Greek messages for recipe errors. */
 export const RECIPE_ERROR_TEXT = Object.freeze({
@@ -277,7 +294,24 @@ export function recipeHash(recipe, sources) {
 
 // ───────────────────────────── probing ─────────────────────────────
 
-export const probeArgs = (file) => ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file];
+/**
+ * Input hardening for EVERY file ffmpeg / ffprobe opens: local files only (no http / concat / subfile protocols), only
+ * the media demuxers we accept (no ffconcat / hls / image2 sequences hiding behind an ID3 or ftyp prefix), and the
+ * demuxer pinned to the type the magic number showed when known. A polyglot file therefore cannot pull in other files.
+ */
+export const MEDIA_FORMAT_WHITELIST = "mov,mp4,m4a,matroska,webm,mp3,wav,ogg";
+const DEMUXER = { mp4: "mov", mov: "mov", m4a: "mov", webm: "matroska", mp3: "mp3", wav: "wav", ogg: "ogg" };
+export const demuxerOf = (ext) => DEMUXER[String(ext ?? "").toLowerCase()] ?? null;
+/** The extension of a stored file (".mp4" → "mp4"); unknown → null (whitelist still applies). */
+export const extOfPath = (p) => { const m = String(p).match(/\.([A-Za-z0-9]{2,4})$/); return m && DEMUXER[m[1].toLowerCase()] ? m[1].toLowerCase() : null; };
+export function mediaInputArgs(ext) {
+  const dem = demuxerOf(ext);
+  return ["-protocol_whitelist", "file", "-format_whitelist", MEDIA_FORMAT_WHITELIST, ...(dem ? ["-f", dem] : [])];
+}
+/** Logo / still images: local file, image demuxers only. */
+export const IMAGE_INPUT_ARGS = Object.freeze(["-protocol_whitelist", "file", "-format_whitelist", "image2,png_pipe,jpeg_pipe,webp_pipe"]);
+
+export const probeArgs = (file, ext = extOfPath(file)) => ["-v", "error", ...mediaInputArgs(ext), "-print_format", "json", "-show_format", "-show_streams", file];
 
 const LOCATION_TAG = /location|iso6709|©xyz|xyz|gps/i;
 
@@ -333,12 +367,12 @@ const MUXER = { mp4: "mp4", mov: "mov", webm: "webm", mp3: "mp3", m4a: "ipod", w
 export function stripArgs(input, output, ext, kind) {
   const maps = kind === "audio" ? ["-map", "0:a:0"] : ["-map", "0:v:0", "-map", "0:a:0?"];
   const fast = ext === "mp4" || ext === "mov" || ext === "m4a" ? ["-movflags", "+faststart"] : [];
-  return ["-hide_banner", "-nostdin", "-v", "error", "-i", input, ...maps, "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...fast, "-f", MUXER[ext] ?? "mp4", "-y", output];
+  return ["-hide_banner", "-nostdin", "-v", "error", ...mediaInputArgs(ext), "-i", input, ...maps, "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...fast, "-f", MUXER[ext] ?? "mp4", "-y", output];
 }
 
 /** One JPEG poster frame at `atSec` (scaled to ≤ 640px wide). */
-export function posterArgs(input, output, atSec) {
-  return ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, round3(atSec))), "-i", input, "-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-map_metadata", "-1", "-y", output];
+export function posterArgs(input, output, atSec, ext = extOfPath(input)) {
+  return ["-hide_banner", "-nostdin", "-v", "error", "-ss", String(Math.max(0, round3(atSec))), ...mediaInputArgs(ext), "-i", input, "-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-map_metadata", "-1", "-y", output];
 }
 
 // ───────────────────────────── render (args) ─────────────────────────────
@@ -368,7 +402,9 @@ export function textStyles(brand, h) {
 const Y = { top: "h*0.08", center: "(h-text_h)/2", bottom: "h*0.80-text_h" };
 
 function drawtext(fontFile, textFile, st, yExpr, enable) {
-  const parts = [`fontfile=${filterPath(fontFile)}`, `textfile=${filterPath(textFile)}`, `fontsize=${st.size}`, `fontcolor=${st.color}`, "x=(w-text_w)/2", `y=${yExpr}`, "line_spacing=8", "fix_bounds=1"];
+  const parts = [`fontfile=${filterPath(fontFile)}`, `textfile=${filterPath(textFile)}`, `fontsize=${st.size}`, `fontcolor=${st.color}`, "x=(w-text_w)/2", `y=${yExpr}`, "line_spacing=8", "fix_bounds=1",
+    // The text is shown literally: no %{…} expansion (20 %, %{localtime}, backslashes stay as typed).
+    "expansion=none"];
   if (st.box) parts.push("box=1", `boxcolor=${st.box}@${st.boxAlpha}`, `boxborderw=${st.border}`);
   if (st.outline) parts.push(`borderw=${st.outline}`, "bordercolor=black@0.9");
   if (enable) parts.push(`enable='between(t,${enable[0]},${enable[1]})'`);
@@ -390,13 +426,13 @@ export function buildRenderArgs(recipe, inputs) {
   const f = [];
   let idx = 0;
   const clipIdx = recipe.clips.map((c, i) => {
-    args.push("-ss", String(c.in), "-t", String(round3(c.out - c.in)), "-i", inputs.clips[i].path);
+    args.push("-ss", String(c.in), "-t", String(round3(c.out - c.in)), ...mediaInputArgs(inputs.clips[i].ext ?? extOfPath(inputs.clips[i].path)), "-i", inputs.clips[i].path);
     return idx++;
   });
   const total = recipeDuration(recipe), main = mainDuration(recipe);
   let musicIdx = -1, logoIdx = -1;
-  if (recipe.music && inputs.music) { args.push("-stream_loop", "-1", "-ss", String(recipe.music.startOffset), "-i", inputs.music.path); musicIdx = idx++; }
-  if (recipe.logo && inputs.logo) { args.push("-i", inputs.logo.path); logoIdx = idx++; }
+  if (recipe.music && inputs.music) { args.push("-stream_loop", "-1", "-ss", String(recipe.music.startOffset), ...mediaInputArgs(inputs.music.ext ?? extOfPath(inputs.music.path)), "-i", inputs.music.path); musicIdx = idx++; }
+  if (recipe.logo && inputs.logo) { args.push(...IMAGE_INPUT_ARGS, "-i", inputs.logo.path); logoIdx = idx++; }
   const fx = recipe.focal.x, fy = recipe.focal.y;
   const geom = recipe.fit === "pad"
     ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
@@ -418,7 +454,10 @@ export function buildRenderArgs(recipe, inputs) {
   recipe.overlays.forEach((o, i) => draws.push(drawtext(inputs.fontFile, inputs.texts.overlays[i], st[o.style], Y[o.position], [o.start, o.end])));
   if (recipe.subtitles.mode === "burn" || recipe.subtitles.mode === "both") {
     const s = st[`sub_${recipe.subtitles.style}`];
-    recipe.subtitles.segments.forEach((g, i) => draws.push(drawtext(inputs.fontFile, inputs.texts.subtitles[i], s, "h*0.86-text_h", [g.start, g.end])));
+    // The cues actually drawn (after wrapping / splitting) — one text file per cue, same index.
+    const cues = inputs.subtitleCues ?? recipe.subtitles.segments;
+    if (inputs.texts.subtitles.length !== cues.length) throw Error("SUBTITLE_FILES_MISMATCH");
+    cues.forEach((g, i) => draws.push(drawtext(inputs.fontFile, inputs.texts.subtitles[i], s, "h*0.86-text_h", [g.start, g.end])));
   }
   if (draws.length) { f.push(`[vs]${draws.join(",")}[vt]`); vlabel = "vt"; }
   let alabel = "as";
@@ -453,7 +492,7 @@ export function buildRenderArgs(recipe, inputs) {
   args.push("-filter_complex", f.join(";"), "-map", `[${vlabel}]`, "-map", "[aout]");
   args.push("-c:v", "libx264", "-preset", inputs.preview ? "veryfast" : "medium", "-crf", inputs.preview ? "30" : "20", "-maxrate", inputs.preview ? "1500k" : "10M", "-bufsize", inputs.preview ? "3000k" : "20M",
     "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p", "-r", "30", "-g", "60",
-    "-c:a", "aac", "-b:a", inputs.preview ? "96k" : "160k", "-ar", "48000", "-ac", "2",
+    "-c:a", "aac", "-b:a", inputs.preview ? "96k" : "128k", "-ar", "48000", "-ac", "2",
     "-threads", String(inputs.threads ?? 2), "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-t", String(total), "-f", "mp4", "-y", inputs.output);
   void main;
   return { args, durationSec: total, width: W, height: H };
@@ -475,18 +514,39 @@ const srtTime = (s) => {
 /** Minimal SRT writer (fallback when the transcription module is not installed). */
 export const basicSrt = (segs) => (segs ?? []).map((g, i) => `${i + 1}\n${srtTime(g.start)} --> ${srtTime(g.end)}\n${String(g.text ?? "").trim()}\n`).join("\n");
 /** Minimal line wrapper (fallback): breaks text into at most `maxLines` lines of about `maxChars`. */
+/**
+ * Subtitle layout for the worker (mirror of transcribe-core wrapSegments — the cron cannot import lib/): each cue is
+ * word-wrapped to `maxChars` per line; a cue needing more than `maxLines` lines is SPLIT into consecutive cues, its
+ * time shared in proportion to the characters of each part. No text is ever dropped.
+ */
 export function basicWrap(segs, { maxChars = 32, maxLines = 2 } = {}) {
-  return (segs ?? []).map((g) => {
-    const words = String(g.text ?? "").replace(/\s+/g, " ").trim().split(" ");
+  const max = Math.max(1, Math.trunc(maxChars) || 1), ml = Math.max(1, Math.trunc(maxLines) || 1);
+  const chars = (t) => [...String(t)];
+  const out = [];
+  for (const g of segs ?? []) {
     const lines = [];
-    for (const w of words) {
-      if (lines.length && (lines[lines.length - 1] + " " + w).length <= maxChars) lines[lines.length - 1] += ` ${w}`;
-      else lines.push(w);
+    let cur = [];
+    const curLen = () => (cur.length ? chars(cur.join(" ")).length : 0);
+    for (const w0 of String(g.text ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean)) {
+      let w = chars(w0);
+      while (w.length > max) { if (cur.length) { lines.push(cur.join(" ")); cur = []; } lines.push(w.slice(0, max).join("")); w = w.slice(max); }
+      if (!w.length) continue;
+      if (cur.length && curLen() + 1 + w.length > max) { lines.push(cur.join(" ")); cur = []; }
+      cur.push(w.join(""));
     }
-    const kept = lines.slice(0, maxLines);
-    if (lines.length > maxLines) kept[maxLines - 1] = `${lines.slice(maxLines - 1).join(" ")}`.slice(0, maxChars * 2);
-    return { ...g, text: kept.join("\n") };
-  });
+    if (cur.length) lines.push(cur.join(" "));
+    if (!lines.length) continue;
+    const groups = [];
+    for (let i = 0; i < lines.length; i += ml) groups.push(lines.slice(i, i + ml));
+    const weights = groups.map((x) => Math.max(1, chars(x.join("")).length)), total = weights.reduce((a, b) => a + b, 0);
+    let t = Number(g.start);
+    groups.forEach((x, i) => {
+      const e = i === groups.length - 1 ? Number(g.end) : t + ((Number(g.end) - Number(g.start)) * weights[i]) / total;
+      out.push({ start: round3(t), end: round3(e), text: x.join("\n") });
+      t = e;
+    });
+  }
+  return out.filter((x) => x.end > x.start);
 }
 
 // ───────────────────────────── binaries & process ─────────────────────────────
@@ -496,7 +556,12 @@ export function basicWrap(segs, { maxChars = 32, maxLines = 2 } = {}) {
  * only), else FFMPEG_PATH / FFPROBE_PATH, else the names on PATH. `staticPaths` is injected (tests) or resolved by
  * resolveStaticPaths(). Only absolute paths of existing files are taken from packages / env.
  */
-export function chooseBinaries(env = {}, staticPaths = {}, exists = existsSync) {
+/** An existing file this process may execute (a 644 copy → false, so the next candidate is used instead of EACCES). */
+export function isExecutable(p) {
+  try { accessSync(p, fsConstants.X_OK); return existsSync(p); } catch { return false; }
+}
+
+export function chooseBinaries(env = {}, staticPaths = {}, exists = isExecutable) {
   const pick = (stat, envPath, name) => (stat && exists(stat) ? stat : envPath && envPath.startsWith("/") && exists(envPath) ? envPath : name);
   return { ffmpeg: pick(staticPaths.ffmpeg, env.FFMPEG_PATH, "ffmpeg"), ffprobe: pick(staticPaths.ffprobe, env.FFPROBE_PATH, "ffprobe") };
 }
@@ -505,7 +570,7 @@ export function chooseBinaries(env = {}, staticPaths = {}, exists = existsSync) 
  * Paths of the npm static binaries when installed under `root`/node_modules (null otherwise). Resolved from the file
  * system, not by importing the packages, so the Next server bundle and the packaged cron tree find the same files.
  */
-export function resolveStaticPaths(root = process.cwd(), platform = process.platform, arch = process.arch, exists = existsSync) {
+export function resolveStaticPaths(root = process.cwd(), platform = process.platform, arch = process.arch, exists = isExecutable) {
   const exe = platform === "win32" ? ".exe" : "";
   const ffmpeg = join(root, "node_modules", "ffmpeg-static", "ffmpeg" + exe);
   const ffprobe = join(root, "node_modules", "ffprobe-static", "bin", platform, arch, "ffprobe" + exe);
@@ -545,8 +610,8 @@ export function runProcess(bin, args, { timeoutMs = 600_000, onStdout = null, cw
 }
 
 /** ffprobe a file → facts (throws PROBE_FAILED). */
-export async function probeFile(ffprobe, file, timeoutMs = 60_000) {
-  const r = await runProcess(ffprobe, probeArgs(file), { timeoutMs });
+export async function probeFile(ffprobe, file, timeoutMs = 60_000, ext = extOfPath(file)) {
+  const r = await runProcess(ffprobe, probeArgs(file, ext), { timeoutMs });
   if (r.code !== 0) throw Error(`PROBE_FAILED: ${r.stderr.slice(0, 200)}`);
   return parseProbe(r.stdout);
 }
@@ -571,5 +636,34 @@ export function mediaPath(dir, rel) {
 }
 export function mediaLimits(env = process.env) {
   const n = (v, d) => (Number(v) > 0 ? Number(v) : d);
-  return { videoMaxBytes: n(env.VIDEO_MAX_MB, DEFAULT_VIDEO_MAX_MB) * 1_048_576, audioMaxBytes: n(env.AUDIO_MAX_MB, DEFAULT_AUDIO_MAX_MB) * 1_048_576, minFreeMb: n(env.VIDEO_MIN_FREE_MB, DEFAULT_MIN_FREE_MB) };
+  return {
+    videoMaxBytes: n(env.VIDEO_MAX_MB, DEFAULT_VIDEO_MAX_MB) * 1_048_576, audioMaxBytes: n(env.AUDIO_MAX_MB, DEFAULT_AUDIO_MAX_MB) * 1_048_576, minFreeMb: n(env.VIDEO_MIN_FREE_MB, DEFAULT_MIN_FREE_MB),
+    // Per-hotel stored media (uploads + renders + open uploads) and open upload sessions per person / per hotel.
+    storageMaxBytes: n(env.MARKETING_MEDIA_MAX_GB, DEFAULT_STORAGE_MAX_GB) * 1_073_741_824, openPerUser: n(env.VIDEO_OPEN_UPLOADS_PER_USER, 3), openPerOwner: n(env.VIDEO_OPEN_UPLOADS_PER_HOTEL, 10),
+    videoMaxSec: n(env.VIDEO_MAX_SOURCE_SEC, DEFAULT_VIDEO_MAX_SOURCE_SEC), audioMaxSec: n(env.AUDIO_MAX_SOURCE_SEC, DEFAULT_AUDIO_MAX_SOURCE_SEC),
+  };
+}
+export const DEFAULT_STORAGE_MAX_GB = 20;
+export const DEFAULT_VIDEO_MAX_SOURCE_SEC = 900;
+export const DEFAULT_AUDIO_MAX_SOURCE_SEC = 600;
+
+/**
+ * Render-cost guard on an uploaded source (ffprobe facts): only codecs ffmpeg decodes cheaply and safely, a bounded
+ * picture (≤ 4096 px each side, ≤ 120 fps) and a bounded duration. null = accepted, else the AssetError code.
+ */
+export const SOURCE_VIDEO_CODECS = Object.freeze(["h264", "hevc", "vp8", "vp9", "av1"]);
+export const SOURCE_AUDIO_CODECS = Object.freeze(["aac", "mp3", "opus", "vorbis", "flac", "alac", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_u8"]);
+export const MAX_SOURCE_DIM = 4096;
+export const MAX_SOURCE_FPS = 120;
+export function sourceProblem(facts, kind, { videoMaxSec = DEFAULT_VIDEO_MAX_SOURCE_SEC, audioMaxSec = DEFAULT_AUDIO_MAX_SOURCE_SEC } = {}) {
+  const f = facts ?? {};
+  if (kind === "video") {
+    if (!f.hasVideo || !f.width || !f.height) return "NOT_A_VIDEO";
+    if (!SOURCE_VIDEO_CODECS.includes(String(f.videoCodec))) return "CODEC_UNSUPPORTED";
+    if (f.width > MAX_SOURCE_DIM || f.height > MAX_SOURCE_DIM || (f.fps !== null && f.fps !== undefined && f.fps > MAX_SOURCE_FPS)) return "RESOLUTION_TOO_LARGE";
+  } else if (!f.hasAudio || (f.hasVideo && f.videoCodec !== "mjpeg" && f.videoCodec !== "png")) return "NOT_AUDIO";
+  if (f.hasAudio && f.audioCodec && !SOURCE_AUDIO_CODECS.includes(String(f.audioCodec))) return "CODEC_UNSUPPORTED";
+  const max = kind === "video" ? videoMaxSec : audioMaxSec;
+  if (!f.durationSec || f.durationSec > max) return "DURATION_UNSUPPORTED";
+  return null;
 }

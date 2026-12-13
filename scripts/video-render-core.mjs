@@ -18,7 +18,10 @@ import { basicWrap, buildRenderArgs, hasRoom, mediaPath, parseProgress, posterAr
 
 export const VIDEO_LEASE_MS = 15 * 60_000;
 export const VIDEO_MAX_ATTEMPTS = 3;
-export const DEFAULT_RENDER_DAILY_MAX = 40;
+export const DEFAULT_RENDER_DAILY_MAX = 40; // final renders per day (VIDEO_RENDER_DAILY_MAX)
+export const DEFAULT_PREVIEW_DAILY_MAX = 80; // preview renders per day, whole hotel (VIDEO_PREVIEW_DAILY_MAX)
+export const DEFAULT_PREVIEW_USER_DAILY_MAX = 30; // preview requests per staff member per day
+export const PREVIEW_KEEP_MS = 7 * 86_400_000;
 
 const parse = (s, d) => { try { return JSON.parse(String(s ?? "")) ?? d; } catch { return d; } };
 
@@ -45,30 +48,44 @@ export async function enqueueRender(pool, { owner, recipeId, recipeHash, recipe,
   return (await pool.query(`SELECT * FROM video_render_jobs WHERE owner_id=$1 AND recipe_hash=$2 AND kind=$3`, [owner, recipeHash, kind])).rows[0];
 }
 
-/** Renders done today (UTC day) — the daily budget. */
-export async function rendersToday(pool, owner, now = Date.now()) {
+/** Renders started today (UTC day), of one kind or all — the daily budgets. */
+export async function rendersToday(pool, owner, now = Date.now(), kind = null) {
   const day = now - (now % 86_400_000);
-  return Number((await pool.query(`SELECT count(*)::int AS n FROM video_render_jobs WHERE owner_id=$1 AND started_at>=$2`, [owner, day])).rows[0]?.n ?? 0);
+  return Number((await pool.query(`SELECT count(*)::int AS n FROM video_render_jobs WHERE owner_id=$1 AND started_at>=$2 AND ($3::text IS NULL OR kind=$3)`, [owner, day, kind])).rows[0]?.n ?? 0);
+}
+
+/** Kinds that may still start today: finals and previews have SEPARATE budgets (previews can never eat the finals'). */
+export async function renderKindsAllowed(pool, owner, { now = Date.now(), dailyMax = DEFAULT_RENDER_DAILY_MAX, previewDailyMax = DEFAULT_PREVIEW_DAILY_MAX } = {}) {
+  const kinds = [];
+  if ((await rendersToday(pool, owner, now, "preview")) < previewDailyMax) kinds.push("preview");
+  if ((await rendersToday(pool, owner, now, "final")) < dailyMax) kinds.push("final");
+  return kinds;
 }
 
 /** Why no render may start now (null = it may). */
-export async function renderBlocked(pool, owner, { now = Date.now(), dailyMax = DEFAULT_RENDER_DAILY_MAX } = {}) {
+export async function renderBlocked(pool, owner, { now = Date.now(), dailyMax = DEFAULT_RENDER_DAILY_MAX, previewDailyMax = DEFAULT_PREVIEW_DAILY_MAX } = {}) {
   const k = (await pool.query(`SELECT 1 FROM marketing_kill_switches WHERE owner_id=$1 AND active AND scope='channel' AND scope_key='all'`, [owner])).rows.length;
   if (k) return "KILL_SWITCH";
-  if ((await rendersToday(pool, owner, now)) >= dailyMax) return "DAILY_BUDGET";
+  if (!(await renderKindsAllowed(pool, owner, { now, dailyMax, previewDailyMax })).length) return "DAILY_BUDGET";
   return null;
 }
 
+/** Preview requests of one staff member today (the per-user limit, checked when a preview is requested). */
+export async function previewsRequestedToday(pool, owner, userId, now = Date.now()) {
+  const day = now - (now % 86_400_000);
+  return Number((await pool.query(`SELECT count(*)::int AS n FROM video_render_jobs WHERE owner_id=$1 AND kind='preview' AND requested_by=$2 AND updated_at>=$3`, [owner, userId, day])).rows[0]?.n ?? 0);
+}
+
 /** Atomic claim of ONE job (previews first): queued, or running with an expired lease, attempts left. */
-export async function claimRenderJob(pool, { owner, workerId, now = Date.now(), leaseMs = VIDEO_LEASE_MS }) {
+export async function claimRenderJob(pool, { owner, workerId, now = Date.now(), leaseMs = VIDEO_LEASE_MS, kinds = ["preview", "final"] }) {
   // A crashed run's job whose attempts are used up is failed (never rendered a 4th time).
   await pool.query(`UPDATE video_render_jobs SET status='failed',error='Η επεξεργασία διακόπηκε επανειλημμένα.',lease_owner=NULL,lease_until=NULL,updated_at=$2
     WHERE owner_id=$1 AND status='running' AND lease_until<$2 AND attempts>=${VIDEO_MAX_ATTEMPTS}`, [owner, now]);
   const r = await pool.query(
     `UPDATE video_render_jobs SET status='running',lease_owner=$3,lease_until=$4,attempts=attempts+1,started_at=COALESCE(started_at,$2),progress=0,updated_at=$2
-     WHERE id IN (SELECT id FROM video_render_jobs WHERE owner_id=$1 AND attempts<${VIDEO_MAX_ATTEMPTS} AND (status='queued' OR (status='running' AND lease_until<$2))
+     WHERE id IN (SELECT id FROM video_render_jobs WHERE owner_id=$1 AND kind=ANY($5::text[]) AND attempts<${VIDEO_MAX_ATTEMPTS} AND (status='queued' OR (status='running' AND lease_until<$2))
        ORDER BY CASE kind WHEN 'preview' THEN 0 ELSE 1 END, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`,
-    [owner, now, workerId, now + leaseMs]);
+    [owner, now, workerId, now + leaseMs, kinds]);
   return r.rows[0] ?? null;
 }
 
@@ -156,11 +173,11 @@ export async function completeFinal(pool, tx, { owner, job, workerId, file, now 
  * store it (preview → job file; final → S2 asset) and clean the temp folder. Returns what happened (for the cron log).
  * `wrap` = wrapSegments of the transcription module when available (fallback: basicWrap).
  */
-export async function processNextJob({ pool, tx, owner, bins, mediaRoot, fontFile, brand = null, workerId = randomUUID(), now = () => Date.now(), dailyMax = DEFAULT_RENDER_DAILY_MAX, minFreeMb = 1024, timeoutMs = 30 * 60_000, wrap = basicWrap }) {
-  const blocked = await renderBlocked(pool, owner, { now: now(), dailyMax });
+export async function processNextJob({ pool, tx, owner, bins, mediaRoot, fontFile, brand = null, workerId = randomUUID(), now = () => Date.now(), dailyMax = DEFAULT_RENDER_DAILY_MAX, previewDailyMax = DEFAULT_PREVIEW_DAILY_MAX, minFreeMb = 1024, timeoutMs = 30 * 60_000, wrap = basicWrap }) {
+  const blocked = await renderBlocked(pool, owner, { now: now(), dailyMax, previewDailyMax });
   if (blocked) return { status: "skipped", reason: blocked };
   if (!hasRoom(mediaRoot, 0, minFreeMb) || !hasRoom(tmpdir(), 0, minFreeMb)) return { status: "skipped", reason: "DISK_SPACE" };
-  const job = await claimRenderJob(pool, { owner, workerId, now: now() });
+  const job = await claimRenderJob(pool, { owner, workerId, now: now(), kinds: await renderKindsAllowed(pool, owner, { now: now(), dailyMax, previewDailyMax }) });
   if (!job) return { status: "idle" };
   const id = Number(job.id);
   const fail = async (error, retry) => ({ status: await failRenderJob(pool, { owner, id, workerId, error, retry, now: now() }) ?? "lease_lost", id, error });
@@ -188,7 +205,7 @@ export async function processNextJob({ pool, tx, owner, bins, mediaRoot, fontFil
     const segs = recipe.subtitles.mode === "burn" || recipe.subtitles.mode === "both" ? wrap(recipe.subtitles.segments, { maxChars: recipe.aspect === "16:9" ? 48 : 30, maxLines: 2 }) : [];
     const texts = { overlays: recipe.overlays.map((o, i) => text(`o${i}.txt`, o.text)), subtitles: segs.map((g, i) => text(`s${i}.txt`, g.text)), endCard: recipe.endCard ? text("end.txt", recipe.endCard.text) : null };
     const out = join(work, "out.mp4");
-    const b = buildRenderArgs(recipe, { clips, music, logo, texts, fontFile, brand, output: out, preview, threads: 2 });
+    const b = buildRenderArgs(recipe, { clips, music, logo, texts, subtitleCues: segs, fontFile, brand, output: out, preview, threads: 2 });
     let last = 0;
     const r = await runProcess(bins.ffmpeg, b.args, { timeoutMs, onStdout: (chunk) => {
       const f = parseProgress(chunk, b.durationSec);
@@ -240,4 +257,34 @@ export async function cleanupExpiredUploads(pool, owner, mediaRoot, now = Date.n
     for (const f of readdirSync(dir)) if (/^(part|clean|poster)-/.test(f) && !open.has(`uploads/${f}`) && statSync(join(dir, f)).mtimeMs < now - 86_400_000) rmSync(join(dir, f), { force: true });
   } catch { /* no folder yet */ }
   return rows.length;
+}
+
+/**
+ * Disk housekeeping (worker): preview files older than PREVIEW_KEEP_MS are deleted (the job keeps its row, without a
+ * file); a final render SUPERSEDED by a newer final of the same recipe, older than PREVIEW_KEEP_MS and referenced by no
+ * Content Studio item and no social post, is withdrawn (system, «αντικαταστάθηκε») and its file deleted.
+ */
+export async function cleanupOldRenders(pool, owner, mediaRoot, now = Date.now()) {
+  const cut = now - PREVIEW_KEEP_MS;
+  let previews = 0, finals = 0;
+  for (const r of (await pool.query(`SELECT id,output_path FROM video_render_jobs WHERE owner_id=$1 AND kind='preview' AND status='done' AND output_path IS NOT NULL AND COALESCE(finished_at,updated_at)<$2`, [owner, cut])).rows) {
+    try { rmSync(mediaPath(mediaRoot, String(r.output_path)), { force: true }); } catch { /* unsafe path: leave */ }
+    await pool.query(`UPDATE video_render_jobs SET output_path=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2`, [owner, Number(r.id), now]);
+    previews += 1;
+  }
+  const old = (await pool.query(`SELECT j.output_asset_id AS asset_id,m.storage_path,a.version FROM video_render_jobs j
+      JOIN marketing_assets a ON a.owner_id=j.owner_id AND a.id=j.output_asset_id JOIN marketing_media_files m ON m.owner_id=a.owner_id AND m.asset_id=a.id
+     WHERE j.owner_id=$1 AND j.kind='final' AND j.status='done' AND a.status<>'WITHDRAWN' AND a.created_at<$2
+       AND EXISTS (SELECT 1 FROM video_render_jobs n WHERE n.owner_id=j.owner_id AND n.recipe_id=j.recipe_id AND n.kind='final' AND n.status='done' AND n.id>j.id)
+       AND NOT EXISTS (SELECT 1 FROM content_items c WHERE c.owner_id=j.owner_id AND c.asset_id=j.output_asset_id)
+       AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.owner_id=j.owner_id AND p.asset_id=j.output_asset_id)`, [owner, cut])).rows;
+  for (const r of old) {
+    const id = Number(r.asset_id), version = Number(r.version) + 1;
+    const u = await pool.query(`UPDATE marketing_assets SET status='WITHDRAWN',withdrawn_at=$3,withdrawn_reason='Αντικαταστάθηκε από νεότερη επεξεργασία· το αρχείο διαγράφηκε.',version=$4,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status<>'WITHDRAWN' RETURNING id`, [owner, id, now, version]);
+    if (!u.rows.length) continue;
+    await pool.query(`INSERT INTO asset_versions(owner_id,asset_id,version,change,status,actor_kind,actor_id,snapshot_json,created_at) VALUES($1,$2,$3,'withdrawn','WITHDRAWN','system',NULL,$4,$5) ON CONFLICT DO NOTHING`, [owner, id, version, JSON.stringify({ reason: "superseded_render" }), now]);
+    try { rmSync(mediaPath(mediaRoot, String(r.storage_path)), { force: true }); } catch { /* unsafe path: leave */ }
+    finals += 1;
+  }
+  return { previews, finals };
 }
