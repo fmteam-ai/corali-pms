@@ -3649,7 +3649,7 @@ CREATE TABLE IF NOT EXISTS marketing_assets (
  id BIGSERIAL PRIMARY KEY,
  owner_id TEXT NOT NULL,
  title TEXT NOT NULL DEFAULT '',
- kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image','video')),
+ kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image','video','audio')),
  origin TEXT NOT NULL CHECK (origin IN ('room_photo','upload')),
  origin_ref TEXT NOT NULL,
  mime TEXT NOT NULL DEFAULT '',
@@ -4182,3 +4182,88 @@ CREATE TABLE IF NOT EXISTS marketing_weekly_reports (
  created_at BIGINT NOT NULL,
  UNIQUE (owner_id, week_start)
 );
+-- Social Manager · Video & Reels (server-side editor). New tables only; marketing_assets gains kind 'audio' in its
+-- CREATE TABLE (new databases; older ones: docs/social-manager/VIDEO-REELS-EL.md). Video / audio bytes live on disk
+-- (MARKETING_MEDIA_DIR, outside the application folder); marketing_media_files holds the relative path, the ffprobe
+-- facts, the poster and — for music — the licence URL / attribution. marketing_asset_sources lists the sources of a
+-- rendered video: the render is usable only while every source is (withdraw / expiry of a source stops the render).
+-- video_recipes = the edit recipe (versioned, hashed); video_render_jobs = the render queue (idempotent per recipe hash
+-- and kind, lease, progress); video_upload_sessions = chunked uploads from phones. PostgreSQL 10 compatible.
+CREATE TABLE IF NOT EXISTS marketing_media_files (
+ asset_id BIGINT PRIMARY KEY REFERENCES marketing_assets(id) ON DELETE CASCADE,
+ owner_id TEXT NOT NULL,
+ storage_path TEXT NOT NULL,
+ poster_base64 TEXT,
+ probe_json TEXT NOT NULL DEFAULT '{}',
+ duration_ms BIGINT,
+ width BIGINT,
+ height BIGINT,
+ licence_url TEXT NOT NULL DEFAULT '',
+ attribution_required BOOLEAN NOT NULL DEFAULT false,
+ attribution_text TEXT NOT NULL DEFAULT '',
+ render_job_id BIGINT,
+ recipe_hash TEXT,
+ created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS marketing_asset_sources (
+ owner_id TEXT NOT NULL,
+ asset_id BIGINT NOT NULL REFERENCES marketing_assets(id) ON DELETE CASCADE,
+ source_asset_id BIGINT NOT NULL,
+ PRIMARY KEY (asset_id, source_asset_id)
+);
+CREATE TABLE IF NOT EXISTS video_upload_sessions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ token TEXT NOT NULL UNIQUE,
+ kind TEXT NOT NULL CHECK (kind IN ('video','audio')),
+ title TEXT NOT NULL DEFAULT '',
+ expected_bytes BIGINT NOT NULL,
+ received_bytes BIGINT NOT NULL DEFAULT 0,
+ temp_name TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','failed')),
+ asset_id BIGINT,
+ error TEXT,
+ created_by BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL,
+ expires_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS video_recipes (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ title TEXT NOT NULL DEFAULT '',
+ content_item_id BIGINT,
+ recipe_json TEXT NOT NULL,
+ recipe_hash TEXT NOT NULL,
+ version BIGINT NOT NULL DEFAULT 1,
+ created_by BIGINT NOT NULL,
+ updated_by BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_video_recipes_owner ON video_recipes(owner_id,updated_at);
+CREATE TABLE IF NOT EXISTS video_render_jobs (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ recipe_id BIGINT NOT NULL,
+ recipe_hash TEXT NOT NULL,
+ recipe_json TEXT NOT NULL,
+ sources_json TEXT NOT NULL DEFAULT '[]',
+ kind TEXT NOT NULL CHECK (kind IN ('preview','final')),
+ status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','cancelled')),
+ progress INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ lease_owner TEXT,
+ lease_until BIGINT,
+ output_path TEXT,
+ output_asset_id BIGINT,
+ duration_ms BIGINT,
+ error TEXT,
+ requested_by BIGINT NOT NULL,
+ created_at BIGINT NOT NULL,
+ started_at BIGINT,
+ finished_at BIGINT,
+ updated_at BIGINT NOT NULL,
+ UNIQUE (owner_id, recipe_hash, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_video_render_jobs_status ON video_render_jobs(owner_id,status);

@@ -3,6 +3,7 @@ packages:
 
 allowBuilds:
   unrs-resolver: true
+  ffmpeg-static: true
 
 # GHSA-vfj7-8cjw-p6xm (braces <=3.0.3, no patched release yet) reaches only the ESLint config
 # (devDependency: eslint-config-next → @next/eslint-plugin-next → fast-glob → micromatch → braces). It is not
@@ -30,7 +31,7 @@ minimumReleaseAgeExclude:
 # GHSA-68fv-2mgg-jv7q: source-map-js <1.2.2 (via next → postcss).
 overrides:
   source-map-js: ">=1.2.2"
-# GHSA-mrhx-c7xc-m3w5: zod <4.6.6 can exhaust memory on oversized constrained collections (also via @anthropic-ai/sdk).
+  # GHSA-mrhx-c7xc-m3w5: zod <4.6.6 can exhaust memory on oversized constrained collections (also via @anthropic-ai/sdk).
   zod: ">=4.6.6"
-# GHSA-ghv9-86vm-4v8m: cross-spawn <7.1.0 (Windows only; reaches only ESLint — dev tooling, not the deployed app).
+  # GHSA-ghv9-86vm-4v8m: cross-spawn <7.1.0 (Windows only; reaches only ESLint — dev tooling, not the deployed app).
   cross-spawn: ">=7.1.0 <8"

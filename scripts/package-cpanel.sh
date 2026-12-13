@@ -22,6 +22,7 @@ mkdir -p "$stage/public" && cp -a public/. "$stage/public/"   # (into the folder
 cp -a server "$stage/server"
 cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs scripts/create-admin.sh \
   scripts/reset-admin-2fa.mjs scripts/run-birthday-automation.mjs scripts/run-message-automations.mjs scripts/automation-core.mjs scripts/retention-core.mjs scripts/birthday-core.mjs scripts/run-data-retention.mjs scripts/run-balance-collection.mjs scripts/balance-collection-core.mjs scripts/mydata-core.mjs scripts/run-mydata-queue.mjs scripts/channel-core.mjs scripts/room-ready-core.mjs scripts/run-channel-sync.mjs scripts/ota-modify-core.mjs scripts/room-hold-core.mjs scripts/ai-gateway-core.mjs scripts/stripe-mode-core.mjs scripts/run-social-publisher.mjs scripts/social-publish-core.mjs scripts/run-marketing-cycle.mjs scripts/marketing-cycle-core.mjs scripts/run-sentinel.mjs scripts/sentinel-core.mjs scripts/health-core.mjs scripts/telemetry-core.mjs scripts/arrival-core.mjs scripts/rate-shopper-core.mjs scripts/run-rate-shopper.mjs scripts/tv-power-core.mjs scripts/tv-command-core.mjs scripts/run-tv-power.mjs scripts/tv-plug-worker.mjs scripts/omada-core.mjs scripts/guest-wifi-worker.mjs scripts/security-core.mjs scripts/security-worker.mjs scripts/edge-lock.mjs scripts/device-compat-core.mjs scripts/corali_bridge.py scripts/room-ac-worker.mjs scripts/tuya-core.mjs scripts/room-climate-core.mjs scripts/room-climate-worker.mjs scripts/access-card-core.mjs scripts/access-card-worker.mjs scripts/open-api-core.mjs scripts/api-webhook-worker.mjs scripts/auto-pricing-core.mjs scripts/auto-pricing-worker.mjs scripts/campaign-core.mjs scripts/campaign-worker.mjs scripts/sales-advisor-worker.mjs scripts/journey-worker.mjs scripts/journey-core.mjs scripts/reliability-core.mjs scripts/delivery-policy-core.mjs scripts/turnover-core.mjs scripts/tv-privacy-verdict-core.mjs scripts/tv-privacy-checkin.mjs scripts/tv-privacy-core.mjs scripts/tv-identity-core.mjs scripts/tv-identity.mjs scripts/tv-agent-privacy.mjs scripts/tv-account-registry.mjs scripts/tv-device-auth.mjs scripts/tv2-core.mjs scripts/tv2.mjs scripts/tv2-attestation.mjs scripts/tv2-attestation-roots.mjs scripts/action-center-core.mjs scripts/action-center-load.mjs scripts/action-notify.mjs scripts/test-env-check.mjs scripts/test-credentials-core.mjs scripts/data-availability.mjs scripts/comfort-core.mjs scripts/root-cause-core.mjs scripts/job-control-core.mjs scripts/alert-core.mjs scripts/alert-intel-core.mjs scripts/integration-state-core.mjs scripts/ota-reconcile-core.mjs scripts/stripe-reconcile-core.mjs scripts/restore-rehearsal-core.mjs scripts/run-restore-rehearsal.mjs scripts/run-isolated-restore-rehearsal.mjs scripts/release-evidence-core.mjs scripts/post-install-check.mjs scripts/conflict-targets-core.mjs scripts/reconcile-core.mjs scripts/department-sales-core.mjs scripts/email-brand-core.mjs scripts/db-backup-core.mjs scripts/run-db-backup.mjs scripts/restore-db-backup.mjs scripts/imap-core.mjs scripts/mail-inbox-worker.mjs scripts/whatsapp-inbox-worker.mjs scripts/meta-graph-version.mjs \
+  scripts/video-core.mjs scripts/video-render-core.mjs scripts/run-video-render.mjs \
   scripts/database-config.mjs scripts/backup-postgres.mjs scripts/prepare-runtime-env.mjs \
   scripts/load-runtime-env.mjs scripts/admin-recovery-core.mjs scripts/recover-admin.mjs scripts/has-active-owner.mjs \
   scripts/fix-cpanel-permissions.sh scripts/smoke-runtime.sh scripts/rehearse-upgrade.sh \
@@ -31,6 +32,21 @@ cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs s
 for pkg in nodemailer; do
   [ -f "$stage/node_modules/$pkg/package.json" ] || cp -a "$(readlink -f "node_modules/$pkg")" "$stage/node_modules/$pkg"
 done
+# Video editor (server-side ffmpeg): the static GPL ffmpeg / ffprobe builds for this server's platform only (not the
+# other platforms' copies inside ffprobe-static). Set PACKAGE_SKIP_FFMPEG=1 to rely on a system ffmpeg (FFMPEG_PATH /
+# FFPROBE_PATH or PATH) and keep the package small.
+if [ "${PACKAGE_SKIP_FFMPEG:-0}" != "1" ]; then
+  ffplat="$(node -p 'process.platform')"; ffarch="$(node -p 'process.arch')"
+  if [ -f node_modules/ffmpeg-static/ffmpeg ]; then
+    mkdir -p "$stage/node_modules/ffmpeg-static"
+    cp -a "$(readlink -f node_modules/ffmpeg-static)/package.json" "$(readlink -f node_modules/ffmpeg-static)/ffmpeg" "$(readlink -f node_modules/ffmpeg-static)/LICENSE" "$stage/node_modules/ffmpeg-static/" 2>/dev/null || true
+  fi
+  if [ -f "node_modules/ffprobe-static/bin/$ffplat/$ffarch/ffprobe" ]; then
+    mkdir -p "$stage/node_modules/ffprobe-static/bin/$ffplat/$ffarch"
+    cp -a "$(readlink -f node_modules/ffprobe-static)/package.json" "$stage/node_modules/ffprobe-static/"
+    cp "node_modules/ffprobe-static/bin/$ffplat/$ffarch/ffprobe" "$stage/node_modules/ffprobe-static/bin/$ffplat/$ffarch/ffprobe"
+  fi
+fi
 cp app.js .env.example DEPLOY-CPANEL.md QA-v207.md REQUIREMENTS-STATUS.md ARCHITECTURE-AUDIT.md INSTALL-CPANEL.sh INSTALL-TEST-ENV.sh \
   ROLLBACK-CPANEL.sh package.json "$stage/"
 printf 'v207\n' > "$stage/DEPLOY_VERSION.txt"
@@ -38,6 +54,7 @@ printf 'v207\n' > "$stage/DEPLOY_VERSION.txt"
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
 find "$stage/scripts" -type f -exec chmod 750 {} +
+find "$stage/node_modules/ffmpeg-static" "$stage/node_modules/ffprobe-static/bin" -type f \( -name ffmpeg -o -name ffprobe \) -exec chmod 755 {} + 2>/dev/null || true
 chmod 750 "$stage/INSTALL-CPANEL.sh" "$stage/INSTALL-TEST-ENV.sh" "$stage/ROLLBACK-CPANEL.sh"
 
 # v189: every ON CONFLICT target of the code, planned on the production database by the post-install check.
