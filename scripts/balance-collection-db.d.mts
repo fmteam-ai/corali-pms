@@ -1,0 +1,14 @@
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }> };
+type Booking = { id: number; reference: string; [key: string]: unknown };
+type ProcessingRow = { id: number; booking_id: number; provider_reference: string; amount_cents: number; reference: string };
+export declare function reasonEl(code: string): string;
+export declare function queueGuest(client: Q, owner: string, booking: Booking, event: string, payload: unknown): Promise<number>;
+export declare function revokeOpenLinks(client: Q, owner: string, bookingId: number, exceptId?: number): Promise<string[]>;
+export declare function openPaymentRequest(client: Q, owner: string, booking: Booking, amount: number, reason: string, o: { tokenHash: string; tokenSealed: string; deadline: number; now?: number }): Promise<{ queued: number; expire: string[] } | null>;
+export declare function cancelVerdict(client: Q, owner: string, bookingId: number, now?: number): Promise<"cancel" | "cleared" | "skip">;
+export declare function clearSettledDeadlines(client: Q, owner: string): Promise<number>;
+export declare function recordCardPayment(client: Q, owner: string, bookingId: number, intentId: string, amount: number, o: { description: string; actor: string; now?: number }): Promise<boolean>;
+export declare function recordAutoCharge(client: Q, owner: string, booking: Booking, intentId: string, amount: number, now?: number): Promise<boolean>;
+export declare function recordProcessing(client: Q, owner: string, booking: Booking, intentId: string, amount: number, now?: number): Promise<void>;
+export declare function processingPayments(client: Q, owner: string): Promise<ProcessingRow[]>;
+export declare function recordProcessingFailed(client: Q, owner: string, row: ProcessingRow, reason: string, now?: number): Promise<boolean>;

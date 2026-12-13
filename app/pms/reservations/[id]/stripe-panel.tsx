@@ -31,8 +31,8 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({ ok: false, error: `HTTP_${r.status}` }));
       const code = String(d.error ?? "").split(":")[0];
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED"].includes(code) ? t(`stp.err.${code}` as PmsKey) : t("stp.err.other", { code: d.error ?? r.status }) });
-      if (d.ok) { await load(); router.refresh(); }
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey) : t("stp.err.other", { code: d.error ?? r.status }) });
+      if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
   if (!state || (!state.deadline && (!state.configured || (!state.authorization && !state.savedCard)))) return null;

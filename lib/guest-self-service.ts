@@ -10,6 +10,8 @@ import { evenNights } from "@/lib/folio";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { guestChangePolicy, validNewStay } from "@/lib/guest-changes";
 import { pushNotification } from "@/lib/pms-notifications";
+import { revokeOpenBalanceLinks } from "@/lib/balance-payment";
+import { expireCheckoutSessions } from "@/lib/stripe-expire";
 import { publicAvailability } from "@/lib/public-rate";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
@@ -81,7 +83,7 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
 
 /** Apply a quoted date change; the price must still match what the guest confirmed. Returns a payment link if a balance is due. */
 export async function applyChange(token: string, checkIn: string, checkOut: string, expectedTotalCents: number, lang: BookingLanguage) {
-  return withTransaction(async (c) => {
+  const { expire, ...result } = await withTransaction(async (c) => {
     const b = await bookingForToken(c, token, true);
     if (!b) throw Error("INVALID_TOKEN");
     const quote = await quoteChange(c, b, checkIn, checkOut, lang);
@@ -108,26 +110,29 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const refund = quote.refundDueCents > 0 ? ` · επιστροφή ${euro(quote.refundDueCents)}` : "";
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
+    // every open link (also one with a Stripe page open) was for the old amount
+    const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
     if (Number(after.balance_cents) > 0) {
       const payToken = newOpaqueToken();
-      await c.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`, [owner, b.id]);
       await c.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,$3,'active',$4,$5)`, [owner, b.id, hashToken(payToken), Date.parse(`${checkOut}T00:00:00Z`) + 3 * 86_400_000, now]);
       payUrl = `/pay-balance?token=${payToken}&lang=${lang}`;
     }
-    return { booking: after, quote, payUrl };
+    return { booking: after, quote, payUrl, expire };
   });
+  await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
+  return result;
 }
 
 /** Cancel per the policy: free cancellation flags a refund of what was paid to reception; otherwise nothing is refunded. */
 export async function cancelBooking(token: string) {
-  return withTransaction(async (c) => {
+  const { expire, ...result } = await withTransaction(async (c) => {
     const b = await bookingForToken(c, token, true);
     if (!b) throw Error("INVALID_TOKEN");
     const policy = policyFor(b);
     if (!policy.canCancel) throw Error("NOT_ALLOWED");
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await c.query(`UPDATE bookings SET status='cancelled',cancelled_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [now, owner, b.id]);
-    await c.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`, [owner, b.id]);
+    const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];
     await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_cancel',$3,$4,$5)`, [owner, b.id, JSON.stringify(b), JSON.stringify(after), now]);
     await enqueueAvailability(c, owner, String(b.check_in), String(b.check_out), "guest_cancel");
@@ -135,8 +140,10 @@ export async function cancelBooking(token: string) {
     const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση)` : " · χωρίς επιστροφή";
     const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation)` : " · no refund";
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}`, link: `/pms/reservations/${b.id}` });
-    return { booking: after, refundCents: policy.refundCents };
+    return { booking: after, refundCents: policy.refundCents, expire };
   });
+  await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
+  return result;
 }
 
 /**

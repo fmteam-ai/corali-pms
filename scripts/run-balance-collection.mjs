@@ -11,7 +11,8 @@ import nodemailer from "nodemailer";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, attemptAllowed, balanceChargeForm, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
-import { cancellationRefund, guestMessaging } from "./automation-core.mjs";
+import { cancellationRefund } from "./automation-core.mjs";
+import { cancelVerdict, clearSettledDeadlines, openPaymentRequest, processingPayments, queueGuest as queueGuestIn, reasonEl, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessing, recordProcessingFailed } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -51,38 +52,32 @@ async function sendMail(to, subject, text) {
   } catch (error) { console.error(`Email failed: ${subject}`, error); return false; }
 }
 const hotelAddress = async () => (await smtpSettings())?.from ?? null;
-const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
-const reasonEl = (code) => (reasonsEl[code] ? `${reasonsEl[code]} (${code})` : code);
 const money = (cents, lang) => new Intl.NumberFormat(lang === "el" ? "el-GR" : lang, { style: "currency", currency: "EUR" }).format(cents / 100);
 
-/** Queue a guest message (email; WhatsApp if opted in) for the automation worker; returns how many channels were queued. */
-async function queueGuest(client, booking, event, payload) {
-  if (!guestMessaging(booking.channel)) return 0;
-  const channels = [booking.guest_email ? "email" : null, Number(booking.whatsapp_opt_in) === 1 && booking.guest_phone ? "whatsapp" : null].filter(Boolean);
-  const now = Date.now();
-  for (const channel of channels) await client.query(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,payload_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'pending',$6,$5,$5) ON CONFLICT(owner_id,booking_id,event_key,channel) DO UPDATE SET status='pending',attempts=0,last_error=NULL,payload_json=$6,scheduled_at=$5,updated_at=$5`, [owner, booking.id, event, channel, now, JSON.stringify(payload)]);
-  return channels.length;
+const queueGuest = (client, booking, event, payload) => queueGuestIn(client, owner, booking, event, payload);
+/** Runs fn in one transaction. */
+async function tx(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+}
+/** After commit, best effort: a revoked link's Stripe page can no longer be paid. */
+async function expireSessions(ids) {
+  const key = ids.length ? await stripeKey() : null;
+  for (const id of key ? ids : []) await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(id)}/expire`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
 }
 
 /** Charge failed or impossible: payment link valid 48 h to the guest, alert to the hotel, booking marked with the deadline. */
 async function requestPayment(booking, amount, reason) {
   const deadline = Date.now() + PAYMENT_DEADLINE_MS, token = randomBytes(32).toString("base64url");
-  let queued = 0;
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const locked = (await client.query(`SELECT balance_deadline_at,status,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, booking.id])).rows[0];
-    if (!locked || locked.balance_deadline_at !== null || locked.status !== "confirmed" || !(Number(locked.balance_cents) > 0)) { await client.query("ROLLBACK"); return false; }
-    await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`, [owner, booking.id]);
-    await client.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,$3,$4,'active',$5,$6)`, [owner, booking.id, createHash("sha256").update(token).digest("hex"), seal(token), deadline, Date.now()]);
-    await client.query(`UPDATE bookings SET balance_deadline_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [deadline, owner, booking.id]);
-    await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,error,created_at) VALUES($1,$2,$3,'payment_requested',$4,$5)`, [owner, booking.id, amount, reason, Date.now()]);
-    await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
-      `Αποτυχία χρέωσης υπολοίπου €${(amount / 100).toFixed(2)} · ${booking.reference} (${reasonEl(reason)}) · στάλθηκε σύνδεσμος πληρωμής, αυτόματη ακύρωση αν δεν εξοφληθεί έως ${deadlineLabel(deadline, "el")}`,
-      `Balance charge failed €${(amount / 100).toFixed(2)} · ${booking.reference} (${reason}) · payment link sent, automatic cancellation if unpaid by ${deadlineLabel(deadline, "en")}`, `/pms/reservations/${booking.id}`, Date.now()]);
-    queued = await queueGuest(client, booking, "payment_failed", { deadline, amountCents: amount });
-    await client.query("COMMIT");
-  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+  const opened = await tx((client) => openPaymentRequest(client, owner, booking, amount, reason, { tokenHash: createHash("sha256").update(token).digest("hex"), tokenSealed: seal(token), deadline }));
+  if (!opened) return false;
+  await expireSessions(opened.expire);
+  const queued = opened.queued;
   const link = `${process.env.BOOKING_ORIGIN}/pay-balance?token=${encodeURIComponent(token)}&lang=${["el", "en", "fr", "de", "it", "es"].includes(booking.guest_language) ? booking.guest_language : "en"}`;
   const guestSent = queued > 0;
   const hotel = await hotelAddress();
@@ -93,16 +88,18 @@ async function requestPayment(booking, amount, reason) {
 
 /** Bookings still unpaid after their 48-hour payment deadline are cancelled automatically. */
 async function cancelExpired() {
+  await clearSettledDeadlines(pool, owner);
+  const expire = [];
   const due = (await pool.query(`SELECT id,reference,status,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,check_in,check_out,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,balance_deadline_at FROM bookings WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NOT NULL AND balance_deadline_at<=$2`, [owner, Date.now()])).rows.filter((b) => deadlineExpired(b, Date.now()));
   let cancelled = 0;
   for (const booking of due) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const locked = (await client.query(`SELECT status,balance_cents,balance_deadline_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, booking.id])).rows[0];
-      if (!locked || !deadlineExpired(locked, Date.now())) { await client.query("ROLLBACK"); continue; }
+      // not when the link of that request was paid, nothing is owed, or a payment is on its way
+      if ((await cancelVerdict(client, owner, booking.id, Date.now())) !== "cancel") { await client.query("COMMIT"); continue; }
       await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [Date.now(), owner, booking.id]);
-      await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status IN ('active','checkout_pending')`, [owner, booking.id]);
+      expire.push(...(await revokeOpenLinks(client, owner, booking.id)));
       await client.query(`INSERT INTO channel_sync_outbox(owner_id,date_from,date_to,reason,status,next_attempt_at,created_at,updated_at) VALUES($1,$2,$3,'unpaid_balance_cancel','pending',0,$4,$4)`, [owner, booking.check_in, booking.check_out, Date.now()]);
       await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `Αυτόματη ακύρωση: ${booking.reference} · ${booking.guest_name} — το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες`, `Cancelled automatically: ${booking.reference} · ${booking.guest_name} — balance not paid within 48 hours`, `/pms/reservations/${booking.id}`, Date.now()]);
       const paidCents = Math.max(0, Number(booking.total_cents) - Number(booking.balance_cents));
@@ -114,6 +111,7 @@ async function cancelExpired() {
     const hotel = await hotelAddress();
     if (hotel) await sendMail(hotel, `[Corali PMS] Αυτόματη ακύρωση · ${booking.reference}`, `Η κράτηση ${booking.reference} (${booking.guest_name}, ${booking.check_in} – ${booking.check_out}) ακυρώθηκε αυτόματα: το υπόλοιπο ${money(Number(booking.balance_cents), "el")} δεν εξοφλήθηκε μέσα σε 48 ώρες.\nPMS: /pms/reservations/${booking.id}`);
   }
+  await expireSessions(expire);
   return cancelled;
 }
 
@@ -134,14 +132,36 @@ try {
   const p = (await pool.query(`SELECT full_payment_days_before_arrival,full_payment_window_active FROM payment_policies WHERE owner_id=$1 AND active=1 LIMIT 1`, [owner])).rows[0];
   const policy = { active: Number(p?.full_payment_window_active ?? 1) === 1, days: Number(p?.full_payment_days_before_arrival ?? 7) };
   const key = await stripeKey();
+  // Card payments that were still processing at Stripe: look up their final result first.
+  for (const row of key ? await processingPayments(pool, owner) : []) {
+    const intent = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(row.provider_reference)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!intent || intent.status === "processing") continue;
+    const auto = intent.metadata?.kind === "balance_auto", amount = Number(intent.amount_received ?? row.amount_cents);
+    try {
+      if (intent.status === "succeeded") {
+        await tx((client) => (auto
+          ? recordAutoCharge(client, owner, { id: row.booking_id, reference: row.reference }, intent.id, amount)
+          : recordCardPayment(client, owner, row.booking_id, intent.id, amount, { description: "Stripe card charge (PMS)", actor: "stripe" }).then(async (done) => { if (done) await notify(`Ολοκληρώθηκε η χρέωση κάρτας €${(amount / 100).toFixed(2)} · ${row.reference}`, `Card charge completed €${(amount / 100).toFixed(2)} · ${row.reference}`, row.booking_id); })));
+      } else {
+        const reason = String(intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? intent.status).slice(0, 120);
+        const open = await tx((client) => recordProcessingFailed(client, owner, row, reason));
+        if (open && auto) {
+          const booking = (await pool.query(`SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, row.booking_id])).rows[0];
+          if (booking) await requestPayment(booking, Number(booking.balance_cents), reason);
+        }
+      }
+    } catch (error) { console.error(`Could not settle processing payment ${row.provider_reference}`, error); }
+  }
   const candidates = (await pool.query(
     // Each booking carries its rate plan's charge day (-1 = balance paid at the hotel); older bookings use the general policy.
     `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days FROM bookings
       WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NULL AND check_in>=$2 AND COALESCE(balance_charge_days,0)>=0
-        AND check_in<=($2::date+COALESCE(balance_charge_days,$3)::int)::text`,
+        AND check_in<=($2::date+COALESCE(balance_charge_days,$3)::int)::text
+        AND NOT EXISTS (SELECT 1 FROM balance_payment_links l WHERE l.owner_id=bookings.owner_id AND l.booking_id=bookings.id AND l.status='checkout_pending')
+        AND NOT EXISTS (SELECT 1 FROM payment_transactions t WHERE t.owner_id=bookings.owner_id AND t.booking_id=bookings.id AND t.provider='stripe' AND t.status='processing')`,
     [owner, today, policy.days],
   )).rows.filter((b) => collectionDue(b, b.balance_charge_days === null || b.balance_charge_days === undefined ? policy : { active: true, days: Number(b.balance_charge_days) }, today));
-  let charged = 0, failed = 0, noCard = 0;
+  let charged = 0, failed = 0, noCard = 0, processing = 0;
   for (const booking of candidates) {
     const attempts = (await pool.query(`SELECT status,created_at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 ORDER BY created_at DESC`, [owner, booking.id])).rows;
     const amount = Number(booking.balance_cents);
@@ -159,23 +179,15 @@ try {
     });
     const intent = await response.json().catch(() => ({}));
     if (response.ok && intent.status === "succeeded") {
-      const client = await pool.connect();
       try {
-        await client.query("BEGIN");
-        await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, booking.id]);
-        await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','Αυτόματη χρέωση υπολοίπου / Automatic balance charge',$3,'guest','auto-balance',$4,'stripe',$5) ON CONFLICT DO NOTHING`, [owner, booking.id, -amount, Date.now(), intent.id]);
-        await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','succeeded',$4,'EUR',$5) ON CONFLICT(provider,provider_reference) DO NOTHING`, [owner, booking.id, intent.id, amount, Date.now()]);
-        await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1),version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, booking.id]);
-        await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'succeeded',$4,$5)`, [owner, booking.id, amount, intent.id, Date.now()]);
-        await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `Εισπράχθηκε αυτόματα το υπόλοιπο €${(amount / 100).toFixed(2)} · ${booking.reference}`, `Balance €${(amount / 100).toFixed(2)} collected automatically · ${booking.reference}`, `/pms/reservations/${booking.id}`, Date.now()]);
-        await client.query("COMMIT");
-        charged++;
+        if (await tx((client) => recordAutoCharge(client, owner, booking, intent.id, amount))) charged++;
       } catch (error) {
-        await client.query("ROLLBACK");
         console.error(`Charged ${intent.id} but could not record it for booking ${booking.id}; record it manually in the folio.`, error);
-      } finally {
-        client.release();
       }
+    } else if (response.ok && intent.status === "processing") {
+      // money on its way (e.g. bank delay): no payment link, no deadline; a later run records the final result
+      await tx((client) => recordProcessing(client, owner, booking, intent.id, amount));
+      processing++;
     } else {
       const reason = String(intent.error?.decline_code ?? intent.error?.code ?? intent.status ?? response.status).slice(0, 120);
       await attempt(booking.id, amount, "failed", intent.error?.payment_intent?.id ?? intent.id ?? null, reason);
@@ -184,7 +196,7 @@ try {
     }
   }
   const cancelled = await cancelExpired();
-  console.log(`Balance collection ${today}: ${candidates.length} due, ${charged} charged, ${failed} failed (payment link sent), ${noCard} without card (payment link sent), ${cancelled} cancelled after the 48-hour deadline.`);
+  console.log(`Balance collection ${today}: ${candidates.length} due, ${charged} charged, ${processing} processing, ${failed} failed (payment link sent), ${noCard} without card (payment link sent), ${cancelled} cancelled after the 48-hour deadline.`);
 } finally {
   await pool.end();
 }

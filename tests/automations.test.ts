@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {greekTime,scheduleFor,eligible,interpolate} from "../scripts/automation-core.mjs";
-import {assertBalanceCheckout} from "../lib/balance-payment.ts";
+import {balanceCheckoutProblems} from "../lib/balance-payment.ts";
 import {bookingLanguages} from "../lib/booking-i18n.ts";
 import {defaultTemplates,messageEvents,requiredVariables,renderTemplate} from "../lib/message-templates.ts";
 test("Athens schedule respects winter and summer offsets",()=>{
@@ -18,9 +18,13 @@ test("templates in six languages retain mandatory amount and links",()=>{
  assert.equal(renderTemplate("{{amount}} · {{link}}",{amount:"10,00 €",link:"https://booking.example/pay"}),"10,00 € · https://booking.example/pay");
  assert.equal(interpolate("{{reference}}",{reference:"CR-123"}),"CR-123");
 });
-test("Stripe balance payment must match current amount, owner and pending link",()=>{
- assert.doesNotThrow(()=>assertBalanceCheckout(12500,12500,"checkout_pending","hotel-corali","hotel-corali"));
- for(const [amount,balance,status,owner,expected] of [[12500,12000,"checkout_pending","hotel-corali","hotel-corali"],[12500,12500,"paid","hotel-corali","hotel-corali"],[12500,12500,"checkout_pending","other","hotel-corali"]] as const)assert.throws(()=>assertBalanceCheckout(amount,balance,status,owner,expected));
+test("Stripe balance payment: a clean payment has no problems; a mismatch is flagged for checking, never refused",()=>{
+ const ok={amount:12500,balance:12500,linkStatus:"checkout_pending",linkSessionId:"cs_1",sessionId:"cs_1",bookingStatus:"confirmed"};
+ assert.deepEqual(balanceCheckoutProblems(ok),[]);
+ assert.deepEqual(balanceCheckoutProblems({...ok,balance:12000}),["amount"]);
+ assert.deepEqual(balanceCheckoutProblems({...ok,linkStatus:"paid"}),["already_paid"]);
+ assert.deepEqual(balanceCheckoutProblems({...ok,linkSessionId:"cs_2"}),["stale_session"]);
+ assert.deepEqual(balanceCheckoutProblems({...ok,linkStatus:"revoked",bookingStatus:"cancelled"}),["cancelled","stale_session"]);
 });
 test("pre-arrival goes 72 hours ahead, welcome on arrival day, pre-departure the evening before",()=>{
  const b={check_in:"2026-07-15",check_out:"2026-07-19",created_at:1},s={review_days_after_checkout:2,send_hour:10};
