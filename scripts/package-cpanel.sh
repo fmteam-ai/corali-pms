@@ -39,7 +39,7 @@ if [ "${PACKAGE_SKIP_FFMPEG:-0}" != "1" ]; then
   ffplat="$(node -p 'process.platform')"; ffarch="$(node -p 'process.arch')"
   if [ -f node_modules/ffmpeg-static/ffmpeg ]; then
     mkdir -p "$stage/node_modules/ffmpeg-static"
-    cp -a "$(readlink -f node_modules/ffmpeg-static)/package.json" "$(readlink -f node_modules/ffmpeg-static)/ffmpeg" "$(readlink -f node_modules/ffmpeg-static)/LICENSE" "$stage/node_modules/ffmpeg-static/" 2>/dev/null || true
+    cp -a "$(readlink -f node_modules/ffmpeg-static)/package.json" "$(readlink -f node_modules/ffmpeg-static)/index.js" "$(readlink -f node_modules/ffmpeg-static)/ffmpeg" "$(readlink -f node_modules/ffmpeg-static)/LICENSE" "$stage/node_modules/ffmpeg-static/" 2>/dev/null || true
   fi
   if [ -f "node_modules/ffprobe-static/bin/$ffplat/$ffarch/ffprobe" ]; then
     mkdir -p "$stage/node_modules/ffprobe-static/bin/$ffplat/$ffarch"

@@ -1,8 +1,22 @@
 import type { NextConfig } from "next";
 
+// Every platform's ffmpeg / ffprobe build (300+ MB) would be traced into each route that reaches the marketing code;
+// the package script adds only this platform's binaries.
+const FFMPEG_TRACE_EXCLUDES = ["./node_modules/ffmpeg-static/**", "./node_modules/ffprobe-static/**", "./node_modules/.pnpm/ffmpeg-static@*/**", "./node_modules/.pnpm/ffprobe-static@*/**"];
+const ROOT_TRACE_EXCLUDES = ["./*", "./{app,lib,scripts,server,public,docs,tests,tools,deploy,android-tv,release-artifacts,web-installer,components}/**"];
+
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // The marketing video / transcription code resolves ffmpeg from paths built at run time (process.cwd(), an optional
+  // package by name), which made file tracing copy the WHOLE project (old archives, docs, tests: a 1.3 GB package) and
+  // every platform's ffprobe into these routes. They read only the media folder and temp files at run time; the
+  // package script adds this platform's ffmpeg / ffprobe, public/ and server/ itself.
+  outputFileTracingExcludes: {
+    "/**": FFMPEG_TRACE_EXCLUDES,
+    "/pms/marketing/**": [...ROOT_TRACE_EXCLUDES, ...FFMPEG_TRACE_EXCLUDES],
+    "/api/pms/marketing/**": [...ROOT_TRACE_EXCLUDES, ...FFMPEG_TRACE_EXCLUDES],
+  },
   compress: true,
   experimental: {
     // Room photos are uploaded one at a time (≈0.5 MB each); keep headroom for large phone photos.
