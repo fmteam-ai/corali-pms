@@ -1,6 +1,6 @@
 // v207: PMS side of Corali TV 1.22 devices — overview for the «Τηλεοράσεις» page (fingerprints, capabilities, history).
 import { db } from "@/lib/db";
-import { activeCleanupTrial, cleanupTrialResult, activeTrials, currentWindow, deviceCapabilities, ensureDefaultProfiles, firmwareChanges, profileFor, selfCheckStatus, TRIAL_CAPABILITIES } from "../scripts/tv2.mjs";
+import { activeCleanupTrial, autoCoverage, cleanupTrialResult, activeTrials, currentWindow, deviceCapabilities, ensureDefaultProfiles, firmwareChanges, profileFor, selfCheckStatus, TRIAL_CAPABILITIES } from "../scripts/tv2.mjs";
 import { COLOURS, CAPABILITY_NAMES, CAPABILITIES, IDENTIFY_MS, fingerprint } from "../scripts/tv2-core.mjs";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -47,6 +47,9 @@ export async function tv2Overview(ownerId: string) {
       cleanupResult: (await cleanupTrialResult(c, ownerId, d, now))?.jobId ?? null,
       // owner 13/12/2026: the latest automatic self-check (running / passed — waiting for a person's confirmation — / failed)
       selfCheck: d.status === "ACTIVE" ? await selfCheckStatus(c, ownerId, d, now) : null,
+      // owner 13/12/2026: what an automatic check could NOT cover on this TV now, and why (whatever the run state) —
+      // the card asks a technician for these instead of offering a check that would cover nothing
+      autoCover: d.status === "ACTIVE" ? await autoCoverage(c, ownerId, d, caps) : [],
     });
   }
   const profiles = [];

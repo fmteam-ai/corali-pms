@@ -2,8 +2,8 @@
  "ok": true,
  "window": {
   "id": 1,
-  "openedAt": 1797193584622,
-  "expiresAt": 1797195384622,
+  "openedAt": 1797194452315,
+  "expiresAt": 1797196252315,
   "maxDevices": 5,
   "registered": 1
  },
@@ -17,7 +17,7 @@
  ],
  "devices": [
   {
-   "deviceId": "2elavrixt666ucexga7k",
+   "deviceId": "sin2q56ms5nyim53xntc",
    "status": "ACTIVE",
    "room": "113",
    "screenId": 1,
@@ -28,8 +28,8 @@
    "attestation": "NONE",
    "keySecurity": "TEE",
    "ip": "10.0.0.5",
-   "createdAt": 1797193584637,
-   "lastSeenAt": 1797193584716,
+   "createdAt": 1797194452326,
+   "lastSeenAt": 1797194452406,
    "profile": "HORIZON 43HQ8590U/D",
    "caps": [
     {
@@ -126,67 +126,67 @@
    ],
    "fingerprint": null,
    "identifyRequestedAt": null,
-   "identifyAckAt": 1797193584662,
+   "identifyAckAt": 1797194452350,
    "correlation": "VISUAL_MATCH",
-   "correlatedAt": 1797193584666,
+   "correlatedAt": 1797194452354,
    "maybeReinstallOf": [],
    "events": [
     {
      "kind": "selfcheck.result",
-     "at": 1797193584752,
+     "at": 1797194452444,
      "who": null,
      "detail": "{\"run\":7,\"status\":\"PASSED\",\"passed\":[\"volume_control\",\"language\",\"settings_lock\"],\"failed\":[],\"reason\":null,\"lockId\":null,\"unlocked\":true,\"lockedAtEnd\":true}"
     },
     {
      "kind": "selfcheck.run",
-     "at": 1797193584730,
+     "at": 1797194452420,
      "who": null,
      "detail": "{\"firmware\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"app\":\"30\",\"screenId\":1,\"binding\":1,\"roomId\":1,\"caps\":[{\"capability\":\"volume_control\",\"mechanism\":\"audiomanager\"},{\"capability\":\"language\",\"mechanism\":\"self_adb_locale\"},{\"capability\":\"settings_lock\",\"mechanism\":\"menulock\"}],\"steps\":[{\"capabilit"
     },
     {
      "kind": "device.firmware_changed",
-     "at": 1797193584716,
+     "at": 1797194452406,
      "who": null,
      "detail": "{\"from\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"to\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"model\":\"HORIZON 43HQ8590U/D\",\"fromModel\":\"HORIZON 43HQ8590U/D\"}"
     },
     {
      "kind": "device.approved",
-     "at": 1797193584669,
+     "at": 1797194452357,
      "who": null,
      "detail": "{\"screenId\":1,\"room\":\"113\",\"binding\":1,\"replaced\":false}"
     },
     {
      "kind": "device.correlated",
-     "at": 1797193584666,
+     "at": 1797194452354,
      "who": null,
      "detail": "{\"method\":\"VISUAL_MATCH\"}"
     },
     {
      "kind": "device.identified",
-     "at": 1797193584662,
+     "at": 1797194452350,
      "who": null,
      "detail": "{}"
     },
     {
      "kind": "device.identify_requested",
-     "at": 1797193584648,
+     "at": 1797194452337,
      "who": null,
      "detail": "{}"
     },
     {
      "kind": "device.registered",
-     "at": 1797193584637,
+     "at": 1797194452326,
      "who": null,
      "detail": "{\"model\":\"HORIZON 43HQ8590U/D\",\"firmware\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"attestation\":\"NONE\",\"ip\":\"10.0.0.5\",\"window\":1}"
     }
    ],
    "firmwareChange": {
-    "deviceId": "2elavrixt666ucexga7k",
+    "deviceId": "sin2q56ms5nyim53xntc",
     "roomCode": "113",
     "from": "horizon/fw:11/RP1A/100:user/release-keys",
     "to": "horizon/fw:11/RP1A/200:user/release-keys",
     "model": "HORIZON 43HQ8590U/D",
-    "at": 1797193584716
+    "at": 1797194452406
    },
    "trials": {},
    "trialCaps": [
@@ -201,7 +201,7 @@
    "cleanupResult": null,
    "selfCheck": {
     "runId": 7,
-    "at": 1797193584730,
+    "at": 1797194452420,
     "manual": false,
     "caps": [
      "volume_control",
@@ -216,12 +216,13 @@
     ],
     "failed": [],
     "reason": null,
-    "finishedAt": 1797193584752,
+    "finishedAt": 1797194452444,
     "confirmed": false,
     "stale": false,
     "incomplete": [],
-    "uncovered": []
+    "repeatIncomplete": {}
    },
+   "autoCover": [],
    "allow": {
     "SCREEN_ON": false,
     "SCREEN_OFF": false,
@@ -257,10 +258,10 @@
      "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
      "result": "PASS",
      "method": "physical_test",
-     "at": 1797193584710,
+     "at": 1797194452400,
      "by": "1",
      "byId": "1",
-     "approvedAt": 1797193584711,
+     "approvedAt": 1797194452401,
      "approvedBy": null,
      "approvalMode": "owner_verified",
      "proof": "μετρημένο από την TV: ",
@@ -273,10 +274,10 @@
      "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
      "result": "PASS",
      "method": "physical_test",
-     "at": 1797193584706,
+     "at": 1797194452396,
      "by": "1",
      "byId": "1",
-     "approvedAt": 1797193584707,
+     "approvedAt": 1797194452397,
      "approvedBy": null,
      "approvalMode": "owner_verified",
      "proof": "μετρημένο από την TV: ",
@@ -289,10 +290,10 @@
      "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
      "result": "PASS",
      "method": "physical_test",
-     "at": 1797193584703,
+     "at": 1797194452393,
      "by": "1",
      "byId": "1",
-     "approvedAt": 1797193584704,
+     "approvedAt": 1797194452394,
      "approvedBy": null,
      "approvalMode": "owner_verified",
      "proof": "μετρημένο από την TV: ",
@@ -305,10 +306,10 @@
      "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
      "result": "PASS",
      "method": "physical_test",
-     "at": 1797193584699,
+     "at": 1797194452389,
      "by": "1",
      "byId": "1",
-     "approvedAt": 1797193584700,
+     "approvedAt": 1797194452390,
      "approvedBy": null,
      "approvalMode": "owner_verified",
      "proof": "μετρημένο από την TV: ",
@@ -321,10 +322,10 @@
      "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
      "result": "PASS",
      "method": "physical_test",
-     "at": 1797193584691,
+     "at": 1797194452380,
      "by": "1",
      "byId": "1",
-     "approvedAt": 1797193584693,
+     "approvedAt": 1797194452382,
      "approvedBy": null,
      "approvalMode": "owner_verified",
      "proof": "μετρημένο από την TV: ",

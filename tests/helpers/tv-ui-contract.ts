@@ -11,11 +11,11 @@ export type Site = { method: "GET" | "POST"; url: string; action?: string; ok: s
 
 const SCREEN = ["room_id", "room_code", "active", "screen_seen_at", "screen_interactive", "app_version", "volume_percent", "volume_muted", "menu_lock_state", "lock_security_state", "power_method"];
 const COMMAND = ["id", "room_id", "command", "status", "error", "created_at", "source", "value"];
-const DEVICE = ["deviceId", "status", "room", "model", "firmware", "app", "caps", "allow", "trials", "trialCaps", "firmwareChange", "selfCheck", "profile"];
+const DEVICE = ["deviceId", "status", "room", "model", "firmware", "app", "caps", "allow", "trials", "trialCaps", "firmwareChange", "selfCheck", "profile", "autoCover"];
 const POLICY = ["defaultVolume", "minVolume", "maxVolume", "enforceMax"];
 const JOB = ["id", "room_id", "status", "checks", "ready_at_ms", "staff_checked_at_ms"];
 const CAP = ["name", "state", "reason", "reported", "mechanism"];
-const SELFCHECK = ["runId", "status", "caps", "passed", "failed", "reason", "confirmed", "stale", "finishedAt", "incomplete", "uncovered"];
+const SELFCHECK = ["runId", "status", "caps", "passed", "failed", "reason", "confirmed", "stale", "finishedAt", "incomplete", "repeatIncomplete"];
 const FIRMWARE = ["from", "to", "at"];
 const FAIL = ["ok", "error"];
 

@@ -386,15 +386,50 @@ test("112 case: a never-proven language is in the run; what a run leaves out is 
   assert.equal(res.status, "ABORTED"); assert.deepEqual(res.failed, []);
   const s1 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
   assert.deepEqual(s1!.incomplete, [{ capability: "language", status: "FAILED", error: "CAPABILITY_NOT_VERIFIED" }]);
-  assert.deepEqual(s1!.uncovered, []);
+  assert.deepEqual(s1!.repeatIncomplete, { language: 1 });
+  assert.deepEqual(await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv)), []);
+  // the run locked after its unlock → its waiting relock is gone: «Ξανά έλεγχος» is not refused (TV_UNLOCKED)
+  assert.equal((await cmds(x.db, x.r.id)).filter((c) => c.source === "relock" && c.status === "PENDING").length, 0);
+  // a second run that again leaves language out → 2 in a row (the card then asks a technician)
+  assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).ok, true);
+  for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck" && c.status === "PENDING")) {
+    if (c.command === "SET_LANGUAGE") await x.db.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
+    else await answer(x.db, c);
+  }
+  await tick(x.db, x.tv);
+  const s2 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.deepEqual(s2!.repeatIncomplete, { language: 2 });
 });
 
-test("uncovered: a capability the TV reports WITHOUT permission is named with its reason (never silently left out)", async () => {
+test("autoCoverage: what a check cannot cover is named with its reason, whatever the run state (no run needed)", async () => {
   const x = await enrolled("113", { ...CAPS, language: { mechanisms: ["self_adb_locale"], permission: false } });
-  const s = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
-  assert.equal(s, null, "no run yet");
-  await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }));
-  const s2 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
-  assert.ok(!s2!.caps.includes("language"));
-  assert.deepEqual(s2!.uncovered.find((u) => u.capability === "language"), { capability: "language", why: "NO_PERMISSION" });
+  assert.equal(await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv)), null, "no run yet");
+  const cov = await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv));
+  assert.deepEqual(cov.find((u) => u.capability === "language"), { capability: "language", why: "NO_PERMISSION" });
+  // no volume reading → the volume cannot be checked automatically (a «Ξανά έλεγχος» would cover nothing)
+  await x.db.query(`UPDATE tv_screens SET volume_percent=NULL WHERE id=$1`, [x.r.screen]);
+  assert.deepEqual((await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv))).find((u) => u.capability === "volume_control"), { capability: "volume_control", why: "NO_VOLUME_READING" });
+});
+
+test("review 13/12: language passes on ONE step whose read-back proves it (the other result lost); CAPABILITY_CHANGED is not the TV failing", async () => {
+  const x = await drifted();
+  assert.ok((await tick(x.db, x.tv)).started);
+  for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck")) {
+    if (c.command === "SET_LANGUAGE" && c.value === 1) await x.db.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
+    else if (c.command === "SET_VOLUME") await x.db.query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_CHANGED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
+    else await answer(x.db, c);
+  }
+  const res = (await tick(x.db, x.tv)).finished!;
+  assert.ok(res.passed.includes("language"), "the English step proved the change");
+  assert.ok(!res.failed.includes("volume_control"), "a permission change mid-run is not the TV failing");
+  assert.deepEqual(res.failed, []);
+});
+
+test("review 13/12: an app update mid-run ends the run (DEVICE_CHANGED) and locks", async () => {
+  const x = await drifted();
+  assert.ok((await tick(x.db, x.tv)).started);
+  await x.db.query(`UPDATE tv_devices SET app_version=31 WHERE device_id=$1`, [x.tv.deviceId]);
+  const res = (await tick(x.db, x.tv)).finished!;
+  assert.deepEqual([res.status, res.reason], ["ABORTED", "DEVICE_CHANGED"]);
+  assert.equal((await cmds(x.db, x.r.id)).at(-1)!.command, "MENU_LOCK");
 });

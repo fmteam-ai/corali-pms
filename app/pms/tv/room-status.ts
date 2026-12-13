@@ -5,11 +5,13 @@
 
 export type SCap = { name: string; state: string; reason?: string; reported?: string[]; mechanism?: string | null };
 export type SSelfCheck = { runId: number; status: "RUNNING" | "PASSED" | "FAILED" | "ABORTED"; caps: string[]; passed: string[]; failed: string[]; reason: string | null; confirmed: boolean; stale: boolean; finishedAt: number | null;
-  incomplete?: { capability: string; status: string; error: string | null }[]; uncovered?: { capability: string; why: string }[] };
+  incomplete?: { capability: string; status: string; error: string | null }[]; repeatIncomplete?: Record<string, number> };
 export type SDevice = {
   deviceId: string; room: string | null; model: string; firmware: string; app: number | null; caps: SCap[]; allow?: Record<string, boolean>;
   trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; at: number } | null; selfCheck?: SSelfCheck | null;
   profile?: string | null;
+  /** what an automatic check cannot cover on this TV now and why (owner 13/12/2026, autoCoverage on the server) */
+  autoCover?: { capability: string; why: string }[];
 };
 export type SScreen = {
   room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null;
@@ -40,37 +42,55 @@ export const isOnline = (s: SScreen, now: number) => s.screen_seen_at !== null &
 const list = (caps: string[]) => caps.map((c) => LABEL[c] ?? c).join(", ");
 const mmss = (ms: number) => { const t = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
 
-/** Owner 13/12/2026: why a finished automatic check left a capability out — in plain words. */
+/** Owner 13/12/2026: why an automatic check cannot cover a capability on this TV — in plain words. */
 const UNCOVERED_TEXT: Record<string, string> = {
   NO_PROFILE: "άγνωστο μοντέλο τηλεόρασης",
   FAILED_ON_FIRMWARE: "απέτυχε σε αυτή την έκδοση της τηλεόρασης",
   NO_PERMISSION: "η τηλεόραση δεν έχει δώσει άδεια",
-  NOT_RETRIAL: "η τηλεόραση δεν είναι σε κατάσταση ελέγχου",
+  NOT_RETRIAL: "δεν μπορεί να ελεγχθεί αυτόματα",
   NOT_REPORTED: "η τηλεόραση δεν δηλώνει ότι μπορεί να το κάνει (λείπει άδεια ή νέα έκδοση εφαρμογής)",
+  NO_VOLUME_READING: "η τηλεόραση δεν έχει στείλει την ένταση της ή τα όρια έντασης δεν αφήνουν περιθώριο για δοκιμή",
 };
 const INCOMPLETE_TEXT: Record<string, string> = {
   ROOM_OCCUPIED: "μπήκε επισκέπτης στο δωμάτιο",
   SELFCHECK_ABORTED: "ο έλεγχος σταμάτησε πριν φτάσει εδώ",
   SUPERSEDED: "αντικαταστάθηκε από άλλη εντολή",
   CAPABILITY_NOT_VERIFIED: "η τηλεόραση δεν πήρε την εντολή",
+  CAPABILITY_CHANGED: "η τηλεόραση άλλαξε τις άδειές της κατά τον έλεγχο",
   NOT_DELIVERED: "η εντολή δεν έφτασε στην τηλεόραση",
   NO_REPORT: "η τηλεόραση δεν απάντησε",
   DEVICE_UNBOUND: "η τηλεόραση αποσυνδέθηκε από το δωμάτιο",
 };
 const incompleteWhy = (x?: { status: string; error: string | null }) => !x ? "δεν ολοκληρώθηκε"
   : (x.error && INCOMPLETE_TEXT[x.error]) || (x.status === "TIMEOUT" || x.status === "UNVERIFIED" ? "η τηλεόραση δεν απάντησε εγκαίρως" : x.status === "PENDING" || x.status === "DELIVERED" ? "η τηλεόραση δεν πρόλαβε" : "δεν ολοκληρώθηκε");
-/** A capability the latest finished check could NOT cover (rerunning would change nothing) → technician, with the reason. */
-export function uncoveredWhy(d: SDevice | null, cap: string): string | null {
-  const sc = d?.selfCheck && !d.selfCheck.stale && d.selfCheck.status !== "RUNNING" ? d.selfCheck : null;
-  const u = sc?.uncovered?.find((x) => x.capability === cap);
-  return u ? (UNCOVERED_TEXT[u.why] ?? "δεν μπορεί να ελεγχθεί αυτόματα") : null;
-}
+/** the latest automatic check, finished and still about this TV as it is now (same firmware, app, binding) */
+const finishedCheck = (d: SDevice | null) => d?.selfCheck && !d.selfCheck.stale && d.selfCheck.status !== "RUNNING" ? d.selfCheck : null;
 /** A capability the latest finished check tried but did not finish (a rerun may finish it), with the reason. */
 export function incompleteWhyOf(d: SDevice | null, cap: string): string | null {
-  const sc = d?.selfCheck && !d.selfCheck.stale && d.selfCheck.status !== "RUNNING" ? d.selfCheck : null;
+  const sc = finishedCheck(d);
   if (!sc || sc.passed.includes(cap) || sc.failed.includes(cap)) return null;
   const x = sc.incomplete?.find((i) => i.capability === cap);
   return x || sc.caps.includes(cap) ? incompleteWhy(x) : null;
+}
+/**
+ * A capability an automatic check cannot finish on this TV (a rerun would change nothing) → technician, with the
+ * reason: the server's coverage (whatever the run state), or left incomplete by 2 runs in a row.
+ */
+export function uncoveredWhy(d: SDevice | null, cap: string): string | null {
+  const u = d?.autoCover?.find((x) => x.capability === cap);
+  if (u) return UNCOVERED_TEXT[u.why] ?? "δεν μπορεί να ελεγχθεί αυτόματα";
+  const n = finishedCheck(d)?.repeatIncomplete?.[cap] ?? 0;
+  return n >= 2 ? `ο αυτόματος έλεγχος δεν ολοκληρώθηκε ${n} φορές στη σειρά (${incompleteWhyOf(d, cap) ?? "δεν ολοκληρώθηκε"})` : null;
+}
+/** Review 13/12/2026: not proven, reported, and NOT a state a check may (re)try (no permission, FAIL, unknown model) → technician. */
+export function stuckWhy(d: SDevice | null, cap: string): string | null {
+  const c = d?.caps.find((x) => x.name === cap);
+  if (!c || isOk(c.state) || unsupported(d, cap) || retrial(c.reason)) return null;
+  const r = String(c.reason ?? "");
+  if (r.startsWith("λείπει άδεια")) return "η τηλεόραση δεν έχει δώσει άδεια";
+  if (r.startsWith("FAIL")) return "απέτυχε σε αυτή την έκδοση της τηλεόρασης";
+  if (r.startsWith("άγνωστο μοντέλο")) return "άγνωστο μοντέλο τηλεόρασης";
+  return "δεν έχει επιβεβαιωθεί σε αυτή την τηλεόραση";
 }
 
 export type Action = "refresh" | "lock" | "lock_now" | "wizard" | "selfcheck" | "confirm_selfcheck" | "ack_firmware";
@@ -84,7 +104,6 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   const { s, d, now, isOwner, canAdmin, canLock } = x;
   const ownerOrAdmin = canLock;   // «Ξανά έλεγχος»: owner / admin only (the same people who may lock / unlock)
   if (!isOnline(s, now)) return { tone: "bad", text: "⚠ Χρειάζεται: η τηλεόραση είναι εκτός σύνδεσης — ελέγξτε ότι είναι στην πρίζα και στο Wi-Fi", action: { kind: "refresh", label: "Έλεγχος ξανά" } };
-  const sc = d?.selfCheck && !d.selfCheck.stale ? d.selfCheck : null;
   // review 13/12/2026: open settings come FIRST (also during a self-check) — with the Lock button
   if (s.lock_security_state === "SECURITY_DEGRADED" || s.menu_lock_state === "PARTIAL") {
     return { tone: "bad", text: "⚠ Χρειάζεται: η προστασία των ρυθμίσεων δεν επιβεβαιώνεται — πατήστε Κλείδωμα", action: canLock ? { kind: "lock", label: "🔒 Κλείδωμα" } : null };
@@ -93,32 +112,44 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     if (x.relockAt && x.relockAt > now) return { tone: "warn", text: `🔓 Ξεκλείδωτη — κλειδώνει αυτόματα σε ${mmss(x.relockAt - now)}`, action: canLock ? { kind: "lock_now", label: "🔒 Κλείδωμα τώρα" } : null };
     return { tone: "warn", text: "⚠ Χρειάζεται: οι ρυθμίσεις της τηλεόρασης είναι ξεκλείδωτες — πατήστε Κλείδωμα", action: canLock ? { kind: "lock", label: "🔒 Κλείδωμα" } : null };
   }
-  if (sc?.status === "RUNNING") return { tone: "wait", text: "⏳ Γίνεται αυτόματος έλεγχος…", action: null, hint: "Η τηλεόραση δοκιμάζει μόνη της ένταση, γλώσσα και κλείδωμα. Στο τέλος κλειδώνει πάντα. Το «Κλείδωμα» δουλεύει και τώρα." };
-  if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.` };
+  // review 13/12/2026: a run still going on is shown as running even when the TV changed meanwhile (the tick ends it)
+  if (d?.selfCheck?.status === "RUNNING") return { tone: "wait", text: "⏳ Γίνεται αυτόματος έλεγχος…", action: null, hint: "Η τηλεόραση δοκιμάζει μόνη της ένταση, γλώσσα και κλείδωμα. Στο τέλος κλειδώνει πάντα. Το «Κλείδωμα» δουλεύει και τώρα." };
+  const sc = finishedCheck(d);
+  const label = (c: string) => LABEL[c] ?? c;
+  const left = (sc?.incomplete ?? []).filter((i) => !sc!.passed.includes(i.capability) && !sc!.failed.includes(i.capability));
+  const leftText = left.length ? ` Δεν ολοκληρώθηκε: ${left.map((i) => `${label(i.capability)} (${incompleteWhy(i)})`).join(", ")}.` : "";
+  if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.${leftText}` };
   if (sc && sc.passed.length && !sc.confirmed) {
-    return { tone: "warn", text: "⚠ Χρειάζεται: επιβεβαίωση του αυτόματου ελέγχου από τον ιδιοκτήτη", action: isOwner ? { kind: "confirm_selfcheck", label: "Επιβεβαίωση αυτόματου ελέγχου" } : null, hint: `Πέτυχαν: ${list(sc.passed)}.` };
+    // the owner confirms knowing what was NOT checked (112: language left out, «Πέτυχαν: ένταση, κλείδωμα» only)
+    return { tone: "warn", text: "⚠ Χρειάζεται: επιβεβαίωση του αυτόματου ελέγχου από τον ιδιοκτήτη", action: isOwner ? { kind: "confirm_selfcheck", label: "Επιβεβαίωση αυτόματου ελέγχου" } : null, hint: `Πέτυχαν: ${list(sc.passed)}.${leftText}` };
   }
+  // owner 13/12/2026 («παλι λαθος εχει»): EVERY capability not proven is accounted for before «Όλα εντάξει» —
+  // retry (a check can do it) → owner / admin; screen on / off → «Έλεγχος τηλεόρασης»; everything else → technician
   const autoLeft = AUTO_CAPS.filter((c) => needsCheck(d, c));
-  // owner 13/12/2026 («παλι λαθος εχει»): a finished check that left something out NEVER ends in «Όλα εντάξει» —
-  // what it could not cover → technician (with the reason); what it did not finish → «Ξανά έλεγχος» (with the reason)
-  if (sc && autoLeft.length) {
-    const cannot = autoLeft.filter((c) => uncoveredWhy(d, c));
-    const retry = autoLeft.filter((c) => !cannot.includes(c));
-    if (retry.length) {
-      const why = retry.map((c) => `${LABEL[c] ?? c}: ${incompleteWhyOf(d, c) ?? "δεν ελέγχθηκε ακόμη"}`).join(" · ");
-      const occupiedHint = sc.reason === "ROOM_OCCUPIED" ? " Γίνεται μόνο σε άδειο δωμάτιο." : "";
-      return { tone: "warn", text: `⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε (${list(retry)}) — πατήστε Ξανά έλεγχος`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `${why}.${occupiedHint}` };
-    }
-    return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(cannot)}`, action: null, hint: cannot.map((c) => `${LABEL[c] ?? c}: ${uncoveredWhy(d, c)}`).join(" · ") + "." };
+  const screenCaps = screenByApp(s) ? SCREEN_CAPS : [];
+  const retry = autoLeft.filter((c) => !uncoveredWhy(d, c));
+  const screenLeft = screenCaps.filter((c) => needsCheck(d, c));
+  const tech: [string, string][] = [
+    ...autoLeft.filter((c) => uncoveredWhy(d, c)).map((c) => [c, uncoveredWhy(d, c)!] as [string, string]),
+    ...[...AUTO_CAPS, ...screenCaps].filter((c) => stuckWhy(d, c)).map((c) => [c, stuckWhy(d, c)!] as [string, string]),
+  ];
+  const techText = tech.length ? ` Χρειάζεται και τεχνικό: ${tech.map(([c, w]) => `${label(c)} (${w})`).join(", ")}.` : "";
+  const screenText = screenLeft.length ? ` Μετά: Έλεγχος τηλεόρασης (${list(screenLeft)}).` : "";
+  if (retry.length) {
+    const why = sc ? `${retry.map((c) => `${label(c)}: ${incompleteWhyOf(d, c) ?? "δεν ελέγχθηκε ακόμη"}`).join(" · ")}. ` : "";
+    const who = ownerOrAdmin ? "πατήστε" : "ο ιδιοκτήτης πατά";
+    return sc
+      ? { tone: "warn", text: `⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε (${list(retry)}) — ${who} Ξανά έλεγχος`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `${why}Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα.${screenText}${techText}` }
+      : { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(retry)})`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: `Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα.${screenText}${techText}` };
   }
-  if (autoLeft.length && !sc) return { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(autoLeft)})`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: "Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα." };
   // review 13/12/2026: standby / wake are tested only where the screen is run by the app — a room on another power
   // method never waits for a screen test (it would stay in «Χρειάζονται προσοχή» for nothing)
-  const screenLeft = screenByApp(s) ? SCREEN_CAPS.filter((c) => needsCheck(d, c)) : [];
   if (screenLeft.length) {
     const text = d?.firmwareChange ? "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Έλεγχος τηλεόρασης" : `⚠ Χρειάζεται: δοκιμή εκκρεμεί (${list(screenLeft)})`;
-    return { tone: "warn", text, action: isOwner ? { kind: "wizard", label: "Έλεγχος τηλεόρασης" } : null, hint: isOwner ? undefined : "Τη δοκιμή την κάνει ο ιδιοκτήτης." };
+    const hint = `${isOwner ? "" : "Τη δοκιμή την κάνει ο ιδιοκτήτης."}${techText}`.trim();
+    return { tone: "warn", text, action: isOwner ? { kind: "wizard", label: "Έλεγχος τηλεόρασης" } : null, hint: hint || undefined };
   }
+  if (tech.length) return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(tech.map(([c]) => c))}`, action: null, hint: tech.map(([c, w]) => `${label(c)}: ${w}`).join(" · ") + "." };
   if (d?.firmwareChange) return { tone: "warn", text: "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Ελέγχθηκε", action: canAdmin ? { kind: "ack_firmware", label: "Ελέγχθηκε" } : null };
   return { tone: "ok", text: "✓ Όλα εντάξει", action: null };
 }
