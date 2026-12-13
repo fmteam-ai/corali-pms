@@ -53,3 +53,23 @@ test("bookings made less than 7 days before arrival pay in full on every plan", 
   assert.equal(calculatePayment(100000, "2026-07-08", atHotel, now).mode, "deposit");
   assert.equal(calculatePayment(100000, "2026-07-08", atHotel, now).payableNowCents, 30000);
 });
+
+// Review finding 8: days to arrival count from the hotel's date (Europe/Athens), not the UTC date. Between 00:00 and
+// 02:00 (winter) / 03:00 (summer) Greek time the UTC date is still yesterday, which used to add a day.
+test("days to arrival use the hotel date at 01:00 Greek time, winter and summer", () => {
+  const noWindow: PaymentPolicy = { fullPayment: false, depositPercent: 30, balanceDueDays: 5, fullPaymentWindowActive: false, fullPaymentDaysBeforeArrival: 7 };
+  const window: PaymentPolicy = { ...noWindow, fullPaymentWindowActive: true, fullPaymentDaysBeforeArrival: 7 };
+  for (const [now, today] of [[new Date("2027-01-15T23:00:00Z"), "2027-01-16"], [new Date("2027-07-15T22:00:00Z"), "2027-07-16"]] as const) {
+    const plus = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    // Last-minute boundary: 6 hotel days before arrival always pays in full.
+    assert.deepEqual(calculatePayment(100000, plus(6), noWindow, now), { mode: "full", payableNowCents: 100000, balanceCents: 0, daysUntilArrival: 6 });
+    assert.equal(calculatePayment(100000, plus(7), noWindow, now).mode, "deposit");
+    // Full-payment window: exactly 7 hotel days before arrival is inside it.
+    assert.deepEqual(calculatePayment(100000, plus(7), window, now), { mode: "full", payableNowCents: 100000, balanceCents: 0, daysUntilArrival: 7 });
+    assert.equal(calculatePayment(100000, plus(8), window, now).mode, "deposit");
+    // Same result when the hotel date is passed directly (injectable for callers that already have it).
+    assert.equal(calculatePayment(100000, plus(7), window, today).daysUntilArrival, 7);
+  }
+  // Later in the Greek day the UTC and hotel dates agree: unchanged behaviour.
+  assert.equal(calculatePayment(100000, "2027-01-23", window, new Date("2027-01-16T10:00:00Z")).daysUntilArrival, 7);
+});
