@@ -7,10 +7,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { createItems, connectedAccounts, decideItem, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
+import { createItems, connectedAccounts, decideItem, refuseVideoFormats, StudioError, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
 import { decide, loadDecidableItems, type Executor } from "../lib/approval-center-core.ts";
 import { legacyImageAsset, sweepAndBlock } from "../lib/marketing/assets.ts";
 import { can } from "../lib/security/permissions.ts";
+import { FORMATS, FORMAT_SPECS } from "../lib/marketing/content-core.ts";
+import { ERROR_LABEL, VIDEO_SOON_FORMATS, VIDEO_SOON_TEXT } from "../lib/marketing/studio-labels.ts";
 import { GraphError, assetMediaToken, publishDue, resolveUncertain, validAssetMediaToken } from "../scripts/social-publish-core.mjs";
 
 const O = "hotel-corali";
@@ -175,4 +177,22 @@ test("S1 the hourly marketing cycle runs the asset expiry sweep and takes posts 
   const route = readFileSync("app/api/pms/marketing/cycle/route.ts", "utf8");
   assert.match(route, /sweepAndBlock\(marketingQuery, x\.owner\)[\s\S]*runAdsCycle\(x\.owner\)/);
   assert.match(readFileSync("scripts/marketing-cycle-core.mjs", "utf8"), /SELECT owner_id FROM marketing_assets/);
+});
+
+test("S2 no video upload yet: video-only formats refused with VIDEO_NOT_SUPPORTED_YET, disabled in the Studio form, kept in the core", () => {
+  assert.deepEqual([...VIDEO_SOON_FORMATS].sort(), FORMATS.filter((f) => FORMAT_SPECS[f].media === "video").sort(), "exactly the formats that need a video");
+  assert.doesNotThrow(() => refuseVideoFormats(["facebook_feed", "instagram_story"]));
+  assert.throws(() => refuseVideoFormats(["instagram_feed", "instagram_reel", "tiktok_video"]), (e: StudioError) => e.code === "VIDEO_NOT_SUPPORTED_YET" && e.details.join() === "instagram_reel,tiktok_video");
+  assert.equal(VIDEO_SOON_TEXT[0], "Βίντεο: έρχεται σε επόμενη έκδοση");
+  assert.ok(ERROR_LABEL.VIDEO_NOT_SUPPORTED_YET);
+  const studioRoute = readFileSync("app/api/pms/marketing/studio/route.ts", "utf8");
+  assert.match(studioRoute, /action === "generate"\) \{\s*refuseVideoFormats\(x\.formats\)/, "generate refuses before creating anything");
+  assert.match(studioRoute, /action === "submit"\) \{[\s\S]{0,200}refuseVideoFormats\(\[it\.format\]\)[\s\S]{0,80}submitItem/);
+  assert.match(readFileSync("app/api/pms/marketing/_studio.ts", "utf8"), /VIDEO_NOT_SUPPORTED_YET\)\$\/\.test\(e\.code\) \? 400/);
+  assert.match(readFileSync("app/api/pms/marketing/calendar/route.ts", "utf8"), /refuseVideoFormats\(chosen\.map/);
+  assert.match(readFileSync("lib/marketing/calendar-app.ts", "utf8"), /filter\(\(s\) => !videoNotSupportedYet\(s\.format\)\)/);
+  const ui = readFileSync("app/pms/marketing/studio/studio-client.tsx", "utf8");
+  assert.match(ui, /videoNotSupportedYet\(f\)\s*\? <label[^>]*><input type="checkbox" checked=\{false\} disabled \/>/);
+  assert.match(ui, /VIDEO_SOON_TEXT\[el \? 0 : 1\]/);
+  assert.ok(readFileSync("docs/social-manager/VIDEO-NOT-YET-EL.md", "utf8").includes("VIDEO_NOT_SUPPORTED_YET"));
 });

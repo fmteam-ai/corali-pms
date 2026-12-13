@@ -18,6 +18,7 @@ import {
   type Format, type Generated, type ItemContent, type LinkFacts, type MediaInfo, type Platform, type PlatformProblem, type Topic, type TruthProblem,
 } from "./content-core.ts";
 import { blockPostsWithUnusableAsset } from "./post-blocks.ts";
+import { videoNotSupportedYet } from "./studio-labels.ts";
 
 export type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 
@@ -25,6 +26,16 @@ export class StudioError extends Error {
   code: string;
   details: string[];
   constructor(code: string, details: string[] = []) { super(code); this.code = code; this.details = details; }
+}
+
+/**
+ * Review fix S2: video upload is not built yet, so the API refuses the video-only formats up front (generate, submit,
+ * calendar seed) with VIDEO_NOT_SUPPORTED_YET instead of creating items that can only ever show NEEDS_VIDEO. The core
+ * (createItems / checks) still knows these formats, so they work again once video upload ships.
+ */
+export function refuseVideoFormats(formats: readonly string[]): void {
+  const video = formats.filter(videoNotSupportedYet);
+  if (video.length) throw new StudioError("VIDEO_NOT_SUPPORTED_YET", video);
 }
 
 /** How long content that states a price / availability may wait between approval and publishing (then: cancelled). */

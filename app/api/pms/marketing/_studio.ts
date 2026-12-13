@@ -6,7 +6,7 @@ import { athensToUtc } from "@/lib/marketing/calendar-core";
 export function studioFail(e: unknown, label: string): Response {
   if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT", issues: e.issues.map((i) => i.path.join(".")) }, { status: 400 });
   if (e instanceof StudioError) {
-    const status = e.code === "NOT_FOUND" ? 404 : e.code === "OWNER_ONLY" ? 403 : /^(INVALID_INPUT|INVALID_URL|INVALID_SCOPE|INVALID_KEY|INVALID_LOCAL_TIME)$/.test(e.code) ? 400 : 409;
+    const status = e.code === "NOT_FOUND" ? 404 : e.code === "OWNER_ONLY" ? 403 : /^(INVALID_INPUT|INVALID_URL|INVALID_SCOPE|INVALID_KEY|INVALID_LOCAL_TIME|VIDEO_NOT_SUPPORTED_YET)$/.test(e.code) ? 400 : 409;
     return Response.json({ ok: false, error: e.code, problems: e.details }, { status });
   }
   const m = e instanceof Error ? e.message : "";

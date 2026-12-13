@@ -7,7 +7,7 @@ import { audited } from "@/lib/audit";
 import { currentUser, forbidden, requireApiUser } from "@/lib/auth";
 import { decideFromCenter } from "@/lib/approval-center";
 import { calendarData } from "@/lib/marketing/calendar-app";
-import { KILL_CHANNELS, connectedAccounts, createItems, decideBatch, engageKillSwitch, releaseKillSwitch } from "@/lib/marketing/studio";
+import { KILL_CHANNELS, connectedAccounts, createItems, decideBatch, engageKillSwitch, refuseVideoFormats, releaseKillSwitch } from "@/lib/marketing/studio";
 import { studioDeps, studioQ } from "@/lib/marketing/studio-app";
 import { pauseAdsAfterKill } from "@/lib/marketing/ads";
 import { can } from "@/lib/security/permissions";
@@ -45,6 +45,7 @@ async function handlePOST(request: Request) {
       if (!can(u.role, "marketing.draft", u.permissions)) return forbidden(u, "marketing.draft", "marketing.calendar.seed");
       const data = await calendarData(u.ownerId, x.view, x.date);
       const chosen = data.suggestions.filter((s) => x.keys.includes(s.key));
+      refuseVideoFormats(chosen.map((s) => s.format)); // review fix S2 (calendarData already leaves them out)
       const deps = await studioDeps(u.ownerId, { withAi: x.mode === "ai" });
       const accounts = await connectedAccounts(studioQ, u.ownerId);
       const ids: number[] = [];

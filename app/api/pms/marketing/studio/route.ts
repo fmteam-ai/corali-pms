@@ -8,7 +8,7 @@ import { currentUser, forbidden, requireApiUser } from "@/lib/auth";
 import { decideFromCenter } from "@/lib/approval-center";
 import { listAssets } from "@/lib/marketing/assets";
 import { FORMATS, LANGS, TOPICS } from "@/lib/marketing/content-core";
-import { cancelItem, connectedAccounts, createItems, editItem, markManualPublished, recheckItem, saveBrand, studioState, submitItem, StudioError } from "@/lib/marketing/studio";
+import { cancelItem, connectedAccounts, createItems, editItem, getItem, markManualPublished, recheckItem, refuseVideoFormats, saveBrand, studioState, submitItem, StudioError } from "@/lib/marketing/studio";
 import { linkFacts, studioDeps, studioQ } from "@/lib/marketing/studio-app";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
@@ -57,6 +57,7 @@ async function handlePOST(request: Request) {
     } else if (!may("marketing.draft")) return forbidden(u, "marketing.draft", `marketing.studio.${x.action}`);
     if (x.action === "save_brand") extra = { brand: await saveBrand(studioQ, u.ownerId, x.profile, u.id) };
     else if (x.action === "generate") {
+      refuseVideoFormats(x.formats); // review fix S2: no video upload yet
       const link = x.linkUrl ? await linkFacts(u.ownerId, x.linkUrl) : null;
       if (x.linkUrl && !link?.ok) throw new StudioError("LINK_NOT_USABLE");
       const ids = await createItems(studioQ, u.ownerId, {
@@ -72,7 +73,11 @@ async function handlePOST(request: Request) {
         scheduledAt: x.date === undefined ? undefined : whenFrom(x.date, x.time),
       }, u.id, await studioDeps(u.ownerId, { withAi: x.regenerate === "ai" }));
     } else if (x.action === "recheck") await recheckItem(studioQ, u.ownerId, x.id);
-    else if (x.action === "submit") await submitItem(studioQ, u.ownerId, x.id);
+    else if (x.action === "submit") {
+      const it = await getItem(studioQ, u.ownerId, x.id);
+      if (it) refuseVideoFormats([it.format]); // review fix S2: a video item can never pass its checks yet
+      await submitItem(studioQ, u.ownerId, x.id);
+    }
     else if (x.action === "cancel") await cancelItem(studioQ, u.ownerId, x.id);
     else if (x.action === "tiktok_published") await markManualPublished(studioQ, u.ownerId, x.id, x.url, u.id);
     else if (x.action === "decide") {

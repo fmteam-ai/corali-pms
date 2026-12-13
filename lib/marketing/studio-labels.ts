@@ -13,6 +13,15 @@ export const FORMAT_LABEL: Record<string, { el: string; en: string; ratio: numbe
   instagram_story: { el: "Instagram Story", en: "Instagram Story", ratio: 9 / 16, manual: false },
   tiktok_video: { el: "TikTok (χειροκίνητα)", en: "TikTok (manual)", ratio: 9 / 16, manual: true },
 };
+/**
+ * Review fix S2: uploading a video is not built yet, so the video-only formats (Reels, TikTok video) can never pass their
+ * checks (NEEDS_VIDEO). Until video upload ships they are disabled in the Studio form, left out of calendar suggestions,
+ * and the Studio API refuses them with VIDEO_NOT_SUPPORTED_YET (docs/social-manager/VIDEO-NOT-YET-EL.md). Must equal the
+ * formats with media "video" in content-core FORMAT_SPECS (tested).
+ */
+export const VIDEO_SOON_FORMATS: readonly string[] = ["facebook_reel", "instagram_reel", "tiktok_video"];
+export const videoNotSupportedYet = (format: string) => VIDEO_SOON_FORMATS.includes(format);
+export const VIDEO_SOON_TEXT: [string, string] = ["Βίντεο: έρχεται σε επόμενη έκδοση", "Video: coming in a later version"];
 export const CAPTION_MAX: Record<string, number> = { facebook_feed: 5000, facebook_story: 0, facebook_reel: 2200, instagram_feed: 2200, instagram_reel: 2200, instagram_story: 0, tiktok_video: 2200 };
 
 export const TOPIC_LABEL: Record<string, [string, string]> = {
@@ -27,7 +36,7 @@ export const STATUS_LABEL: Record<string, [string, string]> = {
   scheduled: ["Προγραμματισμένο", "Scheduled"], rejected: ["Απορρίφθηκε", "Rejected"], cancelled: ["Ακυρώθηκε", "Cancelled"], published: ["Δημοσιεύτηκε", "Published"], failed: ["Απέτυχε η δημοσίευση", "Publishing failed"], uncertain: ["Αβέβαιο αν δημοσιεύτηκε — ελέγξτε", "Uncertain whether published — check"],
 };
 export const ERROR_LABEL: Record<string, [string, string]> = {
-  CHECKS_FAILED: ["Οι έλεγχοι δεν πέρασαν.", "The checks did not pass."], INVALID_TRANSITION: ["Δεν επιτρέπεται σε αυτή την κατάσταση.", "Not allowed in this state."],
+  CHECKS_FAILED: ["Οι έλεγχοι δεν πέρασαν.", "The checks did not pass."], VIDEO_NOT_SUPPORTED_YET: ["Βίντεο: έρχεται σε επόμενη έκδοση.", "Video: coming in a later version."], INVALID_TRANSITION: ["Δεν επιτρέπεται σε αυτή την κατάσταση.", "Not allowed in this state."],
   ALREADY_PUBLISHING: ["Η ανάρτηση στέλνεται ή στάλθηκε ήδη.", "The post is being sent or was sent."], LINK_NOT_USABLE: ["Ο σύνδεσμος δεν πέρασε τον live έλεγχο.", "The link failed its live check."],
   INVALID_URL: ["Μη έγκυρος σύνδεσμος TikTok.", "Invalid TikTok link."], NOT_APPROVED: ["Δεν έχει εγκριθεί.", "Not approved."], KILL_SWITCH: ["Το κανάλι είναι σε παύση.", "The channel is paused."],
   OWNER_ONLY: ["Μόνο ο ιδιοκτήτης.", "Owner only."], FORBIDDEN: ["Δεν έχετε δικαίωμα.", "Not allowed."], NOT_ACTIVE: ["Δεν είναι ενεργό.", "Not active."],

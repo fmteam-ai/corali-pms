@@ -4,7 +4,7 @@
 import { useState, type CSSProperties } from "react";
 import type { BrandProfile } from "@/lib/marketing/brand-core";
 import type { ItemView, KillSwitch } from "@/lib/marketing/studio";
-import { CAPTION_MAX, ERROR_LABEL, FORMAT_LABEL, LANG_LABEL, LANG_LIST, MARKET_LABEL, PLATFORM_TEXT, STATUS_LABEL, TOPIC_LABEL, TRUTH_TEXT } from "@/lib/marketing/studio-labels";
+import { CAPTION_MAX, ERROR_LABEL, FORMAT_LABEL, LANG_LABEL, LANG_LIST, MARKET_LABEL, PLATFORM_TEXT, STATUS_LABEL, TOPIC_LABEL, TRUTH_TEXT, VIDEO_SOON_TEXT, videoNotSupportedYet } from "@/lib/marketing/studio-labels";
 
 type Asset = { id: number; title: string; kind: string; previewUrl: string | null };
 type State = { brand: BrandProfile & { version: number }; items: ItemView[]; killSwitches: KillSwitch[]; accounts: { facebook: string | null; instagram: string | null; tiktok: string; testPage: boolean }; assets: Asset[]; viewedAt: number };
@@ -67,7 +67,10 @@ function Generator({ el, assets, opportunities, busy, onGenerate }: { el: boolea
   return (
     <details open style={card}>
       <summary><strong>{el ? "Νέο περιεχόμενο" : "New content"}</strong></summary>
-      <div style={field}>{el ? "Μορφές" : "Formats"}<div style={row}>{Object.entries(FORMAT_LABEL).map(([f, l]) => <label key={f}><input type="checkbox" checked={v.formats.includes(f)} onChange={() => toggle("formats", f)} /> {el ? l.el : l.en}</label>)}</div></div>
+      <div style={field}>{el ? "Μορφές" : "Formats"}<div style={row}>{Object.entries(FORMAT_LABEL).map(([f, l]) => videoNotSupportedYet(f)
+        ? <label key={f} style={{ color: "#888" }} title={VIDEO_SOON_TEXT[el ? 0 : 1]}><input type="checkbox" checked={false} disabled /> {el ? l.el : l.en}</label>
+        : <label key={f}><input type="checkbox" checked={v.formats.includes(f)} onChange={() => toggle("formats", f)} /> {el ? l.el : l.en}</label>)}</div>
+        <small style={{ color: "#666" }}>{VIDEO_SOON_TEXT[el ? 0 : 1]} (Reels, TikTok)</small></div>
       <div style={field}>{el ? "Γλώσσες" : "Languages"}<div style={row}>{LANG_LIST.map((l) => <label key={l}><input type="checkbox" checked={v.languages.includes(l)} onChange={() => toggle("languages", l)} /> {LANG_LABEL[l]}</label>)}</div></div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8 }}>
         <label style={field}>{el ? "Αγορά" : "Market"}<select value={v.market} onChange={(e) => setV({ ...v, market: e.target.value })}>{Object.entries(MARKET_LABEL).map(([k, l]) => <option key={k} value={k}>{el ? l[0] : l[1]}</option>)}</select></label>
