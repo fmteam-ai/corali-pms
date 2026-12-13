@@ -7,6 +7,8 @@ import { env } from "@/lib/env";
 import { draftGuestReply, mayAutoSend } from "@/lib/guest-message-ai";
 import { emailConfigured, sendEmail } from "@/lib/notifications/email";
 import { pushNotification } from "@/lib/pms-notifications";
+import { testEnvironment } from "@/lib/provider-connections";
+import { inboxAutoSendGate } from "@/lib/marketing/inbox";
 
 const replySubject: Record<string, string> = { el: "Απάντηση από το Hotel Corali · {ref}", en: "Reply from Hotel Corali · {ref}", fr: "Réponse de l’Hotel Corali · {ref}", de: "Antwort vom Hotel Corali · {ref}", it: "Risposta dall’Hotel Corali · {ref}", es: "Respuesta de Hotel Corali · {ref}" };
 const replyFooter: Record<string, string> = { el: "Μπορείτε να απαντήσετε από τη σελίδα «Η κράτησή μου»:", en: "You can reply from the “My booking” page:", fr: "Vous pouvez répondre depuis la page « Ma réservation » :", de: "Sie können auf der Seite „Meine Buchung“ antworten:", it: "Può rispondere dalla pagina «La mia prenotazione»:", es: "Puede responder desde la página «Mi reserva»:" };
@@ -36,7 +38,10 @@ export async function handleGuestMessage(ownerId: string, bookingId: number, gue
     const draft = await draftGuestReply(ownerId, bookingId);
     const b = (await db().query(`SELECT reference,guest_name FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
     if (!b) return;
-    if (!mayAutoSend(draft, guestText)) {
+    // Social Manager S6 (plan: activation in 3 steps also for ai_auto_reply): step 1 = suggestions only, step 2 = pms-test
+    // only, step 3 = production with the owner's recorded approval. Otherwise reception answers, as below.
+    const gate = await inboxAutoSendGate((sql, params) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>, ownerId, await testEnvironment(ownerId)).catch(() => ({ allowed: false }));
+    if (!mayAutoSend(draft, guestText) || !gate.allowed) {
       await pushNotification(db(), ownerId, { kind: "guest_message", titleEl: `Μήνυμα από ${b.guest_name} (${b.reference}) — χρειάζεται απάντηση από τη ρεσεψιόν`, titleEn: `Message from ${b.guest_name} (${b.reference}) — needs a reply from reception`, link: `/pms/messages?booking=${bookingId}` });
       return;
     }

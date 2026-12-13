@@ -136,6 +136,26 @@ export async function registerUpload(q: Q, ownerId: string, actor: Actor, input:
 }
 
 /**
+ * S6 · UGC: the file a creator allowed the hotel to reuse becomes a PENDING_RIGHTS asset (origin 'upload', origin_ref
+ * `ugc:<platform>:<id>`). The permission evidence is kept in metadata as a suggestion only — the rights fields stay
+ * empty and a person confirms them on the assets page, as for any other file.
+ */
+export async function registerUgcAsset(q: Q, ownerId: string, actor: Actor, input: { title: string; dataUrl: string; ugcRef: string; ugc: Record<string, string> }, now = Date.now()): Promise<AssetView> {
+  if (actor.kind !== "staff" || !(Number(actor.id) > 0)) throw new AssetError("ACTOR_NOT_PERSON");
+  if (!/^ugc:[a-z]+:[\w:.-]{1,200}$/.test(input.ugcRef)) throw new AssetError("INVALID_REFERENCE");
+  const { mime, bytes } = decodeImageDataUrl(input.dataUrl);
+  const f = fileFacts(bytes);
+  const metadata = JSON.stringify({ ...JSON.parse(f.metadataJson), ugc: input.ugc });
+  const r = await q(`INSERT INTO marketing_assets(owner_id,title,kind,origin,origin_ref,mime,byte_size,sha256,data_base64,public_data_base64,metadata_json,has_location,needs_location_strip,status,created_by,created_at,updated_at)
+    VALUES($1,$2,'image','upload',$3,$4,$5,$6,$7,$8,$9,$10,$11,'PENDING_RIGHTS',$12,$13,$13) ON CONFLICT (owner_id,origin,origin_ref) DO NOTHING RETURNING id`,
+    [ownerId, String(input.title ?? "").trim().slice(0, 200), input.ugcRef, mime, f.byteSize, f.sha256, Buffer.from(bytes).toString("base64"), f.publicData, metadata, f.hasLocation, f.needsLocationStrip, actor.id, now]);
+  if (!r.rows.length) throw new AssetError("ALREADY_REGISTERED");
+  const id = Number(r.rows[0].id);
+  await addVersion(q, ownerId, id, "registered", actor, now);
+  return (await getAsset(q, ownerId, id, now))!;
+}
+
+/**
  * One-click, idempotent: every room photo of the owner not yet in the library becomes a PENDING_RIGHTS asset
  * (origin room_photo, origin_ref `room_photo:<id>`). Never runs on migrate; never confirms anything.
  */

@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { db } from "@/lib/db";
 import { draftDmReply } from "@/lib/dm-reply-db";
 import { env } from "@/lib/env";
@@ -7,6 +8,8 @@ import { validMetaSignature } from "@/lib/social";
 import { parseWhatsAppWebhook } from "@/lib/whatsapp-inbox-core";
 import { clientIp } from "@/lib/request-limit";
 import { recordSecurityEvent } from "@/lib/security-center";
+import { fallbackExternalId, replayWindowOk } from "@/lib/marketing/inbox-core";
+import { afterInboundMessage, handleMetaChanges } from "@/lib/marketing/inbox-service";
 
 /** Meta webhook verification handshake. */
 export async function GET(request: Request) {
@@ -21,7 +24,7 @@ export async function GET(request: Request) {
   return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
 }
 
-type MessagingEvent = { sender?: { id?: string }; message?: { mid?: string; text?: string; is_echo?: boolean }; timestamp?: number };
+type MessagingEvent = { sender?: { id?: string }; message?: { mid?: string; text?: string; is_echo?: boolean; attachments?: unknown[] }; timestamp?: number };
 
 /** Incoming Facebook Page / Instagram direct messages, stored for the PMS inbox (replies are sent by staff). */
 export async function POST(request: Request) {
@@ -33,7 +36,7 @@ export async function POST(request: Request) {
     if (meta?.active) void recordSecurityEvent("bad_webhook", clientIp(request), "meta");
     return new Response("Forbidden", { status: 403 });
   }
-  let body: { object?: string; entry?: { messaging?: MessagingEvent[] }[] };
+  let body: { object?: string; entry?: { messaging?: MessagingEvent[]; changes?: unknown[] }[] };
   try {
     body = JSON.parse(raw);
   } catch {
@@ -41,13 +44,16 @@ export async function POST(request: Request) {
   }
   const platform = body.object === "instagram" ? "instagram" : "facebook";
   let stored = 0;
+  const now = Date.now();
   for (const entry of body.entry ?? []) {
     for (const event of entry.messaging ?? []) {
       const text = event.message?.text?.trim();
       if (!text || event.message?.is_echo || !event.sender?.id) continue;
+      // S6: replay window (a signed delivery older than 48 h or from the future is refused) and dedupe also without a mid.
+      if (!replayWindowOk(Number(event.timestamp) || null, now)) continue;
       const r = await db().query(
         `INSERT INTO social_messages(owner_id,platform,sender_id,direction,body,external_id,status,created_at) VALUES($1,$2,$3,'in',$4,$5,'new',$6) ON CONFLICT DO NOTHING RETURNING id`,
-        [ownerId, platform, event.sender.id, text.slice(0, 2000), event.message?.mid ?? null, Number(event.timestamp) || Date.now()],
+        [ownerId, platform, event.sender.id, text.slice(0, 2000), event.message?.mid ?? fallbackExternalId([platform, event.sender.id, event.timestamp, text]), Number(event.timestamp)],
       );
       if (r.rowCount) {
         stored++;
@@ -55,9 +61,13 @@ export async function POST(request: Request) {
         const draft = await draftDmReply(ownerId, text, platform).catch(() => null);
         if (draft) await db().query(`UPDATE social_messages SET suggested_reply=$1,stay_request_json=$2 WHERE id=$3`, [draft.reply, draft.request ? JSON.stringify(draft.request) : null, r.rows[0].id]);
         await pushNotification(db(), ownerId, { kind: "guest_message", titleEl: `Νέο μήνυμα ${platform === "instagram" ? "Instagram" : "Facebook"}: ${text.slice(0, 80)}`, titleEn: `New ${platform === "instagram" ? "Instagram" : "Facebook"} message: ${text.slice(0, 80)}`, link: "/pms/social" });
+        const messageId = Number(r.rows[0].id);
+        after(() => afterInboundMessage(ownerId, messageId));
       }
     }
   }
+  // S6: comments (Facebook feed / Instagram comments) and mentions → inbox leads / UGC, after the response.
+  if (body.entry?.some((e) => (e.changes?.length ?? 0) > 0 || (e.messaging ?? []).some((m) => (m.message?.attachments?.length ?? 0) > 0))) after(() => handleMetaChanges(ownerId, body, now).catch((e) => console.error("Meta changes failed", e)));
   return Response.json({ ok: true, stored });
 }
 
@@ -79,6 +89,7 @@ async function whatsappWebhook(ownerId: string, raw: string, signature: string |
   for (const m of parseWhatsAppWebhook(body)) {
     // Only the number connected in the PMS (a WhatsApp account can hold more than one).
     if (wa.settings.phoneNumberId && m.phoneNumberId && m.phoneNumberId !== wa.settings.phoneNumberId) continue;
+    if (!replayWindowOk(m.createdAt, Date.now())) continue;
     const r = await db().query(
       `INSERT INTO social_messages(owner_id,platform,sender_id,sender_name,direction,body,external_id,status,created_at) VALUES($1,'whatsapp',$2,$3,'in',$4,$5,'new',$6) ON CONFLICT DO NOTHING RETURNING id`,
       [ownerId, m.from, m.name || null, m.text, m.id, m.createdAt],
@@ -89,6 +100,8 @@ async function whatsappWebhook(ownerId: string, raw: string, signature: string |
     if (draft) await db().query(`UPDATE social_messages SET suggested_reply=$1,stay_request_json=$2 WHERE id=$3`, [draft.reply, draft.request ? JSON.stringify(draft.request) : null, r.rows[0].id]);
     const who = m.name || `+${m.from}`;
     await pushNotification(db(), ownerId, { kind: "guest_message", titleEl: `Νέο μήνυμα WhatsApp από ${who}: ${m.text.slice(0, 80)}`, titleEn: `New WhatsApp message from ${who}: ${m.text.slice(0, 80)}`, link: "/pms/social" });
+    const messageId = Number(r.rows[0].id);
+    after(() => afterInboundMessage(ownerId, messageId));
   }
   return Response.json({ ok: true, stored });
 }

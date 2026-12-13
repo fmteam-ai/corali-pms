@@ -42,6 +42,10 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
   // Social Manager S4: Meta ad campaigns — created on Meta (PAUSED) only after the owner approves the exact proposal.
   { key: "ad_campaigns", permission: "marketing.approve", href: "/pms/marketing/ads", el: "Διαφημίσεις Meta (προτάσεις προς έγκριση)", en: "Meta ads (proposals to approve)",
     sql: `SELECT count(*)::int n,min(r.created_at)::bigint oldest FROM ad_approval_requests r JOIN ad_campaigns c ON c.owner_id=r.owner_id AND c.id=r.campaign_id WHERE r.owner_id=$1 AND r.status='pending' AND c.status='pending_approval' AND c.approval_request_id=r.id` },
+  // Social Manager S6: inbox conversations that wait for a person (open leads the rules sent to staff). Not decidable
+  // from the center: the reply is written / checked in the inbox.
+  { key: "inbox_leads", permission: "marketing.inbox", href: "/pms/marketing/inbox", el: "Μηνύματα / σχόλια social που περιμένουν απάντηση από άνθρωπο", en: "Social messages / comments waiting for a person's reply",
+    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_leads WHERE owner_id=$1 AND status IN ('new','assigned') AND needs_human` },
   { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
 ];

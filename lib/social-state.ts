@@ -8,7 +8,8 @@ export type GuestLink = { bookingId: number; reference: string; guestName: strin
 export async function socialState(ownerId: string) {
   const [posts, messages] = await Promise.all([
     db().query(`SELECT p.*,a.display_name author,v.display_name approver FROM social_posts p LEFT JOIN pms_staff_users a ON a.owner_id=p.owner_id AND a.id=p.created_by LEFT JOIN pms_staff_users v ON v.owner_id=p.owner_id AND v.id=p.approved_by WHERE p.owner_id=$1 ORDER BY p.scheduled_at DESC LIMIT 100`, [ownerId]),
-    db().query(`SELECT * FROM social_messages WHERE owner_id=$1 AND created_at>$2 ORDER BY created_at DESC LIMIT 300`, [ownerId, Date.now() - 30 * 86_400_000]),
+    // S6: comments / mentions (kind set) live in the marketing inbox, not in this DM screen.
+    db().query(`SELECT * FROM social_messages WHERE owner_id=$1 AND created_at>$2 AND kind IS NULL ORDER BY created_at DESC LIMIT 300`, [ownerId, Date.now() - 30 * 86_400_000]),
   ]);
   // WhatsApp senders matched to their booking by phone number (the latest stay first).
   const numbers = [...new Set(messages.rows.filter((m) => m.platform === "whatsapp").map((m) => String(m.sender_id)))];

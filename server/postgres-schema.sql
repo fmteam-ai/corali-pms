@@ -3870,3 +3870,147 @@ CREATE TABLE IF NOT EXISTS ad_spend_daily (
  PRIMARY KEY (owner_id, campaign_id, day)
 );
 CREATE INDEX IF NOT EXISTS idx_ad_spend_daily_day ON ad_spend_daily(owner_id,day);
+-- S6 inbox (Social Manager S6 · Social Inbox & controlled automatic service, owner decision 4). Only new nullable
+-- columns on social_messages and new tables; nothing existing changes. Comments / mentions are stored in social_messages
+-- (kind 'comment' / 'mention'; NULL = direct message, as before) with the same (owner_id, external_id) dedupe. A lead is
+-- one open conversation per sender, assigned to reception, with priority, SLA and full history. Automatic replies are
+-- governed by inbox_settings.activation_step: 1 = suggestions only (default), 2 = auto-send in pms-test only,
+-- 3 = production — the CHECK makes the database refuse step 3 without the owner's explicit, recorded approval.
+ALTER TABLE social_messages ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE social_messages ADD COLUMN IF NOT EXISTS lead_id BIGINT;
+ALTER TABLE social_messages ADD COLUMN IF NOT EXISTS thread_ref TEXT;
+CREATE INDEX IF NOT EXISTS idx_social_messages_lead ON social_messages(owner_id,lead_id);
+CREATE TABLE IF NOT EXISTS marketing_leads (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ platform TEXT NOT NULL,
+ sender_id TEXT NOT NULL,
+ sender_name TEXT NOT NULL DEFAULT '',
+ source_kind TEXT NOT NULL DEFAULT 'dm' CHECK (source_kind IN ('dm','comment','mention')),
+ status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','assigned','waiting_guest','won','lost','closed')),
+ priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high','urgent')),
+ assigned_role TEXT NOT NULL DEFAULT 'reception' CHECK (assigned_role IN ('reception','owner')),
+ assigned_to BIGINT,
+ intents_json TEXT NOT NULL DEFAULT '[]',
+ language TEXT,
+ needs_human BOOLEAN NOT NULL DEFAULT true,
+ human_reasons_json TEXT NOT NULL DEFAULT '[]',
+ sla_due_at BIGINT NOT NULL,
+ first_response_at BIGINT,
+ last_inbound_at BIGINT NOT NULL,
+ booking_id BIGINT,
+ created_at BIGINT NOT NULL,
+ updated_at BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_marketing_leads_open ON marketing_leads(owner_id,platform,sender_id) WHERE status IN ('new','assigned','waiting_guest');
+CREATE INDEX IF NOT EXISTS idx_marketing_leads_queue ON marketing_leads(owner_id,status,sla_due_at);
+CREATE TABLE IF NOT EXISTS marketing_lead_events (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ lead_id BIGINT NOT NULL REFERENCES marketing_leads(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL,
+ actor_kind TEXT NOT NULL CHECK (actor_kind IN ('staff','system','guest')),
+ actor_id BIGINT,
+ detail_json TEXT NOT NULL DEFAULT '{}',
+ created_at BIGINT NOT NULL,
+ CHECK (actor_kind <> 'staff' OR actor_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_marketing_lead_events_lead ON marketing_lead_events(owner_id,lead_id,created_at);
+-- One reply suggestion per incoming message: classification, the decision (auto-allowed / human), the pre-send checks
+-- and what happened to it (sent unchanged / edited / discarded / auto-sent / blocked) — the step-1 measurement.
+CREATE TABLE IF NOT EXISTS inbox_suggestions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ message_id BIGINT NOT NULL,
+ lead_id BIGINT NOT NULL,
+ intents_json TEXT NOT NULL DEFAULT '[]',
+ confidence NUMERIC(4,3) NOT NULL DEFAULT 0,
+ language TEXT,
+ classifier TEXT NOT NULL CHECK (classifier IN ('ai','fallback')),
+ decision TEXT NOT NULL CHECK (decision IN ('auto_allowed','human')),
+ human_reasons_json TEXT NOT NULL DEFAULT '[]',
+ draft_text TEXT,
+ draft_hash TEXT,
+ facts_json TEXT NOT NULL DEFAULT '{}',
+ checks_json TEXT NOT NULL DEFAULT '{}',
+ status TEXT NOT NULL DEFAULT 'suggested' CHECK (status IN ('suggested','sent_unchanged','sent_edited','discarded','auto_sent','blocked')),
+ sent_text TEXT,
+ sent_by BIGINT,
+ sent_at BIGINT,
+ created_at BIGINT NOT NULL,
+ UNIQUE (owner_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_suggestions_lead ON inbox_suggestions(owner_id,lead_id,created_at);
+-- Every outgoing inbox reply, written before the platform is called (one send = one time): sending → sent / failed /
+-- uncertain (never retried automatically; a person resolves an uncertain one).
+CREATE TABLE IF NOT EXISTS inbox_outbox (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ lead_id BIGINT NOT NULL,
+ suggestion_id BIGINT,
+ idempotency_key TEXT NOT NULL,
+ platform TEXT NOT NULL,
+ recipient TEXT NOT NULL,
+ reply_to TEXT,
+ body TEXT NOT NULL,
+ mode TEXT NOT NULL CHECK (mode IN ('auto','staff')),
+ status TEXT NOT NULL DEFAULT 'sending' CHECK (status IN ('sending','sent','failed','uncertain')),
+ external_id TEXT,
+ error TEXT,
+ sent_by BIGINT,
+ created_at BIGINT NOT NULL,
+ finished_at BIGINT,
+ UNIQUE (owner_id, idempotency_key)
+);
+CREATE TABLE IF NOT EXISTS inbox_settings (
+ owner_id TEXT PRIMARY KEY,
+ activation_step BIGINT NOT NULL DEFAULT 1 CHECK (activation_step IN (1,2,3)),
+ production_approved_by BIGINT,
+ production_approved_at BIGINT,
+ production_approval_text TEXT,
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL,
+ CONSTRAINT inbox_settings_production_owner_flag CHECK (activation_step <> 3 OR (production_approved_by IS NOT NULL AND production_approved_at IS NOT NULL AND production_approval_text = 'ΕΓΚΡΙΝΩ ΑΥΤΟΜΑΤΕΣ ΑΠΑΝΤΗΣΕΙΣ ΣΤΗΝ ΠΑΡΑΓΩΓΗ'))
+);
+-- Reviews: detected topics and a draft reply without personal data; critical ones go to reception and the owner.
+CREATE TABLE IF NOT EXISTS marketing_review_drafts (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ source TEXT NOT NULL CHECK (source IN ('feedback','manual')),
+ source_ref TEXT NOT NULL,
+ rating BIGINT CHECK (rating IS NULL OR rating BETWEEN 1 AND 5),
+ language TEXT NOT NULL DEFAULT 'en',
+ topics_json TEXT NOT NULL DEFAULT '[]',
+ critical BOOLEAN NOT NULL DEFAULT false,
+ draft_reply TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','approved','discarded')),
+ decided_by BIGINT,
+ decided_at BIGINT,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ UNIQUE (owner_id, source, source_ref)
+);
+-- UGC: tags / mentions of the hotel, the reuse-permission request and its answer; a granted file becomes an S2 asset
+-- (PENDING_RIGHTS — a person still confirms the rights there).
+CREATE TABLE IF NOT EXISTS ugc_mentions (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ platform TEXT NOT NULL,
+ external_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('tag','mention','story_mention')),
+ author_id TEXT,
+ author_handle TEXT NOT NULL DEFAULT '',
+ media_ref TEXT,
+ permalink TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ permission_status TEXT NOT NULL DEFAULT 'none' CHECK (permission_status IN ('none','requested','granted','declined')),
+ requested_by BIGINT,
+ requested_at BIGINT,
+ answered_by BIGINT,
+ answered_at BIGINT,
+ permission_evidence TEXT NOT NULL DEFAULT '',
+ asset_id BIGINT,
+ created_at BIGINT NOT NULL,
+ UNIQUE (owner_id, platform, external_id),
+ CHECK (permission_status <> 'granted' OR (answered_by IS NOT NULL AND permission_evidence <> ''))
+);

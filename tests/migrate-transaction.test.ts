@@ -51,6 +51,8 @@ async function v204WithData() {
   await x.q(`INSERT INTO extras(owner_id,code,name,name_en,name_el,description,price_cents,pricing_mode,active,sort_order,created_at) VALUES($1,'AIRPORT_TRANSFER','Transfer','Private taxi from Paros airport','Ιδιωτικό ταξί από το αεροδρόμιο','',3500,'per_booking',1,1,$2)`, [o, now]);
   await x.q(`INSERT INTO coupons(owner_id,code,purpose,active,discount_value,valid_from,valid_to,created_at) VALUES($1,'BIRTHDAY10','birthday',1,10,'2026-01-01','2027-12-31',$2)`, [o, now]);
   await x.q(`INSERT INTO booking_policy_texts(owner_id,texts_json,updated_at) VALUES($1,$2,$3)`, [o, JSON.stringify({ en: "Check-in is from 15:00" }), now]);
+  // A guest's social message (S6 adds nullable inbox columns to this table; the message itself must stay as it was).
+  await x.q(`INSERT INTO social_messages(owner_id,platform,sender_id,direction,body,external_id,status,created_at) VALUES($1,'instagram','ig-1','in','Hello, any rooms in July?','mid-1','new',$2)`, [o, now]);
   return x;
 }
 
@@ -87,6 +89,7 @@ for (const failAt of ["early", "middle", "final"] as const) {
 }
 
 const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"];
+const S6_INBOX = ["kind", "lead_id", "thread_ref"];
 test("RT-02: v204 → v206 keeps every reservation, payment, room and the settings the owner edited; a second run changes nothing", async () => {
   const x = await v204WithData();
   const keep = async () => ({
@@ -94,6 +97,8 @@ test("RT-02: v204 → v206 keeps every reservation, payment, room and the settin
     bookings: (await x.q(`SELECT * FROM bookings ORDER BY id`)).map((b) => Object.fromEntries(Object.entries(b).filter(([k, v]) => !(S3_ATTRIBUTION.includes(k) && v === null)))),
     payments: await x.q(`SELECT * FROM payment_transactions ORDER BY id`),
     rooms: await x.q(`SELECT id,code,room_type,capacity,active,base_rate_cents FROM rooms ORDER BY id`),
+    // S6 inbox columns are new and nullable: adding them is not a change of a guest message (values are compared).
+    socialMessages: (await x.q(`SELECT * FROM social_messages ORDER BY id`)).map((m) => Object.fromEntries(Object.entries(m).filter(([k, v]) => !(S6_INBOX.includes(k) && v === null)))),
   });
   const before = await keep();
   await migrate(x.client, { schema: V206, ownerId: o, version: "v206" });
