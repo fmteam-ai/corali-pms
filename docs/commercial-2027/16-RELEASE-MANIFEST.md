@@ -7,7 +7,7 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c` (commit 6ba849f, 13/12/2026; προηγούμενο `6f40be6f` / 7a3d2fd) |
+| SHA-256 | `1666a2210248ef5c9041b74370507a9128e6e3e1c468a4da764c82b51ca7a2d3` (commit f065238, 13/12/2026; προηγούμενο `c2e7dae0` / 6ba849f) |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
 | Previous test packages | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` (commit 9da2a97, installed 6/12/2026) · `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
@@ -103,6 +103,14 @@ Follow `docs/V207-TEST-ENV-INSTALL.md` with the helper `deploy/corali-v207-test-
 Nothing in this package installs on production, connects a real OTA, makes a real payment, sends e-mail to anyone,
 or touches the TVs, air conditioners or myDATA.
 
+
+### Πακέτο 1666a221 (13/12/2026, commit f065238)
+
+- Αλλαγές από `c2e7dae0` (`git log 6ba849f..f065238`): σελίδα Corali TV ως σύντομη λίστα δωματίων (20–60 δωμάτια) με μαζικές ενέργειες, ελάχιστη ένταση ανά δωμάτιο + ρυθμίσεις «Ένταση» (ελάχιστη/μέγιστη, `lib/tv-sound-input.ts`: σειρά min ≤ default ≤ max, αλλιώς INVALID_INPUT), το `tv-profiles` επιστρέφει τα αποτελέσματα αυτόματου ελέγχου (έδειχνε «0 από 0»), διορθώσεις ξεκλειδώματος έκτακτης ανάγκης / review (occupancy, όρια ήχου, N1–N4, SET_VOLUME που παραδόθηκε μένει η αναμενόμενη ένταση), κείμενα για κάθε κωδικό λάθους TV, Marketing/Social: σελίδες ευθυγραμμισμένες με τις απαντήσεις των routes + contract tests, browser e2e (`npm run test:e2e`, playwright devDependency — όχι στο πακέτο). Καμία διόρθωση στο build αυτού του πακέτου.
+- Βάση: **μία μόνο προσθετική** αλλαγή — `ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER` (nullable, χωρίς DEFAULT / CHECK). `tests/v207-migration-compat.test.ts`: 116 εντολές στο μπλοκ C0 (ενημερώθηκε στο 13dd05b). Αναβάθμιση από το σχήμα του `c2e7dae0`: εκτός από την κανονική πρόβα (βάση v204), έτρεξε η ίδια αποδοχή πρόβας στο τελικό αρχείο με «παραγωγή» στο ακριβές σχήμα του `6ba849f` (245 πίνακες, `marketing_transcripts` υπάρχει, `min_volume` λείπει) → 36 PASS / 0 FAIL, σχήμα μετά την αναβάθμιση = καθαρή εγκατάσταση (σύγκριση ανά αντικείμενο).
+- Τεστ: 1150 · pass 1149 · fail 0 · skipped 1 (Java↔Node interop) — κανένα flaky (τα τεστ job-control πέρασαν με την πρώτη). `E2E_REQUIRED=1 npm run test:e2e` 4/4 · `tsc` 0 σφάλματα · `eslint` 0 σφάλματα (35 warnings) · `pnpm audit --audit-level high` OK (2 moderate) · `next build` PASS · schema 245 πίνακες OK · backup OK · `verify-package.sh` OK · QA 24/24 PASS · installer/rollback acceptance PASS · πρόβα αναβάθμισης στο τελικό αρχείο 36 PASS / 0 FAIL · RELEASE HASH OK (archive = .sha256 = QA report). Μέγεθος 74.468.471 bytes (6682 αρχεία στο αποδεικτικό QA· ffmpeg/ffprobe μόνο linux-x64, το `outputFileTracingExcludes` ισχύει). Στο αρχείο: `lib/tv-sound-input.ts` μεταγλωττισμένο στο route `api/pms/tv/sound`, `min_volume` στο `server/postgres-schema.sql`, τα scripts των cron (`run-video-render`, `run-marketing-cycle`, `run-social-publisher`, …), `ffmpeg-static/index.js` βρίσκει το ffmpeg (6.0) και το ffprobe (4.0.2) τρέχει.
+- Cron: **κανένα νέο** από το `c2e7dae0` (οι οδηγίες του test στο `docs/V207-TEST-ENV-INSTALL.md` μένουν ίδιες).
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `9d94281c3d01e3565790915d616e93b0585b4731b00b17ffb312989ccc0bebed` — αλλαγή μόνο στο `PKG_SHA`.
 
 ### Πακέτο c2e7dae0 (13/12/2026, commit 6ba849f)
 

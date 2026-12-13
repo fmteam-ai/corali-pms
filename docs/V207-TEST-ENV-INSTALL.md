@@ -1,8 +1,8 @@
 # v207: εγκατάσταση ΜΟΝΟ στο περιβάλλον δοκιμών (`apps-test`)
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-**SHA-256:** `c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c`
-**Κώδικας:** commit `6ba849f` (13/12/2026 — πάνω στο `7a3d2fd`/`6f40be6f`: Social Manager S2–S7 (μόνο νέοι πίνακες στη βάση), επεξεργασία βίντεο / Reels στον server, αυτόματοι υπότιτλοι (κλειστοί), γλώσσα TV από την εθνικότητα του επισκέπτη, απλή σελίδα Corali TV με αυτόματο έλεγχο και ξεκλείδωμα έκτακτης ανάγκης από τον ιδιοκτήτη. **Νέο:** μετά την εγκατάσταση βάζετε 3–4 cron μόνο για το test — βλ. «Μετά: εργασίες cron»).
+**SHA-256:** `1666a2210248ef5c9041b74370507a9128e6e3e1c468a4da764c82b51ca7a2d3`
+**Κώδικας:** commit `f065238` (13/12/2026 — πάνω στο `6ba849f`/`c2e7dae0`). **Τι νέο:** πιο σύντομη λίστα δωματίων στη σελίδα TV, ελάχιστη και μέγιστη ένταση ανά δωμάτιο, διορθώσεις στο ξεκλείδωμα έκτακτης ανάγκης, καθαρά μηνύματα λάθους, διορθώσεις στο Marketing. Η βάση παίρνει μόνο μία νέα στήλη (`tv_sound_policies.min_volume`). Κανένα νέο cron· αν δεν έχετε βάλει ακόμη τα cron του test, βλ. «Μετά: εργασίες cron».
 
 **Νέο στον βοηθό:** γράφει `PUBLIC_BOOKING_MODE=open` **μόνο** στα δύο `runtime.env` του `apps-test`, ώστε να ανοίξουν οι δοκιμαστικές κρατήσεις (T1–T8). Γράφει επίσης `MARKETING_MEDIA_DIR=/home/corali/corali-marketing-media-test` στο `runtime.env` του PMS του test (ξεχωριστός φάκελος για τα βίντεο του test). Στην παραγωγή δεν γράφει τίποτα· στο τέλος ελέγχει ότι η παραγωγή **δεν** έχει αυτή τη ρύθμιση.
 
@@ -21,7 +21,7 @@
 **Βήμα 2.** Στο **WHM → Terminal**, επικολλήστε **αυτή τη μία εντολή** και πατήστε Enter:
 
 ```bash
-f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "6a96e2fdc4c41f4f709aa3af1e7c8dbd792ba84ce0f619d413d7065400e506aa  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "9d94281c3d01e3565790915d616e93b0585b4731b00b17ffb312989ccc0bebed  $f" | sha256sum -c - && bash "$f"
 ```
 
 Η εντολή ελέγχει πρώτα ότι ο βοηθός είναι ακριβώς αυτός που σας έστειλα (`OK`), και μετά τον τρέχει. Ο βοηθός κάνει μόνος του όλα όσα περιγράφονται παρακάτω (§0–§3):
@@ -39,7 +39,7 @@ f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PAT
 Αν εμφανιστεί `ΣΤΟΠ:`, ο βοηθός σταμάτησε **πριν αλλάξει οτιδήποτε** στην παραγωγή. Στείλτε μου το μήνυμα.
 
 Μετά, στο browser (pms-test):
-- Corali TV: η σελίδα ανοίγει με τις απλές κάρτες δωματίων. Τα τεχνικά είναι στην κλειστή ενότητα «Για τεχνικό».
+- Corali TV: η σελίδα ανοίγει με τη σύντομη λίστα δωματίων. Ανοίξτε ένα δωμάτιο → «⚙ Ένταση»: φαίνονται ελάχιστη και μέγιστη ένταση. Τα τεχνικά είναι στην κλειστή ενότητα «Για τεχνικό».
 - Marketing → «Επεξεργασία βίντεο»: η σελίδα ανοίγει.
 - Μια κράτηση και το folio της ανοίγουν κανονικά.
 
@@ -134,27 +134,27 @@ for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/co
 Ανεβάστε το `corali-pms-cpanel-v207-root.tar.gz` στο `/home/corali/` με τον File Manager.
 
 ```bash
-mkdir -p -m 755 /opt/corali-release/v207-c2e7dae0
+mkdir -p -m 755 /opt/corali-release/v207-1666a221
 ```
 
 ```bash
-setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-c2e7dae0/corali-pms-cpanel-v207-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-1666a221/corali-pms-cpanel-v207-root.tar.gz
 ```
 
 ```bash
-cd /opt/corali-release/v207-c2e7dae0 && echo "c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
+cd /opt/corali-release/v207-1666a221 && echo "1666a2210248ef5c9041b74370507a9128e6e3e1c468a4da764c82b51ca7a2d3  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "1666a2210248ef5c9041b74370507a9128e6e3e1c468a4da764c82b51ca7a2d3  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
 ```
 
 Πρέπει να γράψει `OK`. Αν όχι, σταματήστε.
 
 ```bash
-tar --no-same-owner -xzf /opt/corali-release/v207-c2e7dae0/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-c2e7dae0 && chown -R root:root /opt/corali-release/v207-c2e7dae0 && chmod -R go-w /opt/corali-release/v207-c2e7dae0
+tar --no-same-owner -xzf /opt/corali-release/v207-1666a221/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-1666a221 && chown -R root:root /opt/corali-release/v207-1666a221 && chmod -R go-w /opt/corali-release/v207-1666a221
 ```
 
 ## 2. Εγκατάσταση στο `apps-test` (όλες οι διαδρομές είναι του test)
 
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-c2e7dae0/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-1666a221/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
 
 (Χειροκίνητος τρόπος, χωρίς τον βοηθό.) Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
@@ -209,7 +209,7 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 
 ## 4. Επαναφορά (μόνο αν χρειαστεί)
 
-Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει στο `apps-test` το πακέτο που ήταν εγκατεστημένο πριν (σήμερα: v207 `6f40be6f`).
+Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει στο `apps-test` το πακέτο που ήταν εγκατεστημένο πριν (σήμερα: v207 `c2e7dae0`).
 
 Οι νέοι πίνακες της v207 μένουν στη βάση δοκιμών. Ελέγχθηκε με tests ότι:
 - η v206 δουλεύει κανονικά πάνω τους·
