@@ -149,3 +149,17 @@ test("v190→v202 every critical problem is alerted (none dropped) — as ONE ag
     assert.ok(notes.length <= 11);
   } finally { await db.close(); }
 });
+
+test("13/12 review: a balance checkout stuck in checkout_pending is reported (the query used a column that does not exist and failed silently)", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-07-20','2026-07-22','confirmed',100,100,1)`, [o]);
+    await db.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at,checkout_session_id,checkout_expires_at,amount_cents) VALUES($1,1,'h1','checkout_pending',$2,$3,'cs_1',$4,100),($1,1,'h2','checkout_pending',$2,$3,'cs_2',$5,100)`, [o, now + 86_400_000, now - 5 * 3_600_000, now - 3 * 3_600_000, now - 10 * 60_000]);
+    const r = await checkReliability({ pool, owner: o, now });
+    const texts = r.areas.find((a) => a.key === "payments")!.items.map((i) => i.text);
+    assert.equal(texts.filter((t) => /CR-1: η σελίδα πληρωμής υπολοίπου έληξε/.test(t)).length, 1, "only the page that expired over 2h ago");
+  } finally { await db.close(); }
+});
