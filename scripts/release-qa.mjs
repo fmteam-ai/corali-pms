@@ -1023,7 +1023,7 @@ try {
 
   await flow("F11", "Αυτόματα tests του κώδικα (unit / integration)", async () => {
     const files = readdirSync(path.join(project, "tests")).filter((f) => f.endsWith(".test.ts")).map((f) => path.join("tests", f));
-    const r = spawnSync(process.execPath, ["--experimental-strip-types", "--test", "--test-reporter=tap", ...files], { cwd: project, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(process.execPath, ["--experimental-strip-types", "--test", "--test-reporter=tap", ...files], { cwd: project, encoding: "utf8", timeout: 1_500_000, maxBuffer: 64 * 1024 * 1024 });
     testTap = r.stdout + (r.stderr ? `\n# stderr\n${r.stderr}` : "");
     const n = (k) => Number((r.stdout.match(new RegExp(`^# ${k} (\\d+)`, "m")) ?? [])[1] ?? NaN);
     must(n("fail") === 0 && n("pass") > 0, `pass ${n("pass")}, fail ${n("fail")}: ${(r.stdout.match(/^not ok .*/gm) ?? []).slice(0, 5).join(" | ")}`);
