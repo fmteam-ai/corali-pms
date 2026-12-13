@@ -140,3 +140,6 @@ or touches the TVs, air conditioners or myDATA.
 - **Recorded 13/12/2026 16:52 UTC:** package `c2e7dae0` (commit `6ba849f`) installed on pms-test by the owner with the
   helper (`6a96e2fd…`): post-install checks 9/9 OK, production stays v206. Log: `/root/corali-v207-test-install-20261213T165200Z.log`.
   The apps-test cron lines for video/marketing are not added yet.
+
+- **Recorded 13/12/2026 20:09 UTC:** package `1666a221` (commit `f065238`) installed on pms-test by the owner with the
+  helper (`9d94281c…`): post-install checks 9/9 OK, production stays v206. Log: `/root/corali-v207-test-install-20261213T200943Z.log`.
