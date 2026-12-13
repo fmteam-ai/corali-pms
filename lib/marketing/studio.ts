@@ -29,9 +29,9 @@ export class StudioError extends Error {
 }
 
 /**
- * Review fix S2: video upload is not built yet, so the API refuses the video-only formats up front (generate, submit,
- * calendar seed) with VIDEO_NOT_SUPPORTED_YET instead of creating items that can only ever show NEEDS_VIDEO. The core
- * (createItems / checks) still knows these formats, so they work again once video upload ships.
+ * Review fix S2: formats on VIDEO_SOON_FORMATS are refused up front (generate, submit, calendar seed) with
+ * VIDEO_NOT_SUPPORTED_YET. Since the server-side video editor (VIDEO-REELS-EL.md) the list is empty — every video
+ * format is enabled — but the gate is kept so a format can be switched off again in one place.
  */
 export function refuseVideoFormats(formats: readonly string[]): void {
   const video = formats.filter(videoNotSupportedYet);
@@ -142,7 +142,27 @@ function contentOf(r: Record<string, unknown>): ItemContent {
     format: String(r.format) as Format, language: String(r.language) as Lang, market: String(r.market), topic: String(r.topic) as Topic,
     caption: String(r.caption ?? ""), hashtags: json<string[]>(r.hashtags_json, []), cta: String(r.cta ?? ""), linkUrl: String(r.link_url ?? ""),
     assetId: num(r.asset_id), accountKey: String(r.account_key ?? ""), scheduledAt: num(r.scheduled_at), campaignKey: String(r.campaign_key ?? ""),
+    ...fingerprintOf(r.canonical_content),
   };
+}
+
+/** Video & Reels: the media fingerprint recorded in the stored canonical content (part of the approved hash). */
+function fingerprintOf(canonical: unknown): { mediaFingerprint?: string } {
+  const c = json<Record<string, unknown>>(canonical, {});
+  return typeof c.mediaFingerprint === "string" && c.mediaFingerprint ? { mediaFingerprint: c.mediaFingerprint } : {};
+}
+
+/**
+ * Video & Reels: what exactly a video asset is — for a render, its recipe hash (which covers the recipe AND the exact
+ * version / file hash of every source at render time) + the output file's SHA-256; for an uploaded video, its SHA-256.
+ * Images / no asset → "" (their hash stays as before). Approving binds to this, so «approve A, publish B» is impossible.
+ * (Rights changes are not part of it: usability is re-checked at approval, at claim time and by the hourly sweep.)
+ */
+export async function mediaFingerprint(q: Q, ownerId: string, assetId: number | null): Promise<string> {
+  if (!assetId) return "";
+  const a = (await q(`SELECT a.kind,a.sha256,m.recipe_hash FROM marketing_assets a LEFT JOIN marketing_media_files m ON m.owner_id=a.owner_id AND m.asset_id=a.id WHERE a.owner_id=$1 AND a.id=$2`, [ownerId, assetId])).rows[0];
+  if (!a || String(a.kind) !== "video") return "";
+  return `video:${a.recipe_hash ? `recipe=${a.recipe_hash};` : ""}sha256=${a.sha256}`;
 }
 
 function view(r: Record<string, unknown>): ItemView {
@@ -178,15 +198,25 @@ export async function listItems(q: Q, ownerId: string, range?: { from: number; t
 export async function mediaInfoFromDb(q: Q, ownerId: string, assetId: number, now = Date.now()): Promise<MediaInfo | null> {
   const a = await getAsset(q, ownerId, assetId, now);
   if (!a) return { assetId, asset: null, kind: "image", mime: "", width: null, height: null, durationSec: null };
-  let width: number | null = null, height: number | null = null;
+  let width: number | null = null, height: number | null = null, durationSec: number | null = null;
   if (a.kind === "image" && a.usable) {
     const f = await publicAssetFile(q, ownerId, assetId, now);
     const d = f ? imageDimensions(f.bytes) : null;
     if (d) ({ width, height } = d);
   }
+  // Video & Reels: facts probed at upload / render time (ffprobe), and the music attribution a render needs.
+  let attribution: string[] = [];
+  if (a.kind === "video" && a.media) {
+    ({ width, height, durationSec } = a.media);
+    if (a.media.isRender) {
+      const m = (await q(`SELECT j.recipe_json FROM marketing_media_files f JOIN video_render_jobs j ON j.owner_id=f.owner_id AND j.id=f.render_job_id WHERE f.owner_id=$1 AND f.asset_id=$2`, [ownerId, assetId])).rows[0];
+      const musicId = Number(json<{ music?: { assetId?: number } }>(m?.recipe_json, {}).music?.assetId ?? 0);
+      if (musicId > 0) attribution = (await q(`SELECT attribution_text FROM marketing_media_files WHERE owner_id=$1 AND asset_id=$2 AND attribution_required`, [ownerId, musicId])).rows.map((x) => String(x.attribution_text ?? "")).filter(Boolean);
+    }
+  }
   return {
-    assetId, kind: a.kind === "video" ? "video" : "image", mime: a.mime, width, height, durationSec: null,
-    asset: { status: a.status, licenceExpiresAt: a.licenceExpiresAt, needsLocationStrip: a.needsLocationStrip, confirmedBy: a.confirmedBy },
+    assetId, kind: a.kind === "video" ? "video" : a.kind === "audio" ? "audio" : "image", mime: a.mime, width, height, durationSec, attribution,
+    asset: { status: a.status, licenceExpiresAt: a.licenceExpiresAt, needsLocationStrip: a.needsLocationStrip, confirmedBy: a.confirmedBy, sources: a.unusableReason === "SOURCE_NOT_USABLE" ? [null] : null },
   };
 }
 
@@ -229,6 +259,10 @@ export async function generateVariant(brand: BrandProfile, x: { format: Format; 
 
 async function writeItem(q: Q, ownerId: string, id: number | null, c: ItemContent, extra: { brief: string; videoScript: string; staffBrief: string; link: LinkFacts | null; generatedBy: string; opportunityId: string | null; suggestionKey: string | null }, brand: BrandProfile, actorId: number | null, deps: StudioDeps): Promise<number> {
   const now = deps.now ?? Date.now();
+  // Video & Reels: the exact video file is part of what the owner approves.
+  const fp = await mediaFingerprint(q, ownerId, c.assetId);
+  c = { ...c, mediaFingerprint: fp || undefined };
+  if (!fp) delete c.mediaFingerprint;
   const { checks, ready } = await computeChecks(q, ownerId, c, extra.link, brand, deps);
   const canonical = canonicalItem(c), hash = itemHash(c);
   const vals = [ownerId, c.format, FORMAT_SPECS[c.format].platform, c.language, c.market, c.topic, c.caption, JSON.stringify(c.hashtags), c.cta, extra.brief, extra.videoScript, extra.staffBrief,
@@ -356,6 +390,8 @@ export async function decideItem(q: Q, ownerId: string, id: number, approve: boo
     // The decision is bound to the exact content the owner saw (Approval Center hash), not to whatever is stored now.
     const hash = approvedHash ?? cur.hash;
     if (cur.hash !== hash) throw new Error("CONTENT_CHANGED");
+    // Video & Reels: the video behind the item must still be exactly the one in the approved content.
+    if ((await mediaFingerprint(t, ownerId, cur.assetId)) !== (cur.mediaFingerprint ?? "")) throw new Error("CONTENT_CHANGED");
     if (!approve) {
       const r = await t(`UPDATE content_items SET status='rejected',decision_reason=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2 AND status='pending_approval' AND content_hash=$5 RETURNING id`, [ownerId, id, reason.slice(0, 300), now, hash]);
       if (!r.rows.length) throw new Error("NOT_PENDING");

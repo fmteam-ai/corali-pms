@@ -181,10 +181,14 @@ test("S1 the hourly marketing cycle runs the asset expiry sweep and takes posts 
   assert.match(readFileSync("scripts/marketing-cycle-core.mjs", "utf8"), /SELECT owner_id FROM marketing_assets/);
 });
 
-test("S2 no video upload yet: video-only formats refused with VIDEO_NOT_SUPPORTED_YET, disabled in the Studio form, kept in the core", () => {
-  assert.deepEqual([...VIDEO_SOON_FORMATS].sort(), FORMATS.filter((f) => FORMAT_SPECS[f].media === "video").sort(), "exactly the formats that need a video");
+test("S2 video gate: the VIDEO_NOT_SUPPORTED_YET mechanism stays wired everywhere; since the video editor the list is empty (video formats enabled)", () => {
+  // The video editor (docs/social-manager/VIDEO-REELS-EL.md) enabled every video format: nothing is refused any more…
+  assert.deepEqual([...VIDEO_SOON_FORMATS], [], "video formats are enabled by the server-side video editor");
+  assert.ok(FORMATS.filter((f) => FORMAT_SPECS[f].media === "video").length >= 2, "the core still has the video formats");
   assert.doesNotThrow(() => refuseVideoFormats(["facebook_feed", "instagram_story"]));
-  assert.throws(() => refuseVideoFormats(["instagram_feed", "instagram_reel", "tiktok_video"]), (e: StudioError) => e.code === "VIDEO_NOT_SUPPORTED_YET" && e.details.join() === "instagram_reel,tiktok_video");
+  assert.doesNotThrow(() => refuseVideoFormats(["instagram_feed", "instagram_reel", "tiktok_video"]));
+  // …but the gate itself is kept: putting a format back on the list refuses it again with the same error.
+  assert.match(readFileSync("lib/marketing/studio.ts", "utf8"), /formats\.filter\(videoNotSupportedYet\);\s*if \(video\.length\) throw new StudioError\("VIDEO_NOT_SUPPORTED_YET"/);
   assert.equal(VIDEO_SOON_TEXT[0], "Βίντεο: έρχεται σε επόμενη έκδοση");
   assert.ok(ERROR_LABEL.VIDEO_NOT_SUPPORTED_YET);
   const studioRoute = readFileSync("app/api/pms/marketing/studio/route.ts", "utf8");

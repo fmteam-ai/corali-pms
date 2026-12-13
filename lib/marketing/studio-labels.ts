@@ -14,12 +14,12 @@ export const FORMAT_LABEL: Record<string, { el: string; en: string; ratio: numbe
   tiktok_video: { el: "TikTok (χειροκίνητα)", en: "TikTok (manual)", ratio: 9 / 16, manual: true },
 };
 /**
- * Review fix S2: uploading a video is not built yet, so the video-only formats (Reels, TikTok video) can never pass their
- * checks (NEEDS_VIDEO). Until video upload ships they are disabled in the Studio form, left out of calendar suggestions,
- * and the Studio API refuses them with VIDEO_NOT_SUPPORTED_YET (docs/social-manager/VIDEO-NOT-YET-EL.md). Must equal the
- * formats with media "video" in content-core FORMAT_SPECS (tested).
+ * Review fix S2 kept the video-only formats (Reels, TikTok video) disabled until video upload existed. Video & Reels
+ * (docs/social-manager/VIDEO-REELS-EL.md) built upload + the server-side editor, so the list is EMPTY: every format is
+ * enabled. The mechanism stays (a format listed here is disabled in the Studio form, left out of calendar suggestions
+ * and refused by the API with VIDEO_NOT_SUPPORTED_YET) in case a format must be switched off again.
  */
-export const VIDEO_SOON_FORMATS: readonly string[] = ["facebook_reel", "instagram_reel", "tiktok_video"];
+export const VIDEO_SOON_FORMATS: readonly string[] = [];
 export const videoNotSupportedYet = (format: string) => VIDEO_SOON_FORMATS.includes(format);
 export const VIDEO_SOON_TEXT: [string, string] = ["Βίντεο: έρχεται σε επόμενη έκδοση", "Video: coming in a later version"];
 export const CAPTION_MAX: Record<string, number> = { facebook_feed: 5000, facebook_story: 0, facebook_reel: 2200, instagram_feed: 2200, instagram_reel: 2200, instagram_story: 0, tiktok_video: 2200 };
@@ -60,4 +60,7 @@ export const PLATFORM_TEXT: Record<string, [string, string]> = {
   NEEDS_IMAGE: ["Η μορφή θέλει φωτογραφία", "This format needs an image"], NEEDS_VIDEO: ["Η μορφή θέλει βίντεο", "This format needs a video"], FORMAT_NOT_ACCEPTED: ["Μη αποδεκτός τύπος αρχείου", "File type not accepted"],
   DIMENSIONS_UNKNOWN: ["Άγνωστες διαστάσεις", "Dimensions unknown"], TOO_SMALL: ["Πολύ μικρή ανάλυση", "Resolution too small"], ASPECT_RATIO: ["Λάθος αναλογία διαστάσεων", "Wrong aspect ratio"],
   DURATION_UNKNOWN: ["Άγνωστη διάρκεια βίντεο", "Video duration unknown"], DURATION: ["Διάρκεια εκτός ορίων", "Duration out of range"],
+  ASSET_SOURCE_NOT_USABLE: ["Κάποιο αρχείο πηγής του βίντεο δεν έχει πλέον εγκεκριμένα δικαιώματα", "A source of the video no longer has approved rights"],
+  ATTRIBUTION_MISSING: ["Η άδεια της μουσικής ζητά αναφορά δημιουργού στη λεζάντα", "The music licence requires attribution in the caption"],
+  MEDIA_CHANGED: ["Το βίντεο άλλαξε μετά τον έλεγχο", "The video changed after the check"],
 };

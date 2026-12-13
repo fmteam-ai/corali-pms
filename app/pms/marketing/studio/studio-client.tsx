@@ -70,7 +70,9 @@ function Generator({ el, assets, opportunities, busy, onGenerate }: { el: boolea
       <div style={field}>{el ? "Μορφές" : "Formats"}<div style={row}>{Object.entries(FORMAT_LABEL).map(([f, l]) => videoNotSupportedYet(f)
         ? <label key={f} style={{ color: "#888" }} title={VIDEO_SOON_TEXT[el ? 0 : 1]}><input type="checkbox" checked={false} disabled /> {el ? l.el : l.en}</label>
         : <label key={f}><input type="checkbox" checked={v.formats.includes(f)} onChange={() => toggle("formats", f)} /> {el ? l.el : l.en}</label>)}</div>
-        <small style={{ color: "#666" }}>{VIDEO_SOON_TEXT[el ? 0 : 1]} (Reels, TikTok)</small></div>
+        {Object.keys(FORMAT_LABEL).some(videoNotSupportedYet)
+          ? <small style={{ color: "#666" }}>{VIDEO_SOON_TEXT[el ? 0 : 1]} (Reels, TikTok)</small>
+          : <small style={{ color: "#666" }}>{el ? "Reels / Stories / TikTok: το βίντεο ετοιμάζεται στην " : "Reels / Stories / TikTok: prepare the video in "}<a href="/pms/marketing/video">{el ? "Επεξεργασία βίντεο" : "Video editor"}</a></small>}</div>
       <div style={field}>{el ? "Γλώσσες" : "Languages"}<div style={row}>{LANG_LIST.map((l) => <label key={l}><input type="checkbox" checked={v.languages.includes(l)} onChange={() => toggle("languages", l)} /> {LANG_LABEL[l]}</label>)}</div></div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8 }}>
         <label style={field}>{el ? "Αγορά" : "Market"}<select value={v.market} onChange={(e) => setV({ ...v, market: e.target.value })}>{Object.entries(MARKET_LABEL).map(([k, l]) => <option key={k} value={k}>{el ? l[0] : l[1]}</option>)}</select></label>

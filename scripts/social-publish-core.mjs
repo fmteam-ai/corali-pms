@@ -84,14 +84,19 @@ export async function claimDue({ pool, owner, workerId, now = Date.now(), leaseM
 /** An active kill switch for any channel of the post, for all channels, or for its campaign. */
 const KILLED_SQL = `SELECT 1 FROM marketing_kill_switches k WHERE k.owner_id=p.owner_id AND k.active AND ((k.scope='channel' AND (k.scope_key='all' OR position('"' || k.scope_key || '"' in p.channels)>0)) OR (k.scope='campaign' AND k.scope_key<>'' AND k.scope_key=p.campaign_key))`;
 /** Mirror of lib/marketing/assets-core.ts isAssetUsable: APPROVED, confirmed by a person, licence not ended, location removed. */
-const USABLE_ASSET_SQL = `SELECT 1 FROM marketing_assets a WHERE a.owner_id=p.owner_id AND a.id=p.asset_id AND a.status='APPROVED' AND a.confirmed_by IS NOT NULL AND a.confirmed_by>0 AND (a.licence_expires_at IS NULL OR a.licence_expires_at>$2) AND a.needs_location_strip=false`;
+// Video & Reels: a rendered video (marketing_asset_sources) is usable only while every one of its sources is.
+const USABLE_ASSET_SQL = `SELECT 1 FROM marketing_assets a WHERE a.owner_id=p.owner_id AND a.id=p.asset_id AND a.status='APPROVED' AND a.confirmed_by IS NOT NULL AND a.confirmed_by>0 AND (a.licence_expires_at IS NULL OR a.licence_expires_at>$2) AND a.needs_location_strip=false
+  AND NOT EXISTS (SELECT 1 FROM marketing_asset_sources s LEFT JOIN marketing_assets b ON b.owner_id=s.owner_id AND b.id=s.source_asset_id WHERE s.owner_id=a.owner_id AND s.asset_id=a.id
+    AND NOT (b.id IS NOT NULL AND b.status='APPROVED' AND b.confirmed_by IS NOT NULL AND b.confirmed_by>0 AND (b.licence_expires_at IS NULL OR b.licence_expires_at>$2) AND b.needs_location_strip=false))`;
 
 /** JS mirror of isAssetUsable for one marketing_assets row (snake_case) — kept identical by tests/marketing-s5.test.ts. */
 export function assetUsableRow(a, now) {
   if (!a || a.status !== "APPROVED") return false;
   if (!(Number(a.confirmed_by) > 0)) return false;
   if (a.licence_expires_at !== null && a.licence_expires_at !== undefined && !(Number(a.licence_expires_at) > now)) return false;
-  return a.needs_location_strip === false;
+  if (a.needs_location_strip !== false) return false;
+  // Video & Reels: `sources` (rows of the render's sources, null = missing) must all be usable.
+  return !Array.isArray(a.sources) || a.sources.every((s) => !!s && assetUsableRow({ ...s, sources: null }, now));
 }
 
 /**
@@ -160,6 +165,44 @@ export function s5Gate(post, channel, settings, env = {}) {
   const testIds = channel === "facebook" ? env.SOCIAL_S5_TEST_PAGE_ID : env.SOCIAL_S5_TEST_IG_ID;
   const isTest = settings?.testPage === true || (!!testIds && account === `${channel}:${testIds}`);
   return live || isTest ? { ok: true } : { ok: false, code: "NOT_TEST_ACCOUNT" };
+}
+
+/**
+ * Video & Reels: which Graph flow an S5 post takes (pure). `isVideo` = the post's asset is a video. Returns one of
+ * fb_photo_story · fb_video_story · fb_reel · fb_video · fb_photo · ig_reel · ig_story_video · ig_story_image · ig_image,
+ * or null (legacy path / not an S5 post / unknown combination → refused by the caller).
+ */
+export function s5Route(post, channel, isVideo) {
+  const f = String(post?.format ?? "");
+  if (channel === "facebook") {
+    if (f === "facebook_story") return isVideo ? "fb_video_story" : "fb_photo_story";
+    if (f === "facebook_reel") return isVideo ? "fb_reel" : null;
+    if (f === "facebook_feed") return isVideo ? "fb_video" : null;
+    return null;
+  }
+  if (channel === "instagram") {
+    if (f === "instagram_reel") return isVideo ? "ig_reel" : null;
+    if (f === "instagram_story") return isVideo ? "ig_story_video" : "ig_story_image";
+    if (f === "instagram_feed") return isVideo ? null : "ig_image";
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Video & Reels: the hosted-file step of Meta's resumable upload (Facebook Reels / video Stories): Meta fetches the
+ * file from `fileUrl` (our signed public route). Publishes nothing: every failure is «rejected» (safe to retry).
+ */
+export async function ruploadFromUrl({ fetchImpl = fetch, uploadUrl, token, fileUrl, timeoutMs = 120_000 }) {
+  let u;
+  try { u = new URL(String(uploadUrl)); } catch { throw new GraphError("upload url invalid", "rejected"); }
+  if (u.protocol !== "https:" || !/(^|\.)facebook\.com$/.test(u.hostname)) throw new GraphError("upload url not Meta", "rejected");
+  let r;
+  try { r = await fetchImpl(u.toString(), { method: "POST", headers: { Authorization: `OAuth ${token}`, file_url: String(fileUrl) }, signal: AbortSignal.timeout(timeoutMs) }); }
+  catch (e) { throw new GraphError(`upload: ${e?.name === "TimeoutError" ? "λήξη χρόνου" : "σύνδεση"}`, "rejected"); }
+  const body = await r.json().catch(() => null);
+  if (!r.ok || !body || body.error || body.success === false) throw new GraphError(String(body?.error?.message ?? body?.debug_info?.message ?? `upload HTTP ${r.status}`).slice(0, 300), "rejected");
+  return body;
 }
 
 async function notify(pool, owner, id, status, now) {

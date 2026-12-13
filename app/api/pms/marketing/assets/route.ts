@@ -20,6 +20,8 @@ const input = z.discriminatedUnion("action", [
     creator: z.string().trim().max(200), source: z.string().trim().max(300), licence: z.string().trim().max(300),
     licenceExpiresAt: z.number().int().positive().nullable(), peoplePictured: z.enum(PEOPLE_PICTURED), consentRef: z.string().trim().max(300).default(""),
     attested: z.boolean(),
+    // Video & Reels: music tracks also need the licence page (https) and whether the licence asks for attribution.
+    licenceUrl: z.string().trim().max(500).optional(), attributionRequired: z.boolean().nullable().optional(), attributionText: z.string().trim().max(300).optional(),
   }),
   z.strictObject({ action: z.literal("withdraw"), id, reason: z.string().trim().max(300).default("") }),
 ]);
@@ -65,7 +67,8 @@ async function handlePOST(request: Request) {
       extra = await tx((q) => importRoomPhotos(q, u.ownerId, actor));
     } else if (x.action === "confirm") {
       const rights = { creator: x.creator, source: x.source, licence: x.licence, licenceExpiresAt: x.licenceExpiresAt, peoplePictured: x.peoplePictured, consentRef: x.consentRef, attested: x.attested };
-      await tx(async (q) => { await lock(q, x.id); return confirmRights(q, u.ownerId, x.id, actor, rights); });
+      const audio = x.licenceUrl !== undefined || x.attributionRequired !== undefined ? { licenceUrl: x.licenceUrl ?? "", attributionRequired: x.attributionRequired ?? null, attributionText: x.attributionText ?? "" } : null;
+      await tx(async (q) => { await lock(q, x.id); return confirmRights(q, u.ownerId, x.id, actor, rights, Date.now(), audio); });
     } else {
       await tx(async (q) => { await lock(q, x.id); return withdrawAsset(q, u.ownerId, x.id, actor, x.reason); });
     }

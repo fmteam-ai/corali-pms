@@ -274,7 +274,11 @@ export function truthCheck(text: string, brand: BrandProfile, o: { topic: Topic;
 
 // ───────────────────────────── platform checks ─────────────────────────────
 
-export type MediaInfo = { assetId: number; asset: UsableAsset | null; kind: "image" | "video"; mime: string; width: number | null; height: number | null; durationSec: number | null };
+export type MediaInfo = {
+  assetId: number; asset: UsableAsset | null; kind: "image" | "video" | "audio"; mime: string; width: number | null; height: number | null; durationSec: number | null;
+  /** Video & Reels: attribution texts the music licence of a rendered video requires (must appear in the caption). */
+  attribution?: string[];
+};
 export type PlatformProblem = { code: string; blocking: boolean; detail?: string };
 
 /** Per-platform preview checks. Unknown dimensions / duration block Graph publishing (fail closed) and warn for manual. */
@@ -302,6 +306,7 @@ export function platformChecks(format: Format, item: { caption: string; hashtags
     const r = media.width / media.height;
     if (spec.ratio && (r < spec.ratio[0] - 0.01 || r > spec.ratio[1] + 0.01)) out.push({ code: "ASPECT_RATIO", blocking: true, detail: `${media.width}×${media.height}` });
   }
+  for (const a of media.attribution ?? []) if (a.trim() && !item.caption.includes(a.trim())) out.push({ code: "ATTRIBUTION_MISSING", blocking: spec.captionMax > 0, detail: a.trim().slice(0, 120) });
   if (media.kind === "video" && spec.durationSec) {
     if (media.durationSec === null) out.push({ code: "DURATION_UNKNOWN", blocking: hard });
     else if (media.durationSec < spec.durationSec[0] || media.durationSec > spec.durationSec[1]) out.push({ code: "DURATION", blocking: true, detail: `${media.durationSec}s ∉ ${spec.durationSec[0]}–${spec.durationSec[1]}s` });
@@ -347,6 +352,11 @@ export function imageDimensions(b: Uint8Array): { width: number; height: number 
 export type ItemContent = {
   format: Format; language: Lang; market: string; topic: Topic; caption: string; hashtags: string[]; cta: string;
   linkUrl: string; assetId: number | null; accountKey: string; scheduledAt: number | null; campaignKey: string;
+  /**
+   * Video & Reels: the exact rendered file (recipe hash + file SHA-256 + source versions) behind `assetId`. Part of the
+   * approved content only when set, so the hashes of image / text items are unchanged.
+   */
+  mediaFingerprint?: string;
 };
 
 /** Exactly what the owner approves (stable key order). Any change → a different hash → that item's approval is lost. */
@@ -354,6 +364,7 @@ export function canonicalItem(i: ItemContent): string {
   return JSON.stringify({
     format: i.format, language: i.language, market: i.market, topic: i.topic, caption: i.caption, hashtags: i.hashtags, cta: i.cta,
     linkUrl: i.linkUrl, assetId: i.assetId, accountKey: i.accountKey, scheduledAt: i.scheduledAt, campaignKey: i.campaignKey,
+    ...(i.mediaFingerprint ? { mediaFingerprint: i.mediaFingerprint } : {}),
   });
 }
 export const itemHash = (i: ItemContent) => createHash("sha256").update(canonicalItem(i), "utf8").digest("hex");

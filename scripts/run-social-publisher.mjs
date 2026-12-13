@@ -12,7 +12,7 @@ import process from "node:process";
 import { createDecipheriv, createHash } from "node:crypto";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
-import { GraphError, graphCall, matchRecentPost, publishDue, s5Gate } from "./social-publish-core.mjs";
+import { GraphError, graphCall, matchRecentPost, publishDue, ruploadFromUrl, s5Gate, s5Route } from "./social-publish-core.mjs";
 import { META_GRAPH_VERSION } from "./meta-graph-version.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -59,7 +59,7 @@ try {
   };
   // Instagram video containers must finish processing before media_publish (status_code FINISHED).
   const waitContainer = async (id) => {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       const r = await graphGet(id, { fields: "status_code" });
       if (r.status_code === "FINISHED") return;
       if (r.status_code === "ERROR" || r.status_code === "EXPIRED") throw new GraphError(`Instagram container ${r.status_code}`, "rejected");
@@ -67,12 +67,24 @@ try {
     }
     throw new GraphError("Instagram container not ready", "rejected");
   };
+  // Video & Reels: the asset kind decides the flow (a signed video URL has no file extension).
+  const assetKind = async (post) => (post.asset_id ? String((await pool.query(`SELECT kind FROM marketing_assets WHERE owner_id=$1 AND id=$2`, [owner, post.asset_id])).rows[0]?.kind ?? "") : "");
+  // Facebook Reels / video Stories: start (publishes nothing) → Meta fetches the file from our signed URL → finish.
+  const fbResumable = async (edge, post, finishParams) => {
+    let started;
+    try {
+      started = await graphCall({ version, path: `${meta.settings.pageId}/${edge}`, token, params: { upload_phase: "start" } });
+      await ruploadFromUrl({ uploadUrl: started.upload_url, token, fileUrl: post.image_url });
+    } catch (e) { throw new GraphError(`Facebook ${edge} upload: ${e.message}`, "rejected"); }
+    const r = await graphCall({ version, path: `${meta.settings.pageId}/${edge}`, token, params: { upload_phase: "finish", video_id: started.video_id, ...finishParams } });
+    return { id: r.post_id ?? r.id ?? started.video_id };
+  };
   const s5Send = async (channel, post) => {
     const gate = s5Gate(post, channel, meta.settings, process.env);
     if (!gate.ok) throw new GraphError(`S5 ${gate.code}`, "rejected");
-    const video = /reel|tiktok/.test(String(post.format)) || /\.(mp4|mov)(\?|$)/i.test(String(post.image_url));
+    const route = s5Route(post, channel, (await assetKind(post)) === "video");
     const caption = post.caption;
-    if (post.format === "facebook_story") {
+    if (route === "fb_photo_story") {
       // Stories: an unpublished photo first (publishes nothing), then the story.
       let photo;
       try { photo = await graphCall({ version, path: `${meta.settings.pageId}/photos`, token, params: { url: post.image_url, published: "false" } }); }
@@ -80,20 +92,28 @@ try {
       const r = await graphCall({ version, path: `${meta.settings.pageId}/photo_stories`, token, params: { photo_id: photo.id } });
       return { id: r.post_id ?? r.id };
     }
-    if (post.format === "facebook_reel" || (channel === "facebook" && video)) {
+    if (route === "fb_video_story") return fbResumable("video_stories", post, {});
+    if (route === "fb_reel") return fbResumable("video_reels", post, { video_state: "PUBLISHED", description: caption });
+    if (route === "fb_video") {
       const r = await graphCall({ version, path: `${meta.settings.pageId}/videos`, token, params: { file_url: post.image_url, description: caption } });
       return { id: r.id };
     }
-    if (channel === "instagram") {
-      const params = post.format === "instagram_reel" ? { media_type: "REELS", video_url: post.image_url, caption }
-        : post.format === "instagram_story" ? (video ? { media_type: "STORIES", video_url: post.image_url } : { media_type: "STORIES", image_url: post.image_url })
+    if (route && route.startsWith("ig_")) {
+      // A Reel shared to the feed is Instagram's feed video.
+      const params = route === "ig_reel" ? { media_type: "REELS", video_url: post.image_url, caption, share_to_feed: "true" }
+        : route === "ig_story_video" ? { media_type: "STORIES", video_url: post.image_url }
+        : route === "ig_story_image" ? { media_type: "STORIES", image_url: post.image_url }
         : { image_url: post.image_url, caption };
       let container;
+      // Creating the container and waiting for it (status_code FINISHED) publish nothing.
       try { container = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media`, token, params }); if (params.video_url) await waitContainer(container.id); }
       catch (e) { throw new GraphError(`Instagram container: ${e.message}`, "rejected"); }
       const r = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media_publish`, token, params: { creation_id: container.id } });
       return { id: r.id };
     }
+    // A Reel needs a video: never fall back to a photo post. Anything else (e.g. a Facebook feed photo) takes the
+    // common path below.
+    if (/reel/.test(String(post.format))) throw new GraphError(`S5 ${post.format}: the asset is not a video`, "rejected");
     return null;
   };
   const send = async (channel, post) => {

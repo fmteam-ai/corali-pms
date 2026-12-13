@@ -42,8 +42,13 @@ export type UsableAsset = {
   needsLocationStrip: boolean;
   /** The staff user who confirmed the rights; null / missing = nobody did. */
   confirmedBy: number | null;
+  /**
+   * Video & Reels: the sources of a rendered video (clips, music, logo). Every one must be usable too — withdrawing or
+   * expiring a source makes the render unusable. Missing / null = an original file (no sources).
+   */
+  sources?: (UsableAsset | null)[] | null;
 };
-export type UnusableReason = "NOT_APPROVED" | "NOT_CONFIRMED_BY_PERSON" | "LICENCE_EXPIRED" | "NEEDS_LOCATION_STRIP";
+export type UnusableReason = "NOT_APPROVED" | "NOT_CONFIRMED_BY_PERSON" | "LICENCE_EXPIRED" | "NEEDS_LOCATION_STRIP" | "SOURCE_NOT_USABLE";
 
 /** Why an asset may not be used publicly right now, or null when it may. Fail closed on anything unexpected. */
 export function assetUnusableReason(asset: UsableAsset | null | undefined, now: number): UnusableReason | null {
@@ -51,6 +56,7 @@ export function assetUnusableReason(asset: UsableAsset | null | undefined, now: 
   if (!(Number(asset.confirmedBy) > 0)) return "NOT_CONFIRMED_BY_PERSON";
   if (asset.licenceExpiresAt !== null && asset.licenceExpiresAt !== undefined && !(Number(asset.licenceExpiresAt) > now)) return "LICENCE_EXPIRED";
   if (asset.needsLocationStrip !== false) return "NEEDS_LOCATION_STRIP";
+  if (asset.sources && asset.sources.some((s) => !s || assetUnusableReason({ ...s, sources: null }, now) !== null)) return "SOURCE_NOT_USABLE";
   return null;
 }
 

@@ -27,9 +27,16 @@ export async function blockPostsWithUnusableAsset(q: Q, ownerId: string, now = D
   const rows = (await q(`SELECT p.id,a.id AS aid,a.status,a.licence_expires_at,a.needs_location_strip,a.confirmed_by FROM social_posts p
     LEFT JOIN marketing_assets a ON a.owner_id=p.owner_id AND a.id=p.asset_id
     WHERE p.owner_id=$1 AND p.asset_id IS NOT NULL AND p.status IN ('draft','pending_approval','approved','scheduled')`, [ownerId])).rows;
-  const bad = rows.filter((r) => !isAssetUsable(r.aid === null || r.aid === undefined ? null : {
-    status: String(r.status), licenceExpiresAt: r.licence_expires_at === null ? null : Number(r.licence_expires_at), needsLocationStrip: r.needs_location_strip !== false, confirmedBy: r.confirmed_by === null ? null : Number(r.confirmed_by),
-  }, now)).map((r) => Number(r.id));
+  // Video & Reels: a rendered video is usable only while every source is (marketing_asset_sources).
+  const assetIds = [...new Set(rows.filter((r) => r.aid !== null && r.aid !== undefined).map((r) => Number(r.aid)))];
+  const src = assetIds.length ? (await q(`SELECT s.asset_id,b.id AS bid,b.status,b.licence_expires_at,b.needs_location_strip,b.confirmed_by FROM marketing_asset_sources s
+    LEFT JOIN marketing_assets b ON b.owner_id=s.owner_id AND b.id=s.source_asset_id WHERE s.owner_id=$1 AND s.asset_id=ANY($2::bigint[])`, [ownerId, assetIds])).rows : [];
+  const usable = (r: Record<string, unknown>) => ({ status: String(r.status), licenceExpiresAt: r.licence_expires_at === null || r.licence_expires_at === undefined ? null : Number(r.licence_expires_at), needsLocationStrip: r.needs_location_strip !== false, confirmedBy: r.confirmed_by === null || r.confirmed_by === undefined ? null : Number(r.confirmed_by) });
+  const bad = rows.filter((r) => {
+    if (r.aid === null || r.aid === undefined) return true;
+    const sources = src.filter((s) => Number(s.asset_id) === Number(r.aid)).map((s) => (s.bid === null || s.bid === undefined ? null : usable(s)));
+    return !isAssetUsable({ ...usable(r), sources: sources.length ? sources : null }, now);
+  }).map((r) => Number(r.id));
   return blockSocialPosts(q, ownerId, bad, "ASSET_NOT_USABLE", now);
 }
 
