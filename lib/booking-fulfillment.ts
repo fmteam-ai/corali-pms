@@ -28,6 +28,21 @@ export type ConfirmedPayment = {
 };
 
 /**
+ * Split the party of a multi-room booking across its rooms (review finding 3: each room used to get the whole party).
+ * Matches what the public quote assumed: it offers rooms that hold ceil(guests / rooms) people each, so every room
+ * gets floor or ceil of the even share of people (never more than quoted), adults spread first (one per room when
+ * there are enough adults), children fill the remaining places. Extra people go to the first rooms, like splitCents.
+ * 2 rooms / 4 adults → 2+2; 3 rooms / 4 adults → 2+1+1; 2 rooms / 3 adults + 1 child → 2+0 and 1+1.
+ */
+export function splitGuests(adults: number, children: number, rooms: number): { adults: number; children: number }[] {
+  const a = Math.max(0, Math.trunc(Number(adults) || 0)), c = Math.max(0, Math.trunc(Number(children) || 0)), n = Math.trunc(Number(rooms));
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error("INVALID_ALLOCATION");
+  const even = (total: number, i: number) => Math.floor(total / n) + (i < total % n ? 1 : 0);
+  // even(a, i) <= even(a + c, i) for every room, so the children's share is never negative and sums to c.
+  return Array.from({ length: n }, (_, i) => ({ adults: even(a, i), children: even(a + c, i) - even(a, i) }));
+}
+
+/**
  * Turn a locked, verified booking session into confirmed reservations (one per room) with an itemised folio.
  * Payment-provider neutral: the caller verifies the provider's payment and holds the session row lock.
  */
@@ -37,6 +52,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   await lockRooms(client, roomIds);
   const charges = splitCents(Number(source.total_cents), roomIds.length);
   const payments = splitCents(payment.amountCents, roomIds.length);
+  const party = splitGuests(Number(source.guests), Number(source.children ?? 0), roomIds.length);
   let firstBooking: number | undefined;
   for (const [index, roomId] of roomIds.entries()) {
     // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
@@ -46,7 +62,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     const b = await client.query(
       `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,rate_policy,cancellation_days,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days,refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'direct','confirmed',$11,$12,$13,$24,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25,$26,$27,$28,$29,$30,$31,$32,$33) RETURNING id`,
-      [ownerId, reference, `${source.guest_first_name} ${source.guest_last_name}`, source.guest_email, source.guest_phone, source.country, source.language, roomId, source.check_in, source.check_out, charges[index], Math.max(0, charges[index] - payments[index]), source.rate_policy, source.guests, source.children, source.special_requests, Date.now(), source.whatsapp_opt_in ?? 0, source.email_marketing_opt_in ?? 0, payment.provider, payment.customerRef ?? null, payment.paymentMethodRef ?? null, source.balance_charge_days ?? null, Number(source.cancellation_days ?? 7), source.refund_percent ?? null, source.utm_source ?? null, source.utm_medium ?? null, source.utm_campaign ?? null, source.utm_content ?? null, source.utm_term ?? null, source.cid ?? null, source.lead_id ?? null, source.landing_at ?? null],
+      [ownerId, reference, `${source.guest_first_name} ${source.guest_last_name}`, source.guest_email, source.guest_phone, source.country, source.language, roomId, source.check_in, source.check_out, charges[index], Math.max(0, charges[index] - payments[index]), source.rate_policy, party[index].adults, party[index].children, source.special_requests, Date.now(), source.whatsapp_opt_in ?? 0, source.email_marketing_opt_in ?? 0, payment.provider, payment.customerRef ?? null, payment.paymentMethodRef ?? null, source.balance_charge_days ?? null, Number(source.cancellation_days ?? 7), source.refund_percent ?? null, source.utm_source ?? null, source.utm_medium ?? null, source.utm_campaign ?? null, source.utm_content ?? null, source.utm_term ?? null, source.cid ?? null, source.lead_id ?? null, source.landing_at ?? null],
     );
     const bookingId = Number(b.rows[0].id);
     firstBooking ??= bookingId;
