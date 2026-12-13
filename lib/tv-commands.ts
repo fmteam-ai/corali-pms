@@ -72,10 +72,14 @@ export async function volumeLimit(ownerId: string, roomId: number, command: stri
 export async function expectedVolume(ownerId: string, roomId: number): Promise<number | null> {
   const room = (await db().query(`SELECT volume_percent,screen_seen_at FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   if (!room) return null;
+  // review 13/12/2026: a SET_VOLUME still waiting or on its way (PENDING / DELIVERED) is always the expected volume —
+  // the check that delivers it refreshes screen_seen_at with the volume from BEFORE it ran; an EXECUTED one counts
+  // only when it is newer than the TV's last report (after that, the reported volume — e.g. a guest's remote — wins)
   const pending = (await db().query(
     `SELECT COALESCE(CASE WHEN status='EXECUTED' THEN result_volume END, value) AS v FROM tv_screen_commands
-      WHERE owner_id=$1 AND room_id=$2 AND command='SET_VOLUME' AND status IN ('PENDING','DELIVERED','EXECUTED') AND value IS NOT NULL
-        AND created_at > COALESCE($3::bigint, 0) ORDER BY created_at DESC, id DESC LIMIT 1`,
+      WHERE owner_id=$1 AND room_id=$2 AND command='SET_VOLUME' AND value IS NOT NULL
+        AND (status IN ('PENDING','DELIVERED') OR (status='EXECUTED' AND COALESCE(finished_at, created_at) > COALESCE($3::bigint, 0)))
+      ORDER BY created_at DESC, id DESC LIMIT 1`,
     [ownerId, roomId, room.screen_seen_at ?? null],
   )).rows[0];
   if (pending && pending.v !== null) return Number(pending.v);

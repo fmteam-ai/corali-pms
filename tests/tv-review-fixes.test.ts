@@ -113,8 +113,10 @@ test("#8 VOLUME_DOWN / VOLUME_UP become SET_VOLUME that cannot cross the limits;
   const id = x.r.id, commands = loadModule("lib/tv-commands.ts");
   assert.equal((await policy([id], { defaultVolume: 40, minVolume: 35, maxVolume: 60, enforceMax: true })).body.ok, true);
   const press = async (volume: number, command: string, value?: number) => {
-    // a fresh report from the TV (newer than any command queued before it)
-    await db.query(`UPDATE tv_screens SET volume_percent=$2, screen_seen_at=$3 WHERE room_id=$1`, [id, volume, Date.now() + 1]);
+    // the TV ran what was waiting, then sent a fresh report (newer than any command it executed)
+    const t = Date.now();
+    await db.query(`UPDATE tv_screen_commands SET status='EXECUTED', finished_at=$2 WHERE room_id=$1 AND status IN ('PENDING','DELIVERED')`, [id, t]);
+    await db.query(`UPDATE tv_screens SET volume_percent=$2, screen_seen_at=$3 WHERE room_id=$1`, [id, volume, t + 1]);
     const r = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: [id], command, value });
     const res = r.body.results[id];
     return res.queued ? `${res.command} ${res.value ?? ""}`.trim() : res.error;
@@ -298,14 +300,20 @@ test("N2 two quick «−» presses near the minimum are two steps (the second st
   // only the newest waits (the older are superseded), and it is the last step
   const waiting = (await cmds(db, id)).filter((c) => c.status === "PENDING");
   assert.deepEqual(waiting.map((c) => [c.command, c.value]), [["SET_VOLUME", 10]]);
-  // a newer report from the TV (the guest used the remote) wins over the queued value
-  await db.query(`UPDATE tv_screens SET volume_percent=50, screen_seen_at=$2 WHERE room_id=$1`, [id, Date.now() + 1]);
-  assert.equal(await down(), "SET_VOLUME 43");
-  // a delivered-and-done SET_VOLUME counts with the volume the TV reported for it
   const commands = loadModule("lib/tv-commands.ts");
-  await db.query(`UPDATE tv_screen_commands SET status='EXECUTED', result_volume=42 WHERE room_id=$1 AND status='PENDING'`, [id]);
-  assert.equal(await commands.expectedVolume(OWNER, id), 42);
-  await db.query(`UPDATE tv_screen_commands SET status='FAILED' WHERE room_id=$1 AND status='EXECUTED'`, [id]);
+  // re-verification 13/12: the TV collected the waiting 10 (DELIVERED) and its check refreshed screen_seen_at with
+  // the volume from BEFORE it ran — the delivered value still counts (no lost step)
+  const t0 = Date.now() + 5;
+  await db.query(`UPDATE tv_screen_commands SET status='DELIVERED', delivered_at=$2 WHERE room_id=$1 AND status='PENDING'`, [id, t0]);
+  await db.query(`UPDATE tv_screens SET volume_percent=40, screen_seen_at=$2 WHERE room_id=$1`, [id, t0]);
+  assert.equal(await commands.expectedVolume(OWNER, id), 10, "a delivered SET_VOLUME is the expected volume");
+  // executed, then a newer report from the TV (the guest used the remote): the report wins
+  await db.query(`UPDATE tv_screen_commands SET status='EXECUTED', result_volume=10, finished_at=$2 WHERE room_id=$1 AND status='DELIVERED'`, [id, t0 + 1]);
+  assert.equal(await commands.expectedVolume(OWNER, id), 10, "executed and newer than the last report");
+  await db.query(`UPDATE tv_screens SET volume_percent=50, screen_seen_at=$2 WHERE room_id=$1`, [id, t0 + 10]);
+  assert.equal(await commands.expectedVolume(OWNER, id), 50, "a newer report wins over an executed command");
+  assert.equal(await down(), "SET_VOLUME 43");
+  await db.query(`UPDATE tv_screen_commands SET status='FAILED' WHERE room_id=$1 AND status='PENDING'`, [id]);
   assert.equal(await commands.expectedVolume(OWNER, id), 50, "a failed command does not count");
 });
 
