@@ -6,7 +6,7 @@ import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
 import { hotelToday } from "@/lib/tape-chart";
 import { marketingQuery } from "@/lib/marketing/pms-adapter";
 import { offerStateFor } from "@/lib/marketing/offers-core";
-import { buildBookingLink, checkLink, linkMessage, linkUsable, rankAlternatives, shiftedStays, validateLinkSpec, type LinkSpec, type LiveAvailability } from "@/lib/marketing/booking-links-core";
+import { buildBookingLink, checkLink, freshCheck, linkMessage, rankAlternatives, shiftedStays, validateLinkSpec, type LinkSpec, type LiveAvailability } from "@/lib/marketing/booking-links-core";
 
 /** One live engine answer for a stay (never throws for «no rooms»; invalid dates → no rooms). */
 export async function liveAvailability(ownerId: string, s: Pick<LinkSpec, "checkIn" | "checkOut" | "adults" | "children" | "rooms" | "lang" | "offerCode">): Promise<LiveAvailability> {
@@ -31,8 +31,9 @@ export async function checkBookingLink(ownerId: string, s: LinkSpec, opts: { wit
   const shape = validateLinkSpec(s, today).filter((p) => p !== "INVALID_CID" && p !== "INVALID_UTM");
   if (shape.length) return { check: { ok: false, problems: shape, checkedAt: Date.now(), priceFromCents: null, roomTypes: [] }, usable: false, message: { el: linkMessage(shape, "el"), en: linkMessage(shape, "en"), guest: linkMessage(shape, s.lang) }, alternatives: [] };
   const [live, offer] = await Promise.all([liveAvailability(ownerId, s), s.offerCode ? offerStateFor(marketingQuery, ownerId, s.offerCode) : Promise.resolve(null)]);
-  const check = checkLink(s, live, { today, offer });
-  const usable = linkUsable(check);
+  // Freshness folded into the check itself (route contract audit): a stale check answered 409 with no problem to show.
+  const check = freshCheck(checkLink(s, live, { today, offer }));
+  const usable = { usable: check.ok };
   let alternatives: ReturnType<typeof rankAlternatives> = [];
   if (!check.ok && opts.withAlternatives && (check.problems.includes("SOLD_OUT") || check.problems.includes("ROOM_TYPE_UNAVAILABLE"))) {
     // At most 4 extra engine queries (±1, ±2 days), sequential: a public request must stay cheap.

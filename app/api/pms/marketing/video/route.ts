@@ -59,9 +59,12 @@ async function handlePOST(request: Request) {
     else if (x.action === "preview") extra = { job: await requestRender(videoQ, u.ownerId, u.id, x.id, "preview") };
     else if (x.action === "submit") extra = await submitVideo(videoQ, u.ownerId, u.id, x.id, await studioDeps(u.ownerId));
     else if (x.action === "ai_captions") {
-      extra = await aiCaptions(videoQ, u.ownerId, u.id, x.id, {
+      // The new caption items go out as «captionItems»: «items» is the editor's state (content items to link) and would
+      // overwrite them (route contract audit).
+      const made = await aiCaptions(videoQ, u.ownerId, u.id, x.id, {
         description: x.description, languages: x.languages, topic: x.topic, market: x.market, accounts: await connectedAccounts(videoQ, u.ownerId), scheduledAt: whenFrom(x.date, x.time), mode: x.mode,
       }, await studioDeps(u.ownerId, { withAi: x.mode === "ai" }));
+      extra = { ids: made.ids, captionItems: made.items };
     } else if (x.action === "ai_overlays") extra = { overlays: await aiOverlays(videoQ, u.ownerId, x.id, x.description, await marketingAi(u.ownerId)) };
     else if (x.action === "transcribe") extra = { subtitles: await autoSubtitles(videoQ, u.ownerId, x.id, x.language, { mediaRoot: mediaRoot() }) };
     else if (x.action === "srt") {

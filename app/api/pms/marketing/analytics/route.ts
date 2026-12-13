@@ -6,6 +6,7 @@
 //   settings                            marketing.approve  — attribution window, VAT %, reference OTA, minimum sample
 // Proposals are decided in the Approval Center (/pms/approvals, content hash), never here.
 import { z } from "zod";
+import { getPmsLang } from "@/lib/pms-lang";
 import { audited } from "@/lib/audit";
 import { currentUser, forbidden, requireApiUser } from "@/lib/auth";
 import { can } from "@/lib/security/permissions";
@@ -62,7 +63,8 @@ export async function GET(request: Request) {
       return r ? Response.json({ ok: true, report: mayMoney ? r : { ...moneyFor(false, r), text: REPORT_WITHHELD_EL } }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
     }
     if (from && to) return Response.json({ ok: true, metrics: moneyFor(mayMoney, await marketingMetrics(analyticsQ, u.ownerId, from, to)) });
-    return Response.json({ ok: true, ...moneyFor(mayMoney, await dashboardState(u, "el")) });
+    // The staff UI language, as the dashboard page reads it (app/pms/marketing/page.tsx).
+    return Response.json({ ok: true, ...moneyFor(mayMoney, await dashboardState(u, (await getPmsLang()) === "en" ? "en" : "el")) });
   } catch (e) { return fail(e); }
 }
 

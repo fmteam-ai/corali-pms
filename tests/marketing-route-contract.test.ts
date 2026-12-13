@@ -47,7 +47,7 @@ before(async () => {
   reception = await db.staff("reception");
   readonly = await db.staff("readonly");
   work = mkdtempSync(join(tmpdir(), "corali-mk-contract-files-"));
-  for (const p of ["campaigns", "campaigns/guests", "marketing/assets", "marketing/video-upload", "marketing/studio", "marketing/video", "marketing/transcribe/settings", "marketing/ads", "marketing/inbox", "marketing/analytics", "social"]) {
+  for (const p of ["campaigns", "campaigns/guests", "campaigns/image", "marketing/links", "marketing/assets", "marketing/video-upload", "marketing/studio", "marketing/video", "marketing/transcribe/settings", "marketing/ads", "marketing/inbox", "marketing/analytics", "social"]) {
     R[p] = await route<H>(`app/api/pms/${p}/route.ts`);
   }
 });
@@ -185,6 +185,16 @@ test("video editor: create project → render request → status — recipe, job
   // submit without a linked content item: a code the editor maps (no generic FAILED)
   const sub = await call(R["marketing/video"].POST, manager, { json: { action: "submit", id } });
   errContract(sub, "video.post", 400, "NO_CONTENT_ITEM");
+  // ai_captions: the new caption items come back as captionItems; «items» stays the editor state (content items to link)
+  const cap = await call(R["marketing/video"].POST, manager, { json: { action: "ai_captions", id, description: "Παραλία Πίσω Λιβάδι", languages: ["el", "en"], mode: "fallback" } });
+  okContract(cap, "video.post", "ai_captions");
+  hasAll(cap, ["ids", "captionItems"], "ai_captions");
+  const capIds = cap.body.ids as number[];
+  assert.ok(capIds.length >= 1);
+  assert.deepEqual((cap.body.captionItems as { id: number }[]).map((x) => x.id).sort(), [...capIds].sort());
+  const stateItems = (await call(R["marketing/video"].GET, manager)).body.items as { id: number }[];
+  assert.deepEqual((cap.body.items as { id: number }[]).map((x) => x.id), stateItems.map((x) => x.id), "items is the full editor state, not only the new captions");
+  element(cap.body.items, ["id", "format", "language", "caption", "status", "assetId"], "ai_captions → items[0] (editor state)");
   const srt = await call(R["marketing/video"].POST, manager, { json: { action: "srt", id } });
   okContract(srt, "video.post", "srt");
   hasAll(srt, ["srt"], "srt");
@@ -269,6 +279,17 @@ test("inbox: list → lead detail (reply draft) → discard / status — every f
 test("marketing dashboard: GET analytics has every key the dashboard page reads", async () => {
   const a = await call(R["marketing/analytics"].GET, owner);
   okContract(a, "analytics.get", "dashboard");
+  // Built in the staff UI language (pms_lang cookie), as the page does: a pending item makes the texts visible.
+  const date = new Date(Date.now() + 6 * 86_400_000).toISOString().slice(0, 10);
+  const gen = await call(R["marketing/studio"].POST, manager, { json: { action: "generate", formats: ["facebook_feed"], languages: ["el"], market: "GR", topic: "beach", assetId: imageId || null, date, time: "11:00", mode: "fallback" } });
+  okContract(gen, "studio.post", "dashboard: draft");
+  okContract(await call(R["marketing/studio"].POST, manager, { json: { action: "submit", id: (gen.body.ids as number[])[0] } }), "studio.post", "dashboard: submit");
+  const el = await call(R["marketing/analytics"].GET, owner, { cookies: { pms_lang: "el" } });
+  const en = await call(R["marketing/analytics"].GET, owner, { cookies: { pms_lang: "en" } });
+  okContract(el, "analytics.get", "dashboard el"); okContract(en, "analytics.get", "dashboard en");
+  assert.ok(JSON.stringify(el.body.approvals).length > 2, "a pending approval is listed");
+  assert.notEqual(JSON.stringify(en.body.approvals), JSON.stringify(el.body.approvals), "the English dashboard is not the Greek one");
+  assert.ok(!/[α-ωΑ-Ω]{4,}/.test(JSON.stringify(en.body.approvals).replace(/"(caption|title|preview|text|summary)":"[^"]*"/g, "")), "no Greek labels in the English dashboard");
   errContract(await call(R["marketing/analytics"].GET, null), "analytics.get", 401, "UNAUTHENTICATED");
   const p = await call(R["marketing/analytics"].POST, readonly, { json: { action: "weekly_review" } });
   errContract(p, "analytics.post", 403, "FORBIDDEN");
@@ -303,4 +324,48 @@ test("bulk messages (campaigns): state, draft save → id, guest list — every 
   errContract(cross, "campaigns.post", 403, "FORBIDDEN");
   const list = await call(R["campaigns/guests"].GET, manager, { url: "/api/pms/campaigns/guests?q=" });
   okContract(list, "campaigns-guests.get", "guest list");
+});
+
+test("campaign photo: looked up by the signed-in user's owner, not the server's PMS_OWNER_ID", async () => {
+  const now = Date.now(), pixel = readFileSync(join(work, "photo.jpg")).toString("base64");
+  const ins = async (ownerId: string) => Number((await db.query(`INSERT INTO campaigns(owner_id,name,image_data,created_at,updated_at) VALUES($1,'Φωτό',$2,$3,$3) RETURNING id`, [ownerId, pixel, now])).rows[0].id);
+  const theirs = await ins("hotel-other"), ours = await ins(OWNER);
+  // the lookup is scoped by the owner it is given (it used to read PMS_OWNER_ID whoever asked)
+  const { campaignImage } = await import("../lib/campaigns.ts");
+  assert.ok(await campaignImage("hotel-other", theirs));
+  assert.equal(await campaignImage(OWNER, theirs), null);
+  assert.equal(await campaignImage("hotel-other", ours), null);
+  // the PMS preview passes the session's owner
+  const img = (as: Staff | null, id: number) => call(R["campaigns/image"].GET, as, { url: `/api/pms/campaigns/image?id=${id}` });
+  const mine = await img(owner, ours);
+  assert.equal(mine.status, 200); assert.equal(mine.headers.get("content-type"), "image/jpeg");
+  assert.equal((await img(owner, theirs)).status, 404, "never another owner's photo");
+  assert.equal((await img(null, ours)).status, 401);
+  assert.match(readFileSync(join(import.meta.dirname, "../app/api/pms/campaigns/image/route.ts"), "utf8"), /campaignImage\(u\.ownerId,/);
+});
+
+test("booking link: a stale availability check answers 409 with STALE_AVAILABILITY in check.problems (the page has its text)", async (t) => {
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const body = { checkIn: day(40), checkOut: day(43), adults: 2, lang: "el", cid: "opp-contract", utm: { source: "instagram", medium: "social", campaign: "opp-contract" } };
+  const fresh = await call(R["marketing/links"].POST, manager, { json: body });
+  assert.equal(fresh.status, 409, fresh.text);
+  hasAll(fresh, ["check.problems", "check.checkedAt", "validUntil"], "links 409");
+  assert.ok(!(fresh.body.check as { problems: string[] }).problems.includes("STALE_AVAILABILITY"));
+  // The session must outlive the fast clock below.
+  await db.query(`UPDATE pms_sessions SET expires_at=$1, last_seen_at=$1 WHERE staff_user_id=$2`, [Date.now() + 400 * 86_400_000, manager.id]);
+  // Every clock read moves 20 minutes on: the engine's answer is older than the 15-minute window when it is judged.
+  const real = Date.now.bind(Date); let tick = 0;
+  t.mock.method(Date, "now", () => real() + (tick++) * 20 * 60_000);
+  const stale = await call(R["marketing/links"].POST, manager, { json: body });
+  t.mock.restoreAll();
+  assert.equal(stale.status, 409, stale.text);
+  const check = stale.body.check as { ok: boolean; problems: string[] };
+  assert.equal(check.ok, false);
+  assert.ok(check.problems.includes("STALE_AVAILABILITY"), JSON.stringify(check));
+  const ui = readFileSync(join(import.meta.dirname, "../app/pms/marketing/opportunities/tools.tsx"), "utf8");
+  for (const p of check.problems) assert.match(ui, new RegExp(`\\b${p}:`), `the link builder has a text for ${p}`);
+  // alone (the other problems take precedence in the message), staleness has its own guest / staff message too
+  const { linkMessage } = await import("../lib/marketing/booking-links-core.ts");
+  assert.match(linkMessage(["STALE_AVAILABILITY"], "el"), /Ελέγξτε ξανά/);
+  assert.match(linkMessage(["STALE_AVAILABILITY"], "en"), /Check again/);
 });

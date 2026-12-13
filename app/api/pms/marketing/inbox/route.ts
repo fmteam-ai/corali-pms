@@ -84,7 +84,8 @@ async function handlePOST(request: Request) {
     else if (x.action === "review_import") extra = { imported: await importFeedbackReviews(inboxQuery, u.ownerId, actor, deps) };
     else if (x.action === "review_decide") extra = { review: await decideReviewDraft(inboxQuery, u.ownerId, x.id, { approve: x.approve, text: x.text }, actor) };
     else if (x.action === "ugc_request") extra = await tx((q) => requestUgcPermission(q, u.ownerId, x.id, x.lang, actor));
-    else extra = { ugc: await tx((q) => answerUgcPermission(q, u.ownerId, x.id, { granted: x.granted, evidence: x.evidence, dataUrl: x.dataUrl, title: x.title }, actor)) };
+    // «ugcAnswer», not «ugc»: inboxState's ugc list below would overwrite it (route contract audit).
+    else extra = { ugcAnswer: await tx((q) => answerUgcPermission(q, u.ownerId, x.id, { granted: x.granted, evidence: x.evidence, dataUrl: x.dataUrl, title: x.title }, actor)) };
     return Response.json({ ok: true, ...extra, ...(await inboxState(u.ownerId)) });
   } catch (e) {
     return fail(e);

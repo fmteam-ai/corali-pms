@@ -114,3 +114,62 @@ test("every error code a route answers literally has a text in the page that cal
   }
   assert.deepEqual(problems, []);
 });
+
+// ───────── follow-up audit: shapes the flow tests cannot see in every branch ─────────
+
+test("an action's result never shares a key with the state the route spreads after it (it would be overwritten)", () => {
+  const STATE: Record<string, string[]> = {
+    "app/api/pms/marketing/video/route.ts": ["recipes", "jobs", "videos", "music", "logos", "renders", "items", "presets", "aspects", "brand"],
+    "app/api/pms/marketing/studio/route.ts": ["items", "killSwitches", "accounts", "assets", "viewedAt"],
+    "app/api/pms/marketing/inbox/route.ts": ["leads", "activation", "stats", "reviews", "ugc"],
+    "app/api/pms/marketing/assets/route.ts": ["assets", "blockedSocialPostIds"],
+  };
+  // Functions whose whole result is spread as «extra»: their return keys (checked by name in lib/marketing).
+  const lib = readdirSync(join(ROOT, "lib/marketing")).filter((n) => n.endsWith(".ts")).map((n) => read(`lib/marketing/${n}`)).join("\n");
+  const returnKeys = (fn: string) => {
+    const at = lib.search(new RegExp(`export async function ${fn}\\b`));
+    if (at < 0) return [];
+    const body = lib.slice(at, lib.indexOf("\n}\n", at));
+    return [...body.matchAll(/return \{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((p) => p.trim().split(/[:\s(]/)[0]).filter((k) => /^\w+$/.test(k)));
+  };
+  const problems: string[] = [];
+  for (const [route, keys] of Object.entries(STATE)) {
+    const src = read(route);
+    for (const m of src.matchAll(/extra = \{([^}]*?)\}/g)) for (const k of m[1].split(",").map((p) => p.trim().split(/[:\s]/)[0])) if (keys.includes(k)) problems.push(`${route}: extra.${k} is overwritten by the state`);
+    for (const m of src.matchAll(/extra = await (?:tx\(\(q\) => )?(\w+)\(/g)) for (const k of returnKeys(m[1])) if (keys.includes(k)) problems.push(`${route}: ${m[1]}() returns ${k}, overwritten by the state`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("the dashboard API speaks the user's language like the page (no hard-coded language)", () => {
+  const src = read("app/api/pms/marketing/analytics/route.ts");
+  assert.doesNotMatch(src, /dashboardState\(u,\s*["']/);
+  assert.match(src, /getPmsLang\(\)/);
+});
+
+test("campaign photos are looked up by an explicit owner; the PMS preview passes the session's", () => {
+  assert.match(read("lib/campaigns.ts"), /export async function campaignImage\(ownerId: string, id: number\)/);
+  assert.match(read("app/api/pms/campaigns/image/route.ts"), /campaignImage\(u\.ownerId, id\)/);
+  assert.match(read("app/api/public/campaigns/image/[id]/route.ts"), /campaignImage\(env\(\)\.PMS_OWNER_ID, id\)/);
+});
+
+test("every booking-link problem has a text in the link builder and in the ads page; staleness reaches check.problems", () => {
+  const core = read("lib/marketing/booking-links-core.ts");
+  const union = /export type LinkProblem =([^;]+);/.exec(core)?.[1] ?? "";
+  const codes = [...union.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+  assert.ok(codes.includes("STALE_AVAILABILITY") && codes.length >= 10);
+  const problems: string[] = [];
+  for (const ui of ["app/pms/marketing/opportunities/tools.tsx", "app/pms/marketing/ads/ads-tools.tsx"]) for (const c of codes) if (!new RegExp(`\\b${c}\\s*:`).test(read(ui))) problems.push(`${ui} has no text for ${c}`);
+  assert.deepEqual(problems, []);
+  assert.match(core, /problems\.includes\("STALE_AVAILABILITY"\)/, "linkMessage has a text for staleness");
+  assert.match(read("lib/marketing/booking-links.ts"), /freshCheck\(checkLink\(/, "the check returned to callers carries the staleness");
+});
+
+test("every SMTP diagnosis of a campaign test e-mail has a plain text; the code is only a detail", () => {
+  const hints = [...read("lib/message-test.ts").slice(0, read("lib/message-test.ts").indexOf("export function metaDiagnosis")).matchAll(/hint: "([a-z_]+)"/g)].map((m) => m[1]);
+  assert.ok(hints.length >= 5, hints.join());
+  const ui = read("app/pms/campaigns/campaigns.tsx");
+  const table = /const SMTP_HINT[^=]*=\s*\{([\s\S]*?)\n\};/.exec(ui)?.[1] ?? "";
+  for (const h of new Set(hints)) assert.match(table, new RegExp(`\\b${h}:`), `campaigns page has a text for SMTP hint ${h}`);
+  assert.doesNotMatch(ui, /d\.hint \? ` · \$\{d\.hint\}`/, "the raw hint is not shown");
+});
