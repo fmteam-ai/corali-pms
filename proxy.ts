@@ -14,13 +14,17 @@ const roleRouted = (path: string) => ["/", "/login", "/hk", "/staff"].includes(p
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
-  const ip = pickClientIp((name) => request.headers.get(name));
+  const locked = !edgeExempt(path) && !smokeBypass(process.env.CORALI_SMOKE_TOKEN, request.headers.get(SMOKE_HEADER));
+  const edgeKey = request.headers.get(EDGE_HEADER);
+  // The origin key proves the request came through Cloudflare; only then is CF-Connecting-IP believed (review
+  // finding 5). Exempt paths read the key too when it is sent, so their address is decided the same way.
+  const edge = locked || edgeKey ? await edgeState() : null;
+  const keyOk = edge ? edgeKeyMatches(edgeKey, edge.hash) : false;
+  const ip = pickClientIp((name) => request.headers.get(name), { viaCloudflare: keyOk });
 
   // v180: Cloudflare origin lock (PMS → Security center).
   // v184: the installer's checks of a staged release (one-time token, only in that process) are not locked out.
-  if (!edgeExempt(path) && !smokeBypass(process.env.CORALI_SMOKE_TOKEN, request.headers.get(SMOKE_HEADER))) {
-    const edge = await edgeState();
-    const keyOk = edgeKeyMatches(request.headers.get(EDGE_HEADER), edge.hash);
+  if (locked && edge) {
     if (keyOk) void markEdgeSeen();
     const now = Date.now();
     // v198: locked, but the key stopped arriving (stale) — the owner is told at once, whatever the policy does next.
@@ -42,6 +46,8 @@ export async function proxy(request: NextRequest) {
   headers.set(CORRELATION_HEADER, correlationId);
   headers.delete(EDGE_HEADER);
   headers.delete(SMOKE_HEADER);
+  // Not proved to come through Cloudflare: a CF-Connecting-IP it carries was written by the sender, not passed on.
+  if (!keyOk) headers.delete("cf-connecting-ip");
   const next = () => { const r = NextResponse.next({ request: { headers } }); r.headers.set(CORRELATION_HEADER, correlationId); return r; };
 
   if (!roleRouted(path)) return next();

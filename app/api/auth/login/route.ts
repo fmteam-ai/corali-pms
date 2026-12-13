@@ -5,7 +5,7 @@ import { documentKey, env } from "@/lib/env";
 import { sessionCookieName } from "@/lib/auth";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { verifyPassword } from "@/lib/security/password";
-import { verifyTotp } from "@/lib/security/totp";
+import { consumeTotp } from "@/lib/security/totp";
 import { hashNetworkValue, hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { decryptField } from "@/lib/security/encryption";
 import { recordAudit } from "@/lib/audit";
@@ -51,11 +51,15 @@ export async function POST(request: Request): Promise<Response> {
     // An unknown user name takes as long as a wrong password, so the answer time does not reveal which accounts exist.
     const passwordOk = user ? user.active === 1 && await verifyPassword(user.password_hash, input.password).catch(() => false) : await verifyPassword(DUMMY_HASH, input.password).catch(() => false) && false;
     let totpOk = passwordOk && !user?.totp_confirmed_at;
+    let totpReplayed = false;
     if (passwordOk && user?.totp_confirmed_at) {
       const storedSecret = String(user.totp_secret || "");
       const totpSecret = storedSecret.startsWith("v1.") ? decryptField(storedSecret, documentKey()) : storedSecret;
-      totpOk = verifyTotp(totpSecret, input.totp);
-      if (!totpOk && input.totp) {
+      // Review finding 7: each code once (strictly newer 30-second step), and an empty secret never passes.
+      const totp = await consumeTotp(db(), ownerId, user.id, totpSecret, input.totp, now);
+      totpOk = totp === "ok";
+      totpReplayed = totp === "replayed";
+      if (!totpOk && !totpReplayed && input.totp) {
         const hashes = JSON.parse(user.recovery_codes_json || "[]") as string[];
         const recoveryHash = hashToken(input.totp.toUpperCase());
         const match = hashes.indexOf(recoveryHash);
@@ -84,9 +88,11 @@ export async function POST(request: Request): Promise<Response> {
           [key, attempts, withinWindow ? existing.rows[0]?.window_started_at : now, blockedUntil, now],
         );
       });
-      await recordAudit({ ownerId, userId: user?.id ? Number(user.id) : null, action: "security.login_failed", entity: "session", after: { username: input.username, reason: passwordOk ? "second_factor" : "credentials" } });
+      await recordAudit({ ownerId, userId: user?.id ? Number(user.id) : null, action: "security.login_failed", entity: "session", after: { username: input.username, reason: passwordOk ? (totpReplayed ? "second_factor_replayed" : "second_factor") : "credentials" } });
       // Right password, 2FA account, no code yet: ask for the code (the attempt still counts towards the lockout).
       if (passwordOk && user?.totp_confirmed_at && !input.totp) return Response.json({ ok: false, error: "SECOND_FACTOR_REQUIRED" }, { status: 401 });
+      // Right password, right code, but already used: say so (wait for the next code), not «wrong credentials».
+      if (totpReplayed) return Response.json({ ok: false, error: "TOTP_REPLAYED" }, { status: 401 });
       return Response.json({ ok: false, error: "INVALID_CREDENTIALS" }, { status: 401 });
     }
 

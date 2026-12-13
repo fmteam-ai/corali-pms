@@ -5,13 +5,15 @@ import { runSecurityCheck } from "../scripts/security-worker.mjs";
 
 const headers = (h: Record<string, string>) => (n: string) => h[n] ?? null;
 
-test("client address: Cloudflare's header wins, a forged X-Forwarded-For first entry is ignored", () => {
-  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "84.1.2.3", "x-forwarded-for": "1.1.1.1, 84.1.2.3" })), "84.1.2.3");
+test("client address: Cloudflare's header wins (only when proved via Cloudflare), a forged X-Forwarded-For first entry is ignored", () => {
+  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "84.1.2.3", "x-forwarded-for": "1.1.1.1, 84.1.2.3" }), { viaCloudflare: true }), "84.1.2.3");
+  // Review finding 5: without the origin key, a CF-Connecting-IP is the sender's own claim.
+  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "9.9.9.9", "x-forwarded-for": "84.1.2.3" })), "84.1.2.3");
   // Without Cloudflare: the LAST entry (added by the hotel's own server), never the visitor's first one.
   assert.equal(pickClientIp(headers({ "x-forwarded-for": "6.6.6.6, 84.1.2.3" })), "84.1.2.3");
   assert.equal(pickClientIp(headers({ "x-real-ip": "10.0.0.5" })), "10.0.0.5");
-  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "<script>" })), "unknown");
-  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "2a02:587:abcd::1" })), "2a02:587:abcd::1");
+  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "<script>" }), { viaCloudflare: true }), "unknown");
+  assert.equal(pickClientIp(headers({ "cf-connecting-ip": "2a02:587:abcd::1" }), { viaCloudflare: true }), "2a02:587:abcd::1");
 });
 
 test("origin key: only the exact key matches", () => {

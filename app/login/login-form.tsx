@@ -26,6 +26,7 @@ export function LoginForm({ lang }: { lang: PmsLang }) {
     if (!response.ok) {
       const fail = await response.json().catch(() => ({}));
       if (fail.error === "SECOND_FACTOR_REQUIRED") { setNeedCode(true); setError(""); return; }
+      if (fail.error === "TOTP_REPLAYED") { setNeedCode(true); setError(t("login.totpReplayed")); return; }
       setError(response.status === 429 ? t("login.locked") : t("login.invalid"));
       return;
     }

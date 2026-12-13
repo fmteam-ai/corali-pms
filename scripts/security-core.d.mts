@@ -1,7 +1,7 @@
 export declare const EDGE_HEADER: string;
 export declare const CLIENT_IP_HEADER: string;
 export declare const EDGE_STALE_MS: number;
-export declare function pickClientIp(get: (name: string) => string | null | undefined): string;
+export declare function pickClientIp(get: (name: string) => string | null | undefined, opts?: { viaCloudflare?: boolean }): string;
 export declare function newEdgeSecret(rand?: (n: number) => Buffer): string;
 export declare function edgeSecretHash(secret: string): string;
 export declare function edgeKeyMatches(headerValue: string | null | undefined, storedHash: string | null | undefined): boolean;

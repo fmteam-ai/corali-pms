@@ -47,8 +47,14 @@ export type Role = "owner" | "admin" | "reception" | "housekeeping" | "readonly"
 /** Staff roles from the specification: Owner, Manager (stored as "admin"), Reception, Housekeeping, Read-only. */
 export const roleOrder: Role[] = ["owner", "admin", "reception", "housekeeping", "readonly", "staff"];
 
-/** Owner-only by default (plan §2): approve marketing content / rules and activate spend. */
+/**
+ * Owner-only permissions (plan §2): approve marketing content / rules and activate spend — «όποιος ετοιμάζει δεν εγκρίνει».
+ * Every other owner-only action (TV factory menu / privacy, AI caps, …) checks `role === "owner"` directly, so no
+ * permission override can reach it. These two are the only permission keys the owner holds and the admin does not.
+ * There is no delegation: only the owner holds them, whatever overrides say (see can()), and only the owner may grant them.
+ */
 const ownerOnly = new Set<Permission>(["marketing.approve", "marketing.spend"]);
+export const ownerOnlyPermissions: ReadonlySet<Permission> = ownerOnly;
 
 const rolePermissions: Record<Role, ReadonlySet<Permission>> = {
   // Unrestricted.
@@ -78,10 +84,36 @@ function parentOf(permission: Permission): Permission | null {
 }
 
 export function can(role: Role, permission: Permission, overrides: Partial<Record<Permission, boolean>> = {}): boolean {
+  // Defence in depth: a stored override (granted before the grant check existed, or written straight into the DB) never
+  // gives an owner-only permission to anyone but the owner.
+  if (ownerOnly.has(permission) && role !== "owner") return false;
   if (overrides[permission] !== undefined) return overrides[permission] === true;
   const parent = parentOf(permission);
   if (parent && overrides[parent] !== undefined) return overrides[parent] === true;
   return rolePermissions[role].has(permission);
+}
+
+/** Everything a role + overrides effectively holds. */
+export function effectivePermissions(role: Role, overrides: Partial<Record<Permission, boolean>> = {}): Set<Permission> {
+  return new Set(permissionKeys.filter((key) => can(role, key, overrides)));
+}
+
+type Holder = { role: Role; permissions: Partial<Record<Permission, boolean>> };
+/**
+ * Permissions a user-management change would newly give the target that the actor may not grant (empty = allowed).
+ * Rules: nobody grants a permission they do not hold themselves; owner-only permissions only the owner grants.
+ * Only what the target GAINS counts (before → after), so editing a user who already holds something the actor lacks
+ * (granted by the owner) is not blocked, and revoking is always allowed. `before` is null for a new user.
+ */
+export function forbiddenGrants(actor: Holder, before: Holder | null, after: Holder): Permission[] {
+  const had = before ? effectivePermissions(before.role, before.permissions) : new Set<Permission>();
+  const holds = effectivePermissions(actor.role, actor.permissions);
+  const mayGrant = (key: Permission) => holds.has(key) && (!ownerOnly.has(key) || actor.role === "owner");
+  // Gained effectively (role change, override, parent ".write" override) …
+  const gained = [...effectivePermissions(after.role, after.permissions)].filter((key) => !had.has(key));
+  // … or a newly stored "true" override, even one can() would ignore today (an owner-only key on a non-owner).
+  const stored = permissionKeys.filter((key) => after.permissions[key] === true && before?.permissions[key] !== true);
+  return [...new Set([...gained, ...stored])].filter((key) => !mayGrant(key));
 }
 
 export function roleDefault(role: Role, permission: Permission): boolean {

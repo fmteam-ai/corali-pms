@@ -10,7 +10,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { encryptField, decryptField } from "@/lib/security/encryption";
 import { hashToken } from "@/lib/security/tokens";
 import { verifyPassword } from "@/lib/security/password";
-import { verifyTotp } from "@/lib/security/totp";
+import { consumeTotp } from "@/lib/security/totp";
 
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("begin") }),
@@ -44,7 +44,7 @@ async function handlePOST(request: Request) {
       const secret = new OTPAuth.Secret({ size: 20 }).base32;
       const totp = new OTPAuth.TOTP({ issuer: "Hotel Corali PMS", label: row.username, secret: OTPAuth.Secret.fromBase32(secret) });
       await db().query(
-        "UPDATE pms_staff_users SET totp_secret=$1,totp_confirmed_at=NULL,recovery_codes_json='[]',updated_at=$2 WHERE owner_id=$3 AND id=$4",
+        "UPDATE pms_staff_users SET totp_secret=$1,totp_confirmed_at=NULL,totp_last_step=NULL,recovery_codes_json='[]',updated_at=$2 WHERE owner_id=$3 AND id=$4",
         [encryptField(secret, documentKey()), Date.now(), user.ownerId, user.id],
       );
       const uri = totp.toString();
@@ -53,7 +53,10 @@ async function handlePOST(request: Request) {
     }
     const stored = String(row.totp_secret || "");
     const secret = stored.startsWith("v1.") ? decryptField(stored, documentKey()) : stored;
-    if (!secret || !verifyTotp(secret, body.code)) return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 400 });
+    // Review finding 7: the code is used up (the step is remembered), so it cannot be replayed at sign-in or step-up.
+    const totp = await consumeTotp(db(), user.ownerId, user.id, secret, body.code);
+    if (totp === "replayed") return Response.json({ ok: false, error: "TOTP_REPLAYED" }, { status: 400 });
+    if (totp !== "ok") return Response.json({ ok: false, error: "INVALID_CODE" }, { status: 400 });
     if (body.action === "confirm") {
       const recoveryCodes = Array.from({ length: 10 }, () => randomBytes(6).toString("hex").toUpperCase());
       await db().query(
@@ -64,7 +67,7 @@ async function handlePOST(request: Request) {
     }
     if (!(await verifyPassword(row.password_hash, body.password))) return Response.json({ ok: false, error: "INVALID_PASSWORD" }, { status: 400 });
     await db().query(
-      "UPDATE pms_staff_users SET totp_secret='',totp_confirmed_at=NULL,recovery_codes_json='[]',updated_at=$1 WHERE owner_id=$2 AND id=$3",
+      "UPDATE pms_staff_users SET totp_secret='',totp_confirmed_at=NULL,totp_last_step=NULL,recovery_codes_json='[]',updated_at=$1 WHERE owner_id=$2 AND id=$3",
       [Date.now(), user.ownerId, user.id],
     );
     return Response.json({ ok: true });

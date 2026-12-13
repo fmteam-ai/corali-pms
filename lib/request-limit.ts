@@ -4,8 +4,9 @@ import { withTransaction } from "@/lib/db";
 import { recordSecurityEvent } from "@/lib/security-center";
 import { CLIENT_IP_HEADER, pickClientIp } from "../scripts/security-core.mjs";
 
-/** The visitor's address as decided by proxy.ts (Cloudflare's CF-Connecting-IP; v180 — the first X-Forwarded-For
- * entry used before could be forged by the visitor to dodge the per-address limits). */
+/** The visitor's address as decided by proxy.ts (which always overwrites CLIENT_IP_HEADER, so a visitor cannot set
+ * it). Without it (no proxy in front, e.g. a script), CF-Connecting-IP is NOT believed — nothing proved the request came
+ * through Cloudflare (review finding 5) — and the last X-Forwarded-For entry is used. */
 export function clientIp(request: Request | { headers: { get(name: string): string | null } }): string {
   const trusted = request.headers.get(CLIENT_IP_HEADER);
   return (trusted && trusted.length <= 45 ? trusted : pickClientIp((n) => request.headers.get(n))).slice(0, 64);

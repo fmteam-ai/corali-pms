@@ -1,8 +1,9 @@
 // v180: security rules shared by the PMS (Next.js) and the cron worker — pure functions, no database.
 //
-// 1. The visitor's address. Everything reaches the hotel's server through Cloudflare, which writes the real address
-//    in CF-Connecting-IP (a visitor cannot set it through Cloudflare). X-Forwarded-For is NOT trusted: Cloudflare
-//    appends to whatever the visitor sent, so its first entry can be forged — that let anyone dodge per-address limits.
+// 1. The visitor's address. Through Cloudflare the real address is in CF-Connecting-IP (a visitor cannot set it
+//    through Cloudflare) — but only a request that carried the origin key provably came through Cloudflare; one sent
+//    straight to the server can set the header itself, so then it is ignored (see pickClientIp). The FIRST
+//    X-Forwarded-For entry is never trusted: every hop appends to whatever the visitor sent, so it can be forged.
 // 2. The origin lock. Cloudflare adds a secret header to every request it forwards (a «Transform Rule» the hotel sets
 //    once); when the lock is on, the PMS refuses requests without it — someone who found the server's own address
 //    (it is public through the mail record) can no longer bypass Cloudflare's protection.
@@ -16,11 +17,21 @@ export const EDGE_STALE_MS = 30 * 60_000;
 
 const ipLike = (v) => /^[0-9A-Fa-f:.]{2,45}$/.test(String(v ?? "").trim());
 
-/** The address to trust: CF-Connecting-IP when it looks like an address, else the LAST forwarding entry (added by the
- * hotel's own web server, not by the visitor), else X-Real-IP, else "unknown". `get` reads a request header. */
-export function pickClientIp(get) {
-  const cf = String(get("cf-connecting-ip") ?? "").trim();
-  if (ipLike(cf)) return cf;
+/**
+ * The address to trust. `get` reads a request header.
+ *
+ * CF-Connecting-IP is trusted ONLY with `{ viaCloudflare: true }`, i.e. when the request carried the origin key
+ * (EDGE_HEADER matched — proxy.ts decides): the server's own address is public and the lock is off by default, so a
+ * request sent straight to it can carry any CF-Connecting-IP it likes (review finding 5 — that dodged every per-address
+ * limit and wrote fake addresses into the Security center). Otherwise: the LAST X-Forwarded-For entry (the one the
+ * last hop in front of the application — Cloudflare, Apache/Passenger — appends; a visitor can only write the entries
+ * before it), else X-Real-IP, else "unknown".
+ */
+export function pickClientIp(get, { viaCloudflare = false } = {}) {
+  if (viaCloudflare) {
+    const cf = String(get("cf-connecting-ip") ?? "").trim();
+    if (ipLike(cf)) return cf;
+  }
   const chain = String(get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const last = chain[chain.length - 1];
   if (ipLike(last)) return last;
