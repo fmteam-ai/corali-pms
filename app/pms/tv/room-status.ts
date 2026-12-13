@@ -67,7 +67,9 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   const autoLeft = AUTO_CAPS.filter((c) => needsCheck(d, c));
   if (sc && sc.status === "ABORTED" && !sc.passed.length && autoLeft.length) return { tone: "warn", text: "⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε — πατήστε Ξανά έλεγχος", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: sc.reason === "ROOM_OCCUPIED" ? "Σταμάτησε γιατί μπήκε επισκέπτης. Γίνεται μόνο σε άδειο δωμάτιο." : undefined };
   if (autoLeft.length && !sc) return { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(autoLeft)})`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: "Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα." };
-  const screenLeft = SCREEN_CAPS.filter((c) => needsCheck(d, c));
+  // review 13/12/2026: standby / wake are tested only where the screen is run by the app — a room on another power
+  // method never waits for a screen test (it would stay in «Χρειάζονται προσοχή» for nothing)
+  const screenLeft = screenByApp(s) ? SCREEN_CAPS.filter((c) => needsCheck(d, c)) : [];
   if (screenLeft.length) {
     const text = d?.firmwareChange ? "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Έλεγχος τηλεόρασης" : `⚠ Χρειάζεται: δοκιμή εκκρεμεί (${list(screenLeft)})`;
     return { tone: "warn", text, action: isOwner ? { kind: "wizard", label: "Έλεγχος τηλεόρασης" } : null, hint: isOwner ? undefined : "Τη δοκιμή την κάνει ο ιδιοκτήτης." };
@@ -75,6 +77,12 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   if (d?.firmwareChange) return { tone: "warn", text: "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Ελέγχθηκε", action: canAdmin ? { kind: "ack_firmware", label: "Ελέγχθηκε" } : null };
   return { tone: "ok", text: "✓ Όλα εντάξει", action: null };
 }
+
+/**
+ * The row's quick 🔒 is «already locked» (disabled) only when the lock is confirmed — not while the status itself asks
+ * for a lock (LOCKED but SECURITY_DEGRADED: the protection is not confirmed, «πατήστε Κλείδωμα»).
+ */
+export const quickLockDone = (s: Pick<SScreen, "menu_lock_state">, st: Pick<Status, "action">) => s.menu_lock_state === "LOCKED" && st.action?.kind !== "lock";
 
 /** The main controls: which server command each one is, and which capability it depends on. */
 export const CONTROLS = {
@@ -121,7 +129,7 @@ export const SHORT: Record<string, string> = {
   ATTESTATION_INVALID: "η τηλεόραση δεν πέρασε τον έλεγχο γνησιότητας — τεχνικός",
   AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση",
   NOT_ANDROID_AGENT: SCREEN_METHOD_REASON, NOT_FOUND: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο",
-  REASON_REQUIRED: "γράψτε την αιτία", ONE_ROOM_ONLY: "με επισκέπτη μέσα ξεκλειδώνεται ένα δωμάτιο τη φορά", VALUE_REQUIRED: "λείπει η τιμή της έντασης",
+  MIN_NEEDS_MAX: "η ελάχιστη ισχύει μόνο μαζί με μέγιστη", REASON_REQUIRED: "γράψτε την αιτία", ONE_ROOM_ONLY: "με επισκέπτη μέσα ξεκλειδώνεται ένα δωμάτιο τη φορά", VALUE_REQUIRED: "λείπει η τιμή της έντασης",
   UNAUTHENTICATED: "συνδεθείτε ξανά", FORBIDDEN: "δεν έχετε δικαίωμα", INVALID_INPUT: "μη έγκυρα στοιχεία", INVALID: "μη έγκυρα στοιχεία", NOT_ALLOWED: "δεν επιτρέπεται τώρα",
   // the technician section (/api/pms/tv, tv-devices, tv-profiles, tv-privacy) — the same plain words everywhere
   NO_HOTEL: "δεν έχει οριστεί η θέση του ξενοδοχείου", ALREADY_LATEST: "η εφαρμογή της τηλεόρασης είναι ήδη η πιο πρόσφατη",
@@ -183,7 +191,7 @@ export type VolumeHint = { min?: number; max?: number; defaultOn?: number };
 export function volumeLine(p: VolumeSettings | null | undefined): string {
   if (!p || (p.defaultVolume === null && p.maxVolume === null && p.minVolume === null)) return "Ένταση: δεν έχει ρυθμιστεί";
   const start = p.defaultVolume === null ? "" : `${p.defaultVolume}% στην άφιξη`;
-  const limits = !p.enforceMax || p.maxVolume === null ? "χωρίς όρια" : p.minVolume ? `όρια ${p.minVolume}–${p.maxVolume}%` : `έως ${p.maxVolume}%`;
+  const limits = !enforcedLimits(p) ? "χωρίς όρια" : p.minVolume ? `όρια ${p.minVolume}–${p.maxVolume}%` : `έως ${p.maxVolume}%`;
   return `Ένταση: ${[start, limits].filter(Boolean).join(" · ")}`;
 }
 
@@ -197,6 +205,26 @@ export function orderVolumes(v: { defaultVolume: number; minVolume: number; maxV
   return { defaultVolume: d, minVolume: lo, maxVolume: hi };
 }
 
+type NullableVolumes = { defaultVolume: number | null; minVolume?: number | null; maxVolume: number | null };
+/**
+ * review 13/12/2026 (technician «Ήχος»): orderVolumes for fields that may be empty — after one value changed, the
+ * other set values move so that min ≤ start ≤ max holds (the API refuses any other order, never reorders it).
+ */
+export function keepOrder<T extends NullableVolumes>(p: T, changed: "defaultVolume" | "minVolume" | "maxVolume"): T {
+  let d = p.defaultVolume, lo = p.minVolume ?? null, hi = p.maxVolume;
+  if (changed === "minVolume" && lo !== null) { if (d !== null && d < lo) d = lo; if (hi !== null && hi < (d ?? lo)) hi = d ?? lo; }
+  else if (changed === "maxVolume" && hi !== null) { if (d !== null && d > hi) d = hi; if (lo !== null && lo > (d ?? hi)) lo = d ?? hi; }
+  else if (changed === "defaultVolume" && d !== null) { if (lo !== null && lo > d) lo = d; if (hi !== null && hi < d) hi = d; }
+  return { ...p, defaultVolume: d, minVolume: lo, maxVolume: hi };
+}
+/** Why the API would refuse this policy (the same rule as lib/tv-sound-input.ts volumeOrderOk), or null. */
+export function policyProblem(p: NullableVolumes): "MIN_NEEDS_MAX" | "INVALID_INPUT" | null {
+  const lo = p.minVolume ?? null, d = p.defaultVolume, hi = p.maxVolume;
+  if (lo !== null && hi === null) return "MIN_NEEDS_MAX";
+  if ((lo !== null && hi !== null && lo > hi) || (lo !== null && d !== null && d < lo) || (hi !== null && d !== null && d > hi)) return "INVALID_INPUT";
+  return null;
+}
+
 /** What the «Ένταση» panel opens with: the room's settings, else the hotel's preset inside the TV model's range. */
 export function volumeDraft(p: VolumeSettings | null | undefined, preset: Partial<VolumeSettings> | null | undefined, hint: VolumeHint | null | undefined) {
   const lo0 = hint?.min ?? 0, hi0 = hint?.max ?? 100, fit = (v: number) => Math.min(hi0, Math.max(lo0, v));
@@ -206,6 +234,23 @@ export function volumeDraft(p: VolumeSettings | null | undefined, preset: Partia
   const lo = has ? p!.minVolume ?? 0 : fit(preset?.minVolume ?? hint?.min ?? 0);
   const enforce = has ? p!.enforceMax : preset?.enforceMax ?? true;
   return { ...orderVolumes({ defaultVolume: d, minVolume: Math.min(lo, d), maxVolume: Math.max(hi, d) }, "defaultVolume"), enforceMax: enforce };
+}
+
+/** The room's enforced limits, as the server applies them (one switch for both, only with a maximum), or null. */
+export function enforcedLimits(p: VolumeSettings | null | undefined): { lo: number; hi: number } | null {
+  return p && p.enforceMax && p.maxVolume !== null ? { lo: p.minVolume ?? 0, hi: p.maxVolume } : null;
+}
+/**
+ * The confirm of «Ένταση όλων σε N%» — true to what the server does (emptyOnly + limitVolumeCommand): rooms in use are
+ * skipped, rooms whose limits do not allow N get the nearest volume inside them, all others exactly N.
+ */
+export function volumeAsk(value: number, roomIds: number[], policies: Record<number, VolumeSettings | undefined>): string {
+  const moved = roomIds.filter((id) => { const l = enforcedLimits(policies[id]); return l !== null && (value < l.lo || value > l.hi); });
+  const exact = roomIds.length - moved.length;
+  return [`Ένταση ${value}% στις τηλεοράσεις των άδειων δωματίων;`,
+    "Τα δωμάτια με επισκέπτη (ή με άφιξη σήμερα) δεν αλλάζουν.",
+    exact ? `${exact === 1 ? "1 δωμάτιο παίρνει" : `${exact} δωμάτια παίρνουν`} ακριβώς ${value}%.` : "",
+    moved.length ? `${moved.length === 1 ? "1 δωμάτιο έχει" : `${moved.length} δωμάτια έχουν`} όρια που δεν το επιτρέπουν: ${moved.length === 1 ? "παίρνει" : "παίρνουν"} την πιο κοντινή ένταση μέσα στα όριά ${moved.length === 1 ? "του" : "τους"}.` : ""].filter(Boolean).join("\n\n");
 }
 
 // ───────────── owner 13/12/2026 («αν προστεθούν 20 δωμάτια πώς θα είναι;»): the compact list ─────────────
@@ -261,9 +306,11 @@ export function roomLanguage(history: SCommand[] | undefined): "el" | "en" | nul
 }
 
 /** The result of a bulk action in one plain line: how many rooms got it, and which did not and why. */
-export function bulkResult(results: Record<string, { queued: boolean; error?: string }> | undefined, codeOf: (roomId: number) => string): { tone: "ok" | "bad"; text: string } {
+export function bulkResult(results: Record<string, { queued: boolean; error?: string; command?: string; value?: number | null }> | undefined, codeOf: (roomId: number) => string, want: number | null = null): { tone: "ok" | "bad"; text: string } {
   const all = Object.entries(results ?? {});
   const sent = all.filter(([, r]) => r.queued).length;
   const not = all.filter(([, r]) => !r.queued).map(([id, r]) => `${codeOf(Number(id))} (${plainError(r.error ?? "")})`);
-  return { tone: sent ? "ok" : "bad", text: `${sent ? `✓ Στάλθηκε σε ${sent} ${sent === 1 ? "δωμάτιο" : "δωμάτια"}.` : "✗ Δεν στάλθηκε σε κανένα δωμάτιο."}${not.length ? ` Δεν στάλθηκε: ${not.join(", ")}.` : ""}` };
+  // «Ένταση όλων σε N%»: the rooms whose limits gave another volume, with the volume they got
+  const moved = want === null ? [] : all.filter(([, r]) => r.queued && r.value !== undefined && r.value !== null && r.value !== want).map(([id, r]) => `${codeOf(Number(id))} → ${r.value}%`);
+  return { tone: sent ? "ok" : "bad", text: `${sent ? `✓ Στάλθηκε σε ${sent} ${sent === 1 ? "δωμάτιο" : "δωμάτια"}.` : "✗ Δεν στάλθηκε σε κανένα δωμάτιο."}${moved.length ? ` Μέσα στα όριά τους: ${moved.join(", ")}.` : ""}${not.length ? ` Δεν στάλθηκε: ${not.join(", ")}.` : ""}` };
 }

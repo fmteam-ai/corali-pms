@@ -29,11 +29,12 @@ test("server clamping: SET_VOLUME / VOLUME_DOWN / VOLUME_UP stay inside [min, ma
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, 5), { skip: "AT_MIN" });
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, 3), { skip: "AT_MIN" }, "already below (remote) → not lower");
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, 5 + VOLUME_STEP_GUESS - 1), { command: "SET_VOLUME", value: 5 }, "one step would cross it → exactly the minimum");
-  assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, 20), { command: "VOLUME_DOWN", value: null });
+  assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, 20), { command: "SET_VOLUME", value: 20 - VOLUME_STEP_GUESS }, "review 13/12: with a minimum every known step down is exact");
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_DOWN", null, null), { command: "VOLUME_DOWN", value: null }, "unknown volume: the TV's own step");
   // VOLUME_UP: not at / above the maximum (the TV's cap does the rest)
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_UP", null, 30), { skip: "AT_MAX" });
   assert.deepEqual(limitVolumeCommand(p, "VOLUME_UP", null, 20), { command: "VOLUME_UP", value: null });
+  assert.deepEqual(limitVolumeCommand(p, "VOLUME_UP", null, 30 - VOLUME_STEP_GUESS + 1), { command: "SET_VOLUME", value: 30 }, "less than a step below → exactly the maximum");
   assert.deepEqual(limitVolumeCommand(p, "MUTE", null, 5), { command: "MUTE", value: null });
   // not enforced / no policy: unchanged
   assert.deepEqual(limitVolumeCommand({ ...p, enforceMax: false }, "SET_VOLUME", 2, 20), { command: "SET_VOLUME", value: 2 });
@@ -46,11 +47,12 @@ test("server clamping: SET_VOLUME / VOLUME_DOWN / VOLUME_UP stay inside [min, ma
 
 test("server clamping: the queue path and the sound route apply it; minVolume goes to the TV in the policy JSON", () => {
   const lib = readFileSync("lib/tv-commands.ts", "utf8");
-  assert.match(lib, /limitVolumeCommand\(policy, command, value, room\.volume_percent/);
+  assert.match(lib, /return limitVolumeCommand\(policy, command, value, cur, await volumeStep\(ownerId, roomId\)\);/);
+  assert.match(lib, /const lim = await volumeLimit\(ownerId, roomId, command, value\);/);
   assert.match(lib, /SELECT room_id,default_volume,min_volume,max_volume,enforce_max,updated_at FROM tv_sound_policies/);
   assert.match(lib, /min_volume=\$8/);
   const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
-  assert.match(route, /const lim = limitVolumeCommand\(policies\[roomId\] \?\? null, x\.command,/);
+  assert.match(route, /const lim = await volumeLimit\(u\.ownerId, roomId, x\.command,/);
   assert.match(route, /if \(lim\.skip\) \{ results\[roomId\] = \{ queued: false, error: lim\.skip \}; continue; \}/);
   assert.match(route, /policy: soundPolicyInput/);
   assert.match(readFileSync("scripts/tv2.mjs", "utf8"), /selfCheckVolumes\(v0, policy\)/);
@@ -63,7 +65,7 @@ test("self-check steps: the old ones without limits; inside narrow limits the la
   assert.deepEqual(selfCheckVolumes(10, null), [20, 10]);
   assert.deepEqual(selfCheckVolumes(40, { minVolume: 35, maxVolume: 60, enforceMax: true }), [50, 40]);
   assert.deepEqual(selfCheckVolumes(40, { minVolume: 35, maxVolume: 45, enforceMax: true }), [35, 40]);
-  assert.deepEqual(selfCheckVolumes(3, { minVolume: 5, maxVolume: 30, enforceMax: true }), [13, 5], "back = inside the limits");
+  assert.deepEqual(selfCheckVolumes(3, { minVolume: 5, maxVolume: 30, enforceMax: true }), [15, 5], "back = inside the limits; the change from there");
   assert.equal(selfCheckVolumes(20, { minVolume: 20, maxVolume: 20, enforceMax: true }), null);
   assert.deepEqual(selfCheckVolumes(40, { minVolume: 35, maxVolume: 45, enforceMax: false }), [30, 40], "not enforced → unchanged");
 });
@@ -102,7 +104,7 @@ test("simple page: the card line, the panel's start values and its ordering in p
 
 test("simple page: an «Ένταση» button (sound-policy permission) with the three plain settings and «apply to all» with a confirm", () => {
   const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
-  for (const label of ["⚙ Ένταση", "Αρχική ένταση", "όταν μπαίνει ο επισκέπτης", "Ελάχιστη", "Μέγιστη", "Να μην ξεπερνά τη μέγιστη", "Εφαρμογή σε όλα τα δωμάτια", "Αποθήκευση"]) assert.ok(src.includes(label), label);
+  for (const label of ["⚙ Ένταση", "Αρχική ένταση", "όταν μπαίνει ο επισκέπτης", "Ελάχιστη", "Μέγιστη", "Να ισχύουν τα όρια (ελάχιστη / μέγιστη)", "Εφαρμογή σε όλα τα δωμάτια", "Αποθήκευση"]) assert.ok(src.includes(label), label);
   assert.match(src, /canPolicy && [^\n]*>⚙ Ένταση<\/button>/);
   assert.match(src, /window\.confirm\(`Να μπουν αυτές οι ρυθμίσεις έντασης σε όλα τα δωμάτια/);
   assert.match(src, /type="range" min=\{0\} max=\{100\}/);

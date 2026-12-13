@@ -154,13 +154,13 @@ test("list page: summary, filter, search, one row per room with two quick button
   // bulk: a confirm first, then the existing multi-room routes (same gates: menu_lock owner / admin, sound reception, screen integrations)
   assert.match(src, /if \(!ids\.length \|\| !window\.confirm\(ask\)\) return;/);
   assert.match(src, /action: "menu_lock", roomIds: ids, lock: true, confirm: true/);
-  assert.match(src, /action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol/);
+  assert.match(src, /action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol, emptyOnly: true/);
   assert.match(src, /action: "screenOffEmpty", roomIds: ids, confirm: true/);
   assert.match(src, /\{canLock && <button[^\n]*Κλείδωμα όλων/); assert.match(src, /\{canSound && \(/); assert.match(src, /\{canScreen && <button[^\n]*Σβήσιμο οθόνης όλων/);
   // the server never switches off an occupied room in the bulk action, and only rooms run by the app
   const tv = readFileSync("app/api/pms/tv/route.ts", "utf8");
   assert.match(tv, /if \(occupied\.has\(roomId\)\) \{ results\[roomId\] = \{ queued: false, error: "ROOM_OCCUPIED" \}; continue; \}/);
-  assert.match(tv, /status='checked_in' AND room_id = ANY/);
+  assert.match(tv, /const occupied = await roomsInUse\(u\.ownerId, x\.roomIds\);/); // the power automation's rule (tests/tv-review-fixes.test.ts)
   assert.match(tv, /if \(rows\.get\(roomId\) !== "android_agent"\)/);
   assert.match(tv, /action: z\.literal\("screenOffEmpty"\), roomIds: z\.array\(z\.number\(\)\.int\(\)\.positive\(\)\)\.min\(1\)\.max\(200\), confirm: z\.literal\(true\)/);
   // phone: one column, no horizontal scroll (min(100%, …) columns, wrapping rows)

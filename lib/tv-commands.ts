@@ -9,6 +9,7 @@ import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS,
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
+import { normalizeModelKey } from "../scripts/tv2-core.mjs";
 
 export type CommandRow = { id: number; room_id: number; command: string; source: string; status: string; error: string; created_at: number; delivered_at: number | null; finished_at: number | null; value: number | null; cap: number | null; result_volume: number | null; result_muted: number | null; not_before: number | null; result_text: string };
 
@@ -26,8 +27,47 @@ async function expire(ownerId: string, roomId: number | null, now: number) {
   }
 }
 
+/**
+ * Rooms whose TV «should be on» now — the power automation's own rule (scripts/tv-power-core.mjs desiredPower): a
+ * guest checked in, or a confirmed stay that covers today (on the arrival day from the switch-on time). A bulk action
+ * for «empty rooms» never touches these; nor does a SCREEN_OFF queued for an empty room once the room is in use.
+ */
+export async function roomsInUse(ownerId: string, roomIds: number[]): Promise<Set<number>> {
+  if (!roomIds.length) return new Set();
+  const { settings } = await loadPowerSettings(ownerId);
+  const today = hotelToday(), time = hotelTime();
+  const rows = (await db().query(
+    `SELECT room_id,status,check_in,check_out FROM bookings WHERE owner_id=$1 AND room_id = ANY($2::bigint[]) AND (status='checked_in' OR (status='confirmed' AND check_in<=$3 AND check_out>$3))`,
+    [ownerId, roomIds, today],
+  )).rows;
+  const byRoom = new Map<number, { status: string; check_in: string; check_out: string }[]>();
+  for (const r of rows) byRoom.set(Number(r.room_id), [...(byRoom.get(Number(r.room_id)) ?? []), { status: String(r.status), check_in: String(r.check_in), check_out: String(r.check_out) }]);
+  return new Set([...byRoom].filter(([, stays]) => desiredPower(stays, today, time, settings.onTime)).map(([id]) => id));
+}
+
+/** The TV's volume step in % from its model profile (limits.volume.step), or undefined (→ VOLUME_STEP_GUESS). */
+async function volumeStep(ownerId: string, roomId: number): Promise<number | undefined> {
+  const d = (await db().query(`SELECT d.manufacturer,d.model FROM tv_devices d JOIN tv_screens s ON s.owner_id=d.owner_id AND s.id=d.tv_screen_id WHERE d.owner_id=$1 AND s.room_id=$2 AND d.status='ACTIVE' ORDER BY d.id DESC LIMIT 1`, [ownerId, roomId])).rows[0];
+  if (!d) return undefined;
+  const p = (await db().query(`SELECT limits_json FROM tv_profiles WHERE owner_id=$1 AND match_manufacturer=$2 AND match_model=$3`, [ownerId, normalizeModelKey(d.manufacturer), normalizeModelKey(d.model)])).rows[0];
+  const lim = typeof p?.limits_json === "string" ? JSON.parse(p.limits_json) : p?.limits_json;
+  const step = Number(lim?.volume?.step);
+  return Number.isFinite(step) && step >= 1 && step <= 50 ? step : undefined;
+}
+
+/**
+ * Owner 13/12/2026: what a volume command becomes inside the room's enforced limits (scripts/tv-command-core.mjs
+ * limitVolumeCommand), with the room's last reported volume and its TV model's volume step.
+ */
+export async function volumeLimit(ownerId: string, roomId: number, command: string, value: number | null) {
+  const room = (await db().query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
+  const policy = (await soundPolicies(ownerId))[roomId] ?? null;
+  const cur = room?.volume_percent === null || room?.volume_percent === undefined ? null : Number(room.volume_percent);
+  return limitVolumeCommand(policy, command, value, cur, await volumeStep(ownerId, roomId));
+}
+
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */
-export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
+export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock" | "empty_room", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
   const now = Date.now();
   const room = (await db().query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   if (!room) return null;
@@ -35,9 +75,9 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // owner 13/12/2026: a volume command stays inside the room's enforced limits [min, max] (SET_VOLUME clamped, a
   // VOLUME_DOWN at the minimum / VOLUME_UP at the maximum is not queued — callers that show a reason check first).
   if ((VOLUME_COMMANDS as string[]).includes(command)) {
-    const lim = limitVolumeCommand(policy, command, value, room.volume_percent === null || room.volume_percent === undefined ? null : Number(room.volume_percent));
+    const lim = await volumeLimit(ownerId, roomId, command, value);
     if (lim.skip) return null;
-    command = lim.command; value = lim.value ?? null;
+    command = lim.command as TvCommand; value = lim.value ?? null;
   }
   // Only one command waits per room: a newer one replaces it (a quick double press never runs twice). A reset queues
   // its steps together (supersede only before the first), delivered oldest first, one per check.
@@ -133,6 +173,12 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
        AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_in')`,
     [ownerId, roomId, now],
   );
+  // review 13/12/2026: a SCREEN_OFF queued for an EMPTY room (bulk «Σβήσιμο οθόνης όλων τα άδεια δωμάτια») is not
+  // handed out once the room is in use (a guest checked in, or a confirmed arrival past the switch-on time).
+  const emptyOff = (await db().query(`SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='SCREEN_OFF' AND source='empty_room'`, [ownerId, roomId])).rows;
+  if (emptyOff.length && (await roomsInUse(ownerId, [roomId])).has(roomId)) {
+    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND id = ANY($2::bigint[]) AND status='PENDING'`, [ownerId, emptyOff.map((r) => Number(r.id)), now]);
+  }
   const next = (await db().query(
     `UPDATE tv_screen_commands SET status='DELIVERED',delivered_at=$3 WHERE id=(SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND COALESCE(not_before,0)<=$3 ${soundOnly ? "AND command NOT IN ('SCREEN_ON','SCREEN_OFF')" : ""} ORDER BY id ASC LIMIT 1) AND status='PENDING' RETURNING id,command,value,cap,source`,
     [ownerId, roomId, now],

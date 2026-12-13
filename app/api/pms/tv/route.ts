@@ -15,7 +15,7 @@ import { normalizeTvSettings } from "@/lib/tv-core";
 import { loadPowerSettings, roomPowerStates, savePowerSettings, setRoomPower, syncRoomPower } from "@/lib/tv-power";
 import { validDeviceId } from "../../../../scripts/tv-power-core.mjs";
 import { APP_UPDATE_APP, TV_APP_LATEST, validPowerMethod } from "../../../../scripts/tv-command-core.mjs";
-import { latestCommands, queueCommand } from "@/lib/tv-commands";
+import { latestCommands, queueCommand, roomsInUse } from "@/lib/tv-commands";
 import { pilotAvailable, pilotRoomTaken, TV_APP_PILOT } from "@/lib/tv-pilot";
 
 const input = z.discriminatedUnion("action", [
@@ -98,13 +98,16 @@ async function handlePOST(request: Request) {
       // Per room the same rule as «screenCommand» (only rooms run by the app) and never an occupied room: the guest's
       // TV is not switched off from a bulk action. The TV's own delivery gate still applies when it collects it.
       const rows = new Map((await db().query(`SELECT room_id,power_method FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => [Number(r.room_id), String(r.power_method)]));
-      const occupied = new Set((await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND status='checked_in' AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => Number(r.room_id)));
+      // review 13/12/2026: «occupied» = the power automation's «should be on» (lib/tv-commands.ts roomsInUse): a guest
+      // checked in, or a confirmed stay that covers today (from the switch-on time on the arrival day)
+      const occupied = await roomsInUse(u.ownerId, x.roomIds);
       const results: Record<number, { queued: boolean; id?: number; error?: string }> = {};
       for (const roomId of x.roomIds) {
         if (!rows.has(roomId)) { results[roomId] = { queued: false, error: "NOT_FOUND" }; continue; }
         if (occupied.has(roomId)) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
         if (rows.get(roomId) !== "android_agent") { results[roomId] = { queued: false, error: "NOT_ANDROID_AGENT" }; continue; }
-        const cmd = await queueCommand(u.ownerId, roomId, "SCREEN_OFF", "manual", u.id);
+        // source «empty_room»: if the room is in use by the time the TV collects it, it is not handed out (deliver)
+        const cmd = await queueCommand(u.ownerId, roomId, "SCREEN_OFF", "empty_room", u.id);
         results[roomId] = cmd ? { queued: true, id: cmd.id } : { queued: false, error: "NOT_FOUND" };
       }
       return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId) });

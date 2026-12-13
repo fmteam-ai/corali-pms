@@ -49,7 +49,7 @@ export declare function volumeStatus(cmd: { command: string; value?: number | nu
 export declare function normalizeSoundPolicy(raw: unknown): SoundPolicy;
 export declare function soundPolicyFromRow(r: unknown): SoundPolicy | null;
 export declare const VOLUME_STEP_GUESS: number;
-export declare function limitVolumeCommand(policy: unknown, command: string, value: number | null | undefined, current: number | null | undefined): { command: VolumeCommand; value: number | null; skip?: undefined } | { skip: "AT_MIN" | "AT_MAX"; command?: undefined; value?: undefined };
+export declare function limitVolumeCommand(policy: unknown, command: string, value: number | null | undefined, current: number | null | undefined, step?: number): { command: VolumeCommand; value: number | null; skip?: undefined } | { skip: "AT_MIN" | "AT_MAX"; command?: undefined; value?: undefined };
 export declare function selfCheckVolumes(v0: number, policy: unknown): [number, number] | null;
 export declare const CAPABILITY_LABELS: string[];
 export declare function parseCapabilities(raw: unknown): Record<string, string | null>;

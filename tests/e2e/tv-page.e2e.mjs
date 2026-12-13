@@ -14,7 +14,16 @@ import assert from "node:assert/strict";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
+// Playwright is a devDependency (package.json, pinned to the version pre-installed in this environment). Its browser
+// is NOT downloaded by `pnpm install`: on a machine without one, this test is SKIPPED with the reason below (exit 0;
+// E2E_REQUIRED=1 makes it fail instead). To run it there once: `npx playwright install chromium`.
+function skip(why) {
+  console.log(`# SKIP tv-page e2e: ${why}`);
+  console.log("# (install a browser once with `npx playwright install chromium`, or run where one is pre-installed)");
+  process.exit(process.env.E2E_REQUIRED === "1" ? 1 : 0);
+}
+let chromium;
+try { ({ chromium } = require("playwright")); } catch (e) { skip(`playwright is not installed (${String(e.message).split("\n")[0]}) — run pnpm install`); }
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..");
 const fx = (name) => JSON.parse(readFileSync(resolve(ROOT, "tests/fixtures/tv-contract", `${name}.json`), "utf8"));
 
@@ -243,7 +252,8 @@ async function scenarioList(browser, bundled) {
 }
 
 const bundled = bundle(ENTRY);
-const browser = await chromium.launch();
+let browser;
+try { browser = await chromium.launch(); } catch (e) { skip(`no Chromium for Playwright (${String(e.message).split("\n")[0]})`); }
 try {
   await scenarioConfirm(browser, bundled);
   await scenarioWizard(browser, bundled);

@@ -11,7 +11,7 @@
 // controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
@@ -108,15 +108,15 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   async function bulk(kind: "lock" | "volume" | "off") {
     const ids = kind === "off" ? offRooms : visible.map((x) => x.room_id);
     const ask = kind === "lock" ? `Κλείδωμα ρυθμίσεων σε όλες τις τηλεοράσεις (${ids.length});`
-      : kind === "volume" ? `Ένταση ${bulkVol}% σε όλες τις τηλεοράσεις (${ids.length});\n\nΣε κάθε δωμάτιο μένει μέσα στα όριά του (ελάχιστη / μέγιστη).`
+      : kind === "volume" ? volumeAsk(bulkVol, ids, policies)
       : `Σβήσιμο οθόνης σε όλα τα άδεια δωμάτια;\n\nΤα δωμάτια με επισκέπτη δεν αλλάζουν.${offRooms.length < visible.length ? `\n${visible.length - offRooms.length} δωμάτια δεν αλλάζουν: ${SCREEN_METHOD_REASON}.` : ""}`;
     if (!ids.length || !window.confirm(ask)) return;
     setBulkBusy(true); setBulkNote(null);
     const r = kind === "lock" ? await post("/api/pms/tv/sound", { action: "menu_lock", roomIds: ids, lock: true, confirm: true })
-      : kind === "volume" ? await post("/api/pms/tv/sound", { action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol })
+      : kind === "volume" ? await post("/api/pms/tv/sound", { action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol, emptyOnly: true })
       : await post("/api/pms/tv", { action: "screenOffEmpty", roomIds: ids, confirm: true });
     setBulkBusy(false);
-    setBulkNote(r.ok ? bulkResult(r.results, codeOf) : { tone: "bad", text: `✗ ${actionError(String(r.error ?? ""))}` });
+    setBulkNote(r.ok ? bulkResult(r.results, codeOf, kind === "volume" ? bulkVol : null) : { tone: "bad", text: `✗ ${actionError(String(r.error ?? ""))}` });
     void load();
   }
   if (!loaded) return <p className="muted">Φόρτωση…</p>;
@@ -139,7 +139,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
               {canLock && <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("lock")}>🔒 Κλείδωμα όλων</button>}
               {canSound && (
                 <span className="tvsBulkVol">
-                  <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("volume")}>🔊 Ένταση όλων σε {bulkVol}%</button>
+                  <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("volume")}>🔊 Ένταση όλων σε {bulkVol}% (άδεια δωμάτια)</button>
                   <input type="number" min={0} max={100} step={1} aria-label="Ένταση για όλα σε %" value={bulkVol} disabled={bulkBusy} onChange={(e) => setBulkVol(Math.min(100, Math.max(0, Math.round(Number(e.target.value) || 0))))} />
                 </span>
               )}
@@ -206,7 +206,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {s.screen_interactive === 1
                   ? quick("off", "🌙", "Σβήσιμο οθόνης", canScreen, () => void command(s.room_id, ["SCREEN_OFF"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))
                   : quick("on", "🔆", "Άναμμα οθόνης", canScreen, () => void command(s.room_id, ["SCREEN_ON"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
-                {quick("lock", "🔒", "Κλείδωμα ρυθμίσεων", canLock, () => void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }), s.menu_lock_state === "LOCKED")}
+                {quick("lock", "🔒", "Κλείδωμα ρυθμίσεων", canLock, () => void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }), quickLockDone(s, st))}
               </div>
             </div>
             {fb && <p className={`tvsFeedback ${fb.tone}`} role="status">{fb.text}</p>}
@@ -300,21 +300,27 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   );
 }
 
-/** «⚙ Ένταση»: three plain settings (0–100 %) + «Να μην ξεπερνά τη μέγιστη»; the three always stay in order. */
+/**
+ * «⚙ Ένταση»: three plain settings (0–100 %) + «Να ισχύουν τα όρια» (ONE switch for the minimum and the maximum, as
+ * the server applies them); the three always stay in order. Without limits the minimum / maximum are not edited.
+ */
 function VolumePanel({ roomCode, busy, start, hint, roomCount, onSave, onCancel }: { roomCode: string; busy: boolean; start: VolumeSettings & { defaultVolume: number; minVolume: number; maxVolume: number }; hint: VolumeHint | null; roomCount: number; onCancel: () => void; onSave: (v: VolumeSettings, all: boolean) => Promise<void> }) {
   const [v, setV] = useState(start);
   const set = (k: "defaultVolume" | "minVolume" | "maxVolume", n: number) => setV((x) => ({ ...x, ...orderVolumes({ ...x, [k]: n }, k) }));
-  const row = (k: "defaultVolume" | "minVolume" | "maxVolume", label: string, help: string) => (
-    <div className="tvsVolRow">
-      <label htmlFor={`vol-${roomCode}-${k}`}><b>{label}</b> <small className="tvsMuted">{help}</small></label>
-      <div className="tvsVolCtl">
-        <button type="button" className="tvsBtn small" aria-label={`${label} −`} disabled={busy || v[k] <= 0} onClick={() => set(k, v[k] - 1)}>−</button>
-        <input id={`vol-${roomCode}-${k}`} type="range" min={0} max={100} step={1} value={v[k]} disabled={busy} onChange={(e) => set(k, Number(e.target.value))} />
-        <button type="button" className="tvsBtn small" aria-label={`${label} +`} disabled={busy || v[k] >= 100} onClick={() => set(k, v[k] + 1)}>+</button>
-        <output className="tvsVolValue" htmlFor={`vol-${roomCode}-${k}`}>{v[k]}%</output>
+  const row = (k: "defaultVolume" | "minVolume" | "maxVolume", label: string, help: string) => {
+    const off = busy || (k !== "defaultVolume" && !v.enforceMax);
+    return (
+      <div className="tvsVolRow">
+        <label htmlFor={`vol-${roomCode}-${k}`}><b>{label}</b> <small className="tvsMuted">{k !== "defaultVolume" && !v.enforceMax ? "χωρίς όρια" : help}</small></label>
+        <div className="tvsVolCtl">
+          <button type="button" className="tvsBtn small" aria-label={`${label} −`} disabled={off || v[k] <= 0} onClick={() => set(k, v[k] - 1)}>−</button>
+          <input id={`vol-${roomCode}-${k}`} type="range" min={0} max={100} step={1} value={v[k]} disabled={off} onChange={(e) => set(k, Number(e.target.value))} />
+          <button type="button" className="tvsBtn small" aria-label={`${label} +`} disabled={off || v[k] >= 100} onClick={() => set(k, v[k] + 1)}>+</button>
+          <output className="tvsVolValue" htmlFor={`vol-${roomCode}-${k}`}>{k !== "defaultVolume" && !v.enforceMax ? "—" : `${v[k]}%`}</output>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
   const out: VolumeSettings = { defaultVolume: v.defaultVolume, minVolume: v.minVolume, maxVolume: v.maxVolume, enforceMax: v.enforceMax };
   return (
     <div className="tvsPanel tvsVolPanel">
@@ -322,12 +328,12 @@ function VolumePanel({ roomCode, busy, start, hint, roomCount, onSave, onCancel 
       {row("defaultVolume", "Αρχική ένταση", "όταν μπαίνει ο επισκέπτης")}
       {row("minVolume", "Ελάχιστη", "πιο χαμηλά δεν πηγαίνει")}
       {row("maxVolume", "Μέγιστη", "πιο δυνατά δεν πηγαίνει")}
-      <label className="tvsVolCheck"><input type="checkbox" checked={v.enforceMax} disabled={busy} onChange={(e) => setV((x) => ({ ...x, enforceMax: e.target.checked }))} /> Να μην ξεπερνά τη μέγιστη</label>
+      <label className="tvsVolCheck"><input type="checkbox" checked={v.enforceMax} disabled={busy} onChange={(e) => setV((x) => ({ ...x, enforceMax: e.target.checked }))} /> Να ισχύουν τα όρια (ελάχιστη / μέγιστη)</label>
       {hint && (hint.min !== undefined || hint.max !== undefined) && <small className="tvsMuted">Για αυτή την τηλεόραση προτείνεται: {hint.min ?? 0}–{hint.max ?? 100}%{hint.defaultOn !== undefined ? `, αρχική ${hint.defaultOn}%` : ""}.</small>}
-      <small className="tvsMuted">Η ελάχιστη ισχύει για τα κουμπιά εδώ. Από το τηλεχειριστήριο θα ισχύει με την επόμενη ενημέρωση της εφαρμογής της τηλεόρασης.</small>
+      <small className="tvsMuted">{v.enforceMax ? "Με τα όρια: η μέγιστη ισχύει και στο τηλεχειριστήριο. Η ελάχιστη ισχύει για τα κουμπιά του PMS· στο τηλεχειριστήριο θα ισχύει με την επόμενη ενημέρωση της εφαρμογής της τηλεόρασης." : "Χωρίς όρια: η ένταση αλλάζει ελεύθερα· ισχύει μόνο η αρχική ένταση στην άφιξη."}</small>
       <div className="tvsRow">
         <button type="button" className="tvsBtn primary" disabled={busy} onClick={() => void onSave(out, false)}>Αποθήκευση</button>
-        {roomCount > 1 && <button type="button" className="tvsBtn" disabled={busy} onClick={() => { if (window.confirm(`Να μπουν αυτές οι ρυθμίσεις έντασης σε όλα τα δωμάτια (${roomCount});\n\nΑρχική ${out.defaultVolume}% · Ελάχιστη ${out.minVolume}% · Μέγιστη ${out.maxVolume}%`)) void onSave(out, true); }}>Εφαρμογή σε όλα τα δωμάτια</button>}
+        {roomCount > 1 && <button type="button" className="tvsBtn" disabled={busy} onClick={() => { if (window.confirm(`Να μπουν αυτές οι ρυθμίσεις έντασης σε όλα τα δωμάτια (${roomCount});\n\nΑρχική ${out.defaultVolume}% · ${out.enforceMax ? `Ελάχιστη ${out.minVolume}% · Μέγιστη ${out.maxVolume}%` : "χωρίς όρια"}`)) void onSave(out, true); }}>Εφαρμογή σε όλα τα δωμάτια</button>}
         <button type="button" className="tvsBtn" disabled={busy} onClick={onCancel}>Άκυρο</button>
       </div>
     </div>

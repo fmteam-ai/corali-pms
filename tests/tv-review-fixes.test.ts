@@ -1,302 +1,264 @@
-// Review 13/12/2026 of the simplified Corali TV page (self-check, emergency unlock, gate): one test per finding.
-// self-check after a firmware / app change, and the owner's EMERGENCY unlock. Real schema (PGlite), simulated TV key.
-import { test } from "node:test";
+// Independent review 13/12/2026 of the TV sound / simple page work (6ba849f..762d7ea): one test per fix, through the
+// real routes and the real schema (tests/helpers/route-harness.ts, PGlite) wherever a route or the database is involved.
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { generateKeyPairSync, sign } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { freshDb, harness, loadRoute, loadModule, owner, post, get, OWNER, type DB } from "./helpers/route-harness.ts";
+import { drifted, enrolled, room, cmds, dev } from "./helpers/tv-fixtures.ts";
 import * as tv2 from "../scripts/tv2.mjs";
-import { signedMessage, deviceIdOf } from "../scripts/tv2-core.mjs";
+import { limitVolumeCommand, selfCheckVolumes } from "../scripts/tv-command-core.mjs";
+import { soundPolicyInput } from "../lib/tv-sound-input.ts";
+import { bulkResult, keepOrder, policyProblem, quickLockDone, roomStatus, volumeAsk, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
 
-const o = "hotel-corali", origin = "https://booking.example";
-type Row = Record<string, unknown>;
-async function fresh() {
-  const db = new PGlite();
-  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
-  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
-  let chain: Promise<void> = Promise.resolve();
-  const tx = async <T>(fn: (c: { query: typeof query }) => Promise<T>): Promise<T> => {
-    let release!: () => void; const prev = chain; chain = new Promise<void>((r) => { release = r; }); await prev;
-    try { await query("BEGIN"); const r = await fn({ query }); await query("COMMIT"); return r; } catch (e) { await query("ROLLBACK"); throw e; } finally { release(); }
-  };
-  return { c: { query }, query, tx };
+const dbs: DB[] = [];
+after(async () => { for (const d of dbs) await d.pg.close(); });
+async function setup() {
+  const db = await freshDb(); dbs.push(db);
+  harness.db = db; harness.user = owner(); harness.stepUpCalls.length = 0;
+  return db;
 }
-type DB = Awaited<ReturnType<typeof fresh>>;
-async function room(q: DB["query"], code: string) {
-  const now = Date.now();
-  const id = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,'qa',2,1,10000,'clean') RETURNING id`, [o, code])).rows[0].id);
-  const screen = Number((await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active) VALUES($1,$2,$3,$4,1) RETURNING id`, [o, id, `tok-${code}-${now}-abcdefgh`, now])).rows[0].id);
-  return { id, screen, code };
-}
-const FW_A = "horizon/fw:11/RP1A/100:user/release-keys", FW_B = "horizon/fw:11/RP1A/200:user/release-keys";
-const INFO = { manufacturer: "HORIZON", model: "43HQ8590U/D", deviceName: "tv", androidRelease: "11", sdkInt: 30, buildFingerprint: FW_A, appVersion: 30, keySecurity: "TEE" };
-const CAPS = {
-  volume_control: { mechanisms: ["audiomanager"], permission: true }, settings_lock: { mechanisms: ["menulock"], permission: true },
-  language: { mechanisms: ["self_adb_locale"], permission: true }, standby: { mechanisms: ["device_admin"], permission: true }, wake: { mechanisms: ["wakelock"], permission: true },
+const sound = () => loadRoute("app/api/pms/tv/sound/route.ts");
+const tvRoute = () => loadRoute("app/api/pms/tv/route.ts");
+const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const dayOff = (n: number) => today(new Date(Date.now() + n * 86_400_000));
+const nowHHMM = () => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
+const stay = (db: DB, roomId: number, status: string, checkIn: string, checkOut: string) =>
+  db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at) VALUES($1,$2,'G',$3,$4,$5,$6,1,0,$7) RETURNING id`, [OWNER, `R-${roomId}-${Math.random()}`, checkIn, checkOut, status, roomId, Date.now()]);
+const onTime = (db: DB, t: string) => db.query(`INSERT INTO tv_power_settings(owner_id,settings_json) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET settings_json=$2`, [OWNER, JSON.stringify({ onTime: t })]);
+const policy = (roomIds: number[], p: Record<string, unknown>) => post(sound(), "/api/pms/tv/sound", { action: "policy", roomIds, policy: p });
+const appRoom = async (db: DB, code: string, method = "android_agent") => {
+  const r = await room(db.query, code);
+  await db.query(`UPDATE tv_screens SET app_version=30, volume_percent=40, power_method=$2, screen_seen_at=$3 WHERE id=$1`, [r.screen, method, Date.now()]);
+  return r;
 };
-function makeTv(caps: Row = CAPS) {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-  const deviceId = deviceIdOf(spki);
-  const signFor = (purpose: string, nonce: string, ts: number, body: unknown = null) => sign("sha256", Buffer.from(signedMessage({ owner: o, origin, deviceId, purpose, nonce, ts, body })), { key: privateKey, dsaEncoding: "der" }).toString("base64");
-  return { spki, deviceId, caps, signFor };
-}
-type Tv = ReturnType<typeof makeTv>;
-const ch = async (db: DB, tv: Tv, purpose: string) => ((await tv2.issueChallenge(db.c, { owner: o, deviceId: tv.deviceId, purpose })) as unknown as { nonce: string }).nonce;
-async function registerTv(db: DB, tv: Tv) {
-  const pre = deviceIdOf(Buffer.from(generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ type: "spki", format: "der" })).toString("base64"));
-  const nonce = ((await tv2.issueChallenge(db.c, { owner: o, deviceId: pre, purpose: "register" })) as unknown as { nonce: string }).nonce; const ts = Date.now();
-  const payload = JSON.stringify({ spki: tv.spki, device: INFO, caps: tv.caps, attestation: null });
-  return db.tx((c) => tv2.register(c, { owner: o, origin, payload, challengeId: pre, nonce, ts, sig: tv.signFor("register", nonce, ts, payload), ip: "10.0.0.5" }));
-}
-async function session(db: DB, tv: Tv) {
-  const nonce = await ch(db, tv, "session"); const ts = Date.now();
-  return db.tx((c) => tv2.createSession(c, { owner: o, origin, deviceId: tv.deviceId, nonce, ts, sig: tv.signFor("session", nonce, ts) }));
-}
-async function reportTv(db: DB, tv: Tv, info: Row, caps: Row = tv.caps) {
-  const nonce = await ch(db, tv, "report"); const ts = Date.now();
-  const payload = JSON.stringify({ device: info, caps });
-  return db.tx((c) => tv2.report(c, { owner: o, origin, deviceId: tv.deviceId, payload, nonce, ts, sig: tv.signFor("report", nonce, ts, payload) }));
-}
-async function enrolled(code = "113", caps: Row = CAPS) {
-  const db = await fresh(); const r = await room(db.query, code);
-  await db.tx((c) => tv2.openWindow(c, { owner: o, minutes: 30, maxDevices: 2, by: "1" })); await tv2.ensureDefaultProfiles(db.c, o);
-  const tv = makeTv(caps); await registerTv(db, tv);
-  assert.equal((await db.tx((c) => tv2.requestIdentify(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
-  await session(db, tv);
-  const nonce = await ch(db, tv, "identify-ack"); const ts = Date.now();
-  assert.equal((await db.tx((c) => tv2.identifyAck(c, { owner: o, origin, deviceId: tv.deviceId, nonce, ts, sig: tv.signFor("identify-ack", nonce, ts) }))).ok, true);
-  assert.equal((await db.tx((c) => tv2.confirmMatch(c, { owner: o, deviceId: tv.deviceId, by: "1" }))).ok, true);
-  assert.equal((await db.tx((c) => tv2.approve(c, { owner: o, deviceId: tv.deviceId, screenId: r.screen, by: "1" }))).ok, true);
-  await reportTv(db, tv, INFO);
-  await db.query(`UPDATE tv_screens SET volume_percent=40, screen_seen_at=$2 WHERE id=$1`, [r.screen, Date.now()]);
-  return { db, r, tv };
-}
-const dev = async (db: DB, tv: Tv) => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
-const caps = async (db: DB, tv: Tv) => tv2.deviceCapabilities(db.c, o, await dev(db, tv));
-/** Verified on firmware A (an owner-verified measured PASS), then the TV updates itself to firmware B → DRIFT. */
-async function drifted() {
-  const x = await enrolled();
-  const p = await tv2.profileFor(x.db.c, o, await dev(x.db, x.tv));
-  for (const [capability, mechanism] of [["volume_control", "audiomanager"], ["settings_lock", "menulock"], ["language", "self_adb_locale"]]) {
-    const rec = await tv2.recordEvidence(x.db.c, { owner: o, profileId: Number(p!.id), capability, mechanism, buildFingerprint: FW_A, result: "PASS", method: "physical_test", evidence: { proof: { kind: "trial" } }, deviceId: x.tv.deviceId, by: "1", measured: true }) as unknown as { id: number };
-    assert.equal((await tv2.approveEvidence(x.db.c, { owner: o, id: rec.id, by: "1", role: "owner", ownerVerified: true })).ok, true);
+
+// ───────────── #2: «in use» = the power automation's rule (desiredPower), for the bulk actions and at delivery ─────────────
+test("#2 screenOffEmpty: a confirmed stay covering today and a confirmed arrival today after the switch-on time are «in use»", async () => {
+  const db = await setup();
+  await onTime(db, "00:00"); // the arrival day counts from 00:00 → an arrival today is already «in use»
+  const empty = await appRoom(db, "201"), staying = await appRoom(db, "202"), arriving = await appRoom(db, "203"), tomorrow = await appRoom(db, "204"), inHouse = await appRoom(db, "205");
+  await stay(db, staying.id, "confirmed", dayOff(-1), dayOff(2));
+  await stay(db, arriving.id, "confirmed", today(), dayOff(3));
+  await stay(db, tomorrow.id, "confirmed", dayOff(1), dayOff(3));
+  await stay(db, inHouse.id, "checked_in", dayOff(-3), dayOff(-1)); // overstaying: still checked in
+  const r = await post(tvRoute(), "/api/pms/tv", { action: "screenOffEmpty", roomIds: [empty.id, staying.id, arriving.id, tomorrow.id, inHouse.id], confirm: true });
+  assert.equal(r.body.ok, true);
+  const got = Object.fromEntries([empty, staying, arriving, tomorrow, inHouse].map((x) => [x.code, r.body.results[x.id].queued ? "queued" : r.body.results[x.id].error]));
+  assert.deepEqual(got, { 201: "queued", 202: "ROOM_OCCUPIED", 203: "ROOM_OCCUPIED", 204: "queued", 205: "ROOM_OCCUPIED" });
+  // the queued ones are marked as «for an empty room» (re-checked when the TV collects them)
+  assert.deepEqual((await cmds(db, empty.id)).map((c) => [c.command, c.source]), [["SCREEN_OFF", "empty_room"]]);
+});
+
+test("#2 an arrival today BEFORE the switch-on time is still an empty room", async (t) => {
+  if (nowHHMM() >= "23:59") return t.skip("the last minute of the day");
+  const db = await setup();
+  await onTime(db, "23:59");
+  const arriving = await appRoom(db, "211");
+  await stay(db, arriving.id, "confirmed", today(), dayOff(2));
+  const r = await post(tvRoute(), "/api/pms/tv", { action: "screenOffEmpty", roomIds: [arriving.id], confirm: true });
+  assert.equal(r.body.results[arriving.id].queued, true);
+});
+
+test("#2 deliver: a SCREEN_OFF queued for an empty room is not handed out once a guest checked in (FAILED · ROOM_OCCUPIED)", async () => {
+  const db = await setup();
+  const commands = loadModule("lib/tv-commands.ts");
+  const a = await appRoom(db, "221"), b = await appRoom(db, "222");
+  const r = await post(tvRoute(), "/api/pms/tv", { action: "screenOffEmpty", roomIds: [a.id, b.id], confirm: true });
+  assert.deepEqual([r.body.results[a.id].queued, r.body.results[b.id].queued], [true, true]);
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'IN-221','G',$2,$3,'checked_in',$4,1,0,$5,$5)`, [OWNER, today(), dayOff(2), a.id, Date.now()]);
+  const ansA = await commands.agentCheck(OWNER, a.id, { interactive: true, version: 30, admin: true });
+  assert.equal(ansA.command, null, "the guest's TV is not switched off");
+  assert.deepEqual((await cmds(db, a.id)).map((c) => [c.command, c.status]), [["SCREEN_OFF", "FAILED"]]);
+  assert.equal((await db.query(`SELECT error FROM tv_screen_commands WHERE room_id=$1`, [a.id])).rows[0].error, "ROOM_OCCUPIED");
+  // the room still empty gets it
+  const ansB = await commands.agentCheck(OWNER, b.id, { interactive: true, version: 30, admin: true });
+  assert.equal(ansB.command?.command, "SCREEN_OFF");
+  // a manual SCREEN_OFF from the room's card (the person chose that room) is not affected
+  await commands.queueCommand(OWNER, a.id, "SCREEN_OFF", "manual", 1);
+  assert.equal((await commands.agentCheck(OWNER, a.id, { interactive: true, version: 30, admin: true })).command?.command, "SCREEN_OFF");
+});
+
+// ───────────── #1: «Ένταση όλων» skips rooms in use, on the server; the confirm and the result line are true ─────────────
+test("#1 bulk volume (emptyOnly): rooms in use are skipped by the server; limits clamp; the result line names both", async () => {
+  const db = await setup();
+  await onTime(db, "00:00");
+  const free = await appRoom(db, "231"), limited = await appRoom(db, "232"), guest = await appRoom(db, "233"), arrival = await appRoom(db, "234");
+  await stay(db, guest.id, "checked_in", dayOff(-1), dayOff(2));
+  await stay(db, arrival.id, "confirmed", today(), dayOff(2));
+  assert.equal((await policy([limited.id], { defaultVolume: 20, minVolume: 10, maxVolume: 25, enforceMax: true })).body.ok, true);
+  const ids = [free.id, limited.id, guest.id, arrival.id];
+  const r = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: ids, command: "SET_VOLUME", value: 30, emptyOnly: true });
+  assert.equal(r.body.ok, true);
+  assert.deepEqual(ids.map((id) => [r.body.results[id].queued, r.body.results[id].value ?? null, r.body.results[id].error ?? null]),
+    [[true, 30, null], [true, 25, null], [false, null, "ROOM_OCCUPIED"], [false, null, "ROOM_OCCUPIED"]]);
+  assert.equal((await cmds(db, guest.id)).length, 0, "nothing queued for the guest's TV");
+  const code = (id: number) => ({ [free.id]: "231", [limited.id]: "232", [guest.id]: "233", [arrival.id]: "234" })[id];
+  assert.equal(bulkResult(r.body.results, code, 30).text, "✓ Στάλθηκε σε 2 δωμάτια. Μέσα στα όριά τους: 232 → 25%. Δεν στάλθηκε: 233 (υπάρχει επισκέπτης στο δωμάτιο), 234 (υπάρχει επισκέπτης στο δωμάτιο).");
+  // without the flag (a room's own card) a room in use still gets it
+  const one = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: [guest.id], command: "SET_VOLUME", value: 30 });
+  assert.equal(one.body.results[guest.id].queued, true);
+  // the confirm says exactly that
+  const s = (await get(sound(), "/api/pms/tv/sound")).body;
+  assert.equal(volumeAsk(30, ids, s.policies), "Ένταση 30% στις τηλεοράσεις των άδειων δωματίων;\n\nΤα δωμάτια με επισκέπτη (ή με άφιξη σήμερα) δεν αλλάζουν.\n\n3 δωμάτια παίρνουν ακριβώς 30%.\n\n1 δωμάτιο έχει όρια που δεν το επιτρέπουν: παίρνει την πιο κοντινή ένταση μέσα στα όριά του.");
+  // and the page sends the flag
+  const page = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
+  assert.match(page, /command: "SET_VOLUME", value: bulkVol, emptyOnly: true \}/);
+  assert.match(page, /volumeAsk\(bulkVol, ids, policies\)/);
+});
+
+// ───────────── #8 + #10: the queue path never crosses a limit (DB) ─────────────
+test("#8 VOLUME_DOWN / VOLUME_UP become SET_VOLUME that cannot cross the limits; AT_MIN / AT_MAX; the profile's step", async () => {
+  const db = await setup();
+  const x = await enrolled(db, "241");
+  const id = x.r.id, commands = loadModule("lib/tv-commands.ts");
+  assert.equal((await policy([id], { defaultVolume: 40, minVolume: 35, maxVolume: 60, enforceMax: true })).body.ok, true);
+  const press = async (volume: number, command: string, value?: number) => {
+    await db.query(`UPDATE tv_screens SET volume_percent=$2 WHERE room_id=$1`, [id, volume]);
+    const r = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: [id], command, value });
+    const res = r.body.results[id];
+    return res.queued ? `${res.command} ${res.value ?? ""}`.trim() : res.error;
+  };
+  assert.equal(await press(50, "VOLUME_DOWN"), "SET_VOLUME 43", "a step down (7 %) as an exact volume");
+  assert.equal(await press(38, "VOLUME_DOWN"), "SET_VOLUME 35", "near the minimum → exactly the minimum");
+  assert.equal(await press(35, "VOLUME_DOWN"), "AT_MIN");
+  assert.equal(await press(30, "VOLUME_DOWN"), "AT_MIN", "below it (remote) → not lower");
+  assert.equal(await press(50, "VOLUME_UP"), "VOLUME_UP", "far from the maximum → the TV's own step");
+  assert.equal(await press(57, "VOLUME_UP"), "SET_VOLUME 60", "less than a step below the maximum → exactly the maximum");
+  assert.equal(await press(60, "VOLUME_UP"), "AT_MAX");
+  assert.equal(await press(50, "SET_VOLUME", 90), "SET_VOLUME 60");
+  assert.equal(await press(50, "SET_VOLUME", 5), "SET_VOLUME 35");
+  // what was queued is what the route answered (the queue path applies the same limit)
+  const last = (await cmds(db, id)).at(-1)!;
+  assert.deepEqual([last.command, last.value], ["SET_VOLUME", 35]);
+  // queueCommand itself (any caller): a VOLUME_DOWN at the minimum is not queued
+  await db.query(`UPDATE tv_screens SET volume_percent=35 WHERE room_id=$1`, [id]);
+  assert.equal(await commands.queueCommand(OWNER, id, "VOLUME_DOWN", "manual", 1), null);
+  // the TV model's own step (profile limits.volume.step) instead of the 7 % guess
+  const p = await tv2.profileFor(db.c, OWNER, await dev(db, x.tv));
+  await db.query(`UPDATE tv_profiles SET limits_json=$2 WHERE id=$1`, [p!.id, JSON.stringify({ volume: { min: 5, max: 60, defaultOn: 20, step: 3 } })]);
+  assert.equal(await press(50, "VOLUME_DOWN"), "SET_VOLUME 47");
+  assert.equal(await press(56, "VOLUME_UP"), "VOLUME_UP", "56 + 3 ≤ 60: the TV's own step");
+  assert.equal(await press(58, "VOLUME_UP"), "SET_VOLUME 60", "58 + 3 > 60: exactly the maximum");
+});
+
+test("#8 pure: never crosses a limit for any volume and step", () => {
+  const p = { defaultVolume: 30, minVolume: 20, maxVolume: 50, enforceMax: true };
+  for (let cur = 0; cur <= 100; cur++) for (const step of [1, 3, 7, 12]) {
+    const d = limitVolumeCommand(p, "VOLUME_DOWN", null, cur, step);
+    if (!d.skip && d.command === "SET_VOLUME") assert.ok(d.value! >= 20 && d.value! < Math.max(cur, 21), `down ${cur}/${step} → ${d.value}`);
+    if (!d.skip) assert.equal(d.command, "SET_VOLUME", "with a minimum and a known volume a step down is always exact");
+    const u = limitVolumeCommand(p, "VOLUME_UP", null, cur, step);
+    if (!u.skip && u.command === "SET_VOLUME") assert.equal(u.value, 50);
+    if (!u.skip && u.command === "VOLUME_UP") assert.ok(cur + step <= 50, `up ${cur}/${step} stays a step only when it cannot pass 50`);
   }
-  assert.equal((await caps(x.db, x.tv)).settings_lock.state, "SUPPORTED_VERIFIED");
-  await reportTv(x.db, x.tv, { ...INFO, buildFingerprint: FW_B });
-  const c = await caps(x.db, x.tv);
-  for (const k of ["volume_control", "settings_lock", "language"]) { assert.notEqual(c[k].state, "SUPPORTED_VERIFIED", k); assert.match(c[k].reason, /^επαληθευμένο μόνο σε άλλο firmware/, k); }
-  return x;
-}
-type Cmd = { id: number; command: string; status: string; source: string; value: number | null; not_before: number | null; error: string };
-const cmds = async (db: DB, roomId: number) => (await db.query(`SELECT id,command,status,source,value,not_before,error FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 ORDER BY id`, [o, roomId])).rows.map((r) => ({ ...r, id: Number(r.id), value: r.value === null ? null : Number(r.value), not_before: r.not_before === null ? null : Number(r.not_before) })) as unknown as Cmd[];
-const L = "s3a0h0p3g0e0", U = "s1a0h0p1g0e0";
-/** The TV answering each self-check step with a read-back (good = it really changed). */
-async function answer(db: DB, c: Cmd, good = true) {
-  const t = Date.now();
-  const text = c.command === "MENU_UNLOCK" ? `before=${L} after=${U} adb=` : c.command === "MENU_LOCK" ? `before=${U} after=${L} adb=`
-    : c.command === "SET_LANGUAGE" ? (c.value === 2 ? (good ? "before=el-GR after=en-US" : "before=el-GR after=el-GR") : (good ? "before=en-US after=el-GR" : "before=el-GR after=el-GR")) : "";
-  const vol = c.command === "SET_VOLUME" ? c.value : null;
-  await db.query(`UPDATE tv_screen_commands SET status='EXECUTED',delivered_at=$2,finished_at=$2,result_text=$3,result_volume=$4 WHERE id=$1`, [c.id, t, text, vol]);
-}
-const tick = (db: DB, tv: Tv, now = Date.now()) => db.tx((c) => tv2.selfCheckTick(c, { owner: o, deviceId: tv.deviceId, now }));
-import { roomStatus, controlReason, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
-
-const steps = async (db: DB, roomId: number) => (await cmds(db, roomId)).filter((c) => c.source === "selfcheck");
-const owner = { by: "1", manual: true, role: "owner", stepUpVerified: true };
-
-test("#1 the self-check never covers a capability with a FAIL / REVOKED record on the current firmware (nor anything without a profile)", async () => {
-  const x = await drifted();
-  const p = await tv2.profileFor(x.db.c, o, await dev(x.db, x.tv));
-  await x.db.tx((c) => tv2.revokeCapability(c, { owner: o, profileId: Number(p!.id), capability: "settings_lock", mechanism: "menulock", buildFingerprint: FW_B, reason: "lock broken on B", by: "1" }));
-  await tv2.recordEvidence(x.db.c, { owner: o, profileId: Number(p!.id), capability: "language", mechanism: "self_adb_locale", buildFingerprint: FW_B, result: "FAIL", method: "physical_test", evidence: {}, deviceId: x.tv.deviceId, by: "1" });
-  const t = await tick(x.db, x.tv);
-  assert.ok(t.started, "volume still drifted: the run starts");
-  const list = await steps(x.db, x.r.id);
-  assert.ok(!list.some((c) => c.command === "MENU_UNLOCK"), "a revoked lock is never unlocked by the run");
-  assert.ok(!list.some((c) => c.command === "SET_LANGUAGE"), "a FAILED capability on this firmware is not re-run");
-  assert.deepEqual(list.map((c) => c.command), ["SET_VOLUME", "SET_VOLUME", "MENU_LOCK"], "only a final lock");
-  const ids = await tv2.selfCheckCommandIds(x.db.c, o, await dev(x.db, x.tv));
-  assert.ok([...ids].every((id) => list.find((c) => c.id === id)!.command !== "MENU_UNLOCK"));
-  // no matched profile: nothing at all
-  const y = await enrolled("120");
-  await y.db.query(`UPDATE tv_devices SET model='UNKNOWN-MODEL' WHERE device_id=$1`, [y.tv.deviceId]);
-  assert.equal((await y.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: y.tv.deviceId, ...owner }))).error, "NOTHING_TO_CHECK");
-  // the never-proven TV: all three (the same «retrial» rule as the room card)
-  const z = await enrolled("121");
-  assert.equal((await z.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: z.tv.deviceId, ...owner }))).ok, true);
-  assert.deepEqual([...new Set((await steps(z.db, z.r.id)).map((c) => c.command))], ["SET_VOLUME", "SET_LANGUAGE", "MENU_UNLOCK", "MENU_LOCK"]);
 });
 
-test("#2 a TV is never moved mid-run or while unlocked; the abort lock goes to the room the TV is in NOW", async () => {
-  const x = await drifted();
-  const r2 = await room(x.db.query, "200");
-  await tick(x.db, x.tv);
-  for (const c of await steps(x.db, x.r.id)) { await answer(x.db, c); if (c.command === "MENU_UNLOCK") break; }
-  const mv = await x.db.tx((c) => tv2.move(c, { owner: o, deviceId: x.tv.deviceId, screenId: r2.screen, by: "1" }));
-  assert.equal(mv.error, "SELFCHECK_RUNNING");
-  // re-bound some other way (e.g. replaced by hand): the abort lock follows the TV
-  const d = await dev(x.db, x.tv);
-  await x.db.query(`UPDATE tv_screens SET install_id=NULL WHERE id=$1`, [x.r.screen]);
-  await x.db.query(`UPDATE tv_screens SET install_id=$2, binding_version=$3 WHERE id=$1`, [r2.screen, `tv2:${x.tv.deviceId}`, Number(d.binding_version)]);
-  await x.db.query(`UPDATE tv_devices SET tv_screen_id=$2 WHERE device_id=$1`, [x.tv.deviceId, r2.screen]);
-  const res = (await tick(x.db, x.tv)).finished!;
-  assert.deepEqual([res.status, res.reason], ["ABORTED", "DEVICE_CHANGED"]);
-  const lock = (await cmds(x.db, r2.id)).find((c) => c.id === res.lockId)!;
-  assert.deepEqual([lock.command, lock.status], ["MENU_LOCK", "PENDING"], "the lock is queued in the NEW room");
-  // unlocked (emergency): no move until it is locked
-  const y = await enrolled("130");
-  const r3 = await room(y.db.query, "131");
-  await y.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: y.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }));
-  assert.equal((await y.db.tx((c) => tv2.move(c, { owner: o, deviceId: y.tv.deviceId, screenId: r3.screen, by: "1" }))).error, "TV_UNLOCKED");
-  await y.db.query(`UPDATE tv_screen_commands SET status='EXECUTED' WHERE room_id=$1`, [y.r.id]);
-  await y.db.query(`UPDATE tv_screens SET menu_lock_state='UNLOCKED' WHERE id=$1`, [y.r.screen]);
-  assert.equal((await y.db.tx((c) => tv2.move(c, { owner: o, deviceId: y.tv.deviceId, screenId: r3.screen, by: "1" }))).error, "TV_UNLOCKED");
-  await y.db.query(`UPDATE tv_screens SET menu_lock_state='LOCKED' WHERE id=$1`, [y.r.screen]);
-  assert.equal((await y.db.tx((c) => tv2.move(c, { owner: o, deviceId: y.tv.deviceId, screenId: r3.screen, by: "1" }))).ok, true);
-  assert.match(readFileSync("scripts/tv2.mjs", "utf8"), /const SC_NOT_TV = \[[^\]]*"DEVICE_UNBOUND"\]/);
+// ───────────── #7: the self-check's volume steps when the TV is outside its limits ─────────────
+test("#7 self-check: a TV found above its maximum is still checked — from the volume inside the limits, back = that volume", async () => {
+  assert.deepEqual(selfCheckVolumes(80, { minVolume: 10, maxVolume: 30, enforceMax: true }), [20, 30]);
+  assert.deepEqual(selfCheckVolumes(5, { minVolume: 10, maxVolume: 30, enforceMax: true }), [20, 10]);
+  assert.equal(selfCheckVolumes(30, { minVolume: 30, maxVolume: 30, enforceMax: true }), null);
+  const db = await setup();
+  const x = await drifted(db, "251");
+  await db.query(`UPDATE tv_screens SET volume_percent=80 WHERE room_id=$1`, [x.r.id]);
+  assert.equal((await policy([x.r.id], { defaultVolume: 20, minVolume: 10, maxVolume: 30, enforceMax: true })).body.ok, true);
+  const started = await db.tx((c) => tv2.selfCheckTick(c, { owner: OWNER, deviceId: x.tv.deviceId, now: Date.now() }));
+  assert.ok(started.started, "self-check started");
+  const steps = (await cmds(db, x.r.id)).filter((c) => c.source === "selfcheck" && c.command === "SET_VOLUME").map((c) => c.value);
+  assert.deepEqual(steps, [20, 30], "the volume is checked (it used to be dropped silently)");
 });
 
-test("#3 «Ξανά έλεγχος»: owner / admin only, only drifted / never-proven capabilities, password + 2FA when it unlocks", async () => {
-  const x = await drifted();
-  await tick(x.db, x.tv);
-  for (const c of await steps(x.db, x.r.id)) await answer(x.db, c);
-  await tick(x.db, x.tv);
-  const go = (y: Row) => x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "5", manual: true, ...y }));
-  assert.equal((await go({ role: "reception", stepUpVerified: true })).error, "OWNER_ADMIN_ONLY");
-  assert.equal((await go({ role: null })).error, "OWNER_ADMIN_ONLY");
-  const noStep = await go({ role: "admin" }) as unknown as { error: string; needsStepUp: boolean };
-  assert.deepEqual([noStep.error, noStep.needsStepUp], ["STEP_UP_REQUIRED", true], "the run would unlock: password + 2FA first");
-  assert.equal(Number((await x.db.query(`SELECT count(*)::int n FROM tv_device_events WHERE kind='selfcheck.run'`)).rows[0].n), 1, "nothing started");
-  // everything verified: nothing to (re)check — a manual run cannot unlock a verified TV
-  await x.db.tx((c) => tv2.confirmSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", role: "owner", ownerVerified: true }));
-  assert.equal((await go({ role: "owner", stepUpVerified: true })).error, "NOTHING_TO_CHECK");
-  const route = readFileSync("app/api/pms/tv-devices/route.ts", "utf8");
-  assert.match(route, /if \(x\.action === "selfcheck_rerun"\) \{\s*if \(u\.role !== "owner" && u\.role !== "admin"\) return[^\n]*OWNER_ADMIN_ONLY/);
-  assert.match(route, /verifyStepUp\(owner, u\.id, "tv\.selfcheck_rerun", x\.stepUp, \{ requireSecondFactor: true \}\)/);
-  assert.match(route, /startSelfCheck\(c, \{ owner, deviceId: x\.deviceId, by, manual: true, role: u\.role, stepUpVerified \}\)/);
-});
-
-test("#4 every tv-profiles action that can end in an owner_verified approval needs the account's 2FA", () => {
-  const route = readFileSync("app/api/pms/tv-profiles/route.ts", "utf8");
-  const set = /const OWNER_VERIFIED_ACTIONS = new Set\(\[([^\]]+)\]\)/.exec(route)![1];
-  for (const a of ["confirm_selfcheck", "start_trials", "confirm_tests", "confirm_test", "start_trial", "approve_evidence", "confirm_cleanup_trial"]) assert.ok(set.includes(`"${a}"`), a);
-  assert.match(route, /verifyStepUp\(owner, u\.id, `tv_profiles\.\$\{x\.action\}`, x\.stepUp, \{ requireSecondFactor: OWNER_VERIFIED_ACTIONS\.has\(x\.action\) \}\)/);
-});
-
-test("#5 the emergency limit counts only unlocks that were not cancelled; a newer command never supersedes an emergency / relock", async () => {
-  const x = await enrolled();
-  for (let i = 0; i < 3; i++) {
-    assert.equal((await x.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: x.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }))).ok, true);
-    await x.db.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED' WHERE source='emergency'`);
+// ───────────── #3 / #4: the API stays strict, the editors keep the order; one switch for both limits ─────────────
+test("#3/#4 API: a minimum without a maximum and a wrong order are refused (INVALID_INPUT); the editors never send either", async () => {
+  await setup();
+  const r = await room(harness.db!.query, "261");
+  const refused = await policy([r.id], { defaultVolume: 20, minVolume: 10, maxVolume: null, enforceMax: true });
+  assert.deepEqual([refused.status, refused.body.error], [400, "INVALID_INPUT"]);
+  assert.equal((await policy([r.id], { defaultVolume: 20, minVolume: 30, maxVolume: 60, enforceMax: true })).body.error, "INVALID_INPUT");
+  assert.equal((await policy([r.id], { defaultVolume: 20, minVolume: 10, maxVolume: 60, enforceMax: false })).body.ok, true, "limits stored, switched off");
+  // policyProblem (the editors' check before saving) agrees with the API on every combination
+  const vals = [null, 0, 10, 20, 50, 100];
+  for (const d of vals) for (const lo of vals) for (const hi of vals) {
+    const p = { defaultVolume: d, minVolume: lo, maxVolume: hi, enforceMax: true };
+    assert.equal(policyProblem(p) === null, soundPolicyInput.safeParse(p).success, JSON.stringify(p));
   }
-  assert.equal((await x.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: x.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }))).ok, true, "cancelled unlocks do not count");
-  const sql = /UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED'[^`]*`/.exec(readFileSync("lib/tv-commands.ts", "utf8"))![0];
-  assert.match(sql, /source<>'relock'/); assert.match(sql, /source<>'emergency'/); assert.match(sql, /source<>'selfcheck'/);
-});
-
-test("#6 a staff read never starts / advances a self-check; the TV's own check looks for a due start at most every 30 s; closed technician section mounts nothing", () => {
-  const get = readFileSync("app/api/pms/tv-devices/route.ts", "utf8");
-  assert.doesNotMatch(get, /tv2SelfCheckTick/);
-  const lib = readFileSync("lib/tv-privacy.ts", "utf8");
-  assert.match(lib, /const SELFCHECK_IDLE_MS = 30_000;/);
-  assert.match(lib, /if \(idle !== undefined && now - idle < SELFCHECK_IDLE_MS\) return;/);
-  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /tv2SelfCheckForIdentity/);
-  const src = readFileSync("scripts/tv2.mjs", "utf8");
-  const start = src.slice(src.indexOf("export async function startSelfCheck"));
-  assert.ok(start.indexOf('"ALREADY_RAN"') < start.indexOf("selfCheckCaps(c, owner, d, eff)"), "the once-per-firmware check before the capability scan");
-  assert.ok(start.indexOf('"ALREADY_RAN"') < start.indexOf("deviceRow(c, owner, deviceId, true)"), "…and before any row lock");
-  assert.match(readFileSync("app/pms/tv/tech-section.tsx", "utf8"), /\{opened \? children : null\}/);
-});
-
-test("#7 the delivery gate lets every MENU_LOCK through, whatever its source or the capability state", () => {
-  const gate = readFileSync("lib/tv-privacy.ts", "utf8");
-  assert.match(gate, /return \(command: string, source\?: string, id\?: number\) => command === "MENU_LOCK"\n\s*\|\| \(commandAllowed/);
-});
-
-test("#8 the owner is told when a run that unlocked the TV ends without a confirmed lock", async () => {
-  const x = await drifted();
-  await tick(x.db, x.tv);
-  const list = await steps(x.db, x.r.id);
-  for (const c of list) { if (c.command === "MENU_LOCK") break; await answer(x.db, c); }
-  await x.db.query(`UPDATE tv_screen_commands SET status='TIMEOUT',error='NOT_DELIVERED' WHERE id=$1`, [list.at(-1)!.id]);
-  const res = (await tick(x.db, x.tv)).finished!;
-  assert.deepEqual([res.unlocked, res.lockedAtEnd], [true, false]);
-  const n = (await x.db.query(`SELECT kind,title_el FROM pms_notifications WHERE owner_id=$1`, [o])).rows;
-  assert.equal(n.length, 1); assert.match(String(n[0].title_el), /113/);
-  // a run that locked as planned: no notification
-  const y = await drifted();
-  await tick(y.db, y.tv);
-  for (const c of await steps(y.db, y.r.id)) await answer(y.db, c);
-  assert.equal((await tick(y.db, y.tv)).finished!.lockedAtEnd, true);
-  assert.equal(Number((await y.db.query(`SELECT count(*)::int n FROM pms_notifications`)).rows[0].n), 0);
-});
-
-test("#9 no automatic start during an emergency / maintenance unlock (re-lock waiting, or the TV reports UNLOCKED)", async () => {
-  const x = await drifted();
-  await x.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: x.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }));
-  assert.deepEqual(await tick(x.db, x.tv), {});
-  assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId }))).error, "TV_UNLOCKED");
-  await x.db.query(`UPDATE tv_screen_commands SET status='EXECUTED' WHERE room_id=$1`, [x.r.id]);
-  await x.db.query(`UPDATE tv_screens SET menu_lock_state='UNLOCKED' WHERE id=$1`, [x.r.screen]);
-  assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId }))).error, "TV_UNLOCKED");
-  await x.db.query(`UPDATE tv_screens SET menu_lock_state='LOCKED' WHERE id=$1`, [x.r.screen]);
-  assert.ok((await tick(x.db, x.tv)).started, "once locked again it runs");
-});
-
-test("#10 the re-lock of an emergency unlock or of a self-check is never proof for confirm_test (an unrelated re-lock still is)", async () => {
-  for (const linked of [true, false]) {
-    const x = await drifted();
-    const now = Date.now();
-    assert.equal((await x.db.tx((c) => tv2.startTrial(c, { owner: o, deviceId: x.tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now: now - 5000 }))).ok, true);
-    const ins = (command: string, source: string, text: string, at: number) => x.db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,finished_at,result_text) VALUES($1,$2,$3,$4,'EXECUTED',$5,$6,$7,$8) RETURNING id`, [o, x.r.id, command, source, at, at + 60_000, at + 100, text]);
-    await ins("MENU_UNLOCK", "manual", `before=${L} after=${U} adb=`, now - 4000);
-    const relock = Number((await ins("MENU_LOCK", "relock", `before=${U} after=${L} adb=`, now - 3000)).rows[0].id);
-    if (linked) await x.db.query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at,by_user) VALUES($1,$2,'emergency.unlock',$3,$4,'1')`, [o, x.tv.deviceId, JSON.stringify({ relockId: relock }), now - 4000]);
-    const r = await x.db.tx((c) => tv2.confirmTest(c, { owner: o, deviceId: x.tv.deviceId, capability: "settings_lock", by: "1", role: "owner", ownerVerified: true, now }));
-    if (linked) assert.equal(r.error, "NO_EXECUTED_COMMAND", "emergency re-lock is not proof");
-    else assert.equal(r.ok, true, "an ordinary re-lock (e.g. of a maintenance unlock) still counts");
+  // keepOrder: whatever is edited, the result is accepted
+  for (const d of vals) for (const lo of vals) for (const hi of vals) for (const k of ["defaultVolume", "minVolume", "maxVolume"] as const) {
+    const start = keepOrder({ defaultVolume: 20, minVolume: hi === null ? null : 10, maxVolume: hi === null ? null : 60, enforceMax: true }, "defaultVolume");
+    const next = keepOrder({ ...start, [k]: k === "defaultVolume" ? d : k === "minVolume" ? lo : hi }, k);
+    if (next.minVolume !== null && next.maxVolume === null) continue; // «min needs max» is said in words, not changed
+    assert.equal(policyProblem(next), null, `${k}: ${JSON.stringify(next)}`);
   }
-  assert.match(readFileSync("scripts/tv2.mjs", "utf8"), /e\.kind='selfcheck\.run' AND \(e\.detail_json::jsonb->>'relock'\)=k\.id::text/);
 });
 
-test("#11 the room card: open settings show before «automatic check running», and Lock stays usable during a run", () => {
-  const now = 1_800_000_000_000;
-  const s: SScreen = { room_id: 1, room_code: "113", active: 1, screen_seen_at: now - 1000, screen_interactive: 1, app_version: 30, volume_percent: 20, volume_muted: 0, menu_lock_state: "UNLOCKED", lock_security_state: "PROTECTED" } as SScreen;
-  const d = { deviceId: "a".repeat(20), room: "113", model: "M", firmware: "f", app: 30, caps: [{ name: "settings_lock", state: "SUPPORTED_UNVERIFIED", reason: "επαληθευμένο μόνο σε άλλο firmware", reported: ["menulock"] }], allow: { MENU_LOCK: false }, firmwareChange: null,
-    selfCheck: { runId: 1, status: "RUNNING", caps: ["settings_lock"], passed: [], failed: [], reason: null, confirmed: false, stale: false, finishedAt: null } } as unknown as SDevice;
-  const st = roomStatus({ s, d, now, isOwner: true, canAdmin: true, canLock: true, relockAt: now + 60_000 });
-  assert.match(st.text, /^🔓 Ξεκλείδωτη/); assert.equal(st.action?.kind, "lock_now");
-  assert.equal(roomStatus({ s: { ...s, menu_lock_state: "LOCKED" }, d, now, isOwner: true, canAdmin: true, canLock: true }).text, "⏳ Γίνεται αυτόματος έλεγχος…");
-  assert.equal(controlReason({ key: "lock", s, d, now, permitted: true }), null, "Lock is never blocked by the capability state");
-  assert.notEqual(controlReason({ key: "unlock", s, d, now, permitted: true }), null);
-  // «Ξανά έλεγχος» is offered to owner / admin only
-  const failed = { ...d, selfCheck: { ...d.selfCheck!, status: "FAILED", failed: ["settings_lock"] } } as SDevice;
-  assert.equal(roomStatus({ s: { ...s, menu_lock_state: "LOCKED" }, d: failed, now, isOwner: false, canAdmin: true, canLock: false }).action, null);
+test("#3/#4/#5/#10 sound-manager: plain texts for the route's codes (EL + EN), ordered editors, a minimum per room", () => {
+  const src = readFileSync("app/pms/tv/sound-manager.tsx", "utf8");
+  const block = (name: string) => src.slice(src.indexOf(`const ${name}`), src.indexOf("\n};", src.indexOf(`const ${name}`)));
+  const el = new Set([...block("EL").matchAll(/\b([A-Za-z_]+):\s*"/g)].map((m) => m[1])), en = new Set([...block("EN: typeof EL").matchAll(/\b([A-Za-z_]+):\s*"/g)].map((m) => m[1]));
+  // every code the sound route (and the volume limit) can return → a text in both languages
+  const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8") + readFileSync("scripts/tv-command-core.mjs", "utf8").slice(readFileSync("scripts/tv-command-core.mjs", "utf8").indexOf("export function limitVolumeCommand"), readFileSync("scripts/tv-command-core.mjs", "utf8").indexOf("export function selfCheckVolumes"));
+  const codes = new Set([...route.matchAll(/(?:error|skip):\s*"([A-Z][A-Z0-9_]+)"/g)].map((m) => m[1]));
+  for (const c of ["UNAUTHENTICATED", "FORBIDDEN", "MIN_NEEDS_MAX"]) codes.add(c);
+  for (const c of ["AT_MIN", "AT_MAX", "INVALID_INPUT"]) assert.ok(codes.has(c), c);
+  for (const c of codes) { assert.ok(el.has(c), `EL.${c}`); assert.ok(en.has(c), `EN.${c}`); }
+  // the error is shown in words, never as the raw code
+  assert.match(src, /setMsg\(`\$\{T\.failed\}\$\{d\.error \? ` \$\{tx\(String\(d\.error\)\)\}` : ""\}`\)/);
+  assert.match(src, /const problem = policyProblem\(\{ \.\.\.p, minVolume \}\);/);
+  // both per-room editors (room screen + table) have the minimum, and every field keeps the order
+  assert.equal((src.match(/\{T\.min\} \{pctInput\(p\.minVolume \?\? null, \(n\) => setEdit\(\{ \.\.\.edit, \[s\.room_id\]: keepOrder\(\{ \.\.\.p, minVolume: n \}, "minVolume"\) \}\)/g) ?? []).length, 2);
+  assert.equal((src.match(/keepOrder\(/g) ?? []).length, 9);
+  assert.match(src, /enforce: "Να ισχύουν τα όρια \(ελάχιστη \/ μέγιστη\)"/);
 });
 
-test("residual 1: revoke refuses while a run is active or the TV is unlocked (force allowed); replace refuses too", async () => {
-  const x = await drifted();
-  await tick(x.db, x.tv);
-  for (const c of await steps(x.db, x.r.id)) { await answer(x.db, c); if (c.command === "MENU_UNLOCK") break; }
-  assert.equal((await x.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: x.tv.deviceId, by: "1" }))).error, "SELFCHECK_RUNNING");
-  const y = await enrolled("140");
-  await y.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: y.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }));
-  assert.equal((await y.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: y.tv.deviceId, by: "1" }))).error, "TV_UNLOCKED");
-  assert.match(readFileSync("scripts/tv2.mjs", "utf8"), /if \(screen\.install_id && String\(screen\.install_id\)\.startsWith\(TV2_PREFIX\)\) \{\s*const oldId[\s\S]{0,400}TV_UNLOCKED/);
-  assert.equal((await y.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: y.tv.deviceId, by: "1", force: true }))).ok, true, "force (stolen TV) still works");
+test("#4 simple page panel: one switch for both limits; off → min / max not editable, «χωρίς όρια»; the text says what applies", () => {
+  const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
+  assert.ok(src.includes("Να ισχύουν τα όρια (ελάχιστη / μέγιστη)"));
+  assert.ok(!src.includes("Να μην ξεπερνά τη μέγιστη"));
+  assert.match(src, /const off = busy \|\| \(k !== "defaultVolume" && !v\.enforceMax\);/);
+  assert.match(src, /!v\.enforceMax \? "χωρίς όρια" : help/);
+  assert.ok(!src.includes("Η ελάχιστη ισχύει για τα κουμπιά εδώ."), "the old text claimed the minimum always applies");
 });
 
-test("residual 2: a run aborted before anything was unlocked cancels its own re-lock (no 15′ «TV_UNLOCKED» block)", async () => {
-  const x = await drifted();
-  await tick(x.db, x.tv);
-  const first = (await steps(x.db, x.r.id))[0];
-  assert.notEqual(first.command, "MENU_UNLOCK");
-  await x.db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G-R2','G','2026-12-01','2026-12-05','checked_in',$2,1,0,$3,$3)`, [o, x.r.id, Date.now()]);
-  const res = (await tick(x.db, x.tv)).finished!;
-  assert.equal(res.status, "ABORTED");
-  assert.equal(res.unlocked, false);
-  const relocks = (await cmds(x.db, x.r.id)).filter((c) => c.source === "relock" && c.status === "PENDING");
-  assert.equal(relocks.length, 0, "its own relock is cancelled");
-  assert.ok((await cmds(x.db, x.r.id)).some((c) => c.command === "MENU_LOCK" && c.status === "PENDING"), "the abort lock is still sent");
+// ───────────── #6 / #9: status of rooms not run by the app; the quick lock while the status asks for it ─────────────
+const scr = (x: Partial<SScreen> = {}): SScreen => ({ room_id: 1, room_code: "101", active: 1, screen_seen_at: Date.now(), screen_interactive: 1, app_version: 30, volume_percent: 20, volume_muted: 0, menu_lock_state: "LOCKED", lock_security_state: "PROTECTED", power_method: "manual", ...x } as SScreen);
+const devWith = (states: Record<string, string>): SDevice => ({ deviceId: "d", status: "ACTIVE", room: "101", model: "m", firmware: "f", app: 30, caps: Object.entries(states).map(([name, state]) => ({ name, state, reason: state === "SUPPORTED_VERIFIED" ? "PASS" : "επαληθευμένο μόνο σε άλλο firmware", reported: true, mechanism: "x" })), allow: {}, trials: [], trialCaps: [], firmwareChange: null, selfCheck: null, profile: null } as unknown as SDevice);
+
+test("#6 a room on another power method never waits for the screen test (not stuck in «Χρειάζονται προσοχή»)", () => {
+  const d = devWith({ volume_control: "SUPPORTED_VERIFIED", language: "SUPPORTED_VERIFIED", settings_lock: "SUPPORTED_VERIFIED", standby: "SUPPORTED_UNVERIFIED", wake: "SUPPORTED_UNVERIFIED" });
+  const base = { d, now: Date.now(), isOwner: true, canAdmin: true, canLock: true, relockAt: null };
+  assert.equal(roomStatus({ ...base, s: scr({ power_method: "manual" }) }).tone, "ok");
+  assert.equal(roomStatus({ ...base, s: scr({ power_method: "android_agent" }) }).action?.kind, "wizard", "run by the app: the screen test is still asked");
 });
+
+test("#9 the row's quick 🔒 stays enabled while the status asks for a lock (LOCKED + SECURITY_DEGRADED)", () => {
+  const d = devWith({ volume_control: "SUPPORTED_VERIFIED", language: "SUPPORTED_VERIFIED", settings_lock: "SUPPORTED_VERIFIED" });
+  const base = { d, now: Date.now(), isOwner: true, canAdmin: true, canLock: true, relockAt: null };
+  const degraded = scr({ menu_lock_state: "LOCKED", lock_security_state: "SECURITY_DEGRADED" });
+  const st = roomStatus({ ...base, s: degraded });
+  assert.equal(st.action?.kind, "lock");
+  assert.equal(quickLockDone(degraded, st), false);
+  const fine = scr();
+  assert.equal(quickLockDone(fine, roomStatus({ ...base, s: fine })), true);
+  assert.match(readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8"), /lock: true, confirm: true \}\), quickLockDone\(s, st\)\)\}/);
+});
+
+// ───────────── #10: e2e on a clean checkout; manifest table count ─────────────
+test("#10 test:e2e: playwright is a pinned devDependency and the script skips with a reason when no browser is there", () => {
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.match(pkg.devDependencies.playwright, /^\d+\.\d+\.\d+$/, "pinned");
+  assert.match(readFileSync("pnpm-lock.yaml", "utf8"), new RegExp(`playwright@${pkg.devDependencies.playwright.replace(/\./g, "\\.")}:`));
+  const e2e = readFileSync("tests/e2e/tv-page.e2e.mjs", "utf8");
+  assert.match(e2e, /# SKIP tv-page e2e/);
+  assert.match(e2e, /E2E_REQUIRED === "1"/);
+  assert.ok(!/execSync\([^)]*playwright install/.test(e2e), "never installs a browser itself");
+});
+
+test("#10 manifest: 245 tables in the schema file, 246 in the database (+ migration_runs) — both stated, as QA F01 counts", () => {
+  const schema = readFileSync("server/postgres-schema.sql", "utf8");
+  assert.match(readFileSync("scripts/migrate-core.mjs", "utf8"), /CREATE TABLE IF NOT EXISTS migration_runs/);
+  assert.doesNotMatch(schema, /CREATE TABLE IF NOT EXISTS migration_runs/);
+  const m = readFileSync("docs/commercial-2027/16-RELEASE-MANIFEST.md", "utf8");
+  assert.match(m, /schema 245 πίνακες OK \(`server\/postgres-schema\.sql`· στη βάση 246 = \+ `migration_runs`/);
+  assert.match(readFileSync("docs/qa/QA-REPORT-v207.md", "utf8"), /246 πίνακες/);
+});
+

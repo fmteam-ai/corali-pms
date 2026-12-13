@@ -189,8 +189,10 @@ export function volumeStatus(cmd, report) {
  * The room's sound policy: power-on volume and maximum volume in %, null = not set. The maximum is enforced only by
  * the Corali TV app (software, best effort: the remote can still raise it for a moment) — never a factory lock.
  * Owner 13/12/2026 («ελάχιστη και μέγιστη ένταση»): also a minimum volume; always min ≤ default ≤ max (a minimum above
- * the maximum is lowered to it, a default outside the range is moved into it). With enforceMax the PMS keeps every
- * volume command it sends inside [min, max] (limitVolumeCommand); the TV app (≤ 1.29) enforces only the maximum.
+ * the maximum is lowered to it, a default outside the range is moved into it). enforceMax is ONE switch for both
+ * limits («Να ισχύουν τα όρια»), and it needs a maximum: a minimum alone is never enforced (the API refuses a minimum
+ * without a maximum — lib/tv-sound-input.ts). With it the PMS keeps every volume command it sends inside [min, max]
+ * (limitVolumeCommand); the TV app (≤ 1.29) enforces only the maximum.
  */
 export function normalizeSoundPolicy(raw) {
   const x = raw && typeof raw === "object" ? raw : {};
@@ -210,41 +212,52 @@ export function soundPolicyFromRow(r) {
   return normalizeSoundPolicy({ defaultVolume: r.default_volume, minVolume: r.min_volume, maxVolume: r.max_volume, enforceMax: Number(r.enforce_max) === 1 });
 }
 
-/** The size of one Android volume step in % as a guess (15 steps ≈ 6.7 %): a VOLUME_DOWN closer than this to the minimum becomes SET_VOLUME(min). */
+/** The size of one Android volume step in % as a guess (15 steps ≈ 6.7 %), when the TV model's profile gives none (limits.volume.step). */
 export const VOLUME_STEP_GUESS = 7;
 
 /**
  * Owner 13/12/2026: every volume command the PMS sends stays inside the room's limits [min, max] when its policy
- * enforces them (enforceMax). SET_VOLUME is clamped; VOLUME_DOWN at or below the minimum is not sent (AT_MIN) and one
- * step above it becomes SET_VOLUME(min); VOLUME_UP at or above the maximum is not sent (AT_MAX). `current` is the
- * volume the TV last reported (null: unknown — only SET_VOLUME can be clamped then). MUTE / UNMUTE pass unchanged.
+ * enforces them (enforceMax — one switch for both limits). SET_VOLUME is clamped. With the current volume known
+ * (`current`: the volume the TV last reported):
+ *  - VOLUME_DOWN with a minimum: at / below it → not sent (AT_MIN); otherwise SET_VOLUME(max(min, cur − step)), so a
+ *    step of any size can never cross the minimum (the TV app ≤ 1.29 does not know the minimum itself);
+ *  - VOLUME_UP: at / above the maximum → not sent (AT_MAX); less than one step below it → SET_VOLUME(max).
+ * `step` is the TV's volume step in % (the profile's limits.volume.step, else VOLUME_STEP_GUESS). Unknown volume:
+ * the TV's own step (only SET_VOLUME can be clamped then). MUTE / UNMUTE pass unchanged.
  * Returns { command, value } to queue, or { skip } with the reason.
  */
-export function limitVolumeCommand(policy, command, value, current) {
+export function limitVolumeCommand(policy, command, value, current, step = VOLUME_STEP_GUESS) {
   const p = policy ? normalizeSoundPolicy(policy) : null;
   if (!p || !p.enforceMax) return { command, value };
   const lo = p.minVolume ?? 0, hi = p.maxVolume ?? 100;
   const cur = Number.isInteger(current) ? current : null;
+  const st = Number.isFinite(Number(step)) && Number(step) >= 1 ? Math.round(Number(step)) : VOLUME_STEP_GUESS;
   if (command === "SET_VOLUME") return { command, value: value === null || value === undefined ? value : Math.min(hi, Math.max(lo, Math.round(Number(value)))) };
   if (command === "VOLUME_DOWN" && cur !== null && p.minVolume !== null) {
     if (cur <= lo) return { skip: "AT_MIN" };
-    if (cur - VOLUME_STEP_GUESS < lo) return { command: "SET_VOLUME", value: lo };
+    return { command: "SET_VOLUME", value: Math.min(hi, Math.max(lo, cur - st)) };
   }
-  if (command === "VOLUME_UP" && cur !== null && cur >= hi) return { skip: "AT_MAX" };
+  if (command === "VOLUME_UP" && cur !== null) {
+    if (cur >= hi) return { skip: "AT_MAX" };
+    if (cur + st > hi) return { command: "SET_VOLUME", value: hi };
+  }
   return { command, value };
 }
 
 /**
  * The two SET_VOLUME steps of an automatic self-check («change, then back»), inside the room's enforced limits:
- * [changed, back]. Without limits (or when they leave room) exactly the old steps (v0 − 10 from 15 %, else v0 + 10, then
- * v0). Inside narrow limits the direction with the larger change is taken; null when the limits leave no change at all.
+ * [changed, back]. «back» is the volume the TV is left at: its volume before the check (v0) moved into the limits —
+ * v0 itself when it is inside them, else the nearest limit (a TV found above the maximum ends AT the maximum).
+ * The change is taken from that «back» volume (back − 10 from 15 %, else back + 10, each kept inside the limits; the
+ * direction with the larger change inside narrow limits). Without limits exactly the old steps. null only when the
+ * limits leave no change at all (min = max).
  */
 export function selfCheckVolumes(v0, policy) {
   const p = policy ? normalizeSoundPolicy(policy) : null;
   const lo = p?.enforceMax ? p.minVolume ?? 0 : 0, hi = p?.enforceMax ? p.maxVolume ?? 100 : 100;
   const clamp = (v) => Math.min(hi, Math.max(lo, v));
   const back = clamp(v0);
-  const [a, b] = (v0 >= 15 ? [v0 - 10, v0 + 10] : [v0 + 10, v0 - 10]).map(clamp);
+  const [a, b] = (back >= 15 ? [back - 10, back + 10] : [back + 10, back - 10]).map(clamp);
   const v1 = Math.abs(b - back) > Math.abs(a - back) ? b : a;
   return v1 === back ? null : [v1, back];
 }

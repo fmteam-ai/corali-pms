@@ -7,6 +7,7 @@ import type { TvScreenRow } from "@/lib/tv";
 import type { CommandRow } from "@/lib/tv-commands";
 import { agentState, FINAL_STATUSES, type SoundPolicy } from "../../../scripts/tv-command-core.mjs";
 import { Fold } from "./fold";
+import { keepOrder, policyProblem } from "./room-status";
 
 type Policy = SoundPolicy & { rev?: number };
 type Data = { screens: TvScreenRow[]; policies: Record<number, Policy>; commands: Record<number, CommandRow>; soundApp: number; preset: SoundPolicy; factoryMenuApp?: number; menuLockApp?: number; isOwner?: boolean; canMenuLock?: boolean; relocks?: Record<number, number>; maintenanceMinutes?: number };
@@ -18,7 +19,11 @@ const EL = {
   help: "Η ένταση αλλάζει από την εφαρμογή Corali TV (1.9 ή νεότερη) μέσω Wi-Fi. Κάθε εντολή δείχνει «✓» μόνο όταν η τηλεόραση διαβάσει μετά την πραγματική ένταση. Το «μέγιστο» είναι όριο λογισμικού της εφαρμογής: αν ο επισκέπτης το ξεπεράσει με το τηλεχειριστήριο, η εφαρμογή το επαναφέρει σε λίγα δευτερόλεπτα — δεν είναι εργοστασιακό κλείδωμα.",
   room: "Δωμάτιο", state: "Τηλεόραση", volume: "Ένταση", policy: "Πολιτική ήχου", caps: "Δυνατότητες (όπως τις αναφέρει η TV)", last: "Τελευταία εντολή",
   set: "Ορισμός", mute: "🔇 Σίγαση", unmute: "🔊 Ήχος", muted: "σίγαση", fixed: "σταθερή ένταση (π.χ. ήχος από HDMI ARC) — δεν αλλάζει από εφαρμογή",
-  def: "Ένταση στο άναμμα %", minKeep: "Ελάχιστη % (κενό: μένει του δωματίου)", max: "Μέγιστη %", enforce: "Επιβολή μεγίστου από την εφαρμογή (λογισμικό)", save: "Αποθήκευση πολιτικής",
+  def: "Ένταση στο άναμμα %", min: "Ελάχιστη %", minKeep: "Ελάχιστη % (κενό: μένει του δωματίου)", max: "Μέγιστη %", enforce: "Να ισχύουν τα όρια (ελάχιστη / μέγιστη)", save: "Αποθήκευση πολιτικής",
+  // review 13/12/2026: the sound route's codes in plain words (tests/tv-route-contract.test.ts checks every one is here)
+  AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση", INVALID_INPUT: "η αρχική ένταση πρέπει να είναι μεταξύ ελάχιστης και μέγιστης",
+  MIN_NEEDS_MAX: "η ελάχιστη ισχύει μόνο μαζί με μέγιστη — συμπληρώστε και τη μέγιστη", VALUE_REQUIRED: "λείπει η τιμή έντασης", NOT_FOUND: "δεν βρέθηκε", OWNER_ONLY: "μόνο ο Owner",
+  FORBIDDEN: "δεν έχετε δικαίωμα", UNAUTHENTICATED: "συνδεθείτε ξανά", TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε λίγο",
   selected: "Επιλεγμένα", all: "Όλα", none: "Κανένα", applyPolicy: "Εφαρμογή πολιτικής στα επιλεγμένα", setSelected: "Ένταση στα επιλεγμένα",
   muteSelected: "Σίγαση επιλεγμένων", unmuteSelected: "Ήχος επιλεγμένων",
   agent_unknown: "δεν έχει αναφέρει", agent_offline: "εκτός σύνδεσης", agent_online: "συνδεδεμένη", agent_screen_on: "οθόνη αναμμένη", agent_screen_off: "οθόνη σβηστή",
@@ -68,7 +73,10 @@ const EN: typeof EL = {
   help: "Volume is changed by the Corali TV app (1.9 or newer) over Wi-Fi. A command shows “✓” only when the TV read the real volume back afterwards. The “maximum” is a software limit of the app: if a guest goes above it with the remote, the app brings it back within seconds — it is not a factory lock.",
   room: "Room", state: "TV", volume: "Volume", policy: "Sound policy", caps: "Capabilities (as reported by the TV)", last: "Last command",
   set: "Set", mute: "🔇 Mute", unmute: "🔊 Unmute", muted: "muted", fixed: "fixed volume (e.g. sound over HDMI ARC) — cannot be changed by an app",
-  def: "Power-on volume %", minKeep: "Minimum % (empty: keep each room's)", max: "Maximum %", enforce: "Enforce maximum in the app (software)", save: "Save policy",
+  def: "Power-on volume %", min: "Minimum %", minKeep: "Minimum % (empty: keep each room's)", max: "Maximum %", enforce: "Enforce the limits (minimum / maximum)", save: "Save policy",
+  AT_MIN: "already at the minimum volume", AT_MAX: "already at the maximum volume", INVALID_INPUT: "the power-on volume must be between the minimum and the maximum",
+  MIN_NEEDS_MAX: "a minimum applies only together with a maximum — fill in the maximum too", VALUE_REQUIRED: "the volume value is missing", NOT_FOUND: "not found", OWNER_ONLY: "Owner only",
+  FORBIDDEN: "you do not have permission", UNAUTHENTICATED: "please sign in again", TOO_MANY_ATTEMPTS: "too many attempts — try again shortly",
   selected: "Selected", all: "All", none: "None", applyPolicy: "Apply policy to selected", setSelected: "Volume for selected",
   muteSelected: "Mute selected", unmuteSelected: "Unmute selected",
   agent_unknown: "never reported", agent_offline: "offline", agent_online: "connected", agent_screen_on: "screen on", agent_screen_off: "screen off",
@@ -161,7 +169,7 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
     try {
       const r = await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
-      if (!d.ok) { setMsg(`${T.failed}${d.error ? ` (${d.error})` : ""}`); return null; }
+      if (!d.ok) { setMsg(`${T.failed}${d.error ? ` ${tx(String(d.error))}` : ""}`); return null; }
       return d;
     } finally { setBusy(false); }
   }
@@ -203,6 +211,11 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
     for (const id of roomIds) {
       const lo = fit(keepMin && p.minVolume === null ? data?.policies[id]?.minVolume ?? null : p.minVolume ?? null);
       groups.set(lo, [...(groups.get(lo) ?? []), id]);
+    }
+    // review 13/12/2026: never send what the API refuses — say why instead (a minimum needs a maximum; min ≤ start ≤ max)
+    for (const [minVolume] of groups) {
+      const problem = policyProblem({ ...p, minVolume });
+      if (problem) { setMsg(`${T.failed} ${tx(problem)}`); return; }
     }
     let d: { saved: number[]; policies: Record<number, Policy> } | null = null;
     const saved: number[] = [];
@@ -267,8 +280,9 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
           <button type="button" className="secondaryButton" disabled={busy || !allowSet} title={allowSet ? undefined : "Δεν έχει επαληθευτεί σε αυτή την TV — κάντε πρώτα «▶ Δοκιμή»"} onClick={() => void command([s.room_id], "SET_VOLUME", v)}>{T.set}</button>
         </div>}
         <div className="apRow">
-          <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, defaultVolume: n } }), !canPolicy || busy)}</label>
-          <label className="inline">{T.max} {pctInput(p.maxVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, maxVolume: n } }), !canPolicy || busy)}</label>
+          <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, defaultVolume: n }, "defaultVolume") }), !canPolicy || busy)}</label>
+          <label className="inline">{T.min} {pctInput(p.minVolume ?? null, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, minVolume: n }, "minVolume") }), !canPolicy || busy || !p.enforceMax)}</label>
+          <label className="inline">{T.max} {pctInput(p.maxVolume, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, maxVolume: n }, "maxVolume") }), !canPolicy || busy || !p.enforceMax)}</label>
           <label className="inline"><input type="checkbox" checked={p.enforceMax} disabled={!canPolicy || busy} onChange={(e) => setEdit({ ...edit, [s.room_id]: { ...p, enforceMax: e.target.checked } })} /> {T.enforce}</label>
           {canPolicy && edit[s.room_id] && <button type="button" className="secondaryButton" disabled={busy} onClick={() => void savePolicy([s.room_id], p)}>{T.save}</button>}
         </div>
@@ -302,9 +316,9 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
       </div>
       {canPolicy && (
         <div className="tvAdminChecks">
-          <label className="inline">{T.def} {pctInput(bulkPolicy.defaultVolume, (n) => setBulkPolicy({ ...bulkPolicy, defaultVolume: n }), busy)}</label>
-          <label className="inline">{T.minKeep} {pctInput(bulkPolicy.minVolume ?? null, (n) => setBulkPolicy({ ...bulkPolicy, minVolume: n }), busy)}</label>
-          <label className="inline">{T.max} {pctInput(bulkPolicy.maxVolume, (n) => setBulkPolicy({ ...bulkPolicy, maxVolume: n }), busy)}</label>
+          <label className="inline">{T.def} {pctInput(bulkPolicy.defaultVolume, (n) => setBulkPolicy(keepOrder({ ...bulkPolicy, defaultVolume: n }, "defaultVolume")), busy)}</label>
+          <label className="inline">{T.minKeep} {pctInput(bulkPolicy.minVolume ?? null, (n) => setBulkPolicy(keepOrder({ ...bulkPolicy, minVolume: n }, "minVolume")), busy || !bulkPolicy.enforceMax)}</label>
+          <label className="inline">{T.max} {pctInput(bulkPolicy.maxVolume, (n) => setBulkPolicy(keepOrder({ ...bulkPolicy, maxVolume: n }, "maxVolume")), busy || !bulkPolicy.enforceMax)}</label>
           <label className="inline"><input type="checkbox" checked={bulkPolicy.enforceMax} onChange={(e) => setBulkPolicy({ ...bulkPolicy, enforceMax: e.target.checked })} /> {T.enforce}</label>
           <button type="button" disabled={busy || !selected.length} onClick={() => void savePolicy(selected, bulkPolicy, true)}>{T.applyPolicy}</button>
         </div>
@@ -366,8 +380,9 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
                 </div>}
               </td>
               <td>
-                <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, defaultVolume: n } }), !canPolicy || busy)}</label>
-                <label className="inline">{T.max} {pctInput(p.maxVolume, (n) => setEdit({ ...edit, [s.room_id]: { ...p, maxVolume: n } }), !canPolicy || busy)}</label>
+                <label className="inline">{T.def} {pctInput(p.defaultVolume, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, defaultVolume: n }, "defaultVolume") }), !canPolicy || busy)}</label>
+          <label className="inline">{T.min} {pctInput(p.minVolume ?? null, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, minVolume: n }, "minVolume") }), !canPolicy || busy || !p.enforceMax)}</label>
+                <label className="inline">{T.max} {pctInput(p.maxVolume, (n) => setEdit({ ...edit, [s.room_id]: keepOrder({ ...p, maxVolume: n }, "maxVolume") }), !canPolicy || busy || !p.enforceMax)}</label>
                 <label className="inline"><input type="checkbox" checked={p.enforceMax} disabled={!canPolicy || busy} onChange={(e) => setEdit({ ...edit, [s.room_id]: { ...p, enforceMax: e.target.checked } })} /> {T.enforce}</label>
                 {canPolicy && edit[s.room_id] && <button type="button" className="secondaryButton" disabled={busy} onClick={() => void savePolicy([s.room_id], p)}>{T.save}</button>}
                 {data.policies[s.room_id] && !old && <small className={s.policy_rev_applied !== null && data.policies[s.room_id].rev !== undefined && s.policy_rev_applied >= Number(data.policies[s.room_id].rev) ? "credit" : "muted"}>{s.app_version !== null && s.app_version < 11 ? T.policyUnknown : s.policy_rev_applied !== null && s.policy_rev_applied >= Number(data.policies[s.room_id].rev) ? T.policyApplied : T.policyWaiting}</small>}

@@ -4,10 +4,10 @@ import { requireApiUser } from "@/lib/auth";
 import { db, withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
-import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
+import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, roomsInUse, runReset, saveSoundPolicy, soundPolicies, SOUND_APP, volumeLimit } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
 import { soundPolicyInput, soundPresetInput } from "@/lib/tv-sound-input";
-import { LANGUAGE_APP, LANGUAGE_VALUES, limitVolumeCommand, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
+import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
 import { emergencyLock, emergencyUnlock, trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 import { verifyStepUp } from "@/lib/step-up";
@@ -19,7 +19,10 @@ const FACTORY_MENU_APP = 15;
 
 const input = z.discriminatedUnion("action", [
   // Reception (reservations.write): volume and mute, one room or several.
-  z.object({ action: z.literal("command"), roomIds: rooms, command: z.enum(["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"]), value: z.number().int().min(0).max(100).optional() }),
+  z.object({ action: z.literal("command"), roomIds: rooms, command: z.enum(["SET_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "MUTE", "UNMUTE"]), value: z.number().int().min(0).max(100).optional(),
+    // review 13/12/2026 (simple list, «Ένταση όλων»): only rooms not in use — a room with a guest (or a confirmed arrival
+    // past the switch-on time, the power automation's rule) is skipped with ROOM_OCCUPIED, checked here on the server
+    emptyOnly: z.literal(true).optional() }),
   // Owner / admin (integrations.write): power-on volume and maximum volume per room.
   // owner 13/12/2026: + minVolume (optional, null = none). min ≤ default ≤ max is required — never silently reordered.
   z.object({ action: z.literal("policy"), roomIds: rooms, policy: soundPolicyInput }),
@@ -173,19 +176,19 @@ async function handlePOST(request: Request) {
   }
   if (x.command === "SET_VOLUME" && x.value === undefined) return Response.json({ ok: false, error: "VALUE_REQUIRED" }, { status: 400 });
   // owner 13/12/2026: inside the room's limits — a press past the minimum / maximum is not sent (AT_MIN / AT_MAX)
-  const policies = await soundPolicies(u.ownerId);
-  const volumes = new Map((await db().query(`SELECT room_id,volume_percent FROM tv_screens WHERE owner_id=$1 AND active=1`, [u.ownerId])).rows.map((r) => [Number(r.room_id), r.volume_percent === null ? null : Number(r.volume_percent)]));
   // Per room: queued, or why not (no app, or an app too old for sound). Queued is not success: the PMS shows the
   // TV's report (EXECUTED only with the volume / mute read back).
   const apps = new Map((await db().query(`SELECT room_id,app_version FROM tv_screens WHERE owner_id=$1 AND active=1`, [u.ownerId])).rows.map((r) => [Number(r.room_id), r.app_version === null ? null : Number(r.app_version)]));
+  const inUse = x.emptyOnly ? await roomsInUse(u.ownerId, x.roomIds) : new Set<number>();
   const results: Record<number, { queued: boolean; id?: number; error?: string; command?: string; value?: number | null }> = {};
   for (const roomId of x.roomIds) {
     const version = apps.get(roomId);
     if (version === undefined) { results[roomId] = { queued: false, error: "NO_SCREEN" }; continue; }
+    if (inUse.has(roomId)) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
     if (version === null || version < SOUND_APP) { results[roomId] = { queued: false, error: "APP_TOO_OLD" }; continue; }
-    const lim = limitVolumeCommand(policies[roomId] ?? null, x.command, x.command === "SET_VOLUME" ? x.value ?? null : null, volumes.get(roomId) ?? null);
+    const lim = await volumeLimit(u.ownerId, roomId, x.command, x.command === "SET_VOLUME" ? x.value ?? null : null);
     if (lim.skip) { results[roomId] = { queued: false, error: lim.skip }; continue; }
-    const cmd = await queueCommand(u.ownerId, roomId, lim.command, "manual", u.id, lim.value);
+    const cmd = await queueCommand(u.ownerId, roomId, lim.command as typeof x.command, "manual", u.id, lim.value ?? null);
     results[roomId] = cmd ? { queued: true, id: cmd.id, command: lim.command, value: lim.value } : { queued: false, error: "NO_SCREEN" };
   }
   return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId) });

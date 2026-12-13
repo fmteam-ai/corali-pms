@@ -336,13 +336,13 @@ test("gate change: no API path can set the command source to 'emergency', 'reloc
   }
   assert.ok(calls.length >= 10, "every call found");
   for (const c of calls) {
-    assert.match(c.source, /^"(manual|auto|reset|maintenance|relock)"$/, `${c.file}: a literal source, never from the request (${c.source})`);
+    assert.match(c.source, /^"(manual|auto|reset|maintenance|relock|empty_room)"$/, `${c.file}: a literal source, never from the request (${c.source})`);
     assert.ok(!['"emergency"', '"selfcheck"'].includes(c.source), c.file);
     // the relock is only the sound route's scheduled MENU_LOCK (maintenance / trial unlock), never from the generic route
     if (c.source === '"relock"') { assert.equal(c.file, join("app/api/pms/tv/sound/route.ts"), c.file); assert.match(c.args, /"MENU_LOCK", "relock", u\.id, null, \{ supersede: false, notBefore: /); }
   }
   // the type itself refuses the privileged sources
-  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /source: "manual" \| "auto" \| "reset" \| "maintenance" \| "relock", userId/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /source: "manual" \| "auto" \| "reset" \| "maintenance" \| "relock" \| "empty_room", userId/);
   // raw inserts: only queueCommand itself and scripts/tv2.mjs's insertCommand (self-check / emergency), nowhere in a route
   for (const f of files) {
     if (!readFileSync(f, "utf8").includes("INSERT INTO tv_screen_commands")) continue;
