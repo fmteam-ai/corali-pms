@@ -13,27 +13,27 @@
       "WhatsApp Cloud API: test phone number reachable: NOT RUN"
     ]
   },
-  "at": "2026-12-13T19:49:31.471Z",
-  "durationMs": 605388,
+  "at": "2026-12-13T22:11:05.347Z",
+  "durationMs": 2275932,
   "package": {
     "file": "corali-pms-cpanel-v207-root.tar.gz",
-    "sha256": "842aa04a3eca8c4b91bc0cc3653e2d26b82ddd2b3479aeedf5df4a266eb6c3fc",
+    "sha256": "d964b5c0a23bc0819fc5b0fe1aa5df1cfff62bfbd65675026c11370957f74074",
     "tested": {
       "file": "corali-pms-cpanel-v207-root.tar.gz",
-      "sha256": "842aa04a3eca8c4b91bc0cc3653e2d26b82ddd2b3479aeedf5df4a266eb6c3fc"
+      "sha256": "d964b5c0a23bc0819fc5b0fe1aa5df1cfff62bfbd65675026c11370957f74074"
     },
     "final": {
       "file": "corali-pms-cpanel-v207-root.tar.gz",
-      "sha256": "1666a2210248ef5c9041b74370507a9128e6e3e1c468a4da764c82b51ca7a2d3",
-      "contentHash": "3bf1f69265f4dfe7dd0c622d54db355b029058a015dec727fbe3e91a7d0bc4f4",
+      "sha256": "44379ab23e93f4b83775b2d47a3a36e1ec199983fdb8ac7e5f62206527ce8111",
+      "contentHash": "16f3bf5395184c7ff72e2199dfd8ae1b11c1dd27630ede7758fa84df6b8fb55c",
       "files": 6682,
       "addedAfterQa": [
         "RELEASE-EVIDENCE.json"
       ],
-      "finalizedAt": "2026-12-13T19:52:27.365Z"
+      "finalizedAt": "2026-12-13T22:14:06.732Z"
     }
   },
-  "commit": "f065238",
+  "commit": "f6ad634",
   "node": "v22.23.5",
   "database": "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)",
   "flows": [
@@ -43,7 +43,7 @@
       "status": "PASS",
       "detail": "246 πίνακες, δύο εφαρμογές του σχήματος χωρίς σφάλμα · PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (temporary cluster)",
       "evidence": null,
-      "ms": 4197
+      "ms": 4878
     },
     {
       "id": "F02",
@@ -51,7 +51,7 @@
       "status": "PASS",
       "detail": "PMS και Booking v207: υγιείς",
       "evidence": null,
-      "ms": 1556
+      "ms": 1720
     },
     {
       "id": "F03",
@@ -59,7 +59,7 @@
       "status": "PASS",
       "detail": "σήμερα: 101 (έτοιμο), 104 (έτοιμο σε 30′) · αύριο: +102 · 103 εκτός λειτουργίας ποτέ",
       "evidence": null,
-      "ms": 74
+      "ms": 72
     },
     {
       "id": "F04",
@@ -67,7 +67,7 @@
       "status": "PASS",
       "detail": "σήμερα 101:1 102:0 103:0 104:1 · αύριο 102:1 103:0",
       "evidence": null,
-      "ms": 471
+      "ms": 317
     },
     {
       "id": "F05",
@@ -75,7 +75,7 @@
       "status": "PASS",
       "detail": "€19.00 στο folio μία φορά · επανάληψη = duplicate · λάθος κλειδί 401 · ακύρωση → 0",
       "evidence": null,
-      "ms": 116
+      "ms": 153
     },
     {
       "id": "F06",
@@ -83,7 +83,7 @@
       "status": "PASS",
       "detail": "2 παραδόσεις → 1 κράτηση, 1 συναλλαγή, 1 πληρωμή €300 στο folio · λάθος υπογραφή απορρίφθηκε",
       "evidence": null,
-      "ms": 69
+      "ms": 75
     },
     {
       "id": "F07",
@@ -99,19 +99,19 @@
       "status": "PASS",
       "detail": "δωμάτιο μη έτοιμο → αποτυχία + 1 ειδοποίηση → έγκριση → επιτυχία · αποτυχημένο email → αυτόματη επανάληψη",
       "evidence": null,
-      "ms": 33
+      "ms": 53
     },
     {
       "id": "F09",
       "name": "Cron πακέτου: ολοκληρώνεται, υπενθύμιση υπολοίπου 1 μέρα πριν την αναχώρηση, καταγραφή κάθε βήματος · χωρίς SMTP η υπενθύμιση ΔΕΝ μετριέται ως παραδομένη",
       "status": "PASS",
-      "detail": "υπενθύμιση υπολοίπου: failed (SMTP_NOT_CONFIGURED — χωρίς SMTP στη δοκιμή) · 10 βήματα cron καταγράφηκαν · heartbeat: έναρξη + ολοκλήρωση σε 71 ms, 10 βήματα OK",
+      "detail": "υπενθύμιση υπολοίπου: failed (SMTP_NOT_CONFIGURED — χωρίς SMTP στη δοκιμή) · 11 βήματα cron καταγράφηκαν · heartbeat: έναρξη + ολοκλήρωση σε 85 ms, 11 βήματα OK",
       "evidence": {
         "JOB_EXECUTION": "PASS",
         "FAILURE_HANDLING": "PASS",
         "DELIVERY": "NOT_TESTED"
       },
-      "ms": 201
+      "ms": 214
     },
     {
       "id": "F10",
@@ -119,15 +119,15 @@
       "status": "PASS",
       "detail": "χωρίς κλειδί 403 · λάθος κλειδί 403 · σωστό κλειδί 200/401 · open_all: άνοιγμα μετά από 30′ + άμεση ειδοποίηση · protect_admin: πελάτες ανοιχτά, διαχείριση 403 · ανάκτηση με scripts/edge-lock.mjs off (καταγράφηκε)",
       "evidence": null,
-      "ms": 60176
+      "ms": 60117
     },
     {
       "id": "F12",
       "name": "Κέντρο αξιοπιστίας + Alert Intelligence: ανενεργός Channel Manager → μία πληροφορία, κανένα email· ενεργοποιημένος → ένα κρίσιμο συμβάν, επανάληψη αποστολής",
       "status": "PASS",
-      "detail": "μη ρυθμισμένος: μία πληροφορία, 0 email, η εγγραφή διατηρήθηκε · ενεργοποιημένος με αποτυχία: ένα κρίσιμο συμβάν sync:ota, 1 email · «Μεταβολή διαθεσιμότητας 2026-12-23 → 2026-12-25 (qa) δεν έχε…» μπήκε ξανά σε συγχρονισμό",
+      "detail": "μη ρυθμισμένος: μία πληροφορία, 0 email, η εγγραφή διατηρήθηκε · ενεργοποιημένος με αποτυχία: ένα κρίσιμο συμβάν sync:ota, 1 email · «Μεταβολή διαθεσιμότητας 2026-12-24 → 2026-12-26 (qa) δεν έχε…» μπήκε ξανά σε συγχρονισμό",
       "evidence": null,
-      "ms": 738
+      "ms": 649
     },
     {
       "id": "F13",
@@ -139,15 +139,15 @@
         "FAILURE_HANDLING": "PASS",
         "DELIVERY": "NOT_TESTED"
       },
-      "ms": 237
+      "ms": 264
     },
     {
       "id": "F14",
       "name": "Αντίγραφο ασφαλείας: κρυπτογραφημένο backup, δοκιμαστική επαναφορά σε ξεχωριστή βάση, μέτρηση εγγραφών, αλλοιωμένο αρχείο απορρίπτεται",
       "status": "PASS",
-      "detail": "backup corali-db-2026-12-13-19-40-34.dump.enc · επαναφορά σε corali_rehearsal: bookings 4, rooms 4, folio_entries 3, payment_transactions 1, pms_staff_users 0, fiscal_documents 0, guest_checkins 0 = ζωντανή βάση · 10 έλεγχοι OK · βάση δοκιμής άδειασε · αλλοιωμένο αρχείο → failed",
+      "detail": "backup corali-db-2026-12-13-22-02-18.dump.enc · επαναφορά σε corali_rehearsal: bookings 4, rooms 4, folio_entries 3, payment_transactions 1, pms_staff_users 0, fiscal_documents 0, guest_checkins 0 = ζωντανή βάση · 10 έλεγχοι OK · βάση δοκιμής άδειασε · αλλοιωμένο αρχείο → failed",
       "evidence": null,
-      "ms": 1807
+      "ms": 1821
     },
     {
       "id": "F15",
@@ -155,15 +155,15 @@
       "status": "PASS",
       "detail": "! Αποδεικτικό QA πακέτου: το πακέτο δεν έχει RELEASE-EVIDENCE.json · ✓ ON CONFLICT στη βάση παραγωγής: 105 εντολές με κατάλληλο μοναδικό index · ✓ Πίνακες σχήματος: 244 πίνακες · χωρίς το index → η εγκατάσταση σταματά",
       "evidence": null,
-      "ms": 264
+      "ms": 232
     },
     {
       "id": "F16",
       "name": "Συμφωνία OTA: διαθεσιμότητα που στάλθηκε ≠ τρέχουσα εντοπίζεται και ξαναστέλνεται",
       "status": "PASS",
-      "detail": "124 ημέρες×τύποι · qa-101 2027-01-02: στάλθηκε 3, PMS 0 → μπήκε σε αποστολή",
+      "detail": "124 ημέρες×τύποι · qa-101 2027-01-03: στάλθηκε 3, PMS 0 → μπήκε σε αποστολή",
       "evidence": null,
-      "ms": 146
+      "ms": 139
     },
     {
       "id": "F17",
@@ -171,7 +171,7 @@
       "status": "PASS",
       "detail": "άλλο όνομα της παραγωγής → άρνηση (η παραγωγή ανέγγιχτη, 4 κρατήσεις) · ξένη βάση (invoices) → άρνηση · αποτυχία μετά την επαναφορά → η βάση δοκιμής άδειασε (μόνο ο δείκτης «corali_rehearsal_target»)",
       "evidence": null,
-      "ms": 2141
+      "ms": 2034
     },
     {
       "id": "F18",
@@ -179,7 +179,7 @@
       "status": "PASS",
       "detail": "μόνο μακρινή ημερομηνία → καμία αποστολή, out_of_range · κανονική → sent · παρελθόν → skipped · διάστημα στο όριο → sent έως +500 και το υπόλοιπο out_of_range · warnings → failed · ανάγνωση: 1 ίδιες, 1603 δεν επιστράφηκαν → όχι συμφωνία · κανάλι «Booking.com (QA)» CHANNEL_NOT_VERIFIED",
       "evidence": null,
-      "ms": 1210
+      "ms": 1393
     },
     {
       "id": "F19",
@@ -187,7 +187,7 @@
       "status": "PASS",
       "detail": "δωμάτιο QA9 με πελάτη: δείκτης 35 (Τεχνικό πρόβλημα, Θερμοκρασία δωματίου) · παράδοση: χωρίς στοιχεία απορρίφθηκε, με τα στοιχεία → verified · νέα σοβαρή βλάβη → επιβεβαιωμένο αλλά «τώρα δεν είναι έτοιμο» · αιτία «Δωμάτιο QA9: «Κλιματιστικό» 3 φορές σε 3 διαφορετικές διαμονές» → εργασία συντήρησης #2 (μία φορά)",
       "evidence": null,
-      "ms": 82
+      "ms": 90
     },
     {
       "id": "F21",
@@ -195,7 +195,7 @@
       "status": "PASS",
       "detail": "χωρίς απόδειξη → «STAFF_VERIFIED» (όχι έτοιμο) · READY χωρίς στοιχεία → READY_UNCONFIRMED · με πλήρη απόδειξη → done · κανόνας check-in: warn (κίνδυνος RETRY_PENDING) · νέος επισκέπτης → ειδοποίηση high, έκλεισε μετά τον χειροκίνητο έλεγχο της TV (ίδια κρίση σε παράδοση και check-in: STAFF_VERIFIED)",
       "evidence": null,
-      "ms": 237
+      "ms": 297
     },
     {
       "id": "F22",
@@ -203,7 +203,7 @@
       "status": "PASS",
       "detail": "εγγραφή → VERIFIED (σύνδεση 1) · δεύτερη εγκατάσταση → OTHER_INSTALLATION, καμία εκκαθάριση · επιβεβαιωμένη: claim → authorize → report → READY_PARTIAL (απόδειξη v2) · ειδοποίηση high · καμία διαγραφή (2 εγκαταστάσεις καταγεγραμμένες)",
       "evidence": null,
-      "ms": 262
+      "ms": 263
     },
     {
       "id": "F23",
@@ -211,7 +211,7 @@
       "status": "PASS",
       "detail": "αντιγραμμένος σύνδεσμος → 401 (χωρίς δεδομένα, χωρίς «online») · TV με συνεδρία → 200 · ανάγνωση μηνύματος / αίτημα / βοηθός μόνο με συνεδρία (αίτημα με install_id) · δωμάτιο Β απομονωμένο · ληγμένη / αποδεσμευμένη → 401 / 403 · παλιά TV (≤ 1.20): μόνο κωδικός σύνδεσης μέχρι την έγκριση, μετά μόνο η συνδεδεμένη TV (όνομα + μηνύματα), αντιγραμμένος σύνδεσμος / πλαστό cookie / άλλο δωμάτιο → 401, αποσύνδεση → 401",
       "evidence": null,
-      "ms": 546
+      "ms": 597
     },
     {
       "id": "F24",
@@ -219,7 +219,7 @@
       "status": "PASS",
       "detail": "χωρίς παράθυρο → 403 · πλαστή υπογραφή / replay → απόρριψη · αναμονή χωρίς στοιχεία · χωρίς συσχέτιση δεν εγκρίνεται · αναγνώριση + ack + «Ταιριάζει» → καταχώριση · σελίδα (cookie) και native (Authorization) → OK · αντιγραμμένος σύνδεσμος → 401 · εντολή χωρίς επαληθευμένη δυνατότητα → FAILED · αλλαγή firmware καταγράφεται · ανάκληση → 401 / MISMATCH · ταυτόχρονα (πραγματική PostgreSQL): ίδιο κλειδί → 1 εγγραφή, παράθυρο 1 θέσης → 1, παράλληλο replay → 1, δύο εγκρίσεις ενός δωματίου → 1, αναβαθμίσεις 1.21 → 1 · 80 αιτήματα αναμονής από την ίδια IP δεν μπλοκάρουν ενεργή TV",
       "evidence": null,
-      "ms": 1366
+      "ms": 1363
     },
     {
       "id": "F20",
@@ -232,15 +232,15 @@
         "RECOVERY_VERIFIED": "PASS",
         "WATCHDOG_ALERT": "PASS"
       },
-      "ms": 847
+      "ms": 798
     },
     {
       "id": "F11",
       "name": "Αυτόματα tests του κώδικα (unit / integration)",
       "status": "PASS",
-      "detail": "1149/1150 PASS",
+      "detail": "1164/1165 PASS",
       "evidence": null,
-      "ms": 528267
+      "ms": 517991
     }
   ],
   "sandbox": [

@@ -104,6 +104,14 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 44379ab2 (13/12/2026, commit f6ad634)
+
+- Αλλαγές από `1666a221` (`git log f065238..f6ad634`): κατάσταση κάρτας TV (`app/pms/tv/room-status.ts`, `room-tv-simple.tsx`) — ένας αυτόματος έλεγχος που άφησε μια λειτουργία χωρίς αποτέλεσμα δεν γράφει ποτέ «✓ Όλα εντάξει» (αναφορά ιδιοκτήτη: 112, γλώσσα)· κάθε μη επαληθευμένη λειτουργία με τον λόγο της (χωρίς άδεια, FAIL, άγνωστο μοντέλο, παλιά εφαρμογή, στενά όρια έντασης)· γλώσσα επιβεβαιώνεται μόνο από το βήμα «Ελληνικά» (ποτέ μόνο από το English)· CAPABILITY_CHANGED/FAILED/REVOKED δεν μετρούν ως αποτυχία της TV· αναβάθμιση εφαρμογής διακόπτει τον έλεγχο· σωστή ακύρωση του επανακλειδώματος· μερική επιβεβαίωση φαίνεται ως μερική. `scripts/tv2.mjs` (`selfCheckCoverage`, `autoCoverage`, `incomplete`/`repeatIncomplete`/`repeatWhy`), `lib/tv2-admin.ts` (`autoCover`).
+- Ανεξάρτητος έλεγχος κώδικα: 5 γύροι, ο 5ος CLEAN (και οι 2 προαιρετικές παρατηρήσεις εφαρμόστηκαν).
+- Βάση: **καμία αλλαγή** (`server/`, `migrate-core.mjs` ίδια με `f065238`). Cron: κανένα νέο.
+- Τεστ: 1165 · pass 1164 · fail 0 · skipped 1 (Java↔Node interop) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings σε αρχεία που δεν άλλαξαν· 0 στα αλλαγμένα) · `next build` PASS · `verify-package.sh` OK · QA 24/24 PASS · πρόβα αναβάθμισης 36 PASS / 0 FAIL · RELEASE HASH OK.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `661f29d5d93f0da6169fed1abb73a5026ee3527d49ccba143acc8c3ad933445d` — αλλαγή μόνο στο `PKG_SHA`.
+
 ### Πακέτο 1666a221 (13/12/2026, commit f065238)
 
 - Αλλαγές από `c2e7dae0` (`git log 6ba849f..f065238`): σελίδα Corali TV ως σύντομη λίστα δωματίων (20–60 δωμάτια) με μαζικές ενέργειες, ελάχιστη ένταση ανά δωμάτιο + ρυθμίσεις «Ένταση» (ελάχιστη/μέγιστη, `lib/tv-sound-input.ts`: σειρά min ≤ default ≤ max, αλλιώς INVALID_INPUT), το `tv-profiles` επιστρέφει τα αποτελέσματα αυτόματου ελέγχου (έδειχνε «0 από 0»), διορθώσεις ξεκλειδώματος έκτακτης ανάγκης / review (occupancy, όρια ήχου, N1–N4, SET_VOLUME που παραδόθηκε μένει η αναμενόμενη ένταση), κείμενα για κάθε κωδικό λάθους TV, Marketing/Social: σελίδες ευθυγραμμισμένες με τις απαντήσεις των routes + contract tests, browser e2e (`npm run test:e2e`, playwright devDependency — όχι στο πακέτο). Καμία διόρθωση στο build αυτού του πακέτου.
