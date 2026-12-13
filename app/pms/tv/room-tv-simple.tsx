@@ -1,0 +1,203 @@
+"use client";
+// Owner 13/12/2026 («πολύ μπερδεμένα, φτιάξ' τα πολύ πιο απλά»): the TOP of PMS → Corali TV for every employee — one
+// card per room with ONE plain status sentence and at most one recommended action, the everyday controls (each one says
+// in plain words why it cannot be used), plain feedback after every press, the check-out cleaning in one line, the
+// guided «Έλεγχος τηλεόρασης» (screen off / on) and, for the owner only, the emergency unlock. Everything technical is
+// in the collapsed technician section below. Same server routes and gates as before — nothing is decided here.
+import { useCallback, useEffect, useState } from "react";
+import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
+import { actionError, controlReason, feedback, needsCheck, isOnline, plainError, privacyLine, roomStatus, SCREEN_CAPS, type ControlKey, type SCommand, type SDevice, type SJob, type SScreen } from "./room-status";
+import { CheckWizard, StepUp } from "./tv-check-wizard";
+
+type Pending = { cmds: string[]; after: number; error?: string };
+type PrivacyRoom = { room_id: number; enabled: boolean };
+
+export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canReview, isOwner }: { canSound: boolean; canScreen: boolean; canLock: boolean; canAdmin: boolean; canReview: boolean; isOwner: boolean }) {
+  const [screens, setScreens] = useState<SScreen[]>([]);
+  const [history, setHistory] = useState<Record<number, SCommand[]>>({});
+  const [relocks, setRelocks] = useState<Record<number, number>>({});
+  const [devices, setDevices] = useState<SDevice[]>([]);
+  const [jobs, setJobs] = useState<SJob[]>([]);
+  const [privacyRooms, setPrivacyRooms] = useState<PrivacyRoom[] | null>(null);
+  const [pending, setPending] = useState<Record<number, Pending>>({});
+  const [busy, setBusy] = useState<number | null>(null);
+  const [note, setNote] = useState<Record<number, { tone: string; text: string }>>({});
+  const [panel, setPanel] = useState<Record<number, "wizard" | "confirm" | "emergency" | null>>({});
+  const [now, setNow] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, d, p] = await Promise.all([
+        fetch("/api/pms/tv/sound", { cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/pms/tv-devices", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
+        fetch("/api/pms/tv-privacy", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
+      ]);
+      if (s.ok) { setScreens(s.screens ?? []); setHistory(s.history ?? {}); setRelocks(s.relocks ?? {}); }
+      if (d.ok) setDevices((d.devices ?? []).filter((x: SDevice & { status: string }) => x.status === "ACTIVE"));
+      if (p.ok) { setJobs(p.jobs ?? []); setPrivacyRooms(p.rooms ?? []); }
+      setLoaded(true);
+    } catch { /* next tick */ }
+  }, []);
+  useEffect(() => { queueMicrotask(() => void load()); const id = window.setInterval(() => void load(), 5000); return () => window.clearInterval(id); }, [load]);
+  // the clock for «σε συνδεση» and the re-lock countdown
+  useEffect(() => { queueMicrotask(() => setNow(Date.now())); const id = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(id); }, []);
+
+  const post = async (url: string, body: unknown) => {
+    try { return await (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json().catch(() => ({})); } catch { return { ok: false, error: "NETWORK" }; }
+  };
+  /** A main control: send it, then follow THAT command's own result in the room's history (no clock comparison). */
+  async function command(roomId: number, cmds: string[], url: string, body: unknown) {
+    setBusy(roomId); setNote((n) => ({ ...n, [roomId]: { tone: "", text: "" } }));
+    const after = Math.max(0, ...(history[roomId] ?? []).map((h) => h.id ?? 0));
+    const r = await post(url, body);
+    const err = r.ok === false ? String(r.error ?? "") : r.results?.[roomId]?.error ? String(r.results[roomId].error) : "";
+    setPending((p) => ({ ...p, [roomId]: { cmds, after, error: err || undefined } }));
+    setBusy(null);
+    void load();
+    return err;
+  }
+  async function unlock(s: SScreen) {
+    const err = await command(s.room_id, ["MENU_UNLOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true });
+    if (err !== "ROOM_OCCUPIED") return;
+    const reason = window.prompt(`Υπάρχει επισκέπτης στο ${s.room_code}. Ξεκλείδωμα για συντήρηση (καταγράφεται, κλειδώνει ξανά μόνο του) — γράψτε την αιτία:`);
+    if (reason && reason.trim()) await command(s.room_id, ["MENU_UNLOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: false, confirm: true, maintenance: true, reason: reason.trim() });
+  }
+  /** an action of the status line / a panel (not a TV command): plain result under the card */
+  async function act(roomId: number, url: string, body: unknown, okText: string) {
+    setBusy(roomId);
+    const r = await post(url, body);
+    setBusy(null);
+    setNote((n) => ({ ...n, [roomId]: r.ok ? { tone: "ok", text: okText } : { tone: "bad", text: `✗ ${actionError(String(r.error ?? ""))}` } }));
+    void load();
+    return r;
+  }
+
+  const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
+  if (!loaded) return <p className="muted">Φόρτωση…</p>;
+  return (
+    <section className="tvsRooms" aria-label="Τηλεοράσεις δωματίων">
+      {visible.length === 0 && <p className="muted">Δεν υπάρχει ακόμη τηλεόραση με την εφαρμογή Corali TV. Η εγκατάσταση γίνεται από τον τεχνικό (κάτω, «Για τεχνικό»).</p>}
+      {visible.map((s) => {
+        const d = devices.find((x) => x.room === s.room_code) ?? null;
+        const online = isOnline(s, now);
+        const st = roomStatus({ s, d, now, isOwner, canAdmin, canLock, relockAt: relocks[s.room_id] ?? null });
+        const isBusy = busy === s.room_id;
+        const p = pending[s.room_id];
+        const mine = p ? (history[s.room_id] ?? []).find((h) => (h.id ?? 0) > p.after && p.cmds.includes(h.command)) : null;
+        const fb = p?.error ? { tone: "bad", text: `✗ Δεν έγινε: ${plainError(p.error)}` } : p ? feedback(mine) ?? { tone: "wait", text: "⏳ Περιμένει την τηλεόραση…" } : null;
+        const n = note[s.room_id];
+        const open = panel[s.room_id] ?? null;
+        const setOpen = (v: "wizard" | "confirm" | "emergency" | null) => setPanel((x) => ({ ...x, [s.room_id]: v }));
+        const ctl = (key: ControlKey, label: string, permitted: boolean, onClick: () => void, kind = "") => {
+          const why = controlReason({ key, s, d, now, permitted });
+          return (
+            <div className="tvsCtl" key={key}>
+              <button type="button" className={`tvsBtn ${kind}`} disabled={isBusy || why !== null} onClick={onClick}>{label}</button>
+              {why && <small className="tvsWhy">{why}</small>}
+            </div>
+          );
+        };
+        const privacyRoom = privacyRooms?.find((r) => r.room_id === s.room_id);
+        const lastJob = jobs.find((j) => j.room_id === s.room_id);
+        const verdict = lastJob ? privacyJobVerdict({ status: lastJob.status, checks: lastJob.checks, readyAt: lastJob.ready_at_ms, staffCheckedAt: lastJob.staff_checked_at_ms }) : null;
+        const pl = privacyRooms ? privacyLine({ d, enabled: Boolean(privacyRoom?.enabled), verdict, canReview }) : null;
+        const screenCaps = SCREEN_CAPS.filter((c) => needsCheck(d, c));
+        const doAction = () => {
+          if (!st.action) return;
+          switch (st.action.kind) {
+            case "refresh": void load(); break;
+            case "lock": void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }); break;
+            case "lock_now": void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "emergency_lock", roomId: s.room_id }); break;
+            case "wizard": setOpen("wizard"); break;
+            case "confirm_selfcheck": setOpen("confirm"); break;
+            case "selfcheck": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "selfcheck_rerun", deviceId: d.deviceId }, "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα."); break;
+            case "ack_firmware": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε."); break;
+          }
+        };
+        return (
+          <article key={s.room_id} className={`tvsCard ${st.tone}`}>
+            <header className="tvsHead">
+              <span className="tvsRoom">{s.room_code}</span>
+              <span className={`tvsStatus ${st.tone}`}>{st.text}</span>
+            </header>
+            {st.hint && <p className="tvsHint">{st.hint}</p>}
+            {st.action && <button type="button" className="tvsBtn primary tvsMain" disabled={isBusy} onClick={doAction}>{st.action.label}</button>}
+            {d?.firmwareChange && st.action?.kind !== "ack_firmware" && (
+              <p className="tvsNotice">Η τηλεόραση έκανε μόνη της ενημέρωση. Μέχρι να ελεγχθεί, κάποια κουμπιά είναι κλειστά.
+                {canAdmin && <> <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε. Μετά πατήστε «Έλεγχος τηλεόρασης» αν ζητείται.")}>Ελέγχθηκε</button></>}</p>
+            )}
+            {open === "wizard" && d && <CheckWizard roomId={s.room_id} roomCode={s.room_code} deviceId={d.deviceId} caps={screenCaps.length ? screenCaps : SCREEN_CAPS} screenOn={s.screen_interactive === 1} onClose={() => { setOpen(null); void load(); }} />}
+            {open === "confirm" && d && (
+              <div className="tvsPanel">
+                <p>Ο αυτόματος έλεγχος πέτυχε για: {(d.selfCheck?.passed ?? []).map((c) => ({ volume_control: "ένταση", language: "γλώσσα", settings_lock: "κλείδωμα ρυθμίσεων" } as Record<string, string>)[c] ?? c).join(", ")}. Επιβεβαιώστε με τον κωδικό σας για να ανοίξουν τα κουμπιά.</p>
+                <StepUp busy={isBusy} label="Επιβεβαίωση" onCancel={() => setOpen(null)} onGo={async (stepUp) => {
+                  const r = await act(s.room_id, "/api/pms/tv-profiles", { action: "confirm_selfcheck", deviceId: d.deviceId, stepUp }, "");
+                  if (r.ok) { const ok = (r.results ?? []).filter((x: { ok: boolean }) => x.ok).length; setNote((x) => ({ ...x, [s.room_id]: { tone: "ok", text: `✓ Επιβεβαιώθηκε: ${ok} από ${(r.results ?? []).length} λειτουργίες εντάξει.` } })); setOpen(null); }
+                }} />
+              </div>
+            )}
+
+            <div className="tvsControls">
+              <div className="tvsGroup"><span className="tvsLabel">Οθόνη {online ? (s.screen_interactive === 1 ? "· αναμμένη" : "· σβηστή") : ""}</span>
+                {ctl("on", "🔆 Άναμμα", canScreen, () => void command(s.room_id, ["SCREEN_ON"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }), "primary")}
+                {ctl("off", "🌙 Σβήσιμο", canScreen, () => void command(s.room_id, ["SCREEN_OFF"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
+              </div>
+              <div className="tvsGroup"><span className="tvsLabel">Ένταση {s.volume_percent === null ? "" : `· ${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}`}</span>
+                {ctl("volDown", "− Ένταση", canSound, () => void command(s.room_id, ["VOLUME_DOWN"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
+                {ctl("volUp", "+ Ένταση", canSound, () => void command(s.room_id, ["VOLUME_UP"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                {ctl("mute", s.volume_muted ? "🔊 Ήχος" : "🔇 Σίγαση", canSound, () => void command(s.room_id, [s.volume_muted ? "UNMUTE" : "MUTE"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}
+              </div>
+              <div className="tvsGroup"><span className="tvsLabel">Ρυθμίσεις {s.menu_lock_state === "LOCKED" ? "· κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "· ξεκλείδωτες" : ""}</span>
+                {ctl("lock", "🔒 Κλείδωμα", canLock, () => void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }), "primary")}
+                {ctl("unlock", "🔓 Ξεκλείδωμα", canLock, () => void unlock(s))}
+              </div>
+              {d && d.caps.some((c) => c.name === "language") && <div className="tvsGroup"><span className="tvsLabel">Γλώσσα</span>
+                {ctl("el", "🇬🇷 Ελληνικά", canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "el" }))}
+                {ctl("en", "🇬🇧 English", canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "en" }))}
+              </div>}
+            </div>
+            {fb && <p className={`tvsFeedback ${fb.tone}`} role="status">{fb.text}</p>}
+            {n?.text && <p className={`tvsFeedback ${n.tone}`} role="status">{n.text}</p>}
+
+            {pl && <div className={`tvsPrivacy ${pl.tone}`}><span>{pl.text}</span>
+              {pl.review && lastJob && <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-privacy", { action: "review", jobId: lastJob.id }, "✓ Καταγράφηκε ο έλεγχος.")}>Ελέγχθηκε</button>}</div>}
+
+            {/* owner 13/12/2026: the emergency unlock — owner only, a small link, never a main button */}
+            {isOwner && d && (open === "emergency"
+              ? <EmergencyPanel roomCode={s.room_code} busy={isBusy} onCancel={() => setOpen(null)} onGo={async (body) => {
+                  setBusy(s.room_id);
+                  const r = await post("/api/pms/tv/sound", { action: "emergency_unlock", roomId: s.room_id, ...body });
+                  setBusy(null);
+                  if (r.ok) { setOpen(null); setNote((x) => ({ ...x, [s.room_id]: { tone: "ok", text: "🔓 Στάλθηκε το ξεκλείδωμα. Κλειδώνει αυτόματα σε 15 λεπτά." } })); void load(); return null; }
+                  return String(r.error ?? "");
+                }} />
+              : <button type="button" className="tvsLink tvsEmergencyLink" onClick={() => setOpen("emergency")}>Έκτακτη ανάγκη</button>)}
+          </article>
+        );
+      })}
+    </section>
+  );
+}
+
+/** «🔓 Έκτακτο ξεκλείδωμα»: reason + password + 2FA; a guest in the room is a warning to confirm, not a block. */
+function EmergencyPanel({ roomCode, busy, onGo, onCancel }: { roomCode: string; busy: boolean; onCancel: () => void; onGo: (b: { reason: string; confirmOccupied: boolean; stepUp: { password: string; code: string } }) => Promise<string | null> }) {
+  const [reason, setReason] = useState("");
+  const [occupied, setOccupied] = useState(false);
+  const [err, setErr] = useState("");
+  return (
+    <div className="tvsPanel tvsEmergency">
+      <p><b>🔓 Έκτακτο ξεκλείδωμα · {roomCode}</b><br />Μόνο σε ανάγκη. Η τηλεόραση ξεκλειδώνει και κλειδώνει ξανά μόνη της σε 15 λεπτά. Καταγράφεται και ειδοποιείται ο ιδιοκτήτης.</p>
+      <textarea rows={2} maxLength={300} placeholder="Αιτία (υποχρεωτική)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      {occupied && <p className="tvsBad">⚠ Υπάρχει επισκέπτης στο δωμάτιο. Αν συνεχίσετε, η τηλεόραση του επισκέπτη θα ξεκλειδωθεί για 15 λεπτά. Γράψτε ξανά τον κωδικό για να επιβεβαιώσετε.</p>}
+      <StepUp busy={busy || reason.trim().length < 5} label={occupied ? "Ναι, ξεκλείδωμα με επισκέπτη" : "🔓 Έκτακτο ξεκλείδωμα"} onCancel={onCancel} onGo={async (stepUp) => {
+        setErr("");
+        const e = await onGo({ reason: reason.trim(), confirmOccupied: occupied, stepUp });
+        if (e === "ROOM_OCCUPIED_CONFIRM") { setOccupied(true); return; }
+        if (e) setErr(`✗ ${actionError(e)}`);
+      }} />
+      {reason.trim().length > 0 && reason.trim().length < 5 && <small className="tvsWhy">γράψτε την αιτία (τουλάχιστον 5 γράμματα)</small>}
+      {err && <p className="tvsBad" role="status">{err}</p>}
+    </div>
+  );
+}
