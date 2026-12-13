@@ -108,10 +108,16 @@ test("opportunities: gaps below the owner's target per horizon 7 / 14 / 30 / 60,
   }
   const s = fixture(stays);
   const opps = findOpportunities(s, { ...DEFAULT_SETTINGS, occupancyTargetPercent: 75 });
-  assert.equal(horizonOf(TODAY, TODAY), 7); assert.equal(horizonOf(TODAY, plus(TODAY, 7)), 14); assert.equal(horizonOf(TODAY, plus(TODAY, 59)), 60); assert.equal(horizonOf(TODAY, plus(TODAY, 60)), null);
+  assert.equal(horizonOf(TODAY, TODAY), 7); assert.equal(horizonOf(TODAY, plus(TODAY, 59)), 60);
+  // Review fix M1: the buckets are inclusive as documented — 0–7 → 7, 8–14 → 14, 15–30 → 30, 31–60 → 60, beyond → null.
+  assert.equal(horizonOf(TODAY, plus(TODAY, 7)), 7); assert.equal(horizonOf(TODAY, plus(TODAY, 8)), 14);
+  assert.equal(horizonOf(TODAY, plus(TODAY, 14)), 14); assert.equal(horizonOf(TODAY, plus(TODAY, 15)), 30);
+  assert.equal(horizonOf(TODAY, plus(TODAY, 30)), 30); assert.equal(horizonOf(TODAY, plus(TODAY, 31)), 60);
+  assert.equal(horizonOf(TODAY, plus(TODAY, 60)), 60); assert.equal(horizonOf(TODAY, plus(TODAY, 61)), null); assert.equal(horizonOf(TODAY, plus(TODAY, -1)), null);
   const ranges = opps.map((o) => [o.horizon, o.from, o.to]).sort((a, b) => String(a[1]).localeCompare(String(b[1])));
-  assert.deepEqual(ranges, [[14, "2027-05-08", "2027-05-15"], [30, "2027-05-15", "2027-05-20"], [60, "2027-06-15", "2027-06-20"]]);
-  const first = opps.find((o) => o.from === "2027-05-08")!;
+  // Day 7 (8 May) is the last night of the 7-day bucket (M1), so the low stretch splits 7 / 14 / 30.
+  assert.deepEqual(ranges, [[7, "2027-05-08", "2027-05-09"], [14, "2027-05-09", "2027-05-16"], [30, "2027-05-16", "2027-05-20"], [60, "2027-06-15", "2027-06-20"]]);
+  const first = opps.find((o) => o.from === "2027-05-09")!;
   assert.equal(first.avgOccupancyPercent, 20); assert.equal(first.roomNightsToTarget, 7 * 6, "ceil(75% of 10) − 2 = 6 per night");
   assert.equal(first.severity, "high");
   assert.deepEqual(first.availableByType, [{ roomType: "double", minAvailable: 6 }, { roomType: "suite", minAvailable: 2 }]);
@@ -136,11 +142,12 @@ test("opportunities: sold-out nights are never part of a gap (and split it); tin
 });
 
 test("opportunities: reasoned suggestion — market, language, channel, window, cost; paid only within the owner's limit", () => {
-  const ly = Array.from({ length: 6 }, () => stay("2026-05-10", "2026-05-14", "double", { country: "IT" }));
+  // The 60-day horizon starts on day 31 (1 June, review fix M1): last year's June guests are Italian.
+  const ly = Array.from({ length: 6 }, () => stay("2026-06-10", "2026-06-14", "double", { country: "IT" }));
   const s = fixture(ly);
   const noBudget = findOpportunities(s, { ...DEFAULT_SETTINGS, occupancyTargetPercent: 75 });
   const late = noBudget.find((o) => o.horizon === 60)!;
-  assert.equal(late.suggestion.market, "IT", "last year's main market for the gap's month (May)"); assert.equal(late.suggestion.language, "it");
+  assert.equal(late.suggestion.market, "IT", "last year's main market for the gap's month (June)"); assert.equal(late.suggestion.language, "it");
   assert.ok(!late.suggestion.channels.includes("meta_ads"), "no monthly ads limit → no paid suggestion");
   assert.deepEqual(late.suggestion.expectedCost, { minCents: 0, maxCents: 0, paid: false });
   assert.ok(late.suggestion.reasons.some((r) => /όριο δαπάνης/.test(r.el)));

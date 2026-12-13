@@ -84,7 +84,7 @@ const plus = (d: string, n: number) => new Date(ms(d) + n * DAY).toISOString().s
 export function horizonOf(today: string, date: string): Horizon | null {
   const lead = days(today, date);
   if (lead < 0) return null;
-  return HORIZONS.find((h) => lead < h) ?? null;
+  return HORIZONS.find((h) => lead <= h) ?? null; // review fix M1: day 7 is in the 7-day bucket, as documented above
 }
 
 const LANGUAGE_OF: Record<string, string> = { GR: "el", CY: "el", DE: "de", AT: "de", CH: "de", IT: "it", FR: "fr", BE: "fr", LU: "fr", ES: "es", GB: "en", IE: "en", US: "en", NL: "en", SE: "en", DK: "en", NO: "en", PL: "en", RO: "en", BG: "en", IL: "en" };
