@@ -236,7 +236,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                     const okN = res.length - bad.length;
                     const names: Record<string, string> = { volume_control: "ένταση", language: "γλώσσα", settings_lock: "κλείδωμα ρυθμίσεων" };
                     const text = bad.length
-                      ? `⚠ Επιβεβαιώθηκαν ${okN} από ${res.length}. Δεν επιβεβαιώθηκε: ${bad.map((x) => `${names[x.capability] ?? x.capability} (${actionError(String(x.error ?? ""))})`).join(", ")}.`
+                      ? `⚠ Επιβεβαιώθηκαν ${okN} από τις ${res.length} λειτουργίες. Δεν επιβεβαιώθηκε: ${bad.map((x) => `${names[x.capability] ?? x.capability} (${actionError(String(x.error ?? ""))})`).join(", ")}.`
                       : `✓ Επιβεβαιώθηκε: ${okN} από ${res.length} λειτουργίες εντάξει.`;
                     setNote((x) => ({ ...x, [s.room_id]: { tone: bad.length ? "bad" : "ok", text } })); setOpen(null); }
                 }} />

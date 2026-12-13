@@ -154,7 +154,9 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     return { tone: "warn", text: "⚠ Χρειάζεται: επιβεβαίωση του αυτόματου ελέγχου από τον ιδιοκτήτη", action: isOwner ? { kind: "confirm_selfcheck", label: "Επιβεβαίωση αυτόματου ελέγχου" } : null, hint: `Πέτυχαν: ${list(sc.passed)}.${leftText}${others}` };
   }
   if (retry.length) {
-    const why = sc ? `${retry.map((c) => `${label(c)}: ${incompleteWhyOf(d, c) ?? "δεν ελέγχθηκε ακόμη"}`).join(" · ")}. ` : "";
+    // a capability that passed but whose confirmation was refused (the TV changed how it does it) is not «not checked»
+    const whyOf = (c: string) => incompleteWhyOf(d, c) ?? (sc0?.confirmed && sc0.passed.includes(c) ? "πέτυχε, αλλά η επιβεβαίωση δεν έγινε δεκτή" : "δεν ελέγχθηκε ακόμη");
+    const why = sc ? `${retry.map((c) => `${label(c)}: ${whyOf(c)}`).join(" · ")}. ` : "";
     const who = ownerOrAdmin ? "πατήστε" : "ο ιδιοκτήτης πατά";
     return sc
       ? { tone: "warn", text: `⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε (${list(retry)}) — ${who} Ξανά έλεγχος`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `${why}Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα.${others}` }

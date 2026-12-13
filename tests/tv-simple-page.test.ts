@@ -309,3 +309,12 @@ test("re-review 4: a capability proven meanwhile is not listed from the old run;
   const c = roomStatus({ ...base, s: screen(), d: device({ caps: [ok("volume_control"), lock, ok("language"), ok("standby"), ok("wake")], selfCheck: null, autoCover: [{ capability: "settings_lock", why: "APP_TOO_OLD" }] }) });
   assert.equal(c.text, "⚠ Χρειάζεται τεχνικό: κλείδωμα ρυθμίσεων"); assert.match(c.hint ?? "", /νεότερη έκδοση της εφαρμογής/);
 });
+
+
+test("re-review 5: a passed capability whose confirmation was refused says so (not «δεν ελέγχθηκε ακόμη»)", () => {
+  const lang = { name: "language", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["self_adb_locale"] };
+  const sc = { runId: 30, status: "PASSED" as const, caps: ["volume_control", "language"], passed: ["volume_control", "language"], failed: [], reason: null, confirmed: true, stale: false, finishedAt: now, incomplete: [], repeatIncomplete: {}, repeatWhy: {} };
+  const r = roomStatus({ ...base, s: screen(), d: device({ caps: [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")], selfCheck: sc, allow: {}, autoCover: [] }) });
+  assert.equal(r.action?.label, "Ξανά έλεγχος");
+  assert.match(r.hint ?? "", /γλώσσα: πέτυχε, αλλά η επιβεβαίωση δεν έγινε δεκτή/);
+});
