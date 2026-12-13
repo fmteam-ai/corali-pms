@@ -1,8 +1,8 @@
 export type Usage = { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; server_tool_use?: { web_search_requests?: number } };
 export type Price = { input: number; output: number; cacheWrite: number; cacheRead: number };
 export type BudgetState = "no_cap" | "ok" | "warn" | "blocked";
-export type Attempt = { model: string; usage: Usage | null; httpStatus: number | null; status: "ok" | "error" | "unmetered" };
-export type AiRequest = { model: string; maxTokens: number; bytes: number; webSearches?: number };
+export type Attempt = { model: string; usage: Usage | null; httpStatus: number | null; status: "ok" | "error" | "unmetered"; costMicros?: number };
+export type AiRequest = { model: string; maxTokens: number; bytes: number; webSearches?: number; amountMicros?: number };
 export type Reservation = { id: number; amount: number };
 type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type Q = (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;

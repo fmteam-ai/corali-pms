@@ -23,6 +23,8 @@ export const MONEY_FIELDS: ReadonlySet<string> = new Set([
   // raw row / event-detail shapes (snake_case)
   "cost_micros", "daily_budget_cents", "daily_limit_cents", "expected_cost_cents", "lifetime_budget_cents", "reconcile_diff_cents", "room_cents",
   "spend_cents", "total_cents",
+  // automatic subtitles (speech-to-text): estimate / run cost and the gateway reservation / feature cap
+  "costMicros", "costEurCents", "amountMicros", "monthly_cap_cents",
   // ratios and amounts without a unit suffix
   "revenue", "revenueExVat", "roas", "roasGrossOfVat", "spend", "cost", "budget", "price", "adr", "revpar", "profit", "margin", "marginPercent",
   "contribution", "netContribution", "eurPerUsd", "amount", "cents", "micros",
