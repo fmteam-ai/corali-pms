@@ -41,6 +41,9 @@ test("L3. automatic choice: Greek booking → el, anyone else → en; check-out 
   assert.deepEqual(autoLanguageDecision(null, { id: 7 }), { key: "out:7", lang: "el" }, "check-out → back to Ελληνικά");
   assert.equal(autoLanguageDecision({ id: 7, guestLanguage: "en" }, null, new Set(["in:7"])), null, "never twice (a staff change in the stay stays)");
   assert.equal(autoLanguageDecision(null, null), null);
+  // Greek guest by country even when the booking was made in English; foreign country with Greek booking stays Greek
+  for (const [lang, country, want] of [["en", "GR", "el"], ["en", "Ελλάδα", "el"], ["en", "Greece", "el"], ["de", "DE", "en"], ["en", "", "en"], ["el", "DE", "el"], [null, "gr", "el"], ["en", "Grenada", "en"]]) assert.equal(guestTvLanguage(lang, country), want, `${lang}/${country}`);
+  assert.deepEqual(autoLanguageDecision({ id: 9, guestLanguage: "en", guestCountry: "GR" }, null), { key: "in:9", lang: "el" });
 });
 
 // ───────────── the real schema ─────────────

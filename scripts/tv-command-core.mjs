@@ -76,9 +76,14 @@ export const LANGUAGE_VALUES = { el: 1, en: 2 };
 export const LANGUAGE_APP = 30;
 export const HOTEL_TV_LANGUAGE = "el";
 export const languageOfValue = (v) => (Number(v) === 1 ? "el" : Number(v) === 2 ? "en" : null);
-/** The TV language for a guest: Greek for a Greek booking, English for everyone else. */
-export function guestTvLanguage(guestLanguage) {
-  return /^el\b/i.test(String(guestLanguage ?? "").trim()) ? "el" : "en";
+/** A country value that means Greece (ISO code or name, Greek or English). */
+export function isGreekCountry(country) {
+  const c = String(country ?? "").trim().toLowerCase();
+  return c === "gr" || c === "grc" || c === "greece" || c === "ελλάδα" || c === "ελλαδα" || c === "ελλάς" || c === "hellas";
+}
+/** The TV language for a guest: Greek for a Greek guest (booking language Greek OR country Greece), English for everyone else. */
+export function guestTvLanguage(guestLanguage, guestCountry = null) {
+  return /^el\b/i.test(String(guestLanguage ?? "").trim()) || isGreekCountry(guestCountry) ? "el" : "en";
 }
 /**
  * The automatic language for the room's newest stay event (pure). stay: the checked-in booking (or null); lastOut: the
@@ -86,7 +91,7 @@ export function guestTvLanguage(guestLanguage) {
  * hotel's (Greek). Once per event (key), so a staff change during the stay is never undone.
  */
 export function autoLanguageDecision(stay, lastOut, done = new Set()) {
-  const pick = stay ? { key: `in:${stay.id}`, lang: guestTvLanguage(stay.guestLanguage) } : lastOut ? { key: `out:${lastOut.id}`, lang: HOTEL_TV_LANGUAGE } : null;
+  const pick = stay ? { key: `in:${stay.id}`, lang: guestTvLanguage(stay.guestLanguage, stay.guestCountry) } : lastOut ? { key: `out:${lastOut.id}`, lang: HOTEL_TV_LANGUAGE } : null;
   return pick && !done.has(pick.key) ? pick : null;
 }
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS, ...LANGUAGE_COMMANDS];

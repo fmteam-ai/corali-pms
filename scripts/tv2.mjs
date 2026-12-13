@@ -891,10 +891,10 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return null;
-  const stay = (await c.query(`SELECT id,guest_language FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const stay = (await c.query(`SELECT id,guest_language,guest_country FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const out = stay ? null : (await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const done = new Set((await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows.map((r) => String(safeJsonParse(r.detail_json).key ?? "")));
-  const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null } : null, out ? { id: Number(out.id) } : null, done);
+  const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null, guestCountry: stay.guest_country ?? null } : null, out ? { id: Number(out.id) } : null, done);
   return pick ? { ...pick, roomId: Number(s.room_id), value: LANGUAGE_VALUES[pick.lang] } : null;
 }
 /** Record that the automatic language of this stay event was queued (so it is never sent twice, nor undone later). */
