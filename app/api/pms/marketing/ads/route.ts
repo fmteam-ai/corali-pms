@@ -52,7 +52,7 @@ const NEEDS: Record<string, Permission[]> = {
 function fail(e: unknown) {
   if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT", issues: e.issues.map((i) => i.path.join(".")) }, { status: 400 });
   if (e instanceof AdsError) {
-    const status = e.code === "NOT_FOUND" ? 404 : e.code === "FORBIDDEN" ? 403 : /^(CONCURRENT_CHANGE|ALREADY_IN_PROGRESS|CID_TAKEN|BUSY|NOT_EDITABLE|NOT_DRAFT|NOT_APPROVED|NOT_ACTIVATABLE|NOT_PAUSABLE|PAUSE_FIRST|MODE_CHANGED)$/.test(e.code) ? 409 : 422;
+    const status = e.code === "NOT_FOUND" ? 404 : e.code === "FORBIDDEN" ? 403 : /^(DAILY_ABOVE_LIFETIME|DAILY_BUDGET_INVALID)$/.test(e.code) ? 400 : /^(CONCURRENT_CHANGE|ALREADY_IN_PROGRESS|CID_TAKEN|BUSY|NOT_EDITABLE|NOT_DRAFT|NOT_APPROVED|NOT_ACTIVATABLE|NOT_PAUSABLE|PAUSE_FIRST|MODE_CHANGED|OBJECTIVE_LOCKED_ON_META)$/.test(e.code) ? 409 : 422;
     return Response.json({ ok: false, error: e.code, problems: e.problems }, { status });
   }
   const m = e instanceof Error ? e.message : "";
@@ -77,6 +77,8 @@ async function handlePOST(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
+    // The database refuses it too (CHECK): answered here as a clear 400 instead of a generic failure.
+    if ((x.action === "propose" || x.action === "edit") && x.dailyBudgetCents > x.lifetimeBudgetCents) return Response.json({ ok: false, error: "DAILY_ABOVE_LIFETIME", problems: ["DAILY_ABOVE_LIFETIME"] }, { status: 400 });
     const may = (p: Permission) => can(u.role, p, u.permissions);
     const needs = x.action === "kill" ? (x.on ? ["marketing.killswitch", "marketing.spend"] : ["marketing.spend"]) as Permission[] : NEEDS[x.action];
     if (!needs.some(may)) return forbidden(u, needs[0], `marketing.ads.${x.action}`);

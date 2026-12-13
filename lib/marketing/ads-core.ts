@@ -10,7 +10,11 @@
 //    answer (timeout after send) makes the campaign «uncertain» — reconciled by looking the key up on Meta, never by
 //    blindly creating again. Everything is created PAUSED (enforced in meta-ads-client.ts as well).
 //  • Activation: a person holding marketing.spend, after re-checking approval hash, kill switch, app limits, rooms,
-//    asset rights, run window and the ad account. Pausing is always allowed (system or person); re-activation is only
+//    asset rights, run window and the ad account. NEVER on a real ad account in «sandbox» mode: the sandbox flag is
+//    not a Meta feature (the Graph calls reach the real account), so on a real account the app only creates PAUSED
+//    objects, updates them while paused and pauses — ACTIVE is sent only in «live» mode, i.e. after the owner typed
+//    «ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ». Changing the ad account or the token puts the account back in sandbox (confirm again).
+//    The fake client (nothing leaves the server) may «activate» for tests and demos. Pausing is always allowed (system or person); re-activation is only
 //    by a person. Nothing in this module ever raises a budget: the only budget writes are the ones in an approved
 //    proposal, and the guard only pauses or ends.
 //  • Spend limits: (1) app daily + monthly limit (monthly = marketing_settings.maxMonthlyAdsCents, default 0 = no ads;
@@ -21,6 +25,7 @@
 //    link with cid, and PMS bookings carrying that cid (bookings.cid, S3).
 // Alias-free so tests can import it. No parameter properties / enums.
 import { createHash } from "node:crypto";
+import { athensToUtc } from "./calendar-core.ts";
 import type { DayAggregate } from "./pms-adapter-core.ts";
 import type { MarketingSettings } from "./opportunities-core.ts";
 import { ALLOWED_OBJECTIVES, isMetaAdsError, type MetaAdsClient, type Objective, type SafeTargeting } from "./meta-ads-client.ts";
@@ -223,6 +228,8 @@ export async function loadAdsSettings(q: Q, ownerId: string): Promise<AdsSetting
   };
 }
 
+/** The words the owner types to leave sandbox (real spend). */
+export const LIVE_CONFIRMATION = "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ";
 export type AdsSettingsInput = { adAccountId?: string; pageId?: string; sandbox?: boolean; tokenEncrypted?: string | null; tokenExpiresAt?: number | null; dailyLimitCents?: number; nearLimitPercent?: number };
 /** Owner (marketing.spend) only. Turning the sandbox flag off (real account) needs the typed confirmation. */
 export async function saveAdsSettings(q: Q, ownerId: string, actor: Actor, x: AdsSettingsInput & { confirmLive?: string }, now = Date.now()): Promise<AdsSettings> {
@@ -230,7 +237,14 @@ export async function saveAdsSettings(q: Q, ownerId: string, actor: Actor, x: Ad
   const cur = await loadAdsSettings(q, ownerId);
   if (x.adAccountId !== undefined && x.adAccountId !== "" && !/^(act_)?\d{5,30}$/.test(x.adAccountId)) throw new AdsError("INVALID_INPUT", ["adAccountId"]);
   if (x.pageId !== undefined && x.pageId !== "" && !/^\d{5,30}$/.test(x.pageId)) throw new AdsError("INVALID_INPUT", ["pageId"]);
-  if (x.sandbox === false && cur.sandbox && x.confirmLive !== "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ") throw new AdsError("LIVE_CONFIRMATION_REQUIRED");
+  // A new ad account or a new / removed token = a different spending target: it starts in sandbox again and real
+  // spend needs the typed confirmation once more (in the same request, or a later one).
+  const norm = (a: string) => a.replace(/^act_/, "");
+  const accountChanged = x.adAccountId !== undefined && norm(x.adAccountId) !== norm(cur.adAccountId);
+  const tokenChanged = x.tokenEncrypted !== undefined;
+  const reset = accountChanged || tokenChanged;
+  if (x.sandbox === false && (cur.sandbox || reset) && x.confirmLive !== LIVE_CONFIRMATION) throw new AdsError("LIVE_CONFIRMATION_REQUIRED");
+  const sandbox = x.sandbox === false ? false : x.sandbox === true || reset ? true : cur.sandbox;
   const daily = x.dailyLimitCents === undefined ? cur.dailyLimitCents : Math.max(0, Math.min(10_000_000, Math.trunc(x.dailyLimitCents)));
   const nearPct = x.nearLimitPercent === undefined ? cur.nearLimitPercent : Math.max(50, Math.min(100, Math.trunc(x.nearLimitPercent)));
   const keepToken = x.tokenEncrypted === undefined;
@@ -240,7 +254,7 @@ export async function saveAdsSettings(q: Q, ownerId: string, actor: Actor, x: Ad
       token_encrypted=CASE WHEN $11 THEN ads_settings.token_encrypted ELSE EXCLUDED.token_encrypted END,
       token_expires_at=CASE WHEN $11 THEN ads_settings.token_expires_at ELSE EXCLUDED.token_expires_at END,
       daily_limit_cents=EXCLUDED.daily_limit_cents,near_limit_percent=EXCLUDED.near_limit_percent,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at`,
-  [ownerId, x.adAccountId ?? cur.adAccountId, x.pageId ?? cur.pageId, x.sandbox ?? cur.sandbox, keepToken ? null : x.tokenEncrypted, keepToken ? null : (x.tokenExpiresAt ?? null), daily, nearPct, actor.id, now, keepToken]);
+  [ownerId, x.adAccountId ?? cur.adAccountId, x.pageId ?? cur.pageId, sandbox, keepToken ? null : x.tokenEncrypted, keepToken ? null : (x.tokenExpiresAt ?? null), daily, nearPct, actor.id, now, keepToken]);
   return loadAdsSettings(q, ownerId);
 }
 
@@ -294,6 +308,7 @@ export async function createAdDraft(q: Q, ownerId: string, actor: Actor, p: AdPr
   requireStaff(actor, "marketing.draft");
   if (p.trackingRequested) throw new AdsError("TRACKING_DISABLED", ["TRACKING_DISABLED"]);
   const clean = withoutFlag(p);
+  assertBudgetsStorable(clean);
   const taken = await q(`SELECT 1 FROM ad_campaigns WHERE owner_id=$1 AND cid=$2`, [ownerId, clean.cid]);
   if (taken.rows.length) throw new AdsError("CID_TAKEN");
   const content = canonicalAd(clean);
@@ -303,6 +318,12 @@ export async function createAdDraft(q: Q, ownerId: string, actor: Actor, p: AdPr
   const id = Number(r.rows[0].id);
   await event(q, ownerId, id, "drafted", null, "draft", actor, null, now);
   return { id, problems: validateAdProposal(clean, ctx) };
+}
+
+/** Budgets the database accepts (its CHECKs): refused here with a clear code instead of a generic database error. */
+function assertBudgetsStorable(p: AdProposal) {
+  if (Number.isInteger(p.dailyBudgetCents) && Number.isInteger(p.lifetimeBudgetCents) && p.dailyBudgetCents > p.lifetimeBudgetCents) throw new AdsError("DAILY_ABOVE_LIFETIME", ["DAILY_ABOVE_LIFETIME"]);
+  if (!(Number.isInteger(p.dailyBudgetCents) && p.dailyBudgetCents > 0)) throw new AdsError("DAILY_BUDGET_INVALID", ["DAILY_BUDGET_INVALID"]);
 }
 
 const EDITABLE: AdStatus[] = ["draft", "pending_approval", "approved", "rejected", "created", "paused"];
@@ -315,11 +336,14 @@ export async function updateAdDraft(q: Q, ownerId: string, id: number, actor: Ac
   requireStaff(actor, "marketing.draft");
   if (p.trackingRequested) throw new AdsError("TRACKING_DISABLED", ["TRACKING_DISABLED"]);
   const clean = withoutFlag(p);
+  assertBudgetsStorable(clean);
   const cur = await getAdCampaign(q, ownerId, id);
   if (!cur) throw new AdsError("NOT_FOUND");
   if (cur.status === "active") throw new AdsError("PAUSE_FIRST");
   if (!EDITABLE.includes(cur.status)) throw new AdsError("NOT_EDITABLE");
   if (clean.cid !== cur.cid) throw new AdsError("CID_IMMUTABLE");
+  // Meta does not change a campaign's objective: once the campaign exists there, a new objective = a new campaign.
+  if (cur.meta.campaignId !== null && clean.objective !== cur.proposal.objective) throw new AdsError("OBJECTIVE_LOCKED_ON_META", ["OBJECTIVE_LOCKED_ON_META"]);
   const hash = adHash(clean);
   if (hash === cur.contentHash) return { id, changed: false, problems: validateAdProposal(clean, ctx) };
   const onMeta = cur.meta.campaignId !== null;
@@ -424,7 +448,7 @@ export async function createOnMeta(q: Q, client: MetaAdsClient, ownerId: string,
     if (!campaignId) {
       campaignId = (await client.findByKey("campaign", key)) ?? (await client.createCampaign({ name: nm(), objective: p.objective, spendCapCents: cap }));
       await save("meta_campaign_id", campaignId);
-    } else if (c.needsMetaUpdate) await client.updateCampaign(campaignId, { spendCapCents: cap });
+    } else if (c.needsMetaUpdate) await client.updateCampaign(campaignId, { spendCapCents: cap, name: nm() });
     // 2. ad set (daily budget, schedule, safe targeting only)
     current = "adset"; await step(current);
     let adSetId = c.meta.adSetId;
@@ -432,7 +456,10 @@ export async function createOnMeta(q: Q, client: MetaAdsClient, ownerId: string,
     if (!adSetId) {
       adSetId = (await client.findByKey("adset", key)) ?? (await client.createAdSet({ name: nm(":adset"), campaignId, optimizationGoal: optimizationOf(p.objective), ...adSet }));
       await save("meta_adset_id", adSetId);
-    } else if (c.needsMetaUpdate) await client.updateAdSet(adSetId, { dailyBudgetCents: adSet.dailyBudgetCents, endTime: adSet.endTime, targeting: adSet.targeting });
+    } else if (c.needsMetaUpdate) {
+      // The start of a campaign that never ran follows the approved run window; one that already delivered keeps it.
+      await client.updateAdSet(adSetId, { name: nm(":adset"), dailyBudgetCents: adSet.dailyBudgetCents, endTime: adSet.endTime, targeting: adSet.targeting, ...(c.activatedAt === null ? { startTime: adSet.startTime } : {}) });
+    }
     // 3. creative (a new one per approved version; images only from usable assets)
     let creativeId = c.meta.creativeId;
     if (c.meta.creativeVersion !== c.version || !creativeId) {
@@ -520,7 +547,8 @@ export async function spendTotals(q: Q, ownerId: string, today: string) {
  */
 export async function adsSpendSummary(q: Q, ownerId: string, from: string, to: string) {
   const days = await q(`SELECT d.campaign_id,c.name,c.cid,d.day,d.spend_cents,d.impressions,d.clicks FROM ad_spend_daily d JOIN ad_campaigns c ON c.owner_id=d.owner_id AND c.id=d.campaign_id WHERE d.owner_id=$1 AND d.day>=$2 AND d.day<=$3 ORDER BY d.day,d.campaign_id`, [ownerId, from, to]);
-  const bookings = await q(`SELECT b.cid,count(*)::int AS n,COALESCE(sum(b.total_cents),0)::bigint AS cents FROM bookings b WHERE b.owner_id=$1 AND b.cid IN (SELECT cid FROM ad_campaigns WHERE owner_id=$1) AND b.status NOT IN ('cancelled','no_show') AND b.created_at>=$2 AND b.created_at<$3 GROUP BY b.cid`, [ownerId, msOf(from), msOf(to) + DAY]);
+  // Hotel days (Europe/Athens, DST-safe), like the S7 metrics — not UTC days.
+  const bookings = await q(`SELECT b.cid,count(*)::int AS n,COALESCE(sum(b.total_cents),0)::bigint AS cents FROM bookings b WHERE b.owner_id=$1 AND b.cid IN (SELECT cid FROM ad_campaigns WHERE owner_id=$1) AND b.status NOT IN ('cancelled','no_show') AND b.created_at>=$2 AND b.created_at<$3 GROUP BY b.cid`, [ownerId, athensToUtc(from, "00:00"), athensToUtc(addDays(to, 1), "00:00")]);
   const byCid = new Map(bookings.rows.map((r) => [String(r.cid), { bookings: Number(r.n), revenueCents: Number(r.cents) }]));
   const perCampaign = new Map<number, { campaignId: number; name: string; cid: string; spendCents: number; impressions: number; clicks: number; bookings: number; revenueCents: number }>();
   for (const r of days.rows) {
@@ -549,7 +577,7 @@ export type GuardContext = {
   campaignKilled?: (cid: string) => boolean;
 };
 
-export type ActivationProblem = "MODE_CHANGED" | "KILL_SWITCH" | "APPROVAL_INVALID" | "NEEDS_META_UPDATE" | "NOT_ON_META" | "ADS_LIMIT_NOT_SET" | "DAILY_LIMIT_EXCEEDED" | "MONTHLY_LIMIT_NEAR" | "CAMPAIGN_BUDGET_NEAR" | "ROOMS_SOLD_OUT" | "ROOMS_UNKNOWN" | "ASSET_NOT_USABLE" | "RUN_ENDED" | "TOKEN_EXPIRED" | "ACCOUNT_NOT_RESPONDING" | "ACCOUNT_DISABLED";
+export type ActivationProblem = "SANDBOX_NO_ACTIVATION" | "MODE_CHANGED" | "KILL_SWITCH" | "APPROVAL_INVALID" | "NEEDS_META_UPDATE" | "NOT_ON_META" | "ADS_LIMIT_NOT_SET" | "DAILY_LIMIT_EXCEEDED" | "MONTHLY_LIMIT_NEAR" | "CAMPAIGN_BUDGET_NEAR" | "ROOMS_SOLD_OUT" | "ROOMS_UNKNOWN" | "ASSET_NOT_USABLE" | "RUN_ENDED" | "TOKEN_EXPIRED" | "ACCOUNT_NOT_RESPONDING" | "ACCOUNT_DISABLED";
 
 /** Activate (created / paused → active). marketing.spend only, a person, after every check passes right now. */
 export async function activateCampaign(q: Q, client: MetaAdsClient, ownerId: string, id: number, actor: Actor, ctx: GuardContext) {
@@ -558,6 +586,7 @@ export async function activateCampaign(q: Q, client: MetaAdsClient, ownerId: str
   if (!c) throw new AdsError("NOT_FOUND");
   if (c.status !== "created" && c.status !== "paused") throw new AdsError("NOT_ACTIVATABLE");
   const problems: ActivationProblem[] = [];
+  if (client.mode === "sandbox") problems.push("SANDBOX_NO_ACTIVATION");
   if (c.metaMode !== client.mode) problems.push("MODE_CHANGED");
   if (ctx.killSwitch || ctx.campaignKilled?.(c.cid)) problems.push("KILL_SWITCH");
   if (!approvalValid(c)) problems.push("APPROVAL_INVALID");
@@ -731,6 +760,9 @@ export async function runAdsGuard(q: Q, client: MetaAdsClient, ownerId: string, 
   }
   const spend = await spendTotals(q, ownerId, ctx.today);
   const paused: { id: number; reasons: AutoPauseReason[]; ok: boolean }[] = [], ended: number[] = [];
+  // A campaign on a real account the app no longer talks to (token removed / undecryptable / expired → the fake
+  // client, or the mode changed): its spend cannot be read, so it counts as «account not responding».
+  const unreachable = (c: AdCampaign) => c.metaMode !== null && c.metaMode !== "fake" && c.metaMode !== client.mode;
   for (const c of active) {
     if (c.proposal.runUntil < ctx.today) {
       const r = await endCampaign(q, client, ownerId, c.id, SYSTEM_ACTOR, "RUN_ENDED", ctx.now, ctx.alert);
@@ -738,7 +770,7 @@ export async function runAdsGuard(q: Q, client: MetaAdsClient, ownerId: string, 
       continue;
     }
     const reasons = autoPauseReasons({
-      now: ctx.now, killSwitch: ctx.killSwitch || (ctx.campaignKilled?.(c.cid) ?? false), account, limits: ctx.limits, todaySpendCents: spend.todayCents, monthSpendCents: spend.monthCents,
+      now: ctx.now, killSwitch: ctx.killSwitch || (ctx.campaignKilled?.(c.cid) ?? false), account: unreachable(c) ? { ok: false, reason: "ACCOUNT_NOT_RESPONDING" } : account, limits: ctx.limits, todaySpendCents: spend.todayCents, monthSpendCents: spend.monthCents,
       campaign: { spendCents: c.spendCents, activatedAt: c.activatedAt, lastSyncAt: c.lastSyncAt, lifetimeBudgetCents: c.proposal.lifetimeBudgetCents },
       rooms: roomsForStay(ctx.days, c.proposal.stayFrom, c.proposal.stayTo, c.proposal.roomTypes),
       assetUsable: await ctx.assetUsable(c.proposal.creative.assetId),
@@ -764,6 +796,16 @@ export async function syncInsights(q: Q, client: MetaAdsClient, ownerId: string,
   const rows = (await q(`SELECT * FROM ad_campaigns WHERE owner_id=$1 AND meta_campaign_id IS NOT NULL AND (status IN ('created','active','paused') OR (status='ended' AND ended_at>$2))`, [ownerId, x.now - 7 * DAY])).rows.map(rowToCampaign);
   const out: { id: number; ok: boolean; diffCents?: number; code?: string }[] = [];
   for (const c of rows) {
+    // Never read a campaign through another client (e.g. the fake one after the token was removed): that would store
+    // «0 spend, synced now» and the limits would never trip. Left stale (last_sync_at untouched) and alerted.
+    if (c.metaMode !== client.mode) {
+      if (c.metaMode !== "fake") {
+        await q(`UPDATE ad_campaigns SET last_sync_error='ACCOUNT_NOT_RESPONDING',sync_failures=sync_failures+1 WHERE owner_id=$1 AND id=$2`, [ownerId, c.id]);
+        await x.alert?.({ key: `ads:unreachable:${c.id}`, title: `Διαφήμιση «${c.name}»: ο λογαριασμός Meta δεν είναι προσβάσιμος (token / λειτουργία) — η δαπάνη ΔΕΝ ελέγχεται, ελέγξτε στο Ads Manager`, titleEn: `Ad «${c.name}»: the Meta account is not reachable (token / mode) — spend is NOT monitored, check Ads Manager`, severity: "fail", priority: "critical", details: { campaign: c.id, campaignMode: c.metaMode, clientMode: client.mode } });
+      }
+      out.push({ id: c.id, ok: false, code: "ACCOUNT_NOT_RESPONDING" });
+      continue;
+    }
     const since = c.proposal.runFrom > x.today ? x.today : (daysBetween(c.proposal.runFrom, x.today) > 90 ? addDays(x.today, -90) : c.proposal.runFrom);
     try {
       const ins = await client.getInsights(c.meta.campaignId!, since, x.today);

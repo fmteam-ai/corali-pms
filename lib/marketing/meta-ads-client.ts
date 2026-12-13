@@ -6,7 +6,10 @@
 //  • every campaign, ad set and ad is created with status PAUSED (the input has no status field at all);
 //  • no custom / lookalike audiences, no Pixel, no Conversions API: targeting is built only from countries, ages and
 //    languages (legal approval pending — plan §1.6, decision 10); there is no method that could send them;
-//  • special_ad_categories is always sent (empty), the campaign carries a spend_cap.
+//  • special_ad_categories is always sent (empty), the campaign carries a spend_cap;
+//  • «sandbox» is the app's own safety mode, NOT a Meta sandbox: the Graph client then still reaches the real ad
+//    account, so in sandbox mode it refuses to set anything ACTIVE (REJECTED SANDBOX_NO_ACTIVATION). Allowed writes in
+//    sandbox: creating PAUSED objects, updating them while paused, and PAUSED. Real spend needs mode «live».
 // Errors are classified so the caller can follow «one send = one time» (plan §1.4):
 //  • TIMEOUT_AFTER_SEND — a write got no reliable answer (timeout, network, 5xx): Meta MAY have applied it → uncertain;
 //  • TIMEOUT — a read timed out (nothing changed);
@@ -46,7 +49,7 @@ export type AdSetInput = {
 };
 export type CreativeInput = { name: string; pageId: string; link: string; message: string; headline: string; imageHash: string | null; cta: "BOOK_TRAVEL" | "LEARN_MORE" };
 export type AdInput = { name: string; adSetId: string; creativeId: string };
-export type AdSetPatch = { dailyBudgetCents?: number | null; lifetimeBudgetCents?: number | null; endTime?: string; targeting?: SafeTargeting };
+export type AdSetPatch = { name?: string; startTime?: string; dailyBudgetCents?: number | null; lifetimeBudgetCents?: number | null; endTime?: string; targeting?: SafeTargeting };
 
 export type AccountInfo = {
   id: string; currency: string;
@@ -70,7 +73,7 @@ export interface MetaAdsClient {
   createAdSet(x: AdSetInput): Promise<string>;
   createCreative(x: CreativeInput): Promise<string>;
   createAd(x: AdInput): Promise<string>;
-  updateCampaign(id: string, x: { spendCapCents: number }): Promise<void>;
+  updateCampaign(id: string, x: { spendCapCents: number; name?: string }): Promise<void>;
   updateAdSet(id: string, x: AdSetPatch): Promise<void>;
   updateAd(id: string, x: { creativeId: string }): Promise<void>;
   setStatus(kind: "campaign" | "adset" | "ad", id: string, status: MetaStatus): Promise<void>;
@@ -145,8 +148,8 @@ export function createFakeMetaAdsClient(opts: { sandbox?: boolean; accountStatus
     createAdSet: (x) => { const body = adSetBody(x); assertNoTrackingFields(body); return run("createAdSet", () => create("adset", x.name, body, "PAUSED"), body); },
     createCreative: (x) => { const body = creativeBody(x); return run("createCreative", () => create("creative", x.name, body, null), body); },
     createAd: (x) => { const body = { name: x.name, adset_id: x.adSetId, creative: { creative_id: x.creativeId }, status: "PAUSED" }; return run("createAd", () => create("ad", x.name, body, "PAUSED"), body); },
-    updateCampaign: (id, x) => run("updateCampaign", () => { must(id).data.spend_cap = x.spendCapCents; }, { spend_cap: x.spendCapCents }, id),
-    updateAdSet: (id, x) => { const body = adSetPatchBody(x); assertNoTrackingFields(body); return run("updateAdSet", () => { Object.assign(must(id).data, body); }, body, id); },
+    updateCampaign: (id, x) => { const body = campaignPatchBody(x); return run("updateCampaign", () => { const o = must(id); Object.assign(o.data, body); if (x.name) o.name = x.name; }, body, id); },
+    updateAdSet: (id, x) => { const body = adSetPatchBody(x); assertNoTrackingFields(body); return run("updateAdSet", () => { const o = must(id); Object.assign(o.data, body); if (x.name) o.name = x.name; }, body, id); },
     updateAd: (id, x) => run("updateAd", () => { must(id).data.creative = { creative_id: x.creativeId }; }, { creative_id: x.creativeId }, id),
     setStatus: (kind, id, status) => run(`setStatus:${status}`, () => { must(id).status = status; }, { kind, status }, id),
     getInsights: (campaignId, since, until) => run("getInsights", () => {
@@ -175,8 +178,15 @@ function adSetBody(x: AdSetInput): Record<string, unknown> {
   if (x.lifetimeBudgetCents && !x.dailyBudgetCents) b.lifetime_budget = x.lifetimeBudgetCents;
   return b;
 }
+function campaignPatchBody(x: { spendCapCents: number; name?: string }): Record<string, unknown> {
+  const b: Record<string, unknown> = { spend_cap: x.spendCapCents };
+  if (x.name) b.name = x.name;
+  return b;
+}
 function adSetPatchBody(x: AdSetPatch): Record<string, unknown> {
   const b: Record<string, unknown> = {};
+  if (x.name) b.name = x.name;
+  if (x.startTime) b.start_time = x.startTime;
   if (x.dailyBudgetCents) b.daily_budget = x.dailyBudgetCents;
   if (x.lifetimeBudgetCents && !x.dailyBudgetCents) b.lifetime_budget = x.lifetimeBudgetCents;
   if (x.endTime) b.end_time = x.endTime;
@@ -250,10 +260,13 @@ export function graphAdsClient(o: GraphAdsOptions): MetaAdsClient {
     async createAdSet(x) { return idOf(await call("POST", `${act}/adsets`, adSetBody(x))); },
     async createCreative(x) { return idOf(await call("POST", `${act}/adcreatives`, creativeBody(x))); },
     async createAd(x) { return idOf(await call("POST", `${act}/ads`, { name: x.name, adset_id: x.adSetId, creative: { creative_id: x.creativeId }, status: "PAUSED" })); },
-    async updateCampaign(id, x) { await call("POST", id, { spend_cap: x.spendCapCents }); },
+    async updateCampaign(id, x) { await call("POST", id, campaignPatchBody(x)); },
     async updateAdSet(id, x) { await call("POST", id, adSetPatchBody(x)); },
     async updateAd(id, x) { await call("POST", id, { creative: { creative_id: x.creativeId } }); },
-    async setStatus(_kind, id, status) { await call("POST", id, { status }); },
+    async setStatus(_kind, id, status) {
+      if (status !== "PAUSED" && o.sandbox) throw new MetaAdsError("REJECTED", "SANDBOX_NO_ACTIVATION");
+      await call("POST", id, { status });
+    },
     async getInsights(campaignId, since, until) {
       const range = { since, until };
       const daily = await call("GET", `${campaignId}/insights`, { fields: "spend,impressions,clicks", time_range: range, time_increment: 1, limit: 100 });

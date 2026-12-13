@@ -527,3 +527,132 @@ test("graph client: one shared API version, PAUSED + spend_cap on create, error 
   assert.equal(new MetaAdsError("TIMEOUT_AFTER_SEND").uncertain, true); assert.equal(new MetaAdsError("RATE_LIMIT").uncertain, false);
   assert.ok(adHash(proposal()).length === 64);
 });
+
+// ───────────────────────────── review fixes (A1–A5, M2) ─────────────────────────────
+
+test("A1 sandbox: on a real account in sandbox mode nothing is ever set ACTIVE; a new ad account / token goes back to sandbox", async () => {
+  const { q } = await schema();
+  const sb = Object.assign(createFakeMetaAdsClient(), { mode: "sandbox" as const });
+  const id = await onMeta(q, sb as FakeMetaAdsClient);
+  await assert.rejects(activateCampaign(q, sb, O, id, owner, gctx()), (e: AdsError) => e.code === "ACTIVATION_REFUSED" && e.problems.includes("SANDBOX_NO_ACTIVATION"));
+  assert.ok(objectsOf(sb as FakeMetaAdsClient, "campaign").every((o) => o.status === "PAUSED"));
+  assert.ok(!sb.calls.some((c) => c.op === "setStatus:ACTIVE"), "no ACTIVE call reached the account");
+  // Defence in depth in the Graph client itself: ACTIVE is refused before any request in sandbox mode.
+  let calls = 0;
+  const stub = (async () => { calls++; return Response.json({ success: true }); }) as unknown as typeof fetch;
+  const g = graphAdsClient({ accountId: "123456", token: "t", sandbox: true, fetchImpl: stub });
+  await assert.rejects(g.setStatus("campaign", "1", "ACTIVE"), (e: MetaAdsError) => e.code === "REJECTED" && /SANDBOX_NO_ACTIVATION/.test(e.message));
+  assert.equal(calls, 0);
+  await g.setStatus("campaign", "1", "PAUSED");
+  assert.equal(calls, 1, "pausing is always allowed");
+  // Settings: live needs the typed words; changing the account or the token resets to sandbox.
+  await saveAdsSettings(q, O, owner, { adAccountId: "act_11111", tokenEncrypted: "enc1" }, NOW);
+  await assert.rejects(saveAdsSettings(q, O, owner, { sandbox: false }, NOW), (e: AdsError) => e.code === "LIVE_CONFIRMATION_REQUIRED");
+  let s = await saveAdsSettings(q, O, owner, { sandbox: false, confirmLive: "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ" }, NOW);
+  assert.equal(s.sandbox, false);
+  s = await saveAdsSettings(q, O, owner, { dailyLimitCents: 900 }, NOW);
+  assert.equal(s.sandbox, false, "an unrelated change keeps live");
+  s = await saveAdsSettings(q, O, owner, { adAccountId: "act_22222" }, NOW);
+  assert.equal(s.sandbox, true, "a different ad account starts in sandbox");
+  s = await saveAdsSettings(q, O, owner, { sandbox: false, confirmLive: "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ" }, NOW);
+  assert.equal(s.sandbox, false);
+  s = await saveAdsSettings(q, O, owner, { adAccountId: "22222" }, NOW);
+  assert.equal(s.sandbox, false, "the same account written without act_ is not a change");
+  s = await saveAdsSettings(q, O, owner, { tokenEncrypted: "enc2", tokenExpiresAt: null }, NOW);
+  assert.equal(s.sandbox, true, "a new token starts in sandbox");
+  await assert.rejects(saveAdsSettings(q, O, owner, { tokenEncrypted: "enc3", sandbox: false }, NOW), (e: AdsError) => e.code === "LIVE_CONFIRMATION_REQUIRED", "even while sending sandbox=false with a new token");
+  s = await saveAdsSettings(q, O, owner, { sandbox: false, confirmLive: "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ" }, NOW);
+  s = await saveAdsSettings(q, O, owner, { tokenEncrypted: null }, NOW);
+  assert.equal(s.sandbox, true, "removing the token resets too");
+});
+
+test("A2 fallback client: a campaign on a real account is never «synced» through the fake client; stale + critical alert + paused", async () => {
+  const { q } = await schema();
+  const live = Object.assign(createFakeMetaAdsClient(), { mode: "live" as const });
+  const id = await active(q, live as FakeMetaAdsClient);
+  const meta = (await getAdCampaign(q, O, id))!.meta.campaignId!;
+  live.insights.set(meta, [{ day: "2027-06-02", spendCents: 900, impressions: 10, clicks: 1 }]);
+  await syncInsights(q, live, O, { today: "2027-06-02", now: NOW });
+  const before = (await getAdCampaign(q, O, id))!;
+  assert.equal(before.spendCents, 900);
+  // The token became undecryptable / was removed: adsClientFor now hands out the fake client.
+  const fallback = createFakeMetaAdsClient();
+  const a = alerts();
+  const s = await syncInsights(q, fallback, O, { today: "2027-06-02", now: NOW + 60_000, alert: a.fn });
+  assert.deepEqual(s, [{ id, ok: false, code: "ACCOUNT_NOT_RESPONDING" }]);
+  const after = (await getAdCampaign(q, O, id))!;
+  assert.equal(after.lastSyncAt, before.lastSyncAt, "last_sync_at untouched");
+  assert.equal(after.spendCents, 900, "spend not overwritten with 0");
+  assert.ok(after.syncFailures >= 1);
+  assert.equal(fallback.calls.filter((c) => c.op === "getInsights").length, 0);
+  assert.ok(a.list.some((x) => x.key === `ads:unreachable:${id}` && x.priority === "critical"));
+  const g = await runAdsGuard(q, fallback, O, gctx({ now: NOW + 60_000, alert: a.fn }));
+  assert.ok(g.paused.some((p) => p.id === id && p.reasons.includes("ACCOUNT_NOT_RESPONDING")));
+  // The pause cannot be confirmed through another client: visible as active + pause requested + critical alert.
+  const c = (await getAdCampaign(q, O, id))!;
+  assert.equal(c.status, "active"); assert.ok(c.pauseRequestedAt);
+  assert.ok(a.list.some((x) => x.key === `ads:pause-failed:${id}` && x.priority === "critical"));
+});
+
+test("A3 re-approved change of a campaign on Meta: name and start applied; the objective cannot change (new campaign needed)", async () => {
+  const { q } = await schema();
+  const fake = createFakeMetaAdsClient();
+  const id = await onMeta(q, fake);
+  await assert.rejects(updateAdDraft(q, O, id, admin, proposal({ objective: "OUTCOME_AWARENESS" }), vctx(), NOW), (e: AdsError) => e.code === "OBJECTIVE_LOCKED_ON_META");
+  const changed = await updateAdDraft(q, O, id, admin, proposal({ name: "Ιούλιος — νέο όνομα", runFrom: "2027-06-05" }), vctx(), NOW);
+  assert.equal(changed.changed, true);
+  await submitAdForApproval(q, O, id, admin, vctx(), NOW);
+  assert.equal((await approveInCenter(q, id, owner)).outcome, "approved");
+  assert.equal((await createOnMeta(q, fake, O, id, admin, cctx(), NOW)).status, "created");
+  const campaign = objectsOf(fake, "campaign")[0], adset = objectsOf(fake, "adset")[0];
+  assert.match(campaign.name, /^Ιούλιος — νέο όνομα \[/); assert.equal(campaign.data.name, campaign.name);
+  assert.match(adset.name, /^Ιούλιος — νέο όνομα \[.*:adset\]$/);
+  assert.equal(adset.data.start_time, "2027-06-05T06:00:00+0000");
+  assert.equal(objectsOf(fake, "campaign").length, 1, "updated in place, not created again");
+});
+
+test("A4 daily above lifetime: refused with DAILY_ABOVE_LIFETIME before the database (no generic failure)", async () => {
+  const { q } = await schema();
+  const bad = proposal({ dailyBudgetCents: 6_000, lifetimeBudgetCents: 5_000 });
+  await assert.rejects(createAdDraft(q, O, admin, bad, vctx(), NOW), (e: AdsError) => e instanceof AdsError && e.code === "DAILY_ABOVE_LIFETIME");
+  assert.equal((await q(`SELECT count(*)::int n FROM ad_campaigns`, [])).rows[0].n, 0);
+  const { id } = await createAdDraft(q, O, admin, proposal(), vctx(), NOW);
+  await assert.rejects(updateAdDraft(q, O, id, admin, bad, vctx(), NOW), (e: AdsError) => e instanceof AdsError && e.code === "DAILY_ABOVE_LIFETIME");
+  const route = readFileSync("app/api/pms/marketing/ads/route.ts", "utf8");
+  assert.match(route, /DAILY_ABOVE_LIFETIME[^\n]*status: 400/);
+});
+
+test("A5 decision in one transaction: the app wraps decideAdCampaign in withTransaction; a failure rolls both rows back", async () => {
+  const src = readFileSync("lib/marketing/ads.ts", "utf8");
+  assert.match(src, /withTransaction\(\(c\) => decideAdCampaign\(/);
+  const { q, d } = await schema();
+  const { id } = await createAdDraft(q, O, admin, proposal(), vctx(), NOW);
+  const { requestId } = await submitAdForApproval(q, O, id, admin, vctx(), NOW);
+  // The event insert fails after both updates: inside a transaction nothing stays approved.
+  await assert.rejects(d.transaction(async (tx) => {
+    const tq = async (sql: string, p: unknown[]) => {
+      if (/INSERT INTO ad_campaign_events/.test(sql)) throw new Error("BOOM");
+      return { rows: (await tx.query(sql, p)).rows as Record<string, unknown>[] };
+    };
+    await decideAdCampaign(tq, O, requestId, true, "", 1, NOW);
+  }), /BOOM/);
+  assert.equal(await status(q, id), "pending_approval");
+  assert.equal((await q(`SELECT status FROM ad_approval_requests WHERE id=$1`, [requestId])).rows[0].status, "pending");
+  await d.transaction(async (tx) => decideAdCampaign(async (sql, p) => ({ rows: (await tx.query(sql, p)).rows as Record<string, unknown>[] }), O, requestId, true, "", 1, NOW));
+  assert.equal(await status(q, id), "approved");
+});
+
+test("M2 ads summary: bookings counted by hotel day (Europe/Athens), not UTC day", async () => {
+  const { q, d } = await schema();
+  const fake = createFakeMetaAdsClient();
+  const id = await active(q, fake);
+  const meta = (await getAdCampaign(q, O, id))!.meta.campaignId!;
+  fake.insights.set(meta, [{ day: "2027-06-02", spendCents: 700, impressions: 10, clicks: 1 }]);
+  await syncInsights(q, fake, O, { today: "2027-06-02", now: NOW });
+  // 2027-06-02 23:30 UTC = 2027-06-03 02:30 in Athens → outside [06-01, 06-02]; 2027-05-31 22:30 UTC = 06-01 01:30 Athens → inside.
+  for (const [ref, at] of [["CR-L", "2027-06-02T23:30:00Z"], ["CR-E", "2027-05-31T22:30:00Z"]] as const) {
+    await d.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,check_in,check_out,channel,status,total_cents,balance_cents,created_at,cid) VALUES($1,$2,'A','a@example.com','+30 6900000000','2027-07-01','2027-07-04','direct','confirmed',10000,0,$3,'ads-test1')`, [O, ref, Date.parse(at)]);
+  }
+  const sum = await adsSpendSummary(q, O, "2027-06-01", "2027-06-02");
+  assert.deepEqual([sum.campaigns[0].bookings, sum.campaigns[0].revenueCents], [1, 10000]);
+});

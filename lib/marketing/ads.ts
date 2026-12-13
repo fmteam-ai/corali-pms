@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { raiseAlert } from "../../scripts/alert-core.mjs";
 import type { CurrentUser } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { documentKey, env } from "@/lib/env";
 import { can, type Permission } from "@/lib/security/permissions";
 import { decryptField, encryptField } from "@/lib/security/encryption";
@@ -95,7 +95,9 @@ export async function submitAdCampaign(u: CurrentUser, id: number) {
   return submitAdForApproval(q, u.ownerId, id, actorOf(u), await validationContext(u.ownerId, cur.proposal.creative.assetId));
 }
 /** Approval Center executor (source «ad_campaigns»). */
-export const decideAdCampaignFromCenter = (ownerId: string, id: number, approve: boolean, reason: string, actorId: number) => decideAdCampaign(q, ownerId, id, approve, reason, actorId);
+// One transaction: the FOR UPDATE row locks hold until the request and the campaign are both updated (or neither).
+export const decideAdCampaignFromCenter = (ownerId: string, id: number, approve: boolean, reason: string, actorId: number) =>
+  withTransaction((c) => decideAdCampaign((sql, params) => c.query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>, ownerId, id, approve, reason, actorId));
 
 export async function createAdOnMeta(u: CurrentUser, id: number) {
   const cur = await getAdCampaign(q, u.ownerId, id);
