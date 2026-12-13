@@ -12,7 +12,7 @@
 //    3 production). Lowering it to 1 stops auto-send too, but a kill switch stops auto-send whatever the step is.
 //  • Staff replies (a person typed and sent them from the inbox): a channel / 'inbox' switch stops only AUTOMATIC
 //    replies — staff may still answer a guest who wrote; the master switch 'all' stops EVERYTHING, staff sends included
-//    (sendViaOutbox refuses with KILL_SWITCH_ALL). The booking-message auto reply (app notification + e-mail copy) is
+//    (sendViaOutbox and the legacy /api/pms/social «reply» action refuse with KILL_SWITCH_ALL). The booking-message auto reply (app notification + e-mail copy) is
 //    the 'email' channel: 'all', 'inbox' or 'email' stops it.
 //  • Engaging only ever stops; releasing is the owner's (S5 rule). Nothing restarts by itself: paused ads need a person
 //    to re-activate, cancelled posts need a new approval, auto-send resumes only if the activation step still allows it.

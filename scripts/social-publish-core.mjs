@@ -234,14 +234,23 @@ export async function publishPost({ pool, owner, post, send, workerId, now = () 
  * A post going back to its retry state leaves the item as it is ('scheduled').
  */
 export const ITEM_STATUS_OF_POST = Object.freeze({ published: "published", partially_published: "published", failed: "failed", uncertain: "uncertain" });
+// Second review N3: a database built before 'failed' / 'uncertain' joined the content_items status CHECK refuses them
+// (check_violation 23514). The schema stays additive-only, so such a database needs the migration noted in
+// docs/social-manager/C0-MIGRATION-NOTE-EL.md; until then those two statuses are skipped quietly (logged once per process).
+const itemStatusRefused = new Set();
 export async function reportToItem(pool, owner, post, postStatus, now = Date.now()) {
   const itemStatus = ITEM_STATUS_OF_POST[postStatus];
-  if (!post?.content_item_id || !itemStatus) return false;
+  if (!post?.content_item_id || !itemStatus || itemStatusRefused.has(itemStatus)) return false;
   // Never lets the item update undo the post's outcome (already committed): a failure is logged, not thrown.
   try {
     const r = await pool.query(`UPDATE content_items SET status=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('scheduled','approved','uncertain','failed') RETURNING id`, [owner, post.content_item_id, itemStatus, now]);
     return (r.rowCount ?? r.rows?.length ?? 0) > 0;
   } catch (e) {
+    if (e?.code === "23514" && itemStatus !== "published") {
+      itemStatusRefused.add(itemStatus);
+      console.warn(`social publisher: content_items does not accept status '${itemStatus}' yet (older schema) — skipped from now on; see docs/social-manager/C0-MIGRATION-NOTE-EL.md`);
+      return false;
+    }
     console.error("social publisher: item status not updated", post.content_item_id, e?.message ?? e);
     return false;
   }

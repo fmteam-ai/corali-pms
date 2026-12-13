@@ -286,12 +286,36 @@ export async function publicAssetFile(q: Q, ownerId: string, id: number, now = D
  * uses an asset not usable now is taken out of the queue (by image URL and by asset id). Run by the marketing cron
  * (hourly, app/api/pms/marketing/cycle — review fix S1) and whenever the assets page is opened.
  */
-export async function sweepAndBlock(q: Q, ownerId: string, now = Date.now()) {
+export async function sweepAndBlock(q: Q, ownerId: string, now = Date.now(), legacy?: LegacyImageCheck) {
   const sweep = await runExpirySweep(q, ownerId, now);
   // S5: the posts the sweep lists are actually taken out of the queue (and those naming an unusable asset by id).
   const byUrl = await blockSocialPosts(q, ownerId, sweep.blockedSocialPostIds, "ASSET_NOT_USABLE", now);
   const byId = await blockPostsWithUnusableAsset(q, ownerId, now);
-  return { ...sweep, blockedNow: [...new Set([...byUrl, ...byId])] };
+  const byImage = legacy ? await blockLegacyImagePosts(q, ownerId, legacy, now) : [];
+  return { ...sweep, blockedNow: [...new Set([...byUrl, ...byId, ...byImage])] };
+}
+
+export type LegacyImageCheck = { origins: string[]; validToken: (assetId: number, expiresAt: number, token: string) => boolean };
+
+/**
+ * Second review (C4 residual): legacy /pms/social posts approved before the image rule existed may carry an arbitrary
+ * image URL. Every approved / scheduled legacy post (not a Content Studio one) with an image is checked with the same
+ * rule as approval (legacyImageAsset, valid until its scheduled time); one that fails goes back to draft with the
+ * reason (IMAGE_NOT_AN_ASSET / IMAGE_ASSET_NOT_USABLE / IMAGE_URL_EXPIRES / IMAGE_URL_INVALID), so the publisher never
+ * claims it. One that passes gets its asset id recorded. Posts without an image are not touched. Run hourly.
+ */
+export async function blockLegacyImagePosts(q: Q, ownerId: string, opts: LegacyImageCheck, now = Date.now()): Promise<number[]> {
+  const rows = (await q(`SELECT id,image_url,scheduled_at,asset_id FROM social_posts WHERE owner_id=$1 AND content_item_id IS NULL AND status IN ('approved','scheduled')
+    AND image_url IS NOT NULL AND image_url<>'' ORDER BY id`, [ownerId])).rows;
+  const bad = new Map<string, number[]>();
+  for (const r of rows) {
+    const a = await legacyImageAsset(q, ownerId, String(r.image_url), { ...opts, validUntil: Number(r.scheduled_at), now });
+    if (a.ok) { if (r.asset_id === null || r.asset_id === undefined) await q(`UPDATE social_posts SET asset_id=$3 WHERE owner_id=$1 AND id=$2 AND asset_id IS NULL`, [ownerId, Number(r.id), a.assetId]); continue; }
+    bad.set(a.code, [...(bad.get(a.code) ?? []), Number(r.id)]);
+  }
+  const out: number[] = [];
+  for (const [code, ids] of bad) out.push(...await blockSocialPosts(q, ownerId, ids, code, now));
+  return out;
 }
 
 /** The assets page / API state: run the expiry sweep (and block), then list (both at the same `now`). */

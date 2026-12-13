@@ -9,11 +9,13 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { createItems, connectedAccounts, decideItem, refuseVideoFormats, StudioError, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
 import { decide, loadDecidableItems, type Executor } from "../lib/approval-center-core.ts";
-import { legacyImageAsset, sweepAndBlock } from "../lib/marketing/assets.ts";
+import { blockLegacyImagePosts, legacyImageAsset, sweepAndBlock } from "../lib/marketing/assets.ts";
+import { cancelSocialPost } from "../lib/marketing/post-blocks.ts";
+import { staffSendKilled } from "../lib/marketing/kill-switches.ts";
 import { can } from "../lib/security/permissions.ts";
 import { FORMATS, FORMAT_SPECS } from "../lib/marketing/content-core.ts";
 import { ERROR_LABEL, VIDEO_SOON_FORMATS, VIDEO_SOON_TEXT } from "../lib/marketing/studio-labels.ts";
-import { GraphError, assetMediaToken, publishDue, resolveUncertain, validAssetMediaToken } from "../scripts/social-publish-core.mjs";
+import { GraphError, assetMediaToken, publishDue, reportToItem, resolveUncertain, validAssetMediaToken } from "../scripts/social-publish-core.mjs";
 
 const O = "hotel-corali";
 const H = 3_600_000, DAY = 86_400_000;
@@ -175,7 +177,7 @@ test("S1 the hourly marketing cycle runs the asset expiry sweep and takes posts 
   assert.equal((await q(`SELECT status FROM marketing_assets WHERE id=$1`, [a])).rows[0].status, "EXPIRED");
   // Wiring: the signed cycle route runs the sweep (isolated) before the ads cycle; the cron covers owners with assets only.
   const route = readFileSync("app/api/pms/marketing/cycle/route.ts", "utf8");
-  assert.match(route, /sweepAndBlock\(marketingQuery, x\.owner\)[\s\S]*runAdsCycle\(x\.owner\)/);
+  assert.match(route, /sweepAndBlock\(marketingQuery, x\.owner[,)][\s\S]*runAdsCycle\(x\.owner\)/);
   assert.match(readFileSync("scripts/marketing-cycle-core.mjs", "utf8"), /SELECT owner_id FROM marketing_assets/);
 });
 
@@ -195,4 +197,83 @@ test("S2 no video upload yet: video-only formats refused with VIDEO_NOT_SUPPORTE
   assert.match(ui, /videoNotSupportedYet\(f\)\s*\? <label[^>]*><input type="checkbox" checked=\{false\} disabled \/>/);
   assert.match(ui, /VIDEO_SOON_TEXT\[el \? 0 : 1\]/);
   assert.ok(readFileSync("docs/social-manager/VIDEO-NOT-YET-EL.md", "utf8").includes("VIDEO_NOT_SUPPORTED_YET"));
+});
+
+test("N2 legacy cancel: the Content Studio item is cancelled only when its post actually was (not after the publisher claimed it)", async () => {
+  const { d, q, tx } = await db();
+  try {
+    await connectMeta(q);
+    const deps: StudioDeps = { now: NOW };
+    const [a, b] = [await fbItem(q, deps), await fbItem(q, deps)];
+    for (const id of [a, b]) { await submitItem(q, O, id, deps); await decideItem(q, O, id, true, "", 1, deps); }
+    const postOf = async (id: number) => Number((await getItem(q, O, id))!.socialPostId);
+    // The publisher claimed post A a moment before the click: nothing is cancelled, the item stays scheduled.
+    const pa = await postOf(a), pb = await postOf(b);
+    await q(`UPDATE social_posts SET status='processing' WHERE id=$1`, [pa]);
+    assert.equal(await tx((t) => cancelSocialPost(t, O, pa, NOW)), false);
+    assert.equal((await getItem(q, O, a))!.status, "scheduled");
+    assert.equal(await tx((t) => cancelSocialPost(t, O, pb, NOW)), true);
+    assert.equal((await getItem(q, O, b))!.status, "cancelled");
+    const route = readFileSync("app/api/pms/social/route.ts", "utf8");
+    assert.match(route, /const done = await withTransaction\(\(c\) => cancelSocialPost\([\s\S]{0,200}if \(!done\) return Response\.json\(\{ ok: false, error: "ALREADY_PUBLISHING" \}, \{ status: 409 \}\)/);
+    assert.doesNotMatch(route, /UPDATE content_items SET status='cancelled'/, "no unconditional item cancel left in the route");
+  } finally { await d.close(); }
+});
+
+test("K3 legacy reply: the «all» kill switch blocks the /pms/social staff reply on every platform", async () => {
+  const { d, q } = await db();
+  try {
+    assert.equal(await staffSendKilled(q, O), null);
+    await q(`INSERT INTO marketing_kill_switches(owner_id,scope,scope_key,active,reason,engaged_by,engaged_at) VALUES($1,'channel','all',true,'stop',1,$2)`, [O, NOW]);
+    assert.equal(await staffSendKilled(q, O), "KILL_SWITCH_ALL");
+    const route = readFileSync("app/api/pms/social/route.ts", "utf8");
+    const gate = route.indexOf('x.action === "reply" && await staffSendKilled(pgQ, u.ownerId)');
+    assert.ok(gate > 0 && gate < route.indexOf('x.action === "reply" && x.platform === "tiktok"') && gate < route.indexOf('x.action === "reply" && x.platform === "whatsapp"'), "checked before every reply branch");
+    assert.match(readFileSync("lib/marketing/kill-switches.ts", "utf8"), /legacy \/api\/pms\/social «reply» action refuse with KILL_SWITCH_ALL/);
+  } finally { await d.close(); }
+});
+
+test("C4 residual: legacy posts approved earlier with an image that is not a usable asset are blocked by the hourly sweep; no image → untouched", async () => {
+  const { d, q } = await db();
+  try {
+    const good = await asset(q, { origin: "room_photo", ref: "room_photo:40" });
+    await q(`INSERT INTO social_posts(id,owner_id,channels,caption,image_url,scheduled_at,status,approved_by,approved_at,created_by,created_at,updated_at) VALUES
+      (1,$1,'["facebook"]','a','https://evil.example/x.jpg',$2,'approved',2,1,1,1,1),
+      (2,$1,'["facebook"]','b','',$2,'approved',2,1,1,1,1),
+      (3,$1,'["facebook"]','c','https://corali.example/api/public/room-photos/40',$2,'scheduled',2,1,1,1,1),
+      (4,$1,'["facebook"]','d','https://corali.example/api/public/marketing-asset/9?e=1&t=bad',$2,'approved',2,1,1,1,1),
+      (5,$1,'["facebook"]','e','https://evil.example/y.jpg',$2,'published',2,1,1,1,1)`, [O, NOW + DAY]);
+    const opts = { origins: ["https://corali.example"], validToken: () => false };
+    const blocked = await blockLegacyImagePosts(q, O, opts, NOW);
+    assert.deepEqual(blocked.sort(), [1, 4]);
+    const rows = Object.fromEntries((await q(`SELECT id,status,blocked_reason,asset_id FROM social_posts ORDER BY id`)).rows.map((r) => [Number(r.id), [r.status, r.blocked_reason, r.asset_id === null ? null : Number(r.asset_id)]]));
+    assert.deepEqual(rows[1], ["draft", "IMAGE_NOT_AN_ASSET", null], "back to draft with the reason: the publisher can no longer claim it");
+    assert.deepEqual(rows[2], ["approved", null, null], "a post without an image is not touched");
+    assert.deepEqual(rows[3], ["scheduled", null, good], "a usable asset passes and its id is recorded");
+    assert.equal(rows[4][0], "draft"); assert.equal(rows[5][0], "published");
+    // Wired into the hourly sweep of the signed cycle route.
+    assert.match(readFileSync("app/api/pms/marketing/cycle/route.ts", "utf8"), /sweepAndBlock\(marketingQuery, x\.owner, Date\.now\(\), legacyImageCheck\(x\.owner\)\)/);
+  } finally { await d.close(); }
+});
+
+// Last in the file: it teaches the publisher (module state) that this database refuses 'failed'.
+test("N3 older schema without 'failed' / 'uncertain': the publisher skips them quietly (one warning, no error per post)", async () => {
+  const { d, q, pool } = await db();
+  try {
+    await connectMeta(q);
+    const deps: StudioDeps = { now: NOW };
+    const id = await fbItem(q, deps);
+    await submitItem(q, O, id, deps); await decideItem(q, O, id, true, "", 1, deps);
+    await d.exec(`ALTER TABLE content_items DROP CONSTRAINT content_items_status_check; ALTER TABLE content_items ADD CONSTRAINT content_items_status_check CHECK (status IN ('draft','pending_approval','approved','scheduled','rejected','cancelled','published'))`);
+    const warn = console.warn, error = console.error;
+    const seen = { warn: 0, error: 0 };
+    console.warn = () => { seen.warn++; }; console.error = () => { seen.error++; };
+    try {
+      for (let i = 0; i < 3; i++) assert.equal(await reportToItem(pool, O, { content_item_id: id }, "failed", NOW), false);
+    } finally { console.warn = warn; console.error = error; }
+    assert.deepEqual(seen, { warn: 1, error: 0 });
+    assert.equal((await getItem(q, O, id))!.status, "scheduled");
+    assert.equal(await reportToItem(pool, O, { content_item_id: id }, "published", NOW), true, "published is still written");
+    assert.ok(readFileSync("docs/social-manager/C0-MIGRATION-NOTE-EL.md", "utf8").includes("content_items_status_check"));
+  } finally { await d.close(); }
 });

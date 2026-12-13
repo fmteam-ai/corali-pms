@@ -32,3 +32,15 @@ export async function blockPostsWithUnusableAsset(q: Q, ownerId: string, now = D
   }, now)).map((r) => Number(r.id));
   return blockSocialPosts(q, ownerId, bad, "ASSET_NOT_USABLE", now);
 }
+
+/**
+ * Second review N2: cancel a social post only if it is still cancellable at this instant (one conditional UPDATE), and
+ * cancel its Content Studio item only when the post was actually cancelled — never when the publisher claimed it in
+ * the meantime. Run inside the caller's transaction. False = not cancelled (claimed / sent / already final).
+ */
+export async function cancelSocialPost(q: Q, ownerId: string, id: number, now = Date.now()): Promise<boolean> {
+  const r = (await q(`UPDATE social_posts SET status='cancelled',cancelled_at=$1,updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status IN ('draft','pending_approval','approved','scheduled','failed','rejected') RETURNING content_item_id`, [now, ownerId, id])).rows[0];
+  if (!r) return false;
+  if (r.content_item_id !== null && r.content_item_id !== undefined) await q(`UPDATE content_items SET status='cancelled',updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status NOT IN ('published','partially_published','uncertain')`, [now, ownerId, Number(r.content_item_id)]);
+  return true;
+}

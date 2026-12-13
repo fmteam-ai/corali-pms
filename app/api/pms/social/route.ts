@@ -2,9 +2,11 @@ import { z } from "zod";
 import { resolveUncertain, validAssetMediaToken } from "../../../../scripts/social-publish-core.mjs";
 import { audited } from "@/lib/audit";
 import { forbidden, requireApiUser } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { env } from "@/lib/env";
 import { legacyImageAsset } from "@/lib/marketing/assets";
+import { staffSendKilled } from "@/lib/marketing/kill-switches";
+import { cancelSocialPost } from "@/lib/marketing/post-blocks";
 import { providerCredentials } from "@/lib/provider-connections";
 import { DEFAULT_GRAPH_VERSION } from "@/lib/meta-connect-core";
 import { can } from "@/lib/security/permissions";
@@ -55,6 +57,9 @@ async function handlePOST(request: Request) {
       if (!m) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
       const draft = await draftDmReply(u.ownerId, m.body, m.platform);
       await db().query(`UPDATE social_messages SET suggested_reply=$1,stay_request_json=$2 WHERE id=$3`, [draft.reply, draft.request ? JSON.stringify(draft.request) : null, m.id]);
+    } else if (x.action === "reply" && await staffSendKilled(pgQ, u.ownerId)) {
+      // Second review K3: the «all» kill switch stops every send, staff replies included (lib/marketing/kill-switches.ts).
+      return Response.json({ ok: false, error: "KILL_SWITCH_ALL" }, { status: 409 });
     } else if (x.action === "reply" && x.platform === "tiktok") {
       // TikTok replies are approved here and sent by staff from TikTok Business Center / the app.
       if (!can(u.role, "reservations.write", u.permissions)) return forbidden(u, "reservations.write", "social.reply");
@@ -114,8 +119,9 @@ async function handlePOST(request: Request) {
         if (x.action === "approve" && JSON.parse(row.channels).includes("instagram") && !row.image_url) return Response.json({ ok: false, error: "INSTAGRAM_NEEDS_IMAGE" }, { status: 409 });
         if (x.action === "edit") await db().query(`UPDATE social_posts SET channels=$1,caption=$2,image_url=$3,link_url=$4,scheduled_at=$5,status='draft',approved_by=NULL,approved_at=NULL,blocked_reason=NULL,asset_id=$8,updated_at=$6 WHERE id=$7`, [JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, now, x.id, assetId]);
         else if (x.action === "cancel") {
-          await db().query(`UPDATE social_posts SET status='cancelled',cancelled_at=$1,updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status IN ('draft','pending_approval','approved','scheduled','failed','rejected')`, [now, u.ownerId, x.id]);
-          if (row.content_item_id) await db().query(`UPDATE content_items SET status='cancelled',updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status<>'published'`, [now, u.ownerId, row.content_item_id]);
+          // Second review N2: the item is cancelled only together with the post (the publisher may have claimed it).
+          const done = await withTransaction((c) => cancelSocialPost((sql, p) => c.query(sql, p) as Promise<{ rows: Record<string, unknown>[] }>, u.ownerId, x.id, now));
+          if (!done) return Response.json({ ok: false, error: "ALREADY_PUBLISHING" }, { status: 409 });
         }
         else await db().query(`UPDATE social_posts SET status=$1,approved_by=CASE WHEN $1='approved' THEN $2::bigint ELSE NULL END,approved_at=CASE WHEN $1='approved' THEN $3::bigint ELSE NULL END,updated_at=$3 WHERE id=$4`, [next, u.id, now, x.id]);
       }
