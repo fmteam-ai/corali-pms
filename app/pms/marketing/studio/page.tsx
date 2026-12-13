@@ -28,7 +28,7 @@ export default async function ContentStudioPage() {
       </div></div>
       <StudioClient
         el={el}
-        initial={{ ...state, assets: assets.filter((a) => a.usable).map((a) => ({ id: a.id, title: a.title, kind: a.kind, previewUrl: a.previewUrl })) }}
+        initial={{ ...state, assets: assets.filter((a) => a.usable && a.kind !== "audio").map((a) => ({ id: a.id, title: a.title, kind: a.kind, previewUrl: a.previewUrl })) }}
         opportunities={opps}
         mayApprove={can(u.role, "marketing.approve", u.permissions)}
       />

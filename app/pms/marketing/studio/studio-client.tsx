@@ -128,6 +128,7 @@ function ItemCard({ el, it, assets, busy, mayApprove, viewedAt, act }: { el: boo
         {max > 0 && <label style={field}>{el ? "Κείμενο" : "Caption"} <small>{length}/{max}</small><textarea rows={5} value={caption} onChange={(e) => setCaption(e.target.value)} /></label>}
         {max === 0 && <label style={field}>{el ? "Κείμενο πάνω στο Story (σύντομο)" : "Story overlay text (short)"}<input value={caption} onChange={(e) => setCaption(e.target.value)} /></label>}
         <label style={field}>Hashtags<input value={tags} onChange={(e) => setTags(e.target.value)} /></label>
+        {/(reel|story|tiktok|facebook_feed)/.test(it.format) && <small><a href={`/pms/marketing/video?item=${it.id}`}>{el ? "Βίντεο: άνοιγμα στην Επεξεργασία βίντεο" : "Video: open in the video editor"}</a></small>}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 6 }}>
           <label style={field}>{el ? "Μέσο" : "Media"}<select value={assetId} onChange={(e) => setAssetId(e.target.value)}><option value="">—</option>{assets.map((a) => <option key={a.id} value={a.id}>#{a.id} {a.title || a.kind}</option>)}</select></label>
           <label style={field}>{el ? "Ημερομηνία" : "Date"}<input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
