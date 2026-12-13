@@ -22,7 +22,7 @@ export function UsersManager({ lang, initial, currentUserId }: { lang: PmsLang; 
     try {
       const r = await fetch("/api/pms/users", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const j = await r.json();
-      if (!r.ok) { setMsg(j.error ?? t("users.saveFailed")); return false; }
+      if (!r.ok) { setMsg(j.error === "FORBIDDEN_GRANT" && Array.isArray(j.permissions) ? `FORBIDDEN_GRANT: ${j.permissions.join(", ")}` : j.error ?? t("users.saveFailed")); return false; }
       setUsers((v) => (method === "POST" ? [...v, j.user] : v.map((x) => (x.id === j.user.id ? { ...x, ...j.user } : x))));
       setMsg(success);
       return true;

@@ -277,7 +277,7 @@ export function privacyLine(x: { d: SDevice | null; enabled: boolean; verdict: {
 
 /** Refusals of the owner's actions (verification, tests, emergency) in plain words. */
 export const ACTION_ERR: Record<string, string> = {
-  STEP_UP_REQUIRED: "γράψτε τον κωδικό σύνδεσης", STEP_UP_FAILED: "λάθος κωδικός ή κωδικός 2FA", SECOND_FACTOR_REQUIRED: "χρειάζεται και ο κωδικός 2FA",
+  STEP_UP_REQUIRED: "γράψτε τον κωδικό σύνδεσης", STEP_UP_FAILED: "λάθος κωδικός ή κωδικός 2FA", SECOND_FACTOR_REQUIRED: "χρειάζεται και ο κωδικός 2FA", TOTP_REPLAYED: "ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό",
   SECOND_FACTOR_NOT_ENABLED: "ενεργοποιήστε πρώτα τον κωδικό 2FA στο προφίλ σας", STEP_UP_LOCKED: "πολλές λάθος προσπάθειες — ξανά σε 15 λεπτά",
   OWNER_VERIFICATION_REQUIRED: "μόνο ο ιδιοκτήτης", OWNER_ONLY: "μόνο ο ιδιοκτήτης", ROOM_OCCUPIED: "υπάρχει επισκέπτης — γίνεται μόνο σε άδειο δωμάτιο",
   BINDING_CHANGED: "η τηλεόραση άλλαξε δωμάτιο — ανανεώστε τη σελίδα", NOT_ACTIVE: "η τηλεόραση δεν είναι ενεργή", UNSUPPORTED: "δεν υποστηρίζεται σε αυτή την τηλεόραση",

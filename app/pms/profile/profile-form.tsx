@@ -23,7 +23,7 @@ export function ProfileForm({ displayName, email }: { displayName: string; email
     const response = await fetch("/api/pms/profile/2fa", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await response.json();
     if (!response.ok) {
-      setMsg(data.error === "INVALID_CODE" ? "Ο κωδικός επαλήθευσης δεν είναι σωστός." : "Η αλλαγή 2FA απέτυχε.");
+      setMsg(data.error === "INVALID_CODE" ? "Ο κωδικός επαλήθευσης δεν είναι σωστός." : data.error === "TOTP_REPLAYED" ? "Ο κωδικός χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό (έως 30 δευτερόλεπτα)." : "Η αλλαγή 2FA απέτυχε.");
       return null;
     }
     return data;

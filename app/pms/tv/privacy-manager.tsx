@@ -47,7 +47,7 @@ const EL: Record<string, string> = {
   // v207 final validation plan: removal switches + hotel accounts need the owner's password AND 2FA code (never at check-out)
   o2fa: "Επαλήθευση ιδιοκτήτη (κωδικός + 2FA) για αλλαγές στην αφαίρεση λογαριασμών/προφίλ και στους λογαριασμούς ξενοδοχείου", o2faPw: "Κωδικός σύνδεσης", o2faCode: "Κωδικός 2FA",
   e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο ιδιοκτήτης (κεντρικός διαχειριστής) μπορεί να το αλλάξει.", e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης και τον κωδικό 2FA.", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
-  e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
+  e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
   pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",

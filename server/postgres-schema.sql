@@ -4306,3 +4306,9 @@ CREATE INDEX IF NOT EXISTS idx_marketing_transcripts_asset ON marketing_transcri
 -- existing tv_sound_policies; nothing else changes. The range 0–100 and min ≤ default ≤ max are kept by the code
 -- (normalizeSoundPolicy) — no inline CHECK in ADD COLUMN IF NOT EXISTS (PG10 rule).
 ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER;
+
+-- Review finding 7 (TOTP replay): the last 30-second TOTP step accepted per user. A code is accepted only for a strictly
+-- newer step (UPDATE … WHERE totp_last_step IS NULL OR totp_last_step < $step), so the same code cannot be used twice
+-- (login and step-up). One nullable column (no default, no CHECK) on the existing pms_staff_users; reset to NULL
+-- whenever the secret changes. Nothing else changes.
+ALTER TABLE pms_staff_users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
