@@ -99,6 +99,9 @@ export type TranscribeSettingsInput = {
 };
 
 /** Owner saves the settings (the route checks marketing.spend). Enabling needs a key and a cap > 0 (fail closed). */
+/** Provider hosts a stored key may follow without being typed again. */
+export const TRANSCRIBE_ALLOWED_HOSTS = Object.freeze([DEFAULT_HOST]);
+
 export async function saveTranscribeSettings(q: Q, ownerId: string, actorId: number, x: TranscribeSettingsInput, secret: string, now = Date.now()): Promise<TranscribeSettings> {
   const cur = await loadTranscribeSettings(q, ownerId);
   const provider = x.provider === undefined ? cur.provider : providerOf(x.provider);
@@ -113,10 +116,16 @@ export async function saveTranscribeSettings(q: Q, ownerId: string, actorId: num
   const newKey = typeof x.apiKey === "string" && x.apiKey.trim() ? x.apiKey.trim() : null;
   if (newKey && (newKey.length > 400 || /\s/.test(newKey))) throw new TranscribeSettingsError("INVALID_KEY");
   if (newKey && !secret) throw new TranscribeSettingsError("NO_ENCRYPTION_KEY");
-  const keyEncrypted = x.clearKey ? null : newKey ? encryptField(newKey, secret) : undefined;
+  // The stored key belongs to the provider + host it was entered for. Changing either drops it (a saved Bearer key can
+  // never be redirected to another server), and a host outside the allowlist is accepted only together with a key
+  // typed again in the same save.
+  const destinationChanged = host !== cur.endpointHost || provider !== cur.provider;
+  if (host !== cur.endpointHost && !(TRANSCRIBE_ALLOWED_HOSTS as readonly string[]).includes(host) && !newKey) throw new TranscribeSettingsError("KEY_REENTRY_REQUIRED");
+  const keyEncrypted = x.clearKey ? null : newKey ? encryptField(newKey, secret) : destinationChanged ? null : undefined;
   const capCents = x.capCents === undefined ? cur.capCents : Math.trunc(Number(x.capCents));
   if (!Number.isSafeInteger(capCents) || capCents < 0 || capCents > 1_000_000) throw new TranscribeSettingsError("INVALID_CAP");
-  const enabled = x.enabled === undefined ? cur.enabled : x.enabled === true;
+  // A key dropped by a destination change also switches the feature off unless the save asks to keep it on (→ KEY_REQUIRED).
+  const enabled = x.enabled === undefined ? (destinationChanged && !newKey ? false : cur.enabled) : x.enabled === true;
   const keyAfter = keyEncrypted === undefined ? cur.keyConfigured : keyEncrypted !== null;
   if (enabled && !keyAfter) throw new TranscribeSettingsError("KEY_REQUIRED");
   if (enabled && capCents <= 0) throw new TranscribeSettingsError("CAP_REQUIRED");

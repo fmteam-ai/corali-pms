@@ -11,6 +11,7 @@ const ERR: Record<string, [string, string]> = {
   KEY_REQUIRED: ["Για ενεργοποίηση χρειάζεται κλειδί API.", "An API key is needed to switch it on."],
   CAP_REQUIRED: ["Για ενεργοποίηση ορίστε μηνιαίο όριο μεγαλύτερο από 0.", "Set a monthly cap above 0 to switch it on."],
   INVALID_HOST: ["Μη έγκυρη διεύθυνση υπηρεσίας (μόνο όνομα, π.χ. api.openai.com).", "Invalid service host (name only, e.g. api.openai.com)."],
+  KEY_REENTRY_REQUIRED: ["Για άλλη διεύθυνση υπηρεσίας πληκτρολογήστε ξανά το κλειδί API (το αποθηκευμένο δεν στέλνεται αλλού).", "For another service host type the API key again (the stored key is never sent elsewhere)."],
   INVALID_KEY: ["Μη έγκυρο κλειδί.", "Invalid key."],
   INVALID_MODEL: ["Μη υποστηριζόμενο μοντέλο.", "Unsupported model."],
   INVALID_PRICE: ["Μη έγκυρη τιμή ανά λεπτό.", "Invalid price per minute."],
