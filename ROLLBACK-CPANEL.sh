@@ -223,6 +223,10 @@ fix_perms() {  # what scripts/fix-cpanel-permissions.sh does, as the user, witho
   as_app find "$dir" -type d -exec chmod 755 {} +
   as_app find "$dir" -type f -exec chmod 644 {} +
   if [[ -d "$dir/scripts" ]]; then as_app find "$dir/scripts" -type f \( -name '*.sh' -o -name '*.mjs' \) -exec chmod 750 {} +; fi
+  # Video editor: bundled ffmpeg / ffprobe stay executable.
+  local ffdir; for ffdir in "$dir/node_modules/ffmpeg-static" "$dir/node_modules/ffprobe-static/bin"; do
+    if [[ -d "$ffdir" && ! -L "$ffdir" ]]; then as_app find "$ffdir" -type f \( -name ffmpeg -o -name ffprobe \) -exec chmod 755 {} +; fi
+  done
   as_app sh -c 'f="$1/runtime.env"; [ ! -f "$f" ] || [ -L "$f" ] || chmod 600 "$f"; mkdir -p "$1/tmp"; [ ! -L "$1/tmp/restart.txt" ] || rm -f "$1/tmp/restart.txt"; touch "$1/tmp/restart.txt"' _ "$dir"
 }
 restart_both() {
