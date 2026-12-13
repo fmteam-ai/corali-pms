@@ -49,7 +49,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // Social Manager S7 (analytics, A/B registry, proposals, weekly reports) — new tables only.
   "marketing_analytics_settings", "marketing_ab_tests", "marketing_proposals", "marketing_weekly_reports",
   // Social Manager · Video & Reels (media files, render sources, uploads, recipes, render queue) — new tables only.
-  "marketing_media_files", "marketing_asset_sources", "video_upload_sessions", "video_recipes", "video_render_jobs"];
+  "marketing_media_files", "marketing_asset_sources", "video_upload_sessions", "video_recipes", "video_render_jobs",
+  // Social Manager · automatic subtitles (speech-to-text settings + transcript cache) — new tables only.
+  "marketing_transcribe_settings", "marketing_transcripts"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
@@ -256,7 +258,7 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
   const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns|social_messages|social_posts) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|social_messages|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
-  assert.equal(c0Statements.length, 112, "6 + 3 + 2 + 16 + 3 + 8 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 indexes");
+  assert.equal(c0Statements.length, 115, "6 + 3 + 2 + 16 + 3 + 8 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

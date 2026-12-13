@@ -4267,3 +4267,37 @@ CREATE TABLE IF NOT EXISTS video_render_jobs (
  UNIQUE (owner_id, recipe_hash, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_video_render_jobs_status ON video_render_jobs(owner_id,status);
+
+-- Social Manager · automatic subtitles (speech-to-text). New tables only; nothing existing changes. OFF by default:
+-- enabled=false, no key, and the AI gateway feature 'marketing_transcribe' has no cap row (= 0 = disabled). The API key
+-- is stored only encrypted (AES-256-GCM with PMS_DOCUMENT_KEY) and is never returned to the browser.
+CREATE TABLE IF NOT EXISTS marketing_transcribe_settings (
+ owner_id TEXT PRIMARY KEY,
+ enabled BOOLEAN NOT NULL DEFAULT false,
+ provider TEXT NOT NULL DEFAULT 'fake' CHECK (provider IN ('fake','openai')),
+ model TEXT NOT NULL DEFAULT '',
+ endpoint_host TEXT NOT NULL DEFAULT 'api.openai.com',
+ key_encrypted TEXT,
+ price_micros_per_min BIGINT NOT NULL DEFAULT 6000 CHECK (price_micros_per_min BETWEEN 0 AND 1000000),
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);
+-- One transcript per asset version + file + requested language: a re-run returns it and pays nothing.
+CREATE TABLE IF NOT EXISTS marketing_transcripts (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ asset_id BIGINT NOT NULL REFERENCES marketing_assets(id) ON DELETE CASCADE,
+ asset_version BIGINT NOT NULL,
+ media_sha256 TEXT NOT NULL,
+ language_requested TEXT NOT NULL CHECK (language_requested IN ('el','en','auto')),
+ language TEXT NOT NULL DEFAULT '',
+ provider TEXT NOT NULL,
+ model TEXT NOT NULL DEFAULT '',
+ duration_sec NUMERIC(10,3) NOT NULL DEFAULT 0,
+ chunks INTEGER NOT NULL DEFAULT 1,
+ cost_micros BIGINT NOT NULL DEFAULT 0,
+ segments_json TEXT NOT NULL,
+ created_at BIGINT NOT NULL,
+ UNIQUE (owner_id, asset_id, asset_version, media_sha256, language_requested)
+);
+CREATE INDEX IF NOT EXISTS idx_marketing_transcripts_asset ON marketing_transcripts(owner_id,asset_id);

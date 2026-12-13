@@ -178,7 +178,9 @@ export async function aiSpend(q, ownerId, now = Date.now()) {
  * (and records the block) when this attempt's worst case would pass the monthly or the feature cap.
  */
 export async function reserve(tx, ownerId, feature, req, now = Date.now()) {
-  const amount = reserveMicros(req);
+  // A non-Claude paid service (e.g. speech-to-text billed per minute) passes its own worst case in `amountMicros`.
+  const fixed = Math.trunc(Number(req?.amountMicros));
+  const amount = req?.amountMicros !== undefined && Number.isSafeInteger(fixed) && fixed >= 0 ? fixed : reserveMicros(req);
   return tx(async (q) => {
     await q(`SELECT pg_advisory_xact_lock(hashtext('corali_ai_budget:' || $1))`, [ownerId]);
     const [s, cap, fcap] = await Promise.all([
@@ -230,7 +232,9 @@ const q0 = (tx) => (sql, p) => tx((q) => q(sql, p));
  */
 export async function settle(tx, ownerId, feature, reservation, attempt, now = Date.now()) {
   const t = tokensOf(attempt.usage);
-  const cost = attempt.status === "ok" ? costMicros(attempt.model, attempt.usage) : null;
+  // A non-Claude paid service reports its measured cost directly (`costMicros`, integer micro-USD).
+  const given = Math.trunc(Number(attempt.costMicros));
+  const cost = attempt.status !== "ok" ? null : attempt.costMicros !== undefined && Number.isSafeInteger(given) && given >= 0 ? given : costMicros(attempt.model, attempt.usage);
   // Review §5-2: an error ANSWER (4xx/5xx/529 came back) is not billed by Anthropic — it stops counting. Only an attempt
   // whose outcome is unknown (no response: network error, timeout; or a 2xx with no usage, e.g. a stream) keeps its
   // reserved worst case.
