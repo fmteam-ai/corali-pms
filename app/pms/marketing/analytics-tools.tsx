@@ -18,6 +18,29 @@ const STATE: Record<string, [string, string]> = {
   no_clear_winner: ["Χωρίς σαφή νικήτρια", "No clear winner"], winner: ["Νικήτρια παραλλαγή", "Winner"],
 };
 
+// Route contract audit: every code the analytics route answers (errors, check problems, evaluation reasons) has a text.
+const CODE: Record<string, [string, string]> = {
+  INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."], FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You do not have permission for this action."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."], UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."],
+  FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."], NOT_FOUND: ["Δεν βρέθηκε — ανανεώστε τη σελίδα.", "Not found — reload the page."],
+  CONCURRENT_CHANGE: ["Άλλαξε στο μεταξύ — ανανεώστε.", "Changed meanwhile — reload."], NOT_DRAFT: ["Ξεκινά μόνο ένα πρόχειρο test.", "Only a draft test can start."],
+  NOT_RUNNING: ["Το test δεν είναι σε εξέλιξη.", "The test is not running."], DEFINITION_CHANGED: ["Ο ορισμός του test άλλαξε — δεν ξεκινά.", "The test definition changed — it cannot start."],
+  TOO_EARLY: ["Νωρίς: νικήτρια μόνο μετά τη λήξη.", "Too early: a winner only after the end date."], INSUFFICIENT_SAMPLE: ["Ανεπαρκές δείγμα σε κάποια παραλλαγή.", "Insufficient sample in an arm."],
+  INVALID_TEST: ["Το test δεν είναι έγκυρο:", "The test is not valid:"], INVALID_SETTINGS: ["Οι ρυθμίσεις δεν είναι έγκυρες:", "The settings are not valid:"], INVALID_PERIOD: ["Μη έγκυρη περίοδος.", "Invalid period."],
+  NAME_REQUIRED: ["γράψτε όνομα", "enter a name"], KPI_REQUIRED: ["διαλέξτε KPI", "choose a KPI"], BASELINE_REQUIRED: ["γράψτε baseline", "enter a baseline"],
+  MIN_SAMPLE_TOO_LOW: ["πολύ μικρό ελάχιστο δείγμα", "minimum sample too low"], DATES_INVALID: ["μη έγκυρες ημερομηνίες", "invalid dates"], START_IN_PAST: ["η έναρξη είναι στο παρελθόν", "the start is in the past"],
+  DURATION_TOO_SHORT: ["διάρκεια κάτω από 7 ημέρες", "duration under 7 days"], DURATION_TOO_LONG: ["διάρκεια πάνω από 90 ημέρες", "duration over 90 days"], AUDIENCE_REQUIRED: ["γράψτε κοινό", "enter an audience"],
+  ARM_INVALID: ["μη έγκυρη παραλλαγή (cid)", "invalid arm (cid)"], ARMS_NOT_UNIQUE: ["οι παραλλαγές πρέπει να διαφέρουν", "the arms must differ"],
+  WINDOW_1_30: ["παράθυρο απόδοσης 1–30 ημέρες", "attribution window 1–30 days"], VAT_0_30: ["ΦΠΑ 0–30 %", "VAT 0–30 %"], OTA_INVALID: ["μη έγκυρη OTA αναφοράς", "invalid reference OTA"], MIN_SAMPLE_5_1000: ["ελάχιστο δείγμα 5–1000", "minimum sample 5–1000"],
+  BEFORE_START: ["δεν ξεκίνησε ακόμη", "not started yet"], NO_EARLY_WINNER: ["καμία νικήτρια πριν τη λήξη", "no winner before the end date"], KPI_NOT_COMPUTABLE: ["ο KPI δεν υπολογίζεται", "the KPI cannot be computed"],
+  TEST_NOT_COMPUTABLE: ["ο στατιστικός έλεγχος δεν υπολογίζεται", "the statistical test cannot be computed"], DIRECTION_DISAGREES: ["οι κρατήσεις δεν συμφωνούν με τον KPI", "bookings disagree with the KPI"], NOT_SIGNIFICANT: ["όχι στατιστικά σημαντικό", "not statistically significant"],
+};
+const codeText = (c: string, el: boolean) => {
+  const m = /^ARM_(.+)_SAMPLE_(\d+)_LT_(\d+)$/.exec(c);
+  if (m) return el ? `παραλλαγή ${m[1]}: δείγμα ${m[2]} < ${m[3]}` : `arm ${m[1]}: sample ${m[2]} < ${m[3]}`;
+  return CODE[c]?.[el ? 0 : 1] ?? c;
+};
+
 async function post(body: unknown) {
   const r = await fetch("/api/pms/marketing/analytics", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return (await r.json().catch(() => ({ ok: false, error: "FAILED" }))) as { ok: boolean; error?: string; problems?: string[]; [k: string]: unknown };
@@ -31,7 +54,7 @@ export function AnalyticsTools({ el, settings, tests, mayDraft, mayApprove, toda
     setBusy(true); setMsg("");
     try {
       const j = await post(body);
-      setMsg(j.ok ? ok : `${el ? "Δεν έγινε" : "Not done"}: ${j.error ?? ""}${j.problems?.length ? ` — ${j.problems.join(", ")}` : ""}`);
+      setMsg(j.ok ? ok : `${el ? "Δεν έγινε" : "Not done"}: ${codeText(j.error ?? "FAILED", el)}${j.problems?.length ? ` — ${j.problems.map((p) => codeText(p, el)).join(", ")}` : ""}`);
       if (j.ok) router.refresh();
       return j;
     } finally { setBusy(false); }
@@ -65,7 +88,7 @@ export function AnalyticsTools({ el, settings, tests, mayDraft, mayApprove, toda
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
                   {mayDraft && x.status === "draft" && <button type="button" disabled={busy} onClick={() => run({ action: "ab_start", id: x.id }, el ? "Το test ξεκίνησε." : "Test started.")}>{el ? "Έναρξη" : "Start"}</button>}
                   {mayDraft && (x.status === "draft" || x.status === "running") && <button type="button" disabled={busy} onClick={() => run({ action: "ab_stop", id: x.id }, el ? "Το test σταμάτησε (χωρίς νικητή)." : "Test stopped (no winner).")}>{el ? "Διακοπή" : "Stop"}</button>}
-                  {x.status === "running" && <button type="button" disabled={busy} onClick={async () => { const j = await run({ action: "ab_evaluate", id: x.id }, ""); const ev = j.evaluation as { state?: string; reasons?: string[] } | undefined; if (j.ok && ev) setMsg(`${t(STATE, String(ev.state))}${ev.reasons?.length ? ` — ${ev.reasons.join(", ")}` : ""}`); }}>{el ? "Αξιολόγηση" : "Evaluate"}</button>}
+                  {x.status === "running" && <button type="button" disabled={busy} onClick={async () => { const j = await run({ action: "ab_evaluate", id: x.id }, ""); const ev = j.evaluation as { state?: string; reasons?: string[] } | undefined; if (j.ok && ev) setMsg(`${t(STATE, String(ev.state))}${ev.reasons?.length ? ` — ${ev.reasons.map((r) => codeText(r, el)).join(", ")}` : ""}`); }}>{el ? "Αξιολόγηση" : "Evaluate"}</button>}
                   {mayApprove && x.status === "running" && <button type="button" disabled={busy} onClick={() => run({ action: "ab_conclude", id: x.id }, el ? "Το test ολοκληρώθηκε με τον κανόνα." : "Test concluded by the rule.")}>{el ? "Ολοκλήρωση" : "Conclude"}</button>}
                 </div>
               </li>

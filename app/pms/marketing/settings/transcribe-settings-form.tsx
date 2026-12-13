@@ -17,6 +17,12 @@ const ERR: Record<string, [string, string]> = {
   INVALID_PRICE: ["Μη έγκυρη τιμή ανά λεπτό.", "Invalid price per minute."],
   NO_ENCRYPTION_KEY: ["Ο server δεν έχει κλειδί κρυπτογράφησης (PMS_DOCUMENT_KEY): το κλειδί δεν αποθηκεύτηκε.", "The server has no encryption key (PMS_DOCUMENT_KEY): the key was not stored."],
   FORBIDDEN: ["Μόνο ο ιδιοκτήτης αλλάζει αυτή τη ρύθμιση.", "Only the owner changes this setting."],
+  // Route contract audit: the remaining codes of PUT /api/pms/marketing/transcribe/settings.
+  INVALID_CAP: ["Μη έγκυρο μηνιαίο όριο.", "Invalid monthly cap."],
+  INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."],
+  UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."],
+  FAILED: ["Δεν αποθηκεύτηκε· δοκιμάστε ξανά.", "Not saved; try again."],
 };
 
 export function TranscribeSettingsForm({ el, settings, eurPerUsd, priceAsOf }: { el: boolean; settings: Settings; eurPerUsd: number | null; priceAsOf: string }) {

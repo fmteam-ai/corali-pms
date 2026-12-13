@@ -41,6 +41,26 @@ export const ERROR_LABEL: Record<string, [string, string]> = {
   INVALID_URL: ["Μη έγκυρος σύνδεσμος TikTok.", "Invalid TikTok link."], NOT_APPROVED: ["Δεν έχει εγκριθεί.", "Not approved."], KILL_SWITCH: ["Το κανάλι είναι σε παύση.", "The channel is paused."],
   OWNER_ONLY: ["Μόνο ο ιδιοκτήτης.", "Owner only."], FORBIDDEN: ["Δεν έχετε δικαίωμα.", "Not allowed."], NOT_ACTIVE: ["Δεν είναι ενεργό.", "Not active."],
   INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."], FAILED: ["Κάτι πήγε στραβά.", "Something went wrong."],
+  // Route contract audit: every code the Studio / Calendar routes and the Approval Center can answer has a text.
+  NOT_FOUND: ["Δεν βρέθηκε (ίσως διαγράφηκε) — ανανεώστε τη σελίδα.", "Not found (maybe removed) — reload the page."],
+  CONCURRENT_CHANGE: ["Άλλαξε από άλλον στο μεταξύ — ανανεώστε και ελέγξτε ξανά.", "Changed by someone else meanwhile — reload and check again."],
+  NOT_MANUAL: ["Μόνο για χειροκίνητες δημοσιεύσεις (TikTok).", "Only for manual posts (TikTok)."],
+  INVALID_KEY: ["Μη έγκυρο κλειδί αιτήματος — ανανεώστε τη σελίδα.", "Invalid request key — reload the page."],
+  INVALID_SCOPE: ["Μη έγκυρο κανάλι / καμπάνια.", "Invalid channel / campaign."],
+  INVALID_LOCAL_TIME: ["Η ώρα δεν υπάρχει σε ώρα Ελλάδας (αλλαγή ώρας) — διαλέξτε άλλη.", "That time does not exist in Athens time (clock change) — choose another."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."],
+  UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε τη σελίδα.", "The request did not come from the PMS page — reload the page."],
+  CONTENT_CHANGED: ["Το περιεχόμενο άλλαξε από τότε που το είδατε — ανανεώστε και ελέγξτε ξανά.", "The content changed since you saw it — reload and check again."],
+  STALE_VIEW: ["Η σελίδα είναι παλιά (πάνω από 30′) — ανανεώστε.", "The page is old (over 30′) — reload."],
+  NOT_PENDING: ["Έχει ήδη αποφασιστεί.", "Already decided."], ALREADY_HANDLED: ["Έχει ήδη αποφασιστεί.", "Already decided."],
+  IN_PROGRESS: ["Η απόφαση εκτελείται ήδη.", "The decision is already running."], IN_PROGRESS_OR_DECIDED: ["Κάποιος άλλος το αποφασίζει ή το αποφάσισε ήδη.", "Someone else is deciding or has decided it."],
+  EXPIRED: ["Παλιό αίτημα έγκρισης — ελέγξτε το ξανά.", "Old approval request — check it again."], REASON_REQUIRED: ["Γράψτε λόγο απόρριψης.", "Write a reason for rejecting."],
+  UNKNOWN_SOURCE: ["Άγνωστο είδος έγκρισης.", "Unknown approval kind."],
+  PRICE_CHANGED: ["Η τιμή του συνδέσμου άλλαξε — ελέγξτε ξανά τον σύνδεσμο.", "The link's price changed — check the link again."],
+  PRICE_CONTENT_TOO_EARLY: ["Η τιμή ισχύει λιγότερο από την ώρα δημοσίευσης — ελέγξτε ξανά τον σύνδεσμο πιο κοντά στη δημοσίευση.", "The price check expires before the post time — re-check the link closer to posting."],
+  MEDIA_URL_UNAVAILABLE: ["Η φωτογραφία / το βίντεο δεν είναι διαθέσιμο δημόσια — ελέγξτε τα δικαιώματα στο Υλικό.", "The photo / video is not publicly available — check its rights in Assets."],
+  // Calendar kill switch («all» / «ads» / a campaign): the Meta ads could not be paused now; the ads guard pauses them on its next run.
+  ADS_PAUSE_DEFERRED_TO_GUARD: ["Οι διαφημίσεις Meta δεν σταμάτησαν αμέσως· θα σταματήσουν στον επόμενο αυτόματο έλεγχο (λίγα λεπτά). Ελέγξτε τη σελίδα Διαφημίσεις.", "The Meta ads did not stop right away; the next automatic check (a few minutes) stops them. Check the Ads page."],
 };
 
 export const TRUTH_TEXT: Record<string, [string, string]> = {

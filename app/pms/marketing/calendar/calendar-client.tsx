@@ -25,6 +25,14 @@ export function CalendarClient({ el, view, date, days, month, data, mayDraft, ma
   for (const it of data.items) (byDay[athensDay(it.scheduledAt)] ??= []).push(it);
   const pending = data.items.filter((i) => i.status === "pending_approval");
   const err = (c: string) => (ERROR_LABEL[c] ? ERROR_LABEL[c][el ? 0 : 1] : c);
+  // «all» / «ads» / a campaign also pause the Meta ads: say how many, or that the guard will do it (route contract audit).
+  const adsText = (a: unknown) => {
+    const x = a as { paused?: { ok: boolean }[]; error?: string } | undefined;
+    if (!x) return "";
+    if (x.error) return ` — ${err(x.error)}`;
+    const n = (x.paused ?? []).filter((p) => p.ok).length;
+    return n ? (el ? `, ${n} διαφημίσεις σε παύση` : `, ${n} ads paused`) : "";
+  };
 
   async function post(body: object, ok: (d: Record<string, unknown>) => string) {
     setBusy(true); setMsg("");
@@ -62,7 +70,7 @@ export function CalendarClient({ el, view, date, days, month, data, mayDraft, ma
           <button className="button primary" disabled={busy || !pending.length} onClick={() => post({ action: "approve_batch", items: pending.map((i) => ({ id: i.id, hash: i.hash })), viewedAt: data.viewedAt, batchKey: newKey() }, (d) => {
             const res = (d.results as { id: number; outcome: string; code: string }[]) ?? [];
             const ok = res.filter((r) => r.outcome === "approved").length;
-            const bad = res.filter((r) => r.outcome !== "approved").map((r) => `#${r.id}: ${r.code || r.outcome}`);
+            const bad = res.filter((r) => r.outcome !== "approved").map((r) => `#${r.id}: ${r.code ? err(r.code) : r.outcome}`);
             return `${el ? "Εγκρίθηκαν" : "Approved"} ${ok}/${res.length}${bad.length ? ` — ${bad.join(", ")}` : ""}`;
           })}>{el ? "Έγκριση όλων" : "Approve all"}</button>
         </div>
@@ -98,7 +106,7 @@ export function CalendarClient({ el, view, date, days, month, data, mayDraft, ma
           {killScope === "channel" ? <select value={killKey} onChange={(e) => setKillKey(e.target.value)}>{CHANNELS.map(([k, g, e]) => <option key={k} value={k}>{el ? g : e}</option>)}</select>
             : <input value={killKey} placeholder="opp-…" onChange={(e) => setKillKey(e.target.value)} />}
           <input value={reason} placeholder={el ? "Αιτία" : "Reason"} onChange={(e) => setReason(e.target.value)} />
-          <button className="button danger" disabled={busy || !killKey} onClick={() => { if (confirm(el ? "Παύση και ακύρωση ό,τι περιμένει;" : "Pause and cancel what waits?")) void post({ action: "kill", scope: killScope, key: killKey, reason }, (d) => `${el ? "Σε παύση. Ακυρώθηκαν" : "Paused. Cancelled"} ${(d.cancelledPosts as number[]).length} posts, ${(d.cancelledItems as number[]).length} items`); }}>{el ? "Παύση" : "Pause"}</button>
+          <button className="button danger" disabled={busy || !killKey} onClick={() => { if (confirm(el ? "Παύση και ακύρωση ό,τι περιμένει;" : "Pause and cancel what waits?")) void post({ action: "kill", scope: killScope, key: killKey, reason }, (d) => `${el ? "Σε παύση. Ακυρώθηκαν" : "Paused. Cancelled"} ${(d.cancelledPosts as number[]).length} posts, ${(d.cancelledItems as number[]).length} items${adsText(d.ads)}`); }}>{el ? "Παύση" : "Pause"}</button>
         </div>}
       </div>
     </div>

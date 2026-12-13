@@ -35,6 +35,10 @@ export const VIDEO_ERROR_TEXT: Record<string, [string, string]> = {
   TOO_MANY_UPLOADS: ["Υπάρχουν ήδη ανοιχτές μεταφορές· ολοκληρώστε ή περιμένετε να λήξουν.", "Uploads already in progress; finish them or wait for them to expire."],
   STORAGE_FULL: ["Γέμισε ο χώρος βίντεο του ξενοδοχείου· ανακαλέστε παλιά αρχεία ή αυξήστε το όριο.", "The hotel's video storage is full; withdraw old files or raise the limit."],
   UPLOAD_FAILED: ["Η μεταφορά απέτυχε.", "The upload failed."],
+  // submitVideo → submitItem (StudioError) codes, previously shown as the generic FAILED (route contract audit).
+  CHECKS_FAILED: ["Το περιεχόμενο δεν περνά τους ελέγχους (κείμενο, δικαιώματα, κανάλι) — δείτε το Content Studio.", "The content does not pass its checks (text, rights, channel) — see Content Studio."],
+  INVALID_TRANSITION: ["Το περιεχόμενο δεν είναι πια πρόχειρο (ίσως στάλθηκε ήδη για έγκριση) — ανανεώστε τη σελίδα.", "The content is no longer a draft (it may already be awaiting approval) — refresh the page."],
+  CONCURRENT_CHANGE: ["Κάποιος άλλος το άλλαξε στο μεταξύ — ανανεώστε τη σελίδα.", "Someone else changed it meanwhile — refresh the page."],
   FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
   NETWORK: ["Πρόβλημα σύνδεσης· η μεταφορά συνεχίζει όταν επανέλθει.", "Connection problem; the upload resumes when it is back."],
 };

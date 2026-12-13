@@ -27,6 +27,23 @@ const ERR: Record<string, [string, string]> = {
   OWNER_ONLY: ["Μόνο ο ιδιοκτήτης.", "Owner only."], STEP_UP_REQUIRED: ["Χρειάζεται επιβεβαίωση κωδικού (και 2FA).", "Password (and 2FA) verification needed."],
   CONFIRMATION_TEXT_REQUIRED: ["Γράψτε ακριβώς τη φράση έγκρισης.", "Type the approval sentence exactly."], STEP2_TEST_ONLY: ["Το βήμα 2 ενεργοποιείται μόνο στο pms-test.", "Step 2 can only be enabled in pms-test."],
   PII_IN_DRAFT: ["Η απάντηση περιέχει προσωπικά στοιχεία.", "The reply contains personal data."], EVIDENCE_REQUIRED: ["Γράψτε πού/πότε δόθηκε η άδεια.", "Write where/when permission was given."],
+  // Route contract audit: every code the inbox route can answer has a text.
+  SEND_FAILED: ["Η πλατφόρμα δεν δέχτηκε το μήνυμα — δοκιμάστε ξανά ή απαντήστε από την εφαρμογή της.", "The platform did not accept the message — try again or reply from its app."],
+  KILL_SWITCH_ALL: ["Όλες οι αποστολές είναι σε παύση (kill switch «όλα»).", "All sending is paused (kill switch «all»)."],
+  KILL_SWITCH: ["Οι αυτόματες απαντήσεις είναι σε παύση.", "Automatic replies are paused."],
+  NOT_FOUND: ["Δεν βρέθηκε — ανανεώστε τη σελίδα.", "Not found — reload the page."],
+  INVALID_TRANSITION: ["Δεν επιτρέπεται σε αυτή την κατάσταση.", "Not allowed in this state."], ALREADY_DECIDED: ["Έχει ήδη αποφασιστεί.", "Already decided."],
+  ANOTHER_OPEN_LEAD: ["Υπάρχει ήδη ανοιχτή συζήτηση με αυτόν τον πελάτη.", "There is already an open conversation with this guest."],
+  INVALID_TEXT: ["Το κείμενο είναι κενό ή πάνω από 1000 χαρακτήρες.", "The text is empty or over 1000 characters."],
+  NO_INBOUND_MESSAGE: ["Δεν υπάρχει μήνυμα του πελάτη για απάντηση.", "There is no guest message to reply to."],
+  LEAD_CLOSED: ["Η συζήτηση έχει κλείσει.", "The conversation is closed."], LEAD_RACE: ["Άλλαξε στο μεταξύ — ανανεώστε και ξαναδοκιμάστε.", "Changed meanwhile — reload and try again."],
+  UNKNOWN_USER: ["Άγνωστος χρήστης.", "Unknown user."], ACTOR_NOT_PERSON: ["Μόνο άνθρωπος μπορεί να το κάνει.", "Only a person can do this."],
+  NOT_ALLOWED: ["Δεν έχετε δικαίωμα γι' αυτή την αλλαγή βήματος.", "You may not make this step change."], INVALID_STEP: ["Μη έγκυρο βήμα.", "Invalid step."],
+  ENVIRONMENT_UNKNOWN: ["Δεν είναι γνωστό αν αυτό είναι pms-test ή παραγωγή — το βήμα 2 δεν ενεργοποιείται.", "Unknown whether this is pms-test or production — step 2 cannot be enabled."],
+  INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."], FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You do not have permission for this action."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."], SAVE_FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
+  INVALID_FILE: ["Μη αποδεκτό αρχείο (μόνο JPEG / PNG / WebP).", "File not accepted (JPEG / PNG / WebP only)."], FILE_TOO_LARGE: ["Το αρχείο είναι πολύ μεγάλο.", "The file is too large."],
+  ALREADY_REGISTERED: ["Η ίδια φωτογραφία υπάρχει ήδη στο Υλικό.", "The same photo is already in Assets."],
 };
 const APPROVAL = "ΕΓΚΡΙΝΩ ΑΥΤΟΜΑΤΕΣ ΑΠΑΝΤΗΣΕΙΣ ΣΤΗΝ ΠΑΡΑΓΩΓΗ";
 

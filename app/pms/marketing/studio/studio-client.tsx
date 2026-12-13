@@ -38,7 +38,7 @@ export function StudioClient({ el, initial, opportunities, mayApprove }: { el: b
       const r = await fetch("/api/pms/marketing/studio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({ ok: false, error: "FAILED" }));
       if (!d.ok) { setMsg([L(ERROR_LABEL[d.error], d.error), ...((d.problems as string[] | undefined) ?? []).map((p) => L(TRUTH_TEXT[p] ?? PLATFORM_TEXT[p], p))].join(" · ")); return false; }
-      if (d.decision && d.decision.outcome !== "approved" && d.decision.outcome !== "rejected") setMsg(`${el ? "Η απόφαση δεν εκτελέστηκε" : "Decision not executed"}: ${d.decision.code}`);
+      if (d.decision && d.decision.outcome !== "approved" && d.decision.outcome !== "rejected") setMsg(`${el ? "Η απόφαση δεν εκτελέστηκε" : "Decision not executed"}: ${L(ERROR_LABEL[d.decision.code], d.decision.code)}`);
       else setMsg(okText);
       setS({ brand: d.brand ?? s.brand, items: d.items, killSwitches: d.killSwitches, accounts: d.accounts, assets: d.assets, viewedAt: d.viewedAt });
       return true;

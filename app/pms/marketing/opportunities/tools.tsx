@@ -15,6 +15,12 @@ const PROBLEMS: Record<string, [string, string]> = {
   TOO_LONG: ["Πάνω από 60 νύχτες.", "More than 60 nights."],
   STALE_AVAILABILITY: ["Ο έλεγχος είναι παλιός — ελέγξτε ξανά.", "The check is stale — check again."],
   INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."],
+  // Route contract audit: the remaining link problems and the route's error codes.
+  INVALID_PARTY: ["Μη έγκυρος αριθμός ατόμων / δωματίων.", "Invalid number of guests / rooms."], INVALID_ROOM_TYPE: ["Μη έγκυρος τύπος δωματίου.", "Invalid room type."],
+  INVALID_OFFER: ["Μη έγκυρος κωδικός προσφοράς.", "Invalid offer code."], INVALID_LANG: ["Μη υποστηριζόμενη γλώσσα.", "Unsupported language."],
+  INVALID_CID: ["Μη έγκυρο cid (λατινικά, αριθμοί, «-», «_»).", "Invalid cid (Latin letters, digits, «-», «_»)."], INVALID_UTM: ["Συμπληρώστε utm_source / medium / campaign.", "Fill in utm_source / medium / campaign."],
+  FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You do not have permission for this action."], UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."],
+  UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."], FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
 };
 const field: React.CSSProperties = { display: "grid", gap: 4, fontSize: 14 };
 const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8, alignItems: "end" };
@@ -64,6 +70,13 @@ const GUARD: Record<string, [string, string]> = {
   MARGIN_TOO_LOW: ["Περιθώριο κάτω από το ελάχιστο.", "Margin below the minimum."],
   TERMS_MISSING: ["Γράψτε όρους (ελληνικά και αγγλικά).", "Write terms (Greek and English)."],
   CODE_TAKEN: ["Ο κωδικός υπάρχει ήδη.", "The code already exists."],
+  // Route contract audit: the remaining guard problems and the route's error codes.
+  DISCOUNT_INVALID: ["Μη έγκυρη έκπτωση.", "Invalid discount."], EXPIRY_INVALID: ["Μη έγκυρη ημερομηνία λήξης.", "Invalid expiry date."],
+  MAX_USES_INVALID: ["Μέγιστες χρήσεις 1–500.", "Max uses 1–500."], STARTS_AFTER_EXPIRY: ["Η έναρξη είναι μετά τη λήξη.", "The start is after the expiry."],
+  STAY_WINDOW_INVALID: ["Μη έγκυρες ημερομηνίες διαμονής.", "Invalid stay dates."], GUARD_FAILED: ["Η προσφορά δεν περνά τα όρια.", "The offer fails the guard rails."],
+  INVALID_INPUT: ["Ελέγξτε τα πεδία (όροι τουλάχιστον 20 χαρακτήρες).", "Check the fields (terms at least 20 characters)."],
+  FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You do not have permission for this action."], UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."],
+  UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."], FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
 };
 
 export function OfferForm({ el, opportunityIds }: { el: boolean; opportunityIds: string[] }) {

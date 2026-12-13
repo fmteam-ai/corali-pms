@@ -128,6 +128,9 @@ async function handlePOST(request: Request) {
     }
     return Response.json({ ok: true, ...(await socialState(u.ownerId)) });
   } catch (e) {
+    // A request from outside the PMS page is a 403, not a failed save (route contract audit).
+    if (e instanceof Error && /^(UNTRUSTED_ORIGIN|NON_CANONICAL_ORIGIN)$/.test(e.message)) return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 });
+    if (!(e instanceof z.ZodError)) console.error("social", e);
     return Response.json({ ok: false, error: e instanceof z.ZodError ? "INVALID_INPUT" : "SAVE_FAILED" }, { status: 400 });
   }
 }
