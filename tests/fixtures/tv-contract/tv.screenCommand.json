@@ -1,0 +1,20 @@
+{
+ "ok": true,
+ "command": {
+  "id": 7,
+  "room_id": 1,
+  "command": "SCREEN_OFF",
+  "source": "manual",
+  "status": "PENDING",
+  "error": "",
+  "created_at": 1797181830574,
+  "delivered_at": null,
+  "finished_at": null,
+  "value": null,
+  "cap": 60,
+  "result_volume": null,
+  "result_muted": null,
+  "not_before": null,
+  "result_text": ""
+ }
+}

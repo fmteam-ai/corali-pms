@@ -1,0 +1,47 @@
+{
+ "ok": true,
+ "uncovered": [],
+ "jobs": [],
+ "rooms": [
+  {
+   "room_id": 1,
+   "room_code": "113",
+   "enabled": false,
+   "executor": "gateway",
+   "baseline_at": null,
+   "app_version": 30,
+   "remove_profiles": false,
+   "remove_accounts": false,
+   "accounts": []
+  }
+ ],
+ "protectedIds": [],
+ "gateway": null,
+ "bridgeConfigured": false,
+ "identity": {
+  "screens": [
+   {
+    "screenId": 1,
+    "roomId": 1,
+    "roomCode": "113",
+    "installShort": "tv2:yszz",
+    "bindingVersion": 1,
+    "boundAt": 1797181816104,
+    "appVersion": 30,
+    "mismatchAt": null,
+    "mismatchCode": "",
+    "mismatchCount": 0,
+    "baselineAt": null,
+    "baselineBinding": null,
+    "baselineValid": false,
+    "legacy": {
+     "pairedAt": null,
+     "pairedBy": null,
+     "seenAt": null,
+     "pending": []
+    }
+   }
+  ],
+  "installations": []
+ }
+}

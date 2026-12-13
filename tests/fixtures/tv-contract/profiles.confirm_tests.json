@@ -1,0 +1,467 @@
+{
+ "window": {
+  "id": 1,
+  "openedAt": 1797181856629,
+  "expiresAt": 1797183656629,
+  "maxDevices": 5,
+  "registered": 1
+ },
+ "screens": [
+  {
+   "screenId": 1,
+   "room": "113",
+   "hasTv": true,
+   "tvKind": "1.22"
+  }
+ ],
+ "devices": [
+  {
+   "deviceId": "f7rewaqj2sdoxgt3ustp",
+   "status": "ACTIVE",
+   "room": "113",
+   "screenId": 1,
+   "model": "HORIZON 43HQ8590U/D",
+   "firmware": "horizon/fw:11/RP1A/200:user/release-keys",
+   "android": "11",
+   "app": 30,
+   "attestation": "NONE",
+   "keySecurity": "TEE",
+   "ip": "10.0.0.5",
+   "createdAt": 1797181856657,
+   "lastSeenAt": 1797181856738,
+   "profile": "HORIZON 43HQ8590U/D",
+   "caps": [
+    {
+     "name": "volume_control",
+     "critical": false,
+     "state": "SUPPORTED_UNVERIFIED",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "audiomanager"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "settings_lock",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "menulock"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "standby",
+     "critical": true,
+     "state": "SUPPORTED_VERIFIED",
+     "mechanism": "device_admin",
+     "mechanisms": [
+      "device_admin"
+     ],
+     "reported": [
+      "device_admin"
+     ],
+     "reason": "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"
+    },
+    {
+     "name": "wake",
+     "critical": true,
+     "state": "SUPPORTED_VERIFIED",
+     "mechanism": "wakelock",
+     "mechanisms": [
+      "wakelock"
+     ],
+     "reported": [
+      "wakelock"
+     ],
+     "reason": "PASS · ίδιο μοντέλο, firmware, μηχανισμός · εγκεκριμένο"
+    },
+    {
+     "name": "power_control",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "privacy_cleanup",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "app_update",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "factory_menu",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "language",
+     "critical": false,
+     "state": "SUPPORTED_UNVERIFIED",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "self_adb_locale"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    }
+   ],
+   "fingerprint": null,
+   "identifyRequestedAt": null,
+   "identifyAckAt": 1797181856685,
+   "correlation": "VISUAL_MATCH",
+   "correlatedAt": 1797181856689,
+   "maybeReinstallOf": [],
+   "events": [
+    {
+     "kind": "capability.trial",
+     "at": 1797181856773,
+     "who": null,
+     "detail": "{\"capability\":\"wake\",\"mechanism\":\"wakelock\",\"until\":1797182756773,\"firmware\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"screenId\":1,\"binding\":1}"
+    },
+    {
+     "kind": "capability.trial",
+     "at": 1797181856773,
+     "who": null,
+     "detail": "{\"capability\":\"standby\",\"mechanism\":\"device_admin\",\"until\":1797182756773,\"firmware\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"screenId\":1,\"binding\":1}"
+    },
+    {
+     "kind": "device.firmware_changed",
+     "at": 1797181856738,
+     "who": null,
+     "detail": "{\"from\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"to\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"model\":\"HORIZON 43HQ8590U/D\",\"fromModel\":\"HORIZON 43HQ8590U/D\"}"
+    },
+    {
+     "kind": "device.approved",
+     "at": 1797181856691,
+     "who": null,
+     "detail": "{\"screenId\":1,\"room\":\"113\",\"binding\":1,\"replaced\":false}"
+    },
+    {
+     "kind": "device.correlated",
+     "at": 1797181856689,
+     "who": null,
+     "detail": "{\"method\":\"VISUAL_MATCH\"}"
+    },
+    {
+     "kind": "device.identified",
+     "at": 1797181856685,
+     "who": null,
+     "detail": "{}"
+    },
+    {
+     "kind": "device.identify_requested",
+     "at": 1797181856669,
+     "who": null,
+     "detail": "{}"
+    },
+    {
+     "kind": "device.registered",
+     "at": 1797181856657,
+     "who": null,
+     "detail": "{\"model\":\"HORIZON 43HQ8590U/D\",\"firmware\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"attestation\":\"NONE\",\"ip\":\"10.0.0.5\",\"window\":1}"
+    }
+   ],
+   "firmwareChange": {
+    "deviceId": "f7rewaqj2sdoxgt3ustp",
+    "roomCode": "113",
+    "from": "horizon/fw:11/RP1A/100:user/release-keys",
+    "to": "horizon/fw:11/RP1A/200:user/release-keys",
+    "model": "HORIZON 43HQ8590U/D",
+    "at": 1797181856738
+   },
+   "trials": {
+    "standby": 1797182756773,
+    "wake": 1797182756773
+   },
+   "trialCaps": [
+    "volume_control",
+    "settings_lock",
+    "standby",
+    "wake",
+    "factory_menu",
+    "language"
+   ],
+   "cleanupTrial": null,
+   "cleanupResult": null,
+   "selfCheck": null
+  }
+ ],
+ "profiles": [
+  {
+   "id": 3,
+   "label": "HORIZON 43HQ8590U/D",
+   "match": "horizon / 43hq8590u/d",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": [
+    {
+     "id": 6,
+     "capability": "standby",
+     "mechanism": "device_admin",
+     "firmware": "horizon/fw:11/RP1A/200:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856846,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856846,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV (δωμάτιο 113): #1 SCREEN_OFF",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 7,
+     "capability": "wake",
+     "mechanism": "wakelock",
+     "firmware": "horizon/fw:11/RP1A/200:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856846,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856846,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV (δωμάτιο 113): #2 SCREEN_ON",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 5,
+     "capability": "wake",
+     "mechanism": "wakelock",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856733,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856734,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 4,
+     "capability": "standby",
+     "mechanism": "device_admin",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856728,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856730,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 3,
+     "capability": "language",
+     "mechanism": "self_adb_locale",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856719,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856720,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 2,
+     "capability": "settings_lock",
+     "mechanism": "menulock",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856715,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856717,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 1,
+     "capability": "volume_control",
+     "mechanism": "audiomanager",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797181856711,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797181856713,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "label": "HORIZON 4K TV (Expressluck, Android 14)",
+   "match": "expressluck / horizon4ktv",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  },
+  {
+   "id": 2,
+   "label": "Xiaomi MiTV-MZTU0 (Android 14)",
+   "match": "xiaomi / mitv-mztu0",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  },
+  {
+   "id": 1,
+   "label": "Xiaomi TV A Pro 43\"",
+   "match": "xiaomi / tvapro43",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  }
+ ],
+ "capabilities": [
+  {
+   "name": "volume_control",
+   "mechanisms": [
+    "audiomanager"
+   ],
+   "critical": false
+  },
+  {
+   "name": "settings_lock",
+   "mechanisms": [
+    "menulock"
+   ],
+   "critical": true
+  },
+  {
+   "name": "standby",
+   "mechanisms": [
+    "device_admin",
+    "black_screen"
+   ],
+   "critical": true
+  },
+  {
+   "name": "wake",
+   "mechanisms": [
+    "wakelock",
+    "ir"
+   ],
+   "critical": true
+  },
+  {
+   "name": "power_control",
+   "mechanisms": [
+    "ir",
+    "plug"
+   ],
+   "critical": true
+  },
+  {
+   "name": "privacy_cleanup",
+   "mechanisms": [
+    "self_adb",
+    "gateway"
+   ],
+   "critical": true
+  },
+  {
+   "name": "app_update",
+   "mechanisms": [
+    "self_adb_stream",
+    "package_installer"
+   ],
+   "critical": true
+  },
+  {
+   "name": "factory_menu",
+   "mechanisms": [
+    "realtek_factory",
+    "mediatek_factory"
+   ],
+   "critical": true
+  },
+  {
+   "name": "language",
+   "mechanisms": [
+    "self_adb_locale"
+   ],
+   "critical": false
+  }
+ ],
+ "ok": true,
+ "results": [
+  {
+   "capability": "standby",
+   "ok": true,
+   "id": 6,
+   "approved": true,
+   "mode": "owner_verified"
+  },
+  {
+   "capability": "wake",
+   "ok": true,
+   "id": 7,
+   "approved": true,
+   "mode": "owner_verified"
+  }
+ ],
+ "confirmed": 2
+}

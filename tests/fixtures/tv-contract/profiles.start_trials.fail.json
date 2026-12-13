@@ -1,0 +1,11 @@
+{
+ "ok": false,
+ "error": "NOT_REPORTED",
+ "results": [
+  {
+   "capability": "factory_menu",
+   "ok": false,
+   "error": "NOT_REPORTED"
+  }
+ ]
+}
