@@ -1080,10 +1080,19 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .tvTech>summary::before{content:"▸";font-size:16px}.tvTech[open]>summary::before{content:"▾"}
 .tvTechBody{padding:0 14px 14px;display:grid;gap:10px;min-width:0}
 .tvFallback{color:inherit;background:#fff6e0;border-radius:10px;padding:10px 12px;font-size:14px}
+/* owner 13/12/2026: «⚙ Ένταση» — start / minimum / maximum volume */
+.tvsVolLine{flex-basis:100%;font-size:14px;color:#3d5157}
+.tvsVolPanel{gap:12px}
+.tvsVolRow{display:grid;gap:4px}
+.tvsVolCtl{display:flex;align-items:center;gap:8px;min-width:0}
+.tvsVolCtl input[type=range]{flex:1;min-width:0;height:32px}
+.tvsVolValue{min-width:48px;text-align:right;font-weight:800;font-size:17px}
+.tvsVolCheck{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;min-height:44px}
+.tvsVolCheck input{width:22px;height:22px}
 @media (max-width:520px){.tvsCtl{max-width:none;flex:1 1 44%}.tvsCtl .tvsBtn{width:100%}.tvsRoom{font-size:24px}}
 @media (prefers-color-scheme:dark){
   .tvsCard{background:#172429;border-color:#2c3d43}.tvsRoom{color:#e6f0f2}.tvsBtn{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}
   .tvsBtn:hover:not(:disabled){background:#243840}.tvsPanel,.tvsWizard{background:#1a2a2f;border-color:#34484f}.tvsEmergency{background:#2a1c1a}
-  .tvsFeedback{background:#21333a}.tvsNotice,.tvFallback{background:#33290f;color:#f1d48f}.tvsHint,.tvsMuted,.tvsLabel,.tvTech>summary small{color:#9fb2b8}
+  .tvsFeedback{background:#21333a}.tvsNotice,.tvFallback{background:#33290f;color:#f1d48f}.tvsHint,.tvsMuted,.tvsLabel,.tvsVolLine,.tvTech>summary small{color:#9fb2b8}
   .tvsStatus.ok,.tvsFeedback.ok,.tvsPrivacy.ok{color:#6fd39f}.tvsStatus.warn,.tvsPrivacy.warn,.tvsWhy{color:#f0b65a}.tvsStatus.bad,.tvsBad{color:#ff8a76}
 }

@@ -26,7 +26,7 @@ export default async function TvPage() {
     <section>
       <div className="pageTitle"><div><h1>{t("tv.title")}</h1><p>{t("tv.subtitle")}</p></div><Link className="secondaryLink" href="/pms/tv/cards">{t("tv.printCards")}</Link></div>
       {/* owner 13/12/2026: «απλά και λειτουργικά» — one simple card per room for everyone; everything technical below, closed */}
-      {can(u.role, "reservations.read", u.permissions) && <SimpleRoomCards canSound={can(u.role, "reservations.write", u.permissions)} canScreen={can(u.role, "integrations.write", u.permissions)} canLock={u.role === "owner" || u.role === "admin"} canAdmin={can(u.role, "integrations.write", u.permissions)} canReview={can(u.role, "reservations.write", u.permissions)} isOwner={u.role === "owner"} />}
+      {can(u.role, "reservations.read", u.permissions) && <SimpleRoomCards canSound={can(u.role, "reservations.write", u.permissions)} canScreen={can(u.role, "integrations.write", u.permissions)} canLock={u.role === "owner" || u.role === "admin"} canAdmin={can(u.role, "integrations.write", u.permissions)} canReview={can(u.role, "reservations.write", u.permissions)} isOwner={u.role === "owner"} canPolicy={can(u.role, "integrations.write", u.permissions)} />}
       <TechSection title="Για τεχνικό / προχωρημένες ρυθμίσεις" sub="λειτουργίες ανά μοντέλο, firmware, αποδεικτικά, ήχος, εγκατάσταση, καθαρισμός, ιστορικό">
           <div className="notice tvFallback">
             <b>Αν δεν ξεκλειδώνει από το PMS (φυσική εναλλακτική):</b> βγάλτε την τηλεόραση από την πρίζα για 1 λεπτό και ξανασυνδέστε την. Μόλις ανοίξει, συνδεθείτε με

@@ -179,6 +179,15 @@ test("self-check: starts by itself after a DRIFT, lock last, verifies nothing un
   assert.equal((await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).error, "SELFCHECK_RUNNING");
 });
 
+test("owner 13/12/2026: the self-check volume steps stay inside the room's enforced limits [min, max]", async () => {
+  const { db, r, tv } = await drifted();
+  // the TV is at 40 %; limits 35–45 % → «change» can only go 5 % (to 35 or 45), never 30
+  await db.query(`INSERT INTO tv_sound_policies(owner_id,room_id,default_volume,min_volume,max_volume,enforce_max,updated_at) VALUES($1,$2,40,35,45,1,$3)`, [o, r.id, Date.now()]);
+  assert.ok((await tick(db, tv)).started);
+  const vols = (await cmds(db, r.id)).filter((c) => c.source === "selfcheck" && c.command === "SET_VOLUME").map((c) => c.value);
+  assert.deepEqual(vols, [35, 40], "clamped to the minimum, then back");
+});
+
 test("self-check: the verified owner's confirmation makes the passed steps VERIFIED (re-proven from the TV's read-back)", async () => {
   const { db, r, tv } = await drifted();
   await tick(db, tv);

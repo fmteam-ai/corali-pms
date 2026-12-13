@@ -124,7 +124,7 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
   const [vol, setVol] = useState<Record<number, number>>({});
   const [bulkVol, setBulkVol] = useState(30);
   const [edit, setEdit] = useState<Record<number, Policy>>({});
-  const [bulkPolicy, setBulkPolicy] = useState<Policy>({ defaultVolume: 25, maxVolume: 50, enforceMax: true });
+  const [bulkPolicy, setBulkPolicy] = useState<Policy>({ defaultVolume: 25, minVolume: null, maxVolume: 50, enforceMax: true });
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -196,14 +196,17 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
     setData((x) => (x ? { ...x, commands: d.commands, relocks: d.relocks ?? x.relocks } : x));
   }
   async function savePolicy(roomIds: number[], p: Policy) {
-    const d = await post({ action: "policy", roomIds, policy: { defaultVolume: p.defaultVolume, maxVolume: p.maxVolume, enforceMax: p.enforceMax } });
+    // owner 13/12/2026: the room's minimum (set on the simple page) is kept, lowered to the new start / maximum if needed
+    const lo = p.minVolume ?? null, minVolume = lo === null ? null : Math.min(lo, p.defaultVolume ?? lo, p.maxVolume ?? lo);
+    const d = await post({ action: "policy", roomIds, policy: { defaultVolume: p.defaultVolume, minVolume, maxVolume: p.maxVolume, enforceMax: p.enforceMax } });
     if (!d) return;
     setMsg(T.policySaved.replace("{n}", String(d.saved.length)));
     setData((x) => (x ? { ...x, policies: d.policies } : x));
     setEdit((e) => { const n = { ...e }; for (const r of roomIds) delete n[r]; return n; });
   }
 
-  const presetNow = preset ?? data?.preset ?? { defaultVolume: 8, maxVolume: 30, enforceMax: true };
+  const presetBase: Partial<SoundPolicy> & Omit<SoundPolicy, "minVolume"> = preset ?? data?.preset ?? { defaultVolume: 8, maxVolume: 30, enforceMax: true };
+  const presetNow: SoundPolicy = { ...presetBase, minVolume: presetBase.minVolume ?? null };
   async function runReset(action: "hotel_default" | "no_max_enforcement" | "restore_sound" | "hotel_mode") {
     if (!data) return;
     const ids = [...sel];
@@ -220,7 +223,8 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
     void load();
   }
   async function savePreset() {
-    const d = await post({ action: "preset", preset: presetNow });
+    const lo = presetNow.minVolume, d0 = presetNow.defaultVolume ?? 0, hi = presetNow.maxVolume ?? 100;
+    const d = await post({ action: "preset", preset: { ...presetNow, minVolume: lo === null ? null : Math.min(lo, d0, hi) } });
     if (d) { setPreset(d.preset); setMsg(T.policySaved.replace("{n}", "—")); }
   }
 

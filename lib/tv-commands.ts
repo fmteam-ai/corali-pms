@@ -7,7 +7,7 @@ import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
 import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
-import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, normalizeSoundPolicy, parseCapabilities, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
+import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 
 export type CommandRow = { id: number; room_id: number; command: string; source: string; status: string; error: string; created_at: number; delivered_at: number | null; finished_at: number | null; value: number | null; cap: number | null; result_volume: number | null; result_muted: number | null; not_before: number | null; result_text: string };
@@ -29,8 +29,16 @@ async function expire(ownerId: string, roomId: number | null, now: number) {
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */
 export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
   const now = Date.now();
-  const room = (await db().query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
+  const room = (await db().query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   if (!room) return null;
+  const policy = (await soundPolicies(ownerId))[roomId];
+  // owner 13/12/2026: a volume command stays inside the room's enforced limits [min, max] (SET_VOLUME clamped, a
+  // VOLUME_DOWN at the minimum / VOLUME_UP at the maximum is not queued — callers that show a reason check first).
+  if ((VOLUME_COMMANDS as string[]).includes(command)) {
+    const lim = limitVolumeCommand(policy, command, value, room.volume_percent === null || room.volume_percent === undefined ? null : Number(room.volume_percent));
+    if (lim.skip) return null;
+    command = lim.command; value = lim.value ?? null;
+  }
   // Only one command waits per room: a newer one replaces it (a quick double press never runs twice). A reset queues
   // its steps together (supersede only before the first), delivered oldest first, one per check.
   // v206: a scheduled re-lock after a maintenance unlock is never replaced by other commands of the room.
@@ -39,7 +47,6 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
   // 13/12: nor the steps of an automatic self-check (each runs once, in order, and ends with the lock)
   if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency'`, [ownerId, roomId, now]);
-  const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(
     `INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_by,created_at,expires_at,value,cap,not_before) VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7,$8,$9,$10) RETURNING *`,
@@ -159,8 +166,9 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
 
 /** Sound policies of all rooms (desired state set in PMS → Corali TV → Ήχος). */
 export async function soundPolicies(ownerId: string): Promise<Record<number, SoundPolicy & { rev: number }>> {
-  const rows = (await db().query(`SELECT room_id,default_volume,max_volume,enforce_max,updated_at FROM tv_sound_policies WHERE owner_id=$1`, [ownerId])).rows;
-  return Object.fromEntries(rows.map((r) => [Number(r.room_id), { ...normalizeSoundPolicy({ defaultVolume: r.default_volume, maxVolume: r.max_volume, enforceMax: Number(r.enforce_max) === 1 }), rev: Number(r.updated_at) }]));
+  const rows = (await db().query(`SELECT room_id,default_volume,min_volume,max_volume,enforce_max,updated_at FROM tv_sound_policies WHERE owner_id=$1`, [ownerId])).rows;
+  // minVolume is in the policy JSON the TV gets: the app ≤ 1.29 ignores it (the PMS keeps its own commands above it); 1.30 can enforce it
+  return Object.fromEntries(rows.map((r) => [Number(r.room_id), { ...(soundPolicyFromRow(r) as SoundPolicy), rev: Number(r.updated_at) }]));
 }
 
 /** Save one policy for several rooms (bulk); returns the rooms saved. The TVs pick it up on their next check. */
@@ -170,10 +178,10 @@ export async function saveSoundPolicy(ownerId: string, roomIds: number[], raw: u
   const saved: number[] = [];
   for (const roomId of roomIds) {
     const r = await db().query(
-      `INSERT INTO tv_sound_policies(owner_id,room_id,default_volume,max_volume,enforce_max,updated_by,updated_at)
-         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2)
-       ON CONFLICT(owner_id,room_id) DO UPDATE SET default_volume=$3,max_volume=$4,enforce_max=$5,updated_by=$6,updated_at=$7`,
-      [ownerId, roomId, p.defaultVolume, p.maxVolume, p.enforceMax ? 1 : 0, userId, now],
+      `INSERT INTO tv_sound_policies(owner_id,room_id,default_volume,max_volume,enforce_max,updated_by,updated_at,min_volume)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS (SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2)
+       ON CONFLICT(owner_id,room_id) DO UPDATE SET default_volume=$3,max_volume=$4,enforce_max=$5,updated_by=$6,updated_at=$7,min_volume=$8`,
+      [ownerId, roomId, p.defaultVolume, p.maxVolume, p.enforceMax ? 1 : 0, userId, now, p.minVolume],
     );
     if (r.rowCount) saved.push(roomId);
   }

@@ -55,17 +55,19 @@ test("sound commands: EXECUTED only with a matching volume / mute read back", as
   assert.equal(volumeStatus({ command: "UNMUTE" }, { muted: true }), "FAILED");
   assert.equal(reportStatus({ status: "DELIVERED", command: "MUTE" }, { status: "EXECUTED", muted: true }), "EXECUTED");
   assert.equal(reportStatus({ status: "DELIVERED", command: "MUTE" }, { status: "FAILED", muted: false }), "FAILED");
-  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: 70, maxVolume: 50, enforceMax: true }), { defaultVolume: 50, maxVolume: 50, enforceMax: true });
-  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: "", maxVolume: null, enforceMax: true }), { defaultVolume: null, maxVolume: null, enforceMax: false });
-  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: 250 }), { defaultVolume: 100, maxVolume: null, enforceMax: false });
+  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: 70, maxVolume: 50, enforceMax: true }), { defaultVolume: 50, minVolume: null, maxVolume: 50, enforceMax: true });
+  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: "", maxVolume: null, enforceMax: true }), { defaultVolume: null, minVolume: null, maxVolume: null, enforceMax: false });
+  assert.deepEqual(normalizeSoundPolicy({ defaultVolume: 250 }), { defaultVolume: 100, minVolume: null, maxVolume: null, enforceMax: false });
 });
 
 test("v160 resets: software policies only, never success without the TV's report", async () => {
   const { resetPlan, resetRoomStatus, normalizeSoundPreset } = await import("../scripts/tv-command-core.mjs");
-  assert.deepEqual(normalizeSoundPreset(null), { defaultVolume: 8, maxVolume: 30, enforceMax: true });
+  assert.deepEqual(normalizeSoundPreset(null), { defaultVolume: 8, minVolume: null, maxVolume: 30, enforceMax: true });
+  assert.deepEqual(normalizeSoundPreset({ defaultVolume: 10, minVolume: 25, maxVolume: 30, enforceMax: true }), { defaultVolume: 25, minVolume: 25, maxVolume: 30, enforceMax: true });
   const cur = { defaultVolume: 20, maxVolume: 50, enforceMax: true };
-  assert.deepEqual(resetPlan("hotel_default", cur, null), { policy: { defaultVolume: 8, maxVolume: 30, enforceMax: true }, commands: [{ command: "UNMUTE", value: null }] });
-  assert.deepEqual(resetPlan("no_max_enforcement", cur, null), { policy: { defaultVolume: 20, maxVolume: 50, enforceMax: false }, commands: [] });
+  assert.deepEqual(resetPlan("hotel_default", cur, null), { policy: { defaultVolume: 8, minVolume: null, maxVolume: 30, enforceMax: true }, commands: [{ command: "UNMUTE", value: null }] });
+  assert.deepEqual(resetPlan("no_max_enforcement", cur, null), { policy: { defaultVolume: 20, minVolume: null, maxVolume: 50, enforceMax: false }, commands: [] });
+  assert.deepEqual(resetPlan("no_max_enforcement", { ...cur, minVolume: 5 }, null).policy, { defaultVolume: 20, minVolume: 5, maxVolume: 50, enforceMax: false }, "the minimum is kept");
   assert.deepEqual(resetPlan("hotel_mode", cur, null).commands, [{ command: "UNMUTE", value: null }, { command: "SET_VOLUME", value: 8 }]);
   assert.deepEqual(resetPlan("restore_sound", cur, null), { policy: null, commands: [{ command: "UNMUTE", value: null }, { command: "SET_VOLUME", value: 20 }] });
   assert.deepEqual(resetPlan("restore_sound", null, { defaultVolume: 12, maxVolume: 40, enforceMax: true }).commands[1], { command: "SET_VOLUME", value: 12 });

@@ -13,7 +13,7 @@ import {
   normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES, COMPONENT_REPORT_MIN_VERSION,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
-import { APP_UPDATE_ACK_MS, autoLanguageDecision, LANGUAGE_VALUES, menuLockState, RELOCK_TTL_MS } from "./tv-command-core.mjs";
+import { APP_UPDATE_ACK_MS, autoLanguageDecision, LANGUAGE_VALUES, menuLockState, RELOCK_TTL_MS, selfCheckVolumes, soundPolicyFromRow } from "./tv-command-core.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 export const TV2_PREFIX = "tv2:";
@@ -1096,14 +1096,18 @@ export async function startSelfCheck(c, { owner, deviceId, by = SELFCHECK_ACTOR,
   let caps = await selfCheckCaps(c, owner, d, eff);
   if (!manual && !caps.some((x) => x.drift)) return fail("NOT_NEEDED");
   const v0 = s.volume_percent === null || s.volume_percent === undefined ? null : Number(s.volume_percent);
-  if (v0 === null) caps = caps.filter((x) => x.capability !== "volume_control");   // «back» needs the volume it had
+  // owner 13/12/2026: both volume steps stay inside the room's enforced limits [min, max] (row read whole: works
+  // before and after the min_volume column exists); limits that leave no change → the volume is not checked
+  const policy = soundPolicyFromRow((await c.query(`SELECT to_jsonb(p) AS j FROM tv_sound_policies p WHERE owner_id=$1 AND room_id=$2`, [owner, s.room_id])).rows[0]?.j);
+  const volSteps = v0 === null ? null : selfCheckVolumes(v0, policy);
+  if (volSteps === null) caps = caps.filter((x) => x.capability !== "volume_control");   // «back» needs the volume it had
   if (!caps.length) return fail("NOTHING_TO_CHECK");
   // a manual run that unlocks the TV (settings_lock) needs a fresh password + 2FA of the person starting it
   if (manual && caps.some((x) => x.capability === "settings_lock") && stepUpVerified !== true) return fail("STEP_UP_REQUIRED", { needsStepUp: true });
   // order: volume, language, then the lock pair LAST — the TV always ends LOCKED
   const plan = [];
   const has = (k) => caps.some((x) => x.capability === k);
-  if (has("volume_control")) { const v1 = v0 >= 15 ? v0 - 10 : v0 + 10; plan.push(["volume_control", "SET_VOLUME", v1], ["volume_control", "SET_VOLUME", v0]); }
+  if (has("volume_control") && volSteps) plan.push(["volume_control", "SET_VOLUME", volSteps[0]], ["volume_control", "SET_VOLUME", volSteps[1]]);
   if (has("language")) plan.push(["language", "SET_LANGUAGE", LANGUAGE_VALUES.en], ["language", "SET_LANGUAGE", LANGUAGE_VALUES.el]);
   if (has("settings_lock")) plan.push(["settings_lock", "MENU_UNLOCK", SELFCHECK_UNLOCK_RELOCK_MIN], ["settings_lock", "MENU_LOCK", null]);
   else if ((reportedOf(d, "settings_lock")?.mechanisms ?? []).includes("menulock")) plan.push([null, "MENU_LOCK", null]);

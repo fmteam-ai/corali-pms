@@ -4301,3 +4301,8 @@ CREATE TABLE IF NOT EXISTS marketing_transcripts (
  UNIQUE (owner_id, asset_id, asset_version, media_sha256, language_requested)
 );
 CREATE INDEX IF NOT EXISTS idx_marketing_transcripts_asset ON marketing_transcripts(owner_id,asset_id);
+
+-- Owner 13/12/2026 («ελάχιστη και μέγιστη ένταση»): a minimum volume per room. One nullable column (no default) on the
+-- existing tv_sound_policies; nothing else changes. The range 0–100 and min ≤ default ≤ max are kept by the code
+-- (normalizeSoundPolicy) — no inline CHECK in ADD COLUMN IF NOT EXISTS (PG10 rule).
+ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER;

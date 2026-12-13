@@ -188,14 +188,65 @@ export function volumeStatus(cmd, report) {
 /**
  * The room's sound policy: power-on volume and maximum volume in %, null = not set. The maximum is enforced only by
  * the Corali TV app (software, best effort: the remote can still raise it for a moment) — never a factory lock.
+ * Owner 13/12/2026 («ελάχιστη και μέγιστη ένταση»): also a minimum volume; always min ≤ default ≤ max (a minimum above
+ * the maximum is lowered to it, a default outside the range is moved into it). With enforceMax the PMS keeps every
+ * volume command it sends inside [min, max] (limitVolumeCommand); the TV app (≤ 1.29) enforces only the maximum.
  */
 export function normalizeSoundPolicy(raw) {
   const x = raw && typeof raw === "object" ? raw : {};
   const pct = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.min(100, Math.max(0, Math.round(Number(v)))));
   const maxVolume = pct(x.maxVolume);
+  let minVolume = pct(x.minVolume);
+  if (minVolume !== null && maxVolume !== null && minVolume > maxVolume) minVolume = maxVolume;
   let defaultVolume = pct(x.defaultVolume);
   if (defaultVolume !== null && maxVolume !== null && defaultVolume > maxVolume) defaultVolume = maxVolume;
-  return { defaultVolume, maxVolume, enforceMax: (x.enforceMax === true || x.enforceMax === 1) && maxVolume !== null };
+  if (defaultVolume !== null && minVolume !== null && defaultVolume < minVolume) defaultVolume = minVolume;
+  return { defaultVolume, minVolume, maxVolume, enforceMax: (x.enforceMax === true || x.enforceMax === 1) && maxVolume !== null };
+}
+
+/** A tv_sound_policies row (any columns: a row read with to_jsonb from a database without min_volume works too). */
+export function soundPolicyFromRow(r) {
+  if (!r || typeof r !== "object") return null;
+  return normalizeSoundPolicy({ defaultVolume: r.default_volume, minVolume: r.min_volume, maxVolume: r.max_volume, enforceMax: Number(r.enforce_max) === 1 });
+}
+
+/** The size of one Android volume step in % as a guess (15 steps ≈ 6.7 %): a VOLUME_DOWN closer than this to the minimum becomes SET_VOLUME(min). */
+export const VOLUME_STEP_GUESS = 7;
+
+/**
+ * Owner 13/12/2026: every volume command the PMS sends stays inside the room's limits [min, max] when its policy
+ * enforces them (enforceMax). SET_VOLUME is clamped; VOLUME_DOWN at or below the minimum is not sent (AT_MIN) and one
+ * step above it becomes SET_VOLUME(min); VOLUME_UP at or above the maximum is not sent (AT_MAX). `current` is the
+ * volume the TV last reported (null: unknown — only SET_VOLUME can be clamped then). MUTE / UNMUTE pass unchanged.
+ * Returns { command, value } to queue, or { skip } with the reason.
+ */
+export function limitVolumeCommand(policy, command, value, current) {
+  const p = policy ? normalizeSoundPolicy(policy) : null;
+  if (!p || !p.enforceMax) return { command, value };
+  const lo = p.minVolume ?? 0, hi = p.maxVolume ?? 100;
+  const cur = Number.isInteger(current) ? current : null;
+  if (command === "SET_VOLUME") return { command, value: value === null || value === undefined ? value : Math.min(hi, Math.max(lo, Math.round(Number(value)))) };
+  if (command === "VOLUME_DOWN" && cur !== null && p.minVolume !== null) {
+    if (cur <= lo) return { skip: "AT_MIN" };
+    if (cur - VOLUME_STEP_GUESS < lo) return { command: "SET_VOLUME", value: lo };
+  }
+  if (command === "VOLUME_UP" && cur !== null && cur >= hi) return { skip: "AT_MAX" };
+  return { command, value };
+}
+
+/**
+ * The two SET_VOLUME steps of an automatic self-check («change, then back»), inside the room's enforced limits:
+ * [changed, back]. Without limits (or when they leave room) exactly the old steps (v0 − 10 from 15 %, else v0 + 10, then
+ * v0). Inside narrow limits the direction with the larger change is taken; null when the limits leave no change at all.
+ */
+export function selfCheckVolumes(v0, policy) {
+  const p = policy ? normalizeSoundPolicy(policy) : null;
+  const lo = p?.enforceMax ? p.minVolume ?? 0 : 0, hi = p?.enforceMax ? p.maxVolume ?? 100 : 100;
+  const clamp = (v) => Math.min(hi, Math.max(lo, v));
+  const back = clamp(v0);
+  const [a, b] = (v0 >= 15 ? [v0 - 10, v0 + 10] : [v0 + 10, v0 - 10]).map(clamp);
+  const v1 = Math.abs(b - back) > Math.abs(a - back) ? b : a;
+  return v1 === back ? null : [v1, back];
 }
 
 /** Factory / hotel capabilities as reported by the app: each one separately, never assumed. */
@@ -210,7 +261,10 @@ export function parseCapabilities(raw) {
 /** The hotel's sound preset (PMS → Corali TV → Ήχος): what «Επαναφορά προεπιλογών» applies. Pilot room 112: 8% / 30%. */
 export function normalizeSoundPreset(raw) {
   const p = normalizeSoundPolicy(raw && typeof raw === "object" ? raw : { defaultVolume: 8, maxVolume: 30, enforceMax: true });
-  return { defaultVolume: p.defaultVolume ?? 8, maxVolume: p.maxVolume ?? 30, enforceMax: raw && typeof raw === "object" && "enforceMax" in raw ? p.enforceMax : true };
+  // owner 13/12/2026: the minimum (null = none) stays at or below the preset's default and maximum
+  const maxVolume = p.maxVolume ?? 30, defaultVolume = Math.min(p.defaultVolume ?? 8, maxVolume);
+  const minVolume = p.minVolume === null ? null : Math.min(p.minVolume, defaultVolume);
+  return { defaultVolume, minVolume, maxVolume, enforceMax: raw && typeof raw === "object" && "enforceMax" in raw ? p.enforceMax : true };
 }
 
 export const RESET_PRESETS = ["hotel_default", "no_max_enforcement", "hotel_mode"];
@@ -227,7 +281,7 @@ export function resetPlan(action, current, preset) {
   const cur = current ? normalizeSoundPolicy(current) : null;
   const p = normalizeSoundPreset(preset);
   if (action === "hotel_default") return { policy: p, commands: [{ command: "UNMUTE", value: null }] };
-  if (action === "no_max_enforcement") return { policy: { defaultVolume: cur?.defaultVolume ?? null, maxVolume: cur?.maxVolume ?? null, enforceMax: false }, commands: [] };
+  if (action === "no_max_enforcement") return { policy: { defaultVolume: cur?.defaultVolume ?? null, minVolume: cur?.minVolume ?? null, maxVolume: cur?.maxVolume ?? null, enforceMax: false }, commands: [] };
   if (action === "hotel_mode") return { policy: p, commands: [{ command: "UNMUTE", value: null }, { command: "SET_VOLUME", value: p.defaultVolume }] };
   if (action === "restore_sound") return { policy: null, commands: [{ command: "UNMUTE", value: null }, { command: "SET_VOLUME", value: cur?.defaultVolume ?? p.defaultVolume }] };
   throw new Error("UNKNOWN_RESET");

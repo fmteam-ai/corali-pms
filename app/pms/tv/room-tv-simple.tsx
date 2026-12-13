@@ -4,16 +4,20 @@
 // in plain words why it cannot be used), plain feedback after every press, the check-out cleaning in one line, the
 // guided «Έλεγχος τηλεόρασης» (screen off / on) and, for the owner only, the emergency unlock. Everything technical is
 // in the collapsed technician section below. Same server routes and gates as before — nothing is decided here.
+// Owner 13/12/2026 («δεν βλέπω ρύθμιση για ελάχιστη και μέγιστη ένταση»): an «Ένταση» button per room (sound-policy
+// permission) with three plain settings — start volume at arrival, minimum, maximum — and «Εφαρμογή σε όλα τα δωμάτια».
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, controlReason, feedback, needsCheck, isOnline, plainError, privacyLine, roomStatus, SCREEN_CAPS, type ControlKey, type SCommand, type SDevice, type SJob, type SScreen } from "./room-status";
+import { actionError, controlReason, feedback, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomStatus, SCREEN_CAPS, volumeDraft, volumeLine, type ControlKey, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
 type Pending = { cmds: string[]; after: number; error?: string };
 type PrivacyRoom = { room_id: number; enabled: boolean };
+type Profile = { label: string; limits?: { volume?: VolumeHint } };
+type PanelKind = "wizard" | "confirm" | "emergency" | "rerun" | "volume" | null;
 
-export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canReview, isOwner }: { canSound: boolean; canScreen: boolean; canLock: boolean; canAdmin: boolean; canReview: boolean; isOwner: boolean }) {
+export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canReview, isOwner, canPolicy = false }: { canSound: boolean; canScreen: boolean; canLock: boolean; canAdmin: boolean; canReview: boolean; isOwner: boolean; canPolicy?: boolean }) {
   const [screens, setScreens] = useState<SScreen[]>([]);
   const [history, setHistory] = useState<Record<number, SCommand[]>>({});
   const [relocks, setRelocks] = useState<Record<number, number>>({});
@@ -23,7 +27,10 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   const [pending, setPending] = useState<Record<number, Pending>>({});
   const [busy, setBusy] = useState<number | null>(null);
   const [note, setNote] = useState<Record<number, { tone: string; text: string }>>({});
-  const [panel, setPanel] = useState<Record<number, "wizard" | "confirm" | "emergency" | "rerun" | null>>({});
+  const [panel, setPanel] = useState<Record<number, PanelKind>>({});
+  const [policies, setPolicies] = useState<Record<number, VolumeSettings>>({});
+  const [preset, setPreset] = useState<Partial<VolumeSettings> | null>(null);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [now, setNow] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
@@ -34,8 +41,8 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         fetch("/api/pms/tv-devices", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
         fetch("/api/pms/tv-privacy", { cache: "no-store" }).then((r) => r.json()).catch(() => ({})),
       ]);
-      if (s.ok) { setScreens(s.screens ?? []); setHistory(s.history ?? {}); setRelocks(s.relocks ?? {}); }
-      if (d.ok) setDevices((d.devices ?? []).filter((x: SDevice & { status: string }) => x.status === "ACTIVE"));
+      if (s.ok) { setScreens(s.screens ?? []); setHistory(s.history ?? {}); setRelocks(s.relocks ?? {}); setPolicies(s.policies ?? {}); setPreset(s.preset ?? null); }
+      if (d.ok) { setDevices((d.devices ?? []).filter((x: SDevice & { status: string }) => x.status === "ACTIVE")); setProfiles(d.profiles ?? []); }
       if (p.ok) { setJobs(p.jobs ?? []); setPrivacyRooms(p.rooms ?? []); }
       setLoaded(true);
     } catch { /* next tick */ }
@@ -75,6 +82,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   }
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
+  const allRooms = screens.filter((s) => s.active === 1).map((s) => s.room_id);
   if (!loaded) return <p className="muted">Φόρτωση…</p>;
   return (
     <section className="tvsRooms" aria-label="Τηλεοράσεις δωματίων">
@@ -89,7 +97,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         const fb = p?.error ? { tone: "bad", text: `✗ Δεν έγινε: ${plainError(p.error)}` } : p ? feedback(mine) ?? { tone: "wait", text: "⏳ Περιμένει την τηλεόραση…" } : null;
         const n = note[s.room_id];
         const open = panel[s.room_id] ?? null;
-        const setOpen = (v: "wizard" | "confirm" | "emergency" | "rerun" | null) => setPanel((x) => ({ ...x, [s.room_id]: v }));
+        const setOpen = (v: PanelKind) => setPanel((x) => ({ ...x, [s.room_id]: v }));
         const ctl = (key: ControlKey, label: string, permitted: boolean, onClick: () => void, kind = "") => {
           const why = controlReason({ key, s, d, now, permitted });
           return (
@@ -156,10 +164,24 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {ctl("off", "🌙 Σβήσιμο", canScreen, () => void command(s.room_id, ["SCREEN_OFF"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
               </div>
               <div className="tvsGroup"><span className="tvsLabel">Ένταση {s.volume_percent === null ? "" : `· ${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}`}</span>
-                {ctl("volDown", "− Ένταση", canSound, () => void command(s.room_id, ["VOLUME_DOWN"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
+                {/* near the minimum the server sends «ένταση = ελάχιστη» (SET_VOLUME) instead of a step below it */}
+                {ctl("volDown", "− Ένταση", canSound, () => void command(s.room_id, ["VOLUME_DOWN", "SET_VOLUME"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
                 {ctl("volUp", "+ Ένταση", canSound, () => void command(s.room_id, ["VOLUME_UP"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
                 {ctl("mute", s.volume_muted ? "🔊 Ήχος" : "🔇 Σίγαση", canSound, () => void command(s.room_id, [s.volume_muted ? "UNMUTE" : "MUTE"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}
+                {canPolicy && <div className="tvsCtl"><button type="button" className="tvsBtn" disabled={isBusy} aria-expanded={open === "volume"} onClick={() => setOpen(open === "volume" ? null : "volume")}>⚙ Ένταση</button></div>}
+                <small className="tvsVolLine">{volumeLine(policies[s.room_id])}</small>
               </div>
+              {open === "volume" && canPolicy && (
+                <VolumePanel roomCode={s.room_code} busy={isBusy} roomCount={allRooms.length}
+                  hint={profiles.find((x) => x.label === d?.profile)?.limits?.volume ?? null}
+                  start={volumeDraft(policies[s.room_id], preset, profiles.find((x) => x.label === d?.profile)?.limits?.volume ?? null)}
+                  onCancel={() => setOpen(null)}
+                  onSave={async (v, all) => {
+                    const r = await act(s.room_id, "/api/pms/tv/sound", { action: "policy", roomIds: all ? allRooms : [s.room_id], policy: v },
+                      all ? "✓ Αποθηκεύτηκε για όλα τα δωμάτια. Οι τηλεοράσεις το παίρνουν σε λίγα δευτερόλεπτα." : "✓ Αποθηκεύτηκε. Η τηλεόραση το παίρνει σε λίγα δευτερόλεπτα.");
+                    if (r.ok) { setOpen(null); if (r.policies) setPolicies(r.policies); }
+                  }} />
+              )}
               <div className="tvsGroup"><span className="tvsLabel">Ρυθμίσεις {s.menu_lock_state === "LOCKED" ? "· κλειδωμένες" : s.menu_lock_state === "UNLOCKED" ? "· ξεκλείδωτες" : ""}</span>
                 {ctl("lock", "🔒 Κλείδωμα", canLock, () => void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }), "primary")}
                 {ctl("unlock", "🔓 Ξεκλείδωμα", canLock, () => void unlock(s))}
@@ -189,6 +211,40 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         );
       })}
     </section>
+  );
+}
+
+/** «⚙ Ένταση»: three plain settings (0–100 %) + «Να μην ξεπερνά τη μέγιστη»; the three always stay in order. */
+function VolumePanel({ roomCode, busy, start, hint, roomCount, onSave, onCancel }: { roomCode: string; busy: boolean; start: VolumeSettings & { defaultVolume: number; minVolume: number; maxVolume: number }; hint: VolumeHint | null; roomCount: number; onCancel: () => void; onSave: (v: VolumeSettings, all: boolean) => Promise<void> }) {
+  const [v, setV] = useState(start);
+  const set = (k: "defaultVolume" | "minVolume" | "maxVolume", n: number) => setV((x) => ({ ...x, ...orderVolumes({ ...x, [k]: n }, k) }));
+  const row = (k: "defaultVolume" | "minVolume" | "maxVolume", label: string, help: string) => (
+    <div className="tvsVolRow">
+      <label htmlFor={`vol-${roomCode}-${k}`}><b>{label}</b> <small className="tvsMuted">{help}</small></label>
+      <div className="tvsVolCtl">
+        <button type="button" className="tvsBtn small" aria-label={`${label} −`} disabled={busy || v[k] <= 0} onClick={() => set(k, v[k] - 1)}>−</button>
+        <input id={`vol-${roomCode}-${k}`} type="range" min={0} max={100} step={1} value={v[k]} disabled={busy} onChange={(e) => set(k, Number(e.target.value))} />
+        <button type="button" className="tvsBtn small" aria-label={`${label} +`} disabled={busy || v[k] >= 100} onClick={() => set(k, v[k] + 1)}>+</button>
+        <output className="tvsVolValue" htmlFor={`vol-${roomCode}-${k}`}>{v[k]}%</output>
+      </div>
+    </div>
+  );
+  const out: VolumeSettings = { defaultVolume: v.defaultVolume, minVolume: v.minVolume, maxVolume: v.maxVolume, enforceMax: v.enforceMax };
+  return (
+    <div className="tvsPanel tvsVolPanel">
+      <p><b>Ένταση · {roomCode}</b></p>
+      {row("defaultVolume", "Αρχική ένταση", "όταν μπαίνει ο επισκέπτης")}
+      {row("minVolume", "Ελάχιστη", "πιο χαμηλά δεν πηγαίνει")}
+      {row("maxVolume", "Μέγιστη", "πιο δυνατά δεν πηγαίνει")}
+      <label className="tvsVolCheck"><input type="checkbox" checked={v.enforceMax} disabled={busy} onChange={(e) => setV((x) => ({ ...x, enforceMax: e.target.checked }))} /> Να μην ξεπερνά τη μέγιστη</label>
+      {hint && (hint.min !== undefined || hint.max !== undefined) && <small className="tvsMuted">Για αυτή την τηλεόραση προτείνεται: {hint.min ?? 0}–{hint.max ?? 100}%{hint.defaultOn !== undefined ? `, αρχική ${hint.defaultOn}%` : ""}.</small>}
+      <small className="tvsMuted">Η ελάχιστη ισχύει για τα κουμπιά εδώ. Από το τηλεχειριστήριο θα ισχύει με την επόμενη ενημέρωση της εφαρμογής της τηλεόρασης.</small>
+      <div className="tvsRow">
+        <button type="button" className="tvsBtn primary" disabled={busy} onClick={() => void onSave(out, false)}>Αποθήκευση</button>
+        {roomCount > 1 && <button type="button" className="tvsBtn" disabled={busy} onClick={() => { if (window.confirm(`Να μπουν αυτές οι ρυθμίσεις έντασης σε όλα τα δωμάτια (${roomCount});\n\nΑρχική ${out.defaultVolume}% · Ελάχιστη ${out.minVolume}% · Μέγιστη ${out.maxVolume}%`)) void onSave(out, true); }}>Εφαρμογή σε όλα τα δωμάτια</button>}
+        <button type="button" className="tvsBtn" disabled={busy} onClick={onCancel}>Άκυρο</button>
+      </div>
+    </div>
   );
 }
 

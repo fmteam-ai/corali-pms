@@ -8,6 +8,7 @@ export type SSelfCheck = { runId: number; status: "RUNNING" | "PASSED" | "FAILED
 export type SDevice = {
   deviceId: string; room: string | null; model: string; firmware: string; app: number | null; caps: SCap[]; allow?: Record<string, boolean>;
   trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; at: number } | null; selfCheck?: SSelfCheck | null;
+  profile?: string | null;
 };
 export type SScreen = {
   room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null;
@@ -108,6 +109,7 @@ const SHORT: Record<string, string> = {
   LANGUAGE_NOT_SUPPORTED: "η τηλεόραση δεν δέχεται αλλαγή γλώσσας", LANGUAGE_NOT_APPLIED: "η γλώσσα δεν άλλαξε", STATE_NOT_CONFIRMED: "η τηλεόραση δεν επιβεβαίωσε την αλλαγή",
   TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε 15 λεπτά", NETWORK: "δεν στάλθηκε (δίκτυο)", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής",
   SELFCHECK_ABORTED: "σταμάτησε ο αυτόματος έλεγχος",
+  AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση",
 };
 export const plainError = (code: string, status = "FAILED") => SHORT[code] ?? (status === "TIMEOUT" ? SHORT.NOT_DELIVERED : status === "UNVERIFIED" ? SHORT.NO_REPORT : status === "CANCELLED" ? "ακυρώθηκε" : "η τηλεόραση δεν το έκανε — αν επαναληφθεί, τεχνικός");
 export function feedback(c: SCommand | null | undefined): { tone: "ok" | "wait" | "bad"; text: string } | null {
@@ -142,3 +144,38 @@ const ACTION_ERR: Record<string, string> = {
   NO_SCREEN: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο", NOTHING_TO_ACK: "δεν υπάρχει κάτι να ελεγχθεί", INVALID_INPUT: "μη έγκυρα στοιχεία", NETWORK: "δεν στάλθηκε (δίκτυο)", FORBIDDEN: "δεν επιτρέπεται",
 };
 export const actionError = (code: string) => ACTION_ERR[code] ?? "δεν έγινε — δοκιμάστε ξανά";
+
+// ───────────── owner 13/12/2026 («ρύθμιση για ελάχιστη και μέγιστη ένταση») ─────────────
+/** A room's volume settings as the simple page edits them (the sound policy: start volume at arrival, minimum, maximum). */
+export type VolumeSettings = { defaultVolume: number | null; minVolume: number | null; maxVolume: number | null; enforceMax: boolean };
+/** The TV model's own range, from its profile (e.g. HORIZON / Xiaomi: 5–60 %, 20 % at power-on). */
+export type VolumeHint = { min?: number; max?: number; defaultOn?: number };
+
+/** The one line on the card, e.g. «Ένταση: 8% στην άφιξη · όρια 5–30%». */
+export function volumeLine(p: VolumeSettings | null | undefined): string {
+  if (!p || (p.defaultVolume === null && p.maxVolume === null && p.minVolume === null)) return "Ένταση: δεν έχει ρυθμιστεί";
+  const start = p.defaultVolume === null ? "" : `${p.defaultVolume}% στην άφιξη`;
+  const limits = !p.enforceMax || p.maxVolume === null ? "χωρίς όρια" : p.minVolume ? `όρια ${p.minVolume}–${p.maxVolume}%` : `έως ${p.maxVolume}%`;
+  return `Ένταση: ${[start, limits].filter(Boolean).join(" · ")}`;
+}
+
+const pct = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
+/** Keep «Ελάχιστη ≤ Αρχική ≤ Μέγιστη» after one value changed: the other two move with it, the changed one stays. */
+export function orderVolumes(v: { defaultVolume: number; minVolume: number; maxVolume: number }, changed: "defaultVolume" | "minVolume" | "maxVolume") {
+  let { defaultVolume: d, minVolume: lo, maxVolume: hi } = { defaultVolume: pct(v.defaultVolume), minVolume: pct(v.minVolume), maxVolume: pct(v.maxVolume) };
+  if (changed === "minVolume") { if (d < lo) d = lo; if (hi < d) hi = d; }
+  else if (changed === "maxVolume") { if (d > hi) d = hi; if (lo > d) lo = d; }
+  else { if (lo > d) lo = d; if (hi < d) hi = d; }
+  return { defaultVolume: d, minVolume: lo, maxVolume: hi };
+}
+
+/** What the «Ένταση» panel opens with: the room's settings, else the hotel's preset inside the TV model's range. */
+export function volumeDraft(p: VolumeSettings | null | undefined, preset: Partial<VolumeSettings> | null | undefined, hint: VolumeHint | null | undefined) {
+  const lo0 = hint?.min ?? 0, hi0 = hint?.max ?? 100, fit = (v: number) => Math.min(hi0, Math.max(lo0, v));
+  const has = p && (p.defaultVolume !== null || p.maxVolume !== null);
+  const d = has ? p!.defaultVolume ?? p!.minVolume ?? 8 : fit(preset?.defaultVolume ?? hint?.defaultOn ?? 8);
+  const hi = has ? p!.maxVolume ?? 100 : fit(preset?.maxVolume ?? 30);
+  const lo = has ? p!.minVolume ?? 0 : fit(preset?.minVolume ?? hint?.min ?? 0);
+  const enforce = has ? p!.enforceMax : preset?.enforceMax ?? true;
+  return { ...orderVolumes({ defaultVolume: d, minVolume: Math.min(lo, d), maxVolume: Math.max(hi, d) }, "defaultVolume"), enforceMax: enforce };
+}
