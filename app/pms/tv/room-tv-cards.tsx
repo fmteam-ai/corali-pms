@@ -41,7 +41,7 @@ const STATUS: Record<string, string> = { PENDING: "περιμένει την TV"
 const WHY: Record<string, string> = {
   NOT_ANDROID_AGENT: "Το σβήσιμο / άναμμα από το PMS θέλει μέθοδο ρεύματος «Εφαρμογή Corali TV». Επόμενο: «Σύνδεση και ρυθμίσεις της TV» → στήλη «Μέθοδος» → «Εφαρμογή Corali TV».",
   APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά για αυτή τη λειτουργία. Επόμενο: ενημέρωση εφαρμογής.",
-  CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: «Τηλεοράσεις (Corali TV v207)» → Εγκατεστημένες TV → «▶ Δοκιμή» (κεντρικός διαχειριστής).",
+  CAPABILITY_NOT_VERIFIED: "Η λειτουργία δεν έχει επαληθευτεί σε αυτή την TV. Επόμενο: στην κάρτα του δωματίου (πάνω) «Αυτόματος έλεγχος» ή «Έλεγχος τηλεόρασης» (ιδιοκτήτης).",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — δεν ξεκλειδώνεται. Επόμενο: ξεκλείδωμα συντήρησης με αιτιολογία στην ενότητα «Ήχος και ρυθμίσεις».",
   SELF_ADB_PORT_CLOSED: "Το ADB της TV είναι κλειστό (π.χ. μετά από επανεκκίνηση). Επόμενο: ειδοποιήστε τον τεχνικό — δεν διορθώνεται από το PMS.",
   SELF_ADB_AUTH_REJECTED: "Η TV δεν έχει εγκρίνει το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
@@ -217,7 +217,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
   return (
-    <Fold card title="Τηλεοράσεις δωματίων" anchor="tv-rooms" count={visible.length || undefined}>
+    <Fold card title="Αναλυτικά ανά δωμάτιο (τεχνικές λεπτομέρειες)" anchor="tv-rooms" count={visible.length || undefined}>
       <small className="muted">Ένα δωμάτιο ανά γραμμή: πατήστε το βελάκι και όλες οι λειτουργίες της TV του δωματίου είναι μέσα — τηλεόραση, ήχος, κλειδώματα, καθαρισμός, δοκιμές, ιστορικό. Μόνο οι εντολές που επιτρέπονται σε κάθε TV (επαληθευμένες ή σε δοκιμή).</small>
       {visible.length === 0 && <p className="muted">Καμία TV με την εφαρμογή Corali TV.</p>}
       <div className="rtvList">
