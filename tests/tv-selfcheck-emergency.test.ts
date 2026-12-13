@@ -495,3 +495,13 @@ test("review 13/12: an app update mid-run ends the run (DEVICE_CHANGED) and lock
   assert.deepEqual([res.status, res.reason], ["ABORTED", "DEVICE_CHANGED"]);
   assert.equal((await cmds(x.db, x.r.id)).at(-1)!.command, "MENU_LOCK");
 });
+
+
+test("re-review 4: a lock check that could never be confirmed (app < 27) is not run — APP_TOO_OLD", async () => {
+  const x = await drifted();
+  await x.db.query(`UPDATE tv_devices SET app_version=26 WHERE device_id=$1`, [x.tv.deviceId]);
+  assert.deepEqual((await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv))).find((u) => u.capability === "settings_lock"), { capability: "settings_lock", why: "APP_TOO_OLD" });
+  await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }));
+  const st = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.ok(st && !st.caps.includes("settings_lock"), "no unlock that could never be confirmed");
+});

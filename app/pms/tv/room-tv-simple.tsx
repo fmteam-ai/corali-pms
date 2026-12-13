@@ -229,7 +229,16 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 <p>Ο αυτόματος έλεγχος πέτυχε για: {(d.selfCheck?.passed ?? []).map((c) => ({ volume_control: "ένταση", language: "γλώσσα", settings_lock: "κλείδωμα ρυθμίσεων" } as Record<string, string>)[c] ?? c).join(", ")}. Επιβεβαιώστε με τον κωδικό σας για να ανοίξουν τα κουμπιά.</p>
                 <StepUp busy={isBusy} label="Επιβεβαίωση" onCancel={() => setOpen(null)} onGo={async (stepUp) => {
                   const r = await act(s.room_id, "/api/pms/tv-profiles", { action: "confirm_selfcheck", deviceId: d.deviceId, stepUp }, "");
-                  if (r.ok) { const ok = (r.results ?? []).filter((x: { ok: boolean }) => x.ok).length; setNote((x) => ({ ...x, [s.room_id]: { tone: "ok", text: `✓ Επιβεβαιώθηκε: ${ok} από ${(r.results ?? []).length} λειτουργίες εντάξει.` } })); setOpen(null); }
+                  if (r.ok) {
+                    // re-review 13/12/2026: a partly refused confirmation names what was refused and why (warning tone)
+                    const res = (r.results ?? []) as { capability: string; ok: boolean; error?: string }[];
+                    const bad = res.filter((x) => !x.ok);
+                    const okN = res.length - bad.length;
+                    const names: Record<string, string> = { volume_control: "ένταση", language: "γλώσσα", settings_lock: "κλείδωμα ρυθμίσεων" };
+                    const text = bad.length
+                      ? `⚠ Επιβεβαιώθηκαν ${okN} από ${res.length}. Δεν επιβεβαιώθηκε: ${bad.map((x) => `${names[x.capability] ?? x.capability} (${actionError(String(x.error ?? ""))})`).join(", ")}.`
+                      : `✓ Επιβεβαιώθηκε: ${okN} από ${res.length} λειτουργίες εντάξει.`;
+                    setNote((x) => ({ ...x, [s.room_id]: { tone: bad.length ? "bad" : "ok", text } })); setOpen(null); }
                 }} />
               </div>
             )}

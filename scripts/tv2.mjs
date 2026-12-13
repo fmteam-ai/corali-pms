@@ -1055,6 +1055,9 @@ async function selfCheckCoverage(c, owner, d, eff = null) {
     if (!SC_RETRIAL.test(String(st.reason ?? ""))) { out.push({ capability, ok: false, why: String(st.reason ?? "").startsWith("λείπει άδεια") ? "NO_PERMISSION" : "NOT_RETRIAL" }); continue; }
     const mechanism = await testedMechanism(c, owner, d, capability);
     if (!mechanism) { out.push({ capability, ok: false, why: "NOT_REPORTED" }); continue; }
+    // re-review 13/12/2026: a lock check that would pass but could never be confirmed (confirmSelfCheck demands the
+    // all-users read-back of app ≥ 27) — never run it: «χρειάζεται νεότερη εφαρμογή»
+    if (capability === "settings_lock" && !(Number(d.app_version) >= SETTINGS_LOCK_ALL_USERS_MIN_VERSION)) { out.push({ capability, ok: false, why: "APP_TOO_OLD" }); continue; }
     // the volume steps need the volume the TV reported and room limits that leave room to change (startSelfCheck)
     if (capability === "volume_control") {
       const s = d.tv_screen_id ? await screenRow(c, owner, d.tv_screen_id) : null;

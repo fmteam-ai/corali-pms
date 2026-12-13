@@ -50,6 +50,7 @@ const UNCOVERED_TEXT: Record<string, string> = {
   NOT_RETRIAL: "δεν μπορεί να ελεγχθεί αυτόματα",
   NOT_REPORTED: "η τηλεόραση δεν δηλώνει ότι μπορεί να το κάνει (λείπει άδεια ή νέα έκδοση εφαρμογής)",
   NO_VOLUME_READING: "η τηλεόραση δεν έχει στείλει ακόμη την έντασή της",
+  APP_TOO_OLD: "χρειάζεται νεότερη έκδοση της εφαρμογής στην τηλεόραση",
 };
 const INCOMPLETE_TEXT: Record<string, string> = {
   ROOM_OCCUPIED: "μπήκε επισκέπτης στο δωμάτιο",
@@ -57,7 +58,7 @@ const INCOMPLETE_TEXT: Record<string, string> = {
   SUPERSEDED: "αντικαταστάθηκε από άλλη εντολή",
   CAPABILITY_NOT_VERIFIED: "η τηλεόραση δεν πήρε την εντολή",
   CAPABILITY_CHANGED: "η τηλεόραση άλλαξε τις άδειές της κατά τον έλεγχο",
-  CAPABILITY_FAILED: "καταγράφηκε αποτυχία σε άλλη τηλεόραση ίδιου μοντέλου",
+  CAPABILITY_FAILED: "καταγράφηκε αποτυχία σε άλλη τηλεόραση του ίδιου μοντέλου",
   CAPABILITY_REVOKED: "ανακλήθηκε η έγκριση για αυτό το μοντέλο",
   NOT_DELIVERED: "η εντολή δεν έφτασε στην τηλεόραση",
   NO_REPORT: "η τηλεόραση δεν απάντησε",
@@ -124,7 +125,9 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   }
   // review 13/12/2026: a run still going on is shown as running even when the TV changed meanwhile (the tick ends it)
   if (d?.selfCheck?.status === "RUNNING") return { tone: "wait", text: "⏳ Γίνεται αυτόματος έλεγχος…", action: null, hint: "Η τηλεόραση δοκιμάζει μόνη της ένταση, γλώσσα και κλείδωμα. Στο τέλος κλειδώνει πάντα. Το «Κλείδωμα» δουλεύει και τώρα." };
-  const sc = finishedCheck(d);
+  // re-review 13/12/2026: a capability proven meanwhile (e.g. a technician's test) is no longer listed from the old run
+  const sc0 = finishedCheck(d);
+  const sc = sc0 ? { ...sc0, passed: sc0.passed.filter((c) => !proven(d, c)), failed: sc0.failed.filter((c) => !proven(d, c)), incomplete: (sc0.incomplete ?? []).filter((i) => !proven(d, i.capability)) } : null;
   const label = (c: string) => LABEL[c] ?? c;
   // owner 13/12/2026 («παλι λαθος εχει»): EVERY capability not proven is accounted for before «Όλα εντάξει» —
   // retry (a check can do it) → owner / admin; screen on / off → «Έλεγχος τηλεόρασης»; volume limits too narrow →
@@ -142,8 +145,8 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   const leftText = left.length ? ` Δεν ολοκληρώθηκε: ${left.map((i) => `${label(i.capability)} (${incompleteWhy(i)})`).join(", ")}.` : "";
   const techText = tech.length ? ` Χρειάζεται και τεχνικό: ${tech.map(([c, w]) => `${label(c)} (${w})`).join(", ")}.` : "";
   const screenText = screenLeft.length ? ` Μετά: Έλεγχος τηλεόρασης (${list(screenLeft)}).` : "";
-  const widen = x.canPolicy === false ? "ο ιδιοκτήτης ανοίγει τα όρια στο ⚙ Ένταση" : "ανοίξτε τα στο ⚙ Ένταση";
-  const narrowText = narrow ? ` Ένταση: τα όρια έντασης του δωματίου είναι πολύ κοντά για δοκιμή — ${widen}.` : "";
+  const widen = x.canPolicy === false ? "ο ιδιοκτήτης τα αλλάζει στο ⚙ Ένταση" : "αλλάξτε τα στο ⚙ Ένταση";
+  const narrowText = narrow ? ` Ένταση: τα όρια έντασης του δωματίου είναι πολύ κοντά μεταξύ τους για δοκιμή — ${widen}.` : "";
   const others = `${screenText}${narrowText}${techText}`;
   if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.${leftText}${others}` };
   if (sc && sc.passed.length && !sc.confirmed) {
@@ -169,7 +172,7 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     const again = ownerOrAdmin && tech.some(([c]) => repeated(d, c));
     return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(tech.map(([c]) => c))}`, action: again ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: tech.map(([c, w]) => `${label(c)}: ${w}`).join(" · ") + "." + narrowText };
   }
-  if (narrow) return { tone: "warn", text: `⚠ Χρειάζεται: τα όρια έντασης είναι πολύ κοντά για να ελεγχθεί η ένταση — ${widen}`, action: null };
+  if (narrow) return { tone: "warn", text: `⚠ Χρειάζεται: τα όρια έντασης είναι πολύ κοντά μεταξύ τους για να ελεγχθεί η ένταση — ${widen}`, action: null };
   if (d?.firmwareChange) return { tone: "warn", text: "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Ελέγχθηκε", action: canAdmin ? { kind: "ack_firmware", label: "Ελέγχθηκε" } : null };
   return { tone: "ok", text: "✓ Όλα εντάξει", action: null };
 }
@@ -210,7 +213,7 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   if (AUTO_CAPS.includes(cap)) {
     const sc = finishedCheck(d);
     if (sc && sc.passed.includes(cap) && !sc.confirmed) return "πέτυχε — περιμένει επιβεβαίωση από τον ιδιοκτήτη";
-    if (cap === "volume_control" && limitsTooNarrow(d)) return x.canPolicy === false ? "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ο ιδιοκτήτης ανοίγει τα όρια στο ⚙ Ένταση" : "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ⚙ Ένταση";
+    if (cap === "volume_control" && limitsTooNarrow(d)) return x.canPolicy === false ? "τα όρια έντασης είναι πολύ κοντά μεταξύ τους — ο ιδιοκτήτης τα αλλάζει στο ⚙ Ένταση" : "τα όρια έντασης είναι πολύ κοντά μεταξύ τους — αλλάξτε τα στο ⚙ Ένταση";
     const u = uncoveredWhy(d, cap);
     if (u) return `χρειάζεται τεχνικό — ${u}`;
     const inc = incompleteWhyOf(d, cap);

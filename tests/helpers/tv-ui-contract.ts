@@ -37,7 +37,7 @@ export const SITES = {
   "tv.screenOffEmpty": { method: "POST", url: "/api/pms/tv", action: "screenOffEmpty", ok: ["ok", "results", "results{}.queued", "results{}.error?", "commands"], fail: FAIL },
   "devices.selfcheck_rerun": { method: "POST", url: "/api/pms/tv-devices", action: "selfcheck_rerun", ok: ["ok"], fail: FAIL },
   "devices.ack_firmware": { method: "POST", url: "/api/pms/tv-devices", action: "ack_firmware", ok: ["ok"], fail: FAIL },
-  "profiles.confirm_selfcheck": { method: "POST", url: "/api/pms/tv-profiles", action: "confirm_selfcheck", ok: ["ok", "results", "results[].ok", "results[].capability", "confirmed"], fail: FAIL },
+  "profiles.confirm_selfcheck": { method: "POST", url: "/api/pms/tv-profiles", action: "confirm_selfcheck", ok: ["ok", "results", "results[].ok", "results[].capability", "results[].error?", "confirmed"], fail: FAIL },
   "profiles.start_trials": { method: "POST", url: "/api/pms/tv-profiles", action: "start_trials", ok: ["ok", "results", "results[].capability", "results[].ok", "results[].error?"], fail: [...FAIL, "results?", "results[].capability", "results[].ok", "results[].error"] },
   "profiles.confirm_tests": { method: "POST", url: "/api/pms/tv-profiles", action: "confirm_tests", ok: ["ok", "results", "results[].capability", "results[].ok", "results[].error?", "confirmed"], fail: [...FAIL, "results?", "results[].capability", "results[].ok", "results[].error"] },
 } satisfies Record<string, Site>;
