@@ -9,6 +9,7 @@ import { decideMarketingOffer } from "@/lib/marketing/offers";
 import { decideAdCampaignFromCenter } from "@/lib/marketing/ads";
 import { decideItem } from "@/lib/marketing/studio";
 import { studioDeps, studioQ } from "@/lib/marketing/studio-app";
+import { decideProposal } from "@/lib/marketing/analytics";
 import { can, type Permission } from "@/lib/security/permissions";
 import { decide, decisionHistory, loadDecidableItems, releaseStuck, type DecisionInput, type Executor } from "@/lib/approval-center-core";
 
@@ -29,6 +30,8 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     // Social Manager S5: the content item is re-checked (truth, platform, asset, kill switch, live link) and, if a Graph
     // format, becomes a scheduled social post; TikTok becomes a ready manual package.
     marketing_content: async ({ ownerId, itemId, approve, reason, actorId }) => decideItem(studioQ, ownerId, itemId, approve, reason, actorId, await studioDeps(ownerId)),
+    // Social Manager S7: an improvement proposal — the decision is recorded; nothing is executed or spent automatically.
+    marketing_proposals: ({ ownerId, itemId, approve, reason, actorId }) => decideProposal(studioQ, ownerId, itemId, approve, reason, actorId),
   };
 }
 

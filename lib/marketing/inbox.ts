@@ -7,6 +7,7 @@ import { parseStayRequest } from "../dm-availability.ts";
 import { registerUgcAsset } from "./assets.ts";
 import type { Actor } from "./assets-core.ts";
 import type { LinkSpec, LiveAvailability } from "./booking-links-core.ts";
+import { inboxAutoSendKilled } from "./kill-switches.ts";
 import {
   DEFAULT_ACTIVATION, OPEN_LEAD_STATUSES, autoSendAllowed, classifyDeterministic, composeReply, detectReviewTopics, draftReviewReply, findPii,
   higherPriority, leadTransition, mergeClassification, preSendChecks, priorityFor, quoteStillValid, replayWindowOk, reviewCritical, routeDecision,
@@ -180,6 +181,9 @@ export async function processInbound(q: Q, ownerId: string, messageId: number, d
   let autoSent = false, autoSendReason = decision === "human" ? "NEEDS_PERSON" : "";
   if (decision === "auto_allowed" && draft && suggestionId) {
     const gate = autoSendAllowed(await loadActivation(q, ownerId), await deps.testEnvironment().catch(() => null));
+    // S7: a kill switch in the one source of truth ('all', 'inbox' or this platform) stops auto-send whatever the step.
+    const killed = await inboxAutoSendKilled(q, ownerId, m.platform).catch(() => "KILL_SWITCH");
+    if (killed) { gate.allowed = false; gate.reason = killed; }
     autoSendReason = gate.reason;
     const recent = Number((await q(`SELECT count(*)::int n FROM inbox_outbox WHERE owner_id=$1 AND lead_id=$2 AND mode='auto' AND created_at>$3`, [ownerId, lead.id, now - 86_400_000])).rows[0]?.n ?? 0);
     if (gate.allowed && recent >= MAX_AUTO_REPLIES_PER_DAY) autoSendReason = "TOO_MANY_AUTO_REPLIES";
@@ -426,6 +430,9 @@ export async function setActivation(q: Q, ownerId: string, x: { to: number; acto
 
 /** For the existing booking-message auto reply (ai_auto_reply): the same activation gate (plan S6, step 3). */
 export async function inboxAutoSendGate(q: Q, ownerId: string, testEnvironment: boolean | null) {
+  // S7: the booking-message auto reply is stopped by the master kill switch ('all') or the 'inbox' channel.
+  const killed = await inboxAutoSendKilled(q, ownerId, "").catch(() => "KILL_SWITCH");
+  if (killed) return { allowed: false, reason: killed };
   return autoSendAllowed(await loadActivation(q, ownerId), testEnvironment);
 }
 

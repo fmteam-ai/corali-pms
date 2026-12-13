@@ -545,6 +545,8 @@ export type GuardContext = {
   days: Pick<DayAggregate, "date" | "byType">[] | null;
   assetUsable: (assetId: number) => Promise<boolean>;
   alert?: AlertFn;
+  /** S7: a campaign-scope kill switch (marketing_kill_switches, key = the ad's cid) stops that campaign too. */
+  campaignKilled?: (cid: string) => boolean;
 };
 
 export type ActivationProblem = "MODE_CHANGED" | "KILL_SWITCH" | "APPROVAL_INVALID" | "NEEDS_META_UPDATE" | "NOT_ON_META" | "ADS_LIMIT_NOT_SET" | "DAILY_LIMIT_EXCEEDED" | "MONTHLY_LIMIT_NEAR" | "CAMPAIGN_BUDGET_NEAR" | "ROOMS_SOLD_OUT" | "ROOMS_UNKNOWN" | "ASSET_NOT_USABLE" | "RUN_ENDED" | "TOKEN_EXPIRED" | "ACCOUNT_NOT_RESPONDING" | "ACCOUNT_DISABLED";
@@ -557,7 +559,7 @@ export async function activateCampaign(q: Q, client: MetaAdsClient, ownerId: str
   if (c.status !== "created" && c.status !== "paused") throw new AdsError("NOT_ACTIVATABLE");
   const problems: ActivationProblem[] = [];
   if (c.metaMode !== client.mode) problems.push("MODE_CHANGED");
-  if (ctx.killSwitch) problems.push("KILL_SWITCH");
+  if (ctx.killSwitch || ctx.campaignKilled?.(c.cid)) problems.push("KILL_SWITCH");
   if (!approvalValid(c)) problems.push("APPROVAL_INVALID");
   if (c.needsMetaUpdate) problems.push("NEEDS_META_UPDATE");
   if (!c.meta.campaignId || !c.meta.adSetId || !c.meta.adId) problems.push("NOT_ON_META");
@@ -661,12 +663,31 @@ export async function setAdsKillSwitch(q: Q, client: MetaAdsClient, ownerId: str
   await q(`INSERT INTO ads_settings(owner_id,kill_switch,kill_switch_at,kill_switch_by,kill_switch_reason,updated_by,updated_at) VALUES($1,$2,$3,$4,$5,$4,$3)
     ON CONFLICT (owner_id) DO UPDATE SET kill_switch=EXCLUDED.kill_switch,kill_switch_at=EXCLUDED.kill_switch_at,kill_switch_by=EXCLUDED.kill_switch_by,kill_switch_reason=EXCLUDED.kill_switch_reason,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at`,
   [ownerId, on, now, actor.id, String(reason ?? "").slice(0, 300)]);
+  // S7: the one source of truth is marketing_kill_switches — the S4 button writes its 'ads' channel row as well.
+  if (on) await q(`INSERT INTO marketing_kill_switches(owner_id,scope,scope_key,active,reason,engaged_by,engaged_at) VALUES($1,'channel','ads',true,$2,$3,$4)
+    ON CONFLICT (owner_id,scope,scope_key) DO UPDATE SET active=true,reason=EXCLUDED.reason,engaged_by=EXCLUDED.engaged_by,engaged_at=EXCLUDED.engaged_at,released_by=NULL,released_at=NULL`, [ownerId, String(reason ?? "").slice(0, 300), actor.id, now]);
+  else await q(`UPDATE marketing_kill_switches SET active=false,released_by=$2,released_at=$3 WHERE owner_id=$1 AND scope='channel' AND scope_key='ads' AND active`, [ownerId, actor.id, now]);
   const results: { id: number; ok: boolean }[] = [];
   if (on) {
     const active = (await q(`SELECT id FROM ad_campaigns WHERE owner_id=$1 AND status='active'`, [ownerId])).rows;
     for (const r of active) { const p = await pauseCampaign(q, client, ownerId, Number(r.id), SYSTEM_ACTOR, "KILL_SWITCH", now, alert); results.push({ id: Number(r.id), ok: p.ok }); }
   }
   return { on, paused: results };
+}
+
+/**
+ * S7: a kill switch engaged in the one source of truth (marketing_kill_switches) stops ads at once — channel 'all' /
+ * 'ads' pauses every active campaign, a campaign row pauses the campaign whose cid it names. Only pauses (system actor);
+ * nothing is ever re-activated here.
+ */
+export async function pauseForKillSwitch(q: Q, client: MetaAdsClient, ownerId: string, scope: "channel" | "campaign", key: string, now = Date.now(), alert?: AlertFn) {
+  if (scope === "channel" && key !== "all" && key !== "ads") return { paused: [] as { id: number; ok: boolean }[] };
+  const rows = scope === "channel"
+    ? (await q(`SELECT id FROM ad_campaigns WHERE owner_id=$1 AND status='active' ORDER BY id`, [ownerId])).rows
+    : (await q(`SELECT id FROM ad_campaigns WHERE owner_id=$1 AND status='active' AND cid=$2 ORDER BY id`, [ownerId, key])).rows;
+  const paused: { id: number; ok: boolean }[] = [];
+  for (const r of rows) { const p = await pauseCampaign(q, client, ownerId, Number(r.id), SYSTEM_ACTOR, "KILL_SWITCH", now, alert); paused.push({ id: Number(r.id), ok: p.ok }); }
+  return { paused };
 }
 
 // ───────────────────────────── automatic pause (guard) ─────────────────────────────
@@ -717,7 +738,7 @@ export async function runAdsGuard(q: Q, client: MetaAdsClient, ownerId: string, 
       continue;
     }
     const reasons = autoPauseReasons({
-      now: ctx.now, killSwitch: ctx.killSwitch, account, limits: ctx.limits, todaySpendCents: spend.todayCents, monthSpendCents: spend.monthCents,
+      now: ctx.now, killSwitch: ctx.killSwitch || (ctx.campaignKilled?.(c.cid) ?? false), account, limits: ctx.limits, todaySpendCents: spend.todayCents, monthSpendCents: spend.monthCents,
       campaign: { spendCents: c.spendCents, activatedAt: c.activatedAt, lastSyncAt: c.lastSyncAt, lifetimeBudgetCents: c.proposal.lifetimeBudgetCents },
       rooms: roomsForStay(ctx.days, c.proposal.stayFrom, c.proposal.stayTo, c.proposal.roomTypes),
       assetUsable: await ctx.assetUsable(c.proposal.creative.assetId),

@@ -4105,3 +4105,80 @@ ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS campaign_key TEXT;
 ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
 ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS expires_at BIGINT;
 ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS cancelled_at BIGINT;
+-- S7 analytics (Social Manager S7 · Analytics, Continuous Improvement, Owner Commercial Dashboard). New tables only;
+-- nothing existing changes and nothing here writes bookings, prices, budgets or campaigns. marketing_analytics_settings
+-- = the owner's measurement settings (attribution window, VAT % for revenue excluding VAT — NULL means not set, so the
+-- net contribution is reported as unknown —, the OTA whose configured commission prices the «commission saved», the
+-- minimum sample before an incremental estimate is shown). marketing_ab_tests = the A/B registry: KPI, baseline,
+-- dates, audience, arms and the minimum sample per arm are fixed (definition_hash) before the test starts; a winner can
+-- be recorded only when completed. marketing_proposals = the weekly continuous-improvement proposals; they wait in the
+-- Approval Center and approving one only records the decision (it never raises a budget or acts by itself).
+-- marketing_weekly_reports = one stored weekly report per owner and week (Greek text, data, reasoning, uncertainty).
+-- PostgreSQL 10 compatible.
+CREATE TABLE IF NOT EXISTS marketing_analytics_settings (
+ owner_id TEXT PRIMARY KEY,
+ attribution_window_days BIGINT NOT NULL DEFAULT 7 CHECK (attribution_window_days BETWEEN 1 AND 30),
+ vat_percent NUMERIC(5,2) CHECK (vat_percent IS NULL OR vat_percent BETWEEN 0 AND 30),
+ reference_ota TEXT NOT NULL DEFAULT 'booking.com',
+ min_sample_bookings BIGINT NOT NULL DEFAULT 10 CHECK (min_sample_bookings BETWEEN 5 AND 1000),
+ updated_by BIGINT,
+ updated_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS marketing_ab_tests (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ hypothesis TEXT NOT NULL DEFAULT '',
+ kpi TEXT NOT NULL CHECK (kpi IN ('bookings','revenue','booking_rate_per_click','ctr','cpa')),
+ baseline_value NUMERIC(14,4) NOT NULL CHECK (baseline_value >= 0),
+ min_sample_per_arm BIGINT NOT NULL CHECK (min_sample_per_arm BETWEEN 1 AND 1000000),
+ start_date TEXT NOT NULL,
+ end_date TEXT NOT NULL,
+ audience TEXT NOT NULL,
+ arms_json TEXT NOT NULL,
+ definition_hash TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','running','completed','stopped')),
+ result_json TEXT,
+ winner TEXT,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ started_by BIGINT,
+ started_at BIGINT,
+ decided_by BIGINT,
+ decided_at BIGINT,
+ updated_at BIGINT NOT NULL,
+ CHECK (end_date > start_date),
+ CHECK (status <> 'completed' OR (result_json IS NOT NULL AND decided_by IS NOT NULL)),
+ CHECK (winner IS NULL OR status = 'completed')
+);
+CREATE TABLE IF NOT EXISTS marketing_proposals (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ week_start TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK (kind IN ('strategy','content','audience','budget','pause','test')),
+ dedupe_key TEXT NOT NULL,
+ title_el TEXT NOT NULL,
+ title_en TEXT NOT NULL,
+ reasoning_el TEXT NOT NULL,
+ uncertainty_el TEXT NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '{}',
+ content TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','expired')),
+ created_at BIGINT NOT NULL,
+ decided_by BIGINT,
+ decided_at BIGINT,
+ decision_reason TEXT NOT NULL DEFAULT '',
+ UNIQUE (owner_id, week_start, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_marketing_proposals_owner_status ON marketing_proposals(owner_id,status);
+CREATE TABLE IF NOT EXISTS marketing_weekly_reports (
+ id BIGSERIAL PRIMARY KEY,
+ owner_id TEXT NOT NULL,
+ week_start TEXT NOT NULL,
+ week_end TEXT NOT NULL,
+ report_json TEXT NOT NULL,
+ text_el TEXT NOT NULL,
+ created_by BIGINT,
+ created_at BIGINT NOT NULL,
+ UNIQUE (owner_id, week_start)
+);

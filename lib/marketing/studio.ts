@@ -46,7 +46,9 @@ export { loadBrand, saveBrand };
 
 // ───────────────────────────── kill switches ─────────────────────────────
 
-export const KILL_CHANNELS = ["all", "facebook", "instagram", "tiktok", "email", "whatsapp", "ads"] as const;
+// S7: the one source of truth for «stop» (lib/marketing/kill-switches.ts): 'all' also stops ads and inbox auto-send,
+// 'ads' is mirrored to ads_settings.kill_switch, 'inbox' stops every automatic inbox reply.
+export const KILL_CHANNELS = ["all", "facebook", "instagram", "tiktok", "email", "whatsapp", "ads", "inbox"] as const;
 export type KillSwitch = { scope: "channel" | "campaign"; key: string; active: boolean; reason: string; engagedAt: number; engagedBy: number | null; releasedAt: number | null };
 
 export async function listKillSwitches(q: Q, ownerId: string): Promise<KillSwitch[]> {
@@ -74,6 +76,8 @@ export async function engageKillSwitch(q: Q, ownerId: string, scope: "channel" |
   const posts = (await q(`UPDATE social_posts SET status='cancelled',cancelled_at=$3,blocked_reason='KILL_SWITCH',updated_at=$3 WHERE owner_id=$1 AND status IN ('approved','scheduled','pending_approval') AND ${postWhere} RETURNING id`, [ownerId, k, now])).rows.map((r) => Number(r.id));
   const itemWhere = scope === "campaign" ? `campaign_key=$2` : k === "all" ? `$2<>''` : `platform=$2`;
   const items = (await q(`UPDATE content_items SET status='cancelled',blocked_reason='KILL_SWITCH',updated_at=$3 WHERE owner_id=$1 AND status IN ('pending_approval','approved','scheduled') AND ${itemWhere} RETURNING id`, [ownerId, k, now])).rows.map((r) => Number(r.id));
+  // S7: the S4 flag is a mirror of the 'ads' channel row (the master table stays the source of truth).
+  if (scope === "channel" && k === "ads") await mirrorAdsFlag(q, ownerId, true, reason, actorId, now);
   return { cancelledPosts: posts, cancelledItems: items };
 }
 
@@ -82,6 +86,14 @@ export async function releaseKillSwitch(q: Q, ownerId: string, scope: "channel" 
   if (!actor.isOwner) throw new StudioError("OWNER_ONLY");
   const r = await q(`UPDATE marketing_kill_switches SET active=false,released_by=$4,released_at=$5 WHERE owner_id=$1 AND scope=$2 AND scope_key=$3 AND active RETURNING id`, [ownerId, scope, key, actor.id, now]);
   if (!r.rows.length) throw new StudioError("NOT_ACTIVE");
+  if (scope === "channel" && key === "ads") await mirrorAdsFlag(q, ownerId, false, "", actor.id, now);
+}
+
+/** S7: keep ads_settings.kill_switch equal to the master 'ads' row (S4 code paths that read the flag stay consistent). */
+async function mirrorAdsFlag(q: Q, ownerId: string, on: boolean, reason: string, actorId: number, now: number) {
+  await q(`INSERT INTO ads_settings(owner_id,kill_switch,kill_switch_at,kill_switch_by,kill_switch_reason,updated_by,updated_at) VALUES($1,$2,$3,$4,$5,$4,$3)
+    ON CONFLICT (owner_id) DO UPDATE SET kill_switch=EXCLUDED.kill_switch,kill_switch_at=EXCLUDED.kill_switch_at,kill_switch_by=EXCLUDED.kill_switch_by,kill_switch_reason=EXCLUDED.kill_switch_reason,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at`,
+  [ownerId, on, now, actorId, String(reason ?? "").slice(0, 300)]);
 }
 
 // ───────────────────────────── accounts ─────────────────────────────

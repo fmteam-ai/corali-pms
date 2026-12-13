@@ -9,6 +9,7 @@ import { decideFromCenter } from "@/lib/approval-center";
 import { calendarData } from "@/lib/marketing/calendar-app";
 import { KILL_CHANNELS, connectedAccounts, createItems, decideBatch, engageKillSwitch, releaseKillSwitch } from "@/lib/marketing/studio";
 import { studioDeps, studioQ } from "@/lib/marketing/studio-app";
+import { pauseAdsAfterKill } from "@/lib/marketing/ads";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { hotelToday } from "@/lib/tape-chart";
@@ -56,6 +57,8 @@ async function handlePOST(request: Request) {
       if (!can(u.role, "marketing.killswitch", u.permissions)) return forbidden(u, "marketing.killswitch", "marketing.killswitch.engage");
       if (x.scope === "channel" && !(KILL_CHANNELS as readonly string[]).includes(x.key)) return Response.json({ ok: false, error: "INVALID_SCOPE" }, { status: 400 });
       extra = await engageKillSwitch(studioQ, u.ownerId, x.scope, x.key, x.reason, u.id);
+      // S7: one source of truth — 'all' / 'ads' / a campaign also pause the matching Meta ads now (the guard re-checks).
+      if (x.scope === "campaign" || x.key === "all" || x.key === "ads") extra = { ...extra, ads: await pauseAdsAfterKill(u.ownerId, x.scope, x.key).catch(() => ({ paused: [], error: "ADS_PAUSE_DEFERRED_TO_GUARD" })) };
     } else {
       await releaseKillSwitch(studioQ, u.ownerId, x.scope, x.key, { id: u.id, isOwner: can(u.role, "marketing.approve", u.permissions) });
     }

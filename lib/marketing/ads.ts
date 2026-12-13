@@ -17,10 +17,11 @@ import { buildCheckedLink } from "@/lib/marketing/booking-links";
 import { LANGS, type Lang } from "@/lib/marketing/booking-links-core";
 import {
   activateCampaign, adEvents, AdsError, appLimits, createAdDraft, createOnMeta, decideAdCampaign, endCampaign, expectedCost, getAdCampaign, listAdCampaigns,
-  loadAdsSettings, normalizeAdProposal, pauseCampaign, runAdsGuard, saveAdsSettings, setAdsKillSwitch, spendTotals, submitAdForApproval, syncInsights, updateAdDraft,
+  loadAdsSettings, normalizeAdProposal, pauseCampaign, pauseForKillSwitch, runAdsGuard, saveAdsSettings, setAdsKillSwitch, spendTotals, submitAdForApproval, syncInsights, updateAdDraft,
   type Actor, type AdProposal, type AlertFn, type GuardContext, type ValidationContext,
 } from "@/lib/marketing/ads-core";
 import { createFakeMetaAdsClient, graphAdsClient, type FakeMetaAdsClient, type MetaAdsClient } from "@/lib/marketing/meta-ads-client";
+import { adsKillState } from "@/lib/marketing/kill-switches";
 
 const q = marketingQuery;
 export const actorOf = (u: CurrentUser): Actor => ({ kind: "staff", id: u.id, may: (p: string) => can(u.role, p as Permission, u.permissions) });
@@ -58,8 +59,9 @@ async function validationContext(ownerId: string, assetId: number): Promise<Vali
 }
 
 async function guardContext(ownerId: string): Promise<GuardContext> {
-  const [{ ads, limits }, days] = await Promise.all([limitsFor(ownerId), daysFor(ownerId)]);
-  return { today: hotelToday(), now: Date.now(), limits, killSwitch: ads.killSwitch, tokenExpiresAt: ads.tokenExpiresAt, days, assetUsable: assetOk(ownerId), alert: adsAlert(ownerId) };
+  // S7: the stop comes from the one source of truth (marketing_kill_switches 'all' / 'ads' / campaign cid) + the legacy flag.
+  const [{ ads, limits }, days, kill] = await Promise.all([limitsFor(ownerId), daysFor(ownerId), adsKillState(q, ownerId)]);
+  return { today: hotelToday(), now: Date.now(), limits, killSwitch: kill.killSwitch, campaignKilled: kill.campaignKilled, tokenExpiresAt: ads.tokenExpiresAt, days, assetUsable: assetOk(ownerId), alert: adsAlert(ownerId) };
 }
 
 /** The landing page: the booking engine with dates, room type and cid, built only when the live check passes now. */
@@ -98,8 +100,8 @@ export const decideAdCampaignFromCenter = (ownerId: string, id: number, approve:
 export async function createAdOnMeta(u: CurrentUser, id: number) {
   const cur = await getAdCampaign(q, u.ownerId, id);
   if (!cur) throw new AdsError("NOT_FOUND");
-  const [ctx, ads, client, file] = await Promise.all([validationContext(u.ownerId, cur.proposal.creative.assetId), loadAdsSettings(q, u.ownerId), adsClientFor(u.ownerId), publicAssetFile(q, u.ownerId, cur.proposal.creative.assetId)]);
-  return createOnMeta(q, client, u.ownerId, id, actorOf(u), { ...ctx, killSwitch: ads.killSwitch, pageId: ads.pageId || (client.mode === "fake" ? "100000" : ""), assetBase64: file ? Buffer.from(file.bytes).toString("base64") : null, alert: adsAlert(u.ownerId) });
+  const [ctx, ads, client, file, kill] = await Promise.all([validationContext(u.ownerId, cur.proposal.creative.assetId), loadAdsSettings(q, u.ownerId), adsClientFor(u.ownerId), publicAssetFile(q, u.ownerId, cur.proposal.creative.assetId), adsKillState(q, u.ownerId)]);
+  return createOnMeta(q, client, u.ownerId, id, actorOf(u), { ...ctx, killSwitch: kill.campaignKilled(cur.cid), pageId: ads.pageId || (client.mode === "fake" ? "100000" : ""), assetBase64: file ? Buffer.from(file.bytes).toString("base64") : null, alert: adsAlert(u.ownerId) });
 }
 export async function activateAd(u: CurrentUser, id: number) {
   return activateCampaign(q, await adsClientFor(u.ownerId), u.ownerId, id, actorOf(u), await guardContext(u.ownerId));
@@ -116,6 +118,11 @@ export async function setAdsKill(u: CurrentUser, on: boolean, reason: string) {
 export async function saveAdAccount(u: CurrentUser, x: { adAccountId?: string; pageId?: string; sandbox?: boolean; token?: string; clearToken?: boolean; tokenExpiresAt?: number | null; dailyLimitCents?: number; nearLimitPercent?: number; confirmLive?: string }) {
   const token = x.clearToken ? null : x.token && x.token.trim() ? encryptField(x.token.trim(), documentKey()) : undefined;
   return saveAdsSettings(q, u.ownerId, actorOf(u), { adAccountId: x.adAccountId, pageId: x.pageId, sandbox: x.sandbox, tokenEncrypted: token, tokenExpiresAt: token === undefined ? undefined : (x.tokenExpiresAt ?? null), dailyLimitCents: x.dailyLimitCents, nearLimitPercent: x.nearLimitPercent, confirmLive: x.confirmLive });
+}
+
+/** S7: after a kill switch was engaged in the master table (calendar / dashboard), pause the affected ads now. */
+export async function pauseAdsAfterKill(ownerId: string, scope: "channel" | "campaign", key: string) {
+  return pauseForKillSwitch(q, await adsClientFor(ownerId), ownerId, scope, key, Date.now(), adsAlert(ownerId));
 }
 
 /** One cycle (cron / «run now»): sync insights, then the guard (auto-pause, end, reconcile uncertain creations). */

@@ -7,7 +7,7 @@ import type { Suggestion } from "@/lib/marketing/calendar-core";
 import { ERROR_LABEL, FORMAT_LABEL, LANG_LABEL, STATUS_LABEL } from "@/lib/marketing/studio-labels";
 
 type Data = { view: string; start: string; end: string; items: ItemView[]; killSwitches: KillSwitch[]; suggestions: Suggestion[]; viewedAt: number };
-const CHANNELS: [string, string, string][] = [["all", "Όλα τα κανάλια", "All channels"], ["facebook", "Facebook", "Facebook"], ["instagram", "Instagram", "Instagram"], ["tiktok", "TikTok", "TikTok"], ["email", "E-mail", "E-mail"], ["whatsapp", "WhatsApp", "WhatsApp"], ["ads", "Διαφημίσεις", "Ads"]];
+const CHANNELS: [string, string, string][] = [["all", "Όλα τα κανάλια", "All channels"], ["facebook", "Facebook", "Facebook"], ["instagram", "Instagram", "Instagram"], ["tiktok", "TikTok", "TikTok"], ["email", "E-mail", "E-mail"], ["whatsapp", "WhatsApp", "WhatsApp"], ["ads", "Διαφημίσεις", "Ads"], ["inbox", "Αυτόματες απαντήσεις inbox", "Inbox auto-replies"]];
 const dayCell: CSSProperties = { border: "1px solid var(--border, #ddd)", borderRadius: 8, padding: 6, minHeight: 80, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 };
 const STATUS_COLOR: Record<string, string> = { draft: "#7f8c8d", pending_approval: "#e0a100", approved: "#2874a6", scheduled: "#1e8449", published: "#145a32", rejected: "#c0392b", cancelled: "#aaa" };
 

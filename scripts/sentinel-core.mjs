@@ -33,6 +33,7 @@ export const INVENTORY = [
   { id: "cron-birthday", kind: "job", script: "run-birthday-automation.mjs", el: "Ευχές γενεθλίων", checks: ["messaging", "health:steps"] },
   { id: "cron-retention", kind: "job", script: "run-data-retention.mjs", el: "Διατήρηση / διαγραφή δεδομένων", checks: ["health:steps"] },
   { id: "cron-social", kind: "job", script: "run-social-publisher.mjs", el: "Δημοσιεύσεις Facebook / Instagram", checks: ["health:social"] },
+  { id: "cron-marketing", kind: "job", script: "run-marketing-cycle.mjs", el: "Marketing: κύκλος διαφημίσεων (μόνο παύση) και εβδομαδιαία αξιολόγηση", checks: ["health:steps"] },
   { id: "cron-rate-shopper", kind: "job", script: "run-rate-shopper.mjs", el: "Σύγκριση τιμών ανταγωνισμού", checks: ["health:steps"] },
   { id: "cron-tv-power", kind: "job", script: "run-tv-power.mjs", el: "Τροφοδοσία τηλεοράσεων", checks: ["devices"] },
   { id: "payments", kind: "integration", el: "Stripe / Viva (πληρωμές)", checks: ["payments"], critical: true },

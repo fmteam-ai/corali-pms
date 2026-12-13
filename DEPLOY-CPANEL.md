@@ -223,6 +223,15 @@ cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=r
 cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-social-publisher.mjs >> /home/corali/logs/corali-social.log 2>&1
 ```
 
+### Marketing: κύκλος διαφημίσεων και εβδομαδιαία αξιολόγηση (S7)
+
+Ο κύκλος διαφημίσεων διαβάζει τη δαπάνη από τη Meta και **μόνο σταματά** ό,τι ξεπερνά όριο ή kill switch (δεν ενεργοποιεί, δεν δημιουργεί, δεν αυξάνει budget· χωρίς συνδεδεμένο λογαριασμό διαφημίσεων τρέχει σε δοκιμαστική λειτουργία χωρίς δίκτυο). Η εβδομαδιαία αξιολόγηση αποθηκεύει την ελληνική αναφορά και γράφει προτάσεις στο Approval Center. Ο cron καλεί το PMS (`PMS_ORIGIN`) με υπογραφή από το `PMS_DOCUMENT_KEY`, **σε ένα μόνο PMS instance** — ωριαία και κάθε Δευτέρα 07:40:
+
+```bash
+cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-marketing-cycle.mjs ads >> /home/corali/logs/corali-marketing.log 2>&1
+cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-marketing-cycle.mjs weekly >> /home/corali/logs/corali-marketing.log 2>&1
+```
+
 ### Channel Manager (Booking.com, Expedia, Airbnb)
 
 Ο συγχρονισμός γίνεται μέσω Channex (λογαριασμός και σύνδεση των OTA εκεί). Στο PMS → Συνδέσεις → Channel Manager συμπληρώστε property id, environment (production ή staging) και API key, και αντιστοιχίστε κάθε τύπο δωματίου με το room type id του Channex (μετά τον «Έλεγχο σύνδεσης Channex» εμφανίζεται λίστα). Cron **κάθε λεπτό** (`* * * * *`), **σε ένα μόνο PMS instance** — οι εκτελέσεις δεν επικαλύπτονται. Το Channex κρατά μια κράτηση OTA στη ροή μόνο ~30 λεπτά· αν το cron σταματήσει, ο έλεγχος σύνδεσης το δείχνει:

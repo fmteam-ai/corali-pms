@@ -50,6 +50,10 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
   // the exact content, one by one or the whole week / month (each item keeps its own hash).
   { key: "marketing_content", permission: "marketing.approve", href: "/pms/marketing/calendar", el: "Περιεχόμενο social προς έγκριση (Content Studio)", en: "Social content to approve (Content Studio)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM content_items WHERE owner_id=$1 AND status='pending_approval'` },
+  // Social Manager S7: weekly continuous-improvement proposals. Approving one records the owner's decision only — the
+  // system never raises a budget or acts by itself; the owner then makes the change in its module (with its own approval).
+  { key: "marketing_proposals", permission: "marketing.approve", href: "/pms/marketing", el: "Προτάσεις βελτίωσης marketing (εβδομαδιαία αξιολόγηση)", en: "Marketing improvement proposals (weekly review)",
+    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_proposals WHERE owner_id=$1 AND status='pending'` },
   { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
 ];
@@ -111,6 +115,9 @@ const SQL = {
   marketing_content: pendingItems("content_items x",
     `x.id,('Περιεχόμενο: ' || x.format || ' · ' || x.language || ' · ' || left(x.caption,60)) AS title_el,('Content: ' || x.format || ' · ' || x.language || ' · ' || left(x.caption,60)) AS title_en,x.canonical_content AS content,x.created_at`,
     `x.owner_id=$1 AND x.status='pending_approval'`),
+  marketing_proposals: pendingItems("marketing_proposals x",
+    `x.id,('Πρόταση βελτίωσης: ' || x.title_el) AS title_el,('Improvement proposal: ' || x.title_en) AS title_en,x.content,x.created_at`,
+    `x.owner_id=$1 AND x.status='pending'`),
 };
 
 export const DECIDABLE: Record<string, Decidable> = {
@@ -121,6 +128,7 @@ export const DECIDABLE: Record<string, Decidable> = {
   marketing_offers: { key: "marketing_offers", permission: "marketing.approve", maxAgeDays: 14, reasonRequired: false, itemsSql: "" },
   ad_campaigns: { key: "ad_campaigns", permission: "marketing.approve", maxAgeDays: 7, reasonRequired: false, itemsSql: "" },
   marketing_content: { key: "marketing_content", permission: "marketing.approve", maxAgeDays: 30, reasonRequired: false, itemsSql: "" },
+  marketing_proposals: { key: "marketing_proposals", permission: "marketing.approve", maxAgeDays: 21, reasonRequired: false, itemsSql: "" },
 };
 for (const k of Object.keys(DECIDABLE)) DECIDABLE[k].itemsSql = SQL[k as keyof typeof SQL](false);
 const ONE_SQL = Object.fromEntries(Object.keys(SQL).map((k) => [k, SQL[k as keyof typeof SQL](true)]));
