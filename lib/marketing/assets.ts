@@ -281,11 +281,21 @@ export async function publicAssetFile(q: Q, ownerId: string, id: number, now = D
   return extractImageMetadata(bytes).hasLocation ? null : { mime: String(r!.mime), bytes };
 }
 
-/** The assets page / API state: run the expiry sweep, then list (both at the same `now`). */
-export async function assetsState(q: Q, ownerId: string, now = Date.now()): Promise<{ assets: AssetView[]; blockedSocialPostIds: number[] }> {
+/**
+ * The expiry sweep with its consequences: licences that ended → EXPIRED, and every not-yet-published social post that
+ * uses an asset not usable now is taken out of the queue (by image URL and by asset id). Run by the marketing cron
+ * (hourly, app/api/pms/marketing/cycle — review fix S1) and whenever the assets page is opened.
+ */
+export async function sweepAndBlock(q: Q, ownerId: string, now = Date.now()) {
   const sweep = await runExpirySweep(q, ownerId, now);
   // S5: the posts the sweep lists are actually taken out of the queue (and those naming an unusable asset by id).
-  await blockSocialPosts(q, ownerId, sweep.blockedSocialPostIds, "ASSET_NOT_USABLE", now);
-  await blockPostsWithUnusableAsset(q, ownerId, now);
+  const byUrl = await blockSocialPosts(q, ownerId, sweep.blockedSocialPostIds, "ASSET_NOT_USABLE", now);
+  const byId = await blockPostsWithUnusableAsset(q, ownerId, now);
+  return { ...sweep, blockedNow: [...new Set([...byUrl, ...byId])] };
+}
+
+/** The assets page / API state: run the expiry sweep (and block), then list (both at the same `now`). */
+export async function assetsState(q: Q, ownerId: string, now = Date.now()): Promise<{ assets: AssetView[]; blockedSocialPostIds: number[] }> {
+  const sweep = await sweepAndBlock(q, ownerId, now);
   return { assets: await listAssets(q, ownerId, now), blockedSocialPostIds: sweep.blockedSocialPostIds };
 }

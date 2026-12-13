@@ -3,8 +3,9 @@
 // does not reimplement them: it asks the PMS to run them, one owner at a time, over a signed request
 // (HMAC-SHA256 with PMS_DOCUMENT_KEY over job, owner and a timestamp; valid 5 minutes; same pattern as the v189 alert
 // push). The PMS route answers only signed requests and runs only the two read/stop-only jobs:
-//   ads    — reads Meta insights and lets the guard PAUSE what breaks a limit (fake client when no ad account is
-//            connected or in tests: no network, no spend). It never activates, creates or raises anything.
+//   ads    — first the S2 asset-expiry sweep (expired licences → EXPIRED; posts using an unusable asset are blocked),
+//            then reads Meta insights and lets the guard PAUSE what breaks a limit (fake client when no ad account is
+//            connected or in tests: no network, no spend). It never activates, creates, publishes or raises anything.
 //   weekly — the continuous-improvement review: stores the report and writes proposals to the Approval Center.
 import { createHmac, timingSafeEqual } from "node:crypto";
 
@@ -15,7 +16,7 @@ export const CYCLE_MAX_SKEW_MS = 5 * 60_000;
 export const CYCLE_PATH = "/api/pms/marketing/cycle";
 
 /** Owners with any marketing state, plus the instance's own owner (the PMS is normally single-owner). */
-export const CYCLE_OWNERS_SQL = `SELECT owner_id FROM ads_settings UNION SELECT owner_id FROM ad_campaigns UNION SELECT owner_id FROM marketing_kill_switches UNION SELECT owner_id FROM marketing_analytics_settings`;
+export const CYCLE_OWNERS_SQL = `SELECT owner_id FROM ads_settings UNION SELECT owner_id FROM ad_campaigns UNION SELECT owner_id FROM marketing_kill_switches UNION SELECT owner_id FROM marketing_analytics_settings UNION SELECT owner_id FROM marketing_assets`;
 
 export function cycleSignature(key, ts, body) {
   if (!key) throw Error("PMS_DOCUMENT_KEY_MISSING");

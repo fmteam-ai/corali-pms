@@ -1,10 +1,13 @@
 // Social Manager S7 — the marketing cron's entry point (scripts/run-marketing-cycle.mjs). No session: the request must be
 // signed with the document key and a fresh timestamp (scripts/marketing-cycle-core.mjs). It runs only two jobs, both
 // read / stop-only: the S4 ads cycle (insights sync + guard, which can only PAUSE; the fake client when no ad account is
-// connected) and the S7 weekly review (report + proposals for the Approval Center). Nothing is activated, sent or raised.
+// connected) — preceded by the S2 asset-expiry sweep (expired licences → EXPIRED, posts using an unusable asset taken
+// out of the queue; review fix S1: it no longer waits for someone to open the assets page) — and the S7 weekly review (report + proposals for the Approval Center). Nothing is activated, sent or raised.
 import { documentKey } from "@/lib/env";
 import { hotelToday } from "@/lib/tape-chart";
 import { runAdsCycle } from "@/lib/marketing/ads";
+import { sweepAndBlock } from "@/lib/marketing/assets";
+import { marketingQuery } from "@/lib/marketing/pms-adapter";
 import { runWeeklyReview } from "@/lib/marketing/analytics";
 import { analyticsQ } from "@/lib/marketing/analytics-app";
 import { CYCLE_SIG_HEADER, CYCLE_TS_HEADER, parseCycleBody, validCycleSignature } from "../../../../../scripts/marketing-cycle-core.mjs";
@@ -18,8 +21,10 @@ export async function POST(request: Request) {
   if (!x) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   try {
     if (x.job === "ads") {
+      // The sweep only blocks (never publishes); its failure is reported but does not stop the ads guard.
+      const assets = await sweepAndBlock(marketingQuery, x.owner).then((s) => ({ ok: true, expired: s.expiredAssetIds, blocked: s.blockedNow }), (e) => { console.error("marketing cycle asset sweep", e); return { ok: false, expired: [], blocked: [] }; });
       const r = await runAdsCycle(x.owner);
-      return Response.json({ ok: true, result: { mode: r.mode, sync: r.sync, guard: r.guard } });
+      return Response.json({ ok: true, result: { mode: r.mode, sync: r.sync, guard: r.guard, assets } });
     }
     const r = await runWeeklyReview(analyticsQ, x.owner, { today: hotelToday(), actorId: null });
     return Response.json({ ok: true, result: { week: r.week, proposals: r.proposals.length, proposalCount: r.proposalCount } });

@@ -9,7 +9,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { createItems, connectedAccounts, decideItem, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
 import { decide, loadDecidableItems, type Executor } from "../lib/approval-center-core.ts";
-import { legacyImageAsset } from "../lib/marketing/assets.ts";
+import { legacyImageAsset, sweepAndBlock } from "../lib/marketing/assets.ts";
 import { can } from "../lib/security/permissions.ts";
 import { GraphError, assetMediaToken, publishDue, resolveUncertain, validAssetMediaToken } from "../scripts/social-publish-core.mjs";
 
@@ -154,4 +154,25 @@ test("C4 legacy /pms/social: approval needs marketing.approve; the image must be
     assert.match(route, /asset_id/, "the asset id is stored so the publisher re-checks usability at send time");
     assert.equal(can("admin", "marketing.approve"), false, "a second manager can no longer approve a real publication");
   } finally { await d.close(); }
+});
+
+test("S1 the hourly marketing cycle runs the asset expiry sweep and takes posts using an expired asset out of the queue", async () => {
+  const { q } = await db();
+  const a = await asset(q, { origin: "room_photo", ref: "room_photo:40", licenceExpiresAt: NOW + H });
+  await q(`INSERT INTO social_posts(id,owner_id,channels,caption,image_url,scheduled_at,status,created_by,created_at,updated_at) VALUES
+    (1,$1,'["facebook"]','a','https://corali.example/api/public/room-photos/40',$2,'approved',1,1,1),
+    (2,$1,'["facebook"]','b','https://corali.example/api/public/room-photos/40',$2,'published',1,1,1)`, [O, NOW + DAY]);
+  const before = await sweepAndBlock(q, O, NOW);
+  assert.deepEqual([before.expiredAssetIds, before.blockedNow], [[], []], "a valid licence blocks nothing");
+  const r = await sweepAndBlock(q, O, NOW + 2 * H);
+  assert.deepEqual(r.expiredAssetIds, [a]);
+  assert.deepEqual(r.blockedNow, [1], "the unpublished post is blocked; the published one is left alone");
+  const rows = (await q(`SELECT id,status FROM social_posts ORDER BY id`)).rows.map((x) => [Number(x.id), x.status]);
+  assert.notEqual(rows[0][1], "approved", "the blocked post can no longer be claimed by the publisher");
+  assert.equal(rows[1][1], "published");
+  assert.equal((await q(`SELECT status FROM marketing_assets WHERE id=$1`, [a])).rows[0].status, "EXPIRED");
+  // Wiring: the signed cycle route runs the sweep (isolated) before the ads cycle; the cron covers owners with assets only.
+  const route = readFileSync("app/api/pms/marketing/cycle/route.ts", "utf8");
+  assert.match(route, /sweepAndBlock\(marketingQuery, x\.owner\)[\s\S]*runAdsCycle\(x\.owner\)/);
+  assert.match(readFileSync("scripts/marketing-cycle-core.mjs", "utf8"), /SELECT owner_id FROM marketing_assets/);
 });
