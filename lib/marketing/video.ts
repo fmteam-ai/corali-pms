@@ -14,7 +14,7 @@ import { getAsset, listAssets, type AssetView } from "./assets.ts";
 import { loadBrand } from "./brand.ts";
 import { asData, truthCheck, type Topic } from "./content-core.ts";
 import { createItems, editItem, getItem, submitItem, StudioError, type ItemView, type NewItemsRequest, type StudioDeps } from "./studio.ts";
-import { transcribeVideo, type Segment } from "./video-subtitles.ts";
+import { transcribeVideo, trimClipSegments, type Segment, type VideoTranscribeOpts } from "./video-subtitles.ts";
 import { ASPECTS, PLATFORM_PRESETS, recipeAssetIds, recipeHash, validateRecipe, type PlatformKey, type Recipe, type RecipeError } from "../../scripts/video-core.mjs";
 import { enqueueRender, sourceVersions } from "../../scripts/video-render-core.mjs";
 
@@ -186,17 +186,23 @@ export async function aiOverlays(q: Q, ownerId: string, recipeId: number, descri
  * «Αυτόματοι υπότιτλοι»: every clip's source is transcribed (the transcription module), and the segments are mapped
  * onto the OUTPUT timeline (trim, order, speed). Returned for staff to edit — nothing is saved here.
  */
-export async function autoSubtitles(q: Q, ownerId: string, recipeId: number, language: "el" | "en" | "auto" = "auto"): Promise<{ status: "ok"; segments: Segment[]; language: string } | { status: "disabled" | "failed"; reason: string }> {
+export async function autoSubtitles(q: Q, ownerId: string, recipeId: number, language: "el" | "en" | "auto" = "auto", opts: VideoTranscribeOpts = {}): Promise<{ status: "ok"; segments: Segment[]; language: string } | { status: "disabled" | "failed"; reason: string }> {
   const rv = await getRecipe(q, ownerId, recipeId);
   if (!rv) throw new VideoError("NOT_FOUND");
   const byAsset = new Map<number, Segment[]>();
   let lang = language as string;
   for (const id of [...new Set(rv.recipe.clips.map((c) => c.assetId))]) {
-    const r = await transcribeVideo(q, ownerId, id, language);
+    const r = await transcribeVideo(q, ownerId, id, language, opts);
     if (r.status !== "ok") return r;
     byAsset.set(id, r.segments);
     lang = r.language;
   }
+  // One clip: the transcription module's own trim re-timing (shiftSegments), then the speed.
+  if (rv.recipe.clips.length === 1) {
+    const c = rv.recipe.clips[0];
+    return { status: "ok", segments: trimClipSegments(byAsset.get(c.assetId) ?? [], c.in, c.out, rv.recipe.speed).map((g) => ({ ...g, text: g.text.slice(0, 200) })), language: lang };
+  }
+  // Several clips: each source range mapped onto the joined output timeline.
   const out: Segment[] = [];
   let offset = 0;
   for (const c of rv.recipe.clips) {

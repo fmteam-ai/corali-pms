@@ -4,7 +4,7 @@
 // ffmpeg build is installed, a real end-to-end run on PGlite: chunked upload with location removed, licensed music,
 // preview + final render (9:16, text, music), idempotent queue, derived asset usable only while its sources are.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -22,7 +22,9 @@ import { VIDEO_SOON_FORMATS } from "../lib/marketing/studio-labels.ts";
 import { mediaFingerprint } from "../lib/marketing/studio.ts";
 import { finishUpload, putChunk, startUpload, type StoreOpts } from "../lib/marketing/video-store.ts";
 import { autoSubtitles, requestRender, saveRecipe, VideoError } from "../lib/marketing/video.ts";
-import { setTranscriber, toSrt, transcribeVideo } from "../lib/marketing/video-subtitles.ts";
+import { setTranscriber, toSrt, transcribeVideo, trimClipSegments } from "../lib/marketing/video-subtitles.ts";
+import { saveTranscribeSettings } from "../lib/marketing/transcribe.ts";
+import { fakeProvider, type ChunkInput } from "../lib/marketing/transcribe-provider.ts";
 
 const OWNER = "hotel-corali";
 const staff = { kind: "staff" as const, id: 1 };
@@ -383,5 +385,49 @@ test("end to end with the real ffmpeg: upload (location removed), licensed music
   } finally {
     await d.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("«Αυτόματοι υπότιτλοι» uses the real transcription module: transcribeAsset gets the STORED video (loadMedia), segments mapped to the edit", async () => {
+  const { d, q } = await freshDb();
+  const media = mkdtempSync(join(tmpdir(), "corali-video-tr-"));
+  try {
+    const NOW = Date.UTC(2027, 4, 10, 12), SECRET = "test-document-key-0123456789";
+    // A stored, approved, hotel-owned 10 s video: its bytes are only on disk (no data_base64).
+    const bytes = Buffer.from("fake-mp4-bytes-on-disk");
+    mkdirSync(join(media, "uploads"), { recursive: true });
+    writeFileSync(join(media, "uploads", "v1.mp4"), bytes);
+    const a = await q(`INSERT INTO marketing_assets(owner_id,title,kind,origin,origin_ref,mime,byte_size,sha256,needs_location_strip,creator,source,licence,people_pictured,status,confirmed_by,confirmed_at,created_at,updated_at)
+      VALUES($1,'clip','video','upload','sha256:v1','video/mp4',$2,$3,false,'Corali','own','own','no','APPROVED',1,$4,$4,$4) RETURNING id`, [OWNER, bytes.length, "d".repeat(64), NOW]);
+    const id = Number(a.rows[0].id);
+    await q(`INSERT INTO marketing_media_files(asset_id,owner_id,storage_path,probe_json,duration_ms,width,height,created_at) VALUES($1,$2,'uploads/v1.mp4',$3,10000,1920,1080,$4)`, [id, OWNER, JSON.stringify({ durationSec: 10, hasVideo: true, hasAudio: true }), NOW]);
+
+    const seen: Uint8Array[] = [], calls: ChunkInput[] = [];
+    const audio = { async probe(m: Uint8Array) { seen.push(m); return 10; }, async extract() { return { audio: new Uint8Array([7]), mime: "audio/ogg", filename: "c.ogg" }; }, async close() {} };
+    const deps = { provider: fakeProvider({ calls }), audio, secret: SECRET, now: () => NOW };
+
+    const one = await saveRecipe(q, OWNER, 1, { title: "one", recipe: { platform: "facebook_feed", aspect: "16:9", clips: [{ assetId: id, in: 1, out: 5 }] } }, NOW);
+    // Off by default: the module answers «disabled», nothing read or sent.
+    assert.deepEqual(await autoSubtitles(q, OWNER, one.id, "el", { mediaRoot: media, deps }), { status: "disabled", reason: "NOT_ENABLED" });
+    assert.equal(seen.length + calls.length, 0);
+
+    await saveTranscribeSettings(q, OWNER, 1, { provider: "openai", apiKey: "sk-test-SECRET-abcdef0123456789", capCents: 500, enabled: true }, SECRET, NOW);
+    const r1 = await autoSubtitles(q, OWNER, one.id, "el", { mediaRoot: media, deps });
+    assert.equal(r1.status, "ok", JSON.stringify(r1));
+    assert.equal(seen.length, 1); assert.deepEqual(Buffer.from(seen[0]), bytes, "loadMedia read the stored file");
+    assert.equal(calls.length, 1);
+    // Fake provider: cues every 2.5 s of the 10 s source; the kept range 1–5 s → [0–1.5], [1.5–4] (shiftSegments).
+    if (r1.status === "ok") assert.deepEqual(r1.segments.map((g) => [g.start, g.end]), [[0, 1.5], [1.5, 4]]);
+    assert.deepEqual(trimClipSegments([{ start: 2, end: 4, text: "x" }], 1, 5, 2), [{ start: 0.5, end: 1.5, text: "x" }], "speed applied after the trim");
+
+    // Two clips: own mapping onto the joined timeline (cached transcript: no new provider call).
+    const two = await saveRecipe(q, OWNER, 1, { title: "two", recipe: { platform: "facebook_feed", aspect: "16:9", clips: [{ assetId: id, in: 0, out: 2 }, { assetId: id, in: 7.5, out: 10 }] } }, NOW);
+    const r2 = await autoSubtitles(q, OWNER, two.id, "el", { mediaRoot: media, deps });
+    assert.equal(calls.length, 1, "same file + language → from the transcript cache");
+    if (r2.status === "ok") assert.deepEqual(r2.segments.map((g) => [g.start, g.end]), [[0, 2], [2, 4.5]]);
+    else assert.fail(JSON.stringify(r2));
+  } finally {
+    await d.close();
+    rmSync(media, { recursive: true, force: true });
   }
 });

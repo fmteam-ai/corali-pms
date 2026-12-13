@@ -10,7 +10,7 @@ import { connectedAccounts } from "@/lib/marketing/studio";
 import { marketingAi, studioDeps } from "@/lib/marketing/studio-app";
 import { aiCaptions, aiOverlays, autoSubtitles, getRecipe, requestRender, saveRecipe, submitVideo, videoState, VideoError, StudioError } from "@/lib/marketing/video";
 import { toSrt } from "@/lib/marketing/video-subtitles";
-import { videoQ } from "@/lib/marketing/video-app";
+import { mediaRoot, videoQ } from "@/lib/marketing/video-app";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { dateStr, timeStr, whenFrom } from "../_studio";
@@ -63,7 +63,7 @@ async function handlePOST(request: Request) {
         description: x.description, languages: x.languages, topic: x.topic, market: x.market, accounts: await connectedAccounts(videoQ, u.ownerId), scheduledAt: whenFrom(x.date, x.time), mode: x.mode,
       }, await studioDeps(u.ownerId, { withAi: x.mode === "ai" }));
     } else if (x.action === "ai_overlays") extra = { overlays: await aiOverlays(videoQ, u.ownerId, x.id, x.description, await marketingAi(u.ownerId)) };
-    else if (x.action === "transcribe") extra = { subtitles: await autoSubtitles(videoQ, u.ownerId, x.id, x.language) };
+    else if (x.action === "transcribe") extra = { subtitles: await autoSubtitles(videoQ, u.ownerId, x.id, x.language, { mediaRoot: mediaRoot() }) };
     else if (x.action === "srt") {
       const r = await getRecipe(videoQ, u.ownerId, x.id);
       if (!r) throw new VideoError("NOT_FOUND");
