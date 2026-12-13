@@ -1,0 +1,40 @@
+{
+ "ok": true,
+ "results": {
+  "1": {
+   "queued": true,
+   "id": 3
+  },
+  "2": {
+   "queued": false,
+   "error": "NOT_ANDROID_AGENT"
+  },
+  "3": {
+   "queued": false,
+   "error": "ROOM_OCCUPIED"
+  },
+  "999": {
+   "queued": false,
+   "error": "NOT_FOUND"
+  }
+ },
+ "commands": {
+  "1": {
+   "id": 3,
+   "room_id": 1,
+   "command": "SCREEN_OFF",
+   "source": "manual",
+   "status": "PENDING",
+   "error": "",
+   "created_at": 1797183368948,
+   "delivered_at": null,
+   "finished_at": null,
+   "value": null,
+   "cap": 25,
+   "result_volume": null,
+   "result_muted": null,
+   "not_before": null,
+   "result_text": ""
+  }
+ }
+}

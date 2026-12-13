@@ -1,0 +1,16 @@
+{
+ "ok": false,
+ "error": "NO_EXECUTED_COMMAND",
+ "results": [
+  {
+   "capability": "standby",
+   "ok": false,
+   "error": "NO_EXECUTED_COMMAND"
+  },
+  {
+   "capability": "wake",
+   "ok": false,
+   "error": "NO_EXECUTED_COMMAND"
+  }
+ ]
+}

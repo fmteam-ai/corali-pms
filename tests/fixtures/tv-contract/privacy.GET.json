@@ -1,0 +1,70 @@
+{
+ "ok": true,
+ "uncovered": [],
+ "jobs": [
+  {
+   "added_packages": [],
+   "uninstalls": [],
+   "id": 1,
+   "room_id": 1,
+   "room_code": "113",
+   "booking_id": 1,
+   "booking_ref": "OUT-1-1797183352702",
+   "checkout_at_ms": 1797183352702,
+   "status": "CLEARED_LOCAL_NEEDS_REVIEW",
+   "attempt_count": 0,
+   "error_code": "",
+   "package_results": [],
+   "created_at_ms": 1797183352702,
+   "finished_at_ms": null,
+   "staff_checked_at_ms": null,
+   "staff_checked_by": null,
+   "executor": "tv_agent",
+   "checks": {},
+   "next_retry_ms": null,
+   "ready_at_ms": 1797183352702
+  }
+ ],
+ "rooms": [
+  {
+   "room_id": 1,
+   "room_code": "113",
+   "enabled": true,
+   "executor": "tv_agent",
+   "baseline_at": null,
+   "app_version": 30,
+   "remove_profiles": false,
+   "remove_accounts": false,
+   "accounts": []
+  }
+ ],
+ "protectedIds": [],
+ "gateway": null,
+ "bridgeConfigured": false,
+ "identity": {
+  "screens": [
+   {
+    "screenId": 1,
+    "roomId": 1,
+    "roomCode": "113",
+    "installShort": "tv2:v6ni",
+    "bindingVersion": 1,
+    "boundAt": 1797183351587,
+    "appVersion": 30,
+    "mismatchAt": null,
+    "mismatchCode": "",
+    "mismatchCount": 0,
+    "baselineAt": null,
+    "baselineBinding": null,
+    "baselineValid": false,
+    "legacy": {
+     "pairedAt": null,
+     "pairedBy": null,
+     "seenAt": null,
+     "pending": []
+    }
+   }
+  ],
+  "installations": []
+ }
+}

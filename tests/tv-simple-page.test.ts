@@ -135,7 +135,7 @@ test("list: the language as last confirmed; a bulk result in one plain line", as
   assert.equal(roomLanguage([h(1, 1), h(2, 2, "FAILED")]), "el");
   assert.equal(roomLanguage([]), null);
   const r = bulkResult({ 1: { queued: true }, 2: { queued: true }, 3: { queued: false, error: "ROOM_OCCUPIED" }, 4: { queued: false, error: "NOT_ANDROID_AGENT" } }, (id) => String(100 + id));
-  assert.equal(r.text, "✓ Στάλθηκε σε 2 δωμάτια. Δεν στάλθηκε: 103 (υπάρχει επισκέπτης στο δωμάτιο), 104 (αυτή η τηλεόραση δεν σβήνει από εδώ).");
+  assert.equal(r.text, "✓ Στάλθηκε σε 2 δωμάτια. Δεν στάλθηκε: 103 (υπάρχει επισκέπτης στο δωμάτιο), 104 (σβήνει / ανάβει από εδώ μόνο με τη μέθοδο «Εφαρμογή Corali TV»).");
   assert.equal(bulkResult({ 1: { queued: false, error: "AT_MAX" } }, String).tone, "bad");
 });
 

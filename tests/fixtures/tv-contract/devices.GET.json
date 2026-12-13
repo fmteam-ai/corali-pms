@@ -1,0 +1,444 @@
+{
+ "ok": true,
+ "window": {
+  "id": 1,
+  "openedAt": 1797183351519,
+  "expiresAt": 1797185151519,
+  "maxDevices": 5,
+  "registered": 1
+ },
+ "screens": [
+  {
+   "screenId": 1,
+   "room": "113",
+   "hasTv": true,
+   "tvKind": "1.22"
+  }
+ ],
+ "devices": [
+  {
+   "deviceId": "v6niomd4zszb4a3mxdk7",
+   "status": "ACTIVE",
+   "room": "113",
+   "screenId": 1,
+   "model": "HORIZON 43HQ8590U/D",
+   "firmware": "horizon/fw:11/RP1A/200:user/release-keys",
+   "android": "11",
+   "app": 30,
+   "attestation": "NONE",
+   "keySecurity": "TEE",
+   "ip": "10.0.0.5",
+   "createdAt": 1797183351547,
+   "lastSeenAt": 1797183351638,
+   "profile": "HORIZON 43HQ8590U/D",
+   "caps": [
+    {
+     "name": "volume_control",
+     "critical": false,
+     "state": "SUPPORTED_UNVERIFIED",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "audiomanager"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "settings_lock",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "menulock"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "standby",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "device_admin"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "wake",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "wakelock"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    },
+    {
+     "name": "power_control",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "privacy_cleanup",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "app_update",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "factory_menu",
+     "critical": true,
+     "state": "NEEDS_STAFF",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [],
+     "reason": "η TV δεν τη δηλώνει"
+    },
+    {
+     "name": "language",
+     "critical": false,
+     "state": "SUPPORTED_UNVERIFIED",
+     "mechanism": null,
+     "mechanisms": [],
+     "reported": [
+      "self_adb_locale"
+     ],
+     "reason": "επαληθευμένο μόνο σε άλλο firmware"
+    }
+   ],
+   "fingerprint": null,
+   "identifyRequestedAt": null,
+   "identifyAckAt": 1797183351582,
+   "correlation": "VISUAL_MATCH",
+   "correlatedAt": 1797183351585,
+   "maybeReinstallOf": [],
+   "events": [
+    {
+     "kind": "selfcheck.result",
+     "at": 1797183351678,
+     "who": null,
+     "detail": "{\"run\":7,\"status\":\"PASSED\",\"passed\":[\"volume_control\",\"language\",\"settings_lock\"],\"failed\":[],\"reason\":null,\"lockId\":null,\"unlocked\":true,\"lockedAtEnd\":true}"
+    },
+    {
+     "kind": "selfcheck.run",
+     "at": 1797183351653,
+     "who": null,
+     "detail": "{\"firmware\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"app\":\"30\",\"screenId\":1,\"binding\":1,\"roomId\":1,\"caps\":[{\"capability\":\"volume_control\",\"mechanism\":\"audiomanager\"},{\"capability\":\"language\",\"mechanism\":\"self_adb_locale\"},{\"capability\":\"settings_lock\",\"mechanism\":\"menulock\"}],\"steps\":[{\"capabilit"
+    },
+    {
+     "kind": "device.firmware_changed",
+     "at": 1797183351638,
+     "who": null,
+     "detail": "{\"from\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"to\":\"horizon/fw:11/RP1A/200:user/release-keys\",\"model\":\"HORIZON 43HQ8590U/D\",\"fromModel\":\"HORIZON 43HQ8590U/D\"}"
+    },
+    {
+     "kind": "device.approved",
+     "at": 1797183351587,
+     "who": null,
+     "detail": "{\"screenId\":1,\"room\":\"113\",\"binding\":1,\"replaced\":false}"
+    },
+    {
+     "kind": "device.correlated",
+     "at": 1797183351585,
+     "who": null,
+     "detail": "{\"method\":\"VISUAL_MATCH\"}"
+    },
+    {
+     "kind": "device.identified",
+     "at": 1797183351582,
+     "who": null,
+     "detail": "{}"
+    },
+    {
+     "kind": "device.identify_requested",
+     "at": 1797183351567,
+     "who": null,
+     "detail": "{}"
+    },
+    {
+     "kind": "device.registered",
+     "at": 1797183351547,
+     "who": null,
+     "detail": "{\"model\":\"HORIZON 43HQ8590U/D\",\"firmware\":\"horizon/fw:11/RP1A/100:user/release-keys\",\"attestation\":\"NONE\",\"ip\":\"10.0.0.5\",\"window\":1}"
+    }
+   ],
+   "firmwareChange": {
+    "deviceId": "v6niomd4zszb4a3mxdk7",
+    "roomCode": "113",
+    "from": "horizon/fw:11/RP1A/100:user/release-keys",
+    "to": "horizon/fw:11/RP1A/200:user/release-keys",
+    "model": "HORIZON 43HQ8590U/D",
+    "at": 1797183351638
+   },
+   "trials": {},
+   "trialCaps": [
+    "volume_control",
+    "settings_lock",
+    "standby",
+    "wake",
+    "factory_menu",
+    "language"
+   ],
+   "cleanupTrial": null,
+   "cleanupResult": null,
+   "selfCheck": {
+    "runId": 7,
+    "at": 1797183351653,
+    "manual": false,
+    "caps": [
+     "volume_control",
+     "language",
+     "settings_lock"
+    ],
+    "status": "PASSED",
+    "passed": [
+     "volume_control",
+     "language",
+     "settings_lock"
+    ],
+    "failed": [],
+    "reason": null,
+    "finishedAt": 1797183351678,
+    "confirmed": false,
+    "stale": false
+   },
+   "allow": {
+    "SCREEN_ON": false,
+    "SCREEN_OFF": false,
+    "VOLUME_UP": false,
+    "VOLUME_DOWN": false,
+    "SET_VOLUME": false,
+    "MUTE": false,
+    "UNMUTE": false,
+    "MENU_LOCK": true,
+    "MENU_UNLOCK": false,
+    "OPEN_FACTORY_MENU": false,
+    "SET_LANGUAGE": false
+   }
+  }
+ ],
+ "profiles": [
+  {
+   "id": 3,
+   "label": "HORIZON 43HQ8590U/D",
+   "match": "horizon / 43hq8590u/d",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": [
+    {
+     "id": 5,
+     "capability": "wake",
+     "mechanism": "wakelock",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797183351631,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797183351632,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 4,
+     "capability": "standby",
+     "mechanism": "device_admin",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797183351628,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797183351629,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 3,
+     "capability": "language",
+     "mechanism": "self_adb_locale",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797183351624,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797183351625,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 2,
+     "capability": "settings_lock",
+     "mechanism": "menulock",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797183351620,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797183351621,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    },
+    {
+     "id": 1,
+     "capability": "volume_control",
+     "mechanism": "audiomanager",
+     "firmware": "horizon/fw:11/RP1A/100:user/release-keys",
+     "result": "PASS",
+     "method": "physical_test",
+     "at": 1797183351611,
+     "by": "1",
+     "byId": "1",
+     "approvedAt": 1797183351613,
+     "approvedBy": null,
+     "approvalMode": "owner_verified",
+     "proof": "μετρημένο από την TV: ",
+     "review": "έλεγχος: κεντρικός διαχειριστής με επαλήθευση · μέτρηση TV ✓ · πραγματική TV ✓"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "label": "HORIZON 4K TV (Expressluck, Android 14)",
+   "match": "expressluck / horizon4ktv",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  },
+  {
+   "id": 2,
+   "label": "Xiaomi MiTV-MZTU0 (Android 14)",
+   "match": "xiaomi / mitv-mztu0",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  },
+  {
+   "id": 1,
+   "label": "Xiaomi TV A Pro 43\"",
+   "match": "xiaomi / tvapro43",
+   "limits": {
+    "volume": {
+     "min": 5,
+     "max": 60,
+     "defaultOn": 20
+    }
+   },
+   "evidence": []
+  }
+ ],
+ "capabilities": [
+  {
+   "name": "volume_control",
+   "mechanisms": [
+    "audiomanager"
+   ],
+   "critical": false
+  },
+  {
+   "name": "settings_lock",
+   "mechanisms": [
+    "menulock"
+   ],
+   "critical": true
+  },
+  {
+   "name": "standby",
+   "mechanisms": [
+    "device_admin",
+    "black_screen"
+   ],
+   "critical": true
+  },
+  {
+   "name": "wake",
+   "mechanisms": [
+    "wakelock",
+    "ir"
+   ],
+   "critical": true
+  },
+  {
+   "name": "power_control",
+   "mechanisms": [
+    "ir",
+    "plug"
+   ],
+   "critical": true
+  },
+  {
+   "name": "privacy_cleanup",
+   "mechanisms": [
+    "self_adb",
+    "gateway"
+   ],
+   "critical": true
+  },
+  {
+   "name": "app_update",
+   "mechanisms": [
+    "self_adb_stream",
+    "package_installer"
+   ],
+   "critical": true
+  },
+  {
+   "name": "factory_menu",
+   "mechanisms": [
+    "realtek_factory",
+    "mediatek_factory"
+   ],
+   "critical": true
+  },
+  {
+   "name": "language",
+   "mechanisms": [
+    "self_adb_locale"
+   ],
+   "critical": false
+  }
+ ]
+}

@@ -18,7 +18,7 @@ const EL = {
   help: "Η ένταση αλλάζει από την εφαρμογή Corali TV (1.9 ή νεότερη) μέσω Wi-Fi. Κάθε εντολή δείχνει «✓» μόνο όταν η τηλεόραση διαβάσει μετά την πραγματική ένταση. Το «μέγιστο» είναι όριο λογισμικού της εφαρμογής: αν ο επισκέπτης το ξεπεράσει με το τηλεχειριστήριο, η εφαρμογή το επαναφέρει σε λίγα δευτερόλεπτα — δεν είναι εργοστασιακό κλείδωμα.",
   room: "Δωμάτιο", state: "Τηλεόραση", volume: "Ένταση", policy: "Πολιτική ήχου", caps: "Δυνατότητες (όπως τις αναφέρει η TV)", last: "Τελευταία εντολή",
   set: "Ορισμός", mute: "🔇 Σίγαση", unmute: "🔊 Ήχος", muted: "σίγαση", fixed: "σταθερή ένταση (π.χ. ήχος από HDMI ARC) — δεν αλλάζει από εφαρμογή",
-  def: "Ένταση στο άναμμα %", max: "Μέγιστη %", enforce: "Επιβολή μεγίστου από την εφαρμογή (λογισμικό)", save: "Αποθήκευση πολιτικής",
+  def: "Ένταση στο άναμμα %", minKeep: "Ελάχιστη % (κενό: μένει του δωματίου)", max: "Μέγιστη %", enforce: "Επιβολή μεγίστου από την εφαρμογή (λογισμικό)", save: "Αποθήκευση πολιτικής",
   selected: "Επιλεγμένα", all: "Όλα", none: "Κανένα", applyPolicy: "Εφαρμογή πολιτικής στα επιλεγμένα", setSelected: "Ένταση στα επιλεγμένα",
   muteSelected: "Σίγαση επιλεγμένων", unmuteSelected: "Ήχος επιλεγμένων",
   agent_unknown: "δεν έχει αναφέρει", agent_offline: "εκτός σύνδεσης", agent_online: "συνδεδεμένη", agent_screen_on: "οθόνη αναμμένη", agent_screen_off: "οθόνη σβηστή",
@@ -68,7 +68,7 @@ const EN: typeof EL = {
   help: "Volume is changed by the Corali TV app (1.9 or newer) over Wi-Fi. A command shows “✓” only when the TV read the real volume back afterwards. The “maximum” is a software limit of the app: if a guest goes above it with the remote, the app brings it back within seconds — it is not a factory lock.",
   room: "Room", state: "TV", volume: "Volume", policy: "Sound policy", caps: "Capabilities (as reported by the TV)", last: "Last command",
   set: "Set", mute: "🔇 Mute", unmute: "🔊 Unmute", muted: "muted", fixed: "fixed volume (e.g. sound over HDMI ARC) — cannot be changed by an app",
-  def: "Power-on volume %", max: "Maximum %", enforce: "Enforce maximum in the app (software)", save: "Save policy",
+  def: "Power-on volume %", minKeep: "Minimum % (empty: keep each room's)", max: "Maximum %", enforce: "Enforce maximum in the app (software)", save: "Save policy",
   selected: "Selected", all: "All", none: "None", applyPolicy: "Apply policy to selected", setSelected: "Volume for selected",
   muteSelected: "Mute selected", unmuteSelected: "Unmute selected",
   agent_unknown: "never reported", agent_offline: "offline", agent_online: "connected", agent_screen_on: "screen on", agent_screen_off: "screen off",
@@ -195,13 +195,26 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
     setMsg(`${T.queued.replace("{n}", String(ok))}${bad.length ? ` ${T.notQueued}${bad.join(", ")}` : ""}`);
     setData((x) => (x ? { ...x, commands: d.commands, relocks: d.relocks ?? x.relocks } : x));
   }
-  async function savePolicy(roomIds: number[], p: Policy) {
-    // owner 13/12/2026: the room's minimum (set on the simple page) is kept, lowered to the new start / maximum if needed
-    const lo = p.minVolume ?? null, minVolume = lo === null ? null : Math.min(lo, p.defaultVolume ?? lo, p.maxVolume ?? lo);
-    const d = await post({ action: "policy", roomIds, policy: { defaultVolume: p.defaultVolume, minVolume, maxVolume: p.maxVolume, enforceMax: p.enforceMax } });
+  async function savePolicy(roomIds: number[], p: Policy, keepMin = false) {
+    // owner 13/12/2026: the room's minimum (set on the simple page) is kept, lowered to the new start / maximum if needed.
+    // The bulk save with no minimum typed keeps EACH room's own minimum (one request per distinct minimum).
+    const fit = (lo: number | null) => (lo === null ? null : Math.min(lo, p.defaultVolume ?? lo, p.maxVolume ?? lo));
+    const groups = new Map<number | null, number[]>();
+    for (const id of roomIds) {
+      const lo = fit(keepMin && p.minVolume === null ? data?.policies[id]?.minVolume ?? null : p.minVolume ?? null);
+      groups.set(lo, [...(groups.get(lo) ?? []), id]);
+    }
+    let d: { saved: number[]; policies: Record<number, Policy> } | null = null;
+    const saved: number[] = [];
+    for (const [minVolume, ids] of groups) {
+      d = await post({ action: "policy", roomIds: ids, policy: { defaultVolume: p.defaultVolume, minVolume, maxVolume: p.maxVolume, enforceMax: p.enforceMax } });
+      if (!d) return;
+      for (const r of d.saved) saved.push(r);
+    }
     if (!d) return;
-    setMsg(T.policySaved.replace("{n}", String(d.saved.length)));
-    setData((x) => (x ? { ...x, policies: d.policies } : x));
+    const policies = d.policies;
+    setMsg(T.policySaved.replace("{n}", String(saved.length)));
+    setData((x) => (x ? { ...x, policies } : x));
     setEdit((e) => { const n = { ...e }; for (const r of roomIds) delete n[r]; return n; });
   }
 
@@ -290,9 +303,10 @@ export function SoundManager({ lang, canCommand, canPolicy, room, allowSet = tru
       {canPolicy && (
         <div className="tvAdminChecks">
           <label className="inline">{T.def} {pctInput(bulkPolicy.defaultVolume, (n) => setBulkPolicy({ ...bulkPolicy, defaultVolume: n }), busy)}</label>
+          <label className="inline">{T.minKeep} {pctInput(bulkPolicy.minVolume ?? null, (n) => setBulkPolicy({ ...bulkPolicy, minVolume: n }), busy)}</label>
           <label className="inline">{T.max} {pctInput(bulkPolicy.maxVolume, (n) => setBulkPolicy({ ...bulkPolicy, maxVolume: n }), busy)}</label>
           <label className="inline"><input type="checkbox" checked={bulkPolicy.enforceMax} onChange={(e) => setBulkPolicy({ ...bulkPolicy, enforceMax: e.target.checked })} /> {T.enforce}</label>
-          <button type="button" disabled={busy || !selected.length} onClick={() => void savePolicy(selected, bulkPolicy)}>{T.applyPolicy}</button>
+          <button type="button" disabled={busy || !selected.length} onClick={() => void savePolicy(selected, bulkPolicy, true)}>{T.applyPolicy}</button>
         </div>
       )}
 

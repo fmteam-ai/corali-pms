@@ -13,6 +13,8 @@ export type SDevice = {
 export type SScreen = {
   room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null;
   volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null;
+  /** how the screen is switched on / off (GET /api/pms/tv/sound): only «android_agent» takes SCREEN_ON / SCREEN_OFF from here */
+  power_method?: string | null;
 };
 export type SCommand = { id?: number; room_id: number; command: string; status: string; error: string; created_at: number; source: string; value?: number | null };
 export type SJob = { room_id: number; status: string; checks: Record<string, unknown>; ready_at_ms: number | null; staff_checked_at_ms: number | null; id: number };
@@ -30,6 +32,9 @@ const unsupported = (d: SDevice | null, cap: string) => { const c = d?.caps.find
 /** A trial / self-check can (re)run: the TV reports it, it is not proven HERE (never, or only on another firmware / app). */
 const retrial = (reason?: string) => { const r = reason ?? ""; return r.startsWith("δηλώνεται από την TV") || r.startsWith("επαληθευμένο μόνο σε άλλο firmware") || r.startsWith("επαληθευμένο με "); };
 export const needsCheck = (d: SDevice | null, cap: string) => { const c = d?.caps.find((x) => x.name === cap); return Boolean(c && !isOk(c.state) && c.state !== "UNSUPPORTED" && retrial(c.reason)); };
+/** Screen on / off from the PMS is handed out only in rooms run by the app (the /api/pms/tv screenCommand rule). */
+export const screenByApp = (s: Pick<SScreen, "power_method">) => s.power_method === undefined || s.power_method === "android_agent";
+export const SCREEN_METHOD_REASON = "σβήνει / ανάβει από εδώ μόνο με τη μέθοδο «Εφαρμογή Corali TV»";
 export const isOnline = (s: SScreen, now: number) => s.screen_seen_at !== null && now - s.screen_seen_at <= ONLINE_MS;
 const list = (caps: string[]) => caps.map((c) => LABEL[c] ?? c).join(", ");
 const mmss = (ms: number) => { const t = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
@@ -86,6 +91,8 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   const { cap, cmd } = CONTROLS[x.key];
   if (!x.permitted) return "δεν έχετε δικαίωμα";
   if (!isOnline(s, now)) return "εκτός σύνδεσης";
+  // 13/12/2026: the server refuses screen on / off in a room not run by the app (NOT_ANDROID_AGENT) — say so before
+  if ((cmd === "SCREEN_ON" || cmd === "SCREEN_OFF") && !screenByApp(s)) return SCREEN_METHOD_REASON;
   if (!d) return null;                                   // an older TV without its own identity: the old rules
   if (cmd === "MENU_LOCK") return null;                  // locking is always possible (the server lets every lock through)
   if (d.allow ? d.allow[cmd] : proven(d, cap)) return null;
@@ -102,17 +109,37 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
 }
 
 /** A command's outcome in plain words. */
-const SHORT: Record<string, string> = {
+export const SHORT: Record<string, string> = {
   CAPABILITY_NOT_VERIFIED: "δεν έχει ελεγχθεί σε αυτή την τηλεόραση", ROOM_OCCUPIED: "υπάρχει επισκέπτης στο δωμάτιο", SCREEN_IS_OFF: "η οθόνη είναι σβηστή — πατήστε πρώτα Άναμμα",
   NOT_DELIVERED: "η τηλεόραση δεν απάντησε (σβηστή ή εκτός Wi-Fi)", NO_REPORT: "η τηλεόραση δεν επιβεβαίωσε", SUPERSEDED: "αντικαταστάθηκε από νεότερη εντολή",
   APP_TOO_OLD: "η εφαρμογή της τηλεόρασης χρειάζεται ενημέρωση", LOCK_APP_TOO_OLD: "η εφαρμογή της τηλεόρασης χρειάζεται ενημέρωση", NO_SCREEN: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο",
   LANGUAGE_NOT_SUPPORTED: "η τηλεόραση δεν δέχεται αλλαγή γλώσσας", LANGUAGE_NOT_APPLIED: "η γλώσσα δεν άλλαξε", STATE_NOT_CONFIRMED: "η τηλεόραση δεν επιβεβαίωσε την αλλαγή",
   TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε 15 λεπτά", NETWORK: "δεν στάλθηκε (δίκτυο)", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής",
   SELFCHECK_ABORTED: "σταμάτησε ο αυτόματος έλεγχος",
+  // the TV's own lock results (menuLockVerdict)
+  HOTEL_MODE_ON: "η «λειτουργία ξενοδοχείου» της τηλεόρασης είναι ανοιχτή — τεχνικός", NO_STATE: "η τηλεόραση δεν ανέφερε την κατάσταση", STATE_PARTIAL: "κλείδωσε μόνο εν μέρει", REJECTED: "η τηλεόραση το αρνήθηκε",
+  ATTESTATION_INVALID: "η τηλεόραση δεν πέρασε τον έλεγχο γνησιότητας — τεχνικός",
   AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση",
-  NOT_ANDROID_AGENT: "αυτή η τηλεόραση δεν σβήνει από εδώ", NOT_FOUND: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο",
+  NOT_ANDROID_AGENT: SCREEN_METHOD_REASON, NOT_FOUND: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο",
+  REASON_REQUIRED: "γράψτε την αιτία", ONE_ROOM_ONLY: "με επισκέπτη μέσα ξεκλειδώνεται ένα δωμάτιο τη φορά", VALUE_REQUIRED: "λείπει η τιμή της έντασης",
+  UNAUTHENTICATED: "συνδεθείτε ξανά", FORBIDDEN: "δεν έχετε δικαίωμα", INVALID_INPUT: "μη έγκυρα στοιχεία", INVALID: "μη έγκυρα στοιχεία", NOT_ALLOWED: "δεν επιτρέπεται τώρα",
+  // the technician section (/api/pms/tv, tv-devices, tv-profiles, tv-privacy) — the same plain words everywhere
+  NO_HOTEL: "δεν έχει οριστεί η θέση του ξενοδοχείου", ALREADY_LATEST: "η εφαρμογή της τηλεόρασης είναι ήδη η πιο πρόσφατη",
+  PILOT_NOT_AVAILABLE: "η δοκιμαστική ενημέρωση δεν είναι διαθέσιμη εδώ", PILOT_ONLY_FROM_1_21: "η δοκιμαστική ενημέρωση γίνεται μόνο από την έκδοση 1.21",
+  IDENTITIES_FULL: "η λίστα προστατευμένων λογαριασμών είναι γεμάτη", INVALID_EMAIL: "μη έγκυρο email", PROTECTED_PACKAGE: "αυτή η εφαρμογή δεν αφαιρείται",
+  NO_INSTALL_WINDOW: "δεν είναι ανοιχτή η εγγραφή τηλεοράσεων", NOT_PENDING: "η τηλεόραση δεν περιμένει έγκριση", NO_IDENTIFY_REQUEST: "πατήστε πρώτα «Αναγνώριση»",
+  NO_IDENTIFY_ACK: "η τηλεόραση δεν έδειξε ακόμη την αναγνώριση", CORRELATION_REQUIRED: "επιβεβαιώστε πρώτα ότι είναι η σωστή τηλεόραση",
+  ROOM_HAS_TV: "το δωμάτιο έχει ήδη τηλεόραση", SAME_ROOM: "η τηλεόραση είναι ήδη σε αυτό το δωμάτιο", EXISTS: "υπάρχει ήδη",
+  INVALID_CAPABILITY: "άγνωστη λειτουργία", ADMIN_REQUIRED: "μόνο διαχειριστής", NOT_APPROVABLE: "δεν μπορεί να εγκριθεί",
+  PHYSICAL_EVIDENCE_REQUIRED: "χρειάζεται πραγματική δοκιμή στην τηλεόραση", SECOND_ADMIN_REQUIRED: "χρειάζεται έγκριση από δεύτερο διαχειριστή",
+  TEST_ENVIRONMENT_ONLY: "μόνο στο δοκιμαστικό σύστημα", FAILED_ON_FIRMWARE: "απέτυχε σε αυτή την έκδοση της τηλεόρασης",
+  COMPONENT_NOT_REPORTED: "η τηλεόραση δεν δηλώνει αυτή τη λειτουργία", TRIAL_RUNNING: "γίνεται ήδη δοκιμή", NO_JOB: "δεν υπάρχει καθαρισμός check-out για δοκιμή",
+  NO_TRIAL_RESULT: "δεν υπάρχει αποτέλεσμα δοκιμής", ALREADY_RAN: "ο αυτόματος έλεγχος έγινε ήδη για αυτή την έκδοση",
+  ROOM_OCCUPIED_CONFIRM: "υπάρχει επισκέπτης — χρειάζεται επιβεβαίωση", NOT_BOUND: "η τηλεόραση δεν είναι συνδεδεμένη με δωμάτιο",
+  NOT_VERIFIED: "η τηλεόραση δεν είναι επιβεβαιωμένη", PAIRING_CODE_INVALID: "λάθος κωδικός σύζευξης", ROOM_HAS_VERIFIED_TV: "το δωμάτιο έχει ήδη επιβεβαιωμένη τηλεόραση",
+  NOT_PAIRED: "η τηλεόραση δεν είναι συζευγμένη",
 };
-export const plainError = (code: string, status = "FAILED") => SHORT[code] ?? (status === "TIMEOUT" ? SHORT.NOT_DELIVERED : status === "UNVERIFIED" ? SHORT.NO_REPORT : status === "CANCELLED" ? "ακυρώθηκε" : "η τηλεόραση δεν το έκανε — αν επαναληφθεί, τεχνικός");
+export const plainError = (code: string, status = "FAILED") => SHORT[code] ?? ACTION_ERR[code] ?? (status === "TIMEOUT" ? SHORT.NOT_DELIVERED : status === "UNVERIFIED" ? SHORT.NO_REPORT : status === "CANCELLED" ? "ακυρώθηκε" : "η τηλεόραση δεν το έκανε — αν επαναληφθεί, τεχνικός");
 export function feedback(c: SCommand | null | undefined): { tone: "ok" | "wait" | "bad"; text: string } | null {
   if (!c) return null;
   if (c.status === "EXECUTED") return { tone: "ok", text: "✓ Έγινε" };
@@ -131,7 +158,7 @@ export function privacyLine(x: { d: SDevice | null; enabled: boolean; verdict: {
 }
 
 /** Refusals of the owner's actions (verification, tests, emergency) in plain words. */
-const ACTION_ERR: Record<string, string> = {
+export const ACTION_ERR: Record<string, string> = {
   STEP_UP_REQUIRED: "γράψτε τον κωδικό σύνδεσης", STEP_UP_FAILED: "λάθος κωδικός ή κωδικός 2FA", SECOND_FACTOR_REQUIRED: "χρειάζεται και ο κωδικός 2FA",
   SECOND_FACTOR_NOT_ENABLED: "ενεργοποιήστε πρώτα τον κωδικό 2FA στο προφίλ σας", STEP_UP_LOCKED: "πολλές λάθος προσπάθειες — ξανά σε 15 λεπτά",
   OWNER_VERIFICATION_REQUIRED: "μόνο ο ιδιοκτήτης", OWNER_ONLY: "μόνο ο ιδιοκτήτης", ROOM_OCCUPIED: "υπάρχει επισκέπτης — γίνεται μόνο σε άδειο δωμάτιο",
@@ -144,7 +171,7 @@ const ACTION_ERR: Record<string, string> = {
   TV_UNLOCKED: "οι ρυθμίσεις είναι ξεκλείδωτες — πατήστε πρώτα Κλείδωμα", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής", NOT_NEEDED: "δεν χρειάζεται έλεγχος", CHANGED: "η τηλεόραση άλλαξε — δοκιμάστε ξανά",
   NO_SCREEN: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο", NOTHING_TO_ACK: "δεν υπάρχει κάτι να ελεγχθεί", INVALID_INPUT: "μη έγκυρα στοιχεία", NETWORK: "δεν στάλθηκε (δίκτυο)", FORBIDDEN: "δεν επιτρέπεται",
 };
-export const actionError = (code: string) => ACTION_ERR[code] ?? "δεν έγινε — δοκιμάστε ξανά";
+export const actionError = (code: string) => ACTION_ERR[code] ?? SHORT[code] ?? "δεν έγινε — δοκιμάστε ξανά";
 
 // ───────────── owner 13/12/2026 («ρύθμιση για ελάχιστη και μέγιστη ένταση») ─────────────
 /** A room's volume settings as the simple page edits them (the sound policy: start volume at arrival, minimum, maximum). */
