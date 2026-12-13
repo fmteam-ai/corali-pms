@@ -17,6 +17,15 @@ const L = {
   en: { newC: "+ New message", none: "No bulk messages yet.", name: "Name (for you)", channels: "Channels", email: "E-mail", whatsapp: "WhatsApp", audience: "Recipients", audienceHelp: "Only guests who already stayed and agreed to receive news / offers (at booking or online check-in), minus those who unsubscribed.", stayFrom: "Stay from", stayTo: "to", countries: "Countries (e.g. GR, DE, IT — empty = all)", languages: "Languages (none = all)", minStays: "At least stays", count: "Count recipients", recipients: "recipients", templates: "Ready templates", templatesHelp: "Fills subject and text in all languages; then change what you like.", christmas: "Christmas", newyear: "New Year", easter: "Easter", season: "New season", offer: "Offer", message: "E-mail message", messageHelp: "{name} becomes the guest's first name. Each guest gets the message in their language; an empty language sends the English one.", subject: "Subject", body: "Text", photo: "Photo (optional)", photoSave: "Save the message first to add a photo.", pick: "Choose image", removePhoto: "Remove", waTitle: "WhatsApp (approved Meta template)", waHelp: "WhatsApp allows bulk messages only with a Marketing template approved by Meta (WhatsApp Manager → Message templates). The text is the template's; parameter {{1}} becomes the first name. Meta charges each message.", waName: "Template name", waLangs: "Template languages (e.g. el, en)", rate: "Messages per minute", rateHelp: "Slow sending so it is not seen as spam; e-mail hosts (cPanel) usually allow 100–500 an hour.", save: "Save", close: "Close", test: "Send test", testTo: "Test e-mail", sendNow: "Send now", schedule: "Schedule", at: "Date & time", confirmSend: "Send to {n} recipients? Messages already sent cannot be undone.", edit: "Edit", duplicate: "Duplicate", remove: "Delete", removeQ: "Delete this message?", cancel: "Stop", cancelQ: "Stop sending?", report: "Report", status: { draft: "Draft", scheduled: "Scheduled", sending: "Sending", sent: "Sent", cancelled: "Stopped" } as Record<string, string>, sent: "sent", failed: "failed", pending: "waiting", skipped: "skipped", unconfirmed: "unconfirmed (not resent)", unsubscribed: "unsubscribed", unsubTitle: "Unsubscribe list", unsubHelp: "Guests who pressed Unsubscribe or that you added. They get no bulk messages (booking messages continue).", add: "Add", noUnsub: "Nobody.", saved: "Saved ✓", testSent: "Test sent ✓", scheduled: "Scheduled ✓ — sending is gradual, a few messages per minute.", noSmtp: "E-mail is not set up (PMS → Integrations → SMTP).", noWa: "WhatsApp is not connected (PMS → Integrations).", errors: { NO_CONTENT: "Write a subject and text in at least one language.", NO_CHANNEL: "Choose e-mail or WhatsApp.", WHATSAPP_NO_TEMPLATE: "Fill in the WhatsApp template name and languages.", NOT_DRAFT: "Only drafts can change.", INVALID_ADDRESS: "Invalid e-mail or phone.", RATE_LIMITED: "Too many tests — wait a little.", EMAIL_NOT_CONFIGURED: "E-mail is not set up.", OWNER_APPROVAL_REQUIRED: "Only the owner can approve sending. Prepare the message and ask the owner to send it.", NOT_FOUND: "Message not found — refresh the page.", NOT_RUNNING: "Sending is no longer running.", INVALID_INPUT: "Check the fields.", SAVE_FAILED: "Not saved; try again.", FORBIDDEN: "You are not allowed to do this.", UNAUTHENTICATED: "Your session expired; sign in again.", INVALID_FILE: "Image file not accepted.", FILE_TOO_LARGE: "The image is too large." } as Record<string, string>, failedSave: "Not completed", started: "Started", finished: "Finished", when: "Sending", failures: "Failures / skipped" },
 };
 
+/** Test e-mail failures: the SMTP diagnosis (lib/message-test.ts smtpDiagnosis) as plain text; the code stays a small detail. */
+const SMTP_HINT: Record<string, [string, string]> = {
+  not_configured: ["Το email δεν έχει ρυθμιστεί (PMS → Ενσωματώσεις → SMTP).", "E-mail is not set up (PMS → Integrations → SMTP)."],
+  auth: ["Ο server email δεν δέχτηκε το όνομα χρήστη / τον κωδικό. Ελέγξτε τα στοιχεία SMTP στις Ενσωματώσεις.", "The mail server refused the username / password. Check the SMTP details in Integrations."],
+  connection: ["Δεν έγινε σύνδεση με τον server email (διεύθυνση, θύρα ή δίκτυο). Ελέγξτε τις ρυθμίσεις SMTP και δοκιμάστε ξανά.", "Could not connect to the mail server (host, port or network). Check the SMTP settings and try again."],
+  rejected: ["Ο server email απέρριψε το μήνυμα ή τη διεύθυνση παραλήπτη. Ελέγξτε τη διεύθυνση δοκιμής και τον αποστολέα.", "The mail server rejected the message or the recipient. Check the test address and the sender."],
+  other: ["Η αποστολή του email απέτυχε. Δοκιμάστε ξανά ή ελέγξτε τις ρυθμίσεις SMTP.", "Sending the e-mail failed. Try again or check the SMTP settings."],
+};
+
 const emptyDraft = (): Draft => ({ name: "", sendEmail: true, sendWhatsapp: false, audience: { stayFrom: "", stayTo: "", countries: "", languages: [], minStays: 1 }, content: {}, whatsappTemplate: "", whatsappLanguages: "el, en", ratePerMinute: 20, hasImage: false });
 const toDraft = (c: CampaignView): Draft => ({ id: c.id, name: c.name, sendEmail: c.sendEmail, sendWhatsapp: c.sendWhatsapp, audience: { ...c.audience, countries: c.audience.countries.join(", "), languages: c.audience.languages as Lang[] }, content: c.content, whatsappTemplate: c.whatsappTemplate, whatsappLanguages: c.whatsappLanguages, ratePerMinute: c.ratePerMinute, hasImage: c.hasImage });
 const audienceOf = (d: Draft) => ({ ...d.audience, countries: d.audience.countries.toUpperCase().split(/[\s,]+/).filter((x) => /^[A-Z]{2}$/.test(x)) });
@@ -28,6 +37,7 @@ export function Campaigns({ lang, canEdit, userEmail }: { lang: PmsLang; canEdit
   const [tab, setTab] = useState<Lang>(lang === "el" ? "el" : "en");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [msg, setMsg] = useState("");
+  const [msgCode, setMsgCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [testTo, setTestTo] = useState(userEmail);
   const [at, setAt] = useState("");
@@ -40,12 +50,14 @@ export function Campaigns({ lang, canEdit, userEmail }: { lang: PmsLang; canEdit
   useEffect(() => { queueMicrotask(() => void load()); const t = setInterval(() => void load(), 30_000); return () => clearInterval(t); }, [load]);
 
   async function post(body: object, ok = l.saved) {
-    setBusy(true); setMsg("");
+    setBusy(true); setMsg(""); setMsgCode("");
     try {
       const r = await fetch("/api/pms/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
       if (d.ok) { if (d.campaigns) setData(d); if (ok) setMsg(ok); return d; }
-      setMsg(l.errors[d.error] ?? `${l.failedSave}${d.error ? ` (${d.error}${d.hint ? ` · ${d.hint}` : ""})` : ""}`);
+      const hint = typeof d.hint === "string" ? SMTP_HINT[d.hint] ?? SMTP_HINT.other : null;
+      setMsg(l.errors[d.error] ?? (hint ? hint[lang === "el" ? 0 : 1] : `${l.failedSave}${d.error ? ` (${d.error})` : ""}`));
+      if (hint && !l.errors[d.error]) setMsgCode(String(d.error ?? ""));
       return null;
     } finally { setBusy(false); }
   }
@@ -74,7 +86,7 @@ export function Campaigns({ lang, canEdit, userEmail }: { lang: PmsLang; canEdit
   const c = draft?.content[tab] ?? { subject: "", body: "" };
   return (
     <div className="cmPage">
-      {msg && <p className="notice" role="status">{msg}</p>}
+      {msg && <p className="notice" role="status">{msg}{msgCode && <> <small style={{ opacity: 0.7 }}>({msgCode})</small></>}</p>}
       <section className="card cmReady">
         <span className={data.emailReady ? "ok" : "no"}>✉️ {l.email}: {data.emailReady ? "✓" : l.noSmtp}</span>
         <span className={data.whatsappReady ? "ok" : "no"}>💬 {l.whatsapp}: {data.whatsappReady ? "✓" : l.noWa}</span>

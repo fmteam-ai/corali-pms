@@ -180,6 +180,12 @@ export function linkUsable(c: LinkCheck, now = Date.now()): { usable: boolean; p
   return { usable: c.ok && !stale, problems };
 }
 
+/** The check as callers see it: a stale check is not ok and says so (STALE_AVAILABILITY in problems, so pages can show it). */
+export function freshCheck<C extends LinkCheck>(c: C, now = Date.now()): C {
+  const u = linkUsable(c, now);
+  return { ...c, ok: u.usable, problems: u.problems };
+}
+
 /** Same-length stays shifted by ±1…maxShift days (nearest first), never before today. */
 export function shiftedStays(s: Pick<LinkSpec, "checkIn" | "checkOut">, today: string, maxShift = 3): { checkIn: string; checkOut: string }[] {
   if (!validDate(s.checkIn) || !validDate(s.checkOut) || s.checkOut <= s.checkIn) return [];
@@ -221,6 +227,7 @@ export function linkMessage(problems: LinkProblem[], lang: Lang): string {
   if (problems.includes("ROOM_TYPE_UNAVAILABLE")) return el ? "Ο τύπος δωματίου του συνδέσμου δεν είναι πλέον διαθέσιμος. Δείτε τα διαθέσιμα δωμάτια και τις εναλλακτικές." : "The room type in this link is no longer available. See the available rooms and alternatives.";
   if (problems.includes("OFFER_EXPIRED")) return el ? "Η προσφορά του συνδέσμου έχει λήξει. Οι τιμές που βλέπετε είναι οι τρέχουσες." : "The offer in this link has expired. The prices shown are the current ones.";
   if (problems.includes("OFFER_NOT_APPROVED") || problems.includes("OFFER_NOT_APPLICABLE") || problems.includes("INVALID_OFFER")) return el ? "Η προσφορά του συνδέσμου δεν ισχύει για αυτές τις ημερομηνίες. Οι τιμές που βλέπετε είναι οι τρέχουσες." : "The offer in this link does not apply to these dates. The prices shown are the current ones.";
+  if (problems.includes("STALE_AVAILABILITY")) return el ? "Η διαθεσιμότητα δεν επιβεβαιώθηκε πρόσφατα. Ελέγξτε ξανά πριν χρησιμοποιήσετε τον σύνδεσμο." : "Availability was not confirmed recently. Check again before using the link.";
   if (problems.includes("DATES_PAST") || problems.includes("INVALID_DATES") || problems.includes("TOO_LONG")) return el ? "Οι ημερομηνίες του συνδέσμου δεν ισχύουν πια. Επιλέξτε νέες ημερομηνίες." : "The dates in this link are no longer valid. Please choose new dates.";
   return "";
 }

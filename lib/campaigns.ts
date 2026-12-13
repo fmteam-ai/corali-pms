@@ -68,8 +68,9 @@ export async function setCampaignImage(ownerId: string, id: number, base64: stri
   if (!r.rowCount) throw Error("NOT_DRAFT");
 }
 
-export async function campaignImage(id: number): Promise<{ data: Buffer; version: number } | null> {
-  const r = (await db().query(`SELECT image_data,updated_at FROM campaigns WHERE id=$1 AND owner_id=$2 AND image_data IS NOT NULL`, [id, env().PMS_OWNER_ID])).rows[0];
+/** The e-mail photo of one owner's campaign: the PMS preview passes the signed-in user's owner, the public link the hotel's. */
+export async function campaignImage(ownerId: string, id: number): Promise<{ data: Buffer; version: number } | null> {
+  const r = (await db().query(`SELECT image_data,updated_at FROM campaigns WHERE id=$1 AND owner_id=$2 AND image_data IS NOT NULL`, [id, ownerId])).rows[0];
   return r ? { data: Buffer.from(String(r.image_data), "base64"), version: Number(r.updated_at) } : null;
 }
 

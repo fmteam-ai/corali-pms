@@ -21,12 +21,13 @@ export const OWNER = "hotel-corali";
 export const PMS_ORIGIN = "https://pms.contract.test";
 export const BOOKING_ORIGIN = "https://booking.contract.test";
 
-type Ctx = { cookie: string | null; headers: Headers };
+type Ctx = { cookie: string | null; headers: Headers; jar?: Record<string, string> };
 const g = globalThis as typeof globalThis & { __mkContract?: Ctx; coraliPool?: unknown };
 
 const NEXT_HEADERS = `data:text/javascript,${encodeURIComponent(`
 const ctx = () => globalThis.__mkContract ?? { cookie: null, headers: new Headers() };
-export async function cookies() { const c = ctx(); return { get: (n) => (n === "corali_pms_session" && c.cookie ? { name: n, value: c.cookie } : undefined), getAll: () => [], has: (n) => n === "corali_pms_session" && Boolean(c.cookie), set() {}, delete() {} }; }
+const value = (c, n) => (n === "corali_pms_session" ? c.cookie : c.jar?.[n]) ?? null;
+export async function cookies() { const c = ctx(); return { get: (n) => (value(c, n) ? { name: n, value: value(c, n) } : undefined), getAll: () => [], has: (n) => Boolean(value(c, n)), set() {}, delete() {} }; }
 export async function headers() { return ctx().headers; }
 `)}`;
 const NEXT_NAVIGATION = `data:text/javascript,${encodeURIComponent(`
@@ -112,12 +113,12 @@ export async function startContractDb() {
 
   let users = 0;
   /** A real staff user + session; returns its cookie token. */
-  async function staff(role: "owner" | "admin" | "reception" | "readonly", permissions: Record<string, boolean> = {}) {
+  async function staff(role: "owner" | "admin" | "reception" | "readonly", permissions: Record<string, boolean> = {}, ownerId = OWNER) {
     users += 1;
     const now = Date.now(), token = randomBytes(32).toString("base64url");
     const id = Number((await run(`INSERT INTO pms_staff_users(owner_id,username,display_name,email,password_hash,totp_secret,permissions_json,active,created_at,updated_at,role) VALUES($1,$2,$3,$4,'x','',$5,1,$6,$6,$7) RETURNING id`,
-      [OWNER, `${role}${users}`, `${role} ${users}`, `${role}${users}@contract.test`, JSON.stringify(permissions), now, role])).rows[0].id);
-    await run(`INSERT INTO pms_sessions(owner_id,token_hash,expires_at,created_at,last_seen_at,staff_user_id) VALUES($1,$2,$3,$4,$4,$5)`, [OWNER, hashToken(token), now + 3_600_000, now, id]);
+      [ownerId, `${role}${users}`, `${role} ${users}`, `${role}${users}@contract.test`, JSON.stringify(permissions), now, role])).rows[0].id);
+    await run(`INSERT INTO pms_sessions(owner_id,token_hash,expires_at,created_at,last_seen_at,staff_user_id) VALUES($1,$2,$3,$4,$4,$5)`, [ownerId, hashToken(token), now + 3_600_000, now, id]);
     return { id, token, role };
   }
 
@@ -132,11 +133,11 @@ type Handler = (request: Request, context?: unknown) => Promise<Response>;
 export type Answer = { status: number; body: Record<string, unknown> & { ok?: boolean; error?: string }; text: string; headers: Headers };
 
 /** Call a route handler as the given staff user (null = signed out), from the PMS origin. */
-export async function call(handler: Handler, as: Staff | null, init: { method?: string; url?: string; json?: unknown; body?: BodyInit; headers?: Record<string, string>; params?: Record<string, string> } = {}): Promise<Answer> {
+export async function call(handler: Handler, as: Staff | null, init: { method?: string; url?: string; json?: unknown; body?: BodyInit; headers?: Record<string, string>; params?: Record<string, string>; cookies?: Record<string, string> } = {}): Promise<Answer> {
   const method = init.method ?? (init.json === undefined && init.body === undefined ? "GET" : "POST");
   const headers = new Headers({ origin: PMS_ORIGIN, "sec-fetch-site": "same-origin", ...(init.json !== undefined ? { "content-type": "application/json" } : {}), ...init.headers });
   const request = new Request(new URL(init.url ?? "/api/pms/x", PMS_ORIGIN), { method, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body });
-  g.__mkContract = { cookie: as?.token ?? null, headers };
+  g.__mkContract = { cookie: as?.token ?? null, headers, jar: init.cookies };
   try {
     const res = await handler(request, init.params ? { params: Promise.resolve(init.params) } : undefined);
     const text = await res.text();
