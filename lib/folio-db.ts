@@ -39,11 +39,17 @@ export async function ensureFolio(client: Queryable, ownerId: string, booking: {
   await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, ownerId, booking.id]);
 }
 
-/** Recompute the stored total and balance from the ledger (single source of truth for reports and payments). */
+/**
+ * Recompute the stored total and balance from the ledger (single source of truth for reports and payments). A balance
+ * that reaches zero also ends any automatic-cancellation deadline: a later charge must never cancel a paid booking.
+ */
 export async function recalcBooking(client: Queryable, ownerId: string, bookingId: number) {
   const folio = await loadFolio(client, ownerId, bookingId);
   if (!folio.nights.length) return folio.summary;
-  await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2),version=version+1 WHERE owner_id=$3 AND id=$4`, [folio.summary.charges, folio.summary.balance, ownerId, bookingId]);
+  await client.query(
+    `UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2::bigint),balance_deadline_at=CASE WHEN $2::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$3 AND id=$4`,
+    [folio.summary.charges, folio.summary.balance, ownerId, bookingId],
+  );
   return folio.summary;
 }
 
