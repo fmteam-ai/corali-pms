@@ -5,14 +5,14 @@
 import { parseTags, protectedIdentities, recordSightings, registerBaseline, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { env } from "@/lib/env";
 import { APPROVED_PACKAGES, classifyResults, isRemovableGuestPackage, LEASE_MS, MAX_ATTEMPTS, normalizeAppResult, normalizeUninstallResult } from "../scripts/tv-privacy-core.mjs";
 import { authorizeAgentJob, blockJob, claimAgentJob, holdsLease, newGuestInRoom, reportAgentJob, stillRegistered, type AgentPrivacyTask } from "../scripts/tv-agent-privacy.mjs";
 import { checkIdentity, type TvIdentity } from "../scripts/tv-identity.mjs";
 import { deviceAccess, legacyPairingRequest, touchLegacyPairing, type TvAccess } from "../scripts/tv-device-auth.mjs";
 import { queueCommand, soundPolicies } from "@/lib/tv-commands";
-import { activeTrials, cleanupAllowance, deviceAllows, deviceCapabilities, languageAutoPlan, recordLanguageAuto, relockAllowed, sessionAccess, trialAllows } from "../scripts/tv2.mjs";
+import { activeTrials, cleanupAllowance, deviceAllows, deviceCapabilities, languageAutoPlan, recordLanguageAuto, relockAllowed, selfCheckCommandIds, selfCheckTick, sessionAccess, trialAllows, SELFCHECK_ACTOR } from "../scripts/tv2.mjs";
 import { commandAllowed, parseReportedCaps } from "../scripts/tv2-core.mjs";
 import { pilotAvailable } from "@/lib/tv-pilot";
 
@@ -173,7 +173,7 @@ async function tv2Cleanup(ownerId: string, identity: TvIdentity | null): Promise
 /** The job the TV names (its lease) is the one the trial is about (no trial: any). */
 const trialJob = (gate: { onlyJobId: number | null }, data: Record<string, unknown>) => gate.onlyJobId === null || Number(data?.jobId) === gate.onlyJobId;
 /** v207: for a 1.22 device, the commands it may receive now (null: not a v207 device — v206 rules apply). */
-export async function tv2CommandGate(ownerId: string, identity: TvIdentity | null): Promise<((command: string) => boolean) | null> {
+export async function tv2CommandGate(ownerId: string, identity: TvIdentity | null): Promise<((command: string, source?: string, id?: number) => boolean) | null> {
   if (!isTv2(identity)) return null;
   const d = (await db().query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND device_id=$2 AND status='ACTIVE'`, [ownerId, identity!.installId!.slice(4)])).rows[0];
   if (!d) return () => false;
@@ -190,10 +190,39 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   // v207 (owner 2/12/2026): a running owner-verified trial of one capability on this TV (see startTrial)
   const trials = await activeTrials(db(), ownerId, d);
   const relock = await relockAllowed(db(), ownerId, d);
-  return (command: string) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
+  // owner 13/12/2026: the steps of this TV's running automatic self-check — those exact queued commands only (an unlock
+  // is never let through outside the run); see scripts/tv2.mjs startSelfCheck
+  const selfCheck = await selfCheckCommandIds(db(), ownerId, d);
+  return (command: string, source?: string, id?: number) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
     || (command === "APP_UPDATE" && pilotUpdate)
     || trialAllows(trials, command, offMode)
+    || (source === "selfcheck" && id !== undefined && selfCheck.has(Number(id)))
+    // owner 13/12/2026: the owner's EMERGENCY unlock (step-up + reason, rate-limited — scripts/tv2.mjs emergencyUnlock)
+    // whatever the capability state, and every scheduled / emergency LOCK (locking only restores protection)
+    || (source === "emergency" && (command === "MENU_UNLOCK" || command === "MENU_LOCK"))
+    || (source === "relock" && command === "MENU_LOCK")
     || (command === "MENU_LOCK" && relock);
+}
+
+/**
+ * Owner 13/12/2026: advance (or start, when due) the automatic self-check of a v207 TV after a firmware / app change —
+ * on every check of the TV and when staff load the TV page. Audited with the actor «system:selfcheck» (nobody is asked
+ * for a password: the run verifies nothing by itself; a person confirms its passed steps).
+ */
+export async function tv2SelfCheckTick(ownerId: string, deviceId: string): Promise<void> {
+  await withTransaction(async (c) => {
+    const t = await selfCheckTick(c, { owner: ownerId, deviceId });
+    // a system row (no user, no request): the same audit_logs table, in the same transaction as the run's change
+    const audit = (action: string, after: Record<string, unknown>) => c.query(
+      `INSERT INTO audit_logs(owner_id,user_id,action,entity_name,entity_id,payload_before,payload_after,ip_address,user_agent,created_at) VALUES($1,NULL,$2,'tv_device',$3,NULL,$4::jsonb,'',$5,$6)`,
+      [ownerId, action, deviceId, JSON.stringify({ actor: SELFCHECK_ACTOR, ...after }), SELFCHECK_ACTOR, Date.now()]);
+    if (t.started) await audit("tv.selfcheck.started", { run: t.started });
+    if (t.finished) await audit("tv.selfcheck.finished", { ...t.finished });
+  });
+}
+export async function tv2SelfCheckForIdentity(ownerId: string, identity: TvIdentity | null): Promise<void> {
+  if (!isTv2(identity)) return;
+  try { await tv2SelfCheckTick(ownerId, identity!.installId!.slice(4)); } catch (e) { console.error("TV self-check failed", e); }
 }
 
 /**

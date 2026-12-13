@@ -1,6 +1,6 @@
 import { agentCheck, maybeSweepSilentLockWatch } from "@/lib/tv-commands";
 import { pendingUrgent, screenRoom } from "@/lib/tv-messages";
-import { agentAccountsSeen, agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tvAutoLanguage, tvIdentity } from "@/lib/tv-privacy";
+import { agentAccountsSeen, agentBaselineSeen, agentPrivacyClaim, deviceHeaders, tv2CommandGate, tv2SelfCheckForIdentity, tvAutoLanguage, tvIdentity } from "@/lib/tv-privacy";
 import { mayClear, mayUseScreen, normalizeBinding } from "../../../../../../scripts/tv-identity-core.mjs";
 import { parseStandbyDiag } from "../../../../../../scripts/tv-command-core.mjs";
 
@@ -35,6 +35,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     const vol = Number(q.get("vol"));
     let caps: Record<string, unknown> | null = null;
     try { const c = q.get("caps"); if (c && c.length < 2000) caps = JSON.parse(c); } catch { caps = null; }
+    // owner 13/12/2026: the automatic self-check after a firmware / app change advances before the gate is computed
+    if (room) await tv2SelfCheckForIdentity(room.ownerId, identity);
     const gate = room ? await tv2CommandGate(room.ownerId, identity) : null;
     // 1.29: the TV's language follows the stay (VERIFIED devices only) — queued before the check so it goes out now
     if (room) { try { await tvAutoLanguage(room.ownerId, identity); } catch (e) { console.error("TV auto language failed", e); } }

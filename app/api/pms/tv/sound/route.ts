@@ -1,14 +1,16 @@
 import { z } from "zod";
-import { audited } from "@/lib/audit";
+import { audited, recordAudit } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listScreens } from "@/lib/tv";
 import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, runReset, saveSoundPolicy, soundPolicies, SOUND_APP } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
 import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
-import { trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
+import { emergencyLock, emergencyUnlock, trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
+import { verifyStepUp } from "@/lib/step-up";
+import { pushNotification } from "@/lib/pms-notifications";
 
 const rooms = z.array(z.number().int().positive()).min(1).max(200);
 /** Corali TV 1.14 (versionCode 15): reads the menu lock and opens the Factory Menu. */
@@ -27,6 +29,10 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("factory_menu"), roomId: z.number().int().positive(), confirm: z.literal(true), menu: z.enum(["factory", "design"]).optional() }),
   // v167: «Lock Menu Key» on / off through Corali TV 1.16, one room or several (owner / admin, confirmed in the browser).
   z.object({ action: z.literal("menu_lock"), roomIds: rooms, lock: z.boolean(), confirm: z.literal(true), maintenance: z.boolean().optional(), reason: z.string().max(400).optional() }),
+  // owner 13/12/2026: the owner's EMERGENCY unlock of ONE room (password + 2FA, written reason, 3 per room per day) and
+  // «Κλείδωμα τώρα» after it
+  z.object({ action: z.literal("emergency_unlock"), roomId: z.number().int().positive(), reason: z.string().trim().min(5).max(300), confirmOccupied: z.boolean().optional(), stepUp: z.object({ password: z.string().max(200).optional(), code: z.string().max(20).optional() }).optional() }),
+  z.object({ action: z.literal("emergency_lock"), roomId: z.number().int().positive() }),
   // 1.29 (owner 12/12/2026): the TV's whole Android language for ONE room (reception too: it follows the guest)
   z.object({ action: z.literal("language"), roomId: z.number().int().positive(), lang: z.enum(["el", "en"]) }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
@@ -52,6 +58,32 @@ async function handlePOST(request: Request) {
   const u = await requireApiUser(x.action === "command" || x.action === "restore_sound" || x.action === "reset_status" || x.action === "language" ? "reservations.write" : "integrations.write");
   if (u instanceof Response) return u;
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
+  if (x.action === "emergency_unlock") {
+    if (u.role !== "owner") return Response.json({ ok: false, error: "OWNER_ONLY" }, { status: 403 });
+    const why = await verifyStepUp(u.ownerId, u.id, "tv.emergency_unlock", x.stepUp, { requireSecondFactor: true });
+    if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    const res = await withTransaction(async (c) => {
+      const t = await emergencyUnlock(c, { owner: u.ownerId, roomId: x.roomId, reason: x.reason, by: String(u.id), role: u.role, ownerVerified: true, confirmOccupied: x.confirmOccupied === true });
+      if (t.ok) {
+        const r = t as unknown as { unlockId: number; relockAt: number; occupied: boolean; room: string };
+        await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "tv.emergency_unlock", entity: "tv_screen_command", entityId: r.unlockId, after: { emergency: true, actor: u.id, reason: x.reason, roomId: x.roomId, occupied: r.occupied, relockAt: r.relockAt } }, c);
+        await pushNotification(c, u.ownerId, { kind: "system", titleEl: `🔓 Έκτακτο ξεκλείδωμα TV στο δωμάτιο ${r.room}: «${x.reason.slice(0, 80)}» — κλειδώνει αυτόματα σε 15′`, titleEn: `🔓 Emergency TV unlock in room ${r.room}: "${x.reason.slice(0, 80)}" — locks again in 15′`, link: "/pms/tv" });
+      }
+      return t;
+    });
+    if (!res.ok) return Response.json(res, { status: res.error === "EMERGENCY_LIMIT" ? 429 : 409, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ...res, commands: await latestCommands(u.ownerId), relocks: await pendingRelocks(u.ownerId) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (x.action === "emergency_lock") {
+    if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "OWNER_ADMIN_ONLY" }, { status: 403 });
+    const res = await withTransaction(async (c) => {
+      const t = await emergencyLock(c, { owner: u.ownerId, roomId: x.roomId, by: String(u.id) });
+      if (t.ok) await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "tv.emergency_lock", entity: "tv_screen_command", entityId: (t as { id?: number }).id ?? null, after: { roomId: x.roomId } }, c);
+      return t;
+    });
+    if (!res.ok) return Response.json(res, { status: 409 });
+    return Response.json({ ...res, commands: await latestCommands(u.ownerId) });
+  }
   if (x.action === "language") {
     // Queued is not success: EXECUTED only when the TV read the new language back. The TV gets it only where its
     // «language» capability is verified (or under its 15′ test) — the delivery gate in lib/tv-privacy.ts.

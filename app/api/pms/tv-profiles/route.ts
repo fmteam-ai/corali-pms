@@ -6,7 +6,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
 import { recordAudit } from "@/lib/audit";
 import { verifyStepUp } from "@/lib/step-up";
-import { approveEvidence, confirmCleanupTrial, confirmTest, createProfile, recordEvidence, revokeCapability, startCleanupTrial, startTrial } from "../../../../scripts/tv2.mjs";
+import { approveEvidence, confirmCleanupTrial, confirmSelfCheck, confirmTest, confirmTests, createProfile, recordEvidence, revokeCapability, startCleanupTrial, startTrial, startTrials } from "../../../../scripts/tv2.mjs";
 import { isTestEnvironment } from "@/lib/tv-pilot";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
@@ -24,6 +24,12 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("start_cleanup_trial"), roomId: z.number().int().positive() }),
   // …and its approval: the TV's own measured result of that trial → privacy_cleanup VERIFIED for this model + firmware
   z.object({ stepUp, action: z.literal("confirm_cleanup_trial"), roomId: z.number().int().positive() }),
+  // owner 13/12/2026 «Έλεγχος τηλεόρασης»: several capabilities of ONE TV under ONE verification — the same startTrial /
+  // confirmTest per capability (every gate unchanged), one audit row per trial / approval
+  z.object({ stepUp, action: z.literal("start_trials"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capabilities: z.array(cap).min(1).max(12) }),
+  z.object({ stepUp, action: z.literal("confirm_tests"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capabilities: z.array(cap).min(1).max(12), note: z.string().max(300).optional() }),
+  // …and the confirmation of the passed steps of the automatic self-check (re-proven from the TV's read-back)
+  z.object({ stepUp, action: z.literal("confirm_selfcheck"), deviceId: z.string().regex(/^[a-z2-7]{20}$/) }),
   z.object({ stepUp, action: z.literal("approve_evidence"), id: z.number().int().positive(), note: z.string().max(500).optional() }),
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
@@ -67,6 +73,24 @@ async function handlePOST(request: Request) {
       });
       case "confirm_test": return confirmTest(c, { owner, deviceId: x.deviceId, capability: x.capability, note: x.note ?? "", by, role: u.role, ownerVerified }).then(async (t) => {
         if (t.ok && (t as { mode?: string }).mode === "owner_verified") await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: (t as { id?: number }).id ?? null, after: { mode: "owner_verified", verified: true, via: "confirm_test", capability: x.capability, deviceId: x.deviceId } }, c);
+        return t;
+      });
+      case "start_trials": return startTrials(c, { owner, deviceId: x.deviceId, capabilities: x.capabilities, by, role: u.role, ownerVerified }).then(async (t) => {
+        for (const r of ((t as { results?: { ok: boolean; capability: string; mechanism?: string; until?: number }[] }).results ?? [])) {
+          if (t.ok && r.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: r.capability, mechanism: r.mechanism, until: r.until, batch: true } }, c);
+        }
+        return t;
+      });
+      case "confirm_tests": return confirmTests(c, { owner, deviceId: x.deviceId, capabilities: x.capabilities, note: x.note ?? "", by, role: u.role, ownerVerified }).then(async (t) => {
+        for (const r of ((t as { results?: { ok: boolean; capability: string; id?: number; mode?: string | null }[] }).results ?? [])) {
+          if (r.ok && r.mode === "owner_verified") await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: r.id ?? null, after: { mode: "owner_verified", verified: true, via: "confirm_tests", capability: r.capability, deviceId: x.deviceId } }, c);
+        }
+        return t;
+      });
+      case "confirm_selfcheck": return confirmSelfCheck(c, { owner, deviceId: x.deviceId, by, role: u.role, ownerVerified }).then(async (t) => {
+        for (const r of ((t as { results?: { ok: boolean; capability: string; id?: number; mode?: string | null }[] }).results ?? [])) {
+          if (r.ok) await recordAudit({ ownerId: owner, userId: u.id, action: r.mode === "owner_verified" ? "tv.evidence.owner_self_approved" : "tv.evidence.recorded", entity: "tv_capability_evidence", entityId: r.id ?? null, after: { mode: r.mode ?? "two_person", verified: r.mode === "owner_verified", via: "confirm_selfcheck", run: (t as { run?: number }).run ?? null, capability: r.capability, deviceId: x.deviceId } }, c);
+        }
         return t;
       });
       case "revoke_capability": return revokeCapability(c, { owner, profileId: x.profileId, capability: x.capability, mechanism: x.mechanism, buildFingerprint: x.buildFingerprint, reason: x.reason ?? "", by });

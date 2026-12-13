@@ -37,7 +37,8 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // v207 / 1.26: nor a waiting MENU_LOCK (locking only restores protection — a volume press must not cancel it)
   // 1.29: nor the automatic language of a check-in / check-out (sent once per stay event, never re-queued)
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto')`, [ownerId, roomId, now]);
+  // 13/12: nor the steps of an automatic self-check (each runs once, in order, and ends with the lock)
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck'`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(
@@ -55,7 +56,7 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
 export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null; lockWatch?: { age: number | null; error: string | null } | null };
 export type AgentAnswer = { command: { id: number; command: string; value: number | null; cap: number | null; file?: string; sha256?: string } | null; policy: (SoundPolicy & { rev: number }) | null; standby?: { network: boolean; offMode: string } | null };
 
-export async function agentCheck(ownerId: string, roomId: number, report: AgentReport, gate: ((command: string) => boolean) | null = null): Promise<AgentAnswer> {
+export async function agentCheck(ownerId: string, roomId: number, report: AgentReport, gate: ((command: string, source?: string, id?: number) => boolean) | null = null): Promise<AgentAnswer> {
   const now = Date.now();
   const b = (v: boolean | null | undefined) => (v === null || v === undefined ? null : v ? 1 : 0);
   // v164: what the PMS knew before this check — to record silences (TV / Wi-Fi asleep) and screen changes.
@@ -110,28 +111,28 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
 }
 
 /** Hand over the newest waiting command once (atomic). soundOnly: rooms not run by the app keep screen commands back. */
-async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean, gate: ((command: string) => boolean) | null = null) {
+async function deliver(ownerId: string, roomId: number, now: number, soundOnly: boolean, gate: ((command: string, source?: string, id?: number) => boolean) | null = null) {
   // v207: a 1.22 device never receives a command whose capability is not SUPPORTED & VERIFIED for its model + firmware
   // (unknown commands included) — such commands end FAILED · CAPABILITY_NOT_VERIFIED instead of waiting.
   if (gate) {
-    const waiting = (await db().query(`SELECT id,command FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING'`, [ownerId, roomId])).rows;
-    for (const w of waiting) if (!gate(String(w.command))) await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [ownerId, w.id, now]);
+    const waiting = (await db().query(`SELECT id,command,source FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING'`, [ownerId, roomId])).rows;
+    for (const w of waiting) if (!gate(String(w.command), String(w.source), Number(w.id))) await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [ownerId, w.id, now]);
   }
   // v206 (Phase 2): an unlock queued before a guest checked in is not handed out any more (settings stay locked
   // while the room is occupied) — it ends FAILED · ROOM_OCCUPIED instead. A MAINTENANCE unlock (owner / admin, with a
   // reason and a scheduled re-lock) is meant for an occupied room and is handed out.
   await db().query(
-    `UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='MENU_UNLOCK' AND source<>'maintenance'
+    `UPDATE tv_screen_commands SET status='FAILED',error='ROOM_OCCUPIED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='MENU_UNLOCK' AND source NOT IN ('maintenance','emergency')
        AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_in')`,
     [ownerId, roomId, now],
   );
   const next = (await db().query(
-    `UPDATE tv_screen_commands SET status='DELIVERED',delivered_at=$3 WHERE id=(SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND COALESCE(not_before,0)<=$3 ${soundOnly ? "AND command NOT IN ('SCREEN_ON','SCREEN_OFF')" : ""} ORDER BY id ASC LIMIT 1) AND status='PENDING' RETURNING id,command,value,cap`,
+    `UPDATE tv_screen_commands SET status='DELIVERED',delivered_at=$3 WHERE id=(SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND COALESCE(not_before,0)<=$3 ${soundOnly ? "AND command NOT IN ('SCREEN_ON','SCREEN_OFF')" : ""} ORDER BY id ASC LIMIT 1) AND status='PENDING' RETURNING id,command,value,cap,source`,
     [ownerId, roomId, now],
   )).rows[0];
   if (!next) return null;
   // v207: queued between the scan above and this hand-out → checked again, never delivered ungated.
-  if (gate && !gate(String(next.command))) {
+  if (gate && !gate(String(next.command), String(next.source), Number(next.id))) {
     await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, next.id, now]);
     return null;
   }
