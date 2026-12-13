@@ -102,6 +102,20 @@ async function answer(db: DB, c: Cmd, good = true) {
   await db.query(`UPDATE tv_screen_commands SET status='EXECUTED',delivered_at=$2,finished_at=$2,result_text=$3,result_volume=$4 WHERE id=$1`, [c.id, t, text, vol]);
 }
 const tick = (db: DB, tv: Tv, now = Date.now()) => db.tx((c) => tv2.selfCheckTick(c, { owner: o, deviceId: tv.deviceId, now }));
+const LANG_EN = 2;
+/** a step whose result never came back (the TV did not report) */
+const lost = (db: DB, c: Cmd) => db.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
+/** one drifted automatic run; `lang` answers the language steps, `vol` (optional) the volume steps, the rest answered good */
+async function scRun(lang: (db: DB, c: Cmd) => Promise<unknown>, vol?: (db: DB, c: Cmd) => Promise<unknown>) {
+  const x = await drifted();
+  assert.ok((await tick(x.db, x.tv)).started);
+  for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck")) {
+    if (c.command === "SET_LANGUAGE") await lang(x.db, c);
+    else if (c.command === "SET_VOLUME" && vol) await vol(x.db, c);
+    else await answer(x.db, c);
+  }
+  return { x, res: (await tick(x.db, x.tv)).finished! };
+}
 
 // ───────────────────────────── batch trials ─────────────────────────────
 test("«Έλεγχος τηλεόρασης»: start_trials runs startTrial per capability under one verification — the same refusals as a single trial", async () => {
@@ -411,18 +425,59 @@ test("autoCoverage: what a check cannot cover is named with its reason, whatever
   assert.deepEqual((await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv))).find((u) => u.capability === "volume_control"), { capability: "volume_control", why: "NO_VOLUME_READING" });
 });
 
-test("review 13/12: language passes on ONE step whose read-back proves it (the other result lost); CAPABILITY_CHANGED is not the TV failing", async () => {
-  const x = await drifted();
-  assert.ok((await tick(x.db, x.tv)).started);
-  for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck")) {
-    if (c.command === "SET_LANGUAGE" && c.value === 1) await x.db.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
-    else if (c.command === "SET_VOLUME") await x.db.query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_CHANGED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
-    else await answer(x.db, c);
+test("re-review 13/12: language passes on the GREEK step alone (English result lost) — never on the English step alone, never when the TV refused", async () => {
+  // English result lost, «Ελληνικά» read back as a real change (before=en after=el) → passed (112)
+  const a = await scRun(async (db, c) => { if (c.value === LANG_EN) await lost(db, c); else await answer(db, c); });
+  assert.ok(a.res.passed.includes("language"));
+  // English proven, «Ελληνικά» lost → NOT passed (the TV could be left in English) — incomplete, not failed
+  const b2 = await scRun(async (db, c) => { if (c.value === LANG_EN) await answer(db, c); else await lost(db, c); });
+  assert.ok(!b2.res.passed.includes("language")); assert.ok(!b2.res.failed.includes("language"));
+  // English proven, «Ελληνικά» refused BY THE TV → failed (never «passed» by the English step)
+  const c2 = await scRun(async (db, c) => { if (c.value === LANG_EN) await answer(db, c); else await db.query(`UPDATE tv_screen_commands SET status='FAILED',error='LANGUAGE_NOT_APPLIED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]); });
+  assert.ok(c2.res.failed.includes("language")); assert.ok(!c2.res.passed.includes("language"));
+  // the lock pair ran after the unlock → no false «check that it locked» notification
+  const n = await a.x.db.query(`SELECT count(*)::int AS n FROM pms_notifications WHERE owner_id=$1`, [o]);
+  assert.equal(n.rows[0].n, 0);
+});
+
+test("review 13/12: CAPABILITY_CHANGED / CAPABILITY_FAILED (another TV) are not this TV failing", async () => {
+  for (const err of ["CAPABILITY_CHANGED", "CAPABILITY_FAILED", "CAPABILITY_REVOKED"]) {
+    const r = await scRun(async (db, c) => answer(db, c), async (db, c) => { await db.query(`UPDATE tv_screen_commands SET status='FAILED',error=$2,finished_at=$3 WHERE id=$1`, [c.id, err, Date.now()]); });
+    assert.deepEqual(r.res.failed, [], err);
   }
+});
+
+test("re-review 13/12: repeatIncomplete — guest stops do not count; a passed run resets it", async () => {
+  const x = await drifted();
+  const lostLang = async () => {
+    for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck" && c.status === "PENDING")) {
+      if (c.command === "SET_LANGUAGE") await lost(x.db, c); else await answer(x.db, c);
+    }
+    return (await tick(x.db, x.tv)).finished!;
+  };
+  assert.ok((await tick(x.db, x.tv)).started); await lostLang();
+  // a guest stops the next one → not counted
+  assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).ok, true);
+  const b = await guest(x.db, x.r.id);
+  assert.equal((await tick(x.db, x.tv)).finished!.reason, "ROOM_OCCUPIED");
+  await x.db.query(`DELETE FROM bookings WHERE id=$1`, [b.rows[0].id]);
+  const s1 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.equal(s1!.repeatIncomplete.language ?? 0, 1, "the guest stop is not the TV");
+  // a full pass resets the chain
+  assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).ok, true);
+  for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck" && c.status === "PENDING")) await answer(x.db, c);
   const res = (await tick(x.db, x.tv)).finished!;
-  assert.ok(res.passed.includes("language"), "the English step proved the change");
-  assert.ok(!res.failed.includes("volume_control"), "a permission change mid-run is not the TV failing");
-  assert.deepEqual(res.failed, []);
+  assert.ok(res.passed.includes("language"));
+  assert.deepEqual((await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv)))!.repeatIncomplete, {});
+});
+
+test("re-review 13/12: volume limits too narrow are the owner's setting (VOLUME_LIMITS_TOO_NARROW), auto-start unchanged", async () => {
+  const x = await drifted();
+  await x.db.query(`INSERT INTO tv_sound_policies(owner_id,room_id,default_volume,min_volume,max_volume,enforce_max,updated_at) VALUES($1,$2,40,40,40,1,$3)`, [o, x.r.id, Date.now()]);
+  assert.deepEqual((await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv))).find((u) => u.capability === "volume_control"), { capability: "volume_control", why: "VOLUME_LIMITS_TOO_NARROW" });
+  const st = (await tick(x.db, x.tv)).started;
+  assert.ok(st, "the drift still starts the run");
+  assert.ok(!(await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv)))!.caps.includes("volume_control"), "volume left out of the run as before");
 });
 
 test("review 13/12: an app update mid-run ends the run (DEVICE_CHANGED) and locks", async () => {

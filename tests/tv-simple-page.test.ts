@@ -233,11 +233,12 @@ test("review 13/12: no «Ξανά έλεγχος» that would cover nothing; 2 i
   assert.equal(a.text, "⚠ Χρειάζεται τεχνικό: γλώσσα"); assert.equal(a.action, null);
   // volume without a reading → technician with the reason
   const b = roomStatus({ ...base, s: screen(), d: device({ caps: [vol, ok("settings_lock"), ok("language"), ok("standby"), ok("wake")], selfCheck: null, autoCover: [{ capability: "volume_control", why: "NO_VOLUME_READING" }] }) });
-  assert.equal(b.text, "⚠ Χρειάζεται τεχνικό: ένταση"); assert.match(b.hint ?? "", /δεν έχει στείλει την ένταση/);
+  assert.equal(b.text, "⚠ Χρειάζεται τεχνικό: ένταση"); assert.match(b.hint ?? "", /δεν έχει στείλει ακόμη την έντασή της/);
   // left incomplete by 2 runs in a row → technician (no endless «Ξανά έλεγχος»)
   const sc2 = { runId: 9, status: "ABORTED" as const, caps: ["language"], passed: [], failed: [], reason: "TIMEOUT", confirmed: false, stale: false, finishedAt: now, incomplete: [{ capability: "language", status: "UNVERIFIED", error: "NO_REPORT" }], repeatIncomplete: { language: 2 } };
   const c = roomStatus({ ...base, s: screen(), d: device({ caps: [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")], selfCheck: sc2, autoCover: [] }) });
   assert.equal(c.text, "⚠ Χρειάζεται τεχνικό: γλώσσα"); assert.match(c.hint ?? "", /2 φορές στη σειρά \(η τηλεόραση δεν απάντησε\)/);
+  assert.equal(c.action?.label, "Ξανά έλεγχος", "after the technician fixed the cause the owner can run it again");
   // the confirmation tells the owner what was NOT checked (the exact 112 flow)
   const sc3 = { runId: 10, status: "ABORTED" as const, caps: ["volume_control", "language", "settings_lock"], passed: ["volume_control", "settings_lock"], failed: [], reason: "TIMEOUT", confirmed: false, stale: false, finishedAt: now, incomplete: [{ capability: "language", status: "UNVERIFIED", error: "NO_REPORT" }], repeatIncomplete: { language: 1 } };
   const dd = device({ caps: ["volume_control", "settings_lock", "language"].map(drift), selfCheck: sc3, autoCover: [] });
@@ -249,4 +250,29 @@ test("review 13/12: no «Ξανά έλεγχος» that would cover nothing; 2 i
   // a RUNNING run of an older app version is still shown as running (no button that would answer «already running»)
   const run = roomStatus({ ...base, s: screen(), d: device({ caps: [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")], selfCheck: { ...sc2, status: "RUNNING", stale: true }, autoCover: [] }) });
   assert.equal(run.text, "⏳ Γίνεται αυτόματος έλεγχος…");
+});
+
+
+test("re-review 13/12: narrow volume limits → the owner (⚙ Ένταση), not a technician; hints name everything outstanding; button texts", () => {
+  const vol = { name: "volume_control", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["audiomanager"] };
+  const narrowD = device({ caps: [vol, ok("settings_lock"), ok("language"), ok("standby"), ok("wake")], selfCheck: null, allow: {}, autoCover: [{ capability: "volume_control", why: "VOLUME_LIMITS_TOO_NARROW" }] });
+  const a = roomStatus({ ...base, s: screen(), d: narrowD });
+  assert.match(a.text, /όρια έντασης είναι πολύ κοντά/); assert.doesNotMatch(a.text, /τεχνικό/);
+  assert.equal(controlReason({ key: "volUp", s: screen(), d: narrowD, now, permitted: true }), "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ⚙ Ένταση");
+  // the confirmation names the technician item and the screen test still to do
+  const noPerm = { name: "wake", state: "SUPPORTED_UNVERIFIED", reason: "λείπει άδεια στην TV", reported: ["wakelock"] };
+  const sb = { name: "standby", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["device_admin"] };
+  const sc = { runId: 3, status: "PASSED" as const, caps: ["volume_control", "language", "settings_lock"], passed: ["volume_control", "language", "settings_lock"], failed: [], reason: null, confirmed: false, stale: false, finishedAt: now, incomplete: [], repeatIncomplete: {} };
+  const dd = device({ caps: [...["volume_control", "settings_lock", "language"].map(drift), sb, noPerm], selfCheck: sc, allow: {}, autoCover: [] });
+  const c = roomStatus({ ...base, s: screen(), d: dd });
+  assert.equal(c.action?.kind, "confirm_selfcheck");
+  assert.match(c.hint ?? "", /Μετά: Έλεγχος τηλεόρασης \(σβήσιμο οθόνης\)/);
+  assert.match(c.hint ?? "", /Χρειάζεται και τεχνικό: άναμμα οθόνης \(η τηλεόραση δεν έχει δώσει άδεια\)/);
+  // a passed capability waiting for confirmation is not «χρειάζεται αυτόματος έλεγχος»
+  assert.equal(controlReason({ key: "el", s: screen(), d: dd, now, permitted: true }), "πέτυχε — περιμένει επιβεβαίωση από τον ιδιοκτήτη");
+  // reception: the button text does not tell them to press what they do not have
+  const lang = { name: "language", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["self_adb_locale"] };
+  const inc = device({ caps: [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")], selfCheck: { ...sc, status: "ABORTED", caps: ["language"], passed: [], reason: "TIMEOUT", incomplete: [{ capability: "language", status: "UNVERIFIED", error: "NO_REPORT" }], repeatIncomplete: { language: 1 } }, allow: {}, autoCover: [] });
+  assert.equal(controlReason({ key: "el", s: screen(), d: inc, now, permitted: true, canRerun: false }), "ο έλεγχος δεν ολοκληρώθηκε (η τηλεόραση δεν απάντησε) — ο ιδιοκτήτης πατά Ξανά έλεγχος");
+  for (const x of [a, c]) assert.doesNotMatch(`${x.text} ${x.hint ?? ""}`, JARGON);
 });

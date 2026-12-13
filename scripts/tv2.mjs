@@ -1010,7 +1010,8 @@ const SELFCHECK_UNLOCK_RELOCK_MIN = 5;
 const SC_BAD = ["FAILED", "TIMEOUT", "UNVERIFIED", "CANCELLED"];
 /** step errors that are not the TV failing the check (guest, newer command, the run stopping, the delivery gate) */
 // review 13/12/2026: + CAPABILITY_CHANGED (a report changed a permission mid-run: enforceCapabilities ends the steps)
-const SC_NOT_TV = ["ROOM_OCCUPIED", "SUPERSEDED", "SELFCHECK_ABORTED", "CAPABILITY_NOT_VERIFIED", "NOT_DELIVERED", "NO_REPORT", "DEVICE_UNBOUND", "CAPABILITY_CHANGED"];
+// + CAPABILITY_FAILED / CAPABILITY_REVOKED (a record about ANOTHER TV of the same model ended the steps: enforceProfile)
+const SC_NOT_TV = ["ROOM_OCCUPIED", "SUPERSEDED", "SELFCHECK_ABORTED", "CAPABILITY_NOT_VERIFIED", "NOT_DELIVERED", "NO_REPORT", "DEVICE_UNBOUND", "CAPABILITY_CHANGED", "CAPABILITY_FAILED", "CAPABILITY_REVOKED"];
 /** review 13/12/2026: the SAME rule as the room card's «retrial» (app/pms/tv/room-status.ts): only a capability the TV
  *  reports that was never proven here, or proven only on another firmware / app version, is (re)checked */
 const SC_RETRIAL = /^(δηλώνεται από την TV|επαληθευμένο μόνο σε άλλο firmware|επαληθευμένο με )/;
@@ -1027,7 +1028,7 @@ async function selfCheckCaps(c, owner, d, eff = null) {
   const out = [];
   for (const x of await selfCheckCoverage(c, owner, d, eff)) {
     if (x.ok) out.push({ capability: x.capability, mechanism: x.mechanism, drift: x.drift });
-    else if (x.why === "NO_VOLUME_READING") { const mechanism = await testedMechanism(c, owner, d, x.capability); if (mechanism) out.push({ capability: x.capability, mechanism, drift: SC_DRIFT.test(String((eff ?? await deviceCapabilities(c, owner, d))[x.capability]?.reason ?? "")) }); }
+    else if (x.why === "NO_VOLUME_READING" || x.why === "VOLUME_LIMITS_TOO_NARROW") { const mechanism = await testedMechanism(c, owner, d, x.capability); if (mechanism) out.push({ capability: x.capability, mechanism, drift: SC_DRIFT.test(String((eff ?? await deviceCapabilities(c, owner, d))[x.capability]?.reason ?? "")) }); }
   }
   return out;
 }
@@ -1059,7 +1060,9 @@ async function selfCheckCoverage(c, owner, d, eff = null) {
       const s = d.tv_screen_id ? await screenRow(c, owner, d.tv_screen_id) : null;
       const v0 = s?.volume_percent === null || s?.volume_percent === undefined ? null : Number(s.volume_percent);
       const policy = s ? soundPolicyFromRow((await c.query(`SELECT to_jsonb(p) AS j FROM tv_sound_policies p WHERE owner_id=$1 AND room_id=$2`, [owner, s.room_id])).rows[0]?.j) : null;
-      if (v0 === null || selfCheckVolumes(v0, policy) === null) { out.push({ capability, ok: false, why: "NO_VOLUME_READING" }); continue; }
+      if (v0 === null) { out.push({ capability, ok: false, why: "NO_VOLUME_READING" }); continue; }
+      // the room's own limits (owner setting) leave no change to test — the owner widens them, not a technician
+      if (selfCheckVolumes(v0, policy) === null) { out.push({ capability, ok: false, why: "VOLUME_LIMITS_TOO_NARROW" }); continue; }
     }
     out.push({ capability, ok: true, mechanism, drift: SC_DRIFT.test(String(st.reason ?? "")) });
   }
@@ -1191,12 +1194,17 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
     const mine = stepRows.filter((x) => x.capability === capability);
     const executed = mine.filter((x) => x.row && String(x.row.status) === "EXECUTED").map((x) => x.row);
     const complete = executed.length === mine.length;
-    // review 13/12/2026 (112): the language pair proves itself with ONE step whose read-back shows the change (trialProof)
-    // — a lost result of the other step (NO_REPORT) is not a reason to leave it out
-    if ((complete || capability === "language") && executed.length && trialProof(capability, executed)) passed.push(capability);
+    // the TV itself refused a step (not a guest / the gate / the run stopping) → a real failure, checked FIRST
+    const tvFailed = mine.some((x) => x.row && String(x.row.status) === "FAILED" && !SC_NOT_TV.includes(String(x.row.error ?? "")));
+    // review 13/12/2026 (112, re-review): the language pair may prove itself with its LAST step alone — «Ελληνικά» (value 1)
+    // read back as a real change to Greek — when the result of the English step was lost. Never the English step alone:
+    // the TV could be left in English. Never when the TV refused a step.
+    const elRows = executed.filter((r) => String(r.command) === "SET_LANGUAGE" && Number(r.value) === LANGUAGE_VALUES.el);
+    const elOnly = capability === "language" && !tvFailed && elRows.length > 0 && trialProof(capability, elRows);
+    if (!tvFailed && ((complete && trialProof(capability, executed)) || elOnly)) passed.push(capability);
     // a read-back that did not match (or the TV itself refused the step) → «Χρειάζεται τεχνικό»; a step that never ran
     // (cancelled, timed out, refused because of a guest / the gate) is not a failure of the TV, only an incomplete run
-    else if (complete || mine.some((x) => x.row && String(x.row.status) === "FAILED" && !SC_NOT_TV.includes(String(x.row.error ?? "")))) failed.push(capability);
+    else if (complete || tvFailed) failed.push(capability);
   }
   let lockId = null;
   if (reason) {
@@ -1220,7 +1228,8 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
   if ((result.lockedAtEnd || lockedAfterUnlock || (reason && !unlockInFlight)) && run.relock) await c.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [owner, Number(run.relock), now]);
   await event(c, owner, deviceId, "selfcheck.result", result, SELFCHECK_ACTOR, now);
   // the TV was unlocked by the run and its last lock was not confirmed → the owner is told at once
-  if (unlocked && result.lockedAtEnd !== true) {
+  // (re-review: not when the run's own lock step ran after its unlock — the TV is verifiably locked)
+  if (unlocked && result.lockedAtEnd !== true && !lockedAfterUnlock) {
     const code = String((await c.query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [owner, Number(run.roomId)])).rows[0]?.code ?? "");
     await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/tv',$4)`,
       [owner, `⚠ Τηλεόραση ${code}: ο αυτόματος έλεγχος σταμάτησε μετά το ξεκλείδωμα — στάλθηκε κλείδωμα, ελέγξτε ότι κλείδωσε`, `⚠ TV ${code}: the automatic check stopped after unlocking — a lock was sent, check that it locked`, now]);
@@ -1259,6 +1268,8 @@ export async function selfCheckStatus(c, owner, d, now = Date.now()) {
         if (String(r.firmware) !== String(run.firmware) || String(r.app) !== String(run.app) || !(r.caps ?? []).some((x) => x.capability === capability)) break;
         const rr = await selfCheckResult(c, owner, String(d.device_id), r.id);
         if (!rr || (rr.passed ?? []).includes(capability) || (rr.failed ?? []).includes(capability)) break;
+        // a guest checking in stopped it — not the TV: neither counted nor breaking the chain
+        if (rr.reason === "ROOM_OCCUPIED") continue;
         n++;
       }
       repeatIncomplete[capability] = n;

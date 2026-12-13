@@ -162,7 +162,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         const open = panel[s.room_id] ?? null;
         const setOpen = (v: PanelKind) => setPanel((x) => ({ ...x, [s.room_id]: v }));
         const ctl = (key: ControlKey, label: string, permitted: boolean, onClick: () => void, kind = "") => {
-          const why = controlReason({ key, s, d, now, permitted });
+          const why = controlReason({ key, s, d, now, permitted, canRerun: canLock });
           return (
             <div className="tvsCtl" key={key}>
               <button type="button" className={`tvsBtn ${kind}`} disabled={isBusy || why !== null} onClick={onClick}>{label}</button>
@@ -190,7 +190,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         };
         const lang = roomLanguage(history[s.room_id]);
         const quick = (key: ControlKey, icon: string, label: string, permitted: boolean, onClick: () => void, off = false) => {
-          const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted });
+          const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted, canRerun: canLock });
           return <button type="button" className="tvsBtn tvsIcon" aria-label={label} title={why ? `${label}: ${why}` : label} disabled={isBusy || why !== null} onClick={onClick}>{icon}</button>;
         };
         return (
