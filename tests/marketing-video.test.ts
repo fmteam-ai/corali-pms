@@ -657,3 +657,22 @@ test("polyglot refused (real ffmpeg): an ID3-prefixed ffconcat «mp3» never bec
     await assert.rejects(ffmpegAudioTools({ bin: bins.ffmpeg }).probe(new Uint8Array(Buffer.from("ffconcat version 1.0\nfile x.mp3\n"))), (e: unknown) => e instanceof AudioError && e.code === "NOT_MEDIA");
   } finally { await d.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("cleaned previews: a done preview whose file was removed is re-queued; the per-user count is by request day, not cleanup", async () => {
+  const { d, pool } = await freshDb();
+  try {
+    const { previewsRequestedToday } = await import("../scripts/video-render-core.mjs");
+    const day = 86_400_000, t0 = 20 * day + 1000, today = t0 + 10 * day;
+    const j = await enqueueRender(pool, { owner: OWNER, recipeId: 1, recipeHash: "p".repeat(64), recipe: {}, sources: [], kind: "preview", requestedBy: 7, now: t0 });
+    // finished long ago, then cleaned today (file removed, updated_at = today)
+    await pool.query(`UPDATE video_render_jobs SET status='done',output_path=NULL,finished_at=$2,updated_at=$3 WHERE id=$1`, [Number(j.id), t0, today]);
+    assert.equal(await previewsRequestedToday(pool, OWNER, 7, today), 0, "cleanup must not count as today's request");
+    const again = await enqueueRender(pool, { owner: OWNER, recipeId: 1, recipeHash: "p".repeat(64), recipe: {}, sources: [], kind: "preview", requestedBy: 7, now: today });
+    assert.equal(again.status, "queued", "a preview without its file renders again");
+    // a done preview that still has its file is NOT re-queued
+    const k = await enqueueRender(pool, { owner: OWNER, recipeId: 2, recipeHash: "q".repeat(64), recipe: {}, sources: [], kind: "preview", requestedBy: 7, now: today });
+    await pool.query(`UPDATE video_render_jobs SET status='done',output_path='previews/x.mp4' WHERE id=$1`, [Number(k.id)]);
+    const k2 = await enqueueRender(pool, { owner: OWNER, recipeId: 2, recipeHash: "q".repeat(64), recipe: {}, sources: [], kind: "preview", requestedBy: 7, now: today });
+    assert.equal(k2.status, "done");
+  } finally { await d.close(); }
+});

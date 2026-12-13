@@ -44,7 +44,7 @@ export async function enqueueRender(pool, { owner, recipeId, recipeHash, recipe,
      VALUES($1,$2,$3,$4,$5,$6,'queued',0,0,$7,$8,$8) ON CONFLICT (owner_id,recipe_hash,kind) DO NOTHING`,
     [owner, recipeId, recipeHash, JSON.stringify(recipe), JSON.stringify(sources), kind, requestedBy, now]);
   await pool.query(`UPDATE video_render_jobs SET status='queued',progress=0,attempts=0,error=NULL,lease_owner=NULL,lease_until=NULL,requested_by=$4,updated_at=$5
-    WHERE owner_id=$1 AND recipe_hash=$2 AND kind=$3 AND status IN ('failed','cancelled')`, [owner, recipeHash, kind, requestedBy, now]);
+    WHERE owner_id=$1 AND recipe_hash=$2 AND kind=$3 AND (status IN ('failed','cancelled') OR (kind='preview' AND status='done' AND output_path IS NULL))`, [owner, recipeHash, kind, requestedBy, now]);
   return (await pool.query(`SELECT * FROM video_render_jobs WHERE owner_id=$1 AND recipe_hash=$2 AND kind=$3`, [owner, recipeHash, kind])).rows[0];
 }
 
@@ -73,7 +73,7 @@ export async function renderBlocked(pool, owner, { now = Date.now(), dailyMax = 
 /** Preview requests of one staff member today (the per-user limit, checked when a preview is requested). */
 export async function previewsRequestedToday(pool, owner, userId, now = Date.now()) {
   const day = now - (now % 86_400_000);
-  return Number((await pool.query(`SELECT count(*)::int AS n FROM video_render_jobs WHERE owner_id=$1 AND kind='preview' AND requested_by=$2 AND updated_at>=$3`, [owner, userId, day])).rows[0]?.n ?? 0);
+  return Number((await pool.query(`SELECT count(*)::int AS n FROM video_render_jobs WHERE owner_id=$1 AND kind='preview' AND requested_by=$2 AND created_at>=$3`, [owner, userId, day])).rows[0]?.n ?? 0);
 }
 
 /** Atomic claim of ONE job (previews first): queued, or running with an expired lease, attempts left. */

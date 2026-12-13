@@ -114,8 +114,8 @@ export async function requestRender(q: Q, ownerId: string, actorId: number, reci
   if (p.hash !== rv.hash) throw new VideoError("RECIPE_STALE");
   if (kind === "preview") {
     // Per staff member: a bounded number of new preview renders a day (an already queued / done one costs nothing).
-    const existing = (await q(`SELECT status FROM video_render_jobs WHERE owner_id=$1 AND recipe_hash=$2 AND kind='preview'`, [ownerId, p.hash])).rows[0];
-    if ((!existing || existing.status === "failed" || existing.status === "cancelled") && (await previewsRequestedToday(pool(q), ownerId, actorId, now)) >= previewUserLimit()) throw new VideoError("PREVIEW_LIMIT");
+    const existing = (await q(`SELECT status, output_path FROM video_render_jobs WHERE owner_id=$1 AND recipe_hash=$2 AND kind='preview'`, [ownerId, p.hash])).rows[0];
+    if ((!existing || existing.status === "failed" || existing.status === "cancelled" || (existing.status === "done" && !existing.output_path)) && (await previewsRequestedToday(pool(q), ownerId, actorId, now)) >= previewUserLimit()) throw new VideoError("PREVIEW_LIMIT");
   }
   const job = await enqueueRender(pool(q), { owner: ownerId, recipeId, recipeHash: p.hash, recipe: p.recipe, sources: p.sources, kind, requestedBy: actorId, now });
   return jobView(job);
