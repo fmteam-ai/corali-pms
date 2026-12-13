@@ -38,7 +38,7 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // 1.29: nor the automatic language of a check-in / check-out (sent once per stay event, never re-queued)
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
   // 13/12: nor the steps of an automatic self-check (each runs once, in order, and ends with the lock)
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck'`, [ownerId, roomId, now]);
+  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency'`, [ownerId, roomId, now]);
   const policy = (await soundPolicies(ownerId))[roomId];
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await db().query(

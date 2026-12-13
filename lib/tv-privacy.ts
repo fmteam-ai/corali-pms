@@ -193,7 +193,9 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
   // owner 13/12/2026: the steps of this TV's running automatic self-check — those exact queued commands only (an unlock
   // is never let through outside the run); see scripts/tv2.mjs startSelfCheck
   const selfCheck = await selfCheckCommandIds(db(), ownerId, d);
-  return (command: string, source?: string, id?: number) => (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
+  // review 13/12/2026: a LOCK always passes, whatever its source or the capability state — locking only restores protection
+  return (command: string, source?: string, id?: number) => command === "MENU_LOCK"
+    || (commandAllowed(command, eff) && (command !== "SCREEN_OFF" || (eff.standby?.mechanisms ?? []).includes(String(offMode))))
     || (command === "APP_UPDATE" && pilotUpdate)
     || trialAllows(trials, command, offMode)
     || (source === "selfcheck" && id !== undefined && selfCheck.has(Number(id)))
@@ -206,12 +208,23 @@ export async function tv2CommandGate(ownerId: string, identity: TvIdentity | nul
 
 /**
  * Owner 13/12/2026: advance (or start, when due) the automatic self-check of a v207 TV after a firmware / app change —
- * on every check of the TV and when staff load the TV page. Audited with the actor «system:selfcheck» (nobody is asked
+ * on the TV's own checks only (never from a staff read). Audited with the actor «system:selfcheck» (nobody is asked
  * for a password: the run verifies nothing by itself; a person confirms its passed steps).
  */
-export async function tv2SelfCheckTick(ownerId: string, deviceId: string): Promise<void> {
+// review 13/12/2026: the TV checks every few seconds — with no run going on, look for a due automatic start at most once
+// per device per 30 s (a running run advances on every check: its steps and its abort-lock must not wait)
+const SELFCHECK_IDLE_MS = 30_000;
+const selfCheckIdle = new Map<string, number>();
+/** a run was started from elsewhere (staff «Ξανά έλεγχος»): follow it on the next TV check */
+export function tv2SelfCheckWake(ownerId: string, deviceId: string): void { selfCheckIdle.delete(`${ownerId}:${deviceId}`); }
+export async function tv2SelfCheckTick(ownerId: string, deviceId: string, now = Date.now()): Promise<void> {
+  const key = `${ownerId}:${deviceId}`;
+  const idle = selfCheckIdle.get(key);
+  if (idle !== undefined && now - idle < SELFCHECK_IDLE_MS) return;
   await withTransaction(async (c) => {
     const t = await selfCheckTick(c, { owner: ownerId, deviceId });
+    if (t.started || t.running) selfCheckIdle.delete(key); else selfCheckIdle.set(key, now);
+    if (selfCheckIdle.size > 5000) selfCheckIdle.clear();
     // a system row (no user, no request): the same audit_logs table, in the same transaction as the run's change
     const audit = (action: string, after: Record<string, unknown>) => c.query(
       `INSERT INTO audit_logs(owner_id,user_id,action,entity_name,entity_id,payload_before,payload_after,ip_address,user_agent,created_at) VALUES($1,NULL,$2,'tv_device',$3,NULL,$4::jsonb,'',$5,$6)`,

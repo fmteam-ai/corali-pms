@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { db, withTransaction } from "@/lib/db";
+import { withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
-import { tv2CommandGate, tv2SelfCheckTick } from "@/lib/tv-privacy";
+import { tv2CommandGate, tv2SelfCheckWake } from "@/lib/tv-privacy";
+import { verifyStepUp } from "@/lib/step-up";
 import { ackFirmware, approve, closeWindow, confirmMatch, move, openWindow, reject, requestIdentify, revoke, startSelfCheck } from "../../../../scripts/tv2.mjs";
 import { recordAudit } from "@/lib/audit";
 
@@ -19,8 +20,9 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("move"), deviceId: dev, screenId: z.number().int().positive() }),
   z.object({ action: z.literal("revoke"), deviceId: dev }),
   z.object({ action: z.literal("ack_firmware"), deviceId: dev }),
-  // owner 13/12/2026: «Ξανά έλεγχος» — run the automatic self-check again (same gates: empty room, valid binding, no run going on)
-  z.object({ action: z.literal("selfcheck_rerun"), deviceId: dev }),
+  // owner 13/12/2026: «Ξανά έλεγχος» — run the automatic self-check again (same gates: empty room, valid binding, no run going on).
+  // review 13/12/2026: owner / admin only; a run that unlocks the TV (settings_lock) needs password + 2FA
+  z.object({ action: z.literal("selfcheck_rerun"), deviceId: dev, stepUp: z.object({ password: z.string().max(200).optional(), code: z.string().max(20).optional() }).optional() }),
 ]);
 const noStore = { "Cache-Control": "no-store" };
 
@@ -28,9 +30,7 @@ const noStore = { "Cache-Control": "no-store" };
 export async function GET() {
   const u = await requireApiUser("integrations.read");
   if (u instanceof Response) return u;
-  // owner 13/12/2026: the automatic self-checks also advance when staff look (a silent TV's run times out and locks)
-  const active = (await db().query(`SELECT device_id FROM tv_devices WHERE owner_id=$1 AND status='ACTIVE' AND tv_screen_id IS NOT NULL`, [u.ownerId])).rows;
-  for (const d of active) { try { await tv2SelfCheckTick(u.ownerId, String(d.device_id)); } catch (e) { console.error("TV self-check failed", e); } }
+  // review 13/12/2026: a read never starts or advances a self-check (that happens on the TV's own checks only)
   const o = await tv2Overview(u.ownerId);
   // review 2/12/2026: the room screen enables a button only when the SAME gate the TV's command delivery uses allows it
   // (verified capability with the room's off mode, a running trial, the relock rule) — never a button the server refuses
@@ -50,6 +50,15 @@ async function handlePOST(request: Request) {
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   const x = parsed.data, owner = u.ownerId, by = String(u.id);
+  let stepUpVerified = false;
+  if (x.action === "selfcheck_rerun") {
+    if (u.role !== "owner" && u.role !== "admin") return Response.json({ ok: false, error: "OWNER_ADMIN_ONLY" }, { status: 403, headers: noStore });
+    if (x.stepUp) {
+      const why = await verifyStepUp(owner, u.id, "tv.selfcheck_rerun", x.stepUp, { requireSecondFactor: true });
+      if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: noStore });
+      stepUpVerified = true;
+    }
+  }
   const res = await withTransaction((c) => {
     switch (x.action) {
       case "open_window": return openWindow(c, { owner, minutes: x.minutes, maxDevices: x.maxDevices, by });
@@ -61,13 +70,14 @@ async function handlePOST(request: Request) {
       case "move": return move(c, { owner, deviceId: x.deviceId, screenId: x.screenId, by });
       case "revoke": return revoke(c, { owner, deviceId: x.deviceId, by });
       case "ack_firmware": return ackFirmware(c, { owner, deviceId: x.deviceId, by });
-      case "selfcheck_rerun": return startSelfCheck(c, { owner, deviceId: x.deviceId, by, manual: true }).then(async (t) => {
-        if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.selfcheck.started", entity: "tv_device", entityId: x.deviceId, after: { manual: true, run: (t as { runId?: number }).runId ?? null } }, c);
+      case "selfcheck_rerun": return startSelfCheck(c, { owner, deviceId: x.deviceId, by, manual: true, role: u.role, stepUpVerified }).then(async (t) => {
+        if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.selfcheck.started", entity: "tv_device", entityId: x.deviceId, after: { manual: true, stepUp: stepUpVerified, run: (t as { runId?: number }).runId ?? null } }, c);
         return t;
       });
     }
   });
-  if (!res.ok) return Response.json(res, { status: 409, headers: noStore });
+  if (!res.ok) return Response.json(res, { status: res.error === "STEP_UP_REQUIRED" ? 401 : 409, headers: noStore });
+  if (x.action === "selfcheck_rerun") tv2SelfCheckWake(owner, x.deviceId);
   return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: noStore });
 }
 export const POST = audited("tv_device", handlePOST);

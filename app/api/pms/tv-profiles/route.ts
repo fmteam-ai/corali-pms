@@ -34,6 +34,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("revoke_capability"), profileId: z.number().int().positive(), capability: cap, mechanism: mech, buildFingerprint: fw, reason: z.string().max(500).optional() }),
 ]);
 
+const OWNER_VERIFIED_ACTIONS = new Set(["start_trial", "start_trials", "confirm_test", "confirm_tests", "confirm_selfcheck", "approve_evidence", "start_cleanup_trial", "confirm_cleanup_trial"]);
 /** v207: TV model profiles and their per-firmware capability evidence (fail-closed). */
 async function handlePOST(request: Request) {
   const u = await requireApiUser("integrations.write");
@@ -44,8 +45,10 @@ async function handlePOST(request: Request) {
   const x = parsed.data, owner = u.ownerId, by = String(u.id);
   // the central administrator («owner»): a fresh verification for every action, logged (ok and failed)
   let ownerVerified = false;
+  // review 13/12/2026: every action that can end in an owner_verified approval (or starts the trial it rests on) needs
+  // the account's 2FA — a password alone never passes for these
   if (u.role === "owner") {
-    const why = await verifyStepUp(owner, u.id, `tv_profiles.${x.action}`, x.stepUp);
+    const why = await verifyStepUp(owner, u.id, `tv_profiles.${x.action}`, x.stepUp, { requireSecondFactor: OWNER_VERIFIED_ACTIONS.has(x.action) });
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     ownerVerified = true;
   }

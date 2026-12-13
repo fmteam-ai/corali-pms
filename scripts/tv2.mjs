@@ -244,6 +244,10 @@ export async function move(c, { owner, deviceId, screenId, by, now = Date.now() 
   if (!target || Number(target.active) !== 1) return fail("NO_SCREEN");
   if (target.install_id) return fail("ROOM_HAS_TV");
   const from = await screenRow(c, owner, d.tv_screen_id);
+  // review 13/12/2026: never move a TV that is in the middle of its automatic self-check or whose settings are open
+  // (emergency / maintenance unlock): its lock would be lost with the old room — lock it first, then move it
+  if (await runningSelfCheck(c, owner, deviceId)) return fail("SELFCHECK_RUNNING");
+  if (from && await unlockWindow(c, owner, from.room_id, from)) return fail("TV_UNLOCKED");
   if (from && from.install_id === boundId(deviceId)) await unbindScreen(c, owner, from, now);
   const binding = await bindDevice(c, owner, target, deviceId, by, now);
   await event(c, owner, deviceId, "device.moved", { from: from ? String(from.room_code) : null, to: String(target.room_code), binding }, String(by), now);
@@ -830,7 +834,9 @@ export async function confirmTest(c, { owner, deviceId, capability, note = "", b
       `SELECT k.id,k.command,k.value,k.result_text,k.result_volume,k.finished_at,
               EXISTS (SELECT 1 FROM tv_power_events e WHERE e.owner_id=k.owner_id AND e.room_id=k.room_id AND e.kind='SCREEN'
                        AND (e.detail->>'commandId')=k.id::text AND (e.detail->>'on')::boolean = (k.command='SCREEN_ON')) AS changed
-         FROM tv_screen_commands k WHERE k.owner_id=$1 AND k.room_id=$2 AND k.command = ANY($3::text[]) AND k.status='EXECUTED' AND k.source NOT IN ('emergency','selfcheck') AND k.created_at>=$4 AND k.finished_at<=$5 ORDER BY k.id`,
+         FROM tv_screen_commands k WHERE k.owner_id=$1 AND k.room_id=$2 AND k.command = ANY($3::text[]) AND k.status='EXECUTED' AND k.source NOT IN ('emergency','selfcheck')
+          AND NOT EXISTS (SELECT 1 FROM tv_device_events e WHERE e.owner_id=k.owner_id AND ((e.kind='emergency.unlock' AND (e.detail_json::jsonb->>'relockId')=k.id::text) OR (e.kind='selfcheck.run' AND (e.detail_json::jsonb->>'relock')=k.id::text)))
+          AND k.created_at>=$4 AND k.finished_at<=$5 ORDER BY k.id`,
       [owner, s.room_id, TRIAL_COMMANDS[capability], t.start, now])).rows : [];
     if (!trialProof(capability, rows)) return fail("NO_EXECUTED_COMMAND");
     proof = { kind: "trial", trialStart: t.start, room: s?.room_code ?? null, commands: rows.map((r) => ({ id: Number(r.id), command: String(r.command), finishedAt: num(r.finished_at), result: String(r.result_text ?? "").slice(0, 300), volume: num(r.result_volume), changed: r.changed === true })) };
@@ -990,22 +996,38 @@ export const SELFCHECK_CONFIRM_MS = 24 * 60 * 60_000;
 const SELFCHECK_UNLOCK_RELOCK_MIN = 5;
 const SC_BAD = ["FAILED", "TIMEOUT", "UNVERIFIED", "CANCELLED"];
 /** step errors that are not the TV failing the check (guest, newer command, the run stopping, the delivery gate) */
-const SC_NOT_TV = ["ROOM_OCCUPIED", "SUPERSEDED", "SELFCHECK_ABORTED", "CAPABILITY_NOT_VERIFIED", "NOT_DELIVERED", "NO_REPORT"];
+const SC_NOT_TV = ["ROOM_OCCUPIED", "SUPERSEDED", "SELFCHECK_ABORTED", "CAPABILITY_NOT_VERIFIED", "NOT_DELIVERED", "NO_REPORT", "DEVICE_UNBOUND"];
+/** review 13/12/2026: the SAME rule as the room card's «retrial» (app/pms/tv/room-status.ts): only a capability the TV
+ *  reports that was never proven here, or proven only on another firmware / app version, is (re)checked */
+const SC_RETRIAL = /^(δηλώνεται από την TV|επαληθευμένο μόνο σε άλλο firmware|επαληθευμένο με )/;
+const SC_DRIFT = /^επαληθευμένο (μόνο σε άλλο firmware|με )/;
 const occupied = async (c, owner, roomId) => Boolean((await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [owner, roomId])).rowCount);
 
-/** What a self-check of this TV would cover: reported with permission, not verified, not unsupported. */
-async function selfCheckCaps(c, owner, d) {
-  const eff = await deviceCapabilities(c, owner, d);
+/**
+ * What a self-check of this TV would cover: reported with permission, never proven here or proven only on another
+ * firmware / app version (DRIFT). Never a capability with a FAIL / REVOKED record on the CURRENT firmware (e.g. a lock
+ * known to be broken — the run would unlock it) and nothing at all without a matched model profile.
+ */
+async function selfCheckCaps(c, owner, d, eff = null) {
+  const p = await profileFor(c, owner, d);
+  if (!p) return [];
+  const e = eff ?? await deviceCapabilities(c, owner, d);
+  const bad = new Set((await c.query(`SELECT DISTINCT capability FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2 AND build_fingerprint=$3 AND result IN ('FAIL','REVOKED')`,
+    [owner, p.id, String(d.build_fingerprint ?? "")])).rows.map((r) => String(r.capability)));
   const out = [];
   for (const capability of SELFCHECK_CAPS) {
-    const st = eff[capability];
-    if (!st || st.state === "SUPPORTED_VERIFIED" || st.state === "UNSUPPORTED") continue;
+    const st = e[capability];
+    if (!st || st.state === "SUPPORTED_VERIFIED" || st.state === "UNSUPPORTED" || bad.has(capability) || !SC_RETRIAL.test(String(st.reason ?? ""))) continue;
     const mechanism = await testedMechanism(c, owner, d, capability);
     if (!mechanism) continue;
-    // DRIFT: proven before, but only on another firmware / app version
-    out.push({ capability, mechanism, drift: /^επαληθευμένο (μόνο σε άλλο firmware|με )/.test(String(st.reason ?? "")) });
+    out.push({ capability, mechanism, drift: SC_DRIFT.test(String(st.reason ?? "")) });
   }
   return out;
+}
+/** an unlock window is open in the room (the TV reports UNLOCKED, or a re-lock is still waiting) */
+async function unlockWindow(c, owner, roomId, s = null) {
+  if (s && String(s.menu_lock_state ?? "") === "UNLOCKED") return true;
+  return Boolean((await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND source='relock' AND status='PENDING' LIMIT 1`, [owner, roomId])).rowCount);
 }
 async function selfCheckRuns(c, owner, deviceId, limit = 1) {
   return (await c.query(`SELECT id,detail_json,at,by_user FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='selfcheck.run' ORDER BY id DESC LIMIT $3`, [owner, deviceId, limit])).rows
@@ -1035,24 +1057,36 @@ async function insertCommand(c, owner, roomId, command, value, now, source = "se
  * manual («Ξανά έλεγχος», staff with integrations.write): any time no run is going on. Both: an active TV in an EMPTY
  * room with a valid binding, and only the capabilities above.
  */
-export async function startSelfCheck(c, { owner, deviceId, by = SELFCHECK_ACTOR, manual = false, now = Date.now() }) {
+export async function startSelfCheck(c, { owner, deviceId, by = SELFCHECK_ACTOR, manual = false, role = null, stepUpVerified = false, now = Date.now() }) {
+  // review 13/12/2026: a manual run only by the owner / an admin (the route checks the role too)
+  if (manual && !["owner", "admin"].includes(String(role))) return fail("OWNER_ADMIN_ONLY");
+  // the cheap checks first, without a row lock (this runs on every TV check): no re-run loop — at most ONCE per
+  // (firmware, app) pair automatically
+  const d0 = await deviceRow(c, owner, deviceId);
+  if (!d0 || d0.status !== "ACTIVE" || !d0.tv_screen_id) return fail("NOT_ACTIVE");
+  if (!manual) {
+    const ran = (await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='selfcheck.run' AND (detail_json::jsonb->>'firmware')=$3 AND (detail_json::jsonb->>'app')=$4 LIMIT 1`,
+      [owner, deviceId, String(d0.build_fingerprint), String(d0.app_version ?? "")])).rowCount;
+    if (ran) return fail("ALREADY_RAN");
+  }
   const d = await deviceRow(c, owner, deviceId, true);
   if (!d || d.status !== "ACTIVE" || !d.tv_screen_id) return fail("NOT_ACTIVE");
+  if (String(d.build_fingerprint) !== String(d0.build_fingerprint) || String(d.app_version ?? "") !== String(d0.app_version ?? "")) return fail("CHANGED");
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s || s.install_id !== boundId(deviceId) || Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
   if (await occupied(c, owner, s.room_id)) return fail("ROOM_OCCUPIED");
   if (await runningSelfCheck(c, owner, deviceId)) return fail("SELFCHECK_RUNNING");
-  let caps = await selfCheckCaps(c, owner, d);
-  if (!manual) {
-    if (!caps.some((x) => x.drift)) return fail("NOT_NEEDED");
-    // no re-run loop: at most once per (firmware, app) pair automatically
-    const ran = (await c.query(`SELECT 1 FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind='selfcheck.run' AND (detail_json::jsonb->>'firmware')=$3 AND (detail_json::jsonb->>'app')=$4 LIMIT 1`,
-      [owner, deviceId, String(d.build_fingerprint), String(d.app_version ?? "")])).rowCount;
-    if (ran) return fail("ALREADY_RAN");
-  }
+  // never during an emergency / maintenance unlock (its re-lock would be cut short or the run would end it)
+  if (await unlockWindow(c, owner, s.room_id, s)) return fail("TV_UNLOCKED");
+  const eff = await deviceCapabilities(c, owner, d);
+  if (!manual && !SELFCHECK_CAPS.some((k) => eff[k] && eff[k].state !== "SUPPORTED_VERIFIED" && SC_DRIFT.test(String(eff[k].reason ?? "")))) return fail("NOT_NEEDED");
+  let caps = await selfCheckCaps(c, owner, d, eff);
+  if (!manual && !caps.some((x) => x.drift)) return fail("NOT_NEEDED");
   const v0 = s.volume_percent === null || s.volume_percent === undefined ? null : Number(s.volume_percent);
   if (v0 === null) caps = caps.filter((x) => x.capability !== "volume_control");   // «back» needs the volume it had
   if (!caps.length) return fail("NOTHING_TO_CHECK");
+  // a manual run that unlocks the TV (settings_lock) needs a fresh password + 2FA of the person starting it
+  if (manual && caps.some((x) => x.capability === "settings_lock") && stepUpVerified !== true) return fail("STEP_UP_REQUIRED", { needsStepUp: true });
   // order: volume, language, then the lock pair LAST — the TV always ends LOCKED
   const plan = [];
   const has = (k) => caps.some((x) => x.capability === k);
@@ -1087,13 +1121,14 @@ export async function selfCheckCommandIds(c, owner, d, now = Date.now()) {
  * → { started?: runId, finished?: { run, status, passed, failed, reason } } (for the audit, actor system:selfcheck)
  */
 export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
-  const d = await deviceRow(c, owner, deviceId, true);
-  const run = await runningSelfCheck(c, owner, deviceId);
-  if (!run) {
-    if (!d || d.status !== "ACTIVE") return {};
+  if (!(await runningSelfCheck(c, owner, deviceId))) {
+    // nothing running: the automatic start does its cheap checks before it locks anything
     const st = await startSelfCheck(c, { owner, deviceId, now });
     return st.ok ? { started: st.runId } : {};
   }
+  const d = await deviceRow(c, owner, deviceId, true);
+  const run = await runningSelfCheck(c, owner, deviceId);
+  if (!run) return {};
   const ids = (run.steps ?? []).map((x) => Number(x.id));
   const rows = (await c.query(`SELECT id,command,status,value,result_text,result_volume,finished_at,error FROM tv_screen_commands WHERE owner_id=$1 AND id = ANY($2::bigint[]) ORDER BY id`, [owner, ids])).rows;
   const byId = new Map(rows.map((r) => [Number(r.id), r]));
@@ -1104,7 +1139,7 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
   else if (stepRows.some((x) => !x.row || SC_BAD.includes(String(x.row.status)))) reason = stepRows.some((x) => x.row && ["TIMEOUT", "UNVERIFIED"].includes(String(x.row.status))) ? "TIMEOUT" : "STEP_FAILED";
   else if (!(Number(run.deadline) > now) && stepRows.some((x) => ["PENDING", "DELIVERED"].includes(String(x.row.status)))) reason = "TIMEOUT";
   const done = !reason && stepRows.every((x) => String(x.row.status) === "EXECUTED");
-  if (!reason && !done) return {};
+  if (!reason && !done) return { running: run.id };
   // per capability: the same read-back rules as confirm_test (trialProof), on EXECUTED steps of this run only
   const passed = [], failed = [];
   for (const { capability } of run.caps ?? []) {
@@ -1120,12 +1155,23 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
   if (reason) {
     // stop at once: cancel what has not run yet (a lock is never cancelled) and lock
     await c.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SELFCHECK_ABORTED',finished_at=$3 WHERE owner_id=$1 AND id = ANY($2::bigint[]) AND status='PENDING' AND command<>'MENU_LOCK'`, [owner, ids, now]);
-    if (d && d.status === "ACTIVE" && d.tv_screen_id) lockId = await insertCommand(c, owner, run.roomId, "MENU_LOCK", null, now, "selfcheck", null, RELOCK_TTL_MS);
+    // review 13/12/2026: the lock goes to the room the TV is in NOW (a TV moved / re-bound mid-run is locked there)
+    const here = d && d.status === "ACTIVE" && d.tv_screen_id ? await screenRow(c, owner, d.tv_screen_id) : null;
+    if (here && here.install_id === boundId(deviceId)) lockId = await insertCommand(c, owner, here.room_id, "MENU_LOCK", null, now, "selfcheck", null, RELOCK_TTL_MS);
   }
   const lastLock = [...stepRows].reverse().find((x) => x.command === "MENU_LOCK");
   const status = failed.length ? "FAILED" : reason ? "ABORTED" : "PASSED";
-  const result = { run: run.id, status, passed, failed, reason, lockId, lockedAtEnd: !reason && Boolean(lastLock && String(lastLock.row?.status) === "EXECUTED") };
+  const unlocked = stepRows.some((x) => x.command === "MENU_UNLOCK" && String(x.row?.status) === "EXECUTED");
+  const result = { run: run.id, status, passed, failed, reason, lockId, unlocked, lockedAtEnd: !reason && Boolean(lastLock && String(lastLock.row?.status) === "EXECUTED") };
+  // locked as planned: its own waiting re-lock is not needed any more (it would block the next run for 15′)
+  if (result.lockedAtEnd && run.relock) await c.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [owner, Number(run.relock), now]);
   await event(c, owner, deviceId, "selfcheck.result", result, SELFCHECK_ACTOR, now);
+  // the TV was unlocked by the run and its last lock was not confirmed → the owner is told at once
+  if (unlocked && result.lockedAtEnd !== true) {
+    const code = String((await c.query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [owner, Number(run.roomId)])).rows[0]?.code ?? "");
+    await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/tv',$4)`,
+      [owner, `⚠ Τηλεόραση ${code}: ο αυτόματος έλεγχος σταμάτησε μετά το ξεκλείδωμα — στάλθηκε κλείδωμα, ελέγξτε ότι κλείδωσε`, `⚠ TV ${code}: the automatic check stopped after unlocking — a lock was sent, check that it locked`, now]);
+  }
   return { finished: result };
 }
 
@@ -1201,7 +1247,7 @@ export async function emergencyUnlock(c, { owner, roomId, reason, by, role = "ad
   const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length));
   if (!d || d.status !== "ACTIVE" || Number(d.tv_screen_id) !== Number(s.id) || Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
   if (!(s.screen_seen_at !== null && now - Number(s.screen_seen_at) <= EMERGENCY_ONLINE_MS)) return fail("TV_OFFLINE");
-  const used = Number((await c.query(`SELECT count(*)::int AS n FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND source='emergency' AND command='MENU_UNLOCK' AND created_at>$3`, [owner, roomId, now - 86_400_000])).rows[0]?.n ?? 0);
+  const used = Number((await c.query(`SELECT count(*)::int AS n FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND source='emergency' AND command='MENU_UNLOCK' AND status<>'CANCELLED' AND created_at>$3`, [owner, roomId, now - 86_400_000])).rows[0]?.n ?? 0);
   if (used >= EMERGENCY_PER_DAY) return fail("EMERGENCY_LIMIT");
   const guest = await occupied(c, owner, roomId);
   if (guest && confirmOccupied !== true) return fail("ROOM_OCCUPIED_CONFIRM", { occupied: true });
