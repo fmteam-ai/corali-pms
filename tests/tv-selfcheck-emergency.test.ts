@@ -174,9 +174,9 @@ test("self-check: starts by itself after a DRIFT, lock last, verifies nothing un
   const status = await tv2.selfCheckStatus(db.c, o, await dev(db, tv));
   assert.deepEqual([status!.status, status!.confirmed], ["PASSED", true]);
   // the manual «Ξανά έλεγχος» is possible any time no run is going on
-  const again = await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true }));
+  const again = await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }));
   assert.equal(again.ok, true);
-  assert.equal((await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true }))).error, "SELFCHECK_RUNNING");
+  assert.equal((await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).error, "SELFCHECK_RUNNING");
 });
 
 test("self-check: the verified owner's confirmation makes the passed steps VERIFIED (re-proven from the TV's read-back)", async () => {
@@ -188,7 +188,7 @@ test("self-check: the verified owner's confirmation makes the passed steps VERIF
   const c2 = await caps(db, tv);
   assert.notEqual(c2.settings_lock.state, "SUPPORTED_VERIFIED", "without the verification nothing is approved");
   // a fresh run, confirmed by the verified owner
-  await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true }));
+  await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }));
   const run2 = (await cmds(db, r.id)).filter((x) => x.source === "selfcheck" && x.status === "PENDING");
   for (const c of run2) await answer(db, c);
   await tick(db, tv);
@@ -207,7 +207,7 @@ test("self-check: skipped while a guest is in the room (and a guest checking in 
   const b = await guest(db, r.id);
   assert.deepEqual(await tick(db, tv), {}, "occupied: nothing starts");
   assert.equal((await cmds(db, r.id)).length, 0);
-  assert.equal((await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true }))).error, "ROOM_OCCUPIED");
+  assert.equal((await db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).error, "ROOM_OCCUPIED");
   await db.query(`DELETE FROM bookings WHERE id=$1`, [b.rows[0].id]);
   assert.ok((await tick(db, tv)).started);
   await guest(db, r.id);

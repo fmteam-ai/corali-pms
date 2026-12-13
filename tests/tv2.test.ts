@@ -467,7 +467,7 @@ test("owner decision 2/12/2026: the central administrator may approve their OWN 
   assert.notEqual(effectiveCapabilities({ device: dev, profileMatched: true, evidence: await ev() }).volume_control.state, "SUPPORTED_VERIFIED");
   // the route: every action of the owner is verified (password + 2FA) and logged
   const route = readFileSync("app/api/pms/tv-profiles/route.ts", "utf8");
-  assert.match(route, /if \(u\.role === "owner"\) \{\s*const why = await verifyStepUp\(owner, u\.id, `tv_profiles\.\$\{x\.action\}`, x\.stepUp\);\s*if \(why\) return/);
+  assert.match(route, /if \(u\.role === "owner"\) \{\s*const why = await verifyStepUp\(owner, u\.id, `tv_profiles\.\$\{x\.action\}`, x\.stepUp(, \{ requireSecondFactor: OWNER_VERIFIED_ACTIONS\.has\(x\.action\) \})?\);\s*if \(why\) return/);
   assert.match(route, /tv\.evidence\.owner_self_approved/);
   const step = readFileSync("lib/step-up.ts", "utf8");
   assert.match(step, /security\.step_up_failed/); assert.match(step, /STEP_UP_LOCKED/); assert.match(step, /totp_confirmed_at/);
