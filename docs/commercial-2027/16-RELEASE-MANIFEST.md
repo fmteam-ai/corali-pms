@@ -7,7 +7,7 @@ M2b-1..5 pass on pms-test (guide: `15-PMS-TEST-CERTIFICATION-GUIDE.md`).
 | | |
 |---|---|
 | Package | `corali-pms-cpanel-v207-root.tar.gz` |
-| SHA-256 | `6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8` (commit 7a3d2fd, 12/12/2026; προηγούμενο `71ec1d09` / b857d4d) |
+| SHA-256 | `c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c` (commit 6ba849f, 13/12/2026; προηγούμενο `6f40be6f` / 7a3d2fd) |
 | Source commit | the commit that adds this manifest (`git log -1 -- docs/commercial-2027/16-RELEASE-MANIFEST.md`); the package's own `RELEASE-MANIFEST.json` carries the exact commit it was built from |
 | Previous test packages | `55608c4a9bfb0ed63d4fa28e59105f501134c2117d5c63b6fd21c9811cd7dd3d` (commit 9da2a97, installed 6/12/2026) · `fb81658d07afb4e290223b124af0a477c432d7d6466fc45eb73deb5c15e3eb8e` (commit ffca57e) |
 | Base for this review | f9eb4ca (3b74719 is **not** used for certification) |
@@ -103,6 +103,14 @@ Follow `docs/V207-TEST-ENV-INSTALL.md` with the helper `deploy/corali-v207-test-
 Nothing in this package installs on production, connects a real OTA, makes a real payment, sends e-mail to anyone,
 or touches the TVs, air conditioners or myDATA.
 
+
+### Πακέτο c2e7dae0 (13/12/2026, commit 6ba849f)
+
+- Αλλαγές από `6f40be6f` (`git log 7a3d2fd..6ba849f`): Social Manager S2–S7 (βιβλιοθήκη υλικού και δικαιώματα, revenue intelligence, Meta Ads με εγκρίσεις/όρια/αυτόματη παύση, Social Inbox, AI Content Studio + ημερολόγιο, analytics + εβδομαδιαία αξιολόγηση), επεξεργασία βίντεο / Reels στον server (ffmpeg, worker `scripts/run-video-render.mjs`), αυτόματοι υπότιτλοι (κλειστοί από προεπιλογή), γλώσσα TV από την εθνικότητα του επισκέπτη, απλή σελίδα Corali TV + αυτόματος έλεγχος + ξεκλείδωμα έκτακτης ανάγκης από τον ιδιοκτήτη + διορθώσεις review, αλλαγή workflow λήψης. Διορθώσεις στο build: lint (`social-publish-core.d.mts`, af7e5b7), όριο χρόνου του F11 στο `release-qa.mjs` 600″ → 1500″ (cb543c8: 1102 τεστ ≈ 580″· το QA κοβόταν στο 1069/1102 — κανένα τεστ δεν άλλαξε), `outputFileTracingExcludes` στο `next.config.ts` + `ffmpeg-static/index.js` στο πακέτο (6ba849f: το tracing των διαδρομών marketing αντέγραφε όλο το project και το ffprobe όλων των πλατφορμών → αρχείο 1,3 GB· τώρα 74 MB με ffmpeg/ffprobe μόνο linux-x64).
+- Βάση: **μόνο προσθετικές** αλλαγές — 31 νέοι πίνακες (`marketing_assets`, `asset_versions`, `marketing_settings`, `marketing_offers`, `ads_settings`, `ad_campaigns`, `ad_campaign_events`, `ad_approval_requests`, `ad_spend_daily`, `marketing_leads`, `marketing_lead_events`, `inbox_suggestions`, `inbox_outbox`, `inbox_settings`, `marketing_review_drafts`, `ugc_mentions`, `brand_profiles`, `content_items`, `marketing_kill_switches`, `social_publish_log`, `marketing_analytics_settings`, `marketing_ab_tests`, `marketing_proposals`, `marketing_weekly_reports`, `marketing_media_files`, `marketing_asset_sources`, `video_upload_sessions`, `video_recipes`, `video_render_jobs`, `marketing_transcribe_settings`, `marketing_transcripts`), 27 στήλες `ADD COLUMN IF NOT EXISTS` χωρίς DEFAULT / NOT NULL (UTM σε `booking_sessions`/`bookings`, `social_posts`, `social_messages`), indexes `IF NOT EXISTS`. Καμία γραμμή του σχήματος δεν αφαιρέθηκε. `tests/v207-migration-compat.test.ts`: 115 εντολές στο μπλοκ C0 (ενημερώθηκε ήδη στα commits των S2–S7 / βίντεο / υποτίτλων· όχι σε αυτό το πακέτο). Το `marketing_assets` δεν υπάρχει στη βάση του test, άρα δημιουργείται με το `'audio'` και η χειροκίνητη SQL του `VIDEO-REELS-EL.md` **δεν** χρειάζεται.
+- Τεστ: 1102 · pass 1101 · fail 0 · skipped 1 (Java↔Node interop). `tsc` 0 σφάλματα · `eslint` 0 σφάλματα · `pnpm audit --audit-level high` OK (2 moderate, minimatch) · `next build` PASS · schema 245 πίνακες OK · backup OK · `verify-package.sh` OK · QA 24/24 PASS · πρόβα αναβάθμισης στο τελικό αρχείο 36 PASS / 0 FAIL · installer/rollback acceptance PASS · RELEASE HASH OK (archive = .sha256 = QA report). Μέγεθος 74.425.353 bytes.
+- Νέα cron (μόνο apps-test, οδηγίες στο `docs/V207-TEST-ENV-INSTALL.md`): `run-video-render.mjs` κάθε λεπτό, `run-marketing-cycle.mjs ads` ωριαία, `run-marketing-cycle.mjs weekly` Δευτέρα 07:40, `run-social-publisher.mjs` ανά 5′ (αν λείπει). Οι υπότιτλοι δεν έχουν cron.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `6a96e2fdc4c41f4f709aa3af1e7c8dbd792ba84ce0f619d413d7065400e506aa` — νέο: γράφει `MARKETING_MEDIA_DIR=/home/corali/corali-marketing-media-test` στο `runtime.env` του PMS του test (μόνο αν λείπει).
 
 ### Πακέτο 6f40be6f (12/12/2026, commit 7a3d2fd)
 

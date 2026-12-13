@@ -15,7 +15,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8"
+PKG_SHA="c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 TEST_PMS="/home/corali/apps-test/corali-pms"
 TEST_BOOKING="/home/corali/apps-test/corali-booking"
@@ -84,6 +84,11 @@ for f in "$TEST_PMS/runtime.env" "$TEST_BOOKING/runtime.env"; do
   [[ "$(grep -c '^PUBLIC_BOOKING_MODE=open$' "$f")" == 1 ]] || stop "δεν γράφτηκε PUBLIC_BOOKING_MODE στο $f"
   ok "PUBLIC_BOOKING_MODE=open στο $f"
 done
+# Video editor files of the TEST environment in their own folder (never the default ~/corali-marketing-media that a
+# future production install would use). Written only if the test PMS runtime.env does not set it already.
+f="$TEST_PMS/runtime.env"
+grep -q '^MARKETING_MEDIA_DIR=' "$f" || as_corali sh -c 'printf "\nMARKETING_MEDIA_DIR=/home/corali/corali-marketing-media-test\n" >> "$1"' sh "$f"
+ok "φάκελος βίντεο του test: $(grep '^MARKETING_MEDIA_DIR=' "$f" | tail -1)"
 
 # ── 3. install (apps-test only) ─────────────────────────────────────────────────────────────────────────────────
 say "3/4 Εγκατάσταση στο apps-test"

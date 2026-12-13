@@ -1,10 +1,10 @@
 # v207: εγκατάσταση ΜΟΝΟ στο περιβάλλον δοκιμών (`apps-test`)
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-**SHA-256:** `6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8`
-**Κώδικας:** commit `7a3d2fd` (12/12/2026 — πάνω στο `b857d4d`/`71ec1d09`: σβήσιμο/άναμμα οθόνης απαντά αμέσως NOT_ANDROID_AGENT όταν η μέθοδος ρεύματος δεν είναι «Εφαρμογή Corali TV»· ορατά εικονίδια 🔆/🌙· Housekeeping: «＋ Καθαρισμός» για δωμάτιο «προς καθαρισμό» χωρίς εργασία· τεστ· καμία αλλαγή βάσης).
+**SHA-256:** `c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c`
+**Κώδικας:** commit `6ba849f` (13/12/2026 — πάνω στο `7a3d2fd`/`6f40be6f`: Social Manager S2–S7 (μόνο νέοι πίνακες στη βάση), επεξεργασία βίντεο / Reels στον server, αυτόματοι υπότιτλοι (κλειστοί), γλώσσα TV από την εθνικότητα του επισκέπτη, απλή σελίδα Corali TV με αυτόματο έλεγχο και ξεκλείδωμα έκτακτης ανάγκης από τον ιδιοκτήτη. **Νέο:** μετά την εγκατάσταση βάζετε 3–4 cron μόνο για το test — βλ. «Μετά: εργασίες cron»).
 
-**Νέο στον βοηθό:** γράφει `PUBLIC_BOOKING_MODE=open` **μόνο** στα δύο `runtime.env` του `apps-test`, ώστε να ανοίξουν οι δοκιμαστικές κρατήσεις (T1–T8). Στην παραγωγή δεν γράφει τίποτα· στο τέλος ελέγχει ότι η παραγωγή **δεν** έχει αυτή τη ρύθμιση.
+**Νέο στον βοηθό:** γράφει `PUBLIC_BOOKING_MODE=open` **μόνο** στα δύο `runtime.env` του `apps-test`, ώστε να ανοίξουν οι δοκιμαστικές κρατήσεις (T1–T8). Γράφει επίσης `MARKETING_MEDIA_DIR=/home/corali/corali-marketing-media-test` στο `runtime.env` του PMS του test (ξεχωριστός φάκελος για τα βίντεο του test). Στην παραγωγή δεν γράφει τίποτα· στο τέλος ελέγχει ότι η παραγωγή **δεν** έχει αυτή τη ρύθμιση.
 
 > Αφορά **μόνο** τα `/home/corali/apps-test/*`, το `pms-test.hotelcorali.gr` και το `booking-test.hotelcorali.gr`.
 > **Δεν** αγγίζει την παραγωγή (`/home/corali/apps/*`, v206), τις πραγματικές TV ή το `TV_APP_LATEST` (μένει 1.20).
@@ -21,7 +21,7 @@
 **Βήμα 2.** Στο **WHM → Terminal**, επικολλήστε **αυτή τη μία εντολή** και πατήστε Enter:
 
 ```bash
-f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "47b25158b3e11b504d108a5a7fc247768e3e06750ee5b3c9dd99c2e101d2e92a  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-test-install.sh </dev/null > "$f" && echo "6a96e2fdc4c41f4f709aa3af1e7c8dbd792ba84ce0f619d413d7065400e506aa  $f" | sha256sum -c - && bash "$f"
 ```
 
 Η εντολή ελέγχει πρώτα ότι ο βοηθός είναι ακριβώς αυτός που σας έστειλα (`OK`), και μετά τον τρέχει. Ο βοηθός κάνει μόνος του όλα όσα περιγράφονται παρακάτω (§0–§3):
@@ -39,8 +39,51 @@ f=/root/corali-v207-test-install.sh && setsid -w runuser -u corali -- env -i PAT
 Αν εμφανιστεί `ΣΤΟΠ:`, ο βοηθός σταμάτησε **πριν αλλάξει οτιδήποτε** στην παραγωγή. Στείλτε μου το μήνυμα.
 
 Μετά, στο browser (pms-test):
-- Corali TV → «Τηλεοράσεις (Corali TV 1.22)»: η σελίδα ανοίγει.
+- Corali TV: η σελίδα ανοίγει με τις απλές κάρτες δωματίων. Τα τεχνικά είναι στην κλειστή ενότητα «Για τεχνικό».
+- Marketing → «Επεξεργασία βίντεο»: η σελίδα ανοίγει.
 - Μια κράτηση και το folio της ανοίγουν κανονικά.
+
+## ★ Μετά: εργασίες cron για το test (μία φορά)
+
+Η επεξεργασία βίντεο και ο κύκλος marketing χρειάζονται cron. Τα βάζετε **μόνο** για το `apps-test`. **Μην** αλλάξετε τα cron της παραγωγής (`/home/corali/apps/…`).
+
+**1.** Φάκελος για τα log του test. Στο **WHM → Terminal**:
+
+```bash
+setsid -w runuser -u corali -- mkdir -p /home/corali/logs-test </dev/null
+```
+
+**2.** cPanel → **Cron Jobs** → «Add New Cron Job». Προσθέστε μία μία τις παρακάτω εργασίες: πρώτα ο χρόνος, μετά η εντολή.
+
+Επεξεργασία βίντεο — χρόνος `* * * * *` (κάθε λεπτό):
+
+```bash
+cd /home/corali/apps-test/corali-pms && /usr/bin/nice -n 19 /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-video-render.mjs >> /home/corali/logs-test/corali-video.log 2>&1
+```
+
+Κύκλος διαφημίσεων — χρόνος `7 * * * *` (κάθε ώρα):
+
+```bash
+cd /home/corali/apps-test/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-marketing-cycle.mjs ads >> /home/corali/logs-test/corali-marketing.log 2>&1
+```
+
+Εβδομαδιαία αξιολόγηση — χρόνος `40 7 * * 1` (Δευτέρα 07:40):
+
+```bash
+cd /home/corali/apps-test/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-marketing-cycle.mjs weekly >> /home/corali/logs-test/corali-marketing.log 2>&1
+```
+
+Δημοσίευση αναρτήσεων — χρόνος `*/5 * * * *` (κάθε 5 λεπτά). **Μόνο αν δεν υπάρχει ήδη** για το `apps-test`:
+
+```bash
+cd /home/corali/apps-test/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-social-publisher.mjs >> /home/corali/logs-test/corali-social.log 2>&1
+```
+
+Καλό να ξέρετε:
+- Κάθε εντολή αρχίζει με `cd /home/corali/apps-test/corali-pms`. Αν δείτε `/home/corali/apps/` χωρίς `-test`, μην την αποθηκεύσετε.
+- Στο test δεν υπάρχει σύνδεση Facebook / Instagram: δεν δημοσιεύεται τίποτα, και οι διαφημίσεις τρέχουν σε δοκιμαστική λειτουργία χωρίς δίκτυο.
+- Οι αυτόματοι υπότιτλοι **δεν** θέλουν δικό τους cron. Τρέχουν από το PMS όταν τους ζητήσετε στην επεξεργασία βίντεο, και μένουν κλειστοί μέχρι να μπει κλειδί και μηνιαίο όριο.
+- Τα αρχεία βίντεο του test μπαίνουν στο `/home/corali/corali-marketing-media-test` (το γράφει ο βοηθός στο `runtime.env` του test).
 
 ---
 
@@ -91,27 +134,27 @@ for f in /home/corali/apps-test/corali-pms/runtime.env /home/corali/apps-test/co
 Ανεβάστε το `corali-pms-cpanel-v207-root.tar.gz` στο `/home/corali/` με τον File Manager.
 
 ```bash
-mkdir -p -m 755 /opt/corali-release/v207-6f40be6f
+mkdir -p -m 755 /opt/corali-release/v207-c2e7dae0
 ```
 
 ```bash
-setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-6f40be6f/corali-pms-cpanel-v207-root.tar.gz
+setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-pms-cpanel-v207-root.tar.gz </dev/null 2>/dev/null | head -c 300000000 > /opt/corali-release/v207-c2e7dae0/corali-pms-cpanel-v207-root.tar.gz
 ```
 
 ```bash
-cd /opt/corali-release/v207-6f40be6f && echo "6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "6f40be6fe0626ebac115bf75bc5d013eff8a3a5992e7239fa7d03bdbf26b2ea8  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
+cd /opt/corali-release/v207-c2e7dae0 && echo "c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c  corali-pms-cpanel-v207-root.tar.gz" | sha256sum -c - && echo "c2e7dae043ec5a3120e76c9f512d27d85d4cd2ef354e3b5f5f0abe6d0e8f516c  corali-pms-cpanel-v207-root.tar.gz" > corali-pms-cpanel-v207-root.tar.gz.sha256
 ```
 
 Πρέπει να γράψει `OK`. Αν όχι, σταματήστε.
 
 ```bash
-tar --no-same-owner -xzf /opt/corali-release/v207-6f40be6f/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-6f40be6f && chown -R root:root /opt/corali-release/v207-6f40be6f && chmod -R go-w /opt/corali-release/v207-6f40be6f
+tar --no-same-owner -xzf /opt/corali-release/v207-c2e7dae0/corali-pms-cpanel-v207-root.tar.gz -C /opt/corali-release/v207-c2e7dae0 && chown -R root:root /opt/corali-release/v207-c2e7dae0 && chmod -R go-w /opt/corali-release/v207-c2e7dae0
 ```
 
 ## 2. Εγκατάσταση στο `apps-test` (όλες οι διαδρομές είναι του test)
 
 ```bash
-export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-6f40be6f/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
+export PATH=/opt/cpanel/ea-nodejs22/bin:$PATH && bash /opt/corali-release/v207-c2e7dae0/INSTALL-CPANEL.sh --pms-root /home/corali/apps-test/corali-pms --booking-root /home/corali/apps-test/corali-booking --pms-url https://pms-test.hotelcorali.gr --booking-url https://booking-test.hotelcorali.gr --backup-dir /home/corali/backups-test --accept-uncertified-providers
 ```
 
 (Χειροκίνητος τρόπος, χωρίς τον βοηθό.) Πριν προχωρήσει, ο installer τυπώνει μια σύνοψη και ζητά `Type INSTALL to continue:`. **Ελέγξτε πρώτα τη σύνοψη:**
@@ -166,7 +209,7 @@ ps -eo user=,pid=,args= | awk '$1=="root" && /next-server|apps-test|apps\/corali
 
 ## 4. Επαναφορά (μόνο αν χρειαστεί)
 
-Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει στο `apps-test` το πακέτο που ήταν εγκατεστημένο πριν (σήμερα: v207 `d46ce501`).
+Χρησιμοποιήστε την εντολή rollback που τύπωσε το βήμα 2. Το rollback επαναφέρει στο `apps-test` το πακέτο που ήταν εγκατεστημένο πριν (σήμερα: v207 `6f40be6f`).
 
 Οι νέοι πίνακες της v207 μένουν στη βάση δοκιμών. Ελέγχθηκε με tests ότι:
 - η v206 δουλεύει κανονικά πάνω τους·
