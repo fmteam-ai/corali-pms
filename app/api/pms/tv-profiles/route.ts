@@ -101,6 +101,8 @@ async function handlePOST(request: Request) {
   });
   if (!res.ok) return Response.json(res, { status: 409, headers: { "Cache-Control": "no-store" } });
 
-  return Response.json({ ok: true, ...(await tv2Overview(owner)) }, { headers: { "Cache-Control": "no-store" } });
+  // 13/12/2026: batch / self-check actions also return their per-capability results (the wizard and the card use them)
+  const extra = res as { results?: unknown; confirmed?: unknown };
+  return Response.json({ ...(await tv2Overview(owner)), ok: true, ...(extra.results !== undefined ? { results: extra.results } : {}), ...(extra.confirmed !== undefined ? { confirmed: extra.confirmed } : {}) }, { headers: { "Cache-Control": "no-store" } });
 }
 export const POST = audited("tv_profile", handlePOST);

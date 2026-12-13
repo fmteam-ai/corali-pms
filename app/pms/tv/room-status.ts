@@ -90,6 +90,11 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   if (d.allow ? d.allow[cmd] : proven(d, cap)) return null;
   if (d.selfCheck?.status === "RUNNING" && AUTO_CAPS.includes(cap)) return "περιμένει τον αυτόματο έλεγχο";
   if (unsupported(d, cap)) return "δεν υποστηρίζεται σε αυτή την τηλεόραση";
+  // 13/12/2026: the real reason when the automatic check cannot cover it
+  const why = String(d.caps.find((c) => c.name === cap)?.reason ?? "");
+  if (why.startsWith("λείπει άδεια")) return "η τηλεόραση δεν έχει δώσει άδεια — χρειάζεται τεχνικό";
+  if (why.startsWith("FAIL")) return "απέτυχε σε αυτή την έκδοση — χρειάζεται τεχνικό";
+  if (why.startsWith("άγνωστο μοντέλο")) return "άγνωστο μοντέλο — χρειάζεται τεχνικό";
   if (AUTO_CAPS.includes(cap)) return "χρειάζεται αυτόματος έλεγχος";
   if (SCREEN_CAPS.includes(cap)) return "χρειάζεται Έλεγχος τηλεόρασης";
   return "χρειάζεται τεχνικό";

@@ -82,3 +82,12 @@ test("page: simple cards on top; ONE collapsed technician section holds every te
   assert.match(simple, /className="tvsLink tvsEmergencyLink".{0,80}>Έκτακτη ανάγκη</);
   assert.match(simple, /action: "emergency_unlock"/);
 });
+
+test("13/12: a control the automatic check cannot cover says why (missing permission / FAIL); tv-profiles returns per-capability results", async () => {
+  const { controlReason } = await import("../app/pms/tv/room-status.ts");
+  const s = { room_id: 1, room_code: "112", active: 1, screen_seen_at: Date.now(), screen_interactive: 1, app_version: 30, volume_percent: 10, volume_muted: 0, menu_lock_state: "LOCKED" };
+  const d = (reason: string) => ({ deviceId: "x", room: "112", model: "m", firmware: "f", app: 30, caps: [{ name: "language", state: "SUPPORTED_UNVERIFIED", reason, reported: ["self_adb_locale"] }] });
+  assert.match(controlReason({ key: "en" as never, s, d: d("λείπει άδεια στην TV"), now: Date.now(), permitted: true }) ?? "", /δεν έχει δώσει άδεια/);
+  assert.match(controlReason({ key: "en" as never, s, d: d("FAIL / ανάκληση σε αυτό το firmware"), now: Date.now(), permitted: true }) ?? "", /απέτυχε/);
+  assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /results: extra\.results/);
+});
