@@ -5,7 +5,7 @@
 
 export type SCap = { name: string; state: string; reason?: string; reported?: string[]; mechanism?: string | null };
 export type SSelfCheck = { runId: number; status: "RUNNING" | "PASSED" | "FAILED" | "ABORTED"; caps: string[]; passed: string[]; failed: string[]; reason: string | null; confirmed: boolean; stale: boolean; finishedAt: number | null;
-  incomplete?: { capability: string; status: string; error: string | null }[]; repeatIncomplete?: Record<string, number> };
+  incomplete?: { capability: string; status: string; error: string | null }[]; repeatIncomplete?: Record<string, number>; repeatWhy?: Record<string, { status: string; error: string | null }> };
 export type SDevice = {
   deviceId: string; room: string | null; model: string; firmware: string; app: number | null; caps: SCap[]; allow?: Record<string, boolean>;
   trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; at: number } | null; selfCheck?: SSelfCheck | null;
@@ -82,8 +82,11 @@ export function uncoveredWhy(d: SDevice | null, cap: string): string | null {
   const u = d?.autoCover?.find((x) => x.capability === cap);
   if (u?.why === "VOLUME_LIMITS_TOO_NARROW") return null;   // the owner widens the limits (limitsTooNarrow)
   if (u) return UNCOVERED_TEXT[u.why] ?? "δεν μπορεί να ελεγχθεί αυτόματα";
-  const n = finishedCheck(d)?.repeatIncomplete?.[cap] ?? 0;
-  return n >= 2 ? `ο αυτόματος έλεγχος δεν ολοκληρώθηκε ${n} φορές στη σειρά (${incompleteWhyOf(d, cap) ?? "δεν ολοκληρώθηκε"})` : null;
+  const sc = finishedCheck(d);
+  const n = sc?.repeatIncomplete?.[cap] ?? 0;
+  // the reason of the latest COUNTED run (not a later guest stop)
+  const w = sc?.repeatWhy?.[cap];
+  return n >= 2 ? `ο αυτόματος έλεγχος δεν ολοκληρώθηκε ${n} φορές στη σειρά (${w ? incompleteWhy(w) : incompleteWhyOf(d, cap) ?? "δεν ολοκληρώθηκε"})` : null;
 }
 /** Re-review 13/12/2026: the room's own volume limits (min ≈ max) leave no change to test — an owner setting. */
 export const limitsTooNarrow = (d: SDevice | null) => Boolean(d?.autoCover?.some((x) => x.capability === "volume_control" && x.why === "VOLUME_LIMITS_TOO_NARROW"));
@@ -107,7 +110,7 @@ export type Status = { tone: "ok" | "warn" | "bad" | "wait"; text: string; actio
  * The room's ONE status sentence. Order: not reachable → protection not confirmed → unlocked → automatic check
  * running → automatic check failed / to confirm / incomplete → screen off / on still to check → firmware notice → ok.
  */
-export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOwner: boolean; canAdmin: boolean; canLock: boolean; relockAt?: number | null }): Status {
+export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOwner: boolean; canAdmin: boolean; canLock: boolean; canPolicy?: boolean; relockAt?: number | null }): Status {
   const { s, d, now, isOwner, canAdmin, canLock } = x;
   const ownerOrAdmin = canLock;   // «Ξανά έλεγχος»: owner / admin only (the same people who may lock / unlock)
   if (!isOnline(s, now)) return { tone: "bad", text: "⚠ Χρειάζεται: η τηλεόραση είναι εκτός σύνδεσης — ελέγξτε ότι είναι στην πρίζα και στο Wi-Fi", action: { kind: "refresh", label: "Έλεγχος ξανά" } };
@@ -139,7 +142,8 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
   const leftText = left.length ? ` Δεν ολοκληρώθηκε: ${left.map((i) => `${label(i.capability)} (${incompleteWhy(i)})`).join(", ")}.` : "";
   const techText = tech.length ? ` Χρειάζεται και τεχνικό: ${tech.map(([c, w]) => `${label(c)} (${w})`).join(", ")}.` : "";
   const screenText = screenLeft.length ? ` Μετά: Έλεγχος τηλεόρασης (${list(screenLeft)}).` : "";
-  const narrowText = narrow ? " Ένταση: τα όρια έντασης του δωματίου είναι πολύ κοντά για δοκιμή — ανοίξτε τα στο ⚙ Ένταση." : "";
+  const widen = x.canPolicy === false ? "ο ιδιοκτήτης ανοίγει τα όρια στο ⚙ Ένταση" : "ανοίξτε τα στο ⚙ Ένταση";
+  const narrowText = narrow ? ` Ένταση: τα όρια έντασης του δωματίου είναι πολύ κοντά για δοκιμή — ${widen}.` : "";
   const others = `${screenText}${narrowText}${techText}`;
   if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.${leftText}${others}` };
   if (sc && sc.passed.length && !sc.confirmed) {
@@ -160,12 +164,12 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     const hint = `${isOwner ? "" : "Τη δοκιμή την κάνει ο ιδιοκτήτης."}${narrowText}${techText}`.trim();
     return { tone: "warn", text, action: isOwner ? { kind: "wizard", label: "Έλεγχος τηλεόρασης" } : null, hint: hint || undefined };
   }
-  if (narrow) return { tone: "warn", text: "⚠ Χρειάζεται: τα όρια έντασης είναι πολύ κοντά για να ελεγχθεί η ένταση — ανοίξτε τα στο ⚙ Ένταση", action: null, hint: techText.trim() || undefined };
   if (tech.length) {
     // left incomplete twice: after the technician fixed the cause, the owner / admin can still run the check again
     const again = ownerOrAdmin && tech.some(([c]) => repeated(d, c));
-    return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(tech.map(([c]) => c))}`, action: again ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: tech.map(([c, w]) => `${label(c)}: ${w}`).join(" · ") + "." };
+    return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(tech.map(([c]) => c))}`, action: again ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: tech.map(([c, w]) => `${label(c)}: ${w}`).join(" · ") + "." + narrowText };
   }
+  if (narrow) return { tone: "warn", text: `⚠ Χρειάζεται: τα όρια έντασης είναι πολύ κοντά για να ελεγχθεί η ένταση — ${widen}`, action: null };
   if (d?.firmwareChange) return { tone: "warn", text: "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Ελέγχθηκε", action: canAdmin ? { kind: "ack_firmware", label: "Ελέγχθηκε" } : null };
   return { tone: "ok", text: "✓ Όλα εντάξει", action: null };
 }
@@ -186,7 +190,7 @@ export const CONTROLS = {
 export type ControlKey = keyof typeof CONTROLS;
 
 /** Why a control cannot be used now — a short plain reason shown UNDER it (null: it can be used). */
-export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | null; now: number; permitted: boolean; canRerun?: boolean }): string | null {
+export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | null; now: number; permitted: boolean; canRerun?: boolean; canPolicy?: boolean }): string | null {
   const { s, d, now } = x;
   const { cap, cmd } = CONTROLS[x.key];
   if (!x.permitted) return "δεν έχετε δικαίωμα";
@@ -206,7 +210,7 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   if (AUTO_CAPS.includes(cap)) {
     const sc = finishedCheck(d);
     if (sc && sc.passed.includes(cap) && !sc.confirmed) return "πέτυχε — περιμένει επιβεβαίωση από τον ιδιοκτήτη";
-    if (cap === "volume_control" && limitsTooNarrow(d)) return "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ⚙ Ένταση";
+    if (cap === "volume_control" && limitsTooNarrow(d)) return x.canPolicy === false ? "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ο ιδιοκτήτης ανοίγει τα όρια στο ⚙ Ένταση" : "τα όρια έντασης είναι πολύ κοντά για δοκιμή — ⚙ Ένταση";
     const u = uncoveredWhy(d, cap);
     if (u) return `χρειάζεται τεχνικό — ${u}`;
     const inc = incompleteWhyOf(d, cap);

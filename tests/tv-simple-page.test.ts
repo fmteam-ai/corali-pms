@@ -276,3 +276,21 @@ test("re-review 13/12: narrow volume limits → the owner (⚙ Ένταση), no
   assert.equal(controlReason({ key: "el", s: screen(), d: inc, now, permitted: true, canRerun: false }), "ο έλεγχος δεν ολοκληρώθηκε (η τηλεόραση δεν απάντησε) — ο ιδιοκτήτης πατά Ξανά έλεγχος");
   for (const x of [a, c]) assert.doesNotMatch(`${x.text} ${x.hint ?? ""}`, JARGON);
 });
+
+
+test("re-review 3: technician first (limits in the hint); the reason of the counted run; who-aware limits text", () => {
+  const vol = { name: "volume_control", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["audiomanager"] };
+  const noPermLang = { name: "language", state: "SUPPORTED_UNVERIFIED", reason: "λείπει άδεια στην TV", reported: ["self_adb_locale"] };
+  const both = device({ caps: [vol, ok("settings_lock"), noPermLang, ok("standby"), ok("wake")], selfCheck: null, allow: {}, autoCover: [{ capability: "volume_control", why: "VOLUME_LIMITS_TOO_NARROW" }] });
+  const a = roomStatus({ ...base, s: screen(), d: both });
+  assert.equal(a.text, "⚠ Χρειάζεται τεχνικό: γλώσσα"); assert.match(a.hint ?? "", /όρια έντασης.*ανοίξτε τα στο ⚙ Ένταση/);
+  // staff without the volume-settings right: «ο ιδιοκτήτης ανοίγει…»
+  const narrowOnly = device({ caps: [vol, ok("settings_lock"), ok("language"), ok("standby"), ok("wake")], selfCheck: null, allow: {}, autoCover: [{ capability: "volume_control", why: "VOLUME_LIMITS_TOO_NARROW" }] });
+  assert.match(roomStatus({ ...base, canPolicy: false, s: screen(), d: narrowOnly }).text, /ο ιδιοκτήτης ανοίγει τα όρια στο ⚙ Ένταση/);
+  assert.match(controlReason({ key: "volUp", s: screen(), d: narrowOnly, now, permitted: true, canPolicy: false }) ?? "", /ο ιδιοκτήτης ανοίγει τα όρια/);
+  // 2 counted runs (no answer) then a guest stop: the reason is the TV not answering, never «μπήκε επισκέπτης»
+  const lang = { name: "language", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["self_adb_locale"] };
+  const sc = { runId: 12, status: "ABORTED" as const, caps: ["language"], passed: [], failed: [], reason: "ROOM_OCCUPIED", confirmed: false, stale: false, finishedAt: now, incomplete: [{ capability: "language", status: "FAILED", error: "ROOM_OCCUPIED" }], repeatIncomplete: { language: 2 }, repeatWhy: { language: { status: "UNVERIFIED", error: "NO_REPORT" } } };
+  const g = roomStatus({ ...base, s: screen(), d: device({ caps: [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")], selfCheck: sc, allow: {}, autoCover: [] }) });
+  assert.match(g.hint ?? "", /2 φορές στη σειρά \(η τηλεόραση δεν απάντησε\)/); assert.doesNotMatch(g.hint ?? "", /επισκέπτης/);
+});

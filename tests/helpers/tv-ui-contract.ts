@@ -15,7 +15,7 @@ const DEVICE = ["deviceId", "status", "room", "model", "firmware", "app", "caps"
 const POLICY = ["defaultVolume", "minVolume", "maxVolume", "enforceMax"];
 const JOB = ["id", "room_id", "status", "checks", "ready_at_ms", "staff_checked_at_ms"];
 const CAP = ["name", "state", "reason", "reported", "mechanism"];
-const SELFCHECK = ["runId", "status", "caps", "passed", "failed", "reason", "confirmed", "stale", "finishedAt", "incomplete", "repeatIncomplete"];
+const SELFCHECK = ["runId", "status", "caps", "passed", "failed", "reason", "confirmed", "stale", "finishedAt", "incomplete", "repeatIncomplete", "repeatWhy"];
 const FIRMWARE = ["from", "to", "at"];
 const FAIL = ["ok", "error"];
 

@@ -438,6 +438,11 @@ test("re-review 13/12: language passes on the GREEK step alone (English result l
   // the lock pair ran after the unlock → no false «check that it locked» notification
   const n = await a.x.db.query(`SELECT count(*)::int AS n FROM pms_notifications WHERE owner_id=$1`, [o]);
   assert.equal(n.rows[0].n, 0);
+  // the owner's confirmation accepts that same evidence (never stuck at «επιβεβαίωση»): language becomes VERIFIED
+  const conf = await a.x.db.tx((c) => tv2.confirmSelfCheck(c, { owner: o, deviceId: a.x.tv.deviceId, by: "1", role: "owner", ownerVerified: true })) as unknown as { ok: boolean; results: { capability: string; ok: boolean }[] };
+  assert.equal(conf.ok, true);
+  assert.equal(conf.results.find((r) => r.capability === "language")?.ok, true);
+  assert.equal((await caps(a.x.db, a.x.tv)).language.state, "SUPPORTED_VERIFIED");
 });
 
 test("review 13/12: CAPABILITY_CHANGED / CAPABILITY_FAILED (another TV) are not this TV failing", async () => {
@@ -463,6 +468,8 @@ test("re-review 13/12: repeatIncomplete — guest stops do not count; a passed r
   await x.db.query(`DELETE FROM bookings WHERE id=$1`, [b.rows[0].id]);
   const s1 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
   assert.equal(s1!.repeatIncomplete.language ?? 0, 1, "the guest stop is not the TV");
+  // the reason shown is the counted run's (the TV did not answer), not the guest stop
+  assert.deepEqual(s1!.repeatWhy.language, { status: "UNVERIFIED", error: "NO_REPORT" });
   // a full pass resets the chain
   assert.equal((await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }))).ok, true);
   for (const c of (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck" && c.status === "PENDING")) await answer(x.db, c);

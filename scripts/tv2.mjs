@@ -1260,6 +1260,8 @@ export async function selfCheckStatus(c, owner, d, now = Date.now()) {
   }
   // a capability left incomplete by the last runs in a row (same firmware + app) → after 2 the card asks a technician
   const repeatIncomplete = {};
+  // …and the reason of the latest COUNTED run (a later guest stop is not the reason the TV did not finish)
+  const repeatWhy = {};
   if (res && incomplete.length) {
     const runs = await selfCheckRuns(c, owner, String(d.device_id), 5);
     for (const { capability } of incomplete) {
@@ -1271,11 +1273,17 @@ export async function selfCheckStatus(c, owner, d, now = Date.now()) {
         // a guest checking in stopped it — not the TV: neither counted nor breaking the chain
         if (rr.reason === "ROOM_OCCUPIED") continue;
         n++;
+        if (n === 1) {
+          const sid = (r.steps ?? []).filter((x) => x.capability === capability).map((x) => Number(x.id));
+          const srows = sid.length ? (await c.query(`SELECT id,status,error FROM tv_screen_commands WHERE owner_id=$1 AND id = ANY($2::bigint[]) ORDER BY id`, [owner, sid])).rows : [];
+          const step = srows.find((x) => String(x.status) !== "EXECUTED");
+          repeatWhy[capability] = { status: step ? String(step.status) : "MISSING", error: step?.error ? String(step.error) : null };
+        }
       }
       repeatIncomplete[capability] = n;
     }
   }
-  return { runId: run.id, at: run.at, manual: run.manual === true, caps, status: res ? res.status : "RUNNING", passed: res?.passed ?? [], failed: res?.failed ?? [], reason: res?.reason ?? null, finishedAt: res?.at ?? null, confirmed, stale, incomplete, repeatIncomplete };
+  return { runId: run.id, at: run.at, manual: run.manual === true, caps, status: res ? res.status : "RUNNING", passed: res?.passed ?? [], failed: res?.failed ?? [], reason: res?.reason ?? null, finishedAt: res?.at ?? null, confirmed, stale, incomplete, repeatIncomplete, repeatWhy };
 }
 
 /**

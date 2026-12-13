@@ -95,7 +95,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   const info = new Map(visible.map((s) => {
     const d = devices.find((x) => x.room === s.room_code) ?? null;
     const online = isOnline(s, now);
-    const st = roomStatus({ s, d, now, isOwner, canAdmin, canLock, relockAt: relocks[s.room_id] ?? null });
+    const st = roomStatus({ s, d, now, isOwner, canAdmin, canLock, canPolicy, relockAt: relocks[s.room_id] ?? null });
     return [s.room_id, { s, d, online, st, row: roomRow(s, st, online) }];
   }));
   const rows = sortRows([...info.values()].map((x) => x.row));
@@ -162,7 +162,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         const open = panel[s.room_id] ?? null;
         const setOpen = (v: PanelKind) => setPanel((x) => ({ ...x, [s.room_id]: v }));
         const ctl = (key: ControlKey, label: string, permitted: boolean, onClick: () => void, kind = "") => {
-          const why = controlReason({ key, s, d, now, permitted, canRerun: canLock });
+          const why = controlReason({ key, s, d, now, permitted, canRerun: canLock, canPolicy });
           return (
             <div className="tvsCtl" key={key}>
               <button type="button" className={`tvsBtn ${kind}`} disabled={isBusy || why !== null} onClick={onClick}>{label}</button>
@@ -190,7 +190,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         };
         const lang = roomLanguage(history[s.room_id]);
         const quick = (key: ControlKey, icon: string, label: string, permitted: boolean, onClick: () => void, off = false) => {
-          const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted, canRerun: canLock });
+          const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted, canRerun: canLock, canPolicy });
           return <button type="button" className="tvsBtn tvsIcon" aria-label={label} title={why ? `${label}: ${why}` : label} disabled={isBusy || why !== null} onClick={onClick}>{icon}</button>;
         };
         return (
