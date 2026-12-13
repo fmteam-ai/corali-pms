@@ -35,7 +35,8 @@ const input = z.discriminatedUnion("action", [
 
 const state = async (ownerId: string) => {
   const [s, assets] = await Promise.all([studioState(studioQ, ownerId), listAssets(studioQ, ownerId)]);
-  return { ...s, assets: assets.filter((a) => a.usable).map((a) => ({ id: a.id, title: a.title, kind: a.kind, previewUrl: a.previewUrl })), viewedAt: Date.now() };
+  // Same list as the page's first render (app/pms/marketing/studio/page.tsx): music tracks are not post media.
+  return { ...s, assets: assets.filter((a) => a.usable && a.kind !== "audio").map((a) => ({ id: a.id, title: a.title, kind: a.kind, previewUrl: a.previewUrl })), viewedAt: Date.now() };
 };
 
 export async function GET() {

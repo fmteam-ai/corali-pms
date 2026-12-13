@@ -1,10 +1,18 @@
 "use client";
 import { useState } from "react";
 
+// Route contract audit: every code POST /api/pms/ai-budget can answer has a text.
+const ERR: Record<string, [string, string]> = {
+  OWNER_ONLY: ["Μόνο ο ιδιοκτήτης αλλάζει τα όρια AI.", "Only the owner changes the AI caps."], FORBIDDEN: ["Δεν έχετε δικαίωμα.", "Not allowed."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."], INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."],
+  INVALID_CAP: ["Μη έγκυρο όριο.", "Invalid cap."], INVALID_WARN: ["Η προειδοποίηση πρέπει να είναι 1–100 %.", "The warning must be 1–100 %."], INVALID_RATE: ["Μη έγκυρη ισοτιμία (0,1–10).", "Invalid rate (0.1–10)."],
+  INVALID_FEATURE: ["Άγνωστη λειτουργία.", "Unknown feature."], INVALID_AMOUNT: ["Μη έγκυρο ποσό.", "Invalid amount."], FUTURE_MONTH: ["Ο μήνας είναι στο μέλλον.", "The month is in the future."],
+  UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."], FAILED: ["Δεν αποθηκεύτηκε· δοκιμάστε ξανά.", "Not saved; try again."],
+};
 async function post(body: Record<string, unknown>, el: boolean, setMsg: (s: string) => void) {
   const r = await fetch("/api/pms/ai-budget", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({ ok: false }));
-  setMsg(j.ok ? (el ? "Αποθηκεύτηκε" : "Saved") : `${el ? "Σφάλμα" : "Error"}: ${j.error ?? r.status}`);
+  setMsg(j.ok ? (el ? "Αποθηκεύτηκε" : "Saved") : `${el ? "Σφάλμα" : "Error"}: ${ERR[j.error]?.[el ? 0 : 1] ?? j.error ?? r.status}`);
   if (j.ok) location.reload();
 }
 const toCents = (v: string) => (v.trim() === "" ? null : Math.round(Number(v.replace(",", ".")) * 100));

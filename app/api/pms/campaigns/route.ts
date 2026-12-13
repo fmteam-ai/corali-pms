@@ -71,6 +71,8 @@ async function handlePOST(request: Request) {
     return Response.json({ ok: true, ...extra, ...(await state(u.ownerId)) });
   } catch (e) {
     const m = e instanceof Error ? e.message : "";
+    // A request from outside the PMS page is a 403, not a failed save (route contract audit).
+    if (m === "UNTRUSTED_ORIGIN" || m === "NON_CANONICAL_ORIGIN") return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 });
     return Response.json({ ok: false, error: e instanceof z.ZodError ? "INVALID_INPUT" : ["NOT_FOUND", "NOT_DRAFT", "NOT_RUNNING", "NO_CHANNEL", "NO_CONTENT", "WHATSAPP_NO_TEMPLATE", "INVALID_ADDRESS", "OWNER_APPROVAL_REQUIRED"].includes(m) ? m : "SAVE_FAILED" }, { status: 400 });
   }
 }

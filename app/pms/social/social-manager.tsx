@@ -9,10 +9,17 @@ type State = { posts: Post[]; messages: Message[]; guests?: Record<string, Guest
 const platformLabel: Record<string, string> = { facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok", whatsapp: "💬 WhatsApp", email: "✉ Email" };
 
 const statusLabel: Record<string, string> = { draft: "Πρόχειρο", pending_approval: "Αναμονή έγκρισης", approved: "Εγκρίθηκε · προγραμματισμένο", published: "Δημοσιεύτηκε", partially_published: "Μερική δημοσίευση", failed: "Αποτυχία", rejected: "Απορρίφθηκε", processing: "Δημοσιεύεται τώρα", uncertain: "ΑΒΕΒΑΙΟ — ελέγξτε στο Facebook / Instagram" };
-const errors: Record<string, string> = { SECOND_APPROVER_REQUIRED: "Την έγκριση κάνει άλλο άτομο από τον συντάκτη.", INSTAGRAM_NEEDS_IMAGE: "Το Instagram απαιτεί εικόνα (URL).", INVALID_TRANSITION: "Η ενέργεια δεν επιτρέπεται σε αυτή την κατάσταση.", META_NOT_CONFIGURED: "Ρυθμίστε το Facebook/Instagram στις Συνδέσεις.", WHATSAPP_NOT_CONFIGURED: "Ρυθμίστε το WhatsApp στις Συνδέσεις.", SEND_FAILED: "Το Meta δεν δέχτηκε το μήνυμα (ίσως πέρασε το 24ωρο παράθυρο)." };
+const errors: Record<string, string> = { SECOND_APPROVER_REQUIRED: "Την έγκριση κάνει άλλο άτομο από τον συντάκτη.", INSTAGRAM_NEEDS_IMAGE: "Το Instagram απαιτεί εικόνα (URL).", INVALID_TRANSITION: "Η ενέργεια δεν επιτρέπεται σε αυτή την κατάσταση.", META_NOT_CONFIGURED: "Ρυθμίστε το Facebook/Instagram στις Συνδέσεις.", WHATSAPP_NOT_CONFIGURED: "Ρυθμίστε το WhatsApp στις Συνδέσεις.", SEND_FAILED: "Το Meta δεν δέχτηκε το μήνυμα (ίσως πέρασε το 24ωρο παράθυρο).",
+  // Route contract audit: every other code POST /api/pms/social can answer.
+  KILL_SWITCH_ALL: "Όλες οι αποστολές είναι σε παύση (kill switch «όλα» στο Ημερολόγιο περιεχομένου).", NOT_FOUND: "Δεν βρέθηκε — ανανεώστε τη σελίδα.", NOT_UNCERTAIN: "Η ανάρτηση δεν είναι πια αβέβαιη — ανανεώστε τη σελίδα.",
+  MANAGED_IN_STUDIO: "Η ανάρτηση φτιάχτηκε στο Content Studio· αλλάζει / εγκρίνεται εκεί (εδώ μόνο ακύρωση).", ASSET_BLOCKED: "Η φωτογραφία δεν επιτρέπεται πια (δικαιώματα) — επεξεργαστείτε την ανάρτηση.",
+  ALREADY_PUBLISHING: "Η ανάρτηση στέλνεται ή στάλθηκε ήδη.", FORBIDDEN: "Δεν έχετε δικαίωμα για αυτή την ενέργεια (η δημοσίευση εγκρίνεται από τον ιδιοκτήτη).",
+  INVALID_INPUT: "Ελέγξτε τα πεδία (κείμενο, τουλάχιστον ένα κανάλι, έγκυροι σύνδεσμοι, ημερομηνία).", UNAUTHENTICATED: "Η σύνδεση έληξε· συνδεθείτε ξανά.", SAVE_FAILED: "Δεν αποθηκεύτηκε· δοκιμάστε ξανά.",
+  IMAGE_URL_INVALID: "Μη έγκυρος σύνδεσμος εικόνας.", IMAGE_NOT_AN_ASSET: "Η εικόνα πρέπει να είναι φωτογραφία του Υλικού με εγκεκριμένα δικαιώματα (Marketing → Υλικό).",
+  IMAGE_ASSET_NOT_USABLE: "Η φωτογραφία δεν έχει (πια) εγκεκριμένα δικαιώματα — δείτε Marketing → Υλικό.", IMAGE_URL_EXPIRES: "Ο σύνδεσμος της εικόνας λήγει πριν από την ώρα δημοσίευσης — πάρτε νέο από το Υλικό." };
 const local = (ms: number) => new Date(ms - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
-export function SocialManager({ initial, userId, canPost, canReply }: { initial: State; userId: number; canPost: boolean; canReply: boolean }) {
+export function SocialManager({ initial, userId, canPost, canReply, canApprove }: { initial: State; userId: number; canPost: boolean; canReply: boolean; canApprove: boolean }) {
   const [state, setState] = useState(initial);
   const [msg, setMsg] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -102,8 +109,9 @@ export function SocialManager({ initial, userId, canPost, canReply }: { initial:
                 <td>{statusLabel[p.status] ?? p.status}{Object.entries(results).map(([c, r]) => <small key={c}>{c}: {r.status}{r.error ? ` (${r.error})` : ""}</small>)}</td>
                 <td className="rowActions">{canPost && <>
                   {(p.status === "draft" || p.status === "rejected") && <button onClick={() => send({ action: "submit", id: p.id }, "Υποβλήθηκε για έγκριση.")}>Υποβολή για έγκριση</button>}
-                  {p.status === "pending_approval" && p.created_by !== userId && <><button onClick={() => send({ action: "approve", id: p.id }, "Εγκρίθηκε.")}>Έγκριση</button><button className="danger" onClick={() => send({ action: "reject", id: p.id }, "Απορρίφθηκε.")}>Απόρριψη</button></>}
-                  {p.status === "pending_approval" && p.created_by === userId && <button onClick={() => send({ action: "approve", id: p.id }, "Εγκρίθηκε.")}>Έγκριση (μόνο ιδιοκτήτης)</button>}
+                  {/* Approving needs marketing.approve on the server (review fix C4); rejecting needs only integrations.write. */}
+                  {p.status === "pending_approval" && p.created_by !== userId && <>{canApprove && <button onClick={() => send({ action: "approve", id: p.id }, "Εγκρίθηκε.")}>Έγκριση</button>}<button className="danger" onClick={() => send({ action: "reject", id: p.id }, "Απορρίφθηκε.")}>Απόρριψη</button></>}
+                  {p.status === "pending_approval" && p.created_by === userId && canApprove && <button onClick={() => send({ action: "approve", id: p.id }, "Εγκρίθηκε.")}>Έγκριση (μόνο ιδιοκτήτης)</button>}
                   {p.status === "approved" && <button className="secondaryButton" onClick={() => send({ action: "withdraw", id: p.id }, "Αποσύρθηκε.")}>Απόσυρση</button>}
                   {p.status === "uncertain" && Object.entries(results).filter(([, r]) => r.status === "uncertain").map(([c]) => <span key={c}>
                     <button onClick={() => { const externalId = window.prompt(`Βρέθηκε η ανάρτηση στο ${c}; Id της ανάρτησης (προαιρετικό):`) ?? undefined; void send({ action: "resolve_uncertain", id: p.id, channel: c, outcome: "published", externalId }, "Σημειώθηκε ως δημοσιευμένη."); }}>{c}: δημοσιεύτηκε</button>

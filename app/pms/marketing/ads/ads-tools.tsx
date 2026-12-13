@@ -17,6 +17,19 @@ const ERR: Record<string, [string, string]> = {
   LIVE_CONFIRMATION_REQUIRED: ["Για πραγματικό λογαριασμό γράψτε ακριβώς: ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ", "For a real account type exactly: ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ"],
   PAUSE_FIRST: ["Σταματήστε πρώτα την καμπάνια.", "Pause the campaign first."],
   INVALID_INPUT: ["Ελέγξτε τα πεδία.", "Check the fields."],
+  // Route contract audit: every code the ads route can answer has a text.
+  NOT_FOUND: ["Η καμπάνια δεν βρέθηκε — ανανεώστε τη σελίδα.", "Campaign not found — reload the page."],
+  CONCURRENT_CHANGE: ["Άλλαξε στο μεταξύ — ανανεώστε και ξαναδοκιμάστε.", "Changed meanwhile — reload and try again."],
+  ALREADY_IN_PROGRESS: ["Η ενέργεια εκτελείται ήδη — περιμένετε.", "Already in progress — wait."], BUSY: ["Γίνεται άλλη ενέργεια στη Meta — δοκιμάστε σε λίγο.", "Another Meta action is running — try again shortly."],
+  CID_TAKEN: ["Ο κωδικός μέτρησης (cid) χρησιμοποιείται ήδη.", "The tracking code (cid) is already used."], CID_IMMUTABLE: ["Ο κωδικός μέτρησης δεν αλλάζει μετά τη δημιουργία.", "The tracking code cannot change after creation."],
+  NOT_EDITABLE: ["Η καμπάνια δεν αλλάζει σε αυτή την κατάσταση.", "The campaign cannot be edited in this state."], NOT_DRAFT: ["Μόνο πρόχειρα υποβάλλονται.", "Only drafts can be submitted."],
+  NOT_APPROVED: ["Δεν έχει εγκριθεί ακόμη (Κέντρο εγκρίσεων).", "Not approved yet (Approval Center)."], NOT_ACTIVATABLE: ["Δεν ενεργοποιείται σε αυτή την κατάσταση.", "Cannot be activated in this state."],
+  NOT_PAUSABLE: ["Δεν σταματά σε αυτή την κατάσταση.", "Cannot be paused in this state."], OBJECTIVE_LOCKED_ON_META: ["Ο στόχος δεν αλλάζει αφού δημιουργηθεί στη Meta.", "The objective cannot change once created on Meta."],
+  DAILY_ABOVE_LIFETIME: ["Το ημερήσιο budget ξεπερνά το συνολικό.", "The daily budget is above the lifetime budget."], DAILY_BUDGET_INVALID: ["Μη έγκυρο ημερήσιο budget.", "Invalid daily budget."],
+  PAGE_NOT_SET: ["Ορίστε πρώτα το Facebook Page ID (ρυθμίσεις διαφημίσεων).", "Set the Facebook Page ID first (ads settings)."],
+  ACTIVATION_FAILED: ["Η ενεργοποίηση απέτυχε στη Meta:", "Activation failed on Meta:"], ACTIVATION_UNCERTAIN: ["Αβέβαιη ενεργοποίηση — έγινε προσπάθεια παύσης· ελέγξτε στο Ads Manager.", "Uncertain activation — a pause was attempted; check Ads Manager."],
+  UNAUTHENTICATED: ["Η σύνδεση έληξε· συνδεθείτε ξανά.", "Your session expired; sign in again."], UNTRUSTED_ORIGIN: ["Το αίτημα δεν ήρθε από τη σελίδα του PMS — ανανεώστε.", "The request did not come from the PMS page — reload."],
+  FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
 };
 const PROBLEM: Record<string, [string, string]> = {
   ADS_LIMIT_NOT_SET: ["Δεν έχει οριστεί μηνιαίο όριο διαφημίσεων (0 = καμία διαφήμιση).", "No monthly ads limit set (0 = no ads)."],
@@ -34,8 +47,40 @@ const PROBLEM: Record<string, [string, string]> = {
   TOKEN_EXPIRED: ["Το token της Meta έληξε.", "The Meta token has expired."],
   APPROVAL_INVALID: ["Η έγκριση δεν ισχύει πια (άλλαξε η πρόταση).", "The approval is no longer valid (the proposal changed)."],
   MODE_CHANGED: ["Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική ή sandbox) και δεν ενεργοποιείται ποτέ με πραγματική δαπάνη: δημιουργήστε νέα πρόταση σε πραγματική λειτουργία (η παλιά μόνο σταματά / τερματίζεται).", "The campaign was created in another mode (test or sandbox) and can never be activated with real spend: create a new proposal in live mode (the old one can only be paused / ended)."],
+  // Route contract audit: the remaining check codes of the proposal / guard / activation.
+  ACCOUNT_DISABLED: ["Ο λογαριασμός διαφημίσεων είναι απενεργοποιημένος στη Meta.", "The ad account is disabled on Meta."],
+  AUDIENCE_INVALID: ["Μη έγκυρο κοινό (χώρες, ηλικίες 18–65, γλώσσες).", "Invalid audience (countries, ages 18–65, languages)."],
+  CAMPAIGN_BUDGET_NEAR: ["Η καμπάνια πλησιάζει το συνολικό της budget.", "The campaign is near its lifetime budget."],
+  CID_INVALID: ["Μη έγκυρος κωδικός μέτρησης (cid).", "Invalid tracking code (cid)."],
+  CREATIVE_TEXT_MISSING: ["Συμπληρώστε τίτλο και κείμενο διαφήμισης.", "Fill in the headline and ad text."],
+  DAILY_LIMIT_NEAR: ["Η δαπάνη της ημέρας είναι κοντά στο όριο.", "Today's spend is near the limit."],
+  EXPECTED_COST_MISMATCH: ["Το αναμενόμενο κόστος δεν ταιριάζει με τα budgets — αποθηκεύστε ξανά.", "The expected cost does not match the budgets — save again."],
+  LANDING_INVALID: ["Μη έγκυρη σελίδα κράτησης για τη διαφήμιση.", "Invalid booking page for the ad."],
+  LIFETIME_BUDGET_INVALID: ["Μη έγκυρο συνολικό budget.", "Invalid lifetime budget."],
+  LIMIT_NOT_SET: ["Δεν έχει οριστεί όριο διαφημίσεων.", "No ads limit set."],
+  MEASUREMENT_INVALID: ["Μη έγκυρη μέθοδος μέτρησης.", "Invalid measurement method."],
+  NAME_MISSING: ["Γράψτε όνομα καμπάνιας.", "Enter a campaign name."],
+  NEEDS_META_UPDATE: ["Η καμπάνια στη Meta χρειάζεται ενημέρωση — δημιουργήστε την ξανά.", "The campaign on Meta needs an update — create it again."],
+  NOT_ON_META: ["Δεν έχει δημιουργηθεί ακόμη στη Meta.", "Not created on Meta yet."],
+  OBJECTIVE_INVALID: ["Μη έγκυρος στόχος.", "Invalid objective."],
+  ROOMS_MISSING: ["Επιλέξτε τουλάχιστον έναν τύπο δωματίου.", "Choose at least one room type."],
+  RUN_DATES_INVALID: ["Μη έγκυρες ημερομηνίες προβολής.", "Invalid run dates."], RUN_ENDED: ["Η περίοδος προβολής έληξε.", "The run period has ended."],
+  RUN_IN_PAST: ["Η προβολή ξεκινά στο παρελθόν.", "The run starts in the past."], RUN_TOO_LONG: ["Πολύ μεγάλη διάρκεια προβολής.", "The run is too long."],
+  SANDBOX_NO_ACTIVATION: ["Σε sandbox η διαφήμιση δεν ενεργοποιείται (καμία πραγματική δαπάνη).", "In sandbox the ad is never activated (no real spend)."],
+  STAY_DATES_INVALID: ["Μη έγκυρες ημερομηνίες διαμονής.", "Invalid stay dates."], STAY_IN_PAST: ["Η διαμονή είναι στο παρελθόν.", "The stay is in the past."],
+  STAY_TOO_FAR: ["Η διαμονή είναι πολύ μακριά (έως 120 ημέρες).", "The stay is too far ahead (up to 120 days)."],
+  INSUFFICIENT_DATA: ["Ανεπαρκή δεδομένα.", "Insufficient data."],
+  // LANDING_UNAVAILABLE carries the booking-link check's problems (lib/marketing/booking-links-core.ts LinkProblem).
+  INVALID_DATES: ["Μη έγκυρες ημερομηνίες συνδέσμου.", "Invalid link dates."], DATES_PAST: ["Οι ημερομηνίες έχουν περάσει.", "The dates are in the past."],
+  TOO_LONG: ["Πολύ μεγάλη διαμονή για σύνδεσμο κράτησης.", "Stay too long for a booking link."], INVALID_PARTY: ["Μη έγκυρος αριθμός ατόμων.", "Invalid party size."],
+  INVALID_CID: ["Μη έγκυρος κωδικός καμπάνιας (CID).", "Invalid campaign code (CID)."], INVALID_UTM: ["Μη έγκυρες παράμετροι UTM.", "Invalid UTM parameters."],
+  INVALID_ROOM_TYPE: ["Άγνωστος τύπος δωματίου.", "Unknown room type."], INVALID_OFFER: ["Μη έγκυρη προσφορά.", "Invalid offer."], INVALID_LANG: ["Μη υποστηριζόμενη γλώσσα.", "Unsupported language."],
+  SOLD_OUT: ["Δεν υπάρχει διαθεσιμότητα για αυτές τις ημερομηνίες.", "No availability for these dates."], ROOM_TYPE_UNAVAILABLE: ["Ο τύπος δωματίου δεν είναι διαθέσιμος.", "The room type is not available."],
+  OFFER_NOT_APPROVED: ["Η προσφορά δεν έχει εγκριθεί.", "The offer is not approved."], OFFER_EXPIRED: ["Η προσφορά έληξε.", "The offer has expired."],
+  OFFER_NOT_APPLICABLE: ["Η προσφορά δεν ισχύει για αυτή τη διαμονή.", "The offer does not apply to this stay."], STALE_AVAILABILITY: ["Η διαθεσιμότητα άλλαξε· δοκιμάστε ξανά.", "Availability changed; try again."],
+  BOOKING_CLOSED: ["Οι online κρατήσεις δεν είναι ανοιχτές για αυτές τις ημερομηνίες.", "Online booking is not open for these dates."],
 };
-const describe = (j: { error?: string; problems?: string[] }, el: boolean) => [ERR[j.error ?? ""]?.[el ? 0 : 1] ?? j.error ?? "", ...(j.problems ?? []).map((p) => PROBLEM[p]?.[el ? 0 : 1] ?? p)].join(" ");
+const describe = (j: { error?: string; problems?: string[] }, el: boolean) => [(ERR[j.error ?? ""] ?? PROBLEM[j.error ?? ""])?.[el ? 0 : 1] ?? j.error ?? "", ...(j.problems ?? []).filter((p) => p !== j.error).map((p) => (PROBLEM[p] ?? ERR[p])?.[el ? 0 : 1] ?? p)].join(" ");
 
 async function post(body: unknown) {
   const r = await fetch("/api/pms/marketing/ads", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
