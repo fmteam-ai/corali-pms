@@ -1022,18 +1022,29 @@ const occupied = async (c, owner, roomId) => Boolean((await c.query(`SELECT 1 FR
  * known to be broken — the run would unlock it) and nothing at all without a matched model profile.
  */
 async function selfCheckCaps(c, owner, d, eff = null) {
+  return (await selfCheckCoverage(c, owner, d, eff)).filter((x) => x.ok).map(({ capability, mechanism, drift }) => ({ capability, mechanism, drift }));
+}
+/**
+ * Owner 13/12/2026 («παλι λαθος εχει»): for EVERY self-check capability still to prove, can a run cover it — and if not,
+ * why (so the room card never reads «Όλα εντάξει» while one is silently left out).
+ * why: NO_PROFILE · FAILED_ON_FIRMWARE · NO_PERMISSION · NOT_RETRIAL (the TV's state is not one a run may re-check) · NOT_REPORTED
+ * (the TV does not report it with permission / a known mechanism).
+ */
+async function selfCheckCoverage(c, owner, d, eff = null) {
   const p = await profileFor(c, owner, d);
-  if (!p) return [];
   const e = eff ?? await deviceCapabilities(c, owner, d);
-  const bad = new Set((await c.query(`SELECT DISTINCT capability FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2 AND build_fingerprint=$3 AND result IN ('FAIL','REVOKED')`,
-    [owner, p.id, String(d.build_fingerprint ?? "")])).rows.map((r) => String(r.capability)));
+  const bad = p ? new Set((await c.query(`SELECT DISTINCT capability FROM tv_capability_evidence WHERE owner_id=$1 AND profile_id=$2 AND build_fingerprint=$3 AND result IN ('FAIL','REVOKED')`,
+    [owner, p.id, String(d.build_fingerprint ?? "")])).rows.map((r) => String(r.capability))) : new Set();
   const out = [];
   for (const capability of SELFCHECK_CAPS) {
     const st = e[capability];
-    if (!st || st.state === "SUPPORTED_VERIFIED" || st.state === "UNSUPPORTED" || bad.has(capability) || !SC_RETRIAL.test(String(st.reason ?? ""))) continue;
+    if (!st || st.state === "SUPPORTED_VERIFIED" || st.state === "UNSUPPORTED") continue;
+    if (!p) { out.push({ capability, ok: false, why: "NO_PROFILE" }); continue; }
+    if (bad.has(capability)) { out.push({ capability, ok: false, why: "FAILED_ON_FIRMWARE" }); continue; }
+    if (!SC_RETRIAL.test(String(st.reason ?? ""))) { out.push({ capability, ok: false, why: String(st.reason ?? "").startsWith("λείπει άδεια") ? "NO_PERMISSION" : "NOT_RETRIAL" }); continue; }
     const mechanism = await testedMechanism(c, owner, d, capability);
-    if (!mechanism) continue;
-    out.push({ capability, mechanism, drift: SC_DRIFT.test(String(st.reason ?? "")) });
+    if (!mechanism) { out.push({ capability, ok: false, why: "NOT_REPORTED" }); continue; }
+    out.push({ capability, ok: true, mechanism, drift: SC_DRIFT.test(String(st.reason ?? "")) });
   }
   return out;
 }
@@ -1202,7 +1213,21 @@ export async function selfCheckStatus(c, owner, d, now = Date.now()) {
   const res = await selfCheckResult(c, owner, String(d.device_id), run.id);
   const confirmed = res ? await selfCheckConfirmed(c, owner, String(d.device_id), run.id) : false;
   const stale = String(run.firmware) !== String(d.build_fingerprint) || String(run.app) !== String(d.app_version ?? "") || Number(run.binding) !== Number(d.binding_version) || now - Number(res?.at ?? run.at) > SELFCHECK_CONFIRM_MS;
-  return { runId: run.id, at: run.at, manual: run.manual === true, caps: (run.caps ?? []).map((x) => x.capability), status: res ? res.status : "RUNNING", passed: res?.passed ?? [], failed: res?.failed ?? [], reason: res?.reason ?? null, finishedAt: res?.at ?? null, confirmed, stale };
+  // owner 13/12/2026: what a finished run left out, and why — a step that never ran / was refused (incomplete), and a
+  // capability the run could not cover at all (uncovered) — the card says it instead of «Όλα εντάξει»
+  const caps = (run.caps ?? []).map((x) => x.capability);
+  const incomplete = [];
+  if (res) {
+    const left = caps.filter((k) => !(res.passed ?? []).includes(k) && !(res.failed ?? []).includes(k));
+    const ids = (run.steps ?? []).filter((x) => left.includes(x.capability)).map((x) => Number(x.id));
+    const rows = ids.length ? new Map((await c.query(`SELECT id,status,error FROM tv_screen_commands WHERE owner_id=$1 AND id = ANY($2::bigint[])`, [owner, ids])).rows.map((r) => [Number(r.id), r])) : new Map();
+    for (const k of left) {
+      const step = (run.steps ?? []).filter((x) => x.capability === k).map((x) => rows.get(Number(x.id))).find((r) => !r || String(r.status) !== "EXECUTED");
+      incomplete.push({ capability: k, status: step ? String(step.status) : "MISSING", error: step?.error ? String(step.error) : null });
+    }
+  }
+  const uncovered = (await selfCheckCoverage(c, owner, d)).filter((x) => !x.ok).map(({ capability, why }) => ({ capability, why }));
+  return { runId: run.id, at: run.at, manual: run.manual === true, caps, status: res ? res.status : "RUNNING", passed: res?.passed ?? [], failed: res?.failed ?? [], reason: res?.reason ?? null, finishedAt: res?.at ?? null, confirmed, stale, incomplete, uncovered };
 }
 
 /**

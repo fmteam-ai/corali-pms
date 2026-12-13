@@ -168,3 +168,31 @@ test("list page: summary, filter, search, one row per room with two quick button
   assert.match(css, /\.tvsList\{display:grid;gap:8px;grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,460px\),1fr\)\)/);
   assert.match(css, /\.tvsRowMain\{flex:1;min-width:0;display:flex;flex-wrap:wrap/);
 });
+
+// Owner 13/12/2026 («παλι λαθος εχει»): 112 read «✓ Όλα εντάξει» after a confirmed check that passed volume + lock but
+// left language out. A finished check that left something out must say so — never «Όλα εντάξει».
+test("13/12 112 case: a confirmed check that left language out is NOT «Όλα εντάξει» — it says what and why", () => {
+  const sc = (x: Record<string, unknown>) => ({ runId: 7, status: "ABORTED" as const, caps: ["volume_control", "language", "settings_lock"], passed: ["volume_control", "settings_lock"], failed: [], reason: "STEP_FAILED", confirmed: true, stale: false, finishedAt: now - 60_000, ...x });
+  const lang = { name: "language", state: "SUPPORTED_UNVERIFIED", reason: "δηλώνεται από την TV, χωρίς εγκεκριμένη απόδειξη", reported: ["self_adb_locale"] };
+  const caps = [ok("volume_control"), ok("settings_lock"), lang, ok("standby"), ok("wake")];
+  // tried, did not finish → «Ξανά έλεγχος» with the reason
+  const inc = device({ caps, allow: { SCREEN_ON: true, SCREEN_OFF: true, SET_LANGUAGE: false }, selfCheck: sc({ incomplete: [{ capability: "language", status: "CANCELLED", error: "SELFCHECK_ABORTED" }], uncovered: [] }) });
+  const a = roomStatus({ ...base, s: screen(), d: inc });
+  assert.notEqual(a.text, "✓ Όλα εντάξει");
+  assert.match(a.text, /δεν ολοκληρώθηκε \(γλώσσα\)/); assert.equal(a.action?.label, "Ξανά έλεγχος");
+  assert.match(a.hint ?? "", /γλώσσα: ο έλεγχος σταμάτησε πριν φτάσει εδώ/);
+  assert.equal(controlReason({ key: "el", s: screen(), d: inc, now, permitted: true }), "ο έλεγχος δεν ολοκληρώθηκε (ο έλεγχος σταμάτησε πριν φτάσει εδώ) — Ξανά έλεγχος");
+  // not in the run at all because the TV does not report it → technician with the reason, no rerun loop
+  const unc = device({ caps, allow: { SCREEN_ON: true, SCREEN_OFF: true, SET_LANGUAGE: false }, selfCheck: sc({ caps: ["volume_control", "settings_lock"], status: "PASSED", reason: null, incomplete: [], uncovered: [{ capability: "language", why: "NOT_REPORTED" }] }) });
+  const b = roomStatus({ ...base, s: screen(), d: unc });
+  assert.equal(b.text, "⚠ Χρειάζεται τεχνικό: γλώσσα"); assert.equal(b.action, null);
+  assert.match(b.hint ?? "", /δεν δηλώνει/);
+  assert.match(controlReason({ key: "en", s: screen(), d: unc, now, permitted: true }) ?? "", /^χρειάζεται τεχνικό — η τηλεόραση δεν δηλώνει/);
+  // a run that never covered it and left no reason (older server) → still a rerun, never «Όλα εντάξει»
+  const old = device({ caps, allow: { SCREEN_ON: true, SCREEN_OFF: true }, selfCheck: sc({ caps: ["volume_control", "settings_lock"], status: "PASSED", reason: null }) });
+  const c = roomStatus({ ...base, s: screen(), d: old });
+  assert.notEqual(c.text, "✓ Όλα εντάξει"); assert.equal(c.action?.label, "Ξανά έλεγχος");
+  // not owner / admin: the text stays, no button
+  assert.equal(roomStatus({ ...base, canLock: false, s: screen(), d: inc }).action, null);
+  for (const x of [a, b, c]) assert.doesNotMatch(`${x.text} ${x.hint ?? ""}`, JARGON);
+});

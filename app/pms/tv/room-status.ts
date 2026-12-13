@@ -4,7 +4,8 @@
 // returned from this module are what the main area shows (tests/tv-simple-page.test.ts checks they carry no jargon).
 
 export type SCap = { name: string; state: string; reason?: string; reported?: string[]; mechanism?: string | null };
-export type SSelfCheck = { runId: number; status: "RUNNING" | "PASSED" | "FAILED" | "ABORTED"; caps: string[]; passed: string[]; failed: string[]; reason: string | null; confirmed: boolean; stale: boolean; finishedAt: number | null };
+export type SSelfCheck = { runId: number; status: "RUNNING" | "PASSED" | "FAILED" | "ABORTED"; caps: string[]; passed: string[]; failed: string[]; reason: string | null; confirmed: boolean; stale: boolean; finishedAt: number | null;
+  incomplete?: { capability: string; status: string; error: string | null }[]; uncovered?: { capability: string; why: string }[] };
 export type SDevice = {
   deviceId: string; room: string | null; model: string; firmware: string; app: number | null; caps: SCap[]; allow?: Record<string, boolean>;
   trials?: Record<string, number>; trialCaps?: string[]; firmwareChange?: { from: string; to: string; at: number } | null; selfCheck?: SSelfCheck | null;
@@ -39,6 +40,39 @@ export const isOnline = (s: SScreen, now: number) => s.screen_seen_at !== null &
 const list = (caps: string[]) => caps.map((c) => LABEL[c] ?? c).join(", ");
 const mmss = (ms: number) => { const t = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
 
+/** Owner 13/12/2026: why a finished automatic check left a capability out — in plain words. */
+const UNCOVERED_TEXT: Record<string, string> = {
+  NO_PROFILE: "άγνωστο μοντέλο τηλεόρασης",
+  FAILED_ON_FIRMWARE: "απέτυχε σε αυτή την έκδοση της τηλεόρασης",
+  NO_PERMISSION: "η τηλεόραση δεν έχει δώσει άδεια",
+  NOT_RETRIAL: "η τηλεόραση δεν είναι σε κατάσταση ελέγχου",
+  NOT_REPORTED: "η τηλεόραση δεν δηλώνει ότι μπορεί να το κάνει (λείπει άδεια ή νέα έκδοση εφαρμογής)",
+};
+const INCOMPLETE_TEXT: Record<string, string> = {
+  ROOM_OCCUPIED: "μπήκε επισκέπτης στο δωμάτιο",
+  SELFCHECK_ABORTED: "ο έλεγχος σταμάτησε πριν φτάσει εδώ",
+  SUPERSEDED: "αντικαταστάθηκε από άλλη εντολή",
+  CAPABILITY_NOT_VERIFIED: "η τηλεόραση δεν πήρε την εντολή",
+  NOT_DELIVERED: "η εντολή δεν έφτασε στην τηλεόραση",
+  NO_REPORT: "η τηλεόραση δεν απάντησε",
+  DEVICE_UNBOUND: "η τηλεόραση αποσυνδέθηκε από το δωμάτιο",
+};
+const incompleteWhy = (x?: { status: string; error: string | null }) => !x ? "δεν ολοκληρώθηκε"
+  : (x.error && INCOMPLETE_TEXT[x.error]) || (x.status === "TIMEOUT" || x.status === "UNVERIFIED" ? "η τηλεόραση δεν απάντησε εγκαίρως" : x.status === "PENDING" || x.status === "DELIVERED" ? "η τηλεόραση δεν πρόλαβε" : "δεν ολοκληρώθηκε");
+/** A capability the latest finished check could NOT cover (rerunning would change nothing) → technician, with the reason. */
+export function uncoveredWhy(d: SDevice | null, cap: string): string | null {
+  const sc = d?.selfCheck && !d.selfCheck.stale && d.selfCheck.status !== "RUNNING" ? d.selfCheck : null;
+  const u = sc?.uncovered?.find((x) => x.capability === cap);
+  return u ? (UNCOVERED_TEXT[u.why] ?? "δεν μπορεί να ελεγχθεί αυτόματα") : null;
+}
+/** A capability the latest finished check tried but did not finish (a rerun may finish it), with the reason. */
+export function incompleteWhyOf(d: SDevice | null, cap: string): string | null {
+  const sc = d?.selfCheck && !d.selfCheck.stale && d.selfCheck.status !== "RUNNING" ? d.selfCheck : null;
+  if (!sc || sc.passed.includes(cap) || sc.failed.includes(cap)) return null;
+  const x = sc.incomplete?.find((i) => i.capability === cap);
+  return x || sc.caps.includes(cap) ? incompleteWhy(x) : null;
+}
+
 export type Action = "refresh" | "lock" | "lock_now" | "wizard" | "selfcheck" | "confirm_selfcheck" | "ack_firmware";
 export type Status = { tone: "ok" | "warn" | "bad" | "wait"; text: string; action: { kind: Action; label: string } | null; hint?: string };
 
@@ -65,7 +99,18 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     return { tone: "warn", text: "⚠ Χρειάζεται: επιβεβαίωση του αυτόματου ελέγχου από τον ιδιοκτήτη", action: isOwner ? { kind: "confirm_selfcheck", label: "Επιβεβαίωση αυτόματου ελέγχου" } : null, hint: `Πέτυχαν: ${list(sc.passed)}.` };
   }
   const autoLeft = AUTO_CAPS.filter((c) => needsCheck(d, c));
-  if (sc && sc.status === "ABORTED" && !sc.passed.length && autoLeft.length) return { tone: "warn", text: "⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε — πατήστε Ξανά έλεγχος", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: sc.reason === "ROOM_OCCUPIED" ? "Σταμάτησε γιατί μπήκε επισκέπτης. Γίνεται μόνο σε άδειο δωμάτιο." : undefined };
+  // owner 13/12/2026 («παλι λαθος εχει»): a finished check that left something out NEVER ends in «Όλα εντάξει» —
+  // what it could not cover → technician (with the reason); what it did not finish → «Ξανά έλεγχος» (with the reason)
+  if (sc && autoLeft.length) {
+    const cannot = autoLeft.filter((c) => uncoveredWhy(d, c));
+    const retry = autoLeft.filter((c) => !cannot.includes(c));
+    if (retry.length) {
+      const why = retry.map((c) => `${LABEL[c] ?? c}: ${incompleteWhyOf(d, c) ?? "δεν ελέγχθηκε ακόμη"}`).join(" · ");
+      const occupiedHint = sc.reason === "ROOM_OCCUPIED" ? " Γίνεται μόνο σε άδειο δωμάτιο." : "";
+      return { tone: "warn", text: `⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε (${list(retry)}) — πατήστε Ξανά έλεγχος`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `${why}.${occupiedHint}` };
+    }
+    return { tone: "bad", text: `⚠ Χρειάζεται τεχνικό: ${list(cannot)}`, action: null, hint: cannot.map((c) => `${LABEL[c] ?? c}: ${uncoveredWhy(d, c)}`).join(" · ") + "." };
+  }
   if (autoLeft.length && !sc) return { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(autoLeft)})`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: "Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα." };
   // review 13/12/2026: standby / wake are tested only where the screen is run by the app — a room on another power
   // method never waits for a screen test (it would stay in «Χρειάζονται προσοχή» for nothing)
@@ -111,7 +156,12 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   if (why.startsWith("λείπει άδεια")) return "η τηλεόραση δεν έχει δώσει άδεια — χρειάζεται τεχνικό";
   if (why.startsWith("FAIL")) return "απέτυχε σε αυτή την έκδοση — χρειάζεται τεχνικό";
   if (why.startsWith("άγνωστο μοντέλο")) return "άγνωστο μοντέλο — χρειάζεται τεχνικό";
-  if (AUTO_CAPS.includes(cap)) return "χρειάζεται αυτόματος έλεγχος";
+  if (AUTO_CAPS.includes(cap)) {
+    const u = uncoveredWhy(d, cap);
+    if (u) return `χρειάζεται τεχνικό — ${u}`;
+    const inc = incompleteWhyOf(d, cap);
+    return inc ? `ο έλεγχος δεν ολοκληρώθηκε (${inc}) — Ξανά έλεγχος` : "χρειάζεται αυτόματος έλεγχος";
+  }
   if (SCREEN_CAPS.includes(cap)) return "χρειάζεται Έλεγχος τηλεόρασης";
   return "χρειάζεται τεχνικό";
 }
@@ -290,6 +340,7 @@ export function shortStatus(st: Status, online: boolean): string {
   if (t.includes("ξεκλείδωτ") || t.startsWith("🔓")) return "ξεκλείδωτη";
   if (t.includes("τεχνικό")) return "χρειάζεται τεχνικό";
   if (t.includes("ενημερώθηκε")) return "ενημερώθηκε μόνη της";
+  if (t.includes("δεν ολοκληρώθηκε")) return "ο έλεγχος δεν ολοκληρώθηκε";
   if (t.includes("αυτόματος έλεγχος")) return "χρειάζεται αυτόματος έλεγχος";
   if (t.includes("δοκιμή")) return "χρειάζεται δοκιμή";
   return "χρειάζεται προσοχή";

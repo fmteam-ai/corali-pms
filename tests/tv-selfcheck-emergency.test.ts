@@ -358,3 +358,43 @@ test("gate change: no API path can set the command source to 'emergency', 'reloc
     assert.doesNotMatch(src, /x\.source|body\.source/, `${f}: never passes a source from the request`);
   }
 });
+
+
+// Owner 13/12/2026 («παλι λαθος εχει»): the 112 case — volume + lock proven on the OLD firmware, language NEVER proven
+// (new in 1.29). The run must cover language too, and the card's status must say what a run left out and why.
+test("112 case: a never-proven language is in the run; what a run leaves out is reported (incomplete / uncovered)", async () => {
+  const x = await enrolled();
+  const p = await tv2.profileFor(x.db.c, o, await dev(x.db, x.tv));
+  for (const [capability, mechanism] of [["volume_control", "audiomanager"], ["settings_lock", "menulock"]]) {
+    const rec = await tv2.recordEvidence(x.db.c, { owner: o, profileId: Number(p!.id), capability, mechanism, buildFingerprint: FW_A, result: "PASS", method: "physical_test", evidence: { proof: { kind: "trial" } }, deviceId: x.tv.deviceId, by: "1", measured: true }) as unknown as { id: number };
+    assert.equal((await tv2.approveEvidence(x.db.c, { owner: o, id: rec.id, by: "1", role: "owner", ownerVerified: true })).ok, true);
+  }
+  await reportTv(x.db, x.tv, { ...INFO, buildFingerprint: FW_B });
+  const c0 = await caps(x.db, x.tv);
+  assert.match(c0.language.reason, /^δηλώνεται από την TV/);
+  const st = (await tick(x.db, x.tv)).started;
+  assert.ok(st, "the drift of volume / lock starts the automatic run");
+  const run = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.deepEqual([...run!.caps].sort(), ["language", "settings_lock", "volume_control"], "language is covered too");
+  // the TV runs volume, then the language step is refused by the hand-out (not the TV's fault), then the lock
+  const all = (await cmds(x.db, x.r.id)).filter((c) => c.source === "selfcheck");
+  for (const c of all) {
+    if (c.command === "SET_LANGUAGE") await x.db.query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
+    else await answer(x.db, c);
+  }
+  const res = (await tick(x.db, x.tv)).finished!;
+  assert.equal(res.status, "ABORTED"); assert.deepEqual(res.failed, []);
+  const s1 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.deepEqual(s1!.incomplete, [{ capability: "language", status: "FAILED", error: "CAPABILITY_NOT_VERIFIED" }]);
+  assert.deepEqual(s1!.uncovered, []);
+});
+
+test("uncovered: a capability the TV reports WITHOUT permission is named with its reason (never silently left out)", async () => {
+  const x = await enrolled("113", { ...CAPS, language: { mechanisms: ["self_adb_locale"], permission: false } });
+  const s = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.equal(s, null, "no run yet");
+  await x.db.tx((c) => tv2.startSelfCheck(c, { owner: o, deviceId: x.tv.deviceId, by: "1", manual: true, role: "owner", stepUpVerified: true }));
+  const s2 = await tv2.selfCheckStatus(x.db.c, o, await dev(x.db, x.tv));
+  assert.ok(!s2!.caps.includes("language"));
+  assert.deepEqual(s2!.uncovered.find((u) => u.capability === "language"), { capability: "language", why: "NO_PERMISSION" });
+});
