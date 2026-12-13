@@ -1,5 +1,7 @@
 // Social Manager S3 — the owner's occupancy target and offer guard rails (per owner). Reading needs marketing.analytics;
 // changing them is the owner's (marketing.approve), audited.
+import { can } from "@/lib/security/permissions";
+import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
@@ -21,7 +23,8 @@ const input = z.object({
 export async function GET() {
   const u = await requireApiUser("marketing.analytics");
   if (u instanceof Response) return u;
-  try { return Response.json({ ok: true, settings: await loadMarketingSettings(marketingQuery, u.ownerId) }); } catch (e) { return marketingFail(e, "Marketing settings read failed"); }
+  // Review fix K1: the ads limit and cost per room night only with reports.financial.
+  try { return Response.json({ ok: true, settings: moneyFor(can(u.role, MONEY_PERMISSION, u.permissions), await loadMarketingSettings(marketingQuery, u.ownerId)) }); } catch (e) { return marketingFail(e, "Marketing settings read failed"); }
 }
 
 async function handlePUT(request: Request) {

@@ -10,7 +10,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
   ADS_LEGAL_GATES, AdsError, activateCampaign, adHash, adsSpendSummary, appLimits, autoPauseReasons, canonicalAd, createAdDraft, createOnMeta, decideAdCampaign,
-  endCampaign, expectedCost, getAdCampaign, normalizeAdProposal, pauseCampaign, reconcileCreations, roomsForStay, runAdsGuard, saveAdsSettings, setAdsKillSwitch,
+  endCampaign, expectedCost, getAdCampaign, pauseForKillSwitch, MODE_CHANGED_EL, normalizeAdProposal, pauseCampaign, reconcileCreations, roomsForStay, runAdsGuard, saveAdsSettings, setAdsKillSwitch,
   submitAdForApproval, syncInsights, updateAdDraft, validateAdProposal, CREATE_LEASE_MS, STALE_SYNC_MS, SUGGESTED_MONTHLY_LIMIT_CENTS,
   type Actor, type AdProposal, type AlertFn, type GuardContext, type CreateContext,
 } from "../lib/marketing/ads-core.ts";
@@ -558,12 +558,45 @@ test("A1 sandbox: on a real account in sandbox mode nothing is ever set ACTIVE; 
   assert.equal(s.sandbox, false);
   s = await saveAdsSettings(q, O, owner, { adAccountId: "22222" }, NOW);
   assert.equal(s.sandbox, false, "the same account written without act_ is not a change");
+  // Second review N1: renewing the token of the SAME account keeps live (a 60-day renewal must not strand live
+  // campaigns); only a different account needs the confirmation again — even when sent together with a new token.
   s = await saveAdsSettings(q, O, owner, { tokenEncrypted: "enc2", tokenExpiresAt: null }, NOW);
-  assert.equal(s.sandbox, true, "a new token starts in sandbox");
-  await assert.rejects(saveAdsSettings(q, O, owner, { tokenEncrypted: "enc3", sandbox: false }, NOW), (e: AdsError) => e.code === "LIVE_CONFIRMATION_REQUIRED", "even while sending sandbox=false with a new token");
-  s = await saveAdsSettings(q, O, owner, { sandbox: false, confirmLive: "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ" }, NOW);
+  assert.equal(s.sandbox, false, "token renewal keeps live");
   s = await saveAdsSettings(q, O, owner, { tokenEncrypted: null }, NOW);
-  assert.equal(s.sandbox, true, "removing the token resets too");
+  assert.equal(s.sandbox, false, "removing the token keeps the mode (the fake client is used until a token is back)");
+  await assert.rejects(saveAdsSettings(q, O, owner, { adAccountId: "act_33333", tokenEncrypted: "enc3", sandbox: false }, NOW), (e: AdsError) => e.code === "LIVE_CONFIRMATION_REQUIRED", "a new account needs the words again, even with sandbox=false");
+  s = await saveAdsSettings(q, O, owner, { adAccountId: "act_33333", tokenEncrypted: "enc3" }, NOW);
+  assert.equal(s.sandbox, true, "a new account (with its token) starts in sandbox");
+});
+
+test("N1 a mode mismatch never blocks a pause: guard, manual pause and kill switch reach a live campaign through the sandbox client", async () => {
+  const { q } = await schema();
+  // Created and activated live; then the client runs in sandbox (e.g. settings changed): the campaign must still stop.
+  const fake = Object.assign(createFakeMetaAdsClient(), { mode: "live" as "live" | "sandbox" });
+  const id = await active(q, fake as unknown as FakeMetaAdsClient);
+  const meta = (await getAdCampaign(q, O, id))!.meta.campaignId!;
+  fake.mode = "sandbox";
+  // Reading through the sandbox client is the same real Graph API: synced, not «unreachable».
+  fake.insights.set(meta, [{ day: "2027-06-02", spendCents: 100, impressions: 1, clicks: 0 }]);
+  const a = alerts();
+  const sync = await syncInsights(q, fake, O, { today: "2027-06-02", now: NOW, alert: a.fn });
+  assert.deepEqual(sync.map((x) => [x.id, x.ok]), [[id, true]]);
+  assert.ok(!a.list.some((x) => x.key === `ads:unreachable:${id}`));
+  const r = await pauseCampaign(q, fake, O, id, owner, "MANUAL", NOW, a.fn);
+  assert.equal(r.ok, true, "manual pause works across modes");
+  assert.equal((await getAdCampaign(q, O, id))!.status, "paused");
+  assert.equal(objectsOf(fake as unknown as FakeMetaAdsClient, "campaign").find((o) => o.id === meta)?.status, "PAUSED", "PAUSED actually sent to Meta");
+  // Kill switch and guard on a second live campaign while the client is in sandbox.
+  fake.mode = "live";
+  const id2 = await active(q, fake as unknown as FakeMetaAdsClient, proposal({ cid: "ads-test2", landingUrl: `${ORIGIN}/book?cid=ads-test2` }));
+  fake.mode = "sandbox";
+  const k = await pauseForKillSwitch(q, fake, O, "channel", "all", NOW, a.fn);
+  assert.deepEqual(k.paused, [{ id: id2, ok: true }]);
+  assert.equal((await getAdCampaign(q, O, id2))!.status, "paused");
+  // Activation of a campaign created in another mode stays refused, with the Greek «new proposal in live mode» text.
+  await assert.rejects(activateCampaign(q, fake, O, id2, owner, gctx()), (e: AdsError) => e.problems.includes("MODE_CHANGED"));
+  assert.match(MODE_CHANGED_EL, /νέα πρόταση/);
+  assert.match(readFileSync("app/api/pms/marketing/ads/route.ts", "utf8"), /message: MODE_CHANGED_EL/);
 });
 
 test("A2 fallback client: a campaign on a real account is never «synced» through the fake client; stale + critical alert + paused", async () => {

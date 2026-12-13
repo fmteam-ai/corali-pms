@@ -13,8 +13,10 @@
 //    asset rights, run window and the ad account. NEVER on a real ad account in «sandbox» mode: the sandbox flag is
 //    not a Meta feature (the Graph calls reach the real account), so on a real account the app only creates PAUSED
 //    objects, updates them while paused and pauses — ACTIVE is sent only in «live» mode, i.e. after the owner typed
-//    «ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ». Changing the ad account or the token puts the account back in sandbox (confirm again).
-//    The fake client (nothing leaves the server) may «activate» for tests and demos. Pausing is always allowed (system or person); re-activation is only
+//    «ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ». Changing the ad account puts it back in sandbox (confirm again); renewing the token for the
+//    same account keeps the mode. A campaign created in sandbox is never activated after going live (MODE_CHANGED: a new
+//    proposal is made in live mode). The fake client (nothing leaves the server) may «activate» for tests and demos.
+//    Pausing is always allowed (system or person) through any Graph client, whatever mode the campaign was created in; re-activation is only
 //    by a person. Nothing in this module ever raises a budget: the only budget writes are the ones in an approved
 //    proposal, and the guard only pauses or ends.
 //  • Spend limits: (1) app daily + monthly limit (monthly = marketing_settings.maxMonthlyAdsCents, default 0 = no ads;
@@ -229,6 +231,12 @@ export async function loadAdsSettings(q: Q, ownerId: string): Promise<AdsSetting
 }
 
 /** The words the owner types to leave sandbox (real spend). */
+/**
+ * A campaign created on Meta in one mode is never activated through another (second review N1): one created while the
+ * sandbox flag was on stays a sandbox campaign — after switching to real spend, the owner creates a NEW proposal in
+ * live mode (approved again). Pausing / ending works whatever the mode.
+ */
+export const MODE_CHANGED_EL = "Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική ή sandbox) και δεν ενεργοποιείται ποτέ με πραγματική δαπάνη. Δημιουργήστε νέα πρόταση τώρα που ο λογαριασμός είναι σε πραγματική λειτουργία· η παλιά μπορεί μόνο να σταματήσει ή να τερματιστεί.";
 export const LIVE_CONFIRMATION = "ΠΡΑΓΜΑΤΙΚΗ ΔΑΠΑΝΗ";
 export type AdsSettingsInput = { adAccountId?: string; pageId?: string; sandbox?: boolean; tokenEncrypted?: string | null; tokenExpiresAt?: number | null; dailyLimitCents?: number; nearLimitPercent?: number };
 /** Owner (marketing.spend) only. Turning the sandbox flag off (real account) needs the typed confirmation. */
@@ -237,12 +245,12 @@ export async function saveAdsSettings(q: Q, ownerId: string, actor: Actor, x: Ad
   const cur = await loadAdsSettings(q, ownerId);
   if (x.adAccountId !== undefined && x.adAccountId !== "" && !/^(act_)?\d{5,30}$/.test(x.adAccountId)) throw new AdsError("INVALID_INPUT", ["adAccountId"]);
   if (x.pageId !== undefined && x.pageId !== "" && !/^\d{5,30}$/.test(x.pageId)) throw new AdsError("INVALID_INPUT", ["pageId"]);
-  // A new ad account or a new / removed token = a different spending target: it starts in sandbox again and real
-  // spend needs the typed confirmation once more (in the same request, or a later one).
+  // A new ad account = a different spending target: it starts in sandbox again and real spend needs the typed
+  // confirmation once more (in the same request, or a later one). A new / removed token for the SAME account keeps the
+  // current mode (second review N1): the routine 60-day token renewal must not strand live campaigns in a mode the
+  // app no longer runs in.
   const norm = (a: string) => a.replace(/^act_/, "");
-  const accountChanged = x.adAccountId !== undefined && norm(x.adAccountId) !== norm(cur.adAccountId);
-  const tokenChanged = x.tokenEncrypted !== undefined;
-  const reset = accountChanged || tokenChanged;
+  const reset = x.adAccountId !== undefined && norm(x.adAccountId) !== norm(cur.adAccountId);
   if (x.sandbox === false && (cur.sandbox || reset) && x.confirmLive !== LIVE_CONFIRMATION) throw new AdsError("LIVE_CONFIRMATION_REQUIRED");
   const sandbox = x.sandbox === false ? false : x.sandbox === true || reset ? true : cur.sandbox;
   const daily = x.dailyLimitCents === undefined ? cur.dailyLimitCents : Math.max(0, Math.min(10_000_000, Math.trunc(x.dailyLimitCents)));
@@ -639,6 +647,14 @@ export async function activateCampaign(q: Q, client: MetaAdsClient, ownerId: str
  * If Meta does not confirm, the campaign stays «active» with pause_requested_at set and a critical alert (retried by
  * the next guard run) — it is never shown as paused while it may still spend.
  */
+/**
+ * Can this client read / pause the campaign on Meta? Sandbox and live are both the real Graph API (the sandbox flag
+ * only refuses activation), so either reaches a campaign created in the other; the fake client reaches only fake
+ * campaigns and a Graph client never «reaches» a fake one (it never existed on Meta).
+ */
+export const reachesCampaign = (c: Pick<AdCampaign, "metaMode">, client: Pick<MetaAdsClient, "mode">) =>
+  c.metaMode === null || (c.metaMode === "fake") === (client.mode === "fake");
+
 export async function pauseCampaign(q: Q, client: MetaAdsClient, ownerId: string, id: number, actor: Actor, reason: string, now = Date.now(), alert?: AlertFn) {
   if (actor.kind === "staff" && !(actor.may("marketing.killswitch") || actor.may("marketing.spend"))) throw new AdsError("FORBIDDEN");
   const c = await getAdCampaign(q, ownerId, id);
@@ -646,11 +662,13 @@ export async function pauseCampaign(q: Q, client: MetaAdsClient, ownerId: string
   if (c.status === "paused" || c.status === "ended") return { ok: true, already: true };
   if (c.status !== "active" && c.status !== "created") throw new AdsError("NOT_PAUSABLE");
   // A campaign created by the fake client never existed on Meta: pausing it needs no call. A campaign on a real
-  // account while the app no longer talks to that account (token removed / mode changed) cannot be paused from here.
+  // account is paused through whatever Graph client the app has now — sandbox or live, whichever mode it was created
+  // in (second review N1: a mode mismatch never blocks a pause; PAUSED is allowed in sandbox). Only when the app has
+  // no Graph client at all (token removed / undecryptable / expired → the fake client) can it not reach Meta.
   const local = c.metaMode === "fake" && client.mode !== "fake";
   if (c.status === "active" && !local) {
     try {
-      if (c.metaMode !== client.mode) throw new AdsError("MODE_MISMATCH");
+      if (!reachesCampaign(c, client)) throw new AdsError("ACCOUNT_NOT_RESPONDING");
       await client.setStatus("campaign", c.meta.campaignId!, "PAUSED");
     }
     catch (e) {
@@ -761,8 +779,8 @@ export async function runAdsGuard(q: Q, client: MetaAdsClient, ownerId: string, 
   const spend = await spendTotals(q, ownerId, ctx.today);
   const paused: { id: number; reasons: AutoPauseReason[]; ok: boolean }[] = [], ended: number[] = [];
   // A campaign on a real account the app no longer talks to (token removed / undecryptable / expired → the fake
-  // client, or the mode changed): its spend cannot be read, so it counts as «account not responding».
-  const unreachable = (c: AdCampaign) => c.metaMode !== null && c.metaMode !== "fake" && c.metaMode !== client.mode;
+  // client): its spend cannot be read, so it counts as «account not responding». Sandbox ↔ live is reachable (N1).
+  const unreachable = (c: AdCampaign) => c.metaMode !== null && c.metaMode !== "fake" && !reachesCampaign(c, client);
   for (const c of active) {
     if (c.proposal.runUntil < ctx.today) {
       const r = await endCampaign(q, client, ownerId, c.id, SYSTEM_ACTOR, "RUN_ENDED", ctx.now, ctx.alert);
@@ -798,7 +816,7 @@ export async function syncInsights(q: Q, client: MetaAdsClient, ownerId: string,
   for (const c of rows) {
     // Never read a campaign through another client (e.g. the fake one after the token was removed): that would store
     // «0 spend, synced now» and the limits would never trip. Left stale (last_sync_at untouched) and alerted.
-    if (c.metaMode !== client.mode) {
+    if (!reachesCampaign(c, client)) {
       if (c.metaMode !== "fake") {
         await q(`UPDATE ad_campaigns SET last_sync_error='ACCOUNT_NOT_RESPONDING',sync_failures=sync_failures+1 WHERE owner_id=$1 AND id=$2`, [ownerId, c.id]);
         await x.alert?.({ key: `ads:unreachable:${c.id}`, title: `Διαφήμιση «${c.name}»: ο λογαριασμός Meta δεν είναι προσβάσιμος (token / λειτουργία) — η δαπάνη ΔΕΝ ελέγχεται, ελέγξτε στο Ads Manager`, titleEn: `Ad «${c.name}»: the Meta account is not reachable (token / mode) — spend is NOT monitored, check Ads Manager`, severity: "fail", priority: "critical", details: { campaign: c.id, campaignMode: c.metaMode, clientMode: client.mode } });

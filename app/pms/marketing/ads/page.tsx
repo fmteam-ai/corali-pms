@@ -46,7 +46,7 @@ export default async function MarketingAdsPage() {
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8, margin: "12px 0" }}>
         {[
-          [el ? "Μηνιαίο όριο εφαρμογής" : "App monthly limit", L.monthlyCents ? euro(L.monthlyCents) : (el ? "Δεν έχει οριστεί (καμία διαφήμιση)" : "Not set (no ads)")],
+          [el ? "Μηνιαίο όριο εφαρμογής" : "App monthly limit", L.limitSet ? euro(L.monthlyCents) : (el ? "Δεν έχει οριστεί (καμία διαφήμιση)" : "Not set (no ads)")],
           [el ? "Ημερήσιο όριο εφαρμογής" : "App daily limit", L.dailyCents ? euro(L.dailyCents) : "—"],
           [el ? "Δαπάνη μήνα" : "Spend this month", euro(state.spend.monthCents)],
           [el ? "Δαπάνη σήμερα" : "Spend today", euro(state.spend.todayCents)],

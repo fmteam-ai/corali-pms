@@ -8,6 +8,7 @@ const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repea
 const euro = (c: number | null) => (c === null || c === undefined ? "—" : new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100));
 
 const ERR: Record<string, [string, string]> = {
+  MODE_CHANGED: ["Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική ή sandbox): δημιουργήστε νέα πρόταση σε πραγματική λειτουργία.", "The campaign was created in another mode (test or sandbox): create a new proposal in live mode."],
   FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You are not allowed to do this."],
   VALIDATION_FAILED: ["Η πρόταση δεν περνά τους ελέγχους:", "The proposal fails the checks:"],
   ACTIVATION_REFUSED: ["Η ενεργοποίηση δεν επιτρέπεται τώρα:", "Activation is not allowed now:"],
@@ -32,7 +33,7 @@ const PROBLEM: Record<string, [string, string]> = {
   ACCOUNT_NOT_RESPONDING: ["Ο λογαριασμός διαφημίσεων δεν απαντά.", "The ad account is not responding."],
   TOKEN_EXPIRED: ["Το token της Meta έληξε.", "The Meta token has expired."],
   APPROVAL_INVALID: ["Η έγκριση δεν ισχύει πια (άλλαξε η πρόταση).", "The approval is no longer valid (the proposal changed)."],
-  MODE_CHANGED: ["Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική / sandbox / πραγματική).", "The campaign was created in another mode (test / sandbox / real)."],
+  MODE_CHANGED: ["Η καμπάνια δημιουργήθηκε σε άλλη λειτουργία (δοκιμαστική ή sandbox) και δεν ενεργοποιείται ποτέ με πραγματική δαπάνη: δημιουργήστε νέα πρόταση σε πραγματική λειτουργία (η παλιά μόνο σταματά / τερματίζεται).", "The campaign was created in another mode (test or sandbox) and can never be activated with real spend: create a new proposal in live mode (the old one can only be paused / ended)."],
 };
 const describe = (j: { error?: string; problems?: string[] }, el: boolean) => [ERR[j.error ?? ""]?.[el ? 0 : 1] ?? j.error ?? "", ...(j.problems ?? []).map((p) => PROBLEM[p]?.[el ? 0 : 1] ?? p)].join(" ");
 
@@ -88,13 +89,13 @@ export function KillSwitch({ el, on, mayTurnOff }: { el: boolean; on: boolean; m
   );
 }
 
-export function ProposalForm({ el, assets, roomTypes, limits }: { el: boolean; assets: { id: number; title: string }[]; roomTypes: string[]; limits: { monthlyCents: number; dailyCents: number } }) {
+export function ProposalForm({ el, assets, roomTypes, limits }: { el: boolean; assets: { id: number; title: string }[]; roomTypes: string[]; limits: { monthlyCents: number | null; dailyCents: number | null; limitSet: boolean } }) {
   const { msg, busy, run } = useAction(el);
   const [v, setV] = useState({ name: "", objective: "OUTCOME_TRAFFIC", stayFrom: "", stayTo: "", runFrom: "", runUntil: "", countries: "GR", ageMin: 25, ageMax: 65, languages: "el", rooms: [] as string[], daily: 10, lifetime: 100, assetId: assets[0]?.id ?? 0, headline: "", primaryText: "", cta: "BOOK_TRAVEL", lang: "el" });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setV({ ...v, [k]: ["ageMin", "ageMax", "daily", "lifetime", "assetId"].includes(k) ? Number(e.target.value) : e.target.value });
   const days = useMemo(() => (v.runFrom && v.runUntil && v.runUntil >= v.runFrom ? Math.round((Date.parse(v.runUntil) - Date.parse(v.runFrom)) / 86_400_000) + 1 : 0), [v.runFrom, v.runUntil]);
   const expected = Math.min(Math.round(v.lifetime * 100), Math.round(v.daily * 100) * days);
-  if (limits.monthlyCents <= 0) return <p>{el ? "Πρώτα ο ιδιοκτήτης ορίζει μηνιαίο όριο διαφημίσεων (Ευκαιρίες εσόδων → Στόχοι και όρια). Χωρίς όριο δεν γίνεται καμία διαφήμιση." : "The owner must first set a monthly ads limit (Revenue opportunities → Targets and limits). Without a limit there are no ads."}</p>;
+  if (!limits.limitSet) return <p>{el ? "Πρώτα ο ιδιοκτήτης ορίζει μηνιαίο όριο διαφημίσεων (Ευκαιρίες εσόδων → Στόχοι και όρια). Χωρίς όριο δεν γίνεται καμία διαφήμιση." : "The owner must first set a monthly ads limit (Revenue opportunities → Targets and limits). Without a limit there are no ads."}</p>;
   if (!assets.length) return <p>{el ? "Χρειάζεται τουλάχιστον μία φωτογραφία με εγκεκριμένα δικαιώματα." : "At least one photo with approved rights is needed."}</p>;
   const submit = () => run({
     action: "propose", name: v.name, objective: v.objective, stayFrom: v.stayFrom, stayTo: v.stayTo, runFrom: v.runFrom, runUntil: v.runUntil,

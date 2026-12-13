@@ -141,6 +141,8 @@ export async function adsState(ownerId: string) {
   const [{ ads, limits }, campaigns, client] = await Promise.all([limitsFor(ownerId), listAdCampaigns(q, ownerId, 100), adsClientFor(ownerId)]);
   const today = hotelToday();
   const spend = await spendTotals(q, ownerId, today);
-  return { mode: client.mode, today, ads, limits, spend, campaigns };
+  // limitSet: whether a monthly limit exists, without the amount (second review N4: a proposer without
+  // reports.financial sees the amounts as «—» but the form must still know a limit is set).
+  return { mode: client.mode, today, ads, limits: { ...limits, limitSet: limits.monthlyCents > 0 }, spend, campaigns };
 }
 export const adCampaignEvents = (ownerId: string, id: number) => adEvents(q, ownerId, id, 50);

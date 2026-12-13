@@ -6,12 +6,13 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { getPmsLang } from "@/lib/pms-lang";
 import { can } from "@/lib/security/permissions";
+import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { getPmsSnapshot, marketingQuery } from "@/lib/marketing/pms-adapter";
 import { findOpportunities, loadMarketingSettings } from "@/lib/marketing/opportunities-core";
 import { listOffers } from "@/lib/marketing/offers-core";
 import { LinkBuilder, OfferForm, SettingsForm } from "./tools";
 
-const euro = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100);
+const euro = (c: number | null) => (c === null || c === undefined ? "—" : new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100));
 const CHANNEL: Record<string, [string, string]> = {
   organic_social: ["Οργανικές αναρτήσεις FB/IG", "Organic FB/IG posts"], instagram_stories: ["Instagram Stories", "Instagram Stories"],
   email_past_guests: ["E-mail σε προηγούμενους επισκέπτες (με συγκατάθεση)", "E-mail to past guests (with consent)"], meta_ads: ["Διαφήμιση Meta (εντός ορίου)", "Meta ads (within limit)"],
@@ -20,8 +21,11 @@ const CHANNEL: Record<string, [string, string]> = {
 export default async function MarketingOpportunitiesPage() {
   const u = await requireUser("marketing.analytics");
   const el = (await getPmsLang()) !== "en";
-  const [settings, snapshot, offers] = await Promise.all([loadMarketingSettings(marketingQuery, u.ownerId), getPmsSnapshot(u.ownerId), listOffers(marketingQuery, u.ownerId, 20)]);
-  const opps = findOpportunities(snapshot, settings);
+  const [rawSettings, rawSnapshot, rawOffers] = await Promise.all([loadMarketingSettings(marketingQuery, u.ownerId), getPmsSnapshot(u.ownerId), listOffers(marketingQuery, u.ownerId, 20)]);
+  // Review fix K1: ADR, expected ad cost, margins and money settings only with reports.financial (read-only sees «—»).
+  const mayMoney = can(u.role, MONEY_PERMISSION, u.permissions);
+  const opps = moneyFor(mayMoney, findOpportunities(rawSnapshot, rawSettings));
+  const [settings, snapshot, offers] = [moneyFor(mayMoney, rawSettings), moneyFor(mayMoney, rawSnapshot), moneyFor(mayMoney, rawOffers)];
   const mayContent = can(u.role, "marketing.draft", u.permissions), mayApprove = can(u.role, "marketing.approve", u.permissions);
   const next = snapshot.days.slice(0, 30), occ30 = next.length ? Math.round(next.reduce((s, d) => s + d.occupancyPercent, 0) / next.length) : 0;
   const roomTypes = Object.keys(snapshot.capacity.byType).sort();
@@ -76,7 +80,7 @@ export default async function MarketingOpportunitiesPage() {
 
       {mayApprove && <>
         <h2>{el ? "Στόχοι και όρια (ιδιοκτήτης)" : "Targets and limits (owner)"}</h2>
-        <SettingsForm el={el} settings={settings} />
+        <SettingsForm el={el} settings={rawSettings} />
       </>}
     </section>
   );

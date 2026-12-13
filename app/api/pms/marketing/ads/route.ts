@@ -9,7 +9,7 @@ import { audited } from "@/lib/audit";
 import { currentUser, forbidden, requireApiUser } from "@/lib/auth";
 import { can, type Permission } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { AdsError } from "@/lib/marketing/ads-core";
+import { AdsError, MODE_CHANGED_EL } from "@/lib/marketing/ads-core";
 import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { activateAd, adCampaignEvents, adsState, createAdOnMeta, editAdCampaign, endAd, pauseAd, proposeAdCampaign, runAdsCycle, saveAdAccount, setAdsKill, submitAdCampaign } from "@/lib/marketing/ads";
 
@@ -54,7 +54,8 @@ function fail(e: unknown) {
   if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT", issues: e.issues.map((i) => i.path.join(".")) }, { status: 400 });
   if (e instanceof AdsError) {
     const status = e.code === "NOT_FOUND" ? 404 : e.code === "FORBIDDEN" ? 403 : /^(DAILY_ABOVE_LIFETIME|DAILY_BUDGET_INVALID)$/.test(e.code) ? 400 : /^(CONCURRENT_CHANGE|ALREADY_IN_PROGRESS|CID_TAKEN|BUSY|NOT_EDITABLE|NOT_DRAFT|NOT_APPROVED|NOT_ACTIVATABLE|NOT_PAUSABLE|PAUSE_FIRST|MODE_CHANGED|OBJECTIVE_LOCKED_ON_META)$/.test(e.code) ? 409 : 422;
-    return Response.json({ ok: false, error: e.code, problems: e.problems }, { status });
+    const modeChanged = e.code === "MODE_CHANGED" || e.problems.includes("MODE_CHANGED");
+    return Response.json({ ok: false, error: e.code, problems: e.problems, ...(modeChanged ? { message: MODE_CHANGED_EL } : {}) }, { status });
   }
   const m = e instanceof Error ? e.message : "";
   if (/^(UNTRUSTED_ORIGIN|NON_CANONICAL_ORIGIN)$/.test(m)) return Response.json({ ok: false, error: m }, { status: 403 });
@@ -80,11 +81,11 @@ async function handlePOST(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
-    // The database refuses it too (CHECK): answered here as a clear 400 instead of a generic failure.
-    if ((x.action === "propose" || x.action === "edit") && x.dailyBudgetCents > x.lifetimeBudgetCents) return Response.json({ ok: false, error: "DAILY_ABOVE_LIFETIME", problems: ["DAILY_ABOVE_LIFETIME"] }, { status: 400 });
     const may = (p: Permission) => can(u.role, p, u.permissions);
     const needs = x.action === "kill" ? (x.on ? ["marketing.killswitch", "marketing.spend"] : ["marketing.spend"]) as Permission[] : NEEDS[x.action];
     if (!needs.some(may)) return forbidden(u, needs[0], `marketing.ads.${x.action}`);
+    // After the permission check (403 before 400). The database refuses it too (CHECK): answered here as a clear 400.
+    if ((x.action === "propose" || x.action === "edit") && x.dailyBudgetCents > x.lifetimeBudgetCents) return Response.json({ ok: false, error: "DAILY_ABOVE_LIFETIME", problems: ["DAILY_ABOVE_LIFETIME"] }, { status: 400 });
     let result: unknown = null;
     switch (x.action) {
       case "propose": result = await proposeAdCampaign(u, { ...x, action: undefined }); break;
@@ -98,7 +99,7 @@ async function handlePOST(request: Request) {
       case "run": result = await runAdsCycle(u.ownerId); break;
       case "settings": await saveAdAccount(u, x); break;
     }
-    return Response.json({ ok: true, result, ...(await adsState(u.ownerId)) });
+    return Response.json({ ok: true, ...moneyFor(may(MONEY_PERMISSION), { result, ...(await adsState(u.ownerId)) }) });
   } catch (e) {
     return fail(e);
   }

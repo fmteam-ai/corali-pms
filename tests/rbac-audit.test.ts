@@ -88,7 +88,29 @@ test("K1 marketing money: the read-only role sees the marketing pages (marketing
   assert.equal(moneyFor(true, data), data, "unchanged for a user with reports.financial");
   assert.equal(data.last7.revenueCents, 1000, "the original is not mutated");
   // Every surface that serves marketing money to marketing.analytics applies it.
-  for (const f of ["app/api/pms/marketing/analytics/route.ts", "app/api/pms/marketing/ads/route.ts", "app/pms/marketing/page.tsx", "app/pms/marketing/ads/page.tsx", "app/pms/marketing/report/page.tsx"]) {
+  for (const f of ["app/api/pms/marketing/analytics/route.ts", "app/api/pms/marketing/ads/route.ts", "app/pms/marketing/page.tsx", "app/pms/marketing/ads/page.tsx", "app/pms/marketing/report/page.tsx",
+    "app/api/pms/marketing/opportunities/route.ts", "app/api/pms/marketing/settings/route.ts", "app/api/pms/marketing/offers/route.ts", "app/pms/marketing/opportunities/page.tsx"]) {
     assert.match(readFileSync(f, "utf8"), /MONEY_PERMISSION/, f);
   }
+});
+
+test("N4 marketing money: an explicit field list (no pattern), complete for every …Cents / …Micros key, non-money keys untouched", async () => {
+  const { MONEY_FIELDS, redactMoney } = await import("../lib/marketing/money-visibility.ts");
+  const { readdirSync, statSync } = await import("node:fs");
+  const files: string[] = [];
+  const walk = (d: string) => { for (const n of readdirSync(d)) { const p = `${d}/${n}`; if (statSync(p).isDirectory()) walk(p); else if (/\.(ts|tsx)$/.test(n)) files.push(p); } };
+  for (const d of ["lib/marketing", "app/pms/marketing", "app/api/pms/marketing"]) walk(d);
+  const keys = new Set(files.flatMap((f) => readFileSync(f, "utf8").match(/\b[a-zA-Z_]+(Cents|Micros|_cents|_micros)\b/g) ?? []));
+  // Names that are not data keys (constants / functions / SQL tables).
+  for (const k of ["MIN_DAILY_BUDGET_CENTS", "SUGGESTED_MONTHLY_LIMIT_CENTS", "toCents"]) keys.delete(k);
+  const missing = [...keys].filter((k) => /^[a-z]/.test(k) && !MONEY_FIELDS.has(k));
+  assert.deepEqual(missing, [], "every money key of the marketing code is in MONEY_FIELDS");
+  const r = redactMoney({ address: "Beach 1", priceFromAvailable: true, marginNote: "x", adrSource: "pms", spending: "ok", commissionPercent: 15, minMarginPercent: 20, occupancyPercent: 70, revenueCents: 5, adr: 90, limits: { monthlyCents: 3, limitSet: true } });
+  assert.deepEqual(r, { address: "Beach 1", priceFromAvailable: true, marginNote: "x", adrSource: "pms", spending: "ok", commissionPercent: 15, minMarginPercent: 20, occupancyPercent: 70, revenueCents: null, adr: null, limits: { monthlyCents: null, limitSet: true } });
+  // The ads proposer without reports.financial still learns that a limit is set (not how much).
+  assert.match(readFileSync("lib/marketing/ads.ts", "utf8"), /limitSet: limits\.monthlyCents > 0/);
+  assert.match(readFileSync("app/pms/marketing/ads/ads-tools.tsx", "utf8"), /if \(!limits\.limitSet\) return/);
+  // 403 (permission) is answered before 400 (budget) in the ads route (second review A4).
+  const ads = readFileSync("app/api/pms/marketing/ads/route.ts", "utf8");
+  assert.ok(ads.indexOf("return forbidden(u, needs[0]") < ads.indexOf('error: "DAILY_ABOVE_LIFETIME"'));
 });

@@ -6,8 +6,27 @@
 
 export const MONEY_PERMISSION = "reports.financial" as const;
 
-/** Keys that carry an amount (or a ratio of amounts). Matched anywhere in the key, case-insensitive. */
-export const MONEY_KEY = /(cents|micros|revenue|roas|spend|cost|budget|price|adr|revpar|profit|margin|contribution|commission|amount|eurPerUsd|\bvat)/i;
+/**
+ * The money fields, by exact key name (second review N4: an explicit list instead of a pattern, so keys such as
+ * «address» or «priceFrom…» flags are never nulled by accident). Every `…Cents` / `…Micros` key of the marketing code
+ * must be listed here (tests/rbac-audit.test.ts scans the sources); the plain names are ratios / amounts without a unit
+ * suffix. Percentages that are settings or rates (commissionPercent, minMarginPercent, occupancy…) are not money.
+ */
+export const MONEY_FIELDS: ReadonlySet<string> = new Set([
+  // amounts in cents / micros (camelCase API shapes)
+  "adsSpendCents", "aiCents", "aiCostCents", "amountSpentCents", "capCents", "commissionCents", "contributionBeforeAiCents", "costCents",
+  "costPerRoomNightCents", "couponCents", "cpaCents", "dailyBudgetCents", "dailyCents", "dailyLimitCents", "diffCents", "expectedCostCents",
+  "extrasCents", "feeCents", "fromCents", "horizonCents", "lifetimeBudgetCents", "maxCents", "maxMonthlyAdsCents", "minCents", "monthCents",
+  "monthSpendCents", "monthlyCents", "netPerNightCents", "pauseMinSpendCents", "priceFromCents", "reconcileDiffCents", "referenceAdrCents",
+  "refundedCents", "retainedCents", "retainedFromCancellationsCents", "revenueCents", "revenueExVatCents", "roomCents", "roomRevenueCents",
+  "spendCapCents", "spendCents", "spentMicros", "stlyCents", "todayCents", "todaySpendCents", "totalCents", "totalSpendCents", "variableCostCents",
+  // raw row / event-detail shapes (snake_case)
+  "cost_micros", "daily_budget_cents", "daily_limit_cents", "expected_cost_cents", "lifetime_budget_cents", "reconcile_diff_cents", "room_cents",
+  "spend_cents", "total_cents",
+  // ratios and amounts without a unit suffix
+  "revenue", "revenueExVat", "roas", "roasGrossOfVat", "spend", "cost", "budget", "price", "adr", "revpar", "profit", "margin", "marginPercent",
+  "contribution", "netContribution", "eurPerUsd", "amount", "cents", "micros",
+]);
 
 /** Deep copy with every money leaf (number / string / boolean under a money key) set to null; structure is kept. */
 export function redactMoney<T>(value: T): T {
@@ -16,7 +35,7 @@ export function redactMoney<T>(value: T): T {
     if (v && typeof v === "object" && !(v instanceof Date)) {
       const out: Record<string, unknown> = {};
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        out[k] = MONEY_KEY.test(k) && (x === null || typeof x !== "object") ? null : walk(x);
+        out[k] = MONEY_FIELDS.has(k) && (x === null || typeof x !== "object") ? null : walk(x);
       }
       return out;
     }
