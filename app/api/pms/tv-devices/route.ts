@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { withTransaction } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { tv2Overview } from "@/lib/tv2-admin";
 import { tv2CommandGate, tv2SelfCheckWake } from "@/lib/tv-privacy";
@@ -32,15 +32,18 @@ export async function GET() {
   if (u instanceof Response) return u;
   // review 13/12/2026: a read never starts or advances a self-check (that happens on the TV's own checks only)
   const o = await tv2Overview(u.ownerId);
+  // 13/12/2026: screen on / off goes out only to rooms run by the app (/api/pms/tv screenCommand: NOT_ANDROID_AGENT)
+  const byApp = new Set((await db().query(`SELECT id FROM tv_screens WHERE owner_id=$1 AND power_method='android_agent'`, [u.ownerId])).rows.map((r) => Number(r.id)));
   // review 2/12/2026: the room screen enables a button only when the SAME gate the TV's command delivery uses allows it
   // (verified capability with the room's off mode, a running trial, the relock rule) — never a button the server refuses
   const devices = await Promise.all(o.devices.map(async (d) => {
     if (d.status !== "ACTIVE" || d.screenId === null) return d;
     const gate = await tv2CommandGate(u.ownerId, { state: "VERIFIED", installId: `tv2:${d.deviceId}`, screenId: d.screenId } as Parameters<typeof tv2CommandGate>[1]);
-    return gate ? { ...d, allow: Object.fromEntries(GATED.map((cmd) => [cmd, gate(cmd)])) } : d;
+    return gate ? { ...d, allow: Object.fromEntries(GATED.map((cmd) => [cmd, gate(cmd) && (!SCREEN_CMDS.has(cmd) || byApp.has(Number(d.screenId)))])) } : d;
   }));
   return Response.json({ ok: true, ...o, devices }, { headers: noStore });
 }
+const SCREEN_CMDS = new Set(["SCREEN_ON", "SCREEN_OFF"]);
 const GATED = ["SCREEN_ON", "SCREEN_OFF", "VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE", "MENU_LOCK", "MENU_UNLOCK", "OPEN_FACTORY_MENU", "SET_LANGUAGE"];
 
 async function handlePOST(request: Request) {

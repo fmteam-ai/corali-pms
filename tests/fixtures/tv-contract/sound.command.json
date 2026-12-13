@@ -1,0 +1,34 @@
+{
+ "ok": true,
+ "results": {
+  "1": {
+   "queued": true,
+   "id": 2,
+   "command": "SET_VOLUME",
+   "value": 25
+  },
+  "2": {
+   "queued": false,
+   "error": "APP_TOO_OLD"
+  }
+ },
+ "commands": {
+  "1": {
+   "id": 2,
+   "room_id": 1,
+   "command": "SET_VOLUME",
+   "source": "manual",
+   "status": "PENDING",
+   "error": "",
+   "created_at": 1797183368938,
+   "delivered_at": null,
+   "finished_at": null,
+   "value": 25,
+   "cap": 25,
+   "result_volume": null,
+   "result_muted": null,
+   "not_before": null,
+   "result_text": ""
+  }
+ }
+}

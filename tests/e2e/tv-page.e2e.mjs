@@ -4,6 +4,8 @@
 // page.route — no build, no database. It clicks what the owner clicks and reads what the owner reads:
 //   1. «Επιβεβαίωση αυτόματου ελέγχου» → «✓ Επιβεβαιώθηκε: 3 από 3 λειτουργίες εντάξει.» (13/12/2026: it said «0 από 0»)
 //   2. «Έλεγχος τηλεόρασης» → start_trials → Σβήσιμο / Άναμμα (the TV's result by polling) → confirm_tests → «2 από 2».
+//   3. The compact list of 25 rooms: the summary line, the «Χρειάζονται προσοχή» filter (default) and «Όλα», one row
+//      opened, «⚙ Ένταση» → Ελάχιστη + → Αποθήκευση (the policy POST with minVolume) → «✓ Αποθηκεύτηκε…».
 // Uses the pre-installed Playwright (no `playwright install`).
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -59,7 +61,7 @@ load(0); })();`;
 const ENTRY = `
 import { createRoot } from "react-dom/client";
 import { SimpleRoomCards } from "./app/pms/tv/room-tv-simple";
-createRoot(document.getElementById("root")!).render(<SimpleRoomCards canSound canScreen canLock canAdmin canReview isOwner />);
+createRoot(document.getElementById("root")!).render(<SimpleRoomCards canSound canScreen canLock canAdmin canReview isOwner canPolicy={location.search.includes("policy")} />);
 `;
 const HTML = `<!doctype html><html lang="el"><head><meta charset="utf-8"><title>tv</title></head><body><main id="root"></main><script src="/bundle.js"></script></body></html>`;
 
@@ -76,7 +78,7 @@ function api(page, state) {
     if (req.method() === "GET") {
       if (url.pathname === "/api/pms/tv/sound") {
         const s = structuredClone(state.sound);
-        for (const x of s.screens) x.screen_seen_at = Date.now(); // online
+        for (const x of s.screens) x.screen_seen_at = state.offline?.has(x.room_code) ? Date.now() - 86_400_000 : Date.now(); // online
         return json(s);
       }
       if (url.pathname === "/api/pms/tv-devices") return json(state.devices);
@@ -91,6 +93,12 @@ function api(page, state) {
   }).then(() => sent);
 }
 const roomOf = (sound) => sound.screens[0];
+/** The compact list (606b459): a room's full card opens under its row. */
+async function openRoom(page, code) {
+  await page.locator(".tvsSummary").waitFor({ timeout: 10_000 });
+  await page.locator(".tvsRowMain", { hasText: code }).click();
+  await page.locator("article.tvsCard").waitFor();
+}
 
 async function scenarioConfirm(browser, bundled) {
   const page = await browser.newPage();
@@ -102,6 +110,7 @@ async function scenarioConfirm(browser, bundled) {
   assert.ok(dev?.selfCheck?.status === "PASSED" && !dev.selfCheck.confirmed, "fixture: a passed self-check waiting for the owner");
   const sent = await api(page, state);
   await page.goto("http://tv.test/");
+  await openRoom(page, roomOf(state.sound).room_code);
   await page.getByRole("button", { name: "Επιβεβαίωση αυτόματου ελέγχου" }).click({ timeout: 10_000 });
   const panel = page.locator(".tvsPanel");
   await panel.getByPlaceholder("Κωδικός σύνδεσης").fill("correct horse");
@@ -128,6 +137,9 @@ async function scenarioWizard(browser, bundled) {
   // screen off / on is left — what the owner sees after a firmware update (status action «Έλεγχος τηλεόρασης»)
   const dev = devices.devices.find((d) => d.room === scr.room_code);
   dev.selfCheck.confirmed = true;
+  // a room run by the app (power method «Εφαρμογή Corali TV»): only there the screen turns off / on from the PMS
+  scr.power_method = "android_agent";
+  for (const k of ["SCREEN_ON", "SCREEN_OFF"]) dev.allow[k] = true;
   for (const c of dev.caps) if (["volume_control", "language", "settings_lock"].includes(c.name)) { c.state = "SUPPORTED_VERIFIED"; c.reason = "PASS"; }
   for (const c of dev.caps) if (["standby", "wake"].includes(c.name)) assert.match(c.reason, /^επαληθευμένο μόνο σε άλλο firmware/, "fixture: screen off / on to check again");
   const history = sound.history[scr.room_id];
@@ -146,6 +158,7 @@ async function scenarioWizard(browser, bundled) {
     } };
   const sent = await api(page, state);
   await page.goto("http://tv.test/");
+  await openRoom(page, scr.room_code);
   await page.getByRole("button", { name: "Έλεγχος τηλεόρασης" }).click();
   const wiz = page.locator(".tvsWizard");
   await wiz.getByPlaceholder("Κωδικός σύνδεσης").fill("correct horse");
@@ -170,12 +183,72 @@ async function scenarioWizard(browser, bundled) {
   console.log("ok 2 - wizard: start_trials → Σβήσιμο / Άναμμα → confirm_tests: «Τελείωσε: 2 από 2 λειτουργίες εντάξει.»");
 }
 
+async function scenarioList(browser, bundled) {
+  const page = await browser.newPage();
+  const errors = []; page.on("pageerror", (e) => { errors.push(String(e)); console.error("page error:", String(e)); });
+  page.on("console", (m) => { if (m.type() === "error") console.error("console:", m.text()); });
+  const sound = fx("sound.GET"), devices = fx("devices.GET");
+  const base = roomOf(sound), baseDev = devices.devices.find((d) => d.room === base.room_code);
+  // 25 rooms: the fixture's room (its firmware changed → needs attention) + 24 copies that are fine, except two TVs
+  // offline and one with its settings unlocked
+  const fine = structuredClone(baseDev);
+  fine.firmwareChange = null; fine.selfCheck = null;
+  for (const c of fine.caps) { c.state = "SUPPORTED_VERIFIED"; c.reason = "PASS"; }
+  for (const k of Object.keys(fine.allow)) fine.allow[k] = !["SCREEN_ON", "SCREEN_OFF"].includes(k); // power method «manual»
+  const codes = Array.from({ length: 25 }, (_, i) => String(101 + i)).filter((c) => c !== base.room_code).slice(0, 24);
+  codes.forEach((code, i) => {
+    sound.screens.push({ ...base, room_id: 9000 + i, room_code: code, menu_lock_state: code === "105" ? "UNLOCKED" : "LOCKED" });
+    devices.devices.push({ ...structuredClone(fine), deviceId: `dev-${code}`, room: code });
+  });
+  const policySaved = fx("sound.policy");
+  const state = { bundle: bundled, sound, devices, privacy: fx("privacy.GET"), offline: new Set(["120", "121"]),
+    post: (path, b) => (path === "/api/pms/tv/sound" && b.action === "policy" ? { body: policySaved } : null) };
+  const sent = await api(page, state);
+  await page.goto("http://tv.test/?policy");
+  const summary = page.locator(".tvsSummary");
+  await summary.waitFor({ timeout: 10_000 });
+  const line = await summary.textContent();
+  assert.equal(line, "25 τηλεοράσεις · 21 εντάξει · 2 χρειάζονται προσοχή · 2 εκτός σύνδεσης", `summary: ${line}`);
+  // default filter: only the rooms that need attention (the drifted TV, the unlocked one, the two offline)
+  const rowRooms = async () => (await page.locator(".tvsRowRoom").allTextContents()).sort();
+  assert.equal(await page.getByRole("button", { name: "Χρειάζονται προσοχή" }).getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await rowRooms(), ["105", base.room_code, "120", "121"].sort());
+  await page.getByRole("button", { name: "Όλα", exact: true }).click();
+  assert.equal((await rowRooms()).length, 25);
+  // one row open at a time: its full controls under it
+  const row = page.locator(".tvsRowMain", { hasText: "102" });
+  await row.click();
+  assert.equal(await row.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator("article.tvsCard").count(), 1);
+  const card = page.locator("article.tvsCard");
+  // power method «manual»: screen on / off disabled with the plain reason (not a button that fails with a code)
+  assert.equal(await card.getByRole("button", { name: "🌙 Σβήσιμο" }).isDisabled(), true);
+  await card.getByText("σβήνει / ανάβει από εδώ μόνο με τη μέθοδο «Εφαρμογή Corali TV»").first().waitFor();
+  await card.getByRole("button", { name: "⚙ Ένταση" }).click();
+  const panel = card.locator(".tvsVolPanel");
+  const minOut = panel.locator("output").nth(1);
+  const before = Number((await minOut.textContent()).replace("%", ""));
+  await panel.getByRole("button", { name: "Ελάχιστη +" }).click();
+  assert.equal(await minOut.textContent(), `${before + 1}%`);
+  await panel.getByRole("button", { name: "Αποθήκευση" }).click();
+  await page.locator(".tvsItem.open").getByText("✓ Αποθηκεύτηκε. Η τηλεόραση το παίρνει σε λίγα δευτερόλεπτα.").waitFor({ timeout: 5000 });
+  const call = sent.find((x) => x.body.action === "policy");
+  assert.deepEqual(call.body.roomIds, [9000 + codes.indexOf("102")]);
+  assert.equal(call.body.policy.minVolume, before + 1, "the minimum goes to the server");
+  assert.deepEqual(Object.keys(call.body.policy).sort(), ["defaultVolume", "enforceMax", "maxVolume", "minVolume"]);
+  assert.equal(await panel.count(), 0, "the panel closes after saving");
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(`ok 3 - 25-room list: «${line}», attention filter → Όλα, row 102 opened, ⚙ Ένταση min ${before}→${before + 1}% saved`);
+}
+
 const bundled = bundle(ENTRY);
 const browser = await chromium.launch();
 try {
   await scenarioConfirm(browser, bundled);
   await scenarioWizard(browser, bundled);
-  console.log("# e2e: 2 passed");
+  await scenarioList(browser, bundled);
+  console.log("# e2e: 3 passed");
 } finally {
   await browser.close();
 }

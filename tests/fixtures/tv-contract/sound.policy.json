@@ -1,0 +1,15 @@
+{
+ "ok": true,
+ "saved": [
+  1
+ ],
+ "policies": {
+  "1": {
+   "defaultVolume": 20,
+   "minVolume": 10,
+   "maxVolume": 60,
+   "enforceMax": true,
+   "rev": 1797183366213
+  }
+ }
+}

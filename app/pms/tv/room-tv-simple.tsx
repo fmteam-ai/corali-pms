@@ -11,7 +11,7 @@
 // controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, sortRows, summaryLine, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
@@ -103,11 +103,13 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   const shown = filterRows(rows, shownFilter, query, expanded);
   const codeOf = (id: number) => screens.find((x) => x.room_id === id)?.room_code ?? String(id);
   /** «Για όλα τα δωμάτια»: one confirm, the existing multi-room routes and their gates; a plain line with the result. */
+  // screen off: only the rooms run by the app (the server refuses the others: NOT_ANDROID_AGENT)
+  const offRooms = visible.filter(screenByApp).map((x) => x.room_id);
   async function bulk(kind: "lock" | "volume" | "off") {
-    const ids = visible.map((x) => x.room_id);
+    const ids = kind === "off" ? offRooms : visible.map((x) => x.room_id);
     const ask = kind === "lock" ? `Κλείδωμα ρυθμίσεων σε όλες τις τηλεοράσεις (${ids.length});`
       : kind === "volume" ? `Ένταση ${bulkVol}% σε όλες τις τηλεοράσεις (${ids.length});\n\nΣε κάθε δωμάτιο μένει μέσα στα όριά του (ελάχιστη / μέγιστη).`
-      : `Σβήσιμο οθόνης σε όλα τα άδεια δωμάτια;\n\nΤα δωμάτια με επισκέπτη δεν αλλάζουν.`;
+      : `Σβήσιμο οθόνης σε όλα τα άδεια δωμάτια;\n\nΤα δωμάτια με επισκέπτη δεν αλλάζουν.${offRooms.length < visible.length ? `\n${visible.length - offRooms.length} δωμάτια δεν αλλάζουν: ${SCREEN_METHOD_REASON}.` : ""}`;
     if (!ids.length || !window.confirm(ask)) return;
     setBulkBusy(true); setBulkNote(null);
     const r = kind === "lock" ? await post("/api/pms/tv/sound", { action: "menu_lock", roomIds: ids, lock: true, confirm: true })
@@ -141,7 +143,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                   <input type="number" min={0} max={100} step={1} aria-label="Ένταση για όλα σε %" value={bulkVol} disabled={bulkBusy} onChange={(e) => setBulkVol(Math.min(100, Math.max(0, Math.round(Number(e.target.value) || 0))))} />
                 </span>
               )}
-              {canScreen && <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("off")}>🌙 Σβήσιμο οθόνης όλων τα άδεια δωμάτια</button>}
+              {canScreen && <button type="button" className="tvsBtn small" disabled={bulkBusy || offRooms.length === 0} title={offRooms.length === 0 ? `Καμία τηλεόραση: ${SCREEN_METHOD_REASON}` : undefined} onClick={() => void bulk("off")}>🌙 Σβήσιμο οθόνης όλων τα άδεια δωμάτια</button>}
             </div>
           )}
           {bulkNote && <p className={`tvsFeedback ${bulkNote.tone}`} role="status">{bulkNote.text}</p>}
@@ -221,7 +223,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
               <p className="tvsNotice">Η τηλεόραση έκανε μόνη της ενημέρωση. Μέχρι να ελεγχθεί, κάποια κουμπιά είναι κλειστά.
                 {canAdmin && <> <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε. Μετά πατήστε «Έλεγχος τηλεόρασης» αν ζητείται.")}>Ελέγχθηκε</button></>}</p>
             )}
-            {open === "wizard" && d && <CheckWizard roomId={s.room_id} roomCode={s.room_code} deviceId={d.deviceId} caps={screenCaps.length ? screenCaps : SCREEN_CAPS} screenOn={s.screen_interactive === 1} onClose={() => { setOpen(null); void load(); }} />}
+            {open === "wizard" && d && <CheckWizard roomId={s.room_id} roomCode={s.room_code} deviceId={d.deviceId} caps={screenCaps.length ? screenCaps : SCREEN_CAPS} screenOn={s.screen_interactive === 1} screenByApp={screenByApp(s)} onClose={() => { setOpen(null); void load(); }} />}
             {open === "confirm" && d && (
               <div className="tvsPanel">
                 <p>Ο αυτόματος έλεγχος πέτυχε για: {(d.selfCheck?.passed ?? []).map((c) => ({ volume_control: "ένταση", language: "γλώσσα", settings_lock: "κλείδωμα ρυθμίσεων" } as Record<string, string>)[c] ?? c).join(", ")}. Επιβεβαιώστε με τον κωδικό σας για να ανοίξουν τα κουμπιά.</p>

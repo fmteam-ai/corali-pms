@@ -63,16 +63,25 @@ export async function enrolled(db: DB, code = "113", caps: Row = CAPS) {
 }
 export const dev = async (db: DB, tv: Tv) => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
 /** Verified on firmware A (owner-verified measured PASS), then the TV updates itself to firmware B → DRIFT + firmware notice. */
-export async function drifted(db: DB, code = "113") {
+export async function drifted(db: DB, code = "113", drift = true) {
   const x = await enrolled(db, code);
   const p = await tv2.profileFor(db.c, o, await dev(db, x.tv));
   for (const [capability, mechanism] of [["volume_control", "audiomanager"], ["settings_lock", "menulock"], ["language", "self_adb_locale"], ["standby", "device_admin"], ["wake", "wakelock"]]) {
     const rec = await tv2.recordEvidence(db.c, { owner: o, profileId: Number(p!.id), capability, mechanism, buildFingerprint: FW_A, result: "PASS", method: "physical_test", evidence: { proof: { kind: "trial" } }, deviceId: x.tv.deviceId, by: "1", measured: true }) as unknown as { id: number };
     assert.equal((await tv2.approveEvidence(db.c, { owner: o, id: rec.id, by: "1", role: "owner", ownerVerified: true })).ok, true);
   }
-  await reportTv(db, x.tv, { ...INFO, buildFingerprint: FW_B });
+  if (drift) await reportTv(db, x.tv, { ...INFO, buildFingerprint: FW_B });
   await db.query(`UPDATE tv_screens SET screen_seen_at=$2 WHERE id=$1`, [x.r.screen, Date.now()]);
   return x;
+}
+/** Every capability verified on the TV's current firmware (no drift). */
+export const verifiedTv = (db: DB, code = "113") => drifted(db, code, false);
+/** A finished check-out cleaning that waits for staff (the card's «Ελέγχθηκε»). */
+export async function checkoutJob(db: DB, roomId: number, screenId: number) {
+  const t = Date.now();
+  const booking = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_out_at) VALUES($1,$2,'G','2026-12-01','2026-12-05','checked_out',$3,1,0,$4,$4) RETURNING id`, [o, `OUT-${roomId}-${t}`, roomId, t])).rows[0].id);
+  await db.query(`UPDATE tv_screens SET privacy_clear=1, privacy_executor='tv_agent' WHERE id=$1`, [screenId]);
+  return Number((await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,checks,ready_at_ms,staff_checked_at_ms) VALUES($1,$2,$3,$4,$5,$5,'CLEARED_LOCAL_NEEDS_REVIEW','tv_agent','{}'::jsonb,$5,NULL) RETURNING id`, [o, booking, roomId, screenId, t])).rows[0].id);
 }
 type Cmd = { id: number; command: string; status: string; source: string; value: number | null };
 export const cmds = async (db: DB, roomId: number) => (await db.query(`SELECT id,command,status,source,value FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 ORDER BY id`, [o, roomId])).rows.map((r) => ({ ...r, id: Number(r.id), value: r.value === null ? null : Number(r.value) })) as unknown as Cmd[];

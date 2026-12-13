@@ -5,7 +5,7 @@
 // and one confirmation at the end (confirm_tests: the server still demands the TV's own measured proof for each one).
 // Volume, language and the lock are checked automatically by the server — not here.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { actionError, feedback, LABEL, type SCommand } from "./room-status";
+import { actionError, feedback, LABEL, SCREEN_METHOD_REASON, type SCommand } from "./room-status";
 
 type Step = { cap: string; cmd: "SCREEN_ON" | "SCREEN_OFF"; press: string; look: string };
 type Phase = "intro" | "press" | "wait" | "look" | "failed" | "finish" | "done";
@@ -30,7 +30,7 @@ function StepUp({ busy, label, onGo, onCancel }: { busy: boolean; label: string;
 }
 export { StepUp };
 
-export function CheckWizard({ roomId, roomCode, deviceId, caps, screenOn, onClose }: { roomId: number; roomCode: string; deviceId: string; caps: string[]; screenOn: boolean; onClose: () => void }) {
+export function CheckWizard({ roomId, roomCode, deviceId, caps, screenOn, screenByApp = true, onClose }: { roomId: number; roomCode: string; deviceId: string; caps: string[]; screenOn: boolean; screenByApp?: boolean; onClose: () => void }) {
   // the order follows the screen: on now → first «Σβήσιμο», then «Άναμμα»
   const order = (screenOn ? ["standby", "wake"] : ["wake", "standby"]).filter((c) => caps.includes(c));
   const [steps, setSteps] = useState<string[]>(order);
@@ -99,7 +99,12 @@ export function CheckWizard({ roomId, roomCode, deviceId, caps, screenOn, onClos
   return (
     <div className="tvsWizard" role="dialog" aria-label={`Έλεγχος τηλεόρασης ${roomCode}`}>
       <div className="tvsWizardHead"><b>Έλεγχος τηλεόρασης · {roomCode}</b><button type="button" className="tvsLink" onClick={onClose}>Κλείσιμο</button></div>
-      {phase === "intro" && <>
+      {phase === "intro" && !screenByApp && <>
+        <p className="tvsBig">Αυτή η τηλεόραση {SCREEN_METHOD_REASON}, οπότε το σβήσιμο / άναμμα δεν ελέγχεται εδώ.</p>
+        <p className="tvsMuted">Ο τεχνικός μπορεί να αλλάξει τη μέθοδο σε «Εφαρμογή Corali TV» (κάτω, «Για τεχνικό»).</p>
+        <button type="button" className="tvsBtn" onClick={onClose}>Κλείσιμο</button>
+      </>}
+      {phase === "intro" && screenByApp && <>
         <p>Θα ελέγξουμε μαζί: {order.map((c) => LABEL[c]).join(" και ")}. Χρειάζεστε 2 λεπτά, το δωμάτιο άδειο και να βλέπετε την τηλεόραση.</p>
         <p className="tvsMuted">Ο κωδικός σας ζητείται μία φορά τώρα και μία στο τέλος.</p>
         <StepUp busy={busy} label="Ξεκινάμε" onGo={(s) => void start(s)} onCancel={onClose} />
