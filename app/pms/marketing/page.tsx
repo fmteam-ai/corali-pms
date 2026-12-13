@@ -8,6 +8,7 @@ import { requireUser } from "@/lib/auth";
 import { getPmsLang } from "@/lib/pms-lang";
 import { can } from "@/lib/security/permissions";
 import { dashboardState } from "@/lib/marketing/analytics-app";
+import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { AnalyticsTools } from "./analytics-tools";
 
 const euro = (c: number | null | undefined) => (c === null || c === undefined ? "ΑΓΝΩΣΤΟ" : new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100));
@@ -33,7 +34,8 @@ const unavailable = (el: boolean) => <p style={{ opacity: 0.7 }}>{el ? "Μη δ�
 export default async function MarketingDashboardPage() {
   const u = await requireUser("marketing.analytics");
   const el = (await getPmsLang()) !== "en";
-  const s = await dashboardState(u, el ? "el" : "en");
+  // Review fix K1: amounts (revenue, ROAS, spend, budgets) only with reports.financial; otherwise shown as «ΑΓΝΩΣΤΟ».
+  const s = moneyFor(can(u.role, MONEY_PERMISSION, u.permissions), await dashboardState(u, el ? "el" : "en"));
   const may = (p: Parameters<typeof can>[1]) => can(u.role, p, u.permissions);
   const t = (x: [string, string] | undefined, fallback: string) => (x ? (el ? x[0] : x[1]) : fallback);
   const m7 = s.last7, m30 = s.last30, k = s.kill;
@@ -71,7 +73,7 @@ export default async function MarketingDashboardPage() {
             <div style={grid}>
               <Stat k={el ? "Σήμερα" : "Today"} v={euro(s.spend.spend.todayCents)} hint={s.spend.limits.dailyCents ? `${el ? "όριο" : "limit"} ${euro(s.spend.limits.dailyCents)} (${s.spend.todayPercent ?? 0}%)` : (el ? "χωρίς ημερήσιο όριο" : "no daily limit")} />
               <Stat k={el ? "Μήνας" : "Month"} v={euro(s.spend.spend.monthCents)} hint={s.spend.limitSet ? `${el ? "όριο" : "limit"} ${euro(s.spend.limits.monthlyCents)} (${s.spend.monthPercent ?? 0}%)` : (el ? "όριο 0 = καμία διαφήμιση" : "limit 0 = no ads")} />
-              <Stat k={el ? "AI κόστος (μήνας)" : "AI cost (month)"} v={s.ai ? `$${(s.ai.spentMicros / 1_000_000).toFixed(2)}` : "—"} hint={s.ai?.capCents ? `${el ? "όριο" : "cap"} ${euro(s.ai.capCents)}` : undefined} />
+              <Stat k={el ? "AI κόστος (μήνας)" : "AI cost (month)"} v={s.ai && s.ai.spentMicros !== null ? `$${(s.ai.spentMicros / 1_000_000).toFixed(2)}` : "—"} hint={s.ai?.capCents ? `${el ? "όριο" : "cap"} ${euro(s.ai.capCents)}` : undefined} />
             </div>
           )}
           <p style={{ marginBottom: 0 }}><Link href="/pms/marketing/ads">{el ? "Διαφημίσεις Meta →" : "Meta ads →"}</Link></p>

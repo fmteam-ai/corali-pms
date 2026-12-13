@@ -15,6 +15,7 @@ import {
   AnalyticsError, concludeAbTest, createAbTest, evaluateTest, getAbTest, latestReport, marketingMetrics, runWeeklyReview, saveAnalyticsSettings, startAbTest, stopAbTest,
 } from "@/lib/marketing/analytics";
 import { analyticsQ, dashboardState } from "@/lib/marketing/analytics-app";
+import { MONEY_PERMISSION, REPORT_WITHHELD_EL, moneyFor } from "@/lib/marketing/money-visibility";
 
 const id = z.number().int().positive();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -54,12 +55,14 @@ export async function GET(request: Request) {
   try {
     const sp = new URL(request.url).searchParams;
     const report = sp.get("report"), from = sp.get("from"), to = sp.get("to");
+    // Review fix K1: marketing.analytics (also the read-only role) sees the pages; amounts only with reports.financial.
+    const mayMoney = can(u.role, MONEY_PERMISSION, u.permissions);
     if (report !== null) {
       const r = date.safeParse(report).success ? await latestReport(analyticsQ, u.ownerId, report) : null;
-      return r ? Response.json({ ok: true, report: r }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
+      return r ? Response.json({ ok: true, report: mayMoney ? r : { ...moneyFor(false, r), text: REPORT_WITHHELD_EL } }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
     }
-    if (from && to) return Response.json({ ok: true, metrics: await marketingMetrics(analyticsQ, u.ownerId, from, to) });
-    return Response.json({ ok: true, ...(await dashboardState(u, "el")) });
+    if (from && to) return Response.json({ ok: true, metrics: moneyFor(mayMoney, await marketingMetrics(analyticsQ, u.ownerId, from, to)) });
+    return Response.json({ ok: true, ...moneyFor(mayMoney, await dashboardState(u, "el")) });
   } catch (e) { return fail(e); }
 }
 

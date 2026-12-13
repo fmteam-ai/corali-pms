@@ -6,12 +6,13 @@ import { requireUser } from "@/lib/auth";
 import { getPmsLang } from "@/lib/pms-lang";
 import { can } from "@/lib/security/permissions";
 import { adsState } from "@/lib/marketing/ads";
+import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { ADS_LEGAL_GATES, SUGGESTED_MONTHLY_LIMIT_CENTS } from "@/lib/marketing/ads-core";
 import { listAssets } from "@/lib/marketing/assets";
 import { getPmsSnapshot, marketingQuery } from "@/lib/marketing/pms-adapter";
 import { AdsActions, AdsSettingsForm, KillSwitch, ProposalForm } from "./ads-tools";
 
-const euro = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100);
+const euro = (c: number | null) => (c === null || c === undefined ? "—" : new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100));
 const STATUS: Record<string, [string, string]> = {
   draft: ["Πρόχειρο", "Draft"], pending_approval: ["Αναμένει έγκριση", "Awaiting approval"], approved: ["Εγκρίθηκε", "Approved"], rejected: ["Απορρίφθηκε", "Rejected"],
   creating: ["Δημιουργείται στη Meta", "Creating on Meta"], uncertain: ["Αβέβαιο — έλεγχος", "Uncertain — checking"], created: ["Στη Meta σε παύση", "On Meta, paused"],
@@ -26,7 +27,9 @@ const MODE: Record<string, [string, string, string]> = {
 export default async function MarketingAdsPage() {
   const u = await requireUser("marketing.analytics");
   const el = (await getPmsLang()) !== "en";
-  const [state, assets, snapshot] = await Promise.all([adsState(u.ownerId), listAssets(marketingQuery, u.ownerId), getPmsSnapshot(u.ownerId, { horizonDays: 120 })]);
+  const [rawState, assets, snapshot] = await Promise.all([adsState(u.ownerId), listAssets(marketingQuery, u.ownerId), getPmsSnapshot(u.ownerId, { horizonDays: 120 })]);
+  // Review fix K1: spend / budgets / limits only with reports.financial (the read-only role sees «—»).
+  const state = moneyFor(can(u.role, MONEY_PERMISSION, u.permissions), rawState);
   const may = (p: Parameters<typeof can>[1]) => can(u.role, p, u.permissions);
   const mayDraft = may("marketing.draft"), maySpend = may("marketing.spend"), mayStop = may("marketing.killswitch") || maySpend;
   const usable = assets.filter((a) => a.usable).map((a) => ({ id: a.id, title: a.title || `#${a.id}` }));

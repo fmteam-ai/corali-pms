@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { can, permissionKeys, permissionMatrix, roleDefault } from "../lib/security/permissions.ts";
 import { auditActionName, clientAddress, redactForAudit } from "../lib/audit-redact.ts";
@@ -69,4 +70,25 @@ test("changed fields compare before and after images", () => {
   assert.deepEqual(changedFields({ base_rate_cents: 8000, code: "101" }, { base_rate_cents: 9000, code: "101" }), [{ field: "base_rate_cents", before: 8000, after: 9000 }]);
   assert.deepEqual(changedFields(null, { name: "x" }), [{ field: "name", before: null, after: "x" }]);
   assert.deepEqual(changedFields({ a: 1 }, { a: 1 }), []);
+});
+
+test("K1 marketing money: the read-only role sees the marketing pages (marketing.analytics) but no revenue / ROAS / spend / budgets", async () => {
+  const { MONEY_PERMISSION, redactMoney, moneyFor } = await import("../lib/marketing/money-visibility.ts");
+  assert.equal(MONEY_PERMISSION, "reports.financial");
+  assert.equal(can("readonly", "marketing.analytics"), true);
+  assert.equal(can("readonly", MONEY_PERMISSION), false, "read-only: money hidden");
+  assert.equal(can("owner", MONEY_PERMISSION), true); assert.equal(can("admin", MONEY_PERMISSION), true);
+  const data = { last7: { revenueCents: 1000, roas: 3.2, bookings: 4, byChannel: [{ channel: "ads", spendCents: 500, clicks: 9 }] }, spend: { todayCents: 1, monthCents: 2 }, limits: { monthlyCents: 3, nearPercent: 90 }, campaigns: [{ name: "x", proposal: { dailyBudgetCents: 500, lifetimeBudgetCents: 900, expectedCostCents: 900, audience: { countries: ["GR"] } } }], ai: { spentMicros: 5, capCents: 6, state: "ok" } };
+  const r = redactMoney(data);
+  assert.deepEqual(r.last7, { revenueCents: null, roas: null, bookings: 4, byChannel: [{ channel: "ads", spendCents: null, clicks: 9 }] });
+  assert.deepEqual(r.spend, { todayCents: null, monthCents: null }, "structure kept, values hidden");
+  assert.deepEqual(r.limits, { monthlyCents: null, nearPercent: 90 });
+  assert.deepEqual(r.campaigns[0].proposal, { dailyBudgetCents: null, lifetimeBudgetCents: null, expectedCostCents: null, audience: { countries: ["GR"] } });
+  assert.deepEqual(r.ai, { spentMicros: null, capCents: null, state: "ok" });
+  assert.equal(moneyFor(true, data), data, "unchanged for a user with reports.financial");
+  assert.equal(data.last7.revenueCents, 1000, "the original is not mutated");
+  // Every surface that serves marketing money to marketing.analytics applies it.
+  for (const f of ["app/api/pms/marketing/analytics/route.ts", "app/api/pms/marketing/ads/route.ts", "app/pms/marketing/page.tsx", "app/pms/marketing/ads/page.tsx", "app/pms/marketing/report/page.tsx"]) {
+    assert.match(readFileSync(f, "utf8"), /MONEY_PERMISSION/, f);
+  }
 });

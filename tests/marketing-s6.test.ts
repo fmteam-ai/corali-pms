@@ -601,3 +601,49 @@ test("permissions and the approval center: reception works the inbox; waiting le
   assert.equal(inbox.error, false);
   await d.close();
 });
+
+// ───────────── review fixes K2–K4 (kill switches cover the booking-message e-mail auto reply and staff sends) ─────────────
+
+const engage = (q: Q, key: string) => q(`INSERT INTO marketing_kill_switches(owner_id,scope,scope_key,active,reason,engaged_by,engaged_at) VALUES($1,'channel',$2,true,'test',1,$3)
+  ON CONFLICT (owner_id,scope,scope_key) DO UPDATE SET active=true`, [O, key, NOW]);
+const release = (q: Q, key: string) => q(`UPDATE marketing_kill_switches SET active=false WHERE owner_id=$1 AND scope='channel' AND scope_key=$2`, [O, key]);
+
+test("K2 the booking-message auto reply is the 'email' channel: the email kill switch stops it (also all / inbox)", async () => {
+  const { d, q } = await db();
+  await setActivation(q, O, { to: 3, actor: { id: 1, role: "owner", mayApprove: true, mayStop: true }, stepUpVerified: true, confirmationText: PRODUCTION_APPROVAL_TEXT }, false, NOW);
+  assert.equal((await inboxAutoSendGate(q, O, false)).allowed, true);
+  for (const key of ["email", "all", "inbox"]) {
+    await engage(q, key);
+    assert.deepEqual(await inboxAutoSendGate(q, O, false), { allowed: false, reason: "KILL_SWITCH" }, key);
+    await release(q, key);
+  }
+  await engage(q, "whatsapp");
+  assert.equal((await inboxAutoSendGate(q, O, false)).allowed, true, "another channel does not stop it");
+  const src = readFileSync("lib/guest-message-auto.ts", "utf8");
+  assert.match(src, /inboxAutoSendGate\([^\n]*"email"\)/);
+  await d.close();
+});
+
+test("K3 staff sends: a channel switch leaves a person's reply allowed; the master switch 'all' blocks it", async () => {
+  const { d, q } = await db();
+  const f = fake();
+  const a = (await processInbound(q, O, await dm(q, "Do you have wifi?", "K1"), f.deps))!;
+  await engage(q, "instagram");
+  await engage(q, "inbox");
+  const ok = await staffSend(q, O, { leadId: a.leadId, suggestionId: null, text: "Yes, Wi-Fi in every room." }, staff, f.deps);
+  assert.equal(ok.status, "sent", "channel / inbox switches stop automatic replies only");
+  await assert.rejects(sendViaOutbox(q, O, { leadId: a.leadId, suggestionId: null, text: "auto text", mode: "auto", actorId: null }, f.deps), (e: InboxError) => e.code === "KILL_SWITCH", "automatic reply refused right before sending");
+  await engage(q, "all");
+  const sentBefore = f.sent.length;
+  await assert.rejects(staffSend(q, O, { leadId: a.leadId, suggestionId: null, text: "Another reply" }, staff, f.deps), (e: InboxError) => e.code === "KILL_SWITCH_ALL");
+  assert.equal(f.sent.length, sentBefore, "nothing sent");
+  assert.match(readFileSync("lib/marketing/kill-switches.ts", "utf8"), /'all' stops EVERYTHING, staff sends included/);
+  await d.close();
+});
+
+test("K4 booking-message auto reply: a throwing test-environment check or draft never skips the reception notification", () => {
+  const src = readFileSync("lib/guest-message-auto.ts", "utf8");
+  assert.match(src, /await testEnvironment\(ownerId\)\.catch\(\(\) => null\)/);
+  assert.match(src, /await draftGuestReply\(ownerId, bookingId\)\.catch\(\(\) => null\)/);
+  assert.doesNotMatch(src, /inboxAutoSendGate\([^\n]*await testEnvironment\(ownerId\)\)/, "no bare await inside the gate call");
+});

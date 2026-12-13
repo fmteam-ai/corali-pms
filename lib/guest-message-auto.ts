@@ -35,12 +35,15 @@ export async function handleGuestMessage(ownerId: string, bookingId: number, gue
   try {
     const on = (await db().query(`SELECT ai_auto_reply FROM message_automation_settings WHERE owner_id=$1`, [ownerId])).rows[0];
     if (Number(on?.ai_auto_reply ?? 0) !== 1) return;
-    const draft = await draftGuestReply(ownerId, bookingId);
+    const draft = await draftGuestReply(ownerId, bookingId).catch(() => null);
     const b = (await db().query(`SELECT reference,guest_name FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
     if (!b) return;
     // Social Manager S6 (plan: activation in 3 steps also for ai_auto_reply): step 1 = suggestions only, step 2 = pms-test
     // only, step 3 = production with the owner's recorded approval. Otherwise reception answers, as below.
-    const gate = await inboxAutoSendGate((sql, params) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>, ownerId, await testEnvironment(ownerId)).catch(() => ({ allowed: false }));
+    // Any failure of the gate or of the test-environment check = not allowed (reception answers); never an exception
+    // that would skip the reception notification below. The reply reaches the guest by e-mail: channel 'email'.
+    const testEnv = await testEnvironment(ownerId).catch(() => null);
+    const gate = await inboxAutoSendGate((sql, params) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>, ownerId, testEnv, "email").catch(() => ({ allowed: false }));
     if (!mayAutoSend(draft, guestText) || !gate.allowed) {
       await pushNotification(db(), ownerId, { kind: "guest_message", titleEl: `Μήνυμα από ${b.guest_name} (${b.reference}) — χρειάζεται απάντηση από τη ρεσεψιόν`, titleEn: `Message from ${b.guest_name} (${b.reference}) — needs a reply from reception`, link: `/pms/messages?booking=${bookingId}` });
       return;

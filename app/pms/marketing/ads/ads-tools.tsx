@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 
 const field: React.CSSProperties = { display: "grid", gap: 4, fontSize: 14 };
 const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 8, alignItems: "end" };
-const euro = (c: number) => new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100);
+const euro = (c: number | null) => (c === null || c === undefined ? "—" : new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(c / 100));
 
 const ERR: Record<string, [string, string]> = {
   FORBIDDEN: ["Δεν έχετε δικαίωμα για αυτή την ενέργεια.", "You are not allowed to do this."],

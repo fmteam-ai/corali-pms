@@ -7,7 +7,7 @@ import { parseStayRequest } from "../dm-availability.ts";
 import { registerUgcAsset } from "./assets.ts";
 import type { Actor } from "./assets-core.ts";
 import type { LinkSpec, LiveAvailability } from "./booking-links-core.ts";
-import { inboxAutoSendKilled } from "./kill-switches.ts";
+import { inboxAutoSendKilled, staffSendKilled } from "./kill-switches.ts";
 import {
   DEFAULT_ACTIVATION, OPEN_LEAD_STATUSES, autoSendAllowed, classifyDeterministic, composeReply, detectReviewTopics, draftReviewReply, findPii,
   higherPriority, leadTransition, mergeClassification, preSendChecks, priorityFor, quoteStillValid, replayWindowOk, reviewCritical, routeDecision,
@@ -221,6 +221,10 @@ export async function sendViaOutbox(q: Q, ownerId: string, x: { leadId: number; 
   const now = deps.now?.() ?? Date.now();
   const lead = await getLead(q, ownerId, x.leadId);
   if (!lead) throw new InboxError("NOT_FOUND");
+  // Kill switches (lib/marketing/kill-switches.ts): 'all' stops every send, staff included; an automatic reply is also
+  // stopped by 'inbox' or its platform's switch (checked again here, right before sending).
+  const stopped = x.mode === "staff" ? await staffSendKilled(q, ownerId).catch(() => "KILL_SWITCH_ALL") : await inboxAutoSendKilled(q, ownerId, lead.platform).catch(() => "KILL_SWITCH");
+  if (stopped) throw new InboxError(stopped);
   if (!(OPEN_LEAD_STATUSES as readonly string[]).includes(lead.status) && x.mode === "auto") throw new InboxError("LEAD_CLOSED");
   const text = String(x.text ?? "").trim();
   if (!text || text.length > 1000) throw new InboxError("INVALID_TEXT");
@@ -429,9 +433,10 @@ export async function setActivation(q: Q, ownerId: string, x: { to: number; acto
 }
 
 /** For the existing booking-message auto reply (ai_auto_reply): the same activation gate (plan S6, step 3). */
-export async function inboxAutoSendGate(q: Q, ownerId: string, testEnvironment: boolean | null) {
-  // S7: the booking-message auto reply is stopped by the master kill switch ('all') or the 'inbox' channel.
-  const killed = await inboxAutoSendKilled(q, ownerId, "").catch(() => "KILL_SWITCH");
+export async function inboxAutoSendGate(q: Q, ownerId: string, testEnvironment: boolean | null, channel = "email") {
+  // S7: the booking-message auto reply is stopped by the master kill switch ('all'), the 'inbox' channel, or its own
+  // channel — 'email' (it reaches the guest as an e-mail copy + app notification).
+  const killed = await inboxAutoSendKilled(q, ownerId, channel).catch(() => "KILL_SWITCH");
   if (killed) return { allowed: false, reason: killed };
   return autoSendAllowed(await loadActivation(q, ownerId), testEnvironment);
 }

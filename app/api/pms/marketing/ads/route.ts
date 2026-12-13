@@ -10,6 +10,7 @@ import { currentUser, forbidden, requireApiUser } from "@/lib/auth";
 import { can, type Permission } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { AdsError } from "@/lib/marketing/ads-core";
+import { MONEY_PERMISSION, moneyFor } from "@/lib/marketing/money-visibility";
 import { activateAd, adCampaignEvents, adsState, createAdOnMeta, editAdCampaign, endAd, pauseAd, proposeAdCampaign, runAdsCycle, saveAdAccount, setAdsKill, submitAdCampaign } from "@/lib/marketing/ads";
 
 const id = z.number().int().positive();
@@ -66,8 +67,10 @@ export async function GET(request: Request) {
   if (u instanceof Response) return u;
   try {
     const eventsFor = Number(new URL(request.url).searchParams.get("events"));
-    if (Number.isInteger(eventsFor) && eventsFor > 0) return Response.json({ ok: true, events: await adCampaignEvents(u.ownerId, eventsFor) });
-    return Response.json({ ok: true, ...(await adsState(u.ownerId)) });
+    // Review fix K1: spend / budgets / limits only for users with reports.financial (not the read-only role).
+    const mayMoney = can(u.role, MONEY_PERMISSION, u.permissions);
+    if (Number.isInteger(eventsFor) && eventsFor > 0) return Response.json({ ok: true, events: moneyFor(mayMoney, await adCampaignEvents(u.ownerId, eventsFor)) });
+    return Response.json({ ok: true, ...moneyFor(mayMoney, await adsState(u.ownerId)) });
   } catch (e) { return fail(e); }
 }
 

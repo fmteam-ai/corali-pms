@@ -10,6 +10,10 @@
 //    legacy flag. Nothing reads the legacy flag alone.
 //  • `inbox_settings.activation_step` (S6) is NOT a kill switch: it is the activation level (1 suggestions, 2 pms-test,
 //    3 production). Lowering it to 1 stops auto-send too, but a kill switch stops auto-send whatever the step is.
+//  • Staff replies (a person typed and sent them from the inbox): a channel / 'inbox' switch stops only AUTOMATIC
+//    replies — staff may still answer a guest who wrote; the master switch 'all' stops EVERYTHING, staff sends included
+//    (sendViaOutbox refuses with KILL_SWITCH_ALL). The booking-message auto reply (app notification + e-mail copy) is
+//    the 'email' channel: 'all', 'inbox' or 'email' stops it.
 //  • Engaging only ever stops; releasing is the owner's (S5 rule). Nothing restarts by itself: paused ads need a person
 //    to re-activate, cancelled posts need a new approval, auto-send resumes only if the activation step still allows it.
 // Alias-free so tests can import it.
@@ -82,4 +86,9 @@ export async function adsKillState(q: Q, ownerId: string) {
 /** For the inbox's automatic replies (S6) and the booking-message auto reply: stopped by a kill switch? */
 export async function inboxAutoSendKilled(q: Q, ownerId: string, platform: string): Promise<string | null> {
   return inboxKillReason(await listKillSwitches(q, ownerId), platform);
+}
+
+/** Staff (manual) inbox sends: only the master switch 'all' stops them (a channel switch stops automatic replies only). */
+export async function staffSendKilled(q: Q, ownerId: string): Promise<string | null> {
+  return isKilled(await listKillSwitches(q, ownerId), "all") ? "KILL_SWITCH_ALL" : null;
 }
