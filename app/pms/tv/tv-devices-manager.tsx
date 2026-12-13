@@ -85,7 +85,7 @@ export function TvDevicesManager({ canAdmin, isOwner = false, roomCode }: { canA
               {/* v207: the physical test from the device card (central administrator only) — app_update (already run by the pilot)
                   is confirmed at once; volume / settings lock / standby / wake first get a 15′ owner-verified trial and «✓ δούλεψε»
                   needs a real change measured by the TV (scripts/tv2.mjs trialProof). Cleanup has no trial. */}
-              {canAdmin && isOwner && c.state !== "SUPPORTED_VERIFIED" && c.reason.startsWith("δηλώνεται από την TV") && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
+              {canAdmin && isOwner && c.state !== "SUPPORTED_VERIFIED" && (c.reason.startsWith("δηλώνεται από την TV") || c.reason.startsWith("επαληθευμένο μόνο σε άλλο firmware") || c.reason.startsWith("επαληθευμένο με ")) && (c.name === "app_update" || (d.trialCaps ?? []).includes(c.name)) && (() => {
                 const trialUntil = d.trials?.[c.name] ?? 0;
                 const needsTrial = c.name !== "app_update" && !(trialUntil > Date.now());
                 const open = tested?.deviceId === d.deviceId && tested.capability === c.name;

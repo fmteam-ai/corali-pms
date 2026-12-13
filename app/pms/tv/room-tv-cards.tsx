@@ -126,7 +126,9 @@ const TRIAL_DO: Record<string, string> = {
   wake: "με την οθόνη σβηστή από το PMS πατήστε «Άναμμα» → «✓ εκτελέστηκε»",
 };
 /** A test is offered only where the server can start it: not verified, reported by the TV with permission (review 2/12/2026). */
-const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); if (!x || x.state === "SUPPORTED_VERIFIED" || x.state === "UNSUPPORTED") return false; return (x.reason ?? "").startsWith("δηλώνεται από την TV") || (d.trials?.[cap] ?? 0) > Date.now(); };
+/** A trial may (re)start when the TV reports the function but it is not verified HERE: never proven, or proven only on another firmware / app version (after an OTA or app update). */
+const retrialReason = (reason?: string | null) => { const r = reason ?? ""; return r.startsWith("δηλώνεται από την TV") || r.startsWith("επαληθευμένο μόνο σε άλλο firmware") || r.startsWith("επαληθευμένο με "); };
+const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.name === cap); if (!x || x.state === "SUPPORTED_VERIFIED" || x.state === "UNSUPPORTED") return false; return retrialReason(x.reason) || (d.trials?.[cap] ?? 0) > Date.now(); };
 /** v207 (owner 4/12/2026): the supervised check-out clearing test is offered while the clearing is not verified and the TV reports it. */
 const cleanupTrialable = (d: Device) => { const x = d.caps.find((y) => y.name === "privacy_cleanup"); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reported ?? []).length > 0) || (d.cleanupTrial ?? 0) > Date.now() || Boolean(d.cleanupResult); };
 const TRIAL_ERR: Record<string, string> = {
