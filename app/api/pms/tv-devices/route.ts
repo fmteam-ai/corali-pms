@@ -18,7 +18,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("approve"), deviceId: dev, screenId: z.number().int().positive(), replace: z.boolean().optional() }),
   z.object({ action: z.literal("reject"), deviceId: dev }),
   z.object({ action: z.literal("move"), deviceId: dev, screenId: z.number().int().positive() }),
-  z.object({ action: z.literal("revoke"), deviceId: dev }),
+  z.object({ action: z.literal("revoke"), deviceId: dev, force: z.boolean().optional() }),
   z.object({ action: z.literal("ack_firmware"), deviceId: dev }),
   // owner 13/12/2026: «Ξανά έλεγχος» — run the automatic self-check again (same gates: empty room, valid binding, no run going on).
   // review 13/12/2026: owner / admin only; a run that unlocks the TV (settings_lock) needs password + 2FA
@@ -68,7 +68,7 @@ async function handlePOST(request: Request) {
       case "approve": return approve(c, { owner, deviceId: x.deviceId, screenId: x.screenId, replace: x.replace === true, by });
       case "reject": return reject(c, { owner, deviceId: x.deviceId, by });
       case "move": return move(c, { owner, deviceId: x.deviceId, screenId: x.screenId, by });
-      case "revoke": return revoke(c, { owner, deviceId: x.deviceId, by });
+      case "revoke": return revoke(c, { owner, deviceId: x.deviceId, by, force: x.force === true });
       case "ack_firmware": return ackFirmware(c, { owner, deviceId: x.deviceId, by });
       case "selfcheck_rerun": return startSelfCheck(c, { owner, deviceId: x.deviceId, by, manual: true, role: u.role, stepUpVerified }).then(async (t) => {
         if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.selfcheck.started", entity: "tv_device", entityId: x.deviceId, after: { manual: true, stepUp: stepUpVerified, run: (t as { runId?: number }).runId ?? null } }, c);

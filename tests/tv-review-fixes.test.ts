@@ -274,3 +274,29 @@ test("#11 the room card: open settings show before «automatic check running», 
   const failed = { ...d, selfCheck: { ...d.selfCheck!, status: "FAILED", failed: ["settings_lock"] } } as SDevice;
   assert.equal(roomStatus({ s: { ...s, menu_lock_state: "LOCKED" }, d: failed, now, isOwner: false, canAdmin: true, canLock: false }).action, null);
 });
+
+test("residual 1: revoke refuses while a run is active or the TV is unlocked (force allowed); replace refuses too", async () => {
+  const x = await drifted();
+  await tick(x.db, x.tv);
+  for (const c of await steps(x.db, x.r.id)) { await answer(x.db, c); if (c.command === "MENU_UNLOCK") break; }
+  assert.equal((await x.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: x.tv.deviceId, by: "1" }))).error, "SELFCHECK_RUNNING");
+  const y = await enrolled("140");
+  await y.db.tx((c) => tv2.emergencyUnlock(c, { owner: o, roomId: y.r.id, reason: "help guest", by: "1", role: "owner", ownerVerified: true }));
+  assert.equal((await y.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: y.tv.deviceId, by: "1" }))).error, "TV_UNLOCKED");
+  assert.match(readFileSync("scripts/tv2.mjs", "utf8"), /if \(screen\.install_id && String\(screen\.install_id\)\.startsWith\(TV2_PREFIX\)\) \{\s*const oldId[\s\S]{0,400}TV_UNLOCKED/);
+  assert.equal((await y.db.tx((c) => tv2.revoke(c, { owner: o, deviceId: y.tv.deviceId, by: "1", force: true }))).ok, true, "force (stolen TV) still works");
+});
+
+test("residual 2: a run aborted before anything was unlocked cancels its own re-lock (no 15′ «TV_UNLOCKED» block)", async () => {
+  const x = await drifted();
+  await tick(x.db, x.tv);
+  const first = (await steps(x.db, x.r.id))[0];
+  assert.notEqual(first.command, "MENU_UNLOCK");
+  await x.db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G-R2','G','2026-12-01','2026-12-05','checked_in',$2,1,0,$3,$3)`, [o, x.r.id, Date.now()]);
+  const res = (await tick(x.db, x.tv)).finished!;
+  assert.equal(res.status, "ABORTED");
+  assert.equal(res.unlocked, false);
+  const relocks = (await cmds(x.db, x.r.id)).filter((c) => c.source === "relock" && c.status === "PENDING");
+  assert.equal(relocks.length, 0, "its own relock is cancelled");
+  assert.ok((await cmds(x.db, x.r.id)).some((c) => c.command === "MENU_LOCK" && c.status === "PENDING"), "the abort lock is still sent");
+});

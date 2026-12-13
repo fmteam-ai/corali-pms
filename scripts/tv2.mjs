@@ -219,6 +219,12 @@ export async function approve(c, { owner, deviceId, screenId, replace = false, b
   if (d.correlation !== "VISUAL_MATCH" || !d.correlated_at || now - Number(d.correlated_at) > CORRELATION_VALID_MS) return fail("CORRELATION_REQUIRED");
   if (d.attestation === "INVALID") return fail("ATTESTATION_INVALID");
   if (screen.install_id && !replace) return fail("ROOM_HAS_TV");
+  // review 13/12/2026: the TV being replaced must not be left unlocked without the PMS (same rule as move / revoke)
+  if (screen.install_id && String(screen.install_id).startsWith(TV2_PREFIX)) {
+    const oldId = String(screen.install_id).slice(TV2_PREFIX.length);
+    if (await runningSelfCheck(c, owner, oldId)) return fail("SELFCHECK_RUNNING");
+    if (await unlockWindow(c, owner, screen.room_id, screen)) return fail("TV_UNLOCKED");
+  }
   if (screen.install_id) await retireCurrent(c, owner, screen, deviceId, by, now);
   const binding = await bindDevice(c, owner, screen, deviceId, by, now);
   await event(c, owner, deviceId, "device.approved", { screenId: Number(screen.id), room: String(screen.room_code), binding, replaced: Boolean(screen.install_id) }, String(by), now);
@@ -254,9 +260,16 @@ export async function move(c, { owner, deviceId, screenId, by, now = Date.now() 
   return ok({ binding, room: String(target.room_code) });
 }
 /** Staff revoke a device: status REVOKED, its room unbound, every session gone at once, pending commands cancelled. */
-export async function revoke(c, { owner, deviceId, by, now = Date.now() }) {
+export async function revoke(c, { owner, deviceId, by, force = false, now = Date.now() }) {
   const d0 = await deviceRow(c, owner, deviceId);
   if (!d0 || !["ACTIVE", "PENDING"].includes(d0.status)) return fail("NOT_ACTIVE");
+  // review 13/12/2026: an unbound TV can no longer receive its lock — refuse while it is (or may be) unlocked,
+  // unless staff force it (e.g. a stolen / compromised TV); the TV's own timer still relocks it
+  if (!force && d0.status === "ACTIVE" && d0.tv_screen_id) {
+    if (await runningSelfCheck(c, owner, deviceId)) return fail("SELFCHECK_RUNNING");
+    const s0 = await screenRow(c, owner, d0.tv_screen_id);
+    if (s0 && await unlockWindow(c, owner, s0.room_id, s0)) return fail("TV_UNLOCKED");
+  }
   if (d0.tv_screen_id) await screenRow(c, owner, d0.tv_screen_id, true);
   const d = await deviceRow(c, owner, deviceId, true);
   if (!d || !["ACTIVE", "PENDING"].includes(d.status)) return fail("NOT_ACTIVE");
@@ -1164,7 +1177,9 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
   const unlocked = stepRows.some((x) => x.command === "MENU_UNLOCK" && String(x.row?.status) === "EXECUTED");
   const result = { run: run.id, status, passed, failed, reason, lockId, unlocked, lockedAtEnd: !reason && Boolean(lastLock && String(lastLock.row?.status) === "EXECUTED") };
   // locked as planned: its own waiting re-lock is not needed any more (it would block the next run for 15′)
-  if (result.lockedAtEnd && run.relock) await c.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [owner, Number(run.relock), now]);
+  // review 13/12/2026: also when the run stopped before anything was unlocked (its relock would block «Ξανά έλεγχος» / move for 15′)
+  const unlockInFlight = stepRows.some((x) => x.command === "MENU_UNLOCK" && ["EXECUTED", "DELIVERED"].includes(String(x.row?.status)));
+  if ((result.lockedAtEnd || (reason && !unlockInFlight)) && run.relock) await c.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [owner, Number(run.relock), now]);
   await event(c, owner, deviceId, "selfcheck.result", result, SELFCHECK_ACTOR, now);
   // the TV was unlocked by the run and its last lock was not confirmed → the owner is told at once
   if (unlocked && result.lockedAtEnd !== true) {

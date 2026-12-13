@@ -14,7 +14,7 @@ export declare function confirmMatch(c: Q, x: { owner: string; deviceId: string;
 export declare function approve(c: Q, x: { owner: string; deviceId: string; screenId: number; replace?: boolean; by: string; now?: number }): Promise<R>;
 export declare function reject(c: Q, x: { owner: string; deviceId: string; by: string; now?: number }): Promise<R>;
 export declare function move(c: Q, x: { owner: string; deviceId: string; screenId: number; by: string; now?: number }): Promise<R>;
-export declare function revoke(c: Q, x: { owner: string; deviceId: string; by: string; now?: number }): Promise<R>;
+export declare function revoke(c: Q, x: { owner: string; deviceId: string; by: string; force?: boolean; now?: number }): Promise<R>;
 export declare function createSession(c: Q, x: Record<string, unknown>): Promise<R>;
 export declare function sessionAccess(c: Q, x: { owner: string; session: unknown; now?: number }): Promise<{ deviceId: string; screenId: number; roomId: number; roomCode: string; binding: number } | null>;
 export declare function report(c: Q, x: Record<string, unknown>): Promise<R>;
