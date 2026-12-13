@@ -27,6 +27,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("powerDevice"), roomId: z.number().int().positive(), deviceId: z.string().trim().max(64).refine((v) => v === "" || validDeviceId(v)), channel: z.number().int().min(0).max(3).default(0) }),
   z.object({ action: z.literal("power"), roomId: z.number().int().positive(), on: z.boolean() }),
   z.object({ action: z.literal("screenCommand"), roomId: z.number().int().positive(), command: z.enum(["SCREEN_ON", "SCREEN_OFF", "SHOW_WELCOME"]) }),
+  // owner 13/12/2026 (simple list, bulk): «Σβήσιμο οθόνης σε όλα τα άδεια δωμάτια» — never a room with a guest checked in
+  z.object({ action: z.literal("screenOffEmpty"), roomIds: z.array(z.number().int().positive()).min(1).max(200), confirm: z.literal(true) }),
   z.object({ action: z.literal("appUpdate"), roomId: z.number().int().positive() }),
   z.object({ action: z.literal("appUpdatePilot"), roomId: z.number().int().positive() }),
   z.object({ action: z.literal("powerMethod"), roomId: z.number().int().positive(), method: z.string().refine(validPowerMethod) }),
@@ -91,6 +93,21 @@ async function handlePOST(request: Request) {
       // Queued only: the PMS shows PENDING → DELIVERED → EXECUTED / FAILED / TIMEOUT as the room's app reports back.
       const cmd = await queueCommand(u.ownerId, x.roomId, x.command, "manual", u.id);
       return Response.json({ ok: Boolean(cmd), command: cmd, error: cmd ? undefined : "NOT_FOUND" }, { status: cmd ? 200 : 404 });
+    }
+    if (x.action === "screenOffEmpty") {
+      // Per room the same rule as «screenCommand» (only rooms run by the app) and never an occupied room: the guest's
+      // TV is not switched off from a bulk action. The TV's own delivery gate still applies when it collects it.
+      const rows = new Map((await db().query(`SELECT room_id,power_method FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => [Number(r.room_id), String(r.power_method)]));
+      const occupied = new Set((await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND status='checked_in' AND room_id = ANY($2::bigint[])`, [u.ownerId, x.roomIds])).rows.map((r) => Number(r.room_id)));
+      const results: Record<number, { queued: boolean; id?: number; error?: string }> = {};
+      for (const roomId of x.roomIds) {
+        if (!rows.has(roomId)) { results[roomId] = { queued: false, error: "NOT_FOUND" }; continue; }
+        if (occupied.has(roomId)) { results[roomId] = { queued: false, error: "ROOM_OCCUPIED" }; continue; }
+        if (rows.get(roomId) !== "android_agent") { results[roomId] = { queued: false, error: "NOT_ANDROID_AGENT" }; continue; }
+        const cmd = await queueCommand(u.ownerId, roomId, "SCREEN_OFF", "manual", u.id);
+        results[roomId] = cmd ? { queued: true, id: cmd.id } : { queued: false, error: "NOT_FOUND" };
+      }
+      return Response.json({ ok: true, results, commands: await latestCommands(u.ownerId) });
     }
     if (x.action === "appUpdate") {
       // v172: only an app that can update itself (≥ 1.20) and is older than the build in public/downloads.

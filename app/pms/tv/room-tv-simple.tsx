@@ -6,9 +6,12 @@
 // in the collapsed technician section below. Same server routes and gates as before — nothing is decided here.
 // Owner 13/12/2026 («δεν βλέπω ρύθμιση για ελάχιστη και μέγιστη ένταση»): an «Ένταση» button per room (sound-policy
 // permission) with three plain settings — start volume at arrival, minimum, maximum — and «Εφαρμογή σε όλα τα δωμάτια».
+// Owner 13/12/2026 («αν προστεθούν 20 δωμάτια πώς θα είναι;»): a compact list for 20–60 rooms — a summary line, the
+// filter «Όλα» / «Χρειάζονται προσοχή», a room search, one short row per room (two quick buttons) that opens the full
+// controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, controlReason, feedback, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomStatus, SCREEN_CAPS, volumeDraft, volumeLine, type ControlKey, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, sortRows, summaryLine, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
@@ -31,6 +34,12 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   const [policies, setPolicies] = useState<Record<number, VolumeSettings>>({});
   const [preset, setPreset] = useState<Partial<VolumeSettings> | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const [filter, setFilter] = useState<RowFilter | null>(null);   // null: «Χρειάζονται προσοχή» if any, else «Όλα»
+  const [query, setQuery] = useState("");
+  const [bulkVol, setBulkVol] = useState(15);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkNote, setBulkNote] = useState<{ tone: string; text: string } | null>(null);
   const [now, setNow] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
@@ -83,14 +92,66 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
 
   const visible = screens.filter((s) => s.active === 1 && (s.app_version !== null || devices.some((d) => d.room === s.room_code)));
   const allRooms = screens.filter((s) => s.active === 1).map((s) => s.room_id);
+  const info = new Map(visible.map((s) => {
+    const d = devices.find((x) => x.room === s.room_code) ?? null;
+    const online = isOnline(s, now);
+    const st = roomStatus({ s, d, now, isOwner, canAdmin, canLock, relockAt: relocks[s.room_id] ?? null });
+    return [s.room_id, { s, d, online, st, row: roomRow(s, st, online) }];
+  }));
+  const rows = sortRows([...info.values()].map((x) => x.row));
+  const shownFilter = filter ?? defaultFilter(rows);
+  const shown = filterRows(rows, shownFilter, query, expanded);
+  const codeOf = (id: number) => screens.find((x) => x.room_id === id)?.room_code ?? String(id);
+  /** «Για όλα τα δωμάτια»: one confirm, the existing multi-room routes and their gates; a plain line with the result. */
+  async function bulk(kind: "lock" | "volume" | "off") {
+    const ids = visible.map((x) => x.room_id);
+    const ask = kind === "lock" ? `Κλείδωμα ρυθμίσεων σε όλες τις τηλεοράσεις (${ids.length});`
+      : kind === "volume" ? `Ένταση ${bulkVol}% σε όλες τις τηλεοράσεις (${ids.length});\n\nΣε κάθε δωμάτιο μένει μέσα στα όριά του (ελάχιστη / μέγιστη).`
+      : `Σβήσιμο οθόνης σε όλα τα άδεια δωμάτια;\n\nΤα δωμάτια με επισκέπτη δεν αλλάζουν.`;
+    if (!ids.length || !window.confirm(ask)) return;
+    setBulkBusy(true); setBulkNote(null);
+    const r = kind === "lock" ? await post("/api/pms/tv/sound", { action: "menu_lock", roomIds: ids, lock: true, confirm: true })
+      : kind === "volume" ? await post("/api/pms/tv/sound", { action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol })
+      : await post("/api/pms/tv", { action: "screenOffEmpty", roomIds: ids, confirm: true });
+    setBulkBusy(false);
+    setBulkNote(r.ok ? bulkResult(r.results, codeOf) : { tone: "bad", text: `✗ ${actionError(String(r.error ?? ""))}` });
+    void load();
+  }
   if (!loaded) return <p className="muted">Φόρτωση…</p>;
   return (
     <section className="tvsRooms" aria-label="Τηλεοράσεις δωματίων">
       {visible.length === 0 && <p className="muted">Δεν υπάρχει ακόμη τηλεόραση με την εφαρμογή Corali TV. Η εγκατάσταση γίνεται από τον τεχνικό (κάτω, «Για τεχνικό»).</p>}
-      {visible.map((s) => {
-        const d = devices.find((x) => x.room === s.room_code) ?? null;
-        const online = isOnline(s, now);
-        const st = roomStatus({ s, d, now, isOwner, canAdmin, canLock, relockAt: relocks[s.room_id] ?? null });
+      {visible.length > 0 && (
+        <div className="tvsTop">
+          <p className="tvsSummary" role="status">{summaryLine(rows)}</p>
+          <div className="tvsTopTools">
+            <div className="tvsFilter" role="group" aria-label="Ποια δωμάτια">
+              <button type="button" className={`tvsBtn small${shownFilter === "all" ? " primary" : ""}`} aria-pressed={shownFilter === "all"} onClick={() => setFilter("all")}>Όλα</button>
+              <button type="button" className={`tvsBtn small${shownFilter === "attention" ? " primary" : ""}`} aria-pressed={shownFilter === "attention"} onClick={() => setFilter("attention")}>Χρειάζονται προσοχή</button>
+            </div>
+            <input type="search" className="tvsSearch" inputMode="search" placeholder="Αναζήτηση δωματίου" aria-label="Αναζήτηση δωματίου" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </div>
+          {visible.length > 1 && (canLock || canSound || canScreen) && (
+            <div className="tvsBulk" role="group" aria-label="Για όλα τα δωμάτια">
+              <span className="tvsLabel">Για όλα τα δωμάτια</span>
+              {canLock && <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("lock")}>🔒 Κλείδωμα όλων</button>}
+              {canSound && (
+                <span className="tvsBulkVol">
+                  <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("volume")}>🔊 Ένταση όλων σε {bulkVol}%</button>
+                  <input type="number" min={0} max={100} step={1} aria-label="Ένταση για όλα σε %" value={bulkVol} disabled={bulkBusy} onChange={(e) => setBulkVol(Math.min(100, Math.max(0, Math.round(Number(e.target.value) || 0))))} />
+                </span>
+              )}
+              {canScreen && <button type="button" className="tvsBtn small" disabled={bulkBusy} onClick={() => void bulk("off")}>🌙 Σβήσιμο οθόνης όλων τα άδεια δωμάτια</button>}
+            </div>
+          )}
+          {bulkNote && <p className={`tvsFeedback ${bulkNote.tone}`} role="status">{bulkNote.text}</p>}
+        </div>
+      )}
+      <div className="tvsList">
+      {visible.length > 0 && shown.length === 0 && <p className="tvsMuted">{query.trim() ? "Δεν βρέθηκε δωμάτιο με αυτόν τον αριθμό." : "Κανένα δωμάτιο δεν χρειάζεται προσοχή. ✓"}</p>}
+      {shown.map((row) => {
+        const { s, d, online, st } = info.get(row.room_id)!;
+        const isOpen = expanded === s.room_id;
         const isBusy = busy === s.room_id;
         const p = pending[s.room_id];
         const mine = p ? (history[s.room_id] ?? []).find((h) => (h.id ?? 0) > p.after && p.cmds.includes(h.command)) : null;
@@ -125,8 +186,31 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
             case "ack_firmware": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε."); break;
           }
         };
+        const lang = roomLanguage(history[s.room_id]);
+        const quick = (key: ControlKey, icon: string, label: string, permitted: boolean, onClick: () => void, off = false) => {
+          const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted });
+          return <button type="button" className="tvsBtn tvsIcon" aria-label={label} title={why ? `${label}: ${why}` : label} disabled={isBusy || why !== null} onClick={onClick}>{icon}</button>;
+        };
         return (
-          <article key={s.room_id} className={`tvsCard ${st.tone}`}>
+          <div key={s.room_id} className={`tvsItem ${row.tone}${isOpen ? " open" : ""}`}>
+            <div className="tvsRowLine">
+              <button type="button" className="tvsRowMain" aria-expanded={isOpen} onClick={() => setExpanded(isOpen ? null : s.room_id)}>
+                <span className={`tvsDot ${row.tone}`} aria-hidden="true" />
+                <span className="tvsRowRoom">{s.room_code}</span>
+                <span className={`tvsRowStatus ${row.tone}`}>{row.short}</span>
+                {online && <span className="tvsRowFacts">{s.screen_interactive === 1 ? "αναμμένη" : "σβηστή"}{s.volume_percent !== null ? ` · ${s.volume_muted ? "σίγαση" : `${s.volume_percent}%`}` : ""}{s.menu_lock_state === "LOCKED" ? " · 🔒" : s.menu_lock_state === "UNLOCKED" ? " · 🔓" : ""}{lang ? ` · ${lang === "el" ? "ΕΛ" : "EN"}` : ""}</span>}
+              </button>
+              <div className="tvsQuick">
+                {s.screen_interactive === 1
+                  ? quick("off", "🌙", "Σβήσιμο οθόνης", canScreen, () => void command(s.room_id, ["SCREEN_OFF"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))
+                  : quick("on", "🔆", "Άναμμα οθόνης", canScreen, () => void command(s.room_id, ["SCREEN_ON"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_ON" }))}
+                {quick("lock", "🔒", "Κλείδωμα ρυθμίσεων", canLock, () => void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "menu_lock", roomIds: [s.room_id], lock: true, confirm: true }), s.menu_lock_state === "LOCKED")}
+              </div>
+            </div>
+            {fb && <p className={`tvsFeedback ${fb.tone}`} role="status">{fb.text}</p>}
+            {n?.text && <p className={`tvsFeedback ${n.tone}`} role="status">{n.text}</p>}
+            {isOpen && (
+          <article className={`tvsCard ${st.tone}`}>
             <header className="tvsHead">
               <span className="tvsRoom">{s.room_code}</span>
               <span className={`tvsStatus ${st.tone}`}>{st.text}</span>
@@ -191,9 +275,6 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {ctl("en", "🇬🇧 English", canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "en" }))}
               </div>}
             </div>
-            {fb && <p className={`tvsFeedback ${fb.tone}`} role="status">{fb.text}</p>}
-            {n?.text && <p className={`tvsFeedback ${n.tone}`} role="status">{n.text}</p>}
-
             {pl && <div className={`tvsPrivacy ${pl.tone}`}><span>{pl.text}</span>
               {pl.review && lastJob && <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-privacy", { action: "review", jobId: lastJob.id }, "✓ Καταγράφηκε ο έλεγχος.")}>Ελέγχθηκε</button>}</div>}
 
@@ -208,8 +289,11 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 }} />
               : <button type="button" className="tvsLink tvsEmergencyLink" onClick={() => setOpen("emergency")}>Έκτακτη ανάγκη</button>)}
           </article>
+            )}
+          </div>
         );
       })}
+      </div>
     </section>
   );
 }

@@ -91,3 +91,80 @@ test("13/12: a control the automatic check cannot cover says why (missing permis
   assert.match(controlReason({ key: "en" as never, s, d: d("FAIL / ανάκληση σε αυτό το firmware"), now: Date.now(), permitted: true }) ?? "", /απέτυχε/);
   assert.match(readFileSync("app/api/pms/tv-profiles/route.ts", "utf8"), /results: extra\.results/);
 });
+
+// ───────────── owner 13/12/2026 («αν προστεθούν 20 δωμάτια πώς θα είναι;»): the compact list ─────────────
+test("list with 25 rooms: summary line, attention first then room number, filter «Χρειάζονται προσοχή» by default, search", async () => {
+  const { roomRow, sortRows, filterRows, defaultFilter, summaryLine, shortStatus } = await import("../app/pms/tv/room-status.ts");
+  // 25 rooms 101 … 125: 1001-style numbers sort as numbers; 107 offline, 112 unlocked, 120 to confirm, 115 checking
+  const codes = Array.from({ length: 25 }, (_, i) => String(101 + i));
+  const rows = codes.map((code, i) => {
+    const s = screen({ room_id: i + 1, room_code: code,
+      screen_seen_at: code === "107" ? now - 10 * 60_000 : now - 5_000,
+      menu_lock_state: code === "112" ? "UNLOCKED" : "LOCKED" });
+    const sc = code === "120" ? { runId: 1, status: "PASSED" as const, caps: [], passed: ["language"], failed: [], reason: null, confirmed: false, stale: false, finishedAt: now }
+      : code === "115" ? { runId: 2, status: "RUNNING" as const, caps: [], passed: [], failed: [], reason: null, confirmed: false, stale: false, finishedAt: null } : null;
+    const d = device({ room: code, selfCheck: sc, caps: code === "120" ? ["volume_control", "settings_lock", "language"].map(drift) : device().caps });
+    const online = code !== "107";
+    return roomRow(s, roomStatus({ ...base, s, d }), online);
+  });
+  // shuffled input → the same sorted output
+  const sorted = sortRows([...rows].reverse());
+  assert.deepEqual(sorted.slice(0, 3).map((r) => r.room_code), ["107", "112", "120"], "attention first, by room number");
+  assert.deepEqual(sorted.slice(3).map((r) => r.room_code), codes.filter((c) => !["107", "112", "120"].includes(c)), "then every other room by number");
+  assert.deepEqual(sorted.slice(0, 3).map((r) => r.short), ["εκτός σύνδεσης", "ξεκλείδωτη", "χρειάζεται επιβεβαίωση"]);
+  assert.equal(rows.find((r) => r.room_code === "115")!.short, "αυτόματος έλεγχος…");
+  assert.equal(rows.find((r) => r.room_code === "101")!.short, "εντάξει");
+  assert.equal(summaryLine(rows), "25 τηλεοράσεις · 21 εντάξει · 2 χρειάζονται προσοχή · 1 σε έλεγχο · 1 εκτός σύνδεσης");
+  assert.equal(summaryLine(rows.filter((r) => r.room_code !== "107" && r.room_code !== "112")), "23 τηλεοράσεις · 21 εντάξει · 1 χρειάζεται προσοχή · 1 σε έλεγχο");
+  // default filter: «Χρειάζονται προσοχή» when any room needs it, «Όλα» otherwise
+  assert.equal(defaultFilter(rows), "attention");
+  assert.equal(defaultFilter(rows.filter((r) => !r.attention)), "all");
+  assert.deepEqual(filterRows(sorted, "attention", "").map((r) => r.room_code), ["107", "112", "120"]);
+  assert.equal(filterRows(sorted, "all", "").length, 25);
+  assert.deepEqual(filterRows(sorted, "all", " 12").map((r) => r.room_code), ["112", "120", "121", "122", "123", "124", "125"]);
+  assert.deepEqual(filterRows(sorted, "attention", "", 5).map((r) => r.room_code), ["107", "112", "120", "105"], "the open row (105) stays visible under the filter");
+  assert.equal(sortRows([roomRow({ room_id: 1, room_code: "1001" }, { tone: "ok", text: "", action: null }, true), roomRow({ room_id: 2, room_code: "201" }, { tone: "ok", text: "", action: null }, true)])[0].room_code, "201", "numbers, not text");
+  for (const r of rows) assert.doesNotMatch(r.short, JARGON);
+  assert.equal(shortStatus({ tone: "bad", text: "⚠ Χρειάζεται: η προστασία των ρυθμίσεων δεν επιβεβαιώνεται — πατήστε Κλείδωμα", action: null }, true), "χρειάζεται κλείδωμα");
+});
+
+test("list: the language as last confirmed; a bulk result in one plain line", async () => {
+  const { roomLanguage, bulkResult } = await import("../app/pms/tv/room-status.ts");
+  const h = (id: number, value: number, status = "EXECUTED") => ({ id, room_id: 1, command: "SET_LANGUAGE", status, error: "", created_at: id, source: "manual", value });
+  assert.equal(roomLanguage([h(1, 1), h(2, 2)]), "en");
+  assert.equal(roomLanguage([h(1, 1), h(2, 2, "FAILED")]), "el");
+  assert.equal(roomLanguage([]), null);
+  const r = bulkResult({ 1: { queued: true }, 2: { queued: true }, 3: { queued: false, error: "ROOM_OCCUPIED" }, 4: { queued: false, error: "NOT_ANDROID_AGENT" } }, (id) => String(100 + id));
+  assert.equal(r.text, "✓ Στάλθηκε σε 2 δωμάτια. Δεν στάλθηκε: 103 (υπάρχει επισκέπτης στο δωμάτιο), 104 (αυτή η τηλεόραση δεν σβήνει από εδώ).");
+  assert.equal(bulkResult({ 1: { queued: false, error: "AT_MAX" } }, String).tone, "bad");
+});
+
+test("list page: summary, filter, search, one row per room with two quick buttons, one open row, bulk actions with a confirm", () => {
+  const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
+  for (const t of ["Όλα", "Χρειάζονται προσοχή", "Αναζήτηση δωματίου", "🔒 Κλείδωμα όλων", "Ένταση όλων σε", "🌙 Σβήσιμο οθόνης όλων τα άδεια δωμάτια", "Για όλα τα δωμάτια"]) assert.ok(src.includes(t), t);
+  assert.match(src, /summaryLine\(rows\)/);
+  assert.match(src, /const shownFilter = filter \?\? defaultFilter\(rows\)/);
+  assert.match(src, /filterRows\(rows, shownFilter, query, expanded\)/);
+  // one open row at a time (a single id), the full controls only under it
+  assert.match(src, /useState<number \| null>\(null\)/);
+  assert.match(src, /aria-expanded=\{isOpen\} onClick=\{\(\) => setExpanded\(isOpen \? null : s\.room_id\)\}/);
+  assert.match(src, /\{isOpen && \(\s*<article className=\{`tvsCard/);
+  // two quick buttons: screen on / off and lock
+  assert.match(src, /quick\("off", "🌙", "Σβήσιμο οθόνης"/); assert.match(src, /quick\("on", "🔆", "Άναμμα οθόνης"/); assert.match(src, /quick\("lock", "🔒", "Κλείδωμα ρυθμίσεων", canLock/);
+  // bulk: a confirm first, then the existing multi-room routes (same gates: menu_lock owner / admin, sound reception, screen integrations)
+  assert.match(src, /if \(!ids\.length \|\| !window\.confirm\(ask\)\) return;/);
+  assert.match(src, /action: "menu_lock", roomIds: ids, lock: true, confirm: true/);
+  assert.match(src, /action: "command", roomIds: ids, command: "SET_VOLUME", value: bulkVol/);
+  assert.match(src, /action: "screenOffEmpty", roomIds: ids, confirm: true/);
+  assert.match(src, /\{canLock && <button[^\n]*Κλείδωμα όλων/); assert.match(src, /\{canSound && \(/); assert.match(src, /\{canScreen && <button[^\n]*Σβήσιμο οθόνης όλων/);
+  // the server never switches off an occupied room in the bulk action, and only rooms run by the app
+  const tv = readFileSync("app/api/pms/tv/route.ts", "utf8");
+  assert.match(tv, /if \(occupied\.has\(roomId\)\) \{ results\[roomId\] = \{ queued: false, error: "ROOM_OCCUPIED" \}; continue; \}/);
+  assert.match(tv, /status='checked_in' AND room_id = ANY/);
+  assert.match(tv, /if \(rows\.get\(roomId\) !== "android_agent"\)/);
+  assert.match(tv, /action: z\.literal\("screenOffEmpty"\), roomIds: z\.array\(z\.number\(\)\.int\(\)\.positive\(\)\)\.min\(1\)\.max\(200\), confirm: z\.literal\(true\)/);
+  // phone: one column, no horizontal scroll (min(100%, …) columns, wrapping rows)
+  const css = readFileSync("app/styles.css", "utf8");
+  assert.match(css, /\.tvsList\{display:grid;gap:8px;grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,460px\),1fr\)\)/);
+  assert.match(css, /\.tvsRowMain\{flex:1;min-width:0;display:flex;flex-wrap:wrap/);
+});

@@ -1040,7 +1040,31 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .privacyDetails { margin-top: 6px; padding: 6px 8px; border-left: 3px solid var(--line, #d9d4c7); background: rgba(0, 0, 0, 0.02); border-radius: 4px; overflow-wrap: anywhere; }
 .privacyDetails > div + div { margin-top: 2px; }
 /* owner 13/12/2026: simple Corali TV room cards (main area) + the one technician section */
-.tvsRooms{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));margin:12px 0 20px}
+.tvsRooms{display:grid;gap:12px;margin:12px 0 20px;min-width:0}
+/* owner 13/12/2026 («αν προστεθούν 20 δωμάτια;»): summary, filter, search, bulk actions, one compact row per room */
+.tvsTop{display:grid;gap:10px;min-width:0}
+.tvsSummary{margin:0;font-size:17px;font-weight:700;color:#173e47}
+.tvsTopTools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tvsFilter{display:flex;gap:6px;flex-wrap:wrap}
+.tvsSearch{flex:1 1 180px;min-width:0;max-width:280px;min-height:40px;font-size:16px;padding:0 10px;border-radius:10px;border:1px solid #b9c8cd;box-sizing:border-box}
+.tvsBulk{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-top:1px dashed #d6e0e3;border-bottom:1px dashed #d6e0e3}
+.tvsBulkVol{display:inline-flex;gap:6px;align-items:center}
+.tvsBulkVol input{width:64px;min-height:40px;font-size:16px;padding:0 6px;border-radius:10px;border:1px solid #b9c8cd;box-sizing:border-box}
+.tvsList{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,460px),1fr));align-items:start;min-width:0}
+.tvsItem{border:1px solid #d6e0e3;border-left:5px solid #2f8f83;border-radius:12px;background:#fff;padding:6px 8px;display:grid;gap:6px;min-width:0}
+.tvsItem.warn{border-left-color:#d08a12}.tvsItem.bad{border-left-color:#c2412d}.tvsItem.wait{border-left-color:#3b74c4}
+.tvsItem.open{grid-column:1/-1}
+.tvsRowLine{display:flex;align-items:center;gap:6px;min-width:0}
+.tvsRowMain{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;background:none;border:0;padding:6px 4px;text-align:left;cursor:pointer;color:inherit;font:inherit;min-height:44px}
+.tvsDot{width:12px;height:12px;border-radius:50%;background:#2f8f83;flex:none}
+.tvsDot.warn{background:#d08a12}.tvsDot.bad{background:#c2412d}.tvsDot.wait{background:#3b74c4}
+.tvsRowRoom{font-size:19px;font-weight:800;color:#173e47;min-width:44px}
+.tvsRowStatus{font-weight:700;font-size:15px}
+.tvsRowStatus.ok{color:#0f6e45}.tvsRowStatus.warn{color:#9a5b00}.tvsRowStatus.bad{color:#a52a18}.tvsRowStatus.wait{color:#2d5f9e}
+.tvsRowFacts{font-size:13px;color:#5b6b70;flex-basis:100%;padding-left:22px}
+.tvsQuick{display:flex;gap:6px;flex:none}
+.tvsIcon{min-width:44px;min-height:44px;padding:0;font-size:18px}
+.tvsItem .tvsCard{border-left-width:1px}
 .tvsCard{border:1px solid #d6e0e3;border-left:6px solid #2f8f83;border-radius:14px;background:#fff;padding:14px;display:grid;gap:10px;min-width:0}
 .tvsCard.warn{border-left-color:#d08a12}.tvsCard.bad{border-left-color:#c2412d}.tvsCard.wait{border-left-color:#3b74c4}
 .tvsHead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
@@ -1091,7 +1115,8 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .tvsVolCheck input{width:22px;height:22px}
 @media (max-width:520px){.tvsCtl{max-width:none;flex:1 1 44%}.tvsCtl .tvsBtn{width:100%}.tvsRoom{font-size:24px}}
 @media (prefers-color-scheme:dark){
-  .tvsCard{background:#172429;border-color:#2c3d43}.tvsRoom{color:#e6f0f2}.tvsBtn{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}
+  .tvsCard,.tvsItem{background:#172429;border-color:#2c3d43}.tvsRoom,.tvsRowRoom,.tvsSummary{color:#e6f0f2}.tvsRowFacts{color:#9fb2b8}
+  .tvsSearch,.tvsBulkVol input{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}.tvsBtn{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}
   .tvsBtn:hover:not(:disabled){background:#243840}.tvsPanel,.tvsWizard{background:#1a2a2f;border-color:#34484f}.tvsEmergency{background:#2a1c1a}
   .tvsFeedback{background:#21333a}.tvsNotice,.tvFallback{background:#33290f;color:#f1d48f}.tvsHint,.tvsMuted,.tvsLabel,.tvsVolLine,.tvTech>summary small{color:#9fb2b8}
   .tvsStatus.ok,.tvsFeedback.ok,.tvsPrivacy.ok{color:#6fd39f}.tvsStatus.warn,.tvsPrivacy.warn,.tvsWhy{color:#f0b65a}.tvsStatus.bad,.tvsBad{color:#ff8a76}

@@ -110,6 +110,7 @@ const SHORT: Record<string, string> = {
   TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε 15 λεπτά", NETWORK: "δεν στάλθηκε (δίκτυο)", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής",
   SELFCHECK_ABORTED: "σταμάτησε ο αυτόματος έλεγχος",
   AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση",
+  NOT_ANDROID_AGENT: "αυτή η τηλεόραση δεν σβήνει από εδώ", NOT_FOUND: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο",
 };
 export const plainError = (code: string, status = "FAILED") => SHORT[code] ?? (status === "TIMEOUT" ? SHORT.NOT_DELIVERED : status === "UNVERIFIED" ? SHORT.NO_REPORT : status === "CANCELLED" ? "ακυρώθηκε" : "η τηλεόραση δεν το έκανε — αν επαναληφθεί, τεχνικός");
 export function feedback(c: SCommand | null | undefined): { tone: "ok" | "wait" | "bad"; text: string } | null {
@@ -178,4 +179,64 @@ export function volumeDraft(p: VolumeSettings | null | undefined, preset: Partia
   const lo = has ? p!.minVolume ?? 0 : fit(preset?.minVolume ?? hint?.min ?? 0);
   const enforce = has ? p!.enforceMax : preset?.enforceMax ?? true;
   return { ...orderVolumes({ defaultVolume: d, minVolume: Math.min(lo, d), maxVolume: Math.max(hi, d) }, "defaultVolume"), enforceMax: enforce };
+}
+
+// ───────────── owner 13/12/2026 («αν προστεθούν 20 δωμάτια πώς θα είναι;»): the compact list ─────────────
+/** One row of the list: the room's ONE status (roomStatus) shortened to a few words, and whether it needs attention. */
+export type RoomRow = { room_id: number; room_code: string; tone: Status["tone"]; short: string; attention: boolean; offline: boolean };
+
+/** The status sentence of roomStatus in a few words for the row («εντάξει», «εκτός σύνδεσης», «χρειάζεται επιβεβαίωση» …). */
+export function shortStatus(st: Status, online: boolean): string {
+  if (!online) return "εκτός σύνδεσης";
+  if (st.tone === "ok") return "εντάξει";
+  if (st.tone === "wait") return "αυτόματος έλεγχος…";
+  const t = st.text;
+  if (t.includes("επιβεβαίωση")) return "χρειάζεται επιβεβαίωση";
+  if (t.includes("προστασία")) return "χρειάζεται κλείδωμα";
+  if (t.includes("ξεκλείδωτ") || t.startsWith("🔓")) return "ξεκλείδωτη";
+  if (t.includes("τεχνικό")) return "χρειάζεται τεχνικό";
+  if (t.includes("ενημερώθηκε")) return "ενημερώθηκε μόνη της";
+  if (t.includes("αυτόματος έλεγχος")) return "χρειάζεται αυτόματος έλεγχος";
+  if (t.includes("δοκιμή")) return "χρειάζεται δοκιμή";
+  return "χρειάζεται προσοχή";
+}
+
+export function roomRow(s: Pick<SScreen, "room_id" | "room_code">, st: Status, online: boolean): RoomRow {
+  return { room_id: s.room_id, room_code: s.room_code, tone: online ? st.tone : "bad", short: shortStatus(st, online), attention: !online || st.tone === "bad" || st.tone === "warn", offline: !online };
+}
+
+/** Rows needing attention first, then by room number (101, 102 … 1001: numbers in order, not as text). */
+export function sortRows<T extends RoomRow>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => Number(b.attention) - Number(a.attention) || a.room_code.localeCompare(b.room_code, "el", { numeric: true }));
+}
+
+export type RowFilter = "all" | "attention";
+/** The filter and the room search; `keep` (the open row) always stays visible. */
+export function filterRows<T extends RoomRow>(rows: T[], filter: RowFilter, query: string, keep: number | null = null): T[] {
+  const q = query.trim().toLowerCase();
+  return rows.filter((r) => r.room_id === keep || ((filter === "all" || r.attention) && (!q || r.room_code.toLowerCase().includes(q))));
+}
+
+/** «Χρειάζονται προσοχή» when any room needs it, otherwise «Όλα» — until the person picks one. */
+export const defaultFilter = (rows: RoomRow[]): RowFilter => (rows.some((r) => r.attention) ? "attention" : "all");
+
+/** «20 τηλεοράσεις · 18 εντάξει · 1 χρειάζεται προσοχή · 1 εκτός σύνδεσης» (a part with 0 is left out, except «εντάξει»). */
+export function summaryLine(rows: RoomRow[]): string {
+  const n = rows.length, off = rows.filter((r) => r.offline).length, att = rows.filter((r) => r.attention && !r.offline).length, ok = rows.filter((r) => r.tone === "ok").length;
+  const checking = rows.filter((r) => !r.offline && r.tone === "wait").length;
+  return [`${n} ${n === 1 ? "τηλεόραση" : "τηλεοράσεις"}`, `${ok} εντάξει`, att ? `${att} ${att === 1 ? "χρειάζεται" : "χρειάζονται"} προσοχή` : "", checking ? `${checking} σε έλεγχο` : "", off ? `${off} εκτός σύνδεσης` : ""].filter(Boolean).join(" · ");
+}
+
+/** The TV's language as last set and confirmed from the PMS (value 1 = ελληνικά, 2 = English); null: not known. */
+export function roomLanguage(history: SCommand[] | undefined): "el" | "en" | null {
+  const last = [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
+  return last?.value === 1 ? "el" : last?.value === 2 ? "en" : null;
+}
+
+/** The result of a bulk action in one plain line: how many rooms got it, and which did not and why. */
+export function bulkResult(results: Record<string, { queued: boolean; error?: string }> | undefined, codeOf: (roomId: number) => string): { tone: "ok" | "bad"; text: string } {
+  const all = Object.entries(results ?? {});
+  const sent = all.filter(([, r]) => r.queued).length;
+  const not = all.filter(([, r]) => !r.queued).map(([id, r]) => `${codeOf(Number(id))} (${plainError(r.error ?? "")})`);
+  return { tone: sent ? "ok" : "bad", text: `${sent ? `✓ Στάλθηκε σε ${sent} ${sent === 1 ? "δωμάτιο" : "δωμάτια"}.` : "✗ Δεν στάλθηκε σε κανένα δωμάτιο."}${not.length ? ` Δεν στάλθηκε: ${not.join(", ")}.` : ""}` };
 }
