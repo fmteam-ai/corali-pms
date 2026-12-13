@@ -250,9 +250,9 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {ctl("off", "🌙 Σβήσιμο", canScreen, () => void command(s.room_id, ["SCREEN_OFF"], "/api/pms/tv", { action: "screenCommand", roomId: s.room_id, command: "SCREEN_OFF" }))}
               </div>
               <div className="tvsGroup"><span className="tvsLabel">Ένταση {s.volume_percent === null ? "" : `· ${s.volume_percent}%${s.volume_muted ? " (σίγαση)" : ""}`}</span>
-                {/* near the minimum the server sends «ένταση = ελάχιστη» (SET_VOLUME) instead of a step below it */}
+                {/* near a limit the server sends «ένταση = ελάχιστη / μέγιστη» (SET_VOLUME) instead of a step past it */}
                 {ctl("volDown", "− Ένταση", canSound, () => void command(s.room_id, ["VOLUME_DOWN", "SET_VOLUME"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_DOWN" }))}
-                {ctl("volUp", "+ Ένταση", canSound, () => void command(s.room_id, ["VOLUME_UP"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
+                {ctl("volUp", "+ Ένταση", canSound, () => void command(s.room_id, ["VOLUME_UP", "SET_VOLUME"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: "VOLUME_UP" }))}
                 {ctl("mute", s.volume_muted ? "🔊 Ήχος" : "🔇 Σίγαση", canSound, () => void command(s.room_id, [s.volume_muted ? "UNMUTE" : "MUTE"], "/api/pms/tv/sound", { action: "command", roomIds: [s.room_id], command: s.volume_muted ? "UNMUTE" : "MUTE" }))}
                 {canPolicy && <div className="tvsCtl"><button type="button" className="tvsBtn" disabled={isBusy} aria-expanded={open === "volume"} onClick={() => setOpen(open === "volume" ? null : "volume")}>⚙ Ένταση</button></div>}
                 <small className="tvsVolLine">{volumeLine(policies[s.room_id])}</small>

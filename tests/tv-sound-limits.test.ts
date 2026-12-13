@@ -47,7 +47,7 @@ test("server clamping: SET_VOLUME / VOLUME_DOWN / VOLUME_UP stay inside [min, ma
 
 test("server clamping: the queue path and the sound route apply it; minVolume goes to the TV in the policy JSON", () => {
   const lib = readFileSync("lib/tv-commands.ts", "utf8");
-  assert.match(lib, /return limitVolumeCommand\(policy, command, value, cur, await volumeStep\(ownerId, roomId\)\);/);
+  assert.match(lib, /return limitVolumeCommand\(policy, command, value, await expectedVolume\(ownerId, roomId\), await volumeStep\(ownerId, roomId\)\);/);
   assert.match(lib, /const lim = await volumeLimit\(ownerId, roomId, command, value\);/);
   assert.match(lib, /SELECT room_id,default_volume,min_volume,max_volume,enforce_max,updated_at FROM tv_sound_policies/);
   assert.match(lib, /min_volume=\$8/);

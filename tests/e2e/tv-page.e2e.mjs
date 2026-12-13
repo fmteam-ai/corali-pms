@@ -6,6 +6,7 @@
 //   2. «Έλεγχος τηλεόρασης» → start_trials → Σβήσιμο / Άναμμα (the TV's result by polling) → confirm_tests → «2 από 2».
 //   3. The compact list of 25 rooms: the summary line, the «Χρειάζονται προσοχή» filter (default) and «Όλα», one row
 //      opened, «⚙ Ένταση» → Ελάχιστη + → Αποθήκευση (the policy POST with minVolume) → «✓ Αποθηκεύτηκε…».
+//   4. «+ Ένταση» near the maximum: the server queues SET_VOLUME (the maximum) → the card still shows «✓ Έγινε».
 // Uses the pre-installed Playwright (no `playwright install`).
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -15,12 +16,15 @@ import ts from "typescript";
 
 const require = createRequire(import.meta.url);
 // Playwright is a devDependency (package.json, pinned to the version pre-installed in this environment). Its browser
-// is NOT downloaded by `pnpm install`: on a machine without one, this test is SKIPPED with the reason below (exit 0;
-// E2E_REQUIRED=1 makes it fail instead). To run it there once: `npx playwright install chromium`.
+// is NOT downloaded by `pnpm install`. Without a browser (or without playwright) this test FAILS by default (exit 1),
+// so a broken setup is never mistaken for a pass. E2E_OPTIONAL=1 turns that into a SKIP with exit 0 (for a machine
+// that knowingly has no browser). To get one once: `npx playwright install chromium`.
 function skip(why) {
-  console.log(`# SKIP tv-page e2e: ${why}`);
-  console.log("# (install a browser once with `npx playwright install chromium`, or run where one is pre-installed)");
-  process.exit(process.env.E2E_REQUIRED === "1" ? 1 : 0);
+  const optional = process.env.E2E_OPTIONAL === "1";
+  console.log(`# ${optional ? "SKIP" : "FAIL"} tv-page e2e: ${why}`);
+  console.log("# (install a browser once with `npx playwright install chromium`, or run where one is pre-installed;");
+  console.log("#  E2E_OPTIONAL=1 skips instead of failing)");
+  process.exit(optional ? 0 : 1);
 }
 let chromium;
 try { ({ chromium } = require("playwright")); } catch (e) { skip(`playwright is not installed (${String(e.message).split("\n")[0]}) — run pnpm install`); }
@@ -251,6 +255,45 @@ async function scenarioList(browser, bundled) {
   console.log(`ok 3 - 25-room list: «${line}», attention filter → Όλα, row 102 opened, ⚙ Ένταση min ${before}→${before + 1}% saved`);
 }
 
+async function scenarioVolumeUpAtMax(browser, bundled) {
+  const page = await browser.newPage();
+  const errors = []; page.on("pageerror", (e) => { errors.push(String(e)); console.error("page error:", String(e)); });
+  page.on("console", (m) => { if (m.type() === "error") console.error("console:", m.text()); });
+  const sound = fx("sound.GET"), devices = fx("devices.GET");
+  const scr = roomOf(sound);
+  const dev = devices.devices.find((d) => d.room === scr.room_code);
+  dev.firmwareChange = null; dev.selfCheck = null;
+  for (const c of dev.caps) { c.state = "SUPPORTED_VERIFIED"; c.reason = "PASS"; }
+  dev.allow.VOLUME_UP = true; dev.allow.VOLUME_DOWN = true;
+  const history = sound.history[scr.room_id];
+  const template = history[0];
+  let nextId = Math.max(...history.map((h) => h.id)) + 1;
+  // the route's real answer shape (tests/tv-route-contract.test.ts): «+ Ένταση» near the maximum is queued as
+  // SET_VOLUME = the maximum, not as VOLUME_UP — the card must follow THAT command to «✓ Έγινε»
+  const answer = fx("sound.command");
+  const ok = Object.values(answer.results).find((r) => r.queued);
+  assert.equal(ok.command, "SET_VOLUME", "fixture: the server turned the press into an exact volume");
+  const state = { bundle: bundled, sound, devices, privacy: fx("privacy.GET"),
+    post: (path, b) => {
+      if (path !== "/api/pms/tv/sound" || b.action !== "command") return null;
+      assert.equal(b.command, "VOLUME_UP");
+      const id = nextId++;
+      history.unshift({ ...template, id, command: "SET_VOLUME", status: "EXECUTED", error: "", source: "manual", value: ok.value, created_at: Date.now() });
+      return { body: { ...answer, results: { [scr.room_id]: { ...ok, id } } } };
+    } };
+  await api(page, state);
+  await page.goto("http://tv.test/");
+  await page.locator(".tvsSummary").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Όλα", exact: true }).click();
+  await openRoom(page, scr.room_code);
+  const card = page.locator("article.tvsCard");
+  await card.getByRole("button", { name: "+ Ένταση" }).click();
+  await page.locator(".tvsItem.open").getByText("✓ Έγινε").waitFor({ timeout: 8000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(`ok 4 - «+ Ένταση» near the maximum: the server sends SET_VOLUME ${ok.value} → «✓ Έγινε»`);
+}
+
 const bundled = bundle(ENTRY);
 let browser;
 try { browser = await chromium.launch(); } catch (e) { skip(`no Chromium for Playwright (${String(e.message).split("\n")[0]})`); }
@@ -258,7 +301,8 @@ try {
   await scenarioConfirm(browser, bundled);
   await scenarioWizard(browser, bundled);
   await scenarioList(browser, bundled);
-  console.log("# e2e: 3 passed");
+  await scenarioVolumeUpAtMax(browser, bundled);
+  console.log("# e2e: 4 passed");
 } finally {
   await browser.close();
 }

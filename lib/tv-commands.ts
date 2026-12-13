@@ -57,13 +57,29 @@ async function volumeStep(ownerId: string, roomId: number): Promise<number | und
 
 /**
  * Owner 13/12/2026: what a volume command becomes inside the room's enforced limits (scripts/tv-command-core.mjs
- * limitVolumeCommand), with the room's last reported volume and its TV model's volume step.
+ * limitVolumeCommand), with the room's expected volume (expectedVolume) and its TV model's volume step.
  */
 export async function volumeLimit(ownerId: string, roomId: number, command: string, value: number | null) {
-  const room = (await db().query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   const policy = (await soundPolicies(ownerId))[roomId] ?? null;
-  const cur = room?.volume_percent === null || room?.volume_percent === undefined ? null : Number(room.volume_percent);
-  return limitVolumeCommand(policy, command, value, cur, await volumeStep(ownerId, roomId));
+  return limitVolumeCommand(policy, command, value, await expectedVolume(ownerId, roomId), await volumeStep(ownerId, roomId));
+}
+
+/**
+ * The volume the room's TV has, or is about to have: the newest SET_VOLUME (waiting, delivered or done) queued after the
+ * TV's last report, else the last reported volume. Quick repeated «−» / «+» presses near a limit then step from the
+ * previous press (two presses = two steps), not again from the same old report.
+ */
+export async function expectedVolume(ownerId: string, roomId: number): Promise<number | null> {
+  const room = (await db().query(`SELECT volume_percent,screen_seen_at FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
+  if (!room) return null;
+  const pending = (await db().query(
+    `SELECT COALESCE(CASE WHEN status='EXECUTED' THEN result_volume END, value) AS v FROM tv_screen_commands
+      WHERE owner_id=$1 AND room_id=$2 AND command='SET_VOLUME' AND status IN ('PENDING','DELIVERED','EXECUTED') AND value IS NOT NULL
+        AND created_at > COALESCE($3::bigint, 0) ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [ownerId, roomId, room.screen_seen_at ?? null],
+  )).rows[0];
+  if (pending && pending.v !== null) return Number(pending.v);
+  return room.volume_percent === null || room.volume_percent === undefined ? null : Number(room.volume_percent);
 }
 
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */

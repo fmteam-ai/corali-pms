@@ -225,6 +225,28 @@ export function policyProblem(p: NullableVolumes): "MIN_NEEDS_MAX" | "INVALID_IN
   return null;
 }
 
+/**
+ * review 13/12/2026 (technician «Ήχος», bulk policy): the minimum each selected room gets.
+ * - limits switched off, or «χωρίς ελάχιστη» ticked → no minimum for any room (cleared, never refused);
+ * - a minimum typed → that minimum;
+ * - empty → each room keeps its own minimum.
+ * A kept / typed minimum is lowered to the new start and maximum when above them. `groups` = one save per minimum;
+ * `cleared` = the rooms that had a minimum and lose it (named in the confirm).
+ */
+export function bulkMinimums(p: NullableVolumes & { enforceMax: boolean }, clearMin: boolean, roomIds: number[], current: Record<number, { minVolume?: number | null } | null | undefined>) {
+  const fit = (lo: number | null) => (lo === null ? null : Math.min(lo, p.defaultVolume ?? lo, p.maxVolume ?? lo));
+  const none = clearMin || !p.enforceMax;
+  const groups = new Map<number | null, number[]>();
+  const cleared: number[] = [];
+  for (const id of roomIds) {
+    const had = current[id]?.minVolume ?? null;
+    const lo = none ? null : fit(p.minVolume ?? had);
+    if (lo === null && had !== null) cleared.push(id);
+    groups.set(lo, [...(groups.get(lo) ?? []), id]);
+  }
+  return { groups, cleared, none };
+}
+
 /** What the «Ένταση» panel opens with: the room's settings, else the hotel's preset inside the TV model's range. */
 export function volumeDraft(p: VolumeSettings | null | undefined, preset: Partial<VolumeSettings> | null | undefined, hint: VolumeHint | null | undefined) {
   const lo0 = hint?.min ?? 0, hi0 = hint?.max ?? 100, fit = (v: number) => Math.min(hi0, Math.max(lo0, v));

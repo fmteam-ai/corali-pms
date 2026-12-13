@@ -8,7 +8,7 @@ import { drifted, enrolled, room, cmds, dev } from "./helpers/tv-fixtures.ts";
 import * as tv2 from "../scripts/tv2.mjs";
 import { limitVolumeCommand, selfCheckVolumes } from "../scripts/tv-command-core.mjs";
 import { soundPolicyInput } from "../lib/tv-sound-input.ts";
-import { bulkResult, keepOrder, policyProblem, quickLockDone, roomStatus, volumeAsk, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
+import { bulkMinimums, bulkResult, keepOrder, policyProblem, quickLockDone, roomStatus, volumeAsk, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
 
 const dbs: DB[] = [];
 after(async () => { for (const d of dbs) await d.pg.close(); });
@@ -113,7 +113,8 @@ test("#8 VOLUME_DOWN / VOLUME_UP become SET_VOLUME that cannot cross the limits;
   const id = x.r.id, commands = loadModule("lib/tv-commands.ts");
   assert.equal((await policy([id], { defaultVolume: 40, minVolume: 35, maxVolume: 60, enforceMax: true })).body.ok, true);
   const press = async (volume: number, command: string, value?: number) => {
-    await db.query(`UPDATE tv_screens SET volume_percent=$2 WHERE room_id=$1`, [id, volume]);
+    // a fresh report from the TV (newer than any command queued before it)
+    await db.query(`UPDATE tv_screens SET volume_percent=$2, screen_seen_at=$3 WHERE room_id=$1`, [id, volume, Date.now() + 1]);
     const r = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: [id], command, value });
     const res = r.body.results[id];
     return res.queued ? `${res.command} ${res.value ?? ""}`.trim() : res.error;
@@ -243,13 +244,15 @@ test("#9 the row's quick 🔒 stays enabled while the status asks for a lock (LO
 });
 
 // ───────────── #10: e2e on a clean checkout; manifest table count ─────────────
-test("#10 test:e2e: playwright is a pinned devDependency and the script skips with a reason when no browser is there", () => {
+test("#10 / N4 test:e2e: playwright is a pinned devDependency; without a browser it fails unless E2E_OPTIONAL=1", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   assert.match(pkg.devDependencies.playwright, /^\d+\.\d+\.\d+$/, "pinned");
   assert.match(readFileSync("pnpm-lock.yaml", "utf8"), new RegExp(`playwright@${pkg.devDependencies.playwright.replace(/\./g, "\\.")}:`));
   const e2e = readFileSync("tests/e2e/tv-page.e2e.mjs", "utf8");
-  assert.match(e2e, /# SKIP tv-page e2e/);
-  assert.match(e2e, /E2E_REQUIRED === "1"/);
+  // N4: no browser → FAIL by default; a SKIP (exit 0) only with E2E_OPTIONAL=1
+  assert.match(e2e, /process\.env\.E2E_OPTIONAL === "1"/);
+  assert.match(e2e, /process\.exit\(optional \? 0 : 1\)/);
+  assert.doesNotMatch(e2e, /E2E_REQUIRED/);
   assert.ok(!/execSync\([^)]*playwright install/.test(e2e), "never installs a browser itself");
 });
 
@@ -262,3 +265,85 @@ test("#10 manifest: 245 tables in the schema file, 246 in the database (+ migrat
   assert.match(readFileSync("docs/qa/QA-REPORT-v207.md", "utf8"), /246 πίνακες/);
 });
 
+
+// ───────────── re-verification N1–N4 ─────────────
+test("N1 every volume control of the card also follows the SET_VOLUME the server may turn it into", () => {
+  const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
+  for (const c of ["VOLUME_UP", "VOLUME_DOWN"]) {
+    const calls = [...src.matchAll(new RegExp(`command\\(s\\.room_id, (\\[[^\\]]*\\]), "/api/pms/tv/sound", \\{ action: "command", roomIds: \\[s\\.room_id\\], command: "${c}"`, "g"))];
+    assert.equal(calls.length, 1, c);
+    assert.deepEqual(JSON.parse(calls[0][1]), [c, "SET_VOLUME"], `${c} waits for ${c} or SET_VOLUME`);
+  }
+  // the browser test clicks «+ Ένταση» near the maximum with the route's real answer (SET_VOLUME) → «✓ Έγινε»
+  assert.match(readFileSync("tests/e2e/tv-page.e2e.mjs", "utf8"), /await scenarioVolumeUpAtMax\(browser, bundled\)/);
+});
+
+test("N2 two quick «−» presses near the minimum are two steps (the second steps from the first, not from the old report)", async () => {
+  const db = await setup();
+  const x = await enrolled(db, "251");
+  const id = x.r.id;
+  assert.equal((await policy([id], { defaultVolume: 30, minVolume: 10, maxVolume: 60, enforceMax: true })).body.ok, true);
+  await db.query(`UPDATE tv_screens SET volume_percent=40, screen_seen_at=$2 WHERE room_id=$1`, [id, Date.now() - 1000]);
+  const down = async () => {
+    const r = await post(sound(), "/api/pms/tv/sound", { action: "command", roomIds: [id], command: "VOLUME_DOWN" });
+    const res = r.body.results[id];
+    return res.queued ? `${res.command} ${res.value}` : res.error;
+  };
+  assert.equal(await down(), "SET_VOLUME 33");
+  assert.equal(await down(), "SET_VOLUME 26", "from the waiting 33, not again from the reported 40");
+  assert.equal(await down(), "SET_VOLUME 19");
+  assert.equal(await down(), "SET_VOLUME 12");
+  assert.equal(await down(), "SET_VOLUME 10", "never below the minimum");
+  assert.equal(await down(), "AT_MIN");
+  // only the newest waits (the older are superseded), and it is the last step
+  const waiting = (await cmds(db, id)).filter((c) => c.status === "PENDING");
+  assert.deepEqual(waiting.map((c) => [c.command, c.value]), [["SET_VOLUME", 10]]);
+  // a newer report from the TV (the guest used the remote) wins over the queued value
+  await db.query(`UPDATE tv_screens SET volume_percent=50, screen_seen_at=$2 WHERE room_id=$1`, [id, Date.now() + 1]);
+  assert.equal(await down(), "SET_VOLUME 43");
+  // a delivered-and-done SET_VOLUME counts with the volume the TV reported for it
+  const commands = loadModule("lib/tv-commands.ts");
+  await db.query(`UPDATE tv_screen_commands SET status='EXECUTED', result_volume=42 WHERE room_id=$1 AND status='PENDING'`, [id]);
+  assert.equal(await commands.expectedVolume(OWNER, id), 42);
+  await db.query(`UPDATE tv_screen_commands SET status='FAILED' WHERE room_id=$1 AND status='EXECUTED'`, [id]);
+  assert.equal(await commands.expectedVolume(OWNER, id), 50, "a failed command does not count");
+});
+
+test("N3 technician bulk policy: «χωρίς ελάχιστη» and limits switched off clear the minimums (never refused), named in the confirm", async () => {
+  const cur = { 1: { minVolume: 10 }, 2: { minVolume: null }, 3: { minVolume: 15 } };
+  const p = { defaultVolume: 20, minVolume: null, maxVolume: 50, enforceMax: true };
+  // empty = each keeps its own
+  let plan = bulkMinimums(p, false, [1, 2, 3], cur);
+  assert.deepEqual([...plan.groups], [[10, [1]], [null, [2]], [15, [3]]]);
+  assert.deepEqual(plan.cleared, []);
+  // «χωρίς ελάχιστη»: none for anyone; the rooms that had one are named
+  plan = bulkMinimums(p, true, [1, 2, 3], cur);
+  assert.deepEqual([...plan.groups], [[null, [1, 2, 3]]]);
+  assert.deepEqual(plan.cleared, [1, 3]);
+  // limits off, even with no maximum: cleared, and what the API accepts (no MIN_NEEDS_MAX refusal)
+  const off = { defaultVolume: 20, minVolume: 12, maxVolume: null, enforceMax: false };
+  plan = bulkMinimums(off, false, [1, 2, 3], cur);
+  assert.deepEqual([...plan.groups], [[null, [1, 2, 3]]]);
+  assert.deepEqual(plan.cleared, [1, 3]);
+  for (const [minVolume] of plan.groups) assert.equal(policyProblem({ ...off, minVolume }), null);
+  // a typed minimum, lowered to the new start
+  plan = bulkMinimums({ ...p, minVolume: 25 }, false, [1, 2], cur);
+  assert.deepEqual([...plan.groups], [[20, [1, 2]]]);
+  // the API side (DB): the saves sound-manager sends for «limits off» clear the stored minimums
+  const db = await setup();
+  const a = await appRoom(db, "261"), b = await appRoom(db, "262");
+  assert.equal((await policy([a.id, b.id], { defaultVolume: 20, minVolume: 10, maxVolume: 50, enforceMax: true })).body.ok, true);
+  const r = await policy([a.id, b.id], { defaultVolume: 20, minVolume: null, maxVolume: null, enforceMax: false });
+  assert.equal(r.body.ok, true, JSON.stringify(r.body));
+  assert.deepEqual([r.body.policies[a.id].minVolume, r.body.policies[b.id].minVolume], [null, null]);
+  // the UI: the choice, the plan used by the bulk save, the confirm naming the cleared rooms (EL + EN)
+  const src = readFileSync("app/pms/tv/sound-manager.tsx", "utf8");
+  assert.match(src, /bulkMinimums\(p, bulkNoMin, roomIds, data\?\.policies \?\? \{\}\)/);
+  assert.match(src, /checked=\{bulkNoMin \|\| !bulkPolicy\.enforceMax\}.*\/> \{T\.noMin\}/);
+  assert.match(src, /if \(plan\.cleared\.length\) lines\.push\(T\.minCleared/);
+  assert.match(src, /if \(!p\.enforceMax\) lines\.push\(T\.limitsOffNote\)/);
+  assert.match(src, /if \(!window\.confirm\(lines\.join/);
+  assert.match(src, /noMin: "χωρίς ελάχιστη"/);
+  assert.match(src, /minCleared: "Η ελάχιστη ένταση καταργείται σε \{n\} δωμάτια: \{r\}\."/);
+  assert.match(src, /minCleared: "The minimum volume is removed in \{n\} rooms: \{r\}\."/);
+});
