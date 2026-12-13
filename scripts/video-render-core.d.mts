@@ -17,3 +17,4 @@ export declare function processNextJob(x: {
   pool: Pool; tx: <T>(work: (q: QueryFn) => Promise<T>) => Promise<T>; owner: string; bins: { ffmpeg: string; ffprobe: string }; mediaRoot: string; fontFile: string; brand?: unknown;
   workerId?: string; now?: () => number; dailyMax?: number; minFreeMb?: number; timeoutMs?: number; wrap?: (segs: { start: number; end: number; text: string }[], o: { maxChars: number; maxLines: number }) => { start: number; end: number; text: string }[];
 }): Promise<{ status: string; reason?: string; id?: number; error?: string; kind?: string; assetId?: number }>;
+export declare function cleanupExpiredUploads(pool: Pool, owner: string, mediaRoot: string, now?: number): Promise<number>;

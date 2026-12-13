@@ -14,7 +14,7 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { claimLease, releaseLease, renewLease } from "./job-control-core.mjs";
 import { mediaDir, mediaLimits, resolveBinaries } from "./video-core.mjs";
-import { DEFAULT_RENDER_DAILY_MAX, processNextJob } from "./video-render-core.mjs";
+import { DEFAULT_RENDER_DAILY_MAX, cleanupExpiredUploads, processNextJob } from "./video-render-core.mjs";
 
 if (!process.env.DATABASE_URL) throw Error("DATABASE_URL is required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -38,6 +38,7 @@ try {
         try { await c.query("BEGIN"); const v = await work((sql, p) => c.query(sql, p)); await c.query("COMMIT"); return v; }
         catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release(); }
       };
+      await cleanupExpiredUploads(pool, owner, mediaDir(process.env)).catch((e) => console.error(`video uploads cleanup: ${e?.message ?? e}`));
       const r = await processNextJob({
         pool, tx, owner, bins: await resolveBinaries(process.env, root), mediaRoot: mediaDir(process.env), fontFile, brand,
         dailyMax: Number(process.env.VIDEO_RENDER_DAILY_MAX) > 0 ? Number(process.env.VIDEO_RENDER_DAILY_MAX) : DEFAULT_RENDER_DAILY_MAX,

@@ -344,7 +344,7 @@ export function posterArgs(input, output, atSec) {
 // ───────────────────────────── render (args) ─────────────────────────────
 
 /** A path that may appear inside a filter graph (temp files we create): only safe characters. */
-const SAFE_PATH = /^[A-Za-z0-9/_.\-]+$/;
+const SAFE_PATH = /^\/[A-Za-z0-9/_.\-]+$/;
 export function filterPath(p) {
   if (!SAFE_PATH.test(String(p))) throw Error("UNSAFE_FILTER_PATH");
   return String(p);

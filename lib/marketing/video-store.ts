@@ -143,7 +143,10 @@ export async function finishUpload(q: Q, ownerId: string, actor: Actor, token: s
     const metadata = JSON.stringify({ format: kind, probe: stored.facts, removedTags: stored.before.locationTags, stripReason: needsStrip ? "LOCATION_STILL_PRESENT" : null });
     const ins = await q(`INSERT INTO marketing_assets(owner_id,title,kind,origin,origin_ref,mime,byte_size,sha256,metadata_json,has_location,needs_location_strip,status,created_by,created_at,updated_at)
       VALUES($1,$2,$3,'upload',$4,$5,$6,$7,$8,$9,$10,'PENDING_RIGHTS',$11,$12,$12) ON CONFLICT (owner_id,origin,origin_ref) DO NOTHING RETURNING id`,
-      [ownerId, String(s.title ?? "").slice(0, 200), kind, `sha256:${stored.sha}`, stored.mime, stored.bytes, stored.sha, metadata, stored.before.hasLocation, needsStrip, actor.id, now]);
+      [ownerId, String(s.title ?? "").slice(0, 200), kind, `sha256:${stored.sha}`, stored.mime, stored.bytes, stored.sha, metadata, stored.before.hasLocation, needsStrip, actor.id, now])
+      // A database created before the video editor keeps the old kind CHECK ('image','video'): music needs the one-off
+      // migration in docs/social-manager/VIDEO-REELS-EL.md — say so instead of failing with a generic error.
+      .catch((e: { code?: string }) => { throw e?.code === "23514" && kind === "audio" ? new AssetError("AUDIO_NEEDS_MIGRATION") : e; });
     if (!ins.rows.length) {
       const existing = (await q(`SELECT id FROM marketing_assets WHERE owner_id=$1 AND origin='upload' AND origin_ref=$2`, [ownerId, `sha256:${stored.sha}`])).rows[0];
       throw new AssetError("ALREADY_REGISTERED", existing ? [String(existing.id)] : []);

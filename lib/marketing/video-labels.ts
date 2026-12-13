@@ -28,6 +28,7 @@ export const VIDEO_ERROR_TEXT: Record<string, [string, string]> = {
   LICENCE_URL_REQUIRED: ["Η μουσική χρειάζεται σύνδεσμο της άδειας (https://…).", "Music needs the licence link (https://…)."],
   ATTRIBUTION_ANSWER_REQUIRED: ["Απαντήστε αν η άδεια απαιτεί αναφορά δημιουργού.", "Answer whether the licence requires attribution."],
   ATTRIBUTION_TEXT_REQUIRED: ["Γράψτε το κείμενο αναφοράς (θα μπει στη λεζάντα).", "Enter the attribution text (it goes into the caption)."],
+  AUDIO_NEEDS_MIGRATION: ["Η βάση χρειάζεται μία ενημέρωση για μουσική (βλ. VIDEO-REELS-EL.md, ενότητα «Μετάβαση»).", "The database needs a one-off update for music (see VIDEO-REELS-EL.md, «Migration»)."],
   UPLOAD_FAILED: ["Η μεταφορά απέτυχε.", "The upload failed."],
   FAILED: ["Κάτι πήγε στραβά· δοκιμάστε ξανά.", "Something went wrong; try again."],
   NETWORK: ["Πρόβλημα σύνδεσης· η μεταφορά συνεχίζει όταν επανέλθει.", "Connection problem; the upload resumes when it is back."],

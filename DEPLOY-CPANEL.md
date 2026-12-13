@@ -223,6 +223,14 @@ cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=r
 cd /home/corali/apps/corali-pms && /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-social-publisher.mjs >> /home/corali/logs/corali-social.log 2>&1
 ```
 
+### Marketing: επεξεργασία βίντεο / Reels
+
+Η επεξεργασία βίντεο γίνεται στον server με ffmpeg (πακέτα `ffmpeg-static` / `ffprobe-static`, ή `FFMPEG_PATH` / `FFPROBE_PATH`). Αρχεία στο `MARKETING_MEDIA_DIR` (προεπιλογή `~/corali-marketing-media`). Λεπτομέρειες, όρια, άδεια ffmpeg (GPL, μόνο στον server) και μετάβαση: `docs/social-manager/VIDEO-REELS-EL.md`. Cron ανά λεπτό, **σε ένα μόνο PMS instance**:
+
+```bash
+cd /home/corali/apps/corali-pms && /usr/bin/nice -n 19 /opt/cpanel/ea-nodejs22/bin/node --env-file=runtime.env scripts/run-video-render.mjs >> /home/corali/logs/corali-video.log 2>&1
+```
+
 ### Marketing: κύκλος διαφημίσεων και εβδομαδιαία αξιολόγηση (S7)
 
 Ο κύκλος διαφημίσεων διαβάζει τη δαπάνη από τη Meta και **μόνο σταματά** ό,τι ξεπερνά όριο ή kill switch (δεν ενεργοποιεί, δεν δημιουργεί, δεν αυξάνει budget· χωρίς συνδεδεμένο λογαριασμό διαφημίσεων τρέχει σε δοκιμαστική λειτουργία χωρίς δίκτυο). Η εβδομαδιαία αξιολόγηση αποθηκεύει την ελληνική αναφορά και γράφει προτάσεις στο Approval Center. Ο cron καλεί το PMS (`PMS_ORIGIN`) με υπογραφή από το `PMS_DOCUMENT_KEY`, **σε ένα μόνο PMS instance** — ωριαία και κάθε Δευτέρα 07:40:

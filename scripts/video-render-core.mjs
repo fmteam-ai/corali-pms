@@ -10,7 +10,7 @@
 //  • the final render becomes an S2 asset (kind 'video', origin 'upload', origin_ref 'render:<hash>') whose usability
 //    also requires every source to be usable (marketing_asset_sources) — see assets-core isAssetUsable.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetUsableRow } from "./social-publish-core.mjs";
@@ -140,7 +140,12 @@ export async function completeFinal(pool, tx, { owner, job, workerId, file, now 
     }
     const r = await q(`UPDATE video_render_jobs SET status='done',progress=100,output_asset_id=$4,output_path=$5,duration_ms=$6,lease_owner=NULL,lease_until=NULL,finished_at=$7,updated_at=$7,error=NULL
       WHERE owner_id=$1 AND id=$2 AND lease_owner=$3 AND status='running' RETURNING id`, [owner, Number(job.id), workerId, assetId, file.storagePath, file.durationMs, now]);
-    if (!r.rows.length) throw Error("LEASE_LOST");
+    if (!r.rows.length) {
+      // Already completed (a retry after a lost answer): the same asset, nothing new. Otherwise another worker owns it.
+      const done = (await q(`SELECT status,output_asset_id FROM video_render_jobs WHERE owner_id=$1 AND id=$2`, [owner, Number(job.id)])).rows[0];
+      if (done?.status === "done" && Number(done.output_asset_id) === assetId) return assetId;
+      throw Error("LEASE_LOST");
+    }
     return assetId;
   });
 }
@@ -220,4 +225,19 @@ export async function processNextJob({ pool, tx, owner, bins, mediaRoot, fontFil
 
 function renameOrCopy(from, to) {
   try { renameSync(from, to); } catch { writeFileSync(to, readFileSync(from)); }
+}
+
+/**
+ * Housekeeping on every worker run: upload sessions left open past their expiry are closed and their partial files
+ * removed (a phone that never finished), plus stray work files older than a day. Returns the sessions closed.
+ */
+export async function cleanupExpiredUploads(pool, owner, mediaRoot, now = Date.now()) {
+  const rows = (await pool.query(`UPDATE video_upload_sessions SET status='failed',error='EXPIRED',updated_at=$2 WHERE owner_id=$1 AND status='open' AND expires_at<$2 RETURNING temp_name`, [owner, now])).rows;
+  for (const r of rows) { try { rmSync(mediaPath(mediaRoot, String(r.temp_name)), { force: true }); } catch { /* unsafe name: ignore */ } }
+  try {
+    const open = new Set((await pool.query(`SELECT temp_name FROM video_upload_sessions WHERE owner_id=$1 AND status='open'`, [owner])).rows.map((r) => String(r.temp_name)));
+    const dir = join(mediaRoot, "uploads");
+    for (const f of readdirSync(dir)) if (/^(part|clean|poster)-/.test(f) && !open.has(`uploads/${f}`) && statSync(join(dir, f)).mtimeMs < now - 86_400_000) rmSync(join(dir, f), { force: true });
+  } catch { /* no folder yet */ }
+  return rows.length;
 }

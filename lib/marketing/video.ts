@@ -59,7 +59,7 @@ async function checkAssets(q: Q, ownerId: string, recipe: Recipe, requireUsable:
   for (const u of uses) {
     const a = await getAsset(q, ownerId, u.id, now);
     if (!a || a.kind !== u.kind || a.media?.isRender || (u.kind !== "image" && !a.media)) { bad.push(String(u.id)); continue; }
-    if (a.status === "WITHDRAWN") { bad.push(String(u.id)); continue; }
+    if (a.status === "WITHDRAWN") { unusable.push(String(u.id)); continue; } // never usable again: say so (not «wrong kind»)
     if (requireUsable && !a.usable) unusable.push(String(u.id));
     durations[u.id] = { durationSec: a.media?.durationSec ?? null };
   }

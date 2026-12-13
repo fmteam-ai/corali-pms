@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { createItems, connectedAccounts, decideItem, refuseVideoFormats, StudioError, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
+import { createItems, connectedAccounts, decideItem, refuseVideoFormats, editItem, engageKillSwitch, getItem, submitItem, type StudioDeps, type Q } from "../lib/marketing/studio.ts";
 import { decide, loadDecidableItems, type Executor } from "../lib/approval-center-core.ts";
 import { blockLegacyImagePosts, legacyImageAsset, sweepAndBlock } from "../lib/marketing/assets.ts";
 import { cancelSocialPost } from "../lib/marketing/post-blocks.ts";
