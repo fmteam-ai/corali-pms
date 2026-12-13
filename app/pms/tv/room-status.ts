@@ -37,14 +37,15 @@ export type Action = "refresh" | "lock" | "lock_now" | "wizard" | "selfcheck" | 
 export type Status = { tone: "ok" | "warn" | "bad" | "wait"; text: string; action: { kind: Action; label: string } | null; hint?: string };
 
 /**
- * The room's ONE status sentence. Order: not reachable → automatic check running → protection not confirmed →
- * unlocked → automatic check failed / to confirm / incomplete → screen off / on still to check → firmware notice → ok.
+ * The room's ONE status sentence. Order: not reachable → protection not confirmed → unlocked → automatic check
+ * running → automatic check failed / to confirm / incomplete → screen off / on still to check → firmware notice → ok.
  */
 export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOwner: boolean; canAdmin: boolean; canLock: boolean; relockAt?: number | null }): Status {
   const { s, d, now, isOwner, canAdmin, canLock } = x;
+  const ownerOrAdmin = canLock;   // «Ξανά έλεγχος»: owner / admin only (the same people who may lock / unlock)
   if (!isOnline(s, now)) return { tone: "bad", text: "⚠ Χρειάζεται: η τηλεόραση είναι εκτός σύνδεσης — ελέγξτε ότι είναι στην πρίζα και στο Wi-Fi", action: { kind: "refresh", label: "Έλεγχος ξανά" } };
   const sc = d?.selfCheck && !d.selfCheck.stale ? d.selfCheck : null;
-  if (sc?.status === "RUNNING") return { tone: "wait", text: "⏳ Γίνεται αυτόματος έλεγχος…", action: null, hint: "Η τηλεόραση δοκιμάζει μόνη της ένταση, γλώσσα και κλείδωμα. Στο τέλος κλειδώνει πάντα." };
+  // review 13/12/2026: open settings come FIRST (also during a self-check) — with the Lock button
   if (s.lock_security_state === "SECURITY_DEGRADED" || s.menu_lock_state === "PARTIAL") {
     return { tone: "bad", text: "⚠ Χρειάζεται: η προστασία των ρυθμίσεων δεν επιβεβαιώνεται — πατήστε Κλείδωμα", action: canLock ? { kind: "lock", label: "🔒 Κλείδωμα" } : null };
   }
@@ -52,13 +53,14 @@ export function roomStatus(x: { s: SScreen; d: SDevice | null; now: number; isOw
     if (x.relockAt && x.relockAt > now) return { tone: "warn", text: `🔓 Ξεκλείδωτη — κλειδώνει αυτόματα σε ${mmss(x.relockAt - now)}`, action: canLock ? { kind: "lock_now", label: "🔒 Κλείδωμα τώρα" } : null };
     return { tone: "warn", text: "⚠ Χρειάζεται: οι ρυθμίσεις της τηλεόρασης είναι ξεκλείδωτες — πατήστε Κλείδωμα", action: canLock ? { kind: "lock", label: "🔒 Κλείδωμα" } : null };
   }
-  if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: canAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.` };
+  if (sc?.status === "RUNNING") return { tone: "wait", text: "⏳ Γίνεται αυτόματος έλεγχος…", action: null, hint: "Η τηλεόραση δοκιμάζει μόνη της ένταση, γλώσσα και κλείδωμα. Στο τέλος κλειδώνει πάντα. Το «Κλείδωμα» δουλεύει και τώρα." };
+  if (sc && sc.failed.length) return { tone: "bad", text: "⚠ Χρειάζεται τεχνικό", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: `Ο αυτόματος έλεγχος δεν πέτυχε για: ${list(sc.failed)}.` };
   if (sc && sc.passed.length && !sc.confirmed) {
     return { tone: "warn", text: "⚠ Χρειάζεται: επιβεβαίωση του αυτόματου ελέγχου από τον ιδιοκτήτη", action: isOwner ? { kind: "confirm_selfcheck", label: "Επιβεβαίωση αυτόματου ελέγχου" } : null, hint: `Πέτυχαν: ${list(sc.passed)}.` };
   }
   const autoLeft = AUTO_CAPS.filter((c) => needsCheck(d, c));
-  if (sc && sc.status === "ABORTED" && !sc.passed.length && autoLeft.length) return { tone: "warn", text: "⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε — πατήστε Ξανά έλεγχος", action: canAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: sc.reason === "ROOM_OCCUPIED" ? "Σταμάτησε γιατί μπήκε επισκέπτης. Γίνεται μόνο σε άδειο δωμάτιο." : undefined };
-  if (autoLeft.length && !sc) return { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(autoLeft)})`, action: canAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: "Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα." };
+  if (sc && sc.status === "ABORTED" && !sc.passed.length && autoLeft.length) return { tone: "warn", text: "⚠ Χρειάζεται: ο αυτόματος έλεγχος δεν ολοκληρώθηκε — πατήστε Ξανά έλεγχος", action: ownerOrAdmin ? { kind: "selfcheck", label: "Ξανά έλεγχος" } : null, hint: sc.reason === "ROOM_OCCUPIED" ? "Σταμάτησε γιατί μπήκε επισκέπτης. Γίνεται μόνο σε άδειο δωμάτιο." : undefined };
+  if (autoLeft.length && !sc) return { tone: "warn", text: `⚠ Χρειάζεται: αυτόματος έλεγχος (${list(autoLeft)})`, action: ownerOrAdmin ? { kind: "selfcheck", label: "Αυτόματος έλεγχος" } : null, hint: "Γίνεται μόνο σε άδειο δωμάτιο. Στο τέλος η τηλεόραση κλειδώνει πάντα." };
   const screenLeft = SCREEN_CAPS.filter((c) => needsCheck(d, c));
   if (screenLeft.length) {
     const text = d?.firmwareChange ? "⚠ Χρειάζεται: η τηλεόραση ενημερώθηκε μόνη της — πατήστε Έλεγχος τηλεόρασης" : `⚠ Χρειάζεται: δοκιμή εκκρεμεί (${list(screenLeft)})`;
@@ -84,6 +86,7 @@ export function controlReason(x: { key: ControlKey; s: SScreen; d: SDevice | nul
   if (!x.permitted) return "δεν έχετε δικαίωμα";
   if (!isOnline(s, now)) return "εκτός σύνδεσης";
   if (!d) return null;                                   // an older TV without its own identity: the old rules
+  if (cmd === "MENU_LOCK") return null;                  // locking is always possible (the server lets every lock through)
   if (d.allow ? d.allow[cmd] : proven(d, cap)) return null;
   if (d.selfCheck?.status === "RUNNING" && AUTO_CAPS.includes(cap)) return "περιμένει τον αυτόματο έλεγχο";
   if (unsupported(d, cap)) return "δεν υποστηρίζεται σε αυτή την τηλεόραση";
@@ -130,6 +133,7 @@ const ACTION_ERR: Record<string, string> = {
   NO_PROFILE: "άγνωστο μοντέλο τηλεόρασης", SELFCHECK_RUNNING: "γίνεται ήδη αυτόματος έλεγχος", NOTHING_TO_CHECK: "δεν υπάρχει κάτι να ελεγχθεί αυτόματα",
   NO_SELFCHECK_RESULT: "δεν υπάρχει αποτέλεσμα για επιβεβαίωση", ALREADY_CONFIRMED: "έχει ήδη επιβεβαιωθεί", SELFCHECK_STALE: "ο έλεγχος είναι παλιός — πατήστε Ξανά έλεγχος",
   REASON_REQUIRED: "γράψτε την αιτία (τουλάχιστον 5 γράμματα)", TV_OFFLINE: "η τηλεόραση είναι εκτός σύνδεσης", EMERGENCY_LIMIT: "έγιναν ήδη 3 έκτακτα ξεκλειδώματα σήμερα σε αυτό το δωμάτιο",
+  TV_UNLOCKED: "οι ρυθμίσεις είναι ξεκλείδωτες — πατήστε πρώτα Κλείδωμα", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής", NOT_NEEDED: "δεν χρειάζεται έλεγχος", CHANGED: "η τηλεόραση άλλαξε — δοκιμάστε ξανά",
   NO_SCREEN: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο", NOTHING_TO_ACK: "δεν υπάρχει κάτι να ελεγχθεί", INVALID_INPUT: "μη έγκυρα στοιχεία", NETWORK: "δεν στάλθηκε (δίκτυο)", FORBIDDEN: "δεν επιτρέπεται",
 };
 export const actionError = (code: string) => ACTION_ERR[code] ?? "δεν έγινε — δοκιμάστε ξανά";

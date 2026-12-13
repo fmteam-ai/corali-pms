@@ -9,6 +9,7 @@ import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs"
 import { actionError, controlReason, feedback, needsCheck, isOnline, plainError, privacyLine, roomStatus, SCREEN_CAPS, type ControlKey, type SCommand, type SDevice, type SJob, type SScreen } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
+const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
 type Pending = { cmds: string[]; after: number; error?: string };
 type PrivacyRoom = { room_id: number; enabled: boolean };
 
@@ -22,7 +23,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
   const [pending, setPending] = useState<Record<number, Pending>>({});
   const [busy, setBusy] = useState<number | null>(null);
   const [note, setNote] = useState<Record<number, { tone: string; text: string }>>({});
-  const [panel, setPanel] = useState<Record<number, "wizard" | "confirm" | "emergency" | null>>({});
+  const [panel, setPanel] = useState<Record<number, "wizard" | "confirm" | "emergency" | "rerun" | null>>({});
   const [now, setNow] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
@@ -88,7 +89,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
         const fb = p?.error ? { tone: "bad", text: `✗ Δεν έγινε: ${plainError(p.error)}` } : p ? feedback(mine) ?? { tone: "wait", text: "⏳ Περιμένει την τηλεόραση…" } : null;
         const n = note[s.room_id];
         const open = panel[s.room_id] ?? null;
-        const setOpen = (v: "wizard" | "confirm" | "emergency" | null) => setPanel((x) => ({ ...x, [s.room_id]: v }));
+        const setOpen = (v: "wizard" | "confirm" | "emergency" | "rerun" | null) => setPanel((x) => ({ ...x, [s.room_id]: v }));
         const ctl = (key: ControlKey, label: string, permitted: boolean, onClick: () => void, kind = "") => {
           const why = controlReason({ key, s, d, now, permitted });
           return (
@@ -111,7 +112,8 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
             case "lock_now": void command(s.room_id, ["MENU_LOCK"], "/api/pms/tv/sound", { action: "emergency_lock", roomId: s.room_id }); break;
             case "wizard": setOpen("wizard"); break;
             case "confirm_selfcheck": setOpen("confirm"); break;
-            case "selfcheck": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "selfcheck_rerun", deviceId: d.deviceId }, "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα."); break;
+            // a run that unlocks the TV asks for password + 2FA (the server says so: STEP_UP_REQUIRED)
+            case "selfcheck": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "selfcheck_rerun", deviceId: d.deviceId }, RERUN_OK).then((r) => { if (r.error === "STEP_UP_REQUIRED") { setNote((x) => ({ ...x, [s.room_id]: { tone: "", text: "" } })); setOpen("rerun"); } }); break;
             case "ack_firmware": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε."); break;
           }
         };
@@ -134,6 +136,16 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 <StepUp busy={isBusy} label="Επιβεβαίωση" onCancel={() => setOpen(null)} onGo={async (stepUp) => {
                   const r = await act(s.room_id, "/api/pms/tv-profiles", { action: "confirm_selfcheck", deviceId: d.deviceId, stepUp }, "");
                   if (r.ok) { const ok = (r.results ?? []).filter((x: { ok: boolean }) => x.ok).length; setNote((x) => ({ ...x, [s.room_id]: { tone: "ok", text: `✓ Επιβεβαιώθηκε: ${ok} από ${(r.results ?? []).length} λειτουργίες εντάξει.` } })); setOpen(null); }
+                }} />
+              </div>
+            )}
+
+            {open === "rerun" && d && (
+              <div className="tvsPanel">
+                <p>Ο έλεγχος θα ξεκλειδώσει για λίγο τις ρυθμίσεις της τηλεόρασης και θα τις κλειδώσει ξανά. Επιβεβαιώστε με τον κωδικό σας.</p>
+                <StepUp busy={isBusy} label="Ξανά έλεγχος" onCancel={() => setOpen(null)} onGo={async (stepUp) => {
+                  const r = await act(s.room_id, "/api/pms/tv-devices", { action: "selfcheck_rerun", deviceId: d.deviceId, stepUp }, RERUN_OK);
+                  if (r.ok) setOpen(null);
                 }} />
               </div>
             )}
