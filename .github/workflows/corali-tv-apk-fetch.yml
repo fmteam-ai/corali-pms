@@ -16,6 +16,10 @@ on:
       run_id:
         description: "Run id of the approved component_only signing run"
         required: true
+      artifact:
+        description: "Artifact name (default corali-accountcleanup-component; e.g. corali-tv-1.29 for a full signing run)"
+        required: false
+        default: ""
 
 permissions:
   actions: read
@@ -27,7 +31,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.run_id && 'corali-accountcleanup-component' || 'corali-tv-1.28' }}
+          name: ${{ inputs.artifact || (inputs.run_id && 'corali-accountcleanup-component') || 'corali-tv-1.28' }}
           run-id: ${{ inputs.run_id || '47350580003' }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk
