@@ -214,7 +214,7 @@ async function notify(pool, owner, id, status, now) {
  * Publishes one claimed post. `send(channel, post)` performs the platform call and returns { id }; it throws a
  * GraphError (rejected / uncertain) or anything else (= uncertain). Returns the final status.
  */
-export async function publishPost({ pool, owner, post, send, workerId, now = () => Date.now(), leaseMs = SOCIAL_LEASE_MS, reconcile = null, ratePerHour = SOCIAL_RATE_PER_HOUR }) {
+export async function publishPost({ pool, owner, post, send, workerId, now = () => Date.now(), leaseMs = SOCIAL_LEASE_MS, reconcile = null, ratePerHour = SOCIAL_RATE_PER_HOUR, keepAlive = null }) {
   const results = parse(post.results_json);
   let deferred = false, sentAny = false;
   const save = async (extra = "") => (await pool.query(
@@ -244,7 +244,8 @@ export async function publishPost({ pool, owner, post, send, workerId, now = () 
     sentAny = true;
     await pool.query(`INSERT INTO social_publish_log(owner_id,account_key,channel,post_id,at) VALUES($1,$2,$3,$4,$5)`, [owner, rateKey(post, channel), channel, post.id, now()]);
     try {
-      const r = await send(channel, post);
+      // keepAlive: long video waits (Instagram processing, Meta fetching the file) renew this run's leases.
+      const r = await send(channel, post, { keepAlive: keepAlive ?? (async () => { await save(); }) });
       results[channel] = { status: "published", id: r?.id ?? null, at: now() };
     } catch (e) {
       const kind = e instanceof GraphError ? e.kind : "uncertain";
@@ -299,13 +300,28 @@ export async function reportToItem(pool, owner, post, postStatus, now = Date.now
   }
 }
 
+/** Extends the lease of posts this worker still holds (never one another run took over). */
+export async function renewLeases({ pool, owner, workerId, ids, until }) {
+  if (!ids.length) return 0;
+  return (await pool.query(`UPDATE social_posts SET lease_until=$4 WHERE owner_id=$1 AND lease_owner=$2 AND status='processing' AND id=ANY($3::bigint[]) AND lease_until<$4 RETURNING id`, [owner, workerId, ids, until])).rows.length;
+}
+
 /** One run: recover expired leases, claim, publish. */
 export async function publishDue({ pool, owner, send, workerId = randomUUID(), now = () => Date.now(), leaseMs = SOCIAL_LEASE_MS, reconcile = null, allowS5 = false, ratePerHour = SOCIAL_RATE_PER_HOUR }) {
   await recoverExpired({ pool, owner, now: now() });
   const blocked = await blockUnsendable({ pool, owner, now: now() });
   const claimed = await claimDue({ pool, owner, workerId, now: now(), leaseMs, allowS5 });
   const out = [];
-  for (const post of claimed) out.push({ id: Number(post.id), status: await publishPost({ pool, owner, post, send, workerId, now, leaseMs, reconcile, ratePerHour }) });
+  // Video posts can take minutes each (container processing, resumable upload): the posts still waiting in this run
+  // keep their lease — renewed before each post and on every keepAlive during a long wait — so a later run's
+  // recoverExpired never takes them (lease_lost would burn an attempt for nothing).
+  const waiting = claimed.map((p) => Number(p.id));
+  const keepAlive = async () => { await renewLeases({ pool, owner, workerId, ids: waiting, until: now() + leaseMs }); };
+  for (const post of claimed) {
+    await keepAlive();
+    out.push({ id: Number(post.id), status: await publishPost({ pool, owner, post, send, workerId, now, leaseMs, reconcile, ratePerHour, keepAlive }) });
+    waiting.splice(waiting.indexOf(Number(post.id)), 1);
+  }
   return { workerId, claimed: claimed.length, results: out, blocked };
 }
 

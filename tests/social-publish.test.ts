@@ -101,3 +101,29 @@ test("v201: Graph answers are classified — network/timeout/5xx = uncertain, 4x
   await assert.rejects(call((async () => new Response(JSON.stringify({ error: { message: "Invalid parameter" } }), { status: 400 })) as unknown as typeof fetch), (e: GraphError) => e.kind === "rejected" && /Invalid parameter/.test(e.message));
   assert.deepEqual(await call((async () => new Response(JSON.stringify({ id: "123" }), { status: 200 })) as unknown as typeof fetch), { id: "123" });
 });
+
+test("video & reels: long video waits keep the leases of the run's other posts (no lease_lost, no burnt attempt)", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const ids = [await post(pool.query, ["instagram"]), await post(pool.query, ["facebook"]), await post(pool.query, ["facebook"])];
+    let t = now0;
+    const sent: string[] = [];
+    // Each post waits 18 minutes (Instagram processing / Meta fetching the file), calling keepAlive along the way;
+    // meanwhile another cron run starts and recovers every expired lease.
+    const send = async (channel: string, p: Row, ctx: { keepAlive: () => Promise<void> }) => {
+      for (let i = 0; i < 3; i++) { t += 6 * 60_000; await ctx.keepAlive(); await recoverExpired({ pool, owner: o, now: t }); }
+      sent.push(`${p.id}:${channel}`);
+      return { id: `meta-${p.id}` };
+    };
+    const r = await publishDue({ pool, owner: o, send, workerId: "slow", now: () => t });
+    assert.deepEqual(r.results.map((x) => x.status), ["published", "published", "published"]);
+    assert.equal(sent.length, 3);
+    for (const id of ids) { const s = await status(db, id); assert.deepEqual([s.status, Number(s.attempts)], ["published", 1]); }
+    // Without keepAlive the second post's lease (10 min) would have expired during the first post's 18-minute wait.
+    const id4 = await post(pool.query, ["instagram"]); const id5 = await post(pool.query, ["facebook"]);
+    const lazy = async (_c: string, p: Row) => { t += 18 * 60_000; await recoverExpired({ pool, owner: o, now: t }); return { id: `m-${p.id}` }; };
+    const r2 = await publishDue({ pool, owner: o, send: lazy, workerId: "lazy", now: () => t });
+    assert.deepEqual(r2.results.find((x) => x.id === id5)?.status, "lease_lost", "control: the guard is what keeps it");
+    assert.ok(id4 > 0);
+  } finally { await db.close(); }
+});

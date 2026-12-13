@@ -58,8 +58,9 @@ try {
     return null;
   };
   // Instagram video containers must finish processing before media_publish (status_code FINISHED).
-  const waitContainer = async (id) => {
+  const waitContainer = async (id, keepAlive) => {
     for (let i = 0; i < 60; i++) {
+      if (i % 6 === 0) await keepAlive?.(); // every 30 s: this run's other claimed posts keep their lease
       const r = await graphGet(id, { fields: "status_code" });
       if (r.status_code === "FINISHED") return;
       if (r.status_code === "ERROR" || r.status_code === "EXPIRED") throw new GraphError(`Instagram container ${r.status_code}`, "rejected");
@@ -70,16 +71,18 @@ try {
   // Video & Reels: the asset kind decides the flow (a signed video URL has no file extension).
   const assetKind = async (post) => (post.asset_id ? String((await pool.query(`SELECT kind FROM marketing_assets WHERE owner_id=$1 AND id=$2`, [owner, post.asset_id])).rows[0]?.kind ?? "") : "");
   // Facebook Reels / video Stories: start (publishes nothing) → Meta fetches the file from our signed URL → finish.
-  const fbResumable = async (edge, post, finishParams) => {
+  const fbResumable = async (edge, post, finishParams, keepAlive) => {
     let started;
     try {
       started = await graphCall({ version, path: `${meta.settings.pageId}/${edge}`, token, params: { upload_phase: "start" } });
+      await keepAlive?.();
       await ruploadFromUrl({ uploadUrl: started.upload_url, token, fileUrl: post.image_url });
     } catch (e) { throw new GraphError(`Facebook ${edge} upload: ${e.message}`, "rejected"); }
+    await keepAlive?.();
     const r = await graphCall({ version, path: `${meta.settings.pageId}/${edge}`, token, params: { upload_phase: "finish", video_id: started.video_id, ...finishParams } });
     return { id: r.post_id ?? r.id ?? started.video_id };
   };
-  const s5Send = async (channel, post) => {
+  const s5Send = async (channel, post, keepAlive) => {
     const gate = s5Gate(post, channel, meta.settings, process.env);
     if (!gate.ok) throw new GraphError(`S5 ${gate.code}`, "rejected");
     const route = s5Route(post, channel, (await assetKind(post)) === "video");
@@ -92,8 +95,8 @@ try {
       const r = await graphCall({ version, path: `${meta.settings.pageId}/photo_stories`, token, params: { photo_id: photo.id } });
       return { id: r.post_id ?? r.id };
     }
-    if (route === "fb_video_story") return fbResumable("video_stories", post, {});
-    if (route === "fb_reel") return fbResumable("video_reels", post, { video_state: "PUBLISHED", description: caption });
+    if (route === "fb_video_story") return fbResumable("video_stories", post, {}, keepAlive);
+    if (route === "fb_reel") return fbResumable("video_reels", post, { video_state: "PUBLISHED", description: caption }, keepAlive);
     if (route === "fb_video") {
       const r = await graphCall({ version, path: `${meta.settings.pageId}/videos`, token, params: { file_url: post.image_url, description: caption } });
       return { id: r.id };
@@ -106,7 +109,7 @@ try {
         : { image_url: post.image_url, caption };
       let container;
       // Creating the container and waiting for it (status_code FINISHED) publish nothing.
-      try { container = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media`, token, params }); if (params.video_url) await waitContainer(container.id); }
+      try { container = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media`, token, params }); if (params.video_url) await waitContainer(container.id, keepAlive); }
       catch (e) { throw new GraphError(`Instagram container: ${e.message}`, "rejected"); }
       const r = await graphCall({ version, path: `${meta.settings.instagramAccountId}/media_publish`, token, params: { creation_id: container.id } });
       return { id: r.id };
@@ -116,9 +119,9 @@ try {
     if (/reel/.test(String(post.format))) throw new GraphError(`S5 ${post.format}: the asset is not a video`, "rejected");
     return null;
   };
-  const send = async (channel, post) => {
+  const send = async (channel, post, ctx = {}) => {
     if (!meta?.secrets.pageAccessToken) throw new GraphError("Meta is not configured", "rejected");
-    if (post.content_item_id) { const r = await s5Send(channel, post); if (r) return r; }
+    if (post.content_item_id) { const r = await s5Send(channel, post, ctx.keepAlive); if (r) return r; }
     const text = post.link_url ? `${post.caption}\n\n${post.link_url}` : post.caption;
     if (channel === "facebook") {
       const r = post.image_url
