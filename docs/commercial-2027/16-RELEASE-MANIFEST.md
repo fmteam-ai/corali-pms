@@ -128,3 +128,7 @@ or touches the TVs, air conditioners or myDATA.
 - **Recorded 12/12/2026 15:33 UTC:** package `71ec1d09` installed on pms-test by the owner with the pinned helper (`993da586…`) —
   post-install 9/9 OK (pms-test/booking-test v207, production pms/booking v206 untouched, new endpoints test-only, no root process,
   production not PUBLIC_BOOKING_MODE=open). Log: `/root/corali-v207-test-install-20261212T153316Z.log`.
+
+- **Recorded 13/12/2026 16:52 UTC:** package `c2e7dae0` (commit `6ba849f`) installed on pms-test by the owner with the
+  helper (`6a96e2fd…`): post-install checks 9/9 OK, production stays v206. Log: `/root/corali-v207-test-install-20261213T165200Z.log`.
+  The apps-test cron lines for video/marketing are not added yet.
