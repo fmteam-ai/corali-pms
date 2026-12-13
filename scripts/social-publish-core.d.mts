@@ -19,6 +19,8 @@ export declare function assetMediaToken(key: string, owner: string, assetId: num
 export declare function validAssetMediaToken(key: string, owner: string, assetId: number, expiresAt: number, token: string, now?: number): boolean;
 export declare function s5Gate(post: Record<string, unknown>, channel: string, settings: Record<string, unknown> | null | undefined, env?: Record<string, string | undefined>): { ok: true } | { ok: false; code: "ACCOUNT_MISMATCH" | "NOT_TEST_ACCOUNT" };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+export declare const ITEM_STATUS_OF_POST: Readonly<Record<string, "published" | "failed" | "uncertain">>;
+export declare function reportToItem(pool: Pool, owner: string, post: { content_item_id?: unknown } | null | undefined, postStatus: string, now?: number): Promise<boolean>;
 export declare function publishPost(x: { pool: Pool; owner: string; post: any; send: Send; workerId: string; now?: () => number; leaseMs?: number; reconcile?: Reconcile | null; ratePerHour?: number }): Promise<string>;
 export declare function publishDue(x: { pool: Pool; owner: string; send: Send; workerId?: string; now?: () => number; leaseMs?: number; reconcile?: Reconcile | null; allowS5?: boolean; ratePerHour?: number }): Promise<{ workerId: string; claimed: number; results: { id: number; status: string }[]; blocked: { assetBlocked: number[]; expired: number[]; killed: number[] } }>;
 export declare function resolveUncertain(x: { pool: Pool; owner: string; id: number; channel: string; outcome: "published" | "not_published"; externalId?: string | null; by: string; now?: number }): Promise<{ ok: boolean; error?: string; status?: string }>;

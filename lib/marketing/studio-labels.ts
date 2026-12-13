@@ -24,7 +24,7 @@ export const MARKET_LABEL: Record<string, [string, string]> = {
 };
 export const STATUS_LABEL: Record<string, [string, string]> = {
   draft: ["Πρόχειρο", "Draft"], pending_approval: ["Προς έγκριση", "Awaiting approval"], approved: ["Εγκρίθηκε (πακέτο έτοιμο)", "Approved (package ready)"],
-  scheduled: ["Προγραμματισμένο", "Scheduled"], rejected: ["Απορρίφθηκε", "Rejected"], cancelled: ["Ακυρώθηκε", "Cancelled"], published: ["Δημοσιεύτηκε", "Published"],
+  scheduled: ["Προγραμματισμένο", "Scheduled"], rejected: ["Απορρίφθηκε", "Rejected"], cancelled: ["Ακυρώθηκε", "Cancelled"], published: ["Δημοσιεύτηκε", "Published"], failed: ["Απέτυχε η δημοσίευση", "Publishing failed"], uncertain: ["Αβέβαιο αν δημοσιεύτηκε — ελέγξτε", "Uncertain whether published — check"],
 };
 export const ERROR_LABEL: Record<string, [string, string]> = {
   CHECKS_FAILED: ["Οι έλεγχοι δεν πέρασαν.", "The checks did not pass."], INVALID_TRANSITION: ["Δεν επιτρέπεται σε αυτή την κατάσταση.", "Not allowed in this state."],

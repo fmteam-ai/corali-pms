@@ -85,6 +85,36 @@ export async function usableAsset(q: Q, ownerId: string, id: number, now = Date.
   return a && a.usable ? a : null;
 }
 
+/**
+ * Review fix C4 — the image of a legacy /pms/social post must be a usable S2 asset, never an arbitrary URL. Accepted:
+ *  • a room photo of ours (/api/public/room-photos/<id>, on one of `origins`) that is an APPROVED, licensed asset;
+ *  • the signed S5 media URL (/api/public/marketing-asset/<id>?e=&t=, on one of `origins`, valid token, not expired
+ *    before `validUntil`) of a usable asset.
+ * Returns the asset id (stored with the post, so the publisher re-checks usability when it sends) or a reason.
+ */
+export async function legacyImageAsset(q: Q, ownerId: string, url: string, opts: { origins: string[]; validToken: (assetId: number, expiresAt: number, token: string) => boolean; validUntil: number; now?: number }): Promise<{ ok: true; assetId: number } | { ok: false; code: "IMAGE_URL_INVALID" | "IMAGE_NOT_AN_ASSET" | "IMAGE_ASSET_NOT_USABLE" | "IMAGE_URL_EXPIRES" }> {
+  const now = opts.now ?? Date.now();
+  let u: URL;
+  try { u = new URL(String(url)); } catch { return { ok: false, code: "IMAGE_URL_INVALID" }; }
+  const origins = opts.origins.flatMap((o) => { try { return [new URL(o).origin]; } catch { return []; } });
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, code: "IMAGE_URL_INVALID" };
+  if (!origins.includes(u.origin)) return { ok: false, code: "IMAGE_NOT_AN_ASSET" };
+  let assetId = 0;
+  const signed = /^\/api\/public\/marketing-asset\/(\d{1,12})$/.exec(u.pathname);
+  const room = /^\/api\/public\/room-photos\/(\d{1,12})$/.exec(u.pathname);
+  if (signed) {
+    const exp = Number(u.searchParams.get("e")), token = String(u.searchParams.get("t") ?? "");
+    if (!opts.validToken(Number(signed[1]), exp, token)) return { ok: false, code: "IMAGE_NOT_AN_ASSET" };
+    if (!(exp > opts.validUntil)) return { ok: false, code: "IMAGE_URL_EXPIRES" };
+    assetId = Number(signed[1]);
+  } else if (room) {
+    const r = (await q(`SELECT id FROM marketing_assets WHERE owner_id=$1 AND origin='room_photo' AND origin_ref=$2 ORDER BY id DESC LIMIT 1`, [ownerId, `room_photo:${Number(room[1])}`])).rows[0];
+    if (!r) return { ok: false, code: "IMAGE_NOT_AN_ASSET" };
+    assetId = Number(r.id);
+  } else return { ok: false, code: "IMAGE_NOT_AN_ASSET" };
+  return (await usableAsset(q, ownerId, assetId, now)) ? { ok: true, assetId } : { ok: false, code: "IMAGE_ASSET_NOT_USABLE" };
+}
+
 export async function assetHistory(q: Q, ownerId: string, id: number) {
   const r = await q(`SELECT v.version,v.change,v.status,v.actor_kind,v.actor_id,v.created_at,u.display_name FROM asset_versions v LEFT JOIN pms_staff_users u ON u.owner_id=v.owner_id AND u.id=v.actor_id WHERE v.owner_id=$1 AND v.asset_id=$2 ORDER BY v.version`, [ownerId, id]);
   return r.rows.map((x) => ({ version: Number(x.version), change: String(x.change), status: String(x.status), actorKind: String(x.actor_kind), actorId: num(x.actor_id), actor: x.display_name ? String(x.display_name) : null, at: Number(x.created_at) }));

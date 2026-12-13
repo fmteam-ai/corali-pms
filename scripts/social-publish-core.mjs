@@ -61,6 +61,7 @@ export async function recoverExpired({ pool, owner, now = Date.now() }) {
     for (const [ch, v] of Object.entries(results)) if (v?.status === "sending") { results[ch] = { ...v, status: "uncertain", reason: "η εκτέλεση διακόπηκε κατά την αποστολή — άγνωστο αν δημοσιεύτηκε" }; uncertain = true; }
     const status = uncertain ? "uncertain" : Number(r.attempts) >= SOCIAL_MAX_ATTEMPTS ? "failed" : retryStatus(r);
     await pool.query(`UPDATE social_posts SET status=$1,results_json=$2,lease_owner=NULL,lease_until=NULL,updated_at=$3 WHERE id=$4 AND status='processing' AND lease_until<$3`, [status, JSON.stringify(results), now, r.id]);
+    await reportToItem(pool, owner, r, status, now);
     if (uncertain) await notify(pool, owner, r.id, "uncertain", now);
   }
   return rows.length;
@@ -222,8 +223,28 @@ export async function publishPost({ pool, owner, post, send, workerId, now = () 
     [status, JSON.stringify(results), now(), post.id, workerId, giveBack],
   )).rows.length;
   if (!ok) return "lease_lost";
+  await reportToItem(pool, owner, post, status, now());
   if (status !== retryStatus(post)) await notify(pool, owner, post.id, status, now());
   return deferred && status === retryStatus(post) ? "rate_limited" : status;
+}
+
+/**
+ * Review fix C3: the final outcome of a Content Studio post goes back to its item — published (also partially),
+ * failed, uncertain — so a later kill switch / cancel never treats an item that already went out as «waiting».
+ * A post going back to its retry state leaves the item as it is ('scheduled').
+ */
+export const ITEM_STATUS_OF_POST = Object.freeze({ published: "published", partially_published: "published", failed: "failed", uncertain: "uncertain" });
+export async function reportToItem(pool, owner, post, postStatus, now = Date.now()) {
+  const itemStatus = ITEM_STATUS_OF_POST[postStatus];
+  if (!post?.content_item_id || !itemStatus) return false;
+  // Never lets the item update undo the post's outcome (already committed): a failure is logged, not thrown.
+  try {
+    const r = await pool.query(`UPDATE content_items SET status=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('scheduled','approved','uncertain','failed') RETURNING id`, [owner, post.content_item_id, itemStatus, now]);
+    return (r.rowCount ?? r.rows?.length ?? 0) > 0;
+  } catch (e) {
+    console.error("social publisher: item status not updated", post.content_item_id, e?.message ?? e);
+    return false;
+  }
 }
 
 /** One run: recover expired leases, claim, publish. */
@@ -249,5 +270,9 @@ export async function resolveUncertain({ pool, owner, id, channel, outcome, exte
   const states = JSON.parse(row.channels).map((c) => results[c]?.status);
   const status = states.some((s) => s === "uncertain") ? "uncertain" : states.every((s) => s === "published" || s === "manual") ? "published" : Number(row.attempts) < SOCIAL_MAX_ATTEMPTS ? retryStatus(row) : states.some((s) => s === "published") ? "partially_published" : "failed";
   const r = await pool.query(`UPDATE social_posts SET status=$1,results_json=$2,published_at=CASE WHEN $1 IN ('published','partially_published') THEN $3::bigint ELSE published_at END,updated_at=$3 WHERE owner_id=$4 AND id=$5 AND status='uncertain'`, [status, JSON.stringify(results), now, owner, id]);
-  return r.rowCount ? { ok: true, status } : { ok: false, error: "NOT_UNCERTAIN" };
+  if (!r.rowCount) return { ok: false, error: "NOT_UNCERTAIN" };
+  // A post that may be retried puts its item back in the queue ('scheduled'); a final outcome is reported as such.
+  if (row.content_item_id && status === retryStatus(row)) await pool.query(`UPDATE content_items SET status='scheduled',updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status='uncertain' AND approved_hash=content_hash`, [owner, row.content_item_id, now]);
+  else await reportToItem(pool, owner, row, status, now);
+  return { ok: true, status };
 }

@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { resolveUncertain } from "../../../../scripts/social-publish-core.mjs";
+import { resolveUncertain, validAssetMediaToken } from "../../../../scripts/social-publish-core.mjs";
 import { audited } from "@/lib/audit";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { env } from "@/lib/env";
+import { legacyImageAsset } from "@/lib/marketing/assets";
 import { providerCredentials } from "@/lib/provider-connections";
 import { DEFAULT_GRAPH_VERSION } from "@/lib/meta-connect-core";
 import { can } from "@/lib/security/permissions";
@@ -21,6 +23,13 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("resolve_uncertain"), id: z.number().int().positive(), channel: z.enum(["facebook", "instagram"]), outcome: z.enum(["published", "not_published"]), externalId: z.string().trim().max(100).optional() }),
   z.object({ action: z.literal("reply"), platform: z.enum(["facebook", "instagram", "tiktok", "whatsapp"]), senderId: z.string().min(1).max(100), text: z.string().trim().min(1).max(1000) }),
 ]);
+
+const pgQ = (sql: string, params: unknown[]) => db().query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>;
+/** Review fix C4: the image must be a usable S2 asset of ours (room photo / signed asset URL), never an arbitrary URL. */
+const imageAsset = (ownerId: string, imageUrl: string, validUntil: number) => legacyImageAsset(pgQ, ownerId, imageUrl, {
+  origins: [env().PMS_ORIGIN, env().BOOKING_ORIGIN], validUntil,
+  validToken: (assetId, expiresAt, token) => validAssetMediaToken(env().PMS_DOCUMENT_KEY ?? "", ownerId, assetId, expiresAt, token),
+});
 
 export async function GET() {
   const u = await requireApiUser("integrations.read");
@@ -77,8 +86,14 @@ async function handlePOST(request: Request) {
       await db().query(`UPDATE social_messages SET status='answered' WHERE owner_id=$1 AND platform=$2 AND sender_id=$3 AND direction='in' AND status='new'`, [u.ownerId, x.platform, x.senderId]);
     } else {
       if (!can(u.role, "integrations.write", u.permissions)) return forbidden(u, "integrations.write", "social.post");
+      let assetId: number | null = null;
+      if ((x.action === "create" || x.action === "edit") && x.imageUrl) {
+        const a = await imageAsset(u.ownerId, x.imageUrl, x.scheduledAt);
+        if (!a.ok) return Response.json({ ok: false, error: a.code }, { status: 400 });
+        assetId = a.assetId;
+      }
       if (x.action === "create") {
-        await db().query(`INSERT INTO social_posts(owner_id,channels,caption,image_url,link_url,scheduled_at,status,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$8)`, [u.ownerId, JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, u.id, now]);
+        await db().query(`INSERT INTO social_posts(owner_id,channels,caption,image_url,link_url,scheduled_at,status,created_by,created_at,updated_at,asset_id) VALUES($1,$2,$3,$4,$5,$6,'draft',$7,$8,$8,$9)`, [u.ownerId, JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, u.id, now, assetId]);
       } else {
         const row = (await db().query(`SELECT * FROM social_posts WHERE owner_id=$1 AND id=$2`, [u.ownerId, x.id])).rows[0];
         if (!row) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
@@ -87,10 +102,17 @@ async function handlePOST(request: Request) {
         // S5: posts made from a Content Studio item are changed there (approval by the owner on the exact content); here
         // they can only be cancelled. A post blocked because its photo may no longer be used needs an edit first.
         if (row.content_item_id && x.action !== "cancel") return Response.json({ ok: false, error: "MANAGED_IN_STUDIO" }, { status: 409 });
+        // Review fix C4: publishing for real is the owner's decision (marketing.approve), as for Content Studio items.
+        if (x.action === "approve" && !can(u.role, "marketing.approve", u.permissions)) return forbidden(u, "marketing.approve", "social.approve");
+        if (x.action === "approve" && row.image_url) {
+          const a = await imageAsset(u.ownerId, String(row.image_url), Number(row.scheduled_at));
+          if (!a.ok) return Response.json({ ok: false, error: a.code }, { status: 409 });
+          await db().query(`UPDATE social_posts SET asset_id=$1 WHERE owner_id=$2 AND id=$3`, [a.assetId, u.ownerId, x.id]);
+        }
         if (x.action === "approve" && row.blocked_reason) return Response.json({ ok: false, error: "ASSET_BLOCKED" }, { status: 409 });
         if (x.action === "approve" && !canApprove(Number(row.created_by), u.id, u.role)) return Response.json({ ok: false, error: "SECOND_APPROVER_REQUIRED" }, { status: 409 });
         if (x.action === "approve" && JSON.parse(row.channels).includes("instagram") && !row.image_url) return Response.json({ ok: false, error: "INSTAGRAM_NEEDS_IMAGE" }, { status: 409 });
-        if (x.action === "edit") await db().query(`UPDATE social_posts SET channels=$1,caption=$2,image_url=$3,link_url=$4,scheduled_at=$5,status='draft',approved_by=NULL,approved_at=NULL,blocked_reason=NULL,updated_at=$6 WHERE id=$7`, [JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, now, x.id]);
+        if (x.action === "edit") await db().query(`UPDATE social_posts SET channels=$1,caption=$2,image_url=$3,link_url=$4,scheduled_at=$5,status='draft',approved_by=NULL,approved_at=NULL,blocked_reason=NULL,asset_id=$8,updated_at=$6 WHERE id=$7`, [JSON.stringify(x.channels), x.caption, x.imageUrl, x.linkUrl, x.scheduledAt, now, x.id, assetId]);
         else if (x.action === "cancel") {
           await db().query(`UPDATE social_posts SET status='cancelled',cancelled_at=$1,updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status IN ('draft','pending_approval','approved','scheduled','failed','rejected')`, [now, u.ownerId, x.id]);
           if (row.content_item_id) await db().query(`UPDATE content_items SET status='cancelled',updated_at=$1 WHERE owner_id=$2 AND id=$3 AND status<>'published'`, [now, u.ownerId, row.content_item_id]);

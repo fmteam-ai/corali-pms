@@ -4,7 +4,7 @@
 //  • recheckLink: a booking link's facts come from the live S3 check (publicAvailability), never from the text;
 //  • mediaUrl: a signed, expiring public URL for an approved asset (what Meta fetches when the publisher runs).
 import { aiClient } from "@/lib/ai-gateway";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { env } from "@/lib/env";
 import { ASSISTANT_MODEL } from "@/lib/guest-assistant";
 import { anthropicApiKey } from "@/lib/provider-connections";
@@ -56,5 +56,7 @@ export async function studioDeps(ownerId: string, opts: { withAi?: boolean } = {
     ai: opts.withAi ? await marketingAi(ownerId) : null,
     recheckLink: (url) => linkFacts(ownerId, url),
     mediaUrl: (assetId, until) => assetMediaUrl(ownerId, assetId, until),
+    // Review fix C2: edit / decide run in one transaction with the item row locked (SELECT … FOR UPDATE).
+    tx: (work) => withTransaction((c) => work((sql, params) => c.query(sql, params) as Promise<{ rows: Record<string, unknown>[] }>)),
   };
 }

@@ -4051,7 +4051,7 @@ CREATE TABLE IF NOT EXISTS content_items (
  opportunity_id TEXT,
  suggestion_key TEXT,
  scheduled_at BIGINT,
- status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending_approval','approved','scheduled','rejected','cancelled','published')),
+ status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','pending_approval','approved','scheduled','rejected','cancelled','published','failed','uncertain')),
  written_by TEXT NOT NULL DEFAULT 'staff' CHECK (written_by IN ('ai','fallback','staff')),
  checks_json TEXT NOT NULL DEFAULT '{}',
  ready BOOLEAN NOT NULL DEFAULT false,

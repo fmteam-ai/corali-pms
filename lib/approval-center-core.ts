@@ -160,8 +160,10 @@ export type DecisionInput = {
   actor: { id: number; may: (permission: string) => boolean };
 };
 export type DecisionResult = { outcome: "approved" | "rejected" | "refused" | "failed" | "already_decided"; code: string; replay: boolean };
-/** Runs the module's own approve / reject. Throws on failure (NOT_PENDING / NOT_FOUND / ALREADY_HANDLED = decided elsewhere). */
-export type Executor = (input: { ownerId: string; itemId: number; approve: boolean; reason: string; actorId: number }) => Promise<void>;
+/** Runs the module's own approve / reject. `hash` = the SHA-256 of the exact content the person approved: executors bind
+ * their state change to it (e.g. «… AND content_hash = hash»), so content changed after the center's re-check never runs.
+ * Throws on failure (NOT_PENDING / NOT_FOUND / ALREADY_HANDLED = decided elsewhere). */
+export type Executor = (input: { ownerId: string; itemId: number; approve: boolean; reason: string; actorId: number; hash: string }) => Promise<void>;
 
 const DECIDED_ELSEWHERE = /^(NOT_PENDING|NOT_FOUND|ALREADY_HANDLED)$/;
 
@@ -206,7 +208,7 @@ export async function decide(q: Q, x: DecisionInput, executors: Record<string, E
     return { outcome, code, replay: false };
   };
   try {
-    await executors[x.source]({ ownerId: x.ownerId, itemId: x.itemId, approve: x.approve, reason: String(x.reason ?? "").slice(0, 300), actorId: x.actor.id });
+    await executors[x.source]({ ownerId: x.ownerId, itemId: x.itemId, approve: x.approve, reason: String(x.reason ?? "").slice(0, 300), actorId: x.actor.id, hash: x.hash });
     return finish(x.approve ? "approved" : "rejected", "");
   } catch (e) {
     const m = e instanceof Error ? e.message : "FAILED";

@@ -29,7 +29,7 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
     ad_campaigns: ({ ownerId, itemId, approve, reason, actorId }) => decideAdCampaignFromCenter(ownerId, itemId, approve, reason, actorId),
     // Social Manager S5: the content item is re-checked (truth, platform, asset, kill switch, live link) and, if a Graph
     // format, becomes a scheduled social post; TikTok becomes a ready manual package.
-    marketing_content: async ({ ownerId, itemId, approve, reason, actorId }) => decideItem(studioQ, ownerId, itemId, approve, reason, actorId, await studioDeps(ownerId)),
+    marketing_content: async ({ ownerId, itemId, approve, reason, actorId, hash }) => decideItem(studioQ, ownerId, itemId, approve, reason, actorId, await studioDeps(ownerId), hash),
     // Social Manager S7: an improvement proposal — the decision is recorded; nothing is executed or spent automatically.
     marketing_proposals: ({ ownerId, itemId, approve, reason, actorId }) => decideProposal(studioQ, ownerId, itemId, approve, reason, actorId),
   };

@@ -40,7 +40,13 @@ export type StudioDeps = {
   recheckLink?: (url: string) => Promise<LinkFacts | null>;
   /** Signed public URL for an asset, valid until `until` (ms) — what Meta fetches. */
   mediaUrl?: (assetId: number, until: number) => string;
+  /** Runs `work` in ONE database transaction (the app passes withTransaction); missing → runs on `q` as is (tests). */
+  tx?: <T>(work: (q: Q) => Promise<T>) => Promise<T>;
 };
+
+const inTx = <T,>(q: Q, deps: StudioDeps, work: (t: Q) => Promise<T>) => (deps.tx ? deps.tx(work) : work(q));
+/** Lock the item row for the rest of the transaction (concurrent edit / decision wait for this one). */
+const lockItem = (t: Q, ownerId: string, id: number) => t(`SELECT id FROM content_items WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, id]);
 
 export { loadBrand, saveBrand };
 
@@ -75,7 +81,9 @@ export async function engageKillSwitch(q: Q, ownerId: string, scope: "channel" |
   const postWhere = scope === "campaign" ? `campaign_key=$2` : k === "all" ? `$2<>''` : `position('"' || $2 || '"' in channels)>0`;
   const posts = (await q(`UPDATE social_posts SET status='cancelled',cancelled_at=$3,blocked_reason='KILL_SWITCH',updated_at=$3 WHERE owner_id=$1 AND status IN ('approved','scheduled','pending_approval') AND ${postWhere} RETURNING id`, [ownerId, k, now])).rows.map((r) => Number(r.id));
   const itemWhere = scope === "campaign" ? `campaign_key=$2` : k === "all" ? `$2<>''` : `platform=$2`;
-  const items = (await q(`UPDATE content_items SET status='cancelled',blocked_reason='KILL_SWITCH',updated_at=$3 WHERE owner_id=$1 AND status IN ('pending_approval','approved','scheduled') AND ${itemWhere} RETURNING id`, [ownerId, k, now])).rows.map((r) => Number(r.id));
+  // Only what still waits: an item whose post is being sent / was sent / is uncertain is not «cancelled» (it went out).
+  const items = (await q(`UPDATE content_items x SET status='cancelled',blocked_reason='KILL_SWITCH',updated_at=$3 WHERE x.owner_id=$1 AND x.status IN ('pending_approval','approved','scheduled') AND ${itemWhere}
+      AND NOT EXISTS (SELECT 1 FROM social_posts p WHERE p.owner_id=x.owner_id AND p.id=x.social_post_id AND p.status IN ('processing','published','partially_published','uncertain')) RETURNING x.id`, [ownerId, k, now])).rows.map((r) => Number(r.id));
   // S7: the S4 flag is a mirror of the 'ads' channel row (the master table stays the source of truth).
   if (scope === "channel" && k === "ads") await mirrorAdsFlag(q, ownerId, true, reason, actorId, now);
   return { cancelledPosts: posts, cancelledItems: items };
@@ -262,14 +270,27 @@ async function cancelPostOf(q: Q, ownerId: string, item: ItemView, reason: strin
  */
 export async function editItem(q: Q, ownerId: string, id: number, patch: ItemPatch, actorId: number, deps: StudioDeps = {}): Promise<ItemView> {
   const now = deps.now ?? Date.now();
-  const cur = await getItem(q, ownerId, id);
+  // The (slow) AI call happens before the transaction, on the content read now; inside, under the row lock, the item
+  // must still be exactly that content (else CONCURRENT_CHANGE) — then post cancel + reset + write are one unit.
+  const seen = await getItem(q, ownerId, id);
+  if (!seen) throw new StudioError("NOT_FOUND");
+  const brand0 = await loadBrand(q, ownerId);
+  const link0 = patch.link !== undefined ? (patch.link?.ok ? patch.link : null) : seen.link;
+  const gen0 = patch.regenerate ? await generateVariant(brand0, { format: seen.format, language: seen.language, market: seen.market, topic: patch.topic ?? seen.topic, brief: seen.staffBrief, link: link0 }, deps.ai, patch.regenerate) : null;
+  return inTx(q, deps, async (t) => {
+    await lockItem(t, ownerId, id);
+    const cur = await getItem(t, ownerId, id);
+    if (cur && (cur.hash !== seen.hash || cur.status !== seen.status || cur.socialPostId !== seen.socialPostId)) throw new StudioError("CONCURRENT_CHANGE");
+    return editLocked(t, ownerId, id, cur, patch, actorId, { ...deps, now }, brand0, gen0);
+  });
+}
+
+async function editLocked(q: Q, ownerId: string, id: number, cur: ItemView | null, patch: ItemPatch, actorId: number, deps: StudioDeps & { now: number }, brand: BrandProfile, gen: Generated | null): Promise<ItemView> {
+  const now = deps.now;
   if (!cur) throw new StudioError("NOT_FOUND");
-  if (cur.status === "published" || cur.status === "cancelled") throw new StudioError("INVALID_TRANSITION");
-  const brand = await loadBrand(q, ownerId);
+  if (cur.status === "published" || cur.status === "cancelled" || cur.status === "uncertain") throw new StudioError("INVALID_TRANSITION");
   const spec = FORMAT_SPECS[cur.format];
   const link = patch.link !== undefined ? (patch.link?.ok ? patch.link : null) : cur.link;
-  let gen: Generated | null = null;
-  if (patch.regenerate) gen = await generateVariant(brand, { format: cur.format, language: cur.language, market: cur.market, topic: patch.topic ?? cur.topic, brief: cur.staffBrief, link }, deps.ai, patch.regenerate);
   const next: ItemContent = {
     ...cur, caption: gen ? gen.caption.slice(0, Math.max(spec.captionMax, 150)) : patch.caption ?? cur.caption,
     hashtags: normalizeHashtags(gen ? gen.hashtags : patch.hashtags ?? cur.hashtags, spec.hashtagsMax), cta: gen ? gen.cta : patch.cta ?? cur.cta,
@@ -277,9 +298,9 @@ export async function editItem(q: Q, ownerId: string, id: number, patch: ItemPat
     accountKey: patch.accountKey ?? cur.accountKey, topic: patch.topic ?? cur.topic, campaignKey: (patch.campaignKey ?? cur.campaignKey).slice(0, 100), linkUrl: link ? link.url : "",
   };
   const changed = itemHash(next) !== cur.hash;
-  if (changed && (cur.status === "approved" || cur.status === "scheduled")) await cancelPostOf(q, ownerId, cur, "EDITED_AFTER_APPROVAL", now);
+  if (changed && (cur.status === "approved" || cur.status === "scheduled" || cur.status === "failed")) await cancelPostOf(q, ownerId, cur, "EDITED_AFTER_APPROVAL", now);
   // The approval is lost first (the approved hash must never disagree with the content of an approved item).
-  if (changed) await q(`UPDATE content_items SET status='draft',approved_hash=NULL,approved_by=NULL,approved_at=NULL,social_post_id=NULL,expires_at=NULL,blocked_reason=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status IN ('draft','pending_approval','approved','scheduled','rejected')`, [ownerId, id, now]);
+  if (changed) await q(`UPDATE content_items SET status='draft',approved_hash=NULL,approved_by=NULL,approved_at=NULL,social_post_id=NULL,expires_at=NULL,blocked_reason=NULL,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND status IN ('draft','pending_approval','approved','scheduled','rejected','failed')`, [ownerId, id, now]);
   await writeItem(q, ownerId, id, next, { brief: gen ? gen.brief : cur.brief, videoScript: gen ? gen.videoScript : cur.videoScript, staffBrief: cur.staffBrief, link, generatedBy: gen ? gen.source : patch.caption !== undefined ? "staff" : cur.generatedBy, opportunityId: cur.opportunityId, suggestionKey: null }, brand, actorId, { ...deps, now });
   return (await getItem(q, ownerId, id))!;
 }
@@ -313,37 +334,51 @@ export const statesPrice = (c: ItemContent) => extractClaims(itemText(c)).some((
  * re-check of the booking link when the item states prices / availability); then a Graph item becomes a scheduled
  * social post (account, asset, format, signed media URL), a TikTok item becomes a ready manual package.
  */
-export async function decideItem(q: Q, ownerId: string, id: number, approve: boolean, reason: string, actorId: number, deps: StudioDeps = {}): Promise<void> {
+export async function decideItem(q: Q, ownerId: string, id: number, approve: boolean, reason: string, actorId: number, deps: StudioDeps = {}, approvedHash?: string): Promise<void> {
   const now = deps.now ?? Date.now();
-  const cur = await getItem(q, ownerId, id);
-  if (!cur || cur.status !== "pending_approval") throw new Error("NOT_PENDING");
-  if (!approve) {
-    const r = await q(`UPDATE content_items SET status='rejected',decision_reason=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2 AND status='pending_approval' RETURNING id`, [ownerId, id, reason.slice(0, 300), now]);
+  // One transaction under the item's row lock: every check happens BEFORE the status changes, and the status change,
+  // the social post and the link between them commit together (no scheduled item without its post, no orphan post).
+  const out = await inTx(q, deps, async (t) => {
+    await lockItem(t, ownerId, id);
+    const cur = await getItem(t, ownerId, id);
+    if (!cur || cur.status !== "pending_approval") throw new Error("NOT_PENDING");
+    // The decision is bound to the exact content the owner saw (Approval Center hash), not to whatever is stored now.
+    const hash = approvedHash ?? cur.hash;
+    if (cur.hash !== hash) throw new Error("CONTENT_CHANGED");
+    if (!approve) {
+      const r = await t(`UPDATE content_items SET status='rejected',decision_reason=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2 AND status='pending_approval' AND content_hash=$5 RETURNING id`, [ownerId, id, reason.slice(0, 300), now, hash]);
+      if (!r.rows.length) throw new Error("NOT_PENDING");
+      return null;
+    }
+    let link = cur.link;
+    if (cur.linkUrl && deps.recheckLink) {
+      link = await deps.recheckLink(cur.linkUrl).catch(() => null);
+      if (!link || !link.ok || (cur.link?.priceFromCents ?? null) !== (link.priceFromCents ?? null)) throw new Error("PRICE_CHANGED");
+    }
+    const { checks, ready } = await computeChecks(t, ownerId, cur, link, await loadBrand(t, ownerId), { ...deps, now });
+    if (!ready) return { checksFailed: { checks, ready } };
+    await t(`UPDATE content_items SET checks_json=$3,ready=$4 WHERE owner_id=$1 AND id=$2`, [ownerId, id, JSON.stringify(checks), ready]);
+    const spec = FORMAT_SPECS[cur.format];
+    const expiresAt = statesPrice(cur) ? now + PRICE_CONTENT_TTL_MS : null;
+    if (expiresAt !== null && cur.scheduledAt !== null && cur.scheduledAt > expiresAt) throw new Error("PRICE_CONTENT_TOO_EARLY");
+    const until = (cur.scheduledAt ?? now) + 7 * 86_400_000;
+    const mediaUrl = spec.publish === "graph" && cur.assetId && deps.mediaUrl ? deps.mediaUrl(cur.assetId, until) : "";
+    if (spec.publish === "graph" && cur.assetId && !mediaUrl) throw new Error("MEDIA_URL_UNAVAILABLE");
+    const r = await t(`UPDATE content_items SET status=$3,approved_hash=content_hash,approved_by=$4,approved_at=$5,expires_at=$6,decision_reason=$7,updated_at=$5 WHERE owner_id=$1 AND id=$2 AND status='pending_approval' AND content_hash=$8 RETURNING id`,
+      [ownerId, id, spec.publish === "graph" ? "scheduled" : "approved", actorId, now, expiresAt, reason.slice(0, 300), hash]);
     if (!r.rows.length) throw new Error("NOT_PENDING");
-    return;
+    if (spec.publish !== "graph") return null;
+    const post = await t(`INSERT INTO social_posts(owner_id,channels,caption,image_url,link_url,scheduled_at,status,created_by,approved_by,approved_at,created_at,updated_at,content_item_id,asset_id,account_key,format,campaign_key,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,'scheduled',$7,$7,$8,$8,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+      [ownerId, JSON.stringify([spec.platform]), publishText(cur), mediaUrl, cur.format === "facebook_feed" ? cur.linkUrl : "", cur.scheduledAt, actorId, now, id, cur.assetId, cur.accountKey, cur.format, cur.campaignKey || null, expiresAt]);
+    await t(`UPDATE content_items SET social_post_id=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, id, Number(post.rows[0].id)]);
+    return null;
+  });
+  if (out?.checksFailed) {
+    // Kept for the page (outside the transaction, which changed nothing).
+    await q(`UPDATE content_items SET checks_json=$3,ready=$4 WHERE owner_id=$1 AND id=$2 AND status='pending_approval'`, [ownerId, id, JSON.stringify(out.checksFailed.checks), out.checksFailed.ready]);
+    throw new Error("CHECKS_FAILED");
   }
-  let link = cur.link;
-  if (cur.linkUrl && deps.recheckLink) {
-    link = await deps.recheckLink(cur.linkUrl).catch(() => null);
-    if (!link || !link.ok || (cur.link?.priceFromCents ?? null) !== (link.priceFromCents ?? null)) throw new Error("PRICE_CHANGED");
-  }
-  const { checks, ready } = await computeChecks(q, ownerId, cur, link, await loadBrand(q, ownerId), { ...deps, now });
-  await q(`UPDATE content_items SET checks_json=$3,ready=$4 WHERE owner_id=$1 AND id=$2`, [ownerId, id, JSON.stringify(checks), ready]);
-  if (!ready) throw new Error("CHECKS_FAILED");
-  const spec = FORMAT_SPECS[cur.format];
-  const expiresAt = statesPrice(cur) ? now + PRICE_CONTENT_TTL_MS : null;
-  if (expiresAt !== null && cur.scheduledAt !== null && cur.scheduledAt > expiresAt) throw new Error("PRICE_CONTENT_TOO_EARLY");
-  const r = await q(`UPDATE content_items SET status=$3,approved_hash=content_hash,approved_by=$4,approved_at=$5,expires_at=$6,decision_reason=$7,updated_at=$5 WHERE owner_id=$1 AND id=$2 AND status='pending_approval' AND content_hash=$8 RETURNING id`,
-    [ownerId, id, spec.publish === "graph" ? "scheduled" : "approved", actorId, now, expiresAt, reason.slice(0, 300), cur.hash]);
-  if (!r.rows.length) throw new Error("NOT_PENDING");
-  if (spec.publish !== "graph") return;
-  const until = (cur.scheduledAt ?? now) + 7 * 86_400_000;
-  const mediaUrl = cur.assetId && deps.mediaUrl ? deps.mediaUrl(cur.assetId, until) : "";
-  if (cur.assetId && !mediaUrl) throw new Error("MEDIA_URL_UNAVAILABLE");
-  const post = await q(`INSERT INTO social_posts(owner_id,channels,caption,image_url,link_url,scheduled_at,status,created_by,approved_by,approved_at,created_at,updated_at,content_item_id,asset_id,account_key,format,campaign_key,expires_at)
-    VALUES($1,$2,$3,$4,$5,$6,'scheduled',$7,$7,$8,$8,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-    [ownerId, JSON.stringify([spec.platform]), publishText(cur), mediaUrl, cur.format === "facebook_feed" ? cur.linkUrl : "", cur.scheduledAt, actorId, now, id, cur.assetId, cur.accountKey, cur.format, cur.campaignKey || null, expiresAt]);
-  await q(`UPDATE content_items SET social_post_id=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, id, Number(post.rows[0].id)]);
 }
 
 /** Cancel an item (and its scheduled post, if not already sending). */
