@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { paymentInProgress } from "../scripts/payment-progress-core.mjs";
+import { paymentInProgress, unknownCardCharges, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -43,7 +43,10 @@ async function payable(client: Q, ownerId: string, row: LinkRow | null, now: num
   if (!row || Number(row.expires_at) <= now || !["active", "checkout_pending"].includes(row.status) || ["cancelled", "no_show"].includes(row.booking_status)) throw Error("INVALID_LINK");
   const amount = Number(row.balance_cents);
   if (!Number.isSafeInteger(amount) || amount <= 0) throw Error("NOTHING_DUE");
-  // a staff or automatic card charge still processing, or with an unknown result: paying now could pay twice
+  // a card charge whose result is `unknown` (the card may already have paid): no way to pay until staff or the hourly
+  // run resolve it; the guest sees a neutral «being checked by reception» message (payment-progress-core unknownChargeHold)
+  if ((await unknownCardCharges(client, ownerId, Number(row.booking_id))).length) throw Error("PAYMENT_UNDER_REVIEW");
+  // a staff or automatic card charge still processing or awaiting Stripe's answer: paying now could pay twice
   if (await paymentInProgress(client, ownerId, Number(row.booking_id), now, { checkout: false })) throw Error("PAYMENT_IN_PROGRESS");
   return amount;
 }
@@ -57,10 +60,16 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
   const now = o.now ?? Date.now();
   const plan = await tx(async (client) => {
     const row = await lockLink(client, o.ownerId, o.tokenHash);
-    const amount = await payable(client, o.ownerId, row, now);
+    const amount = await payable(client, o.ownerId, row, now).catch(async (e: Error) => {
+      // staff are told once (committed with this transaction), then the guest gets the neutral message
+      if (e.message === "PAYMENT_UNDER_REVIEW" && row) return (await unknownChargeHold(client, o.ownerId, Number(row.booking_id), now), null);
+      throw e;
+    });
+    if (amount === null) return null;
     const r = row as LinkRow;
     return { amount, linkId: Number(r.id), bookingId: Number(r.booking_id), status: r.status, sessionId: r.checkout_session_id ?? null, reference: String(r.reference), email: (r.guest_email as string | null) ?? undefined, language: String(r.guest_language) };
   });
+  if (!plan) throw Error("PAYMENT_UNDER_REVIEW");
   if (plan.status === "checkout_pending" && plan.sessionId) {
     const current = await sessions.retrieve(plan.sessionId).catch(() => null);
     if (!current) throw Error("CHECKOUT_FAILED");

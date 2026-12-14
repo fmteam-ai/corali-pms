@@ -2,6 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -337,16 +338,20 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     await enqueueAvailability(c, owner, checkIn, checkOut, "guest_change");
     const refund = quote.refundDueCents > 0 ? ` · επιστροφή ${euro(quote.refundDueCents)}` : "";
     const check = quote.chargesNotAdjusted ? { el: ` · ${NOT_ADJUSTED_EL}`, en: ` · ${NOT_ADJUSTED_EN}` } : { el: "", en: "" };
-    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}`, link: `/pms/reservations/${b.id}` });
+    // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the dates and price
+    // change, but no payment link is made until staff resolve it; the guest sees a neutral message, staff are told here
+    const paymentUnderReview = Number(after.balance_cents) > 0 && (await unknownCardCharges(c, owner, Number(b.id))).length > 0;
+    const review = paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : { el: "", en: "" };
+    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
     // every open link (also one with a Stripe page open) was for the old amount
     const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
-    if (Number(after.balance_cents) > 0) {
+    if (Number(after.balance_cents) > 0 && !paymentUnderReview) {
       const payToken = newOpaqueToken();
       await c.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,$3,'active',$4,$5)`, [owner, b.id, hashToken(payToken), Date.parse(`${checkOut}T00:00:00Z`) + 3 * 86_400_000, now]);
       payUrl = `/pay-balance?token=${payToken}&lang=${lang}`;
     }
-    return { booking: after, quote, payUrl, expire };
+    return { booking: after, quote, payUrl, paymentUnderReview, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
   return result;

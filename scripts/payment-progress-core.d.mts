@@ -10,6 +10,9 @@ export declare function releaseStaleCheckouts(client: Q, owner: string, bookingI
 export declare function overpaymentNotice(x: { amount: number; balanceBefore: number; reference: string }): { titleEl: string; titleEn: string } | null;
 export declare function paymentsInProgress(client: Q, owner: string, bookingId: number, now?: number): Promise<{ kind: string; amountCents: number }[]>;
 export declare const UNKNOWN_CHARGE_NOTICE: { el: string; en: string };
-export declare function unknownCardChargeSql(x: { owner: string; booking: string }): string;
 export declare function unknownCardCharges(client: Q, owner: string, bookingId: number): Promise<{ id: number; reference: string; amountCents: number; createdAt: number }[]>;
 export declare function closeUnknownAttempt(client: Q, owner: string, bookingId: number, reference: string): Promise<void>;
+type UnknownOp = { id: number; reference: string; amountCents: number; createdAt: number };
+export declare function intentMoneyProblem(intent: { currency?: string | null; latest_charge?: unknown } | null | undefined): "refunded" | "currency" | null;
+export declare function unknownChargeNotice(client: Q, owner: string, bookingId: number, reference: string, op: UnknownOp, now?: number): Promise<boolean>;
+export declare function unknownChargeHold(client: Q, owner: string, bookingId: number, now?: number): Promise<UnknownOp | null>;

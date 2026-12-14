@@ -11,7 +11,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean };
 type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[] };
-const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
+const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
 
 // Stripe virtual terminal: capture / release a held amount, or charge the card saved at booking.
 export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; bookingId: number; canWrite: boolean }) {
@@ -46,9 +46,10 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmInProgress", { amount: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmInProgress: true }, null); }
         return;
       }
-      // «Δεν έγινε χρέωση» while Stripe cannot be asked: staff type the confirmation
+      // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / too many payments) or shows only a refunded charge:
+      // staff type the confirmation
       if (code === "CONFIRM_NO_CHARGE" && !("confirmText" in body)) {
-        const typed = prompt(t("stp.unknown.typeConfirm"));
+        const typed = prompt(t(detail === "too_many" ? "stp.unknown.typeConfirmTooMany" : detail === "refunded" ? "stp.unknown.typeConfirmRefunded" : "stp.unknown.typeConfirm"));
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
         return;
       }
@@ -64,7 +65,8 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     try {
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unknown_lookup", opId: op.id }) }).catch(() => null);
       const d = r && r.ok ? await r.json().catch(() => null) : null;
-      suggested = d?.candidates?.[0]?.id ?? "";
+      // (a refunded / disputed match is never suggested: it is refused as PI_REFUNDED)
+      suggested = (d?.candidates as { id: string; refunded?: boolean }[] | undefined)?.find((c) => !c.refunded)?.id ?? "";
     } finally { setBusy(false); }
     const pi = prompt(t("stp.unknown.askPi", { amount: euro(op.amountCents) }), suggested)?.trim();
     if (pi) await act({ action: "unknown_charged", opId: op.id, paymentIntentId: pi }, null);
@@ -79,8 +81,13 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         <section key={op.id} className="deadlineWarn" data-unknown-charge={op.id}>
           <p><b>⚠️ {t("stp.unknown.title", { amount: euro(op.amountCents), when: new Date(op.createdAt).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })}</b><small>{t("stp.unknown.help")}</small></p>
           {canWrite && <div className="stripeRow">
-            <button type="button" disabled={busy} onClick={() => void recordUnknown(op)}>{t("stp.unknown.charged")}</button>
-            <button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "unknown_not_charged", opId: op.id }, t("stp.unknown.confirmNot", { amount: euro(op.amountCents) }))}>{t("stp.unknown.notCharged")}</button>
+            {/* «Η χρέωση έγινε» is verified at Stripe: only with Stripe connected; without it «Δεν έγινε» is the typed path */}
+            {state.configured && <button type="button" disabled={busy} onClick={() => void recordUnknown(op)}>{t("stp.unknown.charged")}</button>}
+            <button type="button" className="secondaryButton" disabled={busy} onClick={() => {
+              if (state.configured) return void act({ action: "unknown_not_charged", opId: op.id }, t("stp.unknown.confirmNot", { amount: euro(op.amountCents) }));
+              const typed = prompt(t("stp.unknown.typeConfirmNoStripe", { amount: euro(op.amountCents) }));
+              if (typed) void act({ action: "unknown_not_charged", opId: op.id, confirmText: typed }, null);
+            }}>{t("stp.unknown.notCharged")}</button>
           </div>}
         </section>
       ))}
@@ -105,7 +112,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           <p><b>{t("stp.savedCard")}</b><small>{t("stp.balance", { amount: euro(state.balanceCents) })}</small></p>
           {canWrite && state.balanceCents > 0 && <div className="stripeRow">
             <label>{t("stp.amount")}<input type="number" min="0.01" step="0.01" max={state.balanceCents / 100} value={charge} onChange={(e) => setCharge(e.target.value)} /></label>
-            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act({ action: "charge", amountCents: cents(charge) }, t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
+            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act({ action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
           </div>}
         </section>
       )}

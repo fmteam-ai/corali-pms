@@ -815,3 +815,23 @@ test("R7 NIT: a pre-review-6 legacy line is offset once — two consecutive chan
   assert.equal(legacyish.length, 2, "the legacy line and its single offset");
   assert.equal(legacyish.reduce((a, e) => a + Number(e[2]), 0), 0);
 });
+
+test("R8 MED-1: a guest date change while a card op is unknown applies the dates and price but makes no payment link; guest gets a neutral message, staff are told", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_r8_change','payment','unknown',20000,1)`, [o, id]);
+  const notices: { titleEl: string; titleEn: string }[] = [];
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  assert.equal(q.ok, true, JSON.stringify(q));
+  const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+  assert.equal(String(r.booking.check_out), OUT, "dates applied");
+  assert.ok(Number(r.booking.balance_cents) > 0);
+  assert.equal(r.payUrl, null, "no payment link");
+  assert.equal(r.paymentUnderReview, true);
+  assert.equal(Number((await t.pool.query(`SELECT count(*)::int AS n FROM balance_payment_links WHERE booking_id=$1`, [id])).rows[0].n), 0);
+  assert.ok(notices.some((n) => n.titleEl.includes("άγνωστη χρέωση κάρτας") && n.titleEl.includes("δεν δημιουργήθηκε σύνδεσμος πληρωμής")), JSON.stringify(notices));
+  const route = readFileSync("app/api/public/manage-booking/change/route.ts", "utf8");
+  assert.match(route, /paymentUnderReview: r\.paymentUnderReview/);
+  assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentUnderReview\?` \$\{paymentReviewText\(lang\)\}`/);
+});

@@ -138,6 +138,8 @@ function autoStripe(key) {
       if (!key) return null;
       const q = new URLSearchParams({ customer, "created[gte]": String(createdGte), limit: "100" });
       if (startingAfter) q.set("starting_after", startingAfter);
+      // the charge of each PaymentIntent: a refunded / disputed match is never recorded as a payment (resolveCardOperation)
+      q.append("expand[]", "data.latest_charge");
       const response = await fetch(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
       return response.ok ? response.json() : null;
     },

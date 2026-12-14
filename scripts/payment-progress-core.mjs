@@ -81,12 +81,15 @@ export function overpaymentNotice({ amount, balanceBefore, reference }) {
  * the card may or may not have been charged). Never resolved silently — neither «Keep the booking» nor a balance paid to
  * zero touches them. While one is unresolved the booking is never charged automatically (its `unknown` collection
  * attempt, balance-collection-core attemptAllowed, and balance-collection-db beginAutoCharge), never gets a new payment
- * request (openPaymentRequest) and is never cancelled automatically (cancelVerdict). It ends only:
+ * request (openPaymentRequest), no balance link and no guest checkout (unknownChargeHold / unknownCardCharges: the
+ * guest's «Pay» on pay-balance, the automatic «balance» reminder, a guest date change — the guest sees a neutral «being
+ * checked by reception» message, staff one notice), and is never cancelled automatically (cancelVerdict). A staff
+ * «Χρέωση» from the PMS asks for confirmation first (stripe-panel). It ends only:
  *  - by the hourly run, which looks it up at Stripe again (scripts/balance-collection-db resolveCardOperation): found →
  *    recorded; provably absent (every page read) and older than PMS_ABANDON_AFTER_MS → closed;
  *  - by staff in the PMS (lib/unknown-card-charge): «Η χρέωση έγινε — καταχώρηση» with the Stripe payment id (verified at
- *    Stripe, recorded), or «Δεν έγινε χρέωση» (only when a fresh lookup finds no matching charge, or with a typed
- *    confirmation when Stripe cannot be reached).
+ *    Stripe: succeeded, EUR, not refunded or disputed — recorded), or «Δεν έγινε χρέωση» (only when a fresh lookup finds
+ *    no matching charge, or with a typed confirmation when Stripe cannot tell or shows only a refunded charge).
  */
 export const UNKNOWN_CHARGE_NOTICE = {
   el: "Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe και επιλέξτε «Η χρέωση έγινε» ή «Δεν έγινε χρέωση»",
@@ -94,15 +97,45 @@ export const UNKNOWN_CHARGE_NOTICE = {
 };
 const unknownSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND pt.status='unknown' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%')`;
 
-/** SQL boolean expression: the booking has an unresolved `unknown` card charge (`owner`, `booking`: SQL expressions). */
-export function unknownCardChargeSql({ owner, booking }) {
-  return `EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${unknownSql(owner, booking)})`;
-}
-
 /** The booking's unresolved `unknown` card charges, newest first. */
 export async function unknownCardCharges(client, owner, bookingId) {
   const r = await client.query(`SELECT pt.id,pt.provider_reference,pt.amount_cents,pt.created_at FROM payment_transactions pt WHERE ${unknownSql("$1", "$2")} ORDER BY pt.id DESC`, [owner, bookingId]);
   return r.rows.map((x) => ({ id: Number(x.id), reference: String(x.provider_reference), amountCents: Number(x.amount_cents), createdAt: Number(x.created_at) }));
+}
+
+/**
+ * A PaymentIntent found for a card charge that must NOT be recorded as a payment: "refunded" (its charge refunded in part
+ * or in full, or disputed — needs `latest_charge` expanded), "currency" (not the hotel's EUR); null when it can be.
+ * Used by staff confirmation (lib/unknown-card-charge) and by the run (balance-collection-db resolveCardOperation).
+ */
+export function intentMoneyProblem(intent) {
+  const charge = intent?.latest_charge;
+  if (charge && typeof charge === "object" && (charge.refunded || Number(charge.amount_refunded ?? 0) > 0 || charge.disputed)) return "refunded";
+  if (intent?.currency && String(intent.currency).toLowerCase() !== "eur") return "currency";
+  return null;
+}
+
+/** «Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe…»: once per unknown charge, whichever path asks (stable key in the link's fragment). */
+export async function unknownChargeNotice(client, owner, bookingId, reference, op, now = Date.now()) {
+  const link = `/pms/reservations/${bookingId}#unknown-charge-${op.id}`;
+  const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
+  if (seen.rowCount) return false;
+  await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${UNKNOWN_CHARGE_NOTICE.el} · ${euro(op.amountCents)} · ${reference} · δεν στάλθηκε σύνδεσμος πληρωμής`.slice(0, 300), `${UNKNOWN_CHARGE_NOTICE.en} · ${euro(op.amountCents)} · ${reference} · no payment link sent`.slice(0, 300), link, now]);
+  return true;
+}
+
+/**
+ * Before a balance payment link or a Stripe page for the balance is made or offered (guest's «Pay», the automatic
+ * «balance» reminder, a guest date change, a payment request): the booking's newest unresolved `unknown` card charge,
+ * after telling staff once per charge (unknownChargeNotice) — the caller then offers no way to pay; null = go on.
+ * Call it in the transaction that would make the link (the notice is written there).
+ */
+export async function unknownChargeHold(client, owner, bookingId, now = Date.now()) {
+  const [op] = await unknownCardCharges(client, owner, bookingId);
+  if (!op) return null;
+  const b = (await client.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, bookingId])).rows[0];
+  await unknownChargeNotice(client, owner, bookingId, String(b?.reference ?? ""), op, now);
+  return op;
 }
 
 /**
