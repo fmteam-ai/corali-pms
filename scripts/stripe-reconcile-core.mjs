@@ -2,6 +2,7 @@
 // the payment transactions the PMS recorded (booking deposits, balance links, PMS card charges, balance collection
 // all record the PaymentIntent id). A payment Stripe took that the PMS never recorded is the case of a webhook that
 // never arrived or failed; an amount that differs is a wrong recording. Read only: nothing is changed in Stripe.
+import { intentMoneyProblem } from "./payment-progress-core.mjs";
 const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
 /**
  * Payment transaction statuses that count as the PMS having recorded the payment. An `authorized` row is a hold on the
@@ -90,10 +91,14 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     }
     const net = netKept(pi);
     // resolved by staff as «Δεν έγινε χρέωση» (`reviewed`): not missing — nothing is on the ledger, so Stripe should hold
-    // nothing either (fully refunded); money still kept there is shown for a check (e.g. a dispute)
+    // nothing either (fully refunded). R21B: money still kept with no dispute is a failure — the guest was charged and the
+    // PMS says not, so a new charge for the same amount would charge twice; with a dispute on the charge (open, or lost:
+    // the money went back) it stays a warning for a check.
     if (row && row.status === "reviewed") {
       recordedCount++;
-      if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: σημειώθηκε «Δεν έγινε χρέωση» στο PMS, αλλά το Stripe κρατά ${eur(net)} (${pi.id}) — ελέγξτε (π.χ. αμφισβήτηση).` });
+      const problem = intentMoneyProblem(pi), disputed = problem?.reason === "disputed" || Boolean(problem?.disputeLost);
+      if (net > 0 && !disputed) issues.push({ kind: "amount_differs", level: "fail", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: χρεώθηκε αλλά σημειώθηκε «Δεν έγινε χρέωση» — κίνδυνος διπλής χρέωσης, ελέγξτε (το Stripe κρατά ${eur(net)} · ${pi.id}).` });
+      else if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: σημειώθηκε «Δεν έγινε χρέωση» στο PMS, αλλά το Stripe κρατά ${eur(net)} (${pi.id})${disputed ? " με αμφισβήτηση" : ""} — ελέγξτε (π.χ. αμφισβήτηση).` });
       continue;
     }
     // a capture sent from the PMS whose answer is not in yet (`capturing`): re-read by the hourly run — «Σε έλεγχο»

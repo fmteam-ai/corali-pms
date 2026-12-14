@@ -21,6 +21,24 @@ import { reportDataUnavailable, recentDataUnavailable } from "./data-availabilit
 /** The «ok» reconciliation run that has information items (e.g. not_checked: Stripe did not answer about some payments). */
 export const RECON_UNCHECKED_TEXT = { el: "χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν", en: "no differences; some payments not checked" };
 
+/** Athens calendar date (YYYY-MM-DD) and hour of an instant. */
+const athensDayHour = (t) => { const x = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date(Number(t))).filter((p) => p.type !== "literal").map((p) => [p.type, p.value])); return { day: `${x.year}-${x.month}-${x.day}`, hour: Number(x.hour) }; };
+/** The hour (Athens) from which the daily money reconciliation (Stripe + folio) may run. */
+export const MONEY_RECONCILE_HOUR = 4;
+/**
+ * R21B: is the daily money reconciliation due? Once per Athens day, at the first cron pass from 04:00 Athens on, unless
+ * a folio reconciliation run was already saved that day from 04:00 on (`lastFolioRunAt`: newest reconciliation_runs
+ * kind='folio' ran_at, or null). Read from the saved runs, so a missed minute or a restart still runs it later that day,
+ * and it never runs twice the same day. Pure.
+ */
+export function moneyReconcileDue(now, lastFolioRunAt) {
+  const n = athensDayHour(now);
+  if (n.hour < MONEY_RECONCILE_HOUR) return false;
+  if (lastFolioRunAt == null || lastFolioRunAt === "") return true;
+  const l = athensDayHour(lastFolioRunAt);
+  return !(l.day === n.day && l.hour >= MONEY_RECONCILE_HOUR);
+}
+
 export const AREAS = [
   { key: "channel", el: "Booking & Channel Manager", en: "Booking & Channel Manager" },
   { key: "messaging", el: "Μηνύματα πελατών", en: "Guest messaging" },
@@ -61,7 +79,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   ]);
 
   // v189: heartbeats, alert deliveries, devices that never connected, reconciliations, backups, the installed release.
-  const [beats, undelivered, unacked, tvNever, climateNever, acNever, presenceNever, recon, backups, release, ota] = await Promise.all([
+  const [beats, undelivered, unacked, tvNever, climateNever, acNever, presenceNever, recon, backups, release, ota, moneyInUse] = await Promise.all([
     one(pool, `SELECT * FROM cron_heartbeat WHERE owner_id=$1`, [owner]).catch(() => []),
     alertDeliveryIssues(pool, owner, now).catch(() => []),
     one(pool, `SELECT count(*)::int n FROM alerts WHERE owner_id=$1 AND severity='fail' AND acknowledged_at IS NULL AND resolved_at IS NULL`, [owner]).catch(() => [{ n: 0 }]),
@@ -73,6 +91,8 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     one(pool, `SELECT DISTINCT ON (kind) kind,started_at,finished_at,status,file,size_bytes,details_json,error FROM backup_runs WHERE owner_id=$1 AND status<>'running' ORDER BY kind,started_at DESC`, [owner]).catch(() => []),
     one(pool, `SELECT version,ran_at,status,checks_json,qa_json FROM release_checks WHERE scope='installation' ORDER BY ran_at DESC LIMIT 1`, []).catch(() => []),
     otaReconcile({ pool, owner, now }).catch((e) => ({ active: false, error: e instanceof Error ? e.message : String(e), mismatches: [] })),
+    // R21B: is Stripe / the folio in use (a never-run reconciliation is then a problem, not «nothing to show»)
+    one(pool, `SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe' AND active=1) OR EXISTS(SELECT 1 FROM payment_transactions WHERE owner_id=$1 AND provider='stripe') AS stripe,EXISTS(SELECT 1 FROM folio_entries WHERE owner_id=$1 AND entry_type='payment') AS folio`, [owner]).catch(() => []),
   ]);
 
   const areas = {};
@@ -193,6 +213,9 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
 
   // v189 payment reconciliation: the latest run with Stripe itself and the folio check.
   const stripeRun = recon.find((r) => r.kind === "stripe"), folioRun = recon.find((r) => r.kind === "folio");
+  // R21B: in use but never run (no saved run at all) — the daily check is not running; the 36 h staleness below needs a run
+  const inUse = { stripe: Boolean(moneyInUse[0]?.stripe) || Boolean(process.env.STRIPE_SECRET_KEY), folio: Boolean(moneyInUse[0]?.folio) };
+  for (const [kind, run, label] of [["stripe", stripeRun, "Συμφωνία με Stripe"], ["folio", folioRun, "Συμφωνία folio"]]) if (!run && inUse[kind]) add("payments", { key: `recon:${kind}:never`, level: "warn", text: `${label}: δεν έχει τρέξει ποτέ — ο ημερήσιος έλεγχος (μετά τις 04:00) δεν έχει καταγραφεί`, action: { type: "reconcile_now" }, at: now });
   for (const run of [stripeRun, folioRun].filter(Boolean)) {
     let issues = [];
     try { issues = JSON.parse(String(run.issues_json)); } catch { issues = []; }

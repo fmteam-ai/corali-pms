@@ -19,7 +19,7 @@ import {runSecurityCheck} from "./security-worker.mjs";
 import {runCampaigns} from "./campaign-worker.mjs";
 import {advisorDue,runSalesAdvisor} from "./sales-advisor-worker.mjs";
 import {recordAutomation,runJourney} from "./journey-worker.mjs";
-import {runReliabilityAlerts} from "./reliability-core.mjs";
+import {moneyReconcileDue,runReliabilityAlerts} from "./reliability-core.mjs";
 import {assertCurrentLease,createStepRunner,cronFinish,cronStart,guardedPool,hardDeadline} from "./job-control-core.mjs";
 import {deliverAlerts} from "./alert-core.mjs";
 import {failedStatus} from "./delivery-policy-core.mjs";
@@ -105,14 +105,14 @@ const track=(name,fn)=>limit(name,120_000,fn);
 const runStartedAt=Date.now();
 const runId=await cronStart(pool,owner,"automations",{now:runStartedAt}).catch(e=>{console.error("Heartbeat start failed",e instanceof Error?e.message:e);return null});
 const disarm=hardDeadline(280_000,()=>runId&&cronFinish(pool,owner,"automations",runId,{status:"killed",steps:runner.counts,error:"hard deadline 280s",startedAt:runStartedAt}));
-const athens=()=>Object.fromEntries(new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Athens",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date()).filter(p=>p.type!=="literal").map(p=>[p.type,Number(p.value)]));
 // v189 alert push: the PMS sends Web Push to the front desk's phones (the cron has no push library); signed request.
 async function pushAlert(row){const origin=process.env.PMS_ORIGIN;if(!origin)throw Error("PMS_ORIGIN_NOT_SET");const body=JSON.stringify({title:String(row.title).slice(0,120),body:row.purpose==="escalation"?"Υπενθύμιση: δεν έχει επιβεβαιωθεί":"Κέντρο αξιοπιστίας",url:row.link||"/pms/reliability",tag:`alert-${row.alert_id}`}),ts=String(Date.now()),sig=createHash("sha256").update(`corali-alert-push:${secret}:${ts}:${body}`).digest("hex");const r=await fetch(`${origin.replace(/\/$/,"")}/api/pms/alerts/push`,{method:"POST",headers:{"Content-Type":"application/json","x-corali-ts":ts,"x-corali-sig":sig},body,signal:AbortSignal.timeout(15_000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(`PUSH_HTTP_${r.status}${j.error?` ${j.error}`:""}`);return Number(j.sent??0)}
 async function emailAlert(row){await assertCurrentLease(pool,owner);await email(row.recipient,`${row.purpose==="escalation"?"[Υπενθύμιση] ":""}[Corali PMS] ${String(row.title).slice(0,150)}`,`${row.title}\n\n${process.env.PMS_ORIGIN?`${process.env.PMS_ORIGIN.replace(/\/$/,"")}${row.link||"/pms/reliability"}`:""}\n\nΕπιβεβαιώστε στο PMS → Αξιοπιστία ότι το είδατε.`)}
 // v189 reconciliations: OTA availability every 10 minutes (differences are queued again at once and recorded);
-// payments once a day at 04:12 Athens time (Stripe itself and the folio, last 3 days).
-async function runReconciliations(){const t=athens(),out={};const ota=await otaReconcile({pool,owner});if(ota.active&&ota.mismatches.length){await queueOtaResync({pool,owner,mismatches:ota.mismatches});await saveReconciliation(pool,owner,"ota",{issues:ota.mismatches.map(m=>({kind:"ota_mismatch",level:"warn",reference:m.roomType,amountCents:0,detail:`${m.roomType} ${m.from}${m.to!==m.from?` → ${m.to}`:""}: PMS ${m.pms}, ${m.ota===null?"δεν είχε σταλεί ποτέ":`OTA ${m.ota}`} — στάλθηκε αυτόματα`})),totals:{checked:ota.checked}});out.ota=ota.mismatches.length}
- if(t.hour===4&&t.minute===12||process.env.RECONCILE_NOW==="1"){const toMs=Date.now(),fromMs=toMs-3*86400000;
+// payments once a day from 04:00 Athens time (Stripe itself and the folio, last 3 days): R21B — at the first pass after
+// 04:00 with no folio run saved yet that Athens day (moneyReconcileDue), so a missed pass or a restart still runs it.
+async function runReconciliations(){const out={};const ota=await otaReconcile({pool,owner});if(ota.active&&ota.mismatches.length){await queueOtaResync({pool,owner,mismatches:ota.mismatches});await saveReconciliation(pool,owner,"ota",{issues:ota.mismatches.map(m=>({kind:"ota_mismatch",level:"warn",reference:m.roomType,amountCents:0,detail:`${m.roomType} ${m.from}${m.to!==m.from?` → ${m.to}`:""}: PMS ${m.pms}, ${m.ota===null?"δεν είχε σταλεί ποτέ":`OTA ${m.ota}`} — στάλθηκε αυτόματα`})),totals:{checked:ota.checked}});out.ota=ota.mismatches.length}
+ if(process.env.RECONCILE_NOW==="1"||moneyReconcileDue(Date.now(),(await pool.query(`SELECT max(ran_at) AS at FROM reconciliation_runs WHERE owner_id=$1 AND kind='folio'`,[owner])).rows[0]?.at)){const toMs=Date.now(),fromMs=toMs-3*86400000;
   // a failed folio check is saved as a failed run (Reliability center) and never stops the Stripe check below; reported at the end
   let folioError=null;try{const f=await reconcile({pool,owner,fromMs,toMs});await saveReconciliation(pool,owner,"folio",{fromMs,toMs,issues:f.issues.map(i=>({...i,level:i.level??"fail"})),totals:f.totals});out.folio=f.issues.length}catch(e){folioError=e;await saveReconciliation(pool,owner,"folio",{fromMs,toMs,error:e instanceof Error?e.message:String(e)}).catch(()=>{})}
   const c=await credentials("stripe").catch(()=>null),rawKey=c?(!c.disabled?c.secrets?.secretKey:null):process.env.STRIPE_SECRET_KEY,key=rawKey&&stripeKeyAllowed(rawKey,await testEnvironmentAt((s,p)=>pool.query(s,p),owner))?rawKey:null;if(key){try{const sr=await stripeReconcile({pool,owner,secretKey:String(key),fromMs,toMs});await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,issues:sr.issues,totals:sr.totals});out.stripe=sr.issues.length}catch(e){await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,error:e instanceof Error?e.message:String(e)});throw e}}

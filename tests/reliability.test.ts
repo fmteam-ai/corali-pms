@@ -217,3 +217,30 @@ test("R20B-2: a folio reconciliation that did not complete (error run) is a fail
     assert.equal(payments.status, "fail");
   } finally { await db.close(); }
 });
+
+test("R21B HIGH-1: a payment reconciliation that has never run while Stripe / the folio is in use is a warning «δεν έχει τρέξει ποτέ»; nothing in use → nothing", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+    const payments = async () => (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!;
+    assert.ok(!(await payments()).items.some((i) => /δεν έχει τρέξει ποτέ/.test(i.text)), "nothing in use: no warning");
+    // a folio payment line: the folio check is in use
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,1,'payment','Cash',-1000,'7','cash','r1',$2)`, [o, now - 86_400_000]);
+    let p = await payments();
+    const folio = p.items.find((i) => i.key === "recon:folio:never");
+    assert.equal(folio?.level, "warn", JSON.stringify(p.items));
+    assert.match(folio!.text, /^Συμφωνία folio: δεν έχει τρέξει ποτέ/);
+    assert.deepEqual(folio!.action, { type: "reconcile_now" });
+    assert.ok(!p.items.some((i) => i.key === "recon:stripe:never"), "Stripe not in use");
+    // Stripe connected: the Stripe check is in use too
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,'x','qa',$2)`, [o, now]);
+    p = await payments();
+    assert.equal(p.items.find((i) => i.key === "recon:stripe:never")?.level, "warn");
+    // once each has run, the «never» warning is gone
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status) VALUES($1,'folio',$2,'ok'),($1,'stripe',$2,'ok')`, [o, now - 3_600_000]);
+    p = await payments();
+    assert.ok(!p.items.some((i) => /never/.test(i.key)), JSON.stringify(p.items));
+  } finally { await db.close(); }
+});
