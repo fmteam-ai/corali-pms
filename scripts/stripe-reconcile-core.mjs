@@ -64,7 +64,8 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   const ours = intents.filter((pi) => pi.status === "succeeded" && (!pi.metadata?.owner_id || pi.metadata.owner_id === owner));
   const ids = ours.map((pi) => String(pi.id));
   // a PMS card charge / automatic collection is recorded under its operation (metadata.pms_operation: pmsop_ / autoop_)
-  // until Stripe's answer is in — a row still `pending` / `unknown` under it is that payment, «Σε έλεγχο»
+  // until Stripe's answer is in — a row still `pending` / `unknown` under it is that payment, «Σε έλεγχο»; one resolved
+  // `reviewed` under it is resolved (as a `reviewed` PaymentIntent row)
   const operation = (pi) => (typeof pi.metadata?.pms_operation === "string" && pi.metadata.pms_operation ? pi.metadata.pms_operation : null);
   const refs = [...ids, ...ours.map(operation).filter(Boolean)];
   const recorded = refs.length
@@ -77,7 +78,8 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     const amount = Number(pi.amount_received ?? pi.amount ?? 0);
     stripeCents += amount;
     const opRow = operation(pi) ? byRef.get(operation(pi)) : undefined;
-    const row = byRef.get(String(pi.id)) ?? (opRow && ["pending", "unknown"].includes(String(opRow.status)) ? { ...opRow, status: "unknown" } : undefined);
+    // (an operation row staff resolved as «Δεν έγινε χρέωση» goes through the `reviewed` branch below, as a PaymentIntent row does)
+    const row = byRef.get(String(pi.id)) ?? (opRow && ["pending", "unknown"].includes(String(opRow.status)) ? { ...opRow, status: "unknown" } : opRow && String(opRow.status) === "reviewed" ? opRow : undefined);
     const who = pi.metadata?.booking_reference || pi.metadata?.reference || pi.description || "";
     // a money hold (payment-progress-core: refunded / disputed or unknown result, staff resolve it in the PMS) is neither
     // recorded nor missing: «Σε έλεγχο»

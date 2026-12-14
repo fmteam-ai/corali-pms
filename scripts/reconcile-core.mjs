@@ -5,14 +5,26 @@ const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
 // When a provider payment `t` became money on the books — its first folio payment line (a card hold captured days after
 // it was made is a row created at hold time and a folio line at capture time), else the capture sent from the PMS, else
 // the row itself — so the provider side is windowed like the folio side (no false totals_differ for a late capture).
-const RECORDED_AT = `COALESCE((SELECT min(f.created_at) FROM folio_entries f WHERE f.owner_id=t.owner_id AND f.entry_type='payment' AND (f.receipt_reference=t.provider_reference OR f.receipt_reference LIKE t.provider_reference || '#%')),t.capture_sent_at,t.created_at)`;
+// The line is looked for on the payment's own stay only (its booking, and the other rooms of its online checkout, where a
+// multi-room payment is split as `<ref>#<k>`), so idx_folio_payment_reference (owner, booking, reference) serves it.
+const RECORDED_AT = `COALESCE((SELECT min(f.created_at) FROM folio_entries f WHERE f.owner_id=t.owner_id AND f.entry_type='payment'
+  AND (t.booking_id IS NULL OR f.booking_id=t.booking_id OR f.booking_id IN (SELECT s.id FROM bookings s JOIN bookings me ON me.owner_id=s.owner_id AND me.booking_session_id=s.booking_session_id WHERE me.owner_id=t.owner_id AND me.id=t.booking_id))
+  AND (f.receipt_reference=t.provider_reference OR f.receipt_reference LIKE t.provider_reference || '#%')),t.capture_sent_at,t.created_at)`;
+/**
+ * RECORDED_AT is never earlier than the row's created_at, and a payment is recorded at most this long after it was made
+ * (Stripe keeps a card hold capturable for at most ~30 days): rows made before `from − this` are never read, so the
+ * correlated subquery above runs on a bounded set, not on every payment the hotel ever had.
+ */
+export const RECORDED_AT_LOOKBACK_MS = 35 * 86_400_000;
+/** The provider payments whose RECORDED_AT can fall in [$2, $3) (cheap bounds, applied before RECORDED_AT itself). */
+const RECORDED_IN_WINDOW = `t.created_at<$3 AND t.created_at>=$2::bigint-${RECORDED_AT_LOOKBACK_MS} AND ${RECORDED_AT}>=$2 AND ${RECORDED_AT}<$3`;
 
 export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
   const q = (sql, extra = []) => pool.query(sql, [owner, fromMs, toMs, ...extra]).then((r) => r.rows);
   const [orphanProvider, orphanFolio, dupFolio, posMissing, posVoid, orderMissing, orderCancel, totals, underReview] = await Promise.all([
     // A payment the provider confirmed, with no payment line on that booking's folio.
     q(`SELECT t.provider,t.provider_reference AS ref,t.amount_cents,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
-        WHERE t.owner_id=$1 AND ${RECORDED_AT}>=$2 AND ${RECORDED_AT}<$3 AND t.status IN ('succeeded','paid') AND t.kind='payment' AND t.provider_reference IS NOT NULL
+        WHERE t.owner_id=$1 AND ${RECORDED_IN_WINDOW} AND t.status IN ('succeeded','paid') AND t.kind='payment' AND t.provider_reference IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM folio_entries f WHERE f.owner_id=t.owner_id AND f.entry_type='payment' AND (f.receipt_reference=t.provider_reference OR f.receipt_reference LIKE t.provider_reference || '#%'))`),
     // A folio payment that says it came from a provider (Stripe / Viva reference) with no provider transaction.
     q(`SELECT f.id,f.receipt_reference AS ref,f.amount_cents,b.reference FROM folio_entries f JOIN bookings b ON b.owner_id=f.owner_id AND b.id=f.booking_id
@@ -39,7 +51,7 @@ export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
         WHERE o.owner_id=$1 AND o.created_at>=$2 AND o.created_at<$3 AND o.status='cancelled' AND o.amount_cents>0 AND o.folio_entry_id IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM folio_entries f WHERE f.owner_id=o.owner_id AND f.booking_id=o.booking_id AND f.amount_cents=-o.amount_cents)`),
     q(`SELECT
-         (SELECT COALESCE(sum(t.amount_cents),0)::bigint FROM payment_transactions t WHERE t.owner_id=$1 AND ${RECORDED_AT}>=$2 AND ${RECORDED_AT}<$3 AND t.status IN ('succeeded','paid') AND t.kind='payment') provider,
+         (SELECT COALESCE(sum(t.amount_cents),0)::bigint FROM payment_transactions t WHERE t.owner_id=$1 AND ${RECORDED_IN_WINDOW} AND t.status IN ('succeeded','paid') AND t.kind='payment') provider,
          (SELECT COALESCE(sum(-amount_cents),0)::bigint FROM folio_entries WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND entry_type='payment' AND payment_method IN ('stripe','viva')) folio_online,
          (SELECT COALESCE(sum(total_cents),0)::bigint FROM pos_sales WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND payment='room' AND status='paid') pos_room,
          (SELECT COALESCE(sum(amount_cents),0)::bigint FROM department_orders WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND status<>'cancelled') app_orders`),

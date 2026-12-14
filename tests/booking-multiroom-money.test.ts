@@ -860,3 +860,68 @@ test("R19B LOW-4: a guest date change that leaves a refund due while a card char
   const clean = await run(async () => undefined);
   assert.ok(!/άγνωστο αποτέλεσμα|Δέσμευση κάρτας/.test(clean.titleEl), clean.titleEl);
 });
+
+test("R20B MED-5: climate fee — removed nights are credited at what the folio charged (rate raised since: no negative bucket, no over-refund); quote = apply", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',800,'per_room_night',1,1)`);
+  // booked at €5 a night (3 nights = €15), the rate is €8 now
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r = await changeDates(t, id, "2027-07-12");
+  assert.equal(r.q.differenceCents, -10000 - 500, "one night and a third of the €15 charged");
+  assert.deepEqual(plain(r.q.chargeLines).map((l: { category: string; amountCents: number }) => [l.category, l.amountCents]), [["tax", -500]]);
+  assert.deepEqual(r.after, { accommodation: 20000, extras: 0, fees: 0, climate: 1000 });
+  // two of three nights removed with the rate raised a lot: never below zero, never more than charged
+  const t2 = await setup(1, `($1,'Climate resilience fee','climate_resilience',5000,'per_room_night',1,1)`);
+  const id2 = await phoneBooking(t2.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r2 = await changeDates(t2, id2, "2027-07-11");
+  assert.equal(r2.after.climate, 500);
+  assert.ok(r2.after.climate >= 0);
+  // extended with the raised rate: the added night at the rate valid for it
+  const t3 = await setup(1, `($1,'Climate resilience fee','climate_resilience',800,'per_room_night',1,1)`);
+  const id3 = await phoneBooking(t3.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r3 = await changeDates(t3, id3, OUT);
+  assert.equal(r3.after.climate, 1500 + 800);
+});
+
+test("R20B MED-5: climate fee — the stay's rate row deactivated (a new row for other dates) + same-length move: the old nights credited at what was charged, never charged twice", async () => {
+  const t = await setup(1, "");
+  await chargesTable(t, [["Climate resilience fee", "climate_resilience", 500, "per_room_night", 0, "2027-07-01", "2027-09-30"], ["Climate resilience fee", "climate_resilience", 150, "per_room_night", 1, "2027-04-01", "2027-06-30"]]);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r = await changeDates(t, id, "2027-06-29", availabilityModule(t.pool), "2027-06-26");
+  assert.deepEqual(r.after, { accommodation: 30000, extras: 0, fees: 0, climate: 450 }, "the June nights at €1.50, the July ones credited");
+  // the only rate row deactivated: a one-day shift keeps the fee charged (the folio's own rate), never drops or doubles it
+  const t2 = await setup(1, "");
+  await chargesTable(t2, [["Climate resilience fee", "climate_resilience", 500, "per_room_night", 0, null, null]]);
+  const id2 = await phoneBooking(t2.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r2 = await changeDates(t2, id2, "2027-07-14", availabilityModule(t2.pool), "2027-07-11");
+  assert.equal(r2.after.climate, 1500);
+  assert.equal(r2.q.differenceCents, 0);
+});
+
+test("R20B NIT-7: a refund due with a dispute / close hold names that hold (not «unknown result»); an unknown charge and an open card hold together are both named", async () => {
+  let t: Awaited<ReturnType<typeof setup>>;
+  const run = async (prepare: (id: unknown) => Promise<void>) => {
+    t = await setup(1, CLIMATE_AND_CLEANING);
+    const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+    await t.pool.query(`UPDATE bookings SET balance_cents=0 WHERE id=$1`, [id]);
+    await prepare(id);
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, "2027-07-12", "en");
+    assert.ok(q.refundDueCents > 0, JSON.stringify(q));
+    await self.applyChange(await manageToken(t.pool, id), IN, "2027-07-12", q.newTotalCents, "en");
+    return notices.find((n) => n.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
+  };
+  const dispute = await run(async (id) => { await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'dispute_hold','pi_d20',1)`, [o, id]); });
+  assert.ok(dispute.titleEl.includes("Αμφισβήτηση πληρωμής"), dispute.titleEl);
+  assert.ok(dispute.titleEn.includes("Payment dispute"), dispute.titleEn);
+  assert.ok(!dispute.titleEl.includes("άγνωστο αποτέλεσμα"), dispute.titleEl);
+  const closed = await run(async (id) => { await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'close_hold','pi_c20',1)`, [o, id]); });
+  assert.ok(closed.titleEl.includes("Κλειστός έλεγχος είσπραξης εγγύησης"), closed.titleEl);
+  assert.ok(!closed.titleEl.includes("άγνωστο αποτέλεσμα"), closed.titleEl);
+  const both = await run(async (id) => {
+    await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','unknown',20000,1)`, [o, id, `pmsop_n7_${id}`]);
+    await t.pool.query(`UPDATE bookings SET stripe_authorization_ref='pi_n7',stripe_authorized_cents=12000,stripe_authorized_at=1 WHERE id=$1`, [id]);
+  });
+  assert.ok(both.titleEl.includes("άγνωστο αποτέλεσμα") && both.titleEl.includes("Δέσμευση κάρτας €120.00 παραμένει ανοιχτή"), both.titleEl);
+  assert.ok(both.titleEn.includes("unknown result") && both.titleEn.includes("Card hold €120.00 is still open"), both.titleEn);
+});

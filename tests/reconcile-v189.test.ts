@@ -358,3 +358,75 @@ test("R19B LOW-3: a succeeded PaymentIntent of a PMS card charge / automatic col
     assert.equal(r.totals.underReview, 2);
   } finally { await db.close(); }
 });
+
+test("R20B MED-3: an operation row (pmsop_ / autoop_) resolved as «Δεν έγινε χρέωση» (`reviewed`) whose PaymentIntent is still succeeded goes through the reviewed branch — refunded: resolved; money kept: a warning, never stripe_not_recorded", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pmsop_20b','payment','reviewed',20000,$2),($1,1,'stripe','autoop_20b','payment','reviewed',5000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, amount: number, refunded: number, op: string) => ({ id, status: "succeeded", amount_received: amount, created: sec - 3600, metadata: { pms_operation: op }, latest_charge: { amount_refunded: refunded } });
+    const page = { data: [pi("pi_op20_refunded", 20000, 20000, "pmsop_20b"), pi("pi_op20_kept", 5000, 0, "autoop_20b")], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_op20_kept:warn"]);
+    assert.equal(r.issues[0].reference, "CR-1");
+    assert.match(r.issues[0].detail, /Δεν έγινε χρέωση/);
+    assert.deepEqual([r.totals.recorded, r.totals.underReview], [2, 0]);
+  } finally { await db.close(); }
+});
+
+test("R20B MED-4: the folio reconciliation reads a provider payment's recorded time only within a bounded look-back, on its own stay's folios (the session's rooms included, `#k` refs)", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const day = 86_400_000, d0 = Date.parse("2026-07-10T10:00:00Z"), d4 = d0 + 4 * day;
+    const src = readFileSync("scripts/reconcile-core.mjs", "utf8");
+    assert.match(src, /RECORDED_AT_LOOKBACK_MS\s*=\s*35\s*\*\s*86_400_000/);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at,booking_session_id) VALUES
+      (1,$1,'CR-1','Anna','2026-08-01','2026-08-03','cancelled',30000,0,1,7),(2,$1,'CR-2','Anna','2026-08-01','2026-08-03','confirmed',30000,0,1,7),(3,$1,'CR-3','Bob','2026-08-01','2026-08-03','confirmed',30000,0,1,NULL),(4,$1,'CR-4','Eve','2026-08-01','2026-08-03','confirmed',30000,0,1,NULL)`, [o]);
+    // multi-room: the hold sits on the session's first room (cancelled), the capture went to the other room as `<pi>#2`
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pi_mr20','payment','succeeded',20000,$2)`, [o, d0]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,2,'payment','Stripe capture',-20000,'system','stripe','pi_mr20#2',$2)`, [o, d4]);
+    const mr = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
+    assert.deepEqual(mr.issues, [], JSON.stringify(mr.issues));
+    assert.deepEqual([mr.totals.providerCents, mr.totals.folioOnlineCents], [20000, 20000]);
+    // a line with the same reference on another stay's folio is not this payment's recording
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,3,'stripe','pi_other20','payment','succeeded',5000,$2)`, [o, d0]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,4,'payment','Typed',-1,'staff','cash','pi_other20',$2)`, [o, d4]);
+    const other = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
+    assert.equal(other.totals.providerCents, 20000, "pi_other20 is dated by its own row (day 0), not by another stay's line");
+    // a payment made long before the look-back (+ window) is not read, even with a stray folio line in the window
+    const old = d4 - 40 * day;
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,4,'stripe','pi_old20','payment','succeeded',9000,$2)`, [o, old]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,4,'payment','Stripe',-9000,'system','stripe','pi_old20',$2)`, [o, d4]);
+    const bounded = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
+    assert.equal(bounded.totals.providerCents, 20000, "pi_old20 is outside the look-back");
+  } finally { await db.close(); }
+});
+
+test("R20B MED-4: a failed folio reconciliation is saved as a failed run and the Stripe reconciliation still runs", async () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = worker.indexOf("async function runReconciliations(){");
+  const end = worker.indexOf("return out}", start) + "return out}".length;
+  assert.ok(start > 0 && end > start);
+  const saved: Array<[string, Record<string, unknown>]> = [];
+  let stripeRan = false;
+  const deps = {
+    athens: () => ({ hour: 4, minute: 12 }),
+    otaReconcile: async () => ({ active: false, mismatches: [] }),
+    queueOtaResync: async () => undefined,
+    pool: {}, owner: o,
+    saveReconciliation: async (_p: unknown, _o: unknown, kind: string, run: Record<string, unknown>) => { saved.push([kind, run]); return run.error ? "error" : "ok"; },
+    reconcile: async () => { throw Error("statement timeout"); },
+    credentials: async () => ({ disabled: false, secrets: { secretKey: "sk_test_x" } }),
+    stripeKeyAllowed: () => true,
+    testEnvironmentAt: async () => true,
+    stripeReconcile: async () => { stripeRan = true; return { issues: [], totals: {} }; },
+    process: { env: {} },
+  };
+  const make = new Function(...Object.keys(deps), `${worker.slice(start, end)}; return runReconciliations;`);
+  const run = make(...Object.values(deps));
+  await assert.rejects(run(), /statement timeout/, "the cron step still reports the failure");
+  assert.ok(stripeRan, "the Stripe reconciliation ran after the folio one failed");
+  assert.deepEqual(saved.map(([k, r]) => `${k}:${r.error ?? ""}`), ["folio:statement timeout", "stripe:"]);
+});

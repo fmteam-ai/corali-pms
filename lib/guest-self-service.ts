@@ -2,7 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { disputeHold, holdNotice, openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -27,6 +27,16 @@ const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 const UNKNOWN_BEFORE_REFUND = { el: " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων", en: " · There is a card charge with an unknown result — check Stripe before any refund" };
 /** Staff notice: the stay's card hold is still open (never released automatically). */
 const openHoldNotice = (hold: { amountCents: number } | null) => (hold ? { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — release it` } : { el: "", en: "" });
+/**
+ * Staff notice for a refund due while money is held (paymentReview): every hold there is — a card charge with an unknown
+ * result (UNKNOWN_BEFORE_REFUND), a dispute / closed-check hold (its own holdNotice wording) and an open card hold.
+ */
+async function refundHoldNotice(c: Q, owner: string, bookingId: number) {
+  const unknown = (await unknownCardCharges(c, owner, bookingId)).length > 0;
+  const hold = await disputeHold(c, owner, bookingId);
+  const parts = [unknown ? UNKNOWN_BEFORE_REFUND : null, hold ? { el: ` · ${holdNotice(hold).el}`, en: ` · ${holdNotice(hold).en}` } : null, openHoldNotice(await openAuthorization(c, owner, bookingId))];
+  return { el: parts.map((p) => p?.el ?? "").join(""), en: parts.map((p) => p?.en ?? "").join("") };
+}
 
 export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type`;
 
@@ -225,10 +235,15 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const chargeLines: ChargeLine[] = [];
   const chargesByCategory = { tax: 0, fee: 0 };
   let oldCharges = 0, notAdjusted = false;
-  // Climate fee: the difference only, when the folio has the fee at all. Each stay is priced night by night with the
-  // rate(s) valid that night (a seasonal rate, valid_from / valid_to), so the old nights keep the old stay's rates and a
-  // move of the same length across seasons is re-priced; a per-room-night rate is this room's, a per-night one shared
-  // by the rooms of an online multi-room booking is this room's share.
+  // Climate fee: the difference only, when the folio has the fee at all. The nights the stay keeps are not touched. The
+  // nights it loses are credited at what the folio charged for them — its tax lines × removed / old nights — and never
+  // more than the rate valid that night now (a tax line staff added by hand is not credited away; a night no active rate
+  // covers any more, e.g. a deactivated rate, is credited at the folio's share alone): a rate raised since the booking
+  // neither over-refunds nor drives the bucket negative, a deactivated one never leaves the old nights charged. The
+  // nights it gains are charged at the rate(s) valid that night (a seasonal rate, valid_from / valid_to; a per-room-night
+  // rate is this room's, a per-night one shared by the rooms of an online multi-room booking is this room's share); a
+  // gained night no active rate covers at the folio's own share per night (staff told when the length changes). The
+  // credit is never more than was charged, so the climate bucket never goes below zero.
   const taxLines = lines.filter((l) => l.category === "tax");
   const climateRates = configured.filter((r) => Number(r.active) === 1 && isClimate(r.category));
   const validOn = (r: Record<string, unknown>, night: string) => (!r.valid_from || String(r.valid_from) <= night) && (!r.valid_to || String(r.valid_to) >= night);
@@ -245,9 +260,17 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const climateNew = avail.charges.filter((c) => isClimate(c.category) && Number(c.total_cents) > 0);
   if (taxLines.length) {
     const oldTax = taxLines.reduce((a, l) => a + Number(l.amount_cents), 0);
-    const delta = climateFor(newNights) - climateFor(oldNights);
-    const known = climateRates.some((r) => [...oldNights, ...newNights].some((n) => validOn(r, n)));
-    if (!known && newNights.length !== oldNights.length) notAdjusted = true;
+    const charged = Math.max(0, oldTax);
+    const kept = new Set(newNights), had = new Set(oldNights);
+    const covered = (n: string) => climateRates.some((r) => validOn(r, n));
+    const perFolio = (nights: number) => (oldNights.length ? Math.round((charged * nights) / oldNights.length) : 0);
+    const removed = oldNights.filter((n) => !kept.has(n)), added = newNights.filter((n) => !had.has(n));
+    const removedRated = removed.filter(covered), addedRated = added.filter(covered);
+    const credit = Math.max(0, Math.min(charged, perFolio(removed.length), climateFor(removedRated) + perFolio(removed.length - removedRated.length)));
+    const unrated = added.length - addedRated.length;
+    const extra = climateFor(addedRated) + perFolio(unrated);
+    const delta = extra - credit;
+    if (unrated && newNights.length !== oldNights.length) notAdjusted = true;
     oldCharges += oldTax;
     chargesByCategory.tax = oldTax + delta;
     chargeLines.push(...linesByPayer("tax", CLIMATE_CHANGE_LABEL, delta, taxLines));
@@ -349,7 +372,7 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const held = Number(after.balance_cents) > 0 || quote.refundDueCents > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
     const paymentReviewReason = Number(after.balance_cents) > 0 ? held : null;
     const paymentUnderReview = Boolean(paymentReviewReason);
-    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : quote.refundDueCents > 0 && held === "review" ? UNKNOWN_BEFORE_REFUND : quote.refundDueCents > 0 && held === "authorization" ? openHoldNotice(await openAuthorization(c, owner, Number(b.id))) : { el: "", en: "" };
+    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : quote.refundDueCents > 0 && held ? await refundHoldNotice(c, owner, Number(b.id)) : { el: "", en: "" };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
     // every open link (also one with a Stripe page open) was for the old amount
