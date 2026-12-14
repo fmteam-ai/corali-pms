@@ -324,7 +324,7 @@ test("R24 NIT: when Stripe is not usable, an old Stripe run's «no differences»
   } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
 });
 
-test("R24 review: while Stripe is not usable, an old Stripe run's problems and «not checked» items are not shown as current", async () => {
+test("R24 review: while Stripe is not usable, an old Stripe run's «not checked» items are not shown as current; its money differences stay", async () => {
   const db = new PGlite();
   const saved = process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_SECRET_KEY;
@@ -339,8 +339,9 @@ test("R24 review: while Stripe is not usable, an old Stripe run's problems and �
     await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'stripe',$2,'ok',$3,'')`, [o, now - 3_600_000, JSON.stringify(issues)]);
     const area = async () => (await checkReliability({ pool, owner: o, now, documentKey })).areas.find((a) => a.key === "payments")!;
     let p = await area();
-    assert.ok(!p.items.some((i: { key: string }) => i.key.startsWith("recon:stripe:")), JSON.stringify(p.items));
-    assert.ok(!p.info.some((l: string) => /pi_info|pi_fail/.test(l)), JSON.stringify(p.info));
+    // the money difference stays (a fact of a real run, not fixed by switching Stripe off); «not checked» goes
+    assert.ok(p.items.some((i: { key: string; level: string }) => i.key.startsWith("recon:stripe:amount_mismatch:pi_fail") && i.level === "fail"), JSON.stringify(p.items));
+    assert.ok(!p.info.some((l: string) => /pi_info/.test(l)), JSON.stringify(p.info));
     assert.ok(p.info.some((l: string) => /δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ/.test(l)), JSON.stringify(p.info));
     await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
     p = await area();

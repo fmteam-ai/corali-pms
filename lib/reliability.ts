@@ -3,11 +3,10 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { db } from "@/lib/db";
-import { checkReliability, recoverReliability } from "../scripts/reliability-core.mjs";
+import { checkReliability, recoverReliability, stripeReconcileKeyAt } from "../scripts/reliability-core.mjs";
 import { withLease } from "../scripts/job-control-core.mjs";
 import { saveReconciliation, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
-import { stripeCredentials } from "@/lib/provider-connections";
 import { cronWatchdog, recentAlerts } from "@/lib/alerts";
 
 export const RUNNING_VERSION = "v207";
@@ -23,10 +22,11 @@ async function reconcileNow(ownerId: string): Promise<number> {
   const toMs = Date.now(), fromMs = toMs - 3 * 86_400_000;
   const f = await reconcile({ pool: db(), owner: ownerId, fromMs, toMs });
   await saveReconciliation(db(), ownerId, "folio", { fromMs, toMs, issues: f.issues.map((i) => ({ ...i, level: i.level ?? "fail" })), totals: f.totals });
-  const stripe = await stripeCredentials(ownerId).catch(() => null);
-  if (!stripe?.secretKey) return 1;
+  // the same key rule as the board and the daily run (an environment key alone counts — no webhook secret needed to read)
+  const secretKey = await stripeReconcileKeyAt({ pool: db(), owner: ownerId });
+  if (!secretKey) return 1;
   try {
-    const r = await stripeReconcile({ pool: db(), owner: ownerId, secretKey: stripe.secretKey, fromMs, toMs });
+    const r = await stripeReconcile({ pool: db(), owner: ownerId, secretKey, fromMs, toMs });
     await saveReconciliation(db(), ownerId, "stripe", { fromMs, toMs, issues: r.issues, totals: r.totals });
   } catch (e) {
     await saveReconciliation(db(), ownerId, "stripe", { fromMs, toMs, error: e instanceof Error ? e.message : String(e) });

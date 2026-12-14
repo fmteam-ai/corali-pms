@@ -494,3 +494,25 @@ test("v204 review 4/5: switching off closes every channel alert silently; items 
     }
   } finally { await db.close(); }
 });
+
+test("R24 review: a Stripe money difference stays open (no «recovered» e-mail) when Stripe is switched off; if it closes while Stripe is unusable, it closes silently", async () => {
+  const { db, pool } = await fresh();
+  const saved = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, process.env.PMS_DOCUMENT_KEY!), t0]);
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json) VALUES($1,'stripe',$2,'fail',$3)`, [o, t0 - HOUR, JSON.stringify([{ kind: "stripe_not_recorded", level: "fail", reference: "CR-9", amountCents: 9000, providerRef: "pi_9", detail: "Χρέωση Stripe pi_9 €90 δεν καταγράφηκε" }])]);
+    await runReliabilityAlerts({ pool, owner: o, now: t0, emails: ADMIN });
+    await deliverAlerts({ pool, owner: o, send, now: t0 + MIN });
+    const open = async () => (await db.query<Row>(`SELECT id,resolved_at FROM alerts WHERE alert_key LIKE 'rel:recon:stripe:%'`)).rows;
+    assert.equal((await open()).length, 1, "the money difference raised an alert");
+    assert.ok(await emails(db) >= 1, "and it was e-mailed");
+    await db.query(`UPDATE provider_connections SET active=0 WHERE owner_id=$1 AND provider_key='stripe'`, [o]);
+    await runReliabilityAlerts({ pool, owner: o, now: t0 + 10 * MIN, emails: ADMIN });
+    assert.equal((await open())[0].resolved_at, null, "switching Stripe off does not close a money difference");
+    await db.query(`UPDATE reconciliation_runs SET issues_json='[]' WHERE owner_id=$1`, [o]);
+    await runReliabilityAlerts({ pool, owner: o, now: t0 + 20 * MIN, emails: ADMIN });
+    assert.ok((await open())[0].resolved_at, "closed");
+    assert.equal(await emails(db, ` AND purpose='recovery'`), 0, "closed while Stripe is unusable: no «recovered» e-mail");
+  } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});

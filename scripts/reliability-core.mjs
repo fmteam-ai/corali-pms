@@ -58,14 +58,18 @@ export function moneyReconcileGate(now, runs = {}, stripeUsable = false) {
  * runReconciliations): the saved connection when there is one (inactive or its key unreadable: none; otherwise its
  * secretKey), else STRIPE_SECRET_KEY — and only a key this environment allows (stripe-mode-core). Never throws.
  */
-export async function stripeUsableAt({ pool, owner, documentKey = process.env.PMS_DOCUMENT_KEY, envKey = process.env.STRIPE_SECRET_KEY }) {
+export async function stripeUsableAt(args) { return Boolean(await stripeReconcileKeyAt(args)); }
+
+/** The key the Stripe reconciliation runs with (null: Stripe not usable here) — the same rule for the board, the daily
+ * run and «Έλεγχος τώρα», so a «not checked» line and the button never disagree (R24 review). Never throws. */
+export async function stripeReconcileKeyAt({ pool, owner, documentKey = process.env.PMS_DOCUMENT_KEY, envKey = process.env.STRIPE_SECRET_KEY }) {
   try {
     const row = (await pool.query(`SELECT active,secrets_encrypted FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe'`, [owner]).catch(() => ({ rows: [] }))).rows[0];
     let c = null;
     if (row) { if (!Number(row.active)) c = { disabled: true }; else try { c = { secrets: unsealSecrets(row.secrets_encrypted, documentKey) }; } catch { c = null; } }
     const rawKey = c ? (!c.disabled ? c.secrets?.secretKey : null) : envKey;
-    return Boolean(rawKey) && stripeKeyAllowed(rawKey, await testEnvironmentAt((sql, params) => pool.query(sql, params), owner));
-  } catch { return false; }
+    return rawKey && stripeKeyAllowed(rawKey, await testEnvironmentAt((sql, params) => pool.query(sql, params), owner)) ? String(rawKey) : null;
+  } catch { return null; }
 }
 
 export const AREAS = [
@@ -258,8 +262,9 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     const actionable = run.kind !== "stripe" || stripeUsable;
     if (run.status === "error" && actionable) add("payments", { key: `recon:${run.kind}:error`, level: run.kind === "folio" ? "fail" : "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
     // (an `info` issue — e.g. not_checked: Stripe did not answer, checked again next time — is information, not a problem)
-    // R24 review: while Stripe is not usable here an old Stripe run's items are not current problems either
-    if (actionable) for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
+    // R24 review: while Stripe is not usable here, an old run's «not checked» items are not current information; its money
+    // differences stay — they are facts of a real run, not fixed by switching Stripe off (their alerts must not «recover»)
+    for (const i of issues.slice(0, 15)) if (i.level === "info") { if (actionable) info("payments", `${label}: ${i.detail}`); }
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
     // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
     if (!actionable) info("payments", `${label}: δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ (τελευταίος έλεγχος ${hhmm(run.ran_at)})`);
@@ -416,7 +421,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     const inactive = a.key === "channel" && !channelOn && !x.items.length;
     return { key: a.key, el: a.el, en: a.en, status: inactive ? "inactive" : worst(x.items), summary: x.items.length ? `${x.items.length} ${x.items.length === 1 ? "θέμα" : "θέματα"}` : x.info[0] ?? "Χωρίς εκκρεμότητες", info: x.info, items: x.items.sort((p, q) => (p.level === q.level ? Number(q.at ?? 0) - Number(p.at ?? 0) : p.level === "fail" ? -1 : 1)) };
   });
-  return { at: now, status: out.some((a) => a.status === "fail") ? "fail" : out.some((a) => a.status === "warn") ? "warn" : "ok", areas: out, channelStats, integrations: { channelManager: chState } };
+  return { at: now, status: out.some((a) => a.status === "fail") ? "fail" : out.some((a) => a.status === "warn") ? "warn" : "ok", areas: out, channelStats, integrations: { channelManager: chState, stripe: stripeUsable ? "USABLE" : "NOT_USABLE" } };
 }
 
 /** Recovery actions (the PMS «Επανάληψη» buttons). Returns how many tasks were queued again. */
@@ -474,7 +479,9 @@ export async function runReliabilityAlerts({ pool, owner, now = Date.now(), emai
   const groups = new Set(incidents.filter((i) => i.key === "ota:*" || i.key === "ota-unsent:*").map((i) => i.key.slice(0, -2)));
   // v205: a TV-privacy alert closes WITHOUT a «recovered» notice — it may close because the guest left, which does not
   // prove the TV was cleared (the turnover step keeps showing the clearing's own state).
-  const closesSilently = (a) => (!activated && a.area === "channel" && !String(a.alert_key).startsWith("rel:noroom:")) || groups.has(String(a.alert_key).replace(/^rel:/, "").split(":")[0]) || String(a.alert_key).startsWith("rel:tv-privacy-risk:");
+  const closesSilently = (a) => (!activated && a.area === "channel" && !String(a.alert_key).startsWith("rel:noroom:")) || groups.has(String(a.alert_key).replace(/^rel:/, "").split(":")[0]) || String(a.alert_key).startsWith("rel:tv-privacy-risk:")
+    // R24 review: a Stripe-reconciliation alert that closes because Stripe is no longer usable here was not fixed either
+    || (String(a.alert_key).startsWith("rel:recon:stripe:") && r.integrations?.stripe === "NOT_USABLE");
   const resolved = await resolveAlerts({ pool, owner, activeKeys: incidents.map((i) => `rel:${i.key}`), now, silent: closesSilently });
   const escalated = await escalateAlerts({ pool, owner, now, emails });
   await pool.query(`INSERT INTO reliability_state(owner_id,alerted_json,status,checked_at) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id) DO UPDATE SET alerted_json=$2,status=$3,checked_at=$4`, [owner, JSON.stringify(incidents.map((i) => i.key).slice(0, 300)), r.status, now]);
