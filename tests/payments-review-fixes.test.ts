@@ -633,7 +633,7 @@ test("R5: one rule for «payment in progress»: open page until expiry + grace, 
   assert.match(hook, /if\(session\.payment_status!=="paid"\)\{if\(event\.type==="checkout\.session\.completed"\)await withTransaction\(client=>holdBalanceCheckout\(/);
   for (const f of ["lib/pms-card-charge.ts", "scripts/balance-collection-db.mjs", "lib/balance-payment.ts"]) assert.match(readFileSync(f, "utf8"), /paymentInProgress\(/, f);
   assert.match(readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8"), /paymentsInProgress\(/);
-  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\);\n\s*const candidates/);
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\)[^\n]*;\n\s*const candidates/);
 });
 
 test("R6: pay-balance calls Stripe outside the lock, re-checks after, and its Stripe key follows the page expiry", async () => {
@@ -1622,7 +1622,7 @@ test("R8 MED-1: the automatic «balance» reminder never creates or sends a link
   assert.match(worker, /if\(await unknownChargeHold\(client,owner,booking\.id\)\)\{await client\.query\("COMMIT"\);return null\}\s*const row=await client\.query\(`SELECT id,token_encrypted,expires_at,status FROM balance_payment_links/);
   assert.match(worker, /if\(link===null\)throw Error\("UNKNOWN_CARD_CHARGE"\)/);
   assert.match(worker, /e\.message==="UNKNOWN_CARD_CHARGE"/);
-  assert.match(worker, /import \{unknownChargeHold\} from "\.\/payment-progress-core\.mjs"/);
+  assert.match(worker, /import \{(?:\w+,)*unknownChargeHold(?:,\w+)*\} from "\.\/payment-progress-core\.mjs"/);
   assert.doesNotMatch(readFileSync("scripts/payment-progress-core.mjs", "utf8"), /export function unknownCardChargeSql/, "unused export removed (NIT-4)");
 });
 
@@ -3809,15 +3809,17 @@ test("R18 NIT-3: a capture pressed again after a restore (its first answer lost)
 // ---------------- Review 19A: stale balance pages are asked at Stripe; setup / canceled booking pages ----------------
 
 /** Stripe Checkout Sessions for a stale balance page: retrieve answers `script`, expire confirms (or not). */
-function staleSessions(state: { inTx: boolean }, script: { status?: string; payment_status?: string; pi?: string | null; fail?: boolean; expireStatus?: string; expireFails?: boolean }) {
+function staleSessions(state: { inTx: boolean }, script: { status?: string; payment_status?: string; pi?: string | null; piStatus?: string; expiresAt?: number; fail?: boolean | number; expireStatus?: string; expireFails?: boolean }) {
   const calls = { retrieved: [] as string[], expired: [] as string[] };
   return {
     calls,
-    retrieve: async (id: string) => {
+    retrieve: async (id: string, params?: { expand?: string[] }) => {
       assert.equal(state.inTx, false, "Stripe is never called inside a database transaction");
       calls.retrieved.push(id);
-      if (script.fail) throw Object.assign(Error("Stripe down"), { statusCode: 500 });
-      return { id, status: script.status, payment_status: script.payment_status ?? (script.status === "complete" ? "paid" : "unpaid"), payment_intent: script.pi ?? null, amount_total: 20000, currency: "eur" };
+      if (script.fail) throw Object.assign(Error(script.fail === 404 ? "No such checkout.session" : "Stripe down"), { statusCode: script.fail === 404 ? 404 : 500, type: script.fail === 404 ? "StripeInvalidRequestError" : "StripeAPIError", code: script.fail === 404 ? "resource_missing" : undefined });
+      // the PaymentIntent comes as an object only when the caller expands it
+      const pi = script.pi && script.piStatus && params?.expand?.includes("payment_intent") ? { id: script.pi, status: script.piStatus } : script.pi ?? null;
+      return { id, status: script.status, payment_status: script.payment_status ?? (script.status === "complete" ? "paid" : "unpaid"), payment_intent: pi, amount_total: 20000, currency: "eur", expires_at: script.expiresAt ?? Math.floor(Date.now() / 1000) - 3 * 3600 };
     },
     expire: async (id: string) => {
       assert.equal(state.inTx, false, "Stripe is never called inside a database transaction");
@@ -3890,12 +3892,12 @@ test("R19A MED-1: a stale balance page is released only when Stripe says it expi
   assert.equal(autoX.calls.created, 0);
   // complete but the bank debit is still on its way: kept «in progress» (awaiting the bank), no hold
   const a = await stale("cs_r19_a");
-  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, a.b.id, now, staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi: "pi_r19_a" })), 0);
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, a.b.id, now, staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi: "pi_r19_a", piStatus: "processing" })), 0);
   assert.equal(await linkStatus(t, a.l), "checkout_pending");
   assert.equal(await progress.paymentInProgress(t.pool, o, a.b.id, now + 5 * 86_400_000), true);
   assert.equal((await t.pool.query(`SELECT 1 FROM payment_transactions WHERE provider_reference='pi_r19_a'`)).rows.length, 0);
   // every caller passes Stripe: the hourly run, the automatic charge, the PMS charge and capture
-  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\);\n\s*const candidates/);
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\)[^\n]*;\n\s*const candidates/);
   assert.match(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8"), /captureAuthorization\(withTransaction, stripe\.paymentIntents, \{[^\n]*checkoutSessions: stripe\.checkout\.sessions/);
   assert.match(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8"), /chargeSavedCard\(withTransaction, stripe\.paymentIntents, \{[^\n]*checkoutSessions: stripe\.checkout\.sessions/);
 });
@@ -3950,7 +3952,7 @@ test("R19A LOW-4: a setup-mode booking page whose SetupIntent Stripe refuses for
   assert.equal((await hook.post()).status, 503);
 });
 
-test("R19A NIT-5: a completed manual-capture booking page whose PaymentIntent was canceled releases the hold (as failed); only `processing` keeps the rooms 72 h", async () => {
+test("R19A NIT-5: a completed manual-capture booking page whose PaymentIntent was canceled releases the hold (as failed); every other status but succeeded (R20A MED-1: requires_action, processing, …) keeps the rooms 72 h", async () => {
   const t = await setup();
   const page = (pi: string) => ({ type: "checkout.session.completed", data: { object: { id: `cs_${pi}`, mode: "payment", status: "complete", payment_status: "unpaid", amount_total: 40000, currency: "eur", payment_intent: pi, metadata: { owner_id: o, booking_session_id: "11" } } } });
   const kinds = async (pi: string, status: string) => {
@@ -3960,7 +3962,10 @@ test("R19A NIT-5: a completed manual-capture booking page whose PaymentIntent wa
   };
   assert.deepEqual(await kinds("pi_r19_cancel", "canceled"), ["failed"]);
   assert.deepEqual(await kinds("pi_r19_proc", "processing"), ["processing"]);
-  assert.deepEqual(await kinds("pi_r19_pay", "requires_payment_method"), [], "anything else waits for a later event");
+  // R20A MED-1: every other status of a completed page keeps the rooms (voucher / bank transfer: requires_action);
+  // succeeded with an unpaid page waits for the paid event (the normal flow)
+  for (const status of ["requires_payment_method", "requires_action", "requires_confirmation"]) assert.deepEqual(await kinds(`pi_r20_${status}`, status), ["processing"], status);
+  assert.deepEqual(await kinds("pi_r20_succ", "succeeded"), [], "succeeded + unpaid waits for the paid event");
 });
 
 test("R19B MED-1: «Κλείσιμο ελέγχου» on the reservation's hold restored after a lost capture answer (authorized, capture_sent_at kept) that Stripe no longer finds needs CONFIRM_CLOSE_CAPTURE, then writes close_hold and clears the deadline", async () => {
@@ -4070,4 +4075,195 @@ test("R19B2: the run handing a money hold back as an open hold (Stripe: requires
   assert.equal((await collection.resolveCardOperation(t.tx, held, o, await unknownRow(t, "pi_r19b2_run"))).kind, "authorized");
   assert.deepEqual([await authStatus(t, "pi_r19b2_run"), Number((await r14Row(t, "pi_r19b2_run")).capture_sent_at)], ["authorized", t1]);
   await assert.rejects(unknownCharge.closeCheck(t.tx, captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw notFound(); } }), { ownerId: o, actor: "7", bookingId: b.id, confirmText: "CLOSE" }), /CONFIRM_CLOSE_CAPTURE/);
+});
+
+test("R20A MED-2: a stale balance page completed but unpaid is decided by its PaymentIntent: requires_payment_method / canceled → released (nothing recorded); processing → extended; succeeded → money hold; unreadable → kept (daily notice after 24 h)", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const stale = async (sessionId: string, ago = progress.CHECKOUT_GRACE_MS + 60_000) => {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session: sessionId });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - ago, l]);
+    return { b, l };
+  };
+  const unpaid = (pi: string, piStatus?: string, expiresAt?: number) => staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi, piStatus, expiresAt });
+  for (const status of ["requires_payment_method", "canceled"]) {
+    const x = await stale(`cs_r20_${status}`);
+    assert.equal(await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now, unpaid(`pi_r20_${status}`, status)), 1, status);
+    assert.equal(await linkStatus(t, x.l), "active");
+    assert.equal(await progress.paymentInProgress(t.pool, o, x.b.id, now), false);
+    assert.equal((await t.pool.query(`SELECT 1 FROM payment_transactions WHERE provider_reference=$1`, [`pi_r20_${status}`])).rows.length, 0, "nothing recorded");
+  }
+  // processing → extended by ASYNC_CHECKOUT_MS, no notice within the first window
+  const p = await stale("cs_r20_proc");
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, p.b.id, now, unpaid("pi_r20_proc", "processing")), 0);
+  assert.equal(await linkStatus(t, p.l), "checkout_pending");
+  assert.equal(Number((await t.row(`SELECT checkout_expires_at FROM balance_payment_links WHERE id=$1`, [p.l])).checkout_expires_at), now + progress.ASYNC_CHECKOUT_MS);
+  const staleNotes = async (bookingId: number) => (await t.pool.query(`SELECT title_en FROM pms_notifications WHERE link LIKE $1`, [`/pms/reservations/${bookingId}#stale-checkout-%`])).rows.map((r) => String(r.title_en));
+  assert.equal((await staleNotes(p.b.id)).length, 0);
+  // still processing past its first ASYNC window → extended again, staff told once a day
+  const long = await stale("cs_r20_long");
+  const oldPage = Math.floor((now - progress.ASYNC_CHECKOUT_MS - 3600_000) / 1000);
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, long.b.id, now, unpaid("pi_r20_long", "processing", oldPage)), 0);
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, long.l]);
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, long.b.id, now + 60_000, unpaid("pi_r20_long", "processing", oldPage)), 0);
+  assert.equal((await staleNotes(long.b.id)).length, 1, "once a day");
+  assert.match((await staleNotes(long.b.id))[0], /pending|bank/i);
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, long.l]);
+  await progress.releaseStaleCheckouts(t.tx, o, long.b.id, now + 86_400_000, unpaid("pi_r20_long", "processing", oldPage));
+  assert.equal((await staleNotes(long.b.id)).length, 2);
+  // succeeded (the paid event is late) → the money-hold path
+  const s = await stale("cs_r20_succ");
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, s.b.id, now, unpaid("pi_r20_succ", "succeeded")), 0);
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_r20_succ'`, [])).status, "unknown");
+  assert.equal(await linkStatus(t, s.l), "revoked");
+  assert.equal(await progress.moneyHeld(t.pool, o, s.b.id), true);
+  // the PaymentIntent cannot be read (not expanded) → kept, not extended; notice once past 24 h
+  const u = await stale("cs_r20_unk", 25 * 3600_000);
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, u.b.id, now, unpaid("pi_r20_unk")), 0);
+  assert.equal(await linkStatus(t, u.l), "checkout_pending");
+  assert.equal(Number((await t.row(`SELECT checkout_expires_at FROM balance_payment_links WHERE id=$1`, [u.l])).checkout_expires_at), now - 25 * 3600_000);
+  assert.equal((await staleNotes(u.b.id)).length, 1);
+  // the hourly run's own Stripe client passes the expansion on
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /async retrieve\(id, params = \{\}\) \{\n\s*const expand = \(params\.expand/);
+});
+
+test("R20A MED-2: pay-balance with a completed page whose bank payment failed (PaymentIntent requires_payment_method / canceled) lets the guest pay again; processing / unreadable → PAYMENT_IN_PROGRESS", async () => {
+  const t = await setup();
+  let n = 0;
+  const run = async (linkStatusValue: string, piStatus: string | null) => {
+    const b = await t.booking({ card: true });
+    const token = `tok-r20-${++n}`;
+    const hash = createHash("sha256").update(token).digest("hex");
+    await t.link(b.id, { status: linkStatusValue, session: `cs_r20_pay${n}`, hash });
+    const page = { id: `cs_r20_pay${n}`, status: "complete", payment_status: "unpaid", payment_intent: piStatus ? { id: `pi_r20_pay${n}`, status: piStatus } : `pi_r20_pay${n}`, amount_total: 20000, currency: "eur" };
+    const s = fakeSessions(page);
+    const r = await balancePayment.startBalanceCheckout(t.tx, s, { ownerId: o, origin: "https://booking.test", token, tokenHash: hash }).catch((e: Error) => e.message);
+    return { r, created: s.calls.created.length };
+  };
+  for (const status of ["checkout_pending", "active"]) {
+    for (const pi of ["requires_payment_method", "canceled"]) assert.deepEqual(await run(status, pi), { r: "https://checkout.stripe.test/new", created: 1 }, `${status} ${pi}`);
+    for (const pi of ["processing", null]) assert.deepEqual(await run(status, pi), { r: "PAYMENT_IN_PROGRESS", created: 0 }, `${status} ${pi}`);
+  }
+});
+
+test("R20A LOW-3: one stale balance page that fails to settle does not stop the others (logged, next run retries); the hourly run goes on to due charges and cancellations", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const rows = [] as { b: { id: number }; l: number }[];
+  for (const id of ["cs_r20_l1", "cs_r20_l2", "cs_r20_l3"]) {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session: id });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+    rows.push({ b, l });
+  }
+  const sessions = staleSessions(t.state, { status: "expired" });
+  const retrieve = sessions.retrieve;
+  // the first page's settle fails (database down for that one transaction)
+  sessions.retrieve = async (id: string, params?: any) => { const page = await retrieve(id, params); if (id === "cs_r20_l1") t.state.failNextTx = true; return page; };
+  const errors = console.error;
+  const logged: unknown[] = [];
+  console.error = (...a: unknown[]) => { logged.push(a); };
+  try { assert.equal(await progress.releaseStaleCheckouts(t.tx, o, null, now, sessions), 2); } finally { console.error = errors; }
+  assert.equal(logged.length, 1, "the failure is logged");
+  assert.equal(await linkStatus(t, rows[0].l), "checkout_pending", "kept for the next run");
+  assert.equal(await linkStatus(t, rows[1].l), "active");
+  assert.equal(await linkStatus(t, rows[2].l), "active");
+  // the run never stops at the stale pages: the due charges and cancellations follow
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\)\.catch\(/);
+});
+
+test("R20A NIT-4: collectBooking asks Stripe about stale pages once; the re-check (staleAsked) never returns stale_checkout again — a kept page is skipped as «in progress» by beginAutoCharge itself", async () => {
+  const src = readFileSync("scripts/balance-collection-db.mjs", "utf8");
+  assert.equal((src.match(/step\.kind === "stale_checkout"/g) ?? []).length, 1, "no unreachable second check");
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r20_n4" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [Date.now() - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+  const auto = fakeAutoStripe(t.state);
+  assert.deepEqual(await collection.collectBooking(t.tx, { ...auto, checkoutSessions: staleSessions(t.state, { fail: true }) }, o, b.id), { kind: "skip", reason: "in_progress" });
+  assert.equal(auto.calls.created, 0);
+});
+
+test("R20B NIT: holdCompletedCheckout counts only this hotel's payment rows as «recorded» (owner_id); another owner's row is never touched", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r20b_own" });
+  await t.pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES('another','CR-OTHER','x','x@x.x','2030-01-01','2030-01-02','confirmed',1,0,1)`);
+  const other = Number((await t.row(`SELECT id FROM bookings WHERE owner_id='another'`, [])).id);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES('another',$1,'stripe','pi_r20b_own','payment','succeeded',20000,1)`, [other]);
+  const r = await t.tx((c) => progress.holdCompletedCheckout(c, o, { linkId: l, bookingId: b.id, amountCents: 20000 }, { id: "cs_r20b_own", payment_intent: "pi_r20b_own", amount_total: 20000 }));
+  assert.notEqual(r.kind, "recorded", "another hotel's row is not ours");
+  assert.equal(await linkStatus(t, l), "revoked", "never released: the guest cannot pay again");
+  assert.deepEqual(await t.row(`SELECT owner_id,status FROM payment_transactions WHERE provider_reference='pi_r20b_own'`, []), { owner_id: "another", status: "succeeded" });
+});
+
+test("R20B MED: a stale balance page Stripe cannot confirm (404 / no key / error) is released by staff only with a typed confirmation (revoked, staff notice); expired at Stripe → released at once; paid → never released (money hold); processing → refused", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const stale = async (sessionId: string) => {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session: sessionId });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+    return { b, l };
+  };
+  const release = (bookingId: number, sessions: any, confirmText?: string) => progress.staffReleaseStaleLink(t.tx, sessions, { ownerId: o, actor: "7", bookingId, confirmText, now });
+  // nothing stale
+  const none = await t.booking({ card: true });
+  await assert.rejects(release(none.id, staleSessions(t.state, { status: "expired" })), /NO_STALE_LINK/);
+  // 404 (a page of another account / a rotated key): typed confirmation, then revoked
+  const nf = await stale("cs_r20b_404");
+  await assert.rejects(release(nf.b.id, staleSessions(t.state, { fail: 404 })), /CONFIRM_RELEASE_LINK:not_found/);
+  await assert.rejects(release(nf.b.id, staleSessions(t.state, { fail: 404 }), "yes"), /CONFIRM_RELEASE_LINK:not_found/);
+  assert.equal(await linkStatus(t, nf.l), "checkout_pending");
+  assert.deepEqual(await release(nf.b.id, staleSessions(t.state, { fail: 404 }), "ΑΠΟΔΕΣΜΕΥΣΗ"), { released: 0, revoked: 1 });
+  assert.equal(await linkStatus(t, nf.l), "revoked");
+  assert.equal(await progress.paymentInProgress(t.pool, o, nf.b.id, now), false, "automatic collection / cancellation resume");
+  assert.equal((await t.notes()).filter((n) => n.includes("cs_r20b_404") && n.includes("προσωπικό")).length, 1, "staff notice");
+  // no key / Stripe failing: the same typed path
+  const nk = await stale("cs_r20b_nokey");
+  await assert.rejects(release(nk.b.id, null), /CONFIRM_RELEASE_LINK:no_key/);
+  assert.deepEqual(await release(nk.b.id, null, "release"), { released: 0, revoked: 1 });
+  const er = await stale("cs_r20b_err");
+  await assert.rejects(release(er.b.id, staleSessions(t.state, { fail: true })), /CONFIRM_RELEASE_LINK:error/);
+  // expired at Stripe: released at once, the link usable again
+  const ex = await stale("cs_r20b_exp");
+  assert.deepEqual(await release(ex.b.id, staleSessions(t.state, { status: "expired" })), { released: 1, revoked: 0 });
+  assert.equal(await linkStatus(t, ex.l), "active");
+  // paid at Stripe: never released, even typed — the money-hold path
+  const pd = await stale("cs_r20b_paid");
+  await assert.rejects(release(pd.b.id, staleSessions(t.state, { status: "complete", pi: "pi_r20b_paid" }), "ΑΠΟΔΕΣΜΕΥΣΗ"), /BALANCE_PAGE_PAID/);
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_r20b_paid'`, [])).status, "unknown");
+  assert.notEqual(await linkStatus(t, pd.l), "active");
+  assert.equal(await progress.moneyHeld(t.pool, o, pd.b.id), true);
+  // bank debit still processing: refused, kept
+  const pr = await stale("cs_r20b_proc");
+  await assert.rejects(release(pr.b.id, staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi: "pi_r20b_proc", piStatus: "processing" }), "ΑΠΟΔΕΣΜΕΥΣΗ"), /BALANCE_PAGE_PROCESSING/);
+  assert.equal(await linkStatus(t, pr.l), "checkout_pending");
+  // the route and the panel offer it; el + en texts
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /z\.literal\("release_link"\)/);
+  assert.match(route, /staffReleaseStaleLink\(withTransaction, /);
+  assert.match(route, /staleLink/);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /action: "release_link"/);
+  for (const lang of ["el", "en"] as const) for (const key of ["stp.releaseLink", "stp.releaseLink.title", "stp.releaseLink.help", "stp.releaseLink.typeConfirm", "stp.done.release_link", "stp.err.NO_STALE_LINK", "stp.err.BALANCE_PAGE_PAID", "stp.err.BALANCE_PAGE_PROCESSING"]) assert.ok((pmsDictionaries as any)[lang][key], `${lang} ${key}`);
+  assert.match((pmsDictionaries as any).el["stp.releaseLink"], /Αποδέσμευση συνδέσμου πληρωμής/);
+});
+
+test("R20B MED: the stale-page notice says why — «δεν βρίσκει τη σελίδα με το τρέχον κλειδί» (404) or «δεν απάντησε» — and that automatic cancellation waits too; reminders never send a link whose page is stale", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const notesFor = async (bookingId: number) => (await t.pool.query(`SELECT title_el,title_en FROM pms_notifications WHERE link LIKE $1`, [`/pms/reservations/${bookingId}#stale-checkout-%`])).rows;
+  for (const [fail, el] of [[404, /δεν βρίσκει τη σελίδα με το τρέχον κλειδί/], [true, /δεν απάντησε/]] as const) {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session: `cs_r20b_n${String(fail)}` });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - 25 * 3600_000, l]);
+    await progress.releaseStaleCheckouts(t.tx, o, b.id, now, staleSessions(t.state, { fail }));
+    const [n] = await notesFor(b.id);
+    assert.match(n.title_el, el);
+    assert.match(n.title_el, /αυτόματη ακύρωση/);
+    assert.match(n.title_en, /automatic cancellation/);
+  }
+  assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /status==="checkout_pending"&&\(await staleCheckouts\(client,owner,booking\.id\)\)\.length\)\{await client\.query\("COMMIT"\);return null\}/);
 });

@@ -480,8 +480,8 @@ export async function collectBooking(tx, stripe, owner, bookingId, { hasKey = tr
   // expired — payment-progress-core releaseStaleCheckouts), then the booking is checked again
   if (step.kind === "stale_checkout") {
     await releaseStaleCheckouts(tx, owner, bookingId, now, stripe?.checkoutSessions ?? null, step.stale);
+    // (staleAsked: a page Stripe did not release is now «in progress» there — skip, reason in_progress)
     step = await tx((client) => beginAutoCharge(client, owner, bookingId, { hasKey, now, staleAsked: true }));
-    if (step.kind === "stale_checkout") return { kind: "skip", reason: "in_progress" };
   }
   if (step.kind !== "charge") return step;
   const form = balanceChargeForm(step.booking, step.op.amount);

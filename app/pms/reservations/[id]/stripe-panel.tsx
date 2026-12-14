@@ -10,7 +10,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 }
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
-type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null };
+type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
 const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", missing: "stp.unknown.typeConfirmMissing", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["CLOSE_CHECK_MONEY", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
@@ -95,9 +95,15 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
         return;
       }
+      // CONFIRM_RELEASE_LINK:<reason>: Stripe cannot confirm the guest's page expired — staff type ΑΠΟΔΕΣΜΕΥΣΗ / RELEASE
+      if (code === "CONFIRM_RELEASE_LINK" && !("confirmText" in body)) {
+        const typed = prompt(t("stp.releaseLink.typeConfirm"));
+        if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
+        return;
+      }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
-      if (d.ok || ["PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "NO_STALE_LINK", "BALANCE_PAGE_PAID", "BALANCE_PAGE_PROCESSING", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
+      if (d.ok || ["BALANCE_PAGE_PAID", "NO_STALE_LINK", "PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
   /**
@@ -127,7 +133,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     if (typed) void act(opId ? { action: "check_close", opId, confirmText: typed } : { action: "check_close", confirmText: typed }, null);
   }
   const unknown = state?.unknown ?? [];
-  if (!state || (!state.deadline && !unknown.length && !state.dispute && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
+  if (!state || (!state.deadline && !unknown.length && !state.dispute && !state.staleLink && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
   const cents = (v: string) => Math.round(Number(v.replace(",", ".")) * 100);
   return (
     <article className="card stripePanel">
@@ -152,6 +158,13 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           {/* a dispute hold, or a close hold (a capture Stripe no longer finds was closed): the same «Άρση» lifts either */}
           <p><b>⚠️ {t(state.dispute.kind === "close_hold" ? "stp.closeHold.title" : "stp.dispute.title")}</b><small>{t(state.dispute.kind === "close_hold" ? "stp.closeHold.help" : "stp.dispute.help")}</small></p>
           {canWrite && <div className="stripeRow"><button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "dispute_release" }, t(state.dispute?.kind === "close_hold" ? "stp.closeHold.confirmRelease" : "stp.dispute.confirmRelease"))}>{t("stp.dispute.release")}</button></div>}
+        </section>
+      )}
+      {state.staleLink && (
+        <section className="deadlineWarn" data-stale-link={state.staleLink.id}>
+          {/* a guest's balance page past its expiry that Stripe has not released: no automatic charge or cancellation */}
+          <p><b>⚠️ {t("stp.releaseLink.title", { amount: euro(state.staleLink.amountCents) })}</b><small>{t("stp.releaseLink.help")}</small></p>
+          {canWrite && <div className="stripeRow"><button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "release_link" }, t("stp.releaseLink.confirm"))}>{t("stp.releaseLink")}</button></div>}
         </section>
       )}
       {state.deadline && (

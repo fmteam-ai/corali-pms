@@ -1,7 +1,7 @@
 import process from "node:process";
 import { dbGatewayFetch, poolTx } from "./ai-gateway-core.mjs";
 import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
-import {unknownChargeHold} from "./payment-progress-core.mjs";
+import {staleCheckouts,unknownChargeHold} from "./payment-progress-core.mjs";
 import {randomBytes,createHash,createDecipheriv,createCipheriv} from "node:crypto";
 import pg from "pg";
 import nodemailer from "nodemailer";
@@ -58,7 +58,10 @@ async function secureLink(booking,event){if(!["checkin","balance"].includes(even
  // a card charge with an unknown result (payment-progress-core unknownChargeHold): no balance link at all — neither a new
  // one nor the open one — until it is resolved; staff are told once, the message waits (null → deferred below)
  if(await unknownChargeHold(client,owner,booking.id)){await client.query("COMMIT");return null}
- const row=await client.query(`SELECT id,token_encrypted,expires_at,status FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status IN ('active','checkout_pending') ORDER BY id DESC LIMIT 1 FOR UPDATE`,[owner,booking.id]);if(row.rowCount&&row.rows[0].token_encrypted&&row.rows[0].expires_at>Date.now()){await client.query("COMMIT");return `${process.env.BOOKING_ORIGIN}/pay-balance?token=${encodeURIComponent(unseal(row.rows[0].token_encrypted))}&lang=${booking.guest_language}`}
+ const row=await client.query(`SELECT id,token_encrypted,expires_at,status FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status IN ('active','checkout_pending') ORDER BY id DESC LIMIT 1 FOR UPDATE`,[owner,booking.id]);if(row.rowCount&&row.rows[0].token_encrypted&&row.rows[0].expires_at>Date.now()){
+ // its Stripe page stale and kept (Stripe could not confirm it expired): not sent — the message waits (deferred below)
+ if(row.rows[0].status==="checkout_pending"&&(await staleCheckouts(client,owner,booking.id)).length){await client.query("COMMIT");return null}
+ await client.query("COMMIT");return `${process.env.BOOKING_ORIGIN}/pay-balance?token=${encodeURIComponent(unseal(row.rows[0].token_encrypted))}&lang=${booking.guest_language}`}
  const token=randomBytes(32).toString("base64url"),expires=Math.max(Date.now()+3*86400000,Date.parse(`${booking.check_out}T00:00:00Z`)+3*86400000);await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`,[owner,booking.id]);await client.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,$3,$4,'active',$5,$6)`,[owner,booking.id,createHash("sha256").update(token).digest("hex"),seal(token),expires,Date.now()]);await client.query("COMMIT");return `${process.env.BOOKING_ORIGIN}/pay-balance?token=${encodeURIComponent(token)}&lang=${booking.guest_language}`
  }catch(e){await client.query("ROLLBACK");throw e}finally{client.release()}}
 function parse(value,fallback){try{const v=JSON.parse(value||"null");return v&&typeof v==="object"?v:fallback}catch{return fallback}}
