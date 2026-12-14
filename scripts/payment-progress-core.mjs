@@ -7,21 +7,29 @@
 //    ASYNC_CHECKOUT_MS (lib/balance-webhook holdBalanceCheckout); a page past that and never paid is released, so a
 //    missed `checkout.session.expired` webhook never blocks charging or cancellation for longer;
 //  - a Stripe card payment still `processing` at the bank (PMS charge or automatic charge);
-//  - a card charge whose result is unknown: a `pending` operation younger than PENDING_OPERATION_MS, either a PMS charge
-//    (`pmsop_…`, lib/pms-card-charge) or an automatic balance charge (`autoop_…`, scripts/balance-collection-db).
+//  - a card charge whose result is unknown: a `pending` operation, either a PMS charge (`pmsop_…`, lib/pms-card-charge)
+//    or an automatic balance charge (`autoop_…`, scripts/balance-collection-db), until it is resolved (succeeded,
+//    processing, failed, abandoned or unknown) — never for a fixed time, so a charge Stripe made but whose answer was lost
+//    can never be repeated by another path. It always ends: the hourly run looks every pending operation up at Stripe
+//    and records it, abandons it when provably never made, or marks it `unknown` after 23 hours (notice to staff and an
+//    `unknown` collection attempt that stops automatic retries; staff can still charge or send a link).
 
 export const CHECKOUT_GRACE_MS = 2 * 3600_000;
 export const ASYNC_CHECKOUT_MS = 15 * 86_400_000;
-export const PENDING_OPERATION_MS = 24 * 3600_000;
+// Looking an operation up at Stripe (list by customer, matched on metadata.pms_operation): from an hour before the
+// operation was written (server and Stripe clocks may differ), at most this many pages of 100; "provably never made"
+// only when every page was read.
+export const STRIPE_LOOKUP_SKEW_S = 3600;
+export const STRIPE_LOOKUP_MAX_PAGES = 5;
 
 const checkoutSql = (owner, booking, now) => `pl.owner_id=${owner} AND pl.booking_id=${booking} AND pl.status='checkout_pending' AND pl.checkout_expires_at IS NOT NULL AND pl.checkout_expires_at>${now}::bigint-${CHECKOUT_GRACE_MS}`;
-const cardSql = (owner, booking, now) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND (pt.status='processing' OR (pt.status='pending' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%') AND pt.created_at>${now}::bigint-${PENDING_OPERATION_MS}))`;
+const cardSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND (pt.status='processing' OR (pt.status='pending' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%')))`;
 
 /** SQL boolean expression; `owner`, `booking` and `now` are SQL expressions (placeholders or columns). */
 export function paymentInProgressSql({ owner, booking, now, checkout = true, card = true }) {
   const parts = [];
   if (checkout) parts.push(`EXISTS (SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql(owner, booking, now)})`);
-  if (card) parts.push(`EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${cardSql(owner, booking, now)})`);
+  if (card) parts.push(`EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${cardSql(owner, booking)})`);
   return parts.length ? `(${parts.join(" OR ")})` : "false";
 }
 
@@ -32,7 +40,7 @@ export function paymentInProgressSql({ owner, booking, now, checkout = true, car
 export async function paymentsInProgress(client, owner, bookingId, now = Date.now()) {
   const r = await client.query(
     `SELECT 'link' AS kind,COALESCE(pl.amount_cents,0) AS amount_cents FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")}
-     UNION ALL SELECT 'card' AS kind,pt.amount_cents FROM payment_transactions pt WHERE ${cardSql("$1", "$2", "$3")}`,
+     UNION ALL SELECT 'card' AS kind,pt.amount_cents FROM payment_transactions pt WHERE ${cardSql("$1", "$2")}`,
     [owner, bookingId, now],
   );
   return r.rows.map((x) => ({ kind: String(x.kind), amountCents: Number(x.amount_cents) }));
@@ -40,7 +48,9 @@ export async function paymentsInProgress(client, owner, bookingId, now = Date.no
 
 /** Whether a payment for the booking is on its way (see above). */
 export async function paymentInProgress(client, owner, bookingId, now = Date.now(), options = {}) {
-  const r = await client.query(`SELECT ${paymentInProgressSql({ owner: "$1", booking: "$2", now: "$3", ...options })} AS busy`, [owner, bookingId, now]);
+  // (a card charge on its way does not depend on the time: `now` is only bound when open pages are checked)
+  const params = options.checkout === false ? [owner, bookingId] : [owner, bookingId, now];
+  const r = await client.query(`SELECT ${paymentInProgressSql({ owner: "$1", booking: "$2", now: "$3", ...options })} AS busy`, params);
   return Boolean(r.rows[0]?.busy);
 }
 
