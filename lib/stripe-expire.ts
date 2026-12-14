@@ -23,9 +23,10 @@ export async function expireCheckoutSessions(ownerId: string, ids: string[]): Pr
 
 /**
  * R21C: before a guest date change (outside any transaction), the state at Stripe of the booking's balance pages in
- * progress: `open` (the guest has not completed it — it may be closed) or `expired` (can no longer be paid). A page
- * complete (paid or a bank debit still processing), or one Stripe could not be asked about, is left out: it is kept.
- * Never throws.
+ * progress: `open` (the guest has not completed it — it may be closed), `expired` (can no longer be paid) or `kept`
+ * (R23A NIT-1: read, complete — paid or a bank debit still processing — so it cannot be closed: kept, and never tried
+ * again after commit). A page Stripe could not be asked about is left out: it is kept, and closed best effort after
+ * commit. Never throws.
  */
 export async function checkoutPageStates(ownerId: string, ids: string[]): Promise<Map<string, CheckoutPageState>> {
   const states = new Map<string, CheckoutPageState>();
@@ -37,6 +38,7 @@ export async function checkoutPageStates(ownerId: string, ids: string[]): Promis
     const status = page?.status;
     if (status === "open") states.set(id, "open");
     else if (status === "expired") states.set(id, "expired");
+    else if (status === "complete") states.set(id, "kept");
   }
   return states;
 }

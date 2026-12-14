@@ -27,3 +27,16 @@ test("R22B LOW-1: positive climate-fee stems only — no air-conditioning word i
     assert.equal(chargeMode({ name, calculation_mode: "per_booking" }), "per_room_night", name);
   }
 });
+
+test("R23 N2: German climate-fee names are the climate fee; «climate control» / «climate-controlled» never are", () => {
+  for (const name of ["Klimasteuer", "Klimagebühr", "Klimagebuhr", "KLIMAGEBÜHR", "Klimataxe", "Klimaabgabe", "Klimaresilienzgebühr"]) {
+    assert.equal(isClimateFee({ name }), true, name);
+    assert.equal(chargeMode({ name, calculation_mode: "per_booking" }), "per_room_night", name);
+  }
+  for (const name of ["Climate control", "climate-controlled", "Climate-controlled storage", "CLIMATE CONTROL", "Klimaanlage", "Klimagerät"]) {
+    assert.equal(isClimateFee({ name }), false, name);
+    assert.equal(chargeMode({ name, calculation_mode: "per_night" }), "per_night", name);
+  }
+  // every climate-fee name in seed data / tests still matches
+  for (const name of ["Climate resilience fee", "Climate Crisis Resilience Fee", "Climate crisis resilience fee", "Climate fee", "climate fee", "Climate tax", "Climate levy"]) assert.equal(isClimateFee({ name }), true, name);
+});

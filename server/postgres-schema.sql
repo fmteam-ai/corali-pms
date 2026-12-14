@@ -1295,6 +1295,9 @@ CREATE TABLE IF NOT EXISTS booking_policy_texts (
 );
 -- The Greek climate crisis resilience fee is charged per room per night, never per booking.
 -- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+-- R23 L1: the bare «κλιματ» / 'climate' match below would also catch «Κλιματισμός» / 'Climate control', but it cannot
+-- fire on existing data: the baseline at the top records this key whenever mandatory_charges already existed, so it
+-- runs only on a fresh database, where mandatory_charges is still empty.
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:climate-fee-per-room-night') THEN
 UPDATE mandatory_charges SET calculation_mode='per_room_night'
  WHERE calculation_mode='per_booking' AND (category IN ('climate_resilience','climate_tax') OR name ILIKE '%climate%' OR name ILIKE '%κλιματ%' OR COALESCE(name_el,'') ILIKE '%κλιματ%' OR COALESCE(name_en,'') ILIKE '%climate%');
@@ -1345,6 +1348,9 @@ CREATE INDEX IF NOT EXISTS "idx_min_stay_rules_owner" ON "min_stay_rules" ("owne
 
 -- v52: the climate resilience fee match above missed Greek capitals on C-locale databases; match common spellings explicitly.
 -- v206 (RT-02): one-time — never again on a database where it ran (an owner's later edit stays).
+-- R23 L1: the bare «κλιματ» / 'climate' match below (κλιματ|climate) would also catch «Κλιματισμός» / 'Climate control', but it cannot
+-- fire on existing data: the baseline at the top records this key whenever mandatory_charges already existed, so it
+-- runs only on a fresh database, where mandatory_charges is still empty.
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_data_migrations WHERE key='schema:climate-fee-per-room-night-v52') THEN
 UPDATE mandatory_charges SET calculation_mode='per_room_night'
  WHERE calculation_mode<>'per_room_night' AND (

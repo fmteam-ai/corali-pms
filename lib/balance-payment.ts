@@ -12,8 +12,8 @@ export async function revokeOpenBalanceLinks(client: Q, ownerId: string, booking
   return r.rows.map((x) => x.checkout_session_id).filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
-/** A balance page's state at Stripe read before a guest date change (lib/stripe-expire checkoutPageStates): only these two may be closed. */
-export type CheckoutPageState = "open" | "expired";
+/** A balance page's state at Stripe read before a guest date change (lib/stripe-expire checkoutPageStates): only `open` / `expired` may be closed; `kept` (complete / processing) is read but kept. */
+export type CheckoutPageState = "open" | "expired" | "kept";
 
 /**
  * A guest date change (lib/guest-self-service): the open links were for the old amount and are revoked — except a link

@@ -209,7 +209,9 @@ test("R20B-2: a folio reconciliation that did not complete (error run) is a fail
     const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
     const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
     await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'folio',$2,'error','[]','statement timeout'),($1,'stripe',$2,'error','[]','STRIPE_HTTP_503')`, [o, now - 3_600_000]);
-    const payments = (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!;
+    // R23 L2: a Stripe error is shown only while Stripe is usable
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, "r20b-doc-key"), now]);
+    const payments = (await checkReliability({ pool, owner: o, now, documentKey: "r20b-doc-key" })).areas.find((a) => a.key === "payments")!;
     const folio = payments.items.find((i) => i.text.startsWith("Συμφωνία folio"))!;
     assert.equal(folio.level, "fail", JSON.stringify(folio));
     assert.match(folio.text, /δεν ολοκληρώθηκε · statement timeout/);
@@ -271,5 +273,30 @@ test("R22B NIT-2: «Stripe never ran» warns only when Stripe is usable as the c
     // a test key there: usable → the warning
     await db.query(`UPDATE provider_connections SET secrets_encrypted=$1`, [sealSecrets({ secretKey: "sk_test_x" }, documentKey)]);
     assert.equal(await never(), true, "usable");
+  } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});
+
+test("R23 L2: a Stripe reconciliation's error / stale age is shown only while Stripe is usable; the folio's always", async () => {
+  const db = new PGlite();
+  const saved = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z"), documentKey = "r23-doc-key";
+    const keys = async () => (await checkReliability({ pool, owner: o, now, documentKey })).areas.find((a) => a.key === "payments")!.items.map((i) => i.key);
+    // two days old: stale; Stripe's also an error
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'folio',$2,'ok','[]',''),($1,'stripe',$2,'error','[]','STRIPE_HTTP_401')`, [o, now - 48 * 3_600_000]);
+    let k = await keys();
+    assert.ok(k.includes("recon:folio:stale"), JSON.stringify(k));
+    assert.ok(!k.includes("recon:stripe:stale") && !k.includes("recon:stripe:error"), `Stripe not usable: ${JSON.stringify(k)}`);
+    // a disabled connection: still not usable
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',0,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
+    k = await keys();
+    assert.ok(!k.some((x) => x.startsWith("recon:stripe:")), JSON.stringify(k));
+    // usable: both shown
+    await db.query(`UPDATE provider_connections SET active=1`);
+    k = await keys();
+    assert.ok(k.includes("recon:stripe:stale") && k.includes("recon:stripe:error"), JSON.stringify(k));
   } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
 });

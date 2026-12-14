@@ -34,11 +34,11 @@ export const paymentReviewText = (lang: BookingLanguage, reason?: string | boole
  * still in progress (no new link was made — lib/guest-self-service applyChange `paymentInProgress`).
  */
 export const PAYMENT_IN_PROGRESS_TEXT: Record<BookingLanguage, string> = {
-  el: "Η προηγούμενη πληρωμή σας βρίσκεται σε επεξεργασία — θα σας ενημερώσουμε για το υπόλοιπο.",
-  en: "Your previous payment is being processed — we will let you know about the balance.",
-  fr: "Votre paiement précédent est en cours de traitement — nous vous informerons du solde.",
-  de: "Ihre vorherige Zahlung wird bearbeitet — wir informieren Sie über den Restbetrag.",
-  it: "Il tuo pagamento precedente è in elaborazione — ti informeremo sul saldo.",
-  es: "Tu pago anterior se está procesando — te informaremos sobre el saldo pendiente.",
+  el: "Υπάρχει ήδη μια σελίδα πληρωμής σε εξέλιξη — θα σας ενημερώσουμε για το υπόλοιπο.",
+  en: "A payment page is already in progress — we will let you know about the balance.",
+  fr: "Une page de paiement est déjà en cours — nous vous informerons du solde.",
+  de: "Eine Zahlungsseite ist bereits in Bearbeitung — wir informieren Sie über den Restbetrag.",
+  it: "Una pagina di pagamento è già in corso — ti informeremo sul saldo.",
+  es: "Ya hay una página de pago en curso — te informaremos sobre el saldo pendiente.",
 };
 export const paymentInProgressText = (lang: BookingLanguage) => PAYMENT_IN_PROGRESS_TEXT[lang] ?? PAYMENT_IN_PROGRESS_TEXT.en;

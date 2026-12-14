@@ -273,7 +273,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const c0At = V207.indexOf("\n-- C0 (commercial 2027): payment hold lifecycle");
   assert.ok(c0At > 0, "the C0 block is found");
   const head = V207.slice(0, c0At), c0 = V207.slice(c0At + 1);
-  assert.ok(head.replace(/-- v207[\s\S]*?CREATE INDEX IF NOT EXISTS tv_device_events_dev_idx[^\n]*\n/, "").replace(/-- v207: reconciliation[\s\S]*$/, "") === V206, "v207 schema = v206 schema + the v207 blocks only");
+  // (R23 L1: comment-only notes on the two baselined climate-fee blocks are not schema changes)
+  assert.ok(head.replace(/-- R23 L1:[^\n]*\n(?:--[^\n]*\n)*/g, "").replace(/-- v207[\s\S]*?CREATE INDEX IF NOT EXISTS tv_device_events_dev_idx[^\n]*\n/, "").replace(/-- v207: reconciliation[\s\S]*$/, "") === V206, "v207 schema = v206 schema + the v207 blocks only");
   // the reconciliation block itself is unchanged since v207 (pinned by its hash, so nothing can hide in it either)
   const recon = head.slice(head.indexOf("-- v207: reconciliation"));
   assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");

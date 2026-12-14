@@ -314,7 +314,11 @@ async function stalePageAtStripe(sessions, id, now = Date.now()) {
   if (page.status === "expired") return { kind: "release" };
   if (page.status === "open") {
     const closed = await Promise.resolve().then(() => sessions.expire(id)).catch(() => null);
-    return closed?.status === "expired" ? { kind: "release" } : { kind: "keep", reason: "unclear" };
+    if (closed?.status === "expired") return { kind: "release" };
+    // R23A NIT-4: the expire refused — the page may have expired meanwhile (Stripe, or another caller closed it, as
+    // lib/stripe-expire expireCheckoutSessions): read it again; `expired` there is closed all the same
+    const again = await Promise.resolve().then(() => sessions.retrieve(id)).catch(() => null);
+    return again?.status === "expired" ? { kind: "release" } : { kind: "keep", reason: "unclear" };
   }
   if (page.status === "complete") {
     if (page.payment_status === "paid") return { kind: "complete", session: page };

@@ -156,3 +156,28 @@ test("RT-02 review: lock and statement time limits inside the transaction; a run
   await migrate(client, { schema: V206, ownerId: o, version: "v206" });
   assert.deepEqual((await q(`SELECT result FROM migration_runs ORDER BY id`)).map((r) => r.result), ["PASS", "ABORTED", "PASS"]);
 });
+
+test("R23 L1: init:charge-brand-names renames only the climate fee, never an air-conditioning charge", async () => {
+  // An owner with charges but no rooms yet: hadOwner is false, so the one-time rename runs for it.
+  const x = await database(V204);
+  const now = Date.now();
+  const add = (name: string, category = "extra_charge", el = "", en = "") => x.q(
+    `INSERT INTO mandatory_charges(owner_id,name,name_el,name_en,category,amount_cents,created_at) VALUES($1,$2,$3,$4,$5,100,$6) RETURNING id`,
+    [o, name, el, en, category, now]).then((r) => Number(r[0].id));
+  const ac = await add("Κλιματισμός", "extra_charge", "Κλιματισμός", "Air conditioning");
+  const acUnit = await add("Κλιματιστικό δωματίου");
+  const ctrl = await add("Climate control", "extra_charge", "", "Climate control");
+  const fee = await add("Τέλος ανθεκτικότητας στην κλιματική κρίση");
+  const feeEn = await add("Climate crisis resilience fee");
+  const byCat = await add("Tax", "climate_resilience");
+  await migrate(x.client, { schema: V206, ownerId: o, version: "v206" });
+  const how = (await x.q(`SELECT how FROM schema_data_migrations WHERE key=$1`, [`init:charge-brand-names:${o}`]))[0]?.how;
+  assert.equal(how, "applied", "no rooms → the rename ran");
+  const row = async (id: number) => (await x.q(`SELECT name_el,name_en FROM mandatory_charges WHERE id=$1`, [id]))[0];
+  assert.deepEqual(await row(ac), { name_el: "Κλιματισμός", name_en: "Air conditioning" });
+  assert.deepEqual(await row(acUnit), { name_el: "Κλιματιστικό δωματίου", name_en: "Κλιματιστικό δωματίου" }, "only the empty translations filled");
+  assert.deepEqual(await row(ctrl), { name_el: "Climate control", name_en: "Climate control" });
+  for (const id of [fee, feeEn, byCat]) {
+    assert.deepEqual(await row(id), { name_el: "Τέλος ανθεκτικότητας στην κλιματική κρίση", name_en: "Climate Crisis Resilience Fee" });
+  }
+});

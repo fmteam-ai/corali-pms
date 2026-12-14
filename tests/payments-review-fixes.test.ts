@@ -4485,3 +4485,29 @@ test("R22A NIT-3: a completed-unpaid balance page — its PaymentIntent failed (
   const late = await run(async () => { throw Error("not asked"); }, "checkout.session.async_payment_succeeded");
   assert.deepEqual([late.status, late.calls.retrieved.length, late.calls.tx], [200, 0, 0]);
 });
+
+test("R23A NIT-4: a stale page open at Stripe whose expire is refused — read again: `expired` (closed meanwhile) → released; still open / complete → kept", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const stale = async (session: string) => {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+    return { b, l };
+  };
+  // open on the first read, the expire refused (Stripe or another caller expired it meanwhile), expired on the second read
+  const gone = await stale("cs_r23_gone");
+  let reads = 0;
+  const raced = {
+    retrieve: async (id: string) => { assert.equal(t.state.inTx, false); reads++; return { id, status: reads === 1 ? "open" : "expired", payment_status: "unpaid" }; },
+    expire: async () => { assert.equal(t.state.inTx, false); throw Error("This Checkout Session is already expired"); },
+  };
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, gone.b.id, now, raced), 1);
+  assert.equal(reads, 2, "read again after the refused expire");
+  assert.equal(await linkStatus(t, gone.l), "active");
+  // still open on the second read: kept
+  const open = await stale("cs_r23_open");
+  const refused = staleSessions(t.state, { status: "open", expireFails: true });
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, open.b.id, now, refused), 0);
+  assert.equal(await linkStatus(t, open.l), "checkout_pending");
+});

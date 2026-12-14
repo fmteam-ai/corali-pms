@@ -110,10 +110,12 @@ async function migrateLocked(client, o, now, inject) {
         name_en=CASE WHEN code='AIRPORT_TRANSFER' THEN 'One-way airport transfer' WHEN code='BREAKFAST' THEN 'Breakfast' ELSE name_en END,
         name_el=CASE WHEN code='AIRPORT_TRANSFER' THEN 'Μεταφορά μίας διαδρομής από το αεροδρόμιο' WHEN code='BREAKFAST' THEN 'Πρωινό' ELSE name_el END
       WHERE owner_id=$1 AND code IN ('AIRPORT_TRANSFER','BREAKFAST')`, [o.ownerId], now);
+    // R23 L1: positive stems of the climate fee only (as lib/climate-fee.ts) — a bare «κλιματ» / "climate" also matched
+    // «Κλιματισμός», «Κλιματιστικό» and "Climate control". Edited in place: a database where this key ran never re-runs it.
     await once(client, key("init:charge-brand-names"), `UPDATE mandatory_charges SET
-        name_en=CASE WHEN category IN ('climate_resilience','climate_tax') OR name ILIKE '%κλιματ%' THEN 'Climate Crisis Resilience Fee' ELSE name_en END,
-        name_el=CASE WHEN category IN ('climate_resilience','climate_tax') OR name ILIKE '%climate%' THEN 'Τέλος ανθεκτικότητας στην κλιματική κρίση' ELSE name_el END
-      WHERE owner_id=$1`, [o.ownerId], now);
+        name_en='Climate Crisis Resilience Fee', name_el='Τέλος ανθεκτικότητας στην κλιματική κρίση'
+      WHERE owner_id=$1 AND (category IN ('climate_resilience','climate_tax')
+        OR name ILIKE ANY (ARRAY['%κλιματικ%','%ανθεκτικότητ%','%ανθεκτικοτητ%','%climate crisis%','%climate resilien%']))`, [o.ownerId], now);
     // Birthday offers are personal single-use codes issued by scripts/run-birthday-automation.mjs; the former shared code is retired.
     await once(client, key("init:birthday10-retired"), `UPDATE coupons SET active=0 WHERE owner_id=$1 AND code='BIRTHDAY10' AND purpose='birthday'`, [o.ownerId], now);
     inject("final");

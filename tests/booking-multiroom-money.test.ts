@@ -1081,7 +1081,8 @@ test("R21C-2: a guest date change while a balance page for the OLD amount is in 
         read.push(ids);
         // a new page made on the link meanwhile (between the Stripe read and the lock): the read no longer describes it
         if (o2.changeMeanwhile) await t.pool.query(`UPDATE balance_payment_links SET checkout_session_id='cs_r21c_new' WHERE token_hash='h-page'`);
-        return new Map(state === "unread" || state === "complete" ? [] : [["cs_r21c_page", state]]);
+        // R23A NIT-1: a complete / processing page is read as `kept` (not closable), never retried after commit
+        return new Map(state === "unread" ? [] : [["cs_r21c_page", state === "complete" ? "kept" : state]]);
       },
       expireCheckoutSessions: async (_o: string, ids: string[]) => { assert.equal(tx.inTx, false, "Stripe expire after commit"); expired.push(plain(ids)); return o2.expireOk === false ? [] : ids; },
     };
@@ -1120,7 +1121,7 @@ test("R21C-2: a guest date change while a balance page for the OLD amount is in 
   // (it was still open after all): revoked
   for (const state of ["complete", "unread"] as const) {
     const kept = await run(state, { expireOk: state === "unread" });
-    assert.deepEqual([kept.payUrl, kept.links, kept.expired], [null, [["h-old", "revoked"], ["h-page", state === "unread" ? "revoked" : "checkout_pending"]], [["cs_r21c_page"]]], state);
+    assert.deepEqual([kept.payUrl, kept.links, kept.expired], [null, [["h-old", "revoked"], ["h-page", state === "unread" ? "revoked" : "checkout_pending"]], state === "unread" ? [["cs_r21c_page"]] : []], state);
     const n = change(kept.notices);
     assert.ok(n.titleEl.includes(` · ${NOTICE_EL}`), n.titleEl);
     assert.ok(n.titleEn.includes(` · ${NOTICE_EN}`), n.titleEn);
@@ -1152,7 +1153,8 @@ test("R21C-2: stripe-expire — checkoutPageStates returns only open / expired p
   class FakeStripe { checkout = { sessions }; }
   const load = (key: string | null) => moduleFromSource("lib/stripe-expire.ts", { stripe: { __esModule: true, default: FakeStripe }, "@/lib/provider-connections": { stripeCredentials: async () => (key ? { secretKey: key } : null) } });
   const m = load("sk_test_x");
-  assert.deepEqual(plain([...(await m.checkoutPageStates(o, ["cs_open", "cs_expired", "cs_complete", "cs_err"])).entries()]), [["cs_open", "open"], ["cs_expired", "expired"]]);
+  // R23A NIT-1: a complete page is read (`kept`: not closable); an unreadable one is left out
+  assert.deepEqual(plain([...(await m.checkoutPageStates(o, ["cs_open", "cs_expired", "cs_complete", "cs_err"])).entries()]), [["cs_open", "open"], ["cs_expired", "expired"], ["cs_complete", "kept"]]);
   assert.deepEqual(plain(await m.expireCheckoutSessions(o, ["cs_open", "cs_complete"])), ["cs_open"]);
   assert.deepEqual(plain(await m.expireCheckoutSessions(o, [])), []);
   const none = load(null);
@@ -1217,6 +1219,8 @@ async function bookingWithPage(t: Awaited<ReturnType<typeof setup>>, paid = fals
 }
 const R22_NOTICE_EL = "πληρωμή σε εξέλιξη στη σελίδα πληρωμής — δεν δημιουργήθηκε νέος σύνδεσμος· ελέγξτε μετά την ολοκλήρωση";
 const R22_NOTICE_EN = "payment in progress on the payment page — no new link made; check once it completes";
+const R23_REFUND_EL = "σελίδα πληρωμής ίσως ακόμη πληρωθεί — ελέγξτε το Stripe πριν την επιστροφή χρημάτων";
+const R23_REFUND_EN = "a payment page may still be paid — check Stripe before any refund";
 const linkStates = async (t: Awaited<ReturnType<typeof setup>>, id: unknown) => (await t.pool.query(`SELECT token_hash,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [id])).rows.map((x) => [x.token_hash === "h-old" || x.token_hash === "h-page" ? x.token_hash : "new", x.status]);
 
 test("R22B LOW-3: a page in progress is named in the staff notice when a refund is due too; a guest cancellation checks it before revoking the links and says so", async () => {
@@ -1231,8 +1235,10 @@ test("R22B LOW-3: a page in progress is named in the staff notice when a refund 
   assert.ok(q.ok && q.refundDueCents > 0, JSON.stringify(q));
   await self.applyChange(await manageToken(t.pool, id), IN, "2027-07-12", q.newTotalCents, "en");
   const n = notices.find((x) => x.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
-  assert.ok(n.titleEl.includes(R22_NOTICE_EL), n.titleEl);
-  assert.ok(n.titleEn.includes(R22_NOTICE_EN), n.titleEn);
+  // R23 N1: a refund due — the page may still be paid: check Stripe before refunding (never «no new link made»)
+  assert.ok(n.titleEl.includes(R23_REFUND_EL), n.titleEl);
+  assert.ok(n.titleEn.includes(R23_REFUND_EN), n.titleEn);
+  assert.ok(!n.titleEl.includes(R22_NOTICE_EL) && !n.titleEn.includes(R22_NOTICE_EN), n.titleEn);
   // cancellation
   const t2 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
   const id2 = await bookingWithPage(t2);
@@ -1240,14 +1246,15 @@ test("R22B LOW-3: a page in progress is named in the staff notice when a refund 
   const self2 = selfServiceModule(t2.pool, availabilityModule(t2.pool), { PUBLIC_BOOKING_MODE: "open" }, notices2, undefined, balancePayment, stripeExpire);
   await self2.cancelBooking(await manageToken(t2.pool, id2));
   const c = notices2.find((x) => x.titleEl.startsWith("Ακύρωση από τον επισκέπτη"))!;
-  assert.ok(c.titleEl.includes(R22_NOTICE_EL), c.titleEl);
-  assert.ok(c.titleEn.includes(R22_NOTICE_EN), c.titleEn);
+  assert.ok(c.titleEl.includes(R23_REFUND_EL), c.titleEl);
+  assert.ok(c.titleEn.includes(R23_REFUND_EN), c.titleEn);
+  assert.ok(!c.titleEl.includes(R22_NOTICE_EL), c.titleEl);
   // no page in progress: no such words
   const t3 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
   const id3 = await phoneBooking(t3.pool, 3, [["tax", "Climate resilience fee", 1500]]);
   const notices3: { titleEl: string; titleEn: string }[] = [];
   await selfServiceModule(t3.pool, availabilityModule(t3.pool), { PUBLIC_BOOKING_MODE: "open" }, notices3, undefined, balancePayment, stripeExpire).cancelBooking(await manageToken(t3.pool, id3));
-  assert.ok(!notices3[0].titleEl.includes(R22_NOTICE_EL), notices3[0].titleEl);
+  assert.ok(!notices3[0].titleEl.includes(R22_NOTICE_EL) && !notices3[0].titleEl.includes(R23_REFUND_EL), notices3[0].titleEl);
 });
 
 test("R22B NIT-1: a balance due with no link only because a page is in progress → applyChange says paymentInProgress; the guest page shows it in every language", async () => {
@@ -1268,7 +1275,10 @@ test("R22B NIT-1: a balance due with no link only because a page is in progress 
   assert.match(String(r2.payUrl), /^\/pay-balance/);
   const text = moduleFromSource("lib/payment-review-text.ts");
   for (const lang of ["el", "en", "fr", "de", "it", "es"]) assert.ok(String(text.PAYMENT_IN_PROGRESS_TEXT[lang] ?? "").length > 10, lang);
-  assert.equal(text.PAYMENT_IN_PROGRESS_TEXT.el, "Η προηγούμενη πληρωμή σας βρίσκεται σε επεξεργασία — θα σας ενημερώσουμε για το υπόλοιπο.");
+  // R23A NIT-6: neutral — a page in progress may not have been paid at all
+  assert.equal(text.PAYMENT_IN_PROGRESS_TEXT.el, "Υπάρχει ήδη μια σελίδα πληρωμής σε εξέλιξη — θα σας ενημερώσουμε για το υπόλοιπο.");
+  assert.equal(text.PAYMENT_IN_PROGRESS_TEXT.en, "A payment page is already in progress — we will let you know about the balance.");
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) assert.doesNotMatch(String(text.PAYMENT_IN_PROGRESS_TEXT[lang]), /previous payment|προηγούμενη πληρωμή|paiement précédent|vorherige Zahlung|pagamento precedente|pago anterior/i, lang);
   assert.match(readFileSync("app/api/public/manage-booking/change/route.ts", "utf8"), /paymentInProgress: r\.paymentInProgress/);
   assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentInProgress&&!d\.payUrl&&!d\.paymentUnderReview\?` \$\{paymentInProgressText\(lang\)\}`/);
 });
@@ -1304,4 +1314,40 @@ test("R22A: after commit — closing the old pages fails (DB error): the committ
   const kept = await run({ state: null, expireOk: false });
   assert.deepEqual(kept.expired, [["cs_r22b_page"]]);
   assert.deepEqual(kept.links, [["h-old", "revoked"], ["h-page", "checkout_pending"]]);
+});
+
+// ───────────── review 23 ─────────────
+
+test("R23 L3: seasonal climate rows priced per night at the rows valid that night (valid_from < check-out, valid_to inclusive); booking = date change", async () => {
+  const t = await setup(1, "");
+  // nights Jul 10–13: €1.50 on Jul 10–11, €5.00 on Jul 12–13; a €9.00 row starting on check-out day (Jul 14) is not charged
+  await chargesTable(t, [["Climate resilience fee", "climate_resilience", 150, "per_room_night", 1, "2027-04-01", "2027-07-11"], ["Climate resilience fee", "climate_resilience", 500, "per_room_night", 1, "2027-07-12", "2027-07-13"], ["Climate resilience fee", "climate_resilience", 900, "per_room_night", 1, "2027-07-14", "2027-09-30"]]);
+  const a = await availabilityModule(t.pool).publicAvailability({ ownerId: o, checkIn: IN, checkOut: OUT, adults: 2, children: 0, rooms: 1, lang: "en" });
+  assert.deepEqual(a.charges.map((c: any) => [c.amount_cents, c.multiplier, c.total_cents]), [[150, 2, 300], [500, 2, 1000]], "the row starting on check-out day is not listed");
+  const { availability, bookings, quotedTotal } = await checkoutAndFulfil(t, { adults: 2, rooms: 1, roomIds: [1] }, full);
+  assert.equal(quotedTotal, 40000 + 300 + 1000);
+  assert.equal((await unchangedStayDifference(t, availability, bookings[0])).difference, 0, "a date-change quote of the same stay: no phantom difference");
+  // one more night (Jul 14): the €9.00 row only
+  const r = await changeDates(t, bookings[0].id, "2027-07-15", availability);
+  assert.equal(r.before.climate, 1300);
+  assert.equal(r.after.climate, 1300 + 900);
+});
+
+test("R23A NIT-2: «page closed — send the guest a link» only when nothing on the booking is still in progress after the revokes", async () => {
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const run = async (closes: string[]) => {
+    const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+    const id = await bookingWithPage(t);
+    const now = Date.now();
+    // a second page in progress for the old amount (Stripe not read about either)
+    await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at,checkout_session_id,checkout_expires_at,amount_cents) VALUES($1,$2,'h-page2','checkout_pending',$3,$4,'cs_r23_page2',$5,31500)`, [o, id, now + 86_400_000, now, now + 20 * 60_000]);
+    const stripeExpire = { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async (_o: string, ids: string[]) => ids.filter((x) => closes.includes(x)) };
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices, undefined, balancePayment, stripeExpire);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+    await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+    return notices.some((n) => /send the guest a link for the new balance/.test(n.titleEn) && /στείλτε στον επισκέπτη σύνδεσμο/.test(n.titleEl));
+  };
+  assert.equal(await run(["cs_r22b_page"]), false, "one page closed, the other still in progress: no «send a link»");
+  assert.equal(await run(["cs_r22b_page", "cs_r23_page2"]), true, "both closed: staff told to send a link");
 });

@@ -253,13 +253,16 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     const label = run.kind === "stripe" ? "Συμφωνία με Stripe" : "Συμφωνία folio";
     // a folio check that did not complete is a fail: it is our own database, so nothing was checked; a Stripe one stays a
     // warning (usually Stripe or the key not answering, retried by the next run)
-    if (run.status === "error") add("payments", { key: `recon:${run.kind}:error`, level: run.kind === "folio" ? "fail" : "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
+    // R23 L2: Stripe not usable now (no key / disabled / key refused here): an old Stripe run's error or age is not a
+    // problem to act on — «Έλεγχος τώρα» would not run it either
+    const actionable = run.kind !== "stripe" || stripeUsable;
+    if (run.status === "error" && actionable) add("payments", { key: `recon:${run.kind}:error`, level: run.kind === "folio" ? "fail" : "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
     // (an `info` issue — e.g. not_checked: Stripe did not answer, checked again next time — is information, not a problem)
     for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
     // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
     if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: ${issues.some((i) => i.level === "info") ? RECON_UNCHECKED_TEXT.el : "χωρίς διαφορές"}`);
-    if (now - Number(run.ran_at) > 36 * HOUR) add("payments", { key: `recon:${run.kind}:stale`, level: "warn", text: `${label}: τελευταίος έλεγχος ${hhmm(run.ran_at)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
+    if (actionable && now - Number(run.ran_at) > 36 * HOUR) add("payments", { key: `recon:${run.kind}:stale`, level: "warn", text: `${label}: τελευταίος έλεγχος ${hhmm(run.ran_at)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
   }
 
   // myDATA: every document needs a MARK from AADE.
