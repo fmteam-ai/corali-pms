@@ -3800,3 +3800,64 @@ test("R18 NIT-3: a capture pressed again after a restore (its first answer lost)
   assert.ok(other.status === "rejected" ? /CAPTURE_PENDING/.test(String(other.reason)) : (other.value as any).action === "authorization_settled", String((other as any).reason ?? JSON.stringify((other as any).value)));
   assert.deepEqual(await piLines(t, d.id), [[-20000, "pi_r18_n3_dup"]]);
 });
+
+test("R19B MED-1: «Κλείσιμο ελέγχου» on the reservation's hold restored after a lost capture answer (authorized, capture_sent_at kept) that Stripe no longer finds needs CONFIRM_CLOSE_CAPTURE, then writes close_hold and clears the deadline", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r19b_m1");
+  await t.pool.query(`UPDATE bookings SET balance_deadline_at=$2 WHERE id=$1`, [b.id, Date.now() + 86_400_000]);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("timeout"); } }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("never"); }, retrieve: (id) => ({ id, status: "requires_capture", amount: 20000 }) }), { ownerId: o, actor: "7", bookingId: b.id, now: later() }), /CAPTURE_NOT_DONE/);
+  assert.deepEqual([(await r14Row(t, "pi_r19b_m1")).status, (await r14Row(t, "pi_r19b_m1")).capture_sent_at !== null], ["authorized", true]);
+  const read = captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw notFound(); } });
+  await assert.rejects(unknownCharge.closeCheck(t.tx, read, { ownerId: o, actor: "7", bookingId: b.id, confirmText: "CLOSE" }), /CONFIRM_CLOSE_CAPTURE/);
+  assert.equal(await authStatus(t, "pi_r19b_m1"), "authorized", "nothing closed before the second acknowledgement");
+  assert.deepEqual({ ...(await unknownCharge.closeCheck(t.tx, read, { ownerId: o, actor: "7", bookingId: b.id, confirmText: "CLOSE", confirmCapture: true })) }, { closed: true, reason: "missing", paused: true });
+  assert.deepEqual([await authStatus(t, "pi_r19b_m1"), (await t.bookingRow(b.id)).balance_deadline_at], ["reviewed", null]);
+  assert.equal((await unknownCharge.disputeHoldView(t.pool, o, b.id))?.kind, "close_hold");
+  assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, b.id)), { kind: "skip", reason: "dispute" });
+});
+
+test("R19B LOW-6: a guest cancellation with an open card hold names the hold in the staff notice («Δέσμευση κάρτας €X παραμένει ανοιχτή — αποδεσμεύστε την»); the hold is not released automatically", async () => {
+  const t = await setup();
+  const guest = moduleFromSource("lib/guest-self-service.ts", {
+    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) },
+    "@/lib/folio": {}, "@/lib/folio-db": folioDb, "@/lib/guest-changes": { guestChangePolicy: () => ({ canCancel: true, refundCents: 0 }), validNewStay: () => true },
+    "@/lib/pms-notifications": notifications, "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined },
+    "@/lib/public-rate": {}, "@/lib/security/tokens": { hashToken: (x: string) => createHash("sha256").update(x).digest("hex"), newOpaqueToken: () => "n" },
+    "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": { hotelToday: () => "2027-01-01" }, "@/lib/booking-gate-core": {},
+    ...progressDep,
+  });
+  for (const withHold of [true, false]) {
+    const b = withHold ? await heldBooking(t, "pi_r19b_l6") : await t.booking({ card: true });
+    const tok = `manage-r19b-${b.id}`;
+    await t.pool.query(`INSERT INTO booking_manage_tokens(owner_id,booking_id,token_hash,status,expires_at,created_by,created_at) VALUES($1,$2,$3,'active',$4,'guest',$5)`, [o, b.id, createHash("sha256").update(tok).digest("hex"), Date.now() + 3_600_000, Date.now()]);
+    await guest.cancelBooking(tok);
+    const note = (await t.notes()).find((n) => n.startsWith("Ακύρωση από τον επισκέπτη") && n.includes(b.reference))!;
+    const cents = Number((await t.bookingRow(b.id)).stripe_authorized_cents ?? 0);
+    assert.equal(note.includes(`Δέσμευση κάρτας €${(cents / 100).toFixed(2)} παραμένει ανοιχτή — αποδεσμεύστε την`), withHold, note);
+    if (withHold) assert.deepEqual([await authStatus(t, "pi_r19b_l6"), (await t.bookingRow(b.id)).stripe_authorization_ref], ["authorized", "pi_r19b_l6"], "not released");
+  }
+});
+
+test("R19B LOW-5: a capture refused outright after a restore (an earlier capture's answer was lost) keeps capture_sent_at — that earlier capture may still land — and the next press uses a fresh key", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r19b_l5");
+  const first = keyedCapture(() => { throw Error("timeout"); });
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, first, { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  const t1 = Number((await r14Row(t, "pi_r19b_l5")).capture_sent_at);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("never"); }, (id) => ({ id, status: "requires_capture", amount: 20000 })), { ownerId: o, actor: "7", bookingId: b.id, now: later() }), /CAPTURE_NOT_DONE/);
+  assert.equal(Number((await r14Row(t, "pi_r19b_l5")).capture_sent_at), t1, "restore kept T1");
+  const refusal = () => Object.assign(Error("Amount too large"), { type: "StripeInvalidRequestError", code: "amount_too_large", statusCode: 400 });
+  const refused = keyedCapture(() => { throw refusal(); });
+  const t2 = later() + 60_000;
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, refused, { ownerId: o, actor: "7", bookingId: b.id, now: t2 }), /Amount too large/);
+  assert.equal(refused.keys[0], `corali-capture-pi_r19b_l5-20000-${t1}`);
+  const row = await r14Row(t, "pi_r19b_l5");
+  assert.equal(row.status, "authorized");
+  assert.notEqual(row.capture_sent_at, null, "the lost capture may still land");
+  assert.equal(await t.tx((c) => unknownCharge.holdFromCardHold(c, o, { id: Number(row.id), bookingId: b.id, reference: "pi_r19b_l5" })), true);
+  const next = keyedCapture(() => ({ id: "pi_r19b_l5", status: "succeeded", amount_received: 20000, currency: "eur", latest_charge: okCharge }));
+  assert.equal((await cardCharge.captureAuthorization(t.tx, next, { ownerId: o, actor: "7", bookingId: b.id, now: t2 + 60_000 })).action, "capture");
+  assert.notEqual(next.keys[0], refused.keys[0], "a fresh key after the refusal");
+});

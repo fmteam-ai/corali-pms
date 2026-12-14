@@ -445,7 +445,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     const previous = row?.capture_sent_at == null ? null : Number(row.capture_sent_at);
     if (row) await c.query(`UPDATE payment_transactions SET status='capturing',amount_cents=$2,capture_sent_at=$3 WHERE id=$1`, [row.id, amount, now]);
     else await c.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at,capture_sent_at) VALUES($1,$2,'stripe',$3,'payment','capturing',$4,'EUR',$5,$6)`, [o.ownerId, o.bookingId, ref, amount, Number(b.stripe_authorized_at) || now, now]);
-    return { kind: "capture" as const, hold: hold(amount), key: `corali-capture-${ref}-${amount}${previous === null ? "" : `-${previous}`}` };
+    return { kind: "capture" as const, hold: hold(amount), key: `corali-capture-${ref}-${amount}${previous === null ? "" : `-${previous}`}`, previous };
   });
   if (step.kind === "settled") return { action: "authorization_settled" as const, status: step.status };
   if (step.kind === "pending") throw Error("CAPTURE_PENDING");
@@ -475,8 +475,10 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if ((e as { code?: string })?.code !== "payment_intent_unexpected_state") {
       // refused outright: nothing captured, offered again; no answer (network, timeout, 5xx, rate limit, lock, key in
       // use): stays `capturing` — the next press and the hourly run ask Stripe first
+      // (after a restore whose earlier capture's answer was lost, that capture may still land: its capture time is kept
+      // — this press's, so the next press gets a new key; cleared only when this was the first capture)
       if (captureRefused(e)) {
-        await tx((c) => restoreAuthorization(c, o.ownerId, ref));
+        await tx((c) => restoreAuthorization(c, o.ownerId, ref, { keepCaptureSent: step.previous !== null }));
         throw e;
       }
       throw Error("CAPTURE_PENDING");

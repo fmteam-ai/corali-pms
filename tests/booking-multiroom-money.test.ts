@@ -835,3 +835,28 @@ test("R8 MED-1: a guest date change while a card op is unknown applies the dates
   assert.match(route, /paymentUnderReview: r\.paymentUnderReview/);
   assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentUnderReview\?` \$\{paymentReviewText\(lang,d\.paymentReviewReason\)\}`/);
 });
+
+test("R19B LOW-4: a guest date change that leaves a refund due while a card charge is unknown / a card hold is open tells staff (check Stripe before the refund / release the hold)", async () => {
+  let t: Awaited<ReturnType<typeof setup>>;
+  const run = async (prepare: (id: unknown) => Promise<void>) => {
+    t = await setup(1, CLIMATE_AND_CLEANING);
+    const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+    await t.pool.query(`UPDATE bookings SET balance_cents=0 WHERE id=$1`, [id]);
+    await prepare(id);
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, "2027-07-12", "en");
+    assert.equal(q.ok, true, JSON.stringify(q));
+    assert.ok(q.refundDueCents > 0, JSON.stringify(q));
+    const r = await self.applyChange(await manageToken(t.pool, id), IN, "2027-07-12", q.newTotalCents, "en");
+    assert.equal(r.paymentUnderReview, false, "nothing to pay: the guest's message is unchanged");
+    return notices.find((n) => n.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
+  };
+  const unknown = await run(async (id) => { await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','unknown',20000,1)`, [o, id, `pmsop_r19b_l4_${id}`]); });
+  assert.ok(unknown.titleEl.includes("Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων"), unknown.titleEl);
+  assert.ok(unknown.titleEn.includes("There is a card charge with an unknown result — check Stripe before any refund"), unknown.titleEn);
+  const held = await run(async (id) => { await t.pool.query(`UPDATE bookings SET stripe_authorization_ref='pi_r19b_l4',stripe_authorized_cents=12000,stripe_authorized_at=1 WHERE id=$1`, [id]); });
+  assert.ok(held.titleEl.includes("Δέσμευση κάρτας €120.00 παραμένει ανοιχτή — αποδεσμεύστε την"), held.titleEl);
+  const clean = await run(async () => undefined);
+  assert.ok(!/άγνωστο αποτέλεσμα|Δέσμευση κάρτας/.test(clean.titleEl), clean.titleEl);
+});

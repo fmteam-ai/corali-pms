@@ -319,3 +319,42 @@ test("R15 LOW-4: PMS-only payments are read at most 5 at a time with a pause; 42
     assert.equal(await saveReconciliation(pool, o, "stripe", { issues: r.issues.filter((i) => i.level === "info"), totals: r.totals }), "ok", "«not checked» alone is not a warning");
   } finally { await db.close(); }
 });
+
+test("R19B MED-2: a card hold made on day 0 and captured on day 4 is compared at the time the money was recorded — no false totals_differ; a capture with no folio line still fails", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const day = 86_400_000, d0 = Date.parse("2026-07-10T10:00:00Z"), d4 = d0 + 4 * day;
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,0,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at,capture_sent_at) VALUES($1,1,'stripe','pi_late','payment','succeeded',20000,$2,$3)`, [o, d0, d4]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,1,'payment','Stripe capture',-20000,'system','stripe','pi_late',$2)`, [o, d4 + 1000]);
+    const around4 = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
+    assert.deepEqual(around4.issues, [], JSON.stringify(around4.issues));
+    assert.deepEqual([around4.totals.providerCents, around4.totals.folioOnlineCents], [20000, 20000]);
+    // the hold's own day: nothing recorded yet on either side
+    const around0 = await reconcile({ pool, owner: o, fromMs: d0 - day, toMs: d0 + day });
+    assert.deepEqual([around0.issues.length, around0.totals.providerCents, around0.totals.folioOnlineCents], [0, 0, 0]);
+    // a genuine difference: another hold captured on day 4 whose folio line was never written
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at,capture_sent_at) VALUES($1,1,'stripe','pi_late_lost','payment','succeeded',7000,$2,$3)`, [o, d0, d4]);
+    const lost = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
+    assert.deepEqual(lost.issues.map((i: { kind: string }) => i.kind), ["provider_without_folio"]);
+    assert.match(lost.issues[0].detail, /pi_late_lost/);
+    assert.deepEqual([lost.totals.providerCents, lost.totals.folioOnlineCents], [27000, 20000]);
+  } finally { await db.close(); }
+});
+
+test("R19B LOW-3: a succeeded PaymentIntent of a PMS card charge / automatic collection whose row is still pending / unknown under its operation (metadata.pms_operation) is «Σε έλεγχο», not stripe_not_recorded", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pmsop_19b','payment','unknown',20000,$2),($1,1,'stripe','autoop_19b','payment','pending',5000,$2),($1,1,'stripe','pmsop_19b_failed','payment','failed',3000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, amount: number, op: string) => ({ id, status: "succeeded", amount_received: amount, created: sec - 3600, metadata: { pms_operation: op } });
+    const page = { data: [pi("pi_op1", 20000, "pmsop_19b"), pi("pi_op2", 5000, "autoop_19b"), pi("pi_op3", 3000, "pmsop_19b_failed")], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["under_review:pi_op1:warn", "under_review:pi_op2:warn", "stripe_not_recorded:pi_op3:fail"]);
+    assert.match(r.issues[0].detail, /^Σε έλεγχο/);
+    assert.equal(r.issues[0].reference, "CR-1");
+    assert.equal(r.totals.underReview, 2);
+  } finally { await db.close(); }
+});

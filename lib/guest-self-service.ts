@@ -2,7 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -23,6 +23,10 @@ import type { BookingLanguage } from "@/lib/booking-i18n";
 
 type Q = Pick<PoolClient, "query">;
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
+/** Staff notice: money may be held at Stripe (a card charge with an unknown result) — before any refund. */
+const UNKNOWN_BEFORE_REFUND = { el: " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων", en: " · There is a card charge with an unknown result — check Stripe before any refund" };
+/** Staff notice: the stay's card hold is still open (never released automatically). */
+const openHoldNotice = (hold: { amountCents: number } | null) => (hold ? { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — release it` } : { el: "", en: "" });
 
 export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type`;
 
@@ -341,9 +345,11 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // a money hold or a dispute hold (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the dates and price change,
     // but no payment link is made until staff resolve it; the guest sees a neutral message, staff are told here
     // an open card hold of the stay too: the guest is told reception completes the payment from it (paymentReviewReason)
-    const paymentReviewReason = Number(after.balance_cents) > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
+    // a refund due with money held (as cancelBooking): staff check Stripe / release the hold before refunding
+    const held = Number(after.balance_cents) > 0 || quote.refundDueCents > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
+    const paymentReviewReason = Number(after.balance_cents) > 0 ? held : null;
     const paymentUnderReview = Boolean(paymentReviewReason);
-    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : { el: "", en: "" };
+    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : quote.refundDueCents > 0 && held === "review" ? UNKNOWN_BEFORE_REFUND : quote.refundDueCents > 0 && held === "authorization" ? openHoldNotice(await openAuthorization(c, owner, Number(b.id))) : { el: "", en: "" };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
     // every open link (also one with a Stripe page open) was for the old amount
@@ -378,9 +384,11 @@ export async function cancelBooking(token: string) {
     // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the guest may have
     // paid more (or less) than the folio shows — staff check Stripe before any refund
     const unknown = (await unknownCardCharges(c, owner, Number(b.id))).length > 0;
-    const unknownEl = unknown ? " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων" : "";
-    const unknownEn = unknown ? " · There is a card charge with an unknown result — check Stripe before any refund" : "";
-    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${unknownEl}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${unknownEn}`, link: `/pms/reservations/${b.id}` });
+    const unknownEl = unknown ? UNKNOWN_BEFORE_REFUND.el : "";
+    const unknownEn = unknown ? UNKNOWN_BEFORE_REFUND.en : "";
+    // an open card hold of the stay: staff release it (never automatically here)
+    const hold = openHoldNotice(await openAuthorization(c, owner, Number(b.id)));
+    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${unknownEl}${hold.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${unknownEn}${hold.en}`, link: `/pms/reservations/${b.id}` });
     return { booking: after, refundCents: policy.refundCents, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
