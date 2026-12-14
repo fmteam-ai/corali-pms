@@ -8,6 +8,7 @@ import { captureAuthorization, chargeSavedCard, releaseAuthorization } from "@/l
 import { stripeCredentials } from "@/lib/provider-connections";
 import { disputeAwareIntents } from "@/lib/stripe-dispute";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { staffReleaseStaleLink, staleCheckouts } from "../../../../../../scripts/payment-progress-core.mjs";
 import { closeCheck, confirmUnknownCharged, confirmUnknownNotCharged, disputeHoldView, keepBooking, lookupUnknownCharge, releaseDisputeHold, unknownChargesView } from "@/lib/unknown-card-charge";
 
 // Stripe "virtual terminal" on a reservation: capture or release a held authorization, or charge the saved card; resolve
@@ -28,6 +29,10 @@ const input = z.discriminatedUnion("action", [
   // money — typed confirmation, a fresh Stripe read first (lib/unknown-card-charge closeCheck)
   // (`confirmCapture`: the second acknowledgement for a capture Stripe no longer finds — CONFIRM_CLOSE_CAPTURE)
   z.object({ action: z.literal("check_close"), opId: z.number().int().positive().optional(), confirmText: z.string().max(40).optional(), confirmCapture: z.boolean().optional() }),
+  // «Αποδέσμευση συνδέσμου πληρωμής»: a stale balance page that keeps the booking «payment in progress» — asked at Stripe
+  // first; typed confirmation when Stripe cannot confirm it expired; never for a paid page (payment-progress-core
+  // staffReleaseStaleLink)
+  z.object({ action: z.literal("release_link"), confirmText: z.string().max(40).optional() }),
 ]);
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -40,8 +45,11 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   const unknown = await unknownChargesView(db(), u.ownerId, id);
   const dispute = await disputeHoldView(db(), u.ownerId, id);
   // a capture sent but not confirmed yet (`capturing`): «Είσπραξη» asks Stripe first (lib/pms-card-charge)
+  // a guest's balance page past its expiry that Stripe has not released (blocks automatic charge and cancellation)
+  const stale = (await staleCheckouts(db(), u.ownerId, id, Date.now()))[0];
+  const staleLink = stale ? { id: Number(stale.id), session: stale.checkout_session_id ? String(stale.checkout_session_id) : null, amountCents: Number(stale.amount_cents ?? 0) } : null;
   const capturing = b.stripe_authorization_ref ? Boolean((await db().query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND status='capturing'`, [b.stripe_authorization_ref])).rowCount) : false;
-  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: Number(b.balance_cents), deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
+  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, staleLink, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: Number(b.balance_cents), deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
 }
 
 function stripeError(e: unknown) {
@@ -78,6 +86,11 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
       const r = await lookupUnknownCharge(withTransaction, credentials?.secretKey ? disputeAwareIntents(new Stripe(credentials.secretKey)) : null, { ownerId: u.ownerId, bookingId: id, opId: x.opId });
       return Response.json({ ok: true, action: "unknown_lookup", ...r });
     }
+    // works without Stripe too (typed confirmation): a page that cannot be asked is the very case it exists for
+    if (x.action === "release_link") {
+      const r = await staffReleaseStaleLink(withTransaction, credentials?.secretKey ? new Stripe(credentials.secretKey).checkout.sessions : null, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, confirmText: x.confirmText });
+      return Response.json({ ok: true, action: "release_link", ...r });
+    }
     if (!credentials?.secretKey) return Response.json({ ok: false, error: "PAYMENT_NOT_CONFIGURED" }, { status: 400 });
     if (x.action === "check_close") {
       const r = await closeCheck(withTransaction, disputeAwareIntents(new Stripe(credentials.secretKey)), { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, confirmText: x.confirmText, confirmCapture: x.confirmCapture === true });
@@ -100,7 +113,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";
-    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "NO_DISPUTE_HOLD", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "CONFIRM_CLOSE_CAPTURE", "STRIPE_PERMISSION", "USE_CLOSE_CHECK"].includes(m) || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") || m.startsWith("CONFIRM_UNKNOWN_CHARGE:") || m.startsWith("CONFIRM_DISPUTE_HOLD:") || m.startsWith("CONFIRM_PARTIAL_REFUND:") || m.startsWith("CONFIRM_AUTHORIZATION_OPEN:") || m.startsWith("CONFIRM_CAPTURE_EXCEEDS_BALANCE:") || m.startsWith("CLOSE_CHECK_MONEY:") ? m : stripeError(e);
+    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "NO_DISPUTE_HOLD", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "CONFIRM_CLOSE_CAPTURE", "STRIPE_PERMISSION", "USE_CLOSE_CHECK", "NO_STALE_LINK", "BALANCE_PAGE_PAID", "BALANCE_PAGE_PROCESSING"].includes(m) || m.startsWith("CONFIRM_RELEASE_LINK:") || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") || m.startsWith("CONFIRM_UNKNOWN_CHARGE:") || m.startsWith("CONFIRM_DISPUTE_HOLD:") || m.startsWith("CONFIRM_PARTIAL_REFUND:") || m.startsWith("CONFIRM_AUTHORIZATION_OPEN:") || m.startsWith("CONFIRM_CAPTURE_EXCEEDS_BALANCE:") || m.startsWith("CLOSE_CHECK_MONEY:") ? m : stripeError(e);
     // A declined card or Stripe refusal is a 409 answer, not a 5xx (hosting proxies replace 5xx bodies with their own page).
     return Response.json({ ok: false, error: known ?? "STRIPE_FAILED" }, { status: known === "NOT_FOUND" ? 404 : 409 });
   }

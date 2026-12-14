@@ -57,10 +57,12 @@ const sessionId=Number(session.metadata?.booking_session_id);if(!Number.isSafeIn
  }
  if(!secured){
   if(session.mode==="payment"&&session.status==="complete"&&session.payment_status==="unpaid"){
-   // Completed Checkout whose payment is still processing (asynchronous methods): keep the rooms held while it settles.
-   if(intent?.status==="processing"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"processing",sessionId});return Response.json(r.body,{status:r.status})}
    // its PaymentIntent canceled (a card hold canceled before capture): no money, the rooms are released as for a failed page
    if(intent?.status==="canceled"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"failed",sessionId});return Response.json(r.body,{status:r.status})}
+   // Completed Checkout not paid yet (asynchronous methods: processing; voucher / bank transfer: requires_action; or any
+   // other open status): keep the rooms held while it settles — only `canceled` releases. `succeeded` with an unpaid page
+   // waits for Stripe's paid event (the normal paid flow below).
+   if(intent&&intent.status!=="succeeded"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"processing",sessionId});return Response.json(r.body,{status:r.status})}
   }
   return Response.json({ok:true,pending:true});
  }

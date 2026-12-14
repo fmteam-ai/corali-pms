@@ -7,7 +7,10 @@ export declare const STRIPE_LOOKUP_MAX_PAGES: number;
 export declare function paymentInProgressSql(x: { owner: string; booking: string; now: string } & Parts): string;
 export declare function paymentInProgress(client: Q, owner: string, bookingId: number, now?: number, options?: Parts): Promise<boolean>;
 /** Stripe Checkout Sessions as releaseStaleCheckouts asks them (a throw = Stripe could not tell). */
-export type StaleCheckoutApi = { retrieve(id: string): Promise<unknown>; expire(id: string): Promise<unknown> };
+export type StaleCheckoutApi = { retrieve(id: string, params?: { expand?: string[] }): Promise<unknown>; expire(id: string): Promise<unknown> };
+export declare function asyncPageIntent(page: unknown): "failed" | "succeeded" | "pending" | "unknown";
+export declare const RELEASE_LINK_CONFIRMATIONS: string[];
+export declare function staffReleaseStaleLink(tx: <T>(fn: (c: Q) => Promise<T>) => Promise<T>, sessions: StaleCheckoutApi | null, o: { ownerId: string; actor: string; bookingId: number; confirmText?: string; now?: number }): Promise<{ released: number; revoked: number }>;
 export type StaleCheckoutRow = Record<string, unknown>;
 export declare const STALE_CHECKOUT_NOTICE_AFTER_MS: number;
 export declare function staleCheckouts(client: Q, owner: string, bookingId?: number | null, now?: number): Promise<StaleCheckoutRow[]>;

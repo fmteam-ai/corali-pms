@@ -172,9 +172,12 @@ function autoStripe(key) {
     // a balance page past its expiry (releaseStaleCheckouts): read, and closed when still open; any failure throws (the
     // page is then kept «in progress»)
     checkoutSessions: key ? {
-      async retrieve(id) {
-        const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(id)}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
-        if (!response.ok) throw Error(`STRIPE_${response.status}`);
+      // `expand: ["payment_intent"]`: a completed page's bank debit is decided by its PaymentIntent (asyncPageIntent);
+      // the HTTP status is kept on the error (404: Stripe does not find the page with this key)
+      async retrieve(id, params = {}) {
+        const expand = (params.expand ?? []).map((x) => `expand[]=${encodeURIComponent(x)}`).join("&");
+        const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(id)}${expand ? `?${expand}` : ""}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) throw Object.assign(Error(`STRIPE_${response.status}`), { statusCode: response.status });
         return response.json();
       },
       async expire(id) {
@@ -234,7 +237,8 @@ try {
   if (key) await staleAuthorizationNotice(pool, owner).catch((error) => console.error("Could not list the old card holds", error));
   // Stripe pages past their expiry (missed expired webhook) are asked at Stripe: expired there → no longer a payment on
   // its way; paid → a money hold (never charged again); no answer → still «in progress», staff told once a day.
-  await releaseStaleCheckouts(tx, owner, null, Date.now(), stripe.checkoutSessions);
+  // (each page settled on its own; even listing them failing never stops the run: due charges and cancellations follow)
+  await releaseStaleCheckouts(tx, owner, null, Date.now(), stripe.checkoutSessions).catch((error) => console.error("Could not check the stale balance pages", error));
   const candidates = (await pool.query(
     // Each booking carries its rate plan's charge day (-1 = balance paid at the hotel); older bookings use the general policy.
     `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days FROM bookings

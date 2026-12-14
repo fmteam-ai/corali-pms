@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
+import { asyncPageIntent, holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -75,10 +75,12 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
     // The link's previous page (released, or kept after a recorded partial payment): re-read first — one Stripe shows
     // paid but no payment row records (webhook late or lost) is never followed by a new page: a money hold, the guest
     // sees «being checked by reception» (payment-progress-core holdCompletedCheckout).
-    const previous = await sessions.retrieve(plan.sessionId).catch(() => null);
+    const previous = await sessions.retrieve(plan.sessionId, { expand: ["payment_intent"] }).catch(() => null);
     if (!previous) throw Error("CHECKOUT_FAILED");
-    if (previous.status === "complete" && previous.payment_status !== "paid") throw Error("PAYMENT_IN_PROGRESS");
-    if (previous.status === "complete") {
+    // completed, unpaid: a bank debit still on its way — unless its PaymentIntent failed (the guest may pay again)
+    if (previous.status === "complete" && previous.payment_status !== "paid") {
+      if (asyncPageIntent(previous) !== "failed") throw Error("PAYMENT_IN_PROGRESS");
+    } else if (previous.status === "complete") {
       const held = await tx(async (client) => {
         const row = await lockLink(client, o.ownerId, o.tokenHash);
         if (!row || row.status !== "active" || row.checkout_session_id !== plan.sessionId) return "changed";
@@ -92,9 +94,11 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
     }
   }
   if (plan.status === "checkout_pending" && plan.sessionId) {
-    const current = await sessions.retrieve(plan.sessionId).catch(() => null);
+    const current = await sessions.retrieve(plan.sessionId, { expand: ["payment_intent"] }).catch(() => null);
     if (!current) throw Error("CHECKOUT_FAILED");
-    if (current.status === "complete") throw Error("PAYMENT_IN_PROGRESS");
+    // complete: paid or still processing — never replaced; only a bank debit that failed (PaymentIntent
+    // requires_payment_method / canceled) frees the link for a new page (it replaces this one below)
+    if (current.status === "complete" && !(current.payment_status === "unpaid" && asyncPageIntent(current) === "failed")) throw Error("PAYMENT_IN_PROGRESS");
     if (current.status === "open") {
       if (Number(current.amount_total) === plan.amount && current.url) return current.url;
       // The balance changed while the old page was open: close it first, so only the new amount can be paid.

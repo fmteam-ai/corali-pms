@@ -379,6 +379,8 @@ export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o
     if (row?.status === "unknown") throw Error("PAYMENT_UNKNOWN");
     // any other row the hold has left for good only leaves a stale reference: cleared, nothing to close
     if (row && !["authorized", "capturing"].includes(String(row.status))) return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: 0, capture: false, settled: String(row.status) };
+    // capture_sent_at on a row back at `authorized` (restored after a lost capture answer): that capture may still land at
+    // Stripe, so closing still demands the second acknowledgement (CONFIRM_CLOSE_CAPTURE) — on purpose, the safe side
     return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0), capture: row?.status === "capturing" || row?.capture_sent_at != null, settled: null };
   });
   if (target.settled !== null) {
