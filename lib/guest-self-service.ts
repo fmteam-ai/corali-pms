@@ -13,6 +13,7 @@ import { pushNotification } from "@/lib/pms-notifications";
 import { revokeOpenBalanceLinks } from "@/lib/balance-payment";
 import { expireCheckoutSessions } from "@/lib/stripe-expire";
 import { publicAvailability } from "@/lib/public-rate";
+import { chargeMode } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
@@ -65,15 +66,47 @@ const ROOM_CHARGE_MODES = new Set(["per_person", "per_room", "per_room_night"]);
 //   a charge renamed since) is not added; tax / fee lines staff typed under other words are never touched.
 // - An online booking posts every charge at checkout, so all its charges are re-priced, as before.
 // Whatever is configured but not adjusted is named in the staff notice (NOT_ADJUSTED_*).
-const DATE_CHANGE_LABEL = (name: string) => `Αλλαγή ημερομηνιών: ${name} / Date change: ${name}`;
+// (stored truncated to 300 characters, the folio description limit: matched in that form)
+const DATE_CHANGE_LABEL = (name: string) => `Αλλαγή ημερομηνιών: ${name} / Date change: ${name}`.slice(0, 300);
 const CLIMATE_CHANGE_LABEL = "Αλλαγή ημερομηνιών: τέλος ανθεκτικότητας / Date change: climate resilience fee";
 // Before review 6 a date change posted one line per category under this label: a fee line of it belongs to the
-// charges re-priced then (all those in the folio), so it counts with the matched charges.
+// charges re-priced then (all those in the folio), so it counts with the matched charges. It is offset once, by a line
+// under LEGACY_OFFSET_LABEL; once legacy + offset net to zero a later change posts nothing more for it.
 const LEGACY_CHANGE_LABEL = "Αλλαγή ημερομηνιών: υποχρεωτικές χρεώσεις / Date change: mandatory charges";
+const LEGACY_OFFSET_LABEL = "Αλλαγή ημερομηνιών: συμψηφισμός υποχρεωτικών χρεώσεων / Date change: mandatory charges offset";
 const NOT_ADJUSTED_EL = "Το τέλος ανθεκτικότητας/υποχρεωτικές χρεώσεις δεν προσαρμόστηκαν — ελέγξτε";
 const NOT_ADJUSTED_EN = "Climate fee / mandatory charges not adjusted — check";
 const isClimate = (category: unknown) => /climate/.test(String(category ?? ""));
-type ChargeLine = { category: "tax" | "fee"; description: string; amountCents: number };
+type Payer = "guest" | "company" | "agency";
+type ChargeLine = { category: "tax" | "fee"; description: string; amountCents: number; payer: Payer };
+type FolioLine = { category: string; description: string; amount_cents: unknown; payer: unknown };
+const payerOf = (v: unknown): Payer => (v === "company" || v === "agency" ? v : "guest");
+
+/**
+ * A date-change correction of `delta` for the folio lines it corrects, split by who pays them: all one payer → one line
+ * for that payer (company-paid lines stay company); several → split in proportion to each payer's share of the lines
+ * (the rounding rest on the largest share).
+ */
+function linesByPayer(category: ChargeLine["category"], description: string, delta: number, matched: FolioLine[]): ChargeLine[] {
+  if (!delta) return [];
+  const shares = new Map<Payer, number>();
+  for (const l of matched) shares.set(payerOf(l.payer), (shares.get(payerOf(l.payer)) ?? 0) + Number(l.amount_cents));
+  const total = [...shares.values()].reduce((a, v) => a + v, 0);
+  const payers = [...shares.entries()].filter(([, v]) => v !== 0);
+  if (payers.length <= 1 || total === 0) return [{ category, description, amountCents: delta, payer: payers[0]?.[0] ?? payerOf(matched[0]?.payer) }];
+  const largest = payers.reduce((a, b) => (Math.abs(b[1]) > Math.abs(a[1]) ? b : a))[0];
+  const out = payers.map(([payer, v]) => ({ category, description, amountCents: Math.trunc((delta * v) / total), payer }));
+  const rest = delta - out.reduce((a, l) => a + l.amountCents, 0);
+  out.find((l) => l.payer === largest)!.amountCents += rest;
+  return out;
+}
+
+/** Each night of a stay (YYYY-MM-DD), from check-in to the night before check-out. */
+function stayNights(from: string, to: string) {
+  const out: string[] = [];
+  for (let d = Date.parse(`${from}T00:00:00Z`); d < Date.parse(`${to}T00:00:00Z`); d += 86_400_000) out.push(new Date(d).toISOString().slice(0, 10));
+  return out;
+}
 
 /** Every name a configured charge may carry in the folio: base, Greek, English and each translation. */
 function chargeNames(row: Record<string, unknown>): Set<string> {
@@ -178,66 +211,101 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const share = (total: number) => (split ? Math.floor(total / split.rooms) + (split.index < total % split.rooms ? 1 : 0) : total);
   const owner = env().PMS_OWNER_ID;
   const oldRoomPosted = Number((await q.query(`SELECT COALESCE(sum(amount_cents),0)::bigint AS room FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id])).rows[0]?.room ?? 0);
-  const lines = (await q.query(`SELECT category,description,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3 ORDER BY id`, [owner, b.id, CARD_FEE_LINE])).rows;
-  const names = new Map((await q.query(`SELECT id,name,name_el,name_en,name_translations_json FROM mandatory_charges WHERE owner_id=$1`, [owner])).rows.map((r) => [Number(r.id), chargeNames(r)]));
-  const nightsOf = (from: unknown, to: unknown) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
-  const oldNights = nightsOf(b.check_in, b.check_out), newNights = nightsOf(checkIn, checkOut);
+  const lines = (await q.query(`SELECT category,description,amount_cents,payer FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3 ORDER BY id`, [owner, b.id, CARD_FEE_LINE])).rows as FolioLine[];
+  // Every configured charge, active or not and whatever its validity: a charge that no longer applies to the new stay
+  // still has its lines in the folio, and those are reversed (below).
+  const configured = (await q.query(`SELECT id,name,name_el,name_en,name_translations_json,category,amount_cents,calculation_mode,active,valid_from,valid_to FROM mandatory_charges WHERE owner_id=$1 ORDER BY id`, [owner])).rows;
+  const names = new Map(configured.map((r) => [Number(r.id), chargeNames(r)]));
+  const oldNights = stayNights(String(b.check_in), String(b.check_out)), newNights = stayNights(checkIn, checkOut);
   const chargeLines: ChargeLine[] = [];
   const chargesByCategory = { tax: 0, fee: 0 };
   let oldCharges = 0, notAdjusted = false;
-  // Climate fee: the per-night difference only, when the folio has the fee at all.
+  // Climate fee: the difference only, when the folio has the fee at all. Each stay is priced night by night with the
+  // rate(s) valid that night (a seasonal rate, valid_from / valid_to), so the old nights keep the old stay's rates and a
+  // move of the same length across seasons is re-priced; a per-room-night rate is this room's, a per-night one shared
+  // by the rooms of an online multi-room booking is this room's share.
   const taxLines = lines.filter((l) => l.category === "tax");
-  const climate = avail.charges.filter((c) => isClimate(c.category) && Number(c.total_cents) > 0);
+  const climateRates = configured.filter((r) => Number(r.active) === 1 && isClimate(r.category));
+  const validOn = (r: Record<string, unknown>, night: string) => (!r.valid_from || String(r.valid_from) <= night) && (!r.valid_to || String(r.valid_to) >= night);
+  const climateFor = (nights: string[]) => {
+    let room = 0, shared = 0;
+    for (const night of nights) for (const r of climateRates) {
+      if (!validOn(r, night)) continue;
+      const mode = chargeMode(r), unit = Math.max(0, Number(r.amount_cents) || 0);
+      if (mode === "per_room_night") room += unit;
+      else if (mode === "per_night") shared += unit;
+    }
+    return room + share(shared);
+  };
+  const climateNew = avail.charges.filter((c) => isClimate(c.category) && Number(c.total_cents) > 0);
   if (taxLines.length) {
     const oldTax = taxLines.reduce((a, l) => a + Number(l.amount_cents), 0);
-    // Per charge: its total for a number of nights (a per-room-night fee is this room's; a per-night one shared by the
-    // rooms of an online multi-room booking is this room's share; other modes do not depend on the nights).
-    const forNights = (n: number) => climate.reduce((a, c) => {
-      const mode = String(c.calculation_mode), unit = Number(c.amount_cents);
-      return a + (mode === "per_room_night" ? unit * n : mode === "per_night" ? share(unit * n) : 0);
-    }, 0);
-    const delta = forNights(newNights) - forNights(oldNights);
-    if (!climate.length && newNights !== oldNights) notAdjusted = true;
+    const delta = climateFor(newNights) - climateFor(oldNights);
+    const known = climateRates.some((r) => [...oldNights, ...newNights].some((n) => validOn(r, n)));
+    if (!known && newNights.length !== oldNights.length) notAdjusted = true;
     oldCharges += oldTax;
     chargesByCategory.tax = oldTax + delta;
-    if (delta !== 0) chargeLines.push({ category: "tax", description: CLIMATE_CHANGE_LABEL, amountCents: delta });
-  } else if (climate.length) notAdjusted = true;
+    chargeLines.push(...linesByPayer("tax", CLIMATE_CHANGE_LABEL, delta, taxLines));
+  } else if (climateNew.length) notAdjusted = true;
   // Other mandatory charges: one by one, only those already in the folio. Each line counts for one charge at most.
   const used = new Set<number>();
-  let matched = 0, firstLabel = "";
+  let matched = 0;
+  const linesOf = (own: Set<string>) => {
+    const labels = new Set([...own].map(DATE_CHANGE_LABEL));
+    return lines.map((l, i) => ({ l, i })).filter(({ l, i }) => l.category === "fee" && !used.has(i) && (own.has(String(l.description).trim()) || labels.has(String(l.description))));
+  };
+  const priced = new Set<number>();
   for (const c of avail.charges) {
     if (isClimate(c.category)) continue;
+    priced.add(Number(c.id));
     const own = names.get(Number(c.id)) ?? new Set<string>([String(c.name)]);
-    const labels = new Set([...own].map(DATE_CHANGE_LABEL));
-    const mine = lines.map((l, i) => ({ l, i })).filter(({ l, i }) => l.category === "fee" && !used.has(i) && (own.has(String(l.description).trim()) || labels.has(String(l.description))));
+    const mine = linesOf(own);
     const newCents = ROOM_CHARGE_MODES.has(String(c.calculation_mode)) ? Number(c.total_cents) : share(Number(c.total_cents));
     if (!mine.length) { if (newCents > 0) notAdjusted = true; continue; }
     matched++;
-    const label = DATE_CHANGE_LABEL([...own][0] ?? String(c.name));
-    firstLabel ||= label;
     for (const { i } of mine) used.add(i);
     const oldCents = mine.reduce((a, { l }) => a + Number(l.amount_cents), 0);
     oldCharges += oldCents;
     chargesByCategory.fee += newCents;
-    if (newCents !== oldCents) chargeLines.push({ category: "fee", description: label, amountCents: newCents - oldCents });
+    chargeLines.push(...linesByPayer("fee", DATE_CHANGE_LABEL([...own][0] ?? String(c.name)), newCents - oldCents, mine.map(({ l }) => l)));
   }
-  // A pre-review-6 date-change fee line belongs to the charges re-priced then: it counts with the matched ones.
+  // A configured charge that no longer applies to the new stay (out of its validity, deactivated) but has lines in the
+  // folio: its net amount there is reversed (a credit in its category), never left charged for a stay it does not cover.
+  for (const r of configured) {
+    if (priced.has(Number(r.id)) || isClimate(r.category)) continue;
+    const own = names.get(Number(r.id)) ?? new Set<string>();
+    const mine = own.size ? linesOf(own) : [];
+    if (!mine.length) continue;
+    matched++;
+    for (const { i } of mine) used.add(i);
+    const oldCents = mine.reduce((a, { l }) => a + Number(l.amount_cents), 0);
+    oldCharges += oldCents;
+    chargeLines.push(...linesByPayer("fee", DATE_CHANGE_LABEL([...own][0] ?? String(r.name)), -oldCents, mine.map(({ l }) => l)));
+  }
+  // A pre-review-6 date-change fee line belongs to the charges re-priced then: it counts with the matched ones and is
+  // offset once (legacy + offset lines net to zero afterwards: nothing more is posted for it).
   if (matched) {
-    const legacy = lines.filter((l, i) => l.category === "fee" && !used.has(i) && l.description === LEGACY_CHANGE_LABEL).reduce((a, l) => a + Number(l.amount_cents), 0);
-    if (legacy) {
-      oldCharges += legacy;
-      chargeLines.push({ category: "fee", description: firstLabel, amountCents: -legacy });
+    const legacy = lines.filter((l, i) => l.category === "fee" && !used.has(i) && (l.description === LEGACY_CHANGE_LABEL || l.description === LEGACY_OFFSET_LABEL));
+    const net = legacy.reduce((a, l) => a + Number(l.amount_cents), 0);
+    if (net) {
+      oldCharges += net;
+      chargeLines.push(...linesByPayer("fee", LEGACY_OFFSET_LABEL, -net, legacy.filter((l) => l.description === LEGACY_CHANGE_LABEL)));
     }
   }
   const repriced = taxLines.length > 0 || matched > 0;
   const chargesCents = chargesByCategory.tax + chargesByCategory.fee;
-  // Bookings never opened in the folio have no nightly lines yet: their stored total is the room price.
+  // Bookings never opened in the folio have no nightly lines yet: their stored total is the room price, and the folio
+  // will hold it as their nights (lib/folio-db ensureFolio) beside any lines already posted — so the old total on the
+  // ledger is that price + those lines (the charges are subtracted once, as lines, never again from the total). The
+  // quote is the same before and inside applyChange (which quotes before ensureFolio).
   const oldRoom = oldRoomPosted || Number(b.total_cents);
+  const posted = oldRoomPosted ? 0 : Number((await q.query(`SELECT COALESCE(sum(amount_cents),0)::bigint AS s FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type NOT IN ('payment','refund')`, [owner, b.id])).rows[0]?.s ?? 0);
+  const oldTotal = Number(b.total_cents) + posted;
   const differenceCents = roomCents + chargesCents - oldRoom - oldCharges;
-  const newTotalCents = Number(b.total_cents) + differenceCents;
-  const paid = Math.max(0, Number(b.total_cents) - Number(b.balance_cents));
+  const newTotalCents = oldTotal + differenceCents;
+  const paid = Math.max(0, oldTotal - Number(b.balance_cents));
   const lastMinute = Math.round((Date.parse(`${checkIn}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000) < 7;
-  return { ok: true, roomId, nights: newNights, roomCents, chargesCents, chargesByCategory, chargeLines: chargeLines.filter((l) => l.amountCents !== 0), chargesNotAdjusted: notAdjusted, differenceCents, newTotalCents, mandatoryChargesRepriced: repriced, newBalanceCents: Math.max(0, newTotalCents - paid), refundDueCents: Math.max(0, paid - newTotalCents), lastMinute };
+  return { ok: true, roomId, nights: newNights.length, roomCents, chargesCents, chargesByCategory, chargeLines: chargeLines.filter((l) => l.amountCents !== 0), chargesNotAdjusted: notAdjusted, differenceCents, newTotalCents, mandatoryChargesRepriced: repriced, newBalanceCents: Math.max(0, newTotalCents - paid), refundDueCents: Math.max(0, paid - newTotalCents), lastMinute };
 }
 
 /** Apply a quoted date change; the price must still match what the guest confirmed. Returns a payment link if a balance is due. */
@@ -259,7 +327,8 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // Room nights are re-posted above (accommodation). Mandatory charges: exactly the quoted lines (see DATE_CHANGE_LABEL),
     // each in its folio category (lowered = a negative charge line), so myDATA's buckets (fiscal-core payerBuckets: tax →
     // climate fee, fee → fees) move with the charge they correct — never a «discount», which is accommodation.
-    for (const line of quote.chargeLines) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest','guest-change',$6)`, [owner, b.id, line.category, line.description.slice(0, 300), line.amountCents, now]);
+    // Each line is paid by whoever pays the lines it corrects (linesByPayer: company-paid lines stay company).
+    for (const line of quote.chargeLines) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,$6,'guest-change',$7)`, [owner, b.id, line.category, line.description.slice(0, 300), line.amountCents, line.payer, now]);
     await c.query(`UPDATE bookings SET check_in=$1,check_out=$2,room_id=$3,version=version+1 WHERE owner_id=$4 AND id=$5`, [checkIn, checkOut, quote.roomId, owner, b.id]);
     await recalcBooking(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];

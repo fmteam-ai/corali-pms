@@ -13,7 +13,7 @@ import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -178,8 +178,11 @@ try {
   // Card charges whose Stripe answer never arrived (pending autoop_… of earlier runs, pmsop_… PMS charges nobody
   // finished): looked up at Stripe and recorded, abandoned when provably never made, or after 23 hours marked unknown
   // for staff; while pending they block every other charge, the guest's link and automatic cancellation.
+  // Charges with an `unknown` result are looked up again on every run (recorded when found, closed when provably never
+  // made); until then they block automatic charges, payment links and cancellation of their booking.
   const stripe = autoStripe(key);
-  for (const row of await pendingCardOperations(pool, owner)) {
+  const open = [...(await pendingCardOperations(pool, owner)), ...(await unknownCardOperations(pool, owner))];
+  for (const row of open) {
     try {
       const r = await resolveCardOperation(tx, stripe, owner, row);
       if (r.kind === "failed") await requestPayment(r.booking, r.amount, r.reason);

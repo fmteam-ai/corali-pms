@@ -9,5 +9,7 @@ export declare function paymentInProgress(client: Q, owner: string, bookingId: n
 export declare function releaseStaleCheckouts(client: Q, owner: string, bookingId?: number | null, now?: number): Promise<number>;
 export declare function overpaymentNotice(x: { amount: number; balanceBefore: number; reference: string }): { titleEl: string; titleEn: string } | null;
 export declare function paymentsInProgress(client: Q, owner: string, bookingId: number, now?: number): Promise<{ kind: string; amountCents: number }[]>;
-export declare const REVIEW_UNKNOWN_OPERATIONS_SQL: string[];
-export declare function reviewUnknownOperations(client: Q, owner: string, bookingId: number): Promise<number>;
+export declare const UNKNOWN_CHARGE_NOTICE: { el: string; en: string };
+export declare function unknownCardChargeSql(x: { owner: string; booking: string }): string;
+export declare function unknownCardCharges(client: Q, owner: string, bookingId: number): Promise<{ id: number; reference: string; amountCents: number; createdAt: number }[]>;
+export declare function closeUnknownAttempt(client: Q, owner: string, bookingId: number, reference: string): Promise<void>;

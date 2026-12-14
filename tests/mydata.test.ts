@@ -147,3 +147,42 @@ test("transmit: an accepted document tags each untagged payment line of the paye
   assert.match(notices[0], /A-19 was sent, but the folio payments could not be tagged/);
   assert.equal(logged.length, 1);
 });
+
+test("R7 LOW: issueDocument stores the moment the folio was read as the document's created_at (tag cutoff): a payment posted while the document is built is not tagged", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const { createRequire } = await import("node:module");
+  const ts = (await import("typescript")).default;
+  const { PGlite } = await import("@electric-sql/pglite");
+  const require = createRequire(import.meta.url);
+  const database = new PGlite();
+  await database.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await database.query(sql, params); return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows || r.rows.length }; } };
+  const o = "hotel-corali";
+  // a clock that moves 1 s per reading
+  let clock = 1_000_000;
+  class FakeDate extends Date { static now() { clock += 1000; return clock; } }
+  let paidAt = 0;
+  const b = Number((await pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES($1,'C-1','x','2027-07-10','2027-07-12','confirmed',20000,0,1) RETURNING id`, [o])).rows[0].id);
+  const pay = (at: number) => pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other','p',-1000,'guest','7',$3,'cash')`, [o, b, at]);
+  const deps: Record<string, unknown> = {
+    "@/lib/db": { db: () => pool, withTransaction: async (fn: (c: unknown) => unknown) => fn(pool) },
+    "@/lib/provider-connections": { providerCredentials: async () => ({ active: true, secrets: { username: "u", subscriptionKey: "k" }, settings: { issuerVat: "123456789" } }) },
+    // the folio is read; then a payment is posted (another till) before the document row is written
+    "@/lib/folio-db": { ensureFolio: async () => undefined, loadFolio: async () => { paidAt = FakeDate.now(); await pay(paidAt); return { nights: [], entries: [] }; } },
+    "@/lib/pms-notifications": { pushNotification: async () => undefined },
+    "@/lib/tape-chart": { hotelToday: () => "2027-07-10" },
+    "../scripts/mydata-core.mjs": { invoiceXml: () => "<x/>", sendInvoice: async () => ({ statusCode: "Success", mark: "4000", uid: "U", qrUrl: null, errors: [] }), nextAttemptAt: () => 0, buildDocument: () => ({ aa: 1, issueDate: "2027-07-10", totals: { gross: 1000 }, paymentMethods: [] }), cancelInvoice: async () => ({}) },
+    "@/lib/fiscal-core": { payerBuckets: () => ({ accommodation: 1000, extras: 0, fees: 0, climate: 0 }), remainingBuckets: (x: unknown) => x, remainingPayments: () => [] },
+  };
+  const compiled = ts.transpileModule(readFileSync("lib/fiscal.ts", "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(compiled, { exports, require: (name: string) => (name in deps ? deps[name] : require(name)), console, Date: FakeDate, JSON, String, Number, Error, Promise, Object, Array }, { filename: "lib/fiscal.ts" });
+  await pay(clock - 10_000); // paid before the document
+  const fiscal = exports as { issueDocument: (o: string, b: number, payer: string, actor: string) => Promise<number> };
+  const id = await fiscal.issueDocument(o, b, "guest", "7");
+  const created = Number((await pool.query(`SELECT created_at FROM fiscal_documents WHERE id=$1`, [id])).rows[0].created_at);
+  assert.ok(created < paidAt, "created_at is the moment the folio was read, before the payment posted meanwhile");
+  // issueDocument transmitted it: only the payment the document covers is tagged
+  assert.deepEqual((await pool.query(`SELECT receipt_reference FROM folio_entries WHERE booking_id=$1 ORDER BY created_at`, [b])).rows.map((r) => r.receipt_reference), ["A-1", null]);
+});

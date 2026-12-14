@@ -50,16 +50,9 @@ export async function recalcBooking(client: Queryable, ownerId: string, bookingI
     `UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2::bigint),balance_deadline_at=CASE WHEN $2::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$3 AND id=$4`,
     [folio.summary.charges, folio.summary.balance, ownerId, bookingId],
   );
-  if (folio.summary.balance <= 0) await reviewUnknownOperations(client, ownerId, bookingId);
+  // (a card charge with an `unknown` result is never resolved by a balance at zero: the card may have paid twice;
+  // scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE)
   return folio.summary;
-}
-
-// scripts/payment-progress-core.mjs REVIEW_UNKNOWN_OPERATIONS_SQL (same statements; inlined so this module keeps no
-// script import): a balance paid to zero resolves any card charge with an `unknown` result — it no longer holds the
-// automatic collection or cancellation of a later balance.
-async function reviewUnknownOperations(client: Queryable, ownerId: string, bookingId: number) {
-  await client.query(`UPDATE payment_transactions SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND provider='stripe' AND kind='payment' AND status='unknown' AND (provider_reference LIKE 'pmsop\\_%' OR provider_reference LIKE 'autoop\\_%')`, [ownerId, bookingId]);
-  await client.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND status='unknown'`, [ownerId, bookingId]);
 }
 
 /**
@@ -71,8 +64,7 @@ export async function recalcAfterPayment(client: Queryable, ownerId: string, boo
   const nights = await client.query(`SELECT 1 FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 LIMIT 1`, [ownerId, bookingId]);
   if (nights.rowCount) return recalcBooking(client, ownerId, bookingId);
   if (posted) {
-    const r = await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3 RETURNING balance_cents`, [amountCents, ownerId, bookingId]);
-    if (r.rows[0] && Number(r.rows[0].balance_cents) <= 0) await reviewUnknownOperations(client, ownerId, bookingId);
+    await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amountCents, ownerId, bookingId]);
   }
   return null;
 }

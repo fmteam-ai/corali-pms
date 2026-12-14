@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts } from "../scripts/payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -29,7 +29,8 @@ function definitiveDecline(e: unknown) {
   return err?.type === "StripeCardError" || err?.code === "authentication_required";
 }
 
-async function recordPayment(c: Q, ownerId: string, bookingId: number, reference: string, amount: number, description: string, actor: string) {
+/** A Stripe card payment on the ledger (booking locked here): folio set up once, one line per PaymentIntent, total and balance recomputed, overpayment flagged. Returns whether the line was new. */
+export async function recordPayment(c: Q, ownerId: string, bookingId: number, reference: string, amount: number, description: string, actor: string) {
   const b = (await c.query(BOOKING, [ownerId, bookingId])).rows[0];
   if (!b) throw Error("NOT_FOUND");
   await ensureFolio(c, ownerId, b);
@@ -38,6 +39,7 @@ async function recordPayment(c: Q, ownerId: string, bookingId: number, reference
   // more than was owed just before (e.g. the guest also paid by link or in cash): reception checks for a refund
   const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
   if (over) await pushNotification(c, ownerId, { kind: "payment", ...over, link: `/pms/reservations/${bookingId}` });
+  return Boolean(f.rowCount);
 }
 
 /**
@@ -162,7 +164,7 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
       if (!u.rowCount) return;
       // its automatic collection stops too (no automatic retry of a charge that may have gone through)
       await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [o.ownerId, o.bookingId, opAmount, step.op.provider_reference, now]);
-      await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `ΕΛΕΓΞΤΕ στο Stripe τη χρέωση ${euro(opAmount)} · ${step.card.reference}: άγνωστο αποτέλεσμα`, titleEn: `CHECK in Stripe the charge ${euro(opAmount)} · ${step.card.reference}: result unknown`, link: `/pms/reservations/${o.bookingId}` });
+      await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `ΕΛΕΓΞΤΕ στο Stripe τη χρέωση ${euro(opAmount)} · ${step.card.reference}: άγνωστο αποτέλεσμα · ${UNKNOWN_CHARGE_NOTICE.el}`, titleEn: `CHECK in Stripe the charge ${euro(opAmount)} · ${step.card.reference}: result unknown · ${UNKNOWN_CHARGE_NOTICE.en}`, link: `/pms/reservations/${o.bookingId}` });
     });
     throw Error("PAYMENT_UNKNOWN");
   }

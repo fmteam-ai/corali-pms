@@ -12,7 +12,8 @@
 //    processing, failed, abandoned or unknown) — never for a fixed time, so a charge Stripe made but whose answer was lost
 //    can never be repeated by another path. It always ends: the hourly run looks every pending operation up at Stripe
 //    and records it, abandons it when provably never made, or marks it `unknown` after 23 hours (notice to staff and an
-//    `unknown` collection attempt that stops automatic retries; staff can still charge or send a link).
+//    `unknown` collection attempt). An `unknown` charge is not «in progress» but blocks every automatic step of its
+//    booking until resolved (UNKNOWN_CHARGE_NOTICE below).
 
 export const CHECKOUT_GRACE_MS = 2 * 3600_000;
 export const ASYNC_CHECKOUT_MS = 15 * 86_400_000;
@@ -76,18 +77,39 @@ export function overpaymentNotice({ amount, balanceBefore, reference }) {
 }
 
 /**
- * Staff resolved a card charge whose result was `unknown` (checked Stripe): its operation (`pmsop_…` / `autoop_…`) and
- * its `unknown` collection attempt become `reviewed`, a terminal state that no longer holds the automatic collection
- * (balance-collection-core attemptAllowed) or the automatic cancellation (balance-collection-db cancelVerdict). Done when
- * staff press «Keep the booking» (clear_deadline) and when the balance is paid to zero (lib/folio-db recalcBooking and
- * its mirror in balance-collection-db: same statements). Returns how many operations were marked.
+ * Card charges whose result is `unknown` (a `pmsop_…` / `autoop_…` operation Stripe could not tell about after 23 hours:
+ * the card may or may not have been charged). Never resolved silently — neither «Keep the booking» nor a balance paid to
+ * zero touches them. While one is unresolved the booking is never charged automatically (its `unknown` collection
+ * attempt, balance-collection-core attemptAllowed, and balance-collection-db beginAutoCharge), never gets a new payment
+ * request (openPaymentRequest) and is never cancelled automatically (cancelVerdict). It ends only:
+ *  - by the hourly run, which looks it up at Stripe again (scripts/balance-collection-db resolveCardOperation): found →
+ *    recorded; provably absent (every page read) and older than PMS_ABANDON_AFTER_MS → closed;
+ *  - by staff in the PMS (lib/unknown-card-charge): «Η χρέωση έγινε — καταχώρηση» with the Stripe payment id (verified at
+ *    Stripe, recorded), or «Δεν έγινε χρέωση» (only when a fresh lookup finds no matching charge, or with a typed
+ *    confirmation when Stripe cannot be reached).
  */
-export const REVIEW_UNKNOWN_OPERATIONS_SQL = [
-  `UPDATE payment_transactions SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND provider='stripe' AND kind='payment' AND status='unknown' AND (provider_reference LIKE 'pmsop\\_%' OR provider_reference LIKE 'autoop\\_%')`,
-  `UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND status='unknown'`,
-];
-export async function reviewUnknownOperations(client, owner, bookingId) {
-  const r = await client.query(REVIEW_UNKNOWN_OPERATIONS_SQL[0], [owner, bookingId]);
-  await client.query(REVIEW_UNKNOWN_OPERATIONS_SQL[1], [owner, bookingId]);
-  return r.rowCount ?? 0;
+export const UNKNOWN_CHARGE_NOTICE = {
+  el: "Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe και επιλέξτε «Η χρέωση έγινε» ή «Δεν έγινε χρέωση»",
+  en: "Unknown card charge — check Stripe and choose «Charge made» or «No charge»",
+};
+const unknownSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND pt.status='unknown' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%')`;
+
+/** SQL boolean expression: the booking has an unresolved `unknown` card charge (`owner`, `booking`: SQL expressions). */
+export function unknownCardChargeSql({ owner, booking }) {
+  return `EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${unknownSql(owner, booking)})`;
+}
+
+/** The booking's unresolved `unknown` card charges, newest first. */
+export async function unknownCardCharges(client, owner, bookingId) {
+  const r = await client.query(`SELECT pt.id,pt.provider_reference,pt.amount_cents,pt.created_at FROM payment_transactions pt WHERE ${unknownSql("$1", "$2")} ORDER BY pt.id DESC`, [owner, bookingId]);
+  return r.rows.map((x) => ({ id: Number(x.id), reference: String(x.provider_reference), amountCents: Number(x.amount_cents), createdAt: Number(x.created_at) }));
+}
+
+/**
+ * An `unknown` card charge was resolved (found and recorded, provably absent, or decided by staff): its `unknown`
+ * collection attempt becomes `reviewed` (no longer holds automatic collection). `reference` is the operation's
+ * `pmsop_…` / `autoop_…` reference (the attempt carries it).
+ */
+export async function closeUnknownAttempt(client, owner, bookingId, reference) {
+  await client.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND status='unknown' AND provider_reference=$3`, [owner, bookingId, reference]);
 }

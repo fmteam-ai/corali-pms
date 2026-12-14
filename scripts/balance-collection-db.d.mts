@@ -28,6 +28,8 @@ export declare function classifyCreate(response: { ok: boolean; status: number; 
 export declare function settleAutoOperation(client: Q, owner: string, bookingId: number, opId: number, intent: Intent, now?: number): Promise<Outcome>;
 export declare function failAutoOperation(client: Q, owner: string, booking: Booking, opId: number, amount: number, reason: string, reference: string | null, now?: number): Promise<Outcome>;
 export declare function pendingCardOperations(client: Q, owner: string): Promise<Record<string, unknown>[]>;
+export declare function unknownCardOperations(client: Q, owner: string): Promise<Record<string, unknown>[]>;
+export declare function unknownChargeNotice(client: Q, owner: string, bookingId: number, reference: string, op: { id: number; amountCents: number }, now?: number): Promise<boolean>;
 export declare function markOperationUnknown(client: Q, owner: string, row: Record<string, unknown>, now?: number): Promise<boolean>;
 export declare function settlePmsOperation(client: Q, owner: string, bookingId: number, opId: number, intent: Intent, now?: number): Promise<Outcome>;
 export declare function collectBooking(tx: Tx, stripe: AutoStripe, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome>;

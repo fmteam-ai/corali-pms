@@ -18,7 +18,8 @@ export function collectionDue(booking, policy, today) {
 /** Whether another charge attempt may be made, given previous attempts (newest first). */
 export function attemptAllowed(attempts, now) {
   // a charge still processing at the bank blocks new attempts until a later run sees its final result
-  // and so does one whose result is unknown (`unknown`: staff check it in Stripe and charge or send the link themselves)
+  // and so does one whose result is unknown (`unknown`: until the hourly re-lookup or staff resolve it — never by
+  // «Keep the booking» or a balance paid to zero; payment-progress-core UNKNOWN_CHARGE_NOTICE)
   if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown")) return false;
   const tries = attempts.filter((a) => a.status === "failed");
   if (tries.length >= MAX_ATTEMPTS) return false;

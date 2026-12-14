@@ -9,7 +9,9 @@ function pendingAmount(cents: number, lang: PmsLang) {
   return `€${lang === "el" ? n.replace(".", ",") : n}`;
 }
 
-type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null };
+type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean };
+type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[] };
+const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
 
 // Stripe virtual terminal: capture / release a held amount, or charge the card saved at booking.
 export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; bookingId: number; canWrite: boolean }) {
@@ -44,16 +46,44 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmInProgress", { amount: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmInProgress: true }, null); }
         return;
       }
+      // «Δεν έγινε χρέωση» while Stripe cannot be asked: staff type the confirmation
+      if (code === "CONFIRM_NO_CHARGE" && !("confirmText" in body)) {
+        const typed = prompt(t("stp.unknown.typeConfirm"));
+        if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
+        return;
+      }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : t("stp.err.other", { code: d.error ?? r.status }) });
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
-  if (!state || (!state.deadline && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
+  /** «Η χρέωση έγινε»: the payment id, suggested from a fresh Stripe lookup when one matches. */
+  async function recordUnknown(op: Unknown) {
+    setBusy(true);
+    let suggested = "";
+    try {
+      const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unknown_lookup", opId: op.id }) }).catch(() => null);
+      const d = r && r.ok ? await r.json().catch(() => null) : null;
+      suggested = d?.candidates?.[0]?.id ?? "";
+    } finally { setBusy(false); }
+    const pi = prompt(t("stp.unknown.askPi", { amount: euro(op.amountCents) }), suggested)?.trim();
+    if (pi) await act({ action: "unknown_charged", opId: op.id, paymentIntentId: pi }, null);
+  }
+  const unknown = state?.unknown ?? [];
+  if (!state || (!state.deadline && !unknown.length && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
   const cents = (v: string) => Math.round(Number(v.replace(",", ".")) * 100);
   return (
     <article className="card stripePanel">
       <h2>💳 {t("stp.title")}</h2>
+      {unknown.map((op) => (
+        <section key={op.id} className="deadlineWarn" data-unknown-charge={op.id}>
+          <p><b>⚠️ {t("stp.unknown.title", { amount: euro(op.amountCents), when: new Date(op.createdAt).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })}</b><small>{t("stp.unknown.help")}</small></p>
+          {canWrite && <div className="stripeRow">
+            <button type="button" disabled={busy} onClick={() => void recordUnknown(op)}>{t("stp.unknown.charged")}</button>
+            <button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "unknown_not_charged", opId: op.id }, t("stp.unknown.confirmNot", { amount: euro(op.amountCents) }))}>{t("stp.unknown.notCharged")}</button>
+          </div>}
+        </section>
+      ))}
       {state.deadline && (
         <section className="deadlineWarn">
           <p><b>⚠️ {t("stp.deadline", { when: new Date(state.deadline).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })}</b><small>{t("stp.deadlineHelp")}</small></p>

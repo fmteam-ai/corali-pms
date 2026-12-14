@@ -1,0 +1,148 @@
+import type { PoolClient } from "pg";
+import type Stripe from "stripe";
+import { recordPayment } from "@/lib/pms-card-charge";
+import { pushNotification } from "@/lib/pms-notifications";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, closeUnknownAttempt, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+
+// Staff resolve a card charge whose result is `unknown` (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE: the card
+// may or may not have been charged). Nothing else resolves one silently: «Keep the booking» only removes the deadline.
+//  - «Η χρέωση έγινε — καταχώρηση»: staff give the Stripe payment id (pi_…, or pick one the lookup found). The server
+//    retrieves it from Stripe and records it only when it succeeded, for the booking's Stripe customer and the charge's
+//    amount, and is not recorded already; idempotent on the payment id (a double click posts one line).
+//  - «Δεν έγινε χρέωση»: allowed only after a fresh lookup at Stripe finds no matching charge; when Stripe cannot be
+//    reached (or the booking has no Stripe customer) only with a typed confirmation. The charge becomes `reviewed`.
+// Each call is audited with the staff member (app/api/pms/reservations/[id]/stripe, audited()) and leaves a notice.
+
+type Q = Pick<PoolClient, "query">;
+type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
+export type UnknownChargeIntents = Pick<Stripe["paymentIntents"], "retrieve" | "list">;
+type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; customer?: string | { id: string } | null; metadata?: Record<string, string> | null; created?: number };
+type Op = { id: number; status: string; reference: string; amountCents: number; createdAt: number; customer: string | null; bookingReference: string };
+
+/** Typed by staff to confirm «Δεν έγινε χρέωση» when Stripe cannot be asked (either language). */
+export const NO_CHARGE_CONFIRMATIONS = ["ΔΕΝ ΕΓΙΝΕ", "NO CHARGE"];
+const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
+const customerOf = (i: Intent) => (typeof i.customer === "string" ? i.customer : (i.customer?.id ?? null));
+const amountOf = (i: Intent) => Number(i.amount_received ?? 0);
+
+/** «Keep the booking»: no automatic cancellation; any `unknown` card charge stays for staff to resolve (never reviewed here). */
+export async function keepBooking(c: Q, ownerId: string, id: number) {
+  const r = await c.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id=$2 AND balance_deadline_at IS NOT NULL`, [ownerId, id]);
+  return r.rowCount ?? 0;
+}
+
+/** The booking's unresolved `unknown` card charges for the PMS panel. */
+export async function unknownChargesView(c: Q, ownerId: string, bookingId: number) {
+  return (await unknownCardCharges(c, ownerId, bookingId)).map((x) => ({ id: x.id, amountCents: x.amountCents, createdAt: x.createdAt, automatic: x.reference.startsWith("autoop_") }));
+}
+
+async function loadOp(c: Q, ownerId: string, bookingId: number, opId: number, lock: boolean): Promise<Op & { providerReference: string }> {
+  if (lock) await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, bookingId]);
+  const r = (await c.query(`SELECT t.id,t.status,t.provider_reference,t.amount_cents,t.created_at,b.payment_customer_ref,b.reference FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
+      WHERE t.owner_id=$1 AND t.booking_id=$2 AND t.id=$3 AND t.provider='stripe' AND t.kind='payment'${lock ? " FOR UPDATE OF t" : ""}`, [ownerId, bookingId, opId])).rows[0];
+  if (!r) throw Error("NOT_FOUND");
+  const ref = String(r.provider_reference ?? "");
+  return { id: Number(r.id), status: String(r.status), reference: ref, providerReference: ref, amountCents: Number(r.amount_cents), createdAt: Number(r.created_at), customer: r.payment_customer_ref ? String(r.payment_customer_ref) : null, bookingReference: String(r.reference) };
+}
+const isOperation = (ref: string) => ref.startsWith("pmsop_") || ref.startsWith("autoop_");
+
+/** Every PaymentIntent of the customer since the charge (from STRIPE_LOOKUP_SKEW_S before it); null = Stripe cannot tell. */
+async function customerIntents(intents: UnknownChargeIntents | null, customer: string | null, createdAt: number): Promise<Intent[] | null> {
+  if (!intents || !customer) return null;
+  const all: Intent[] = [];
+  let startingAfter: string | undefined;
+  for (let pageNo = 0; pageNo < STRIPE_LOOKUP_MAX_PAGES; pageNo++) {
+    const page = await intents.list({ customer, created: { gte: Math.floor(createdAt / 1000) - STRIPE_LOOKUP_SKEW_S }, limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) }).catch(() => null);
+    if (!page || !Array.isArray(page.data)) return null;
+    all.push(...(page.data as Intent[]));
+    if (!page.has_more) return all;
+    startingAfter = all.at(-1)?.id;
+    if (!startingAfter) return null;
+  }
+  return null;
+}
+
+/** PaymentIntent ids already on the ledger (a payment transaction or a folio payment line). */
+async function recordedIntents(c: Q, ownerId: string, ids: string[]) {
+  if (!ids.length) return new Set<string>();
+  const r = await c.query(`SELECT provider_reference AS id FROM payment_transactions WHERE owner_id=$1 AND provider='stripe' AND provider_reference=ANY($2::text[]) AND status IN ('succeeded','processing')
+      UNION SELECT split_part(receipt_reference,'#',1) AS id FROM folio_entries WHERE owner_id=$1 AND entry_type='payment' AND split_part(receipt_reference,'#',1)=ANY($2::text[])`, [ownerId, ids]);
+  return new Set(r.rows.map((x) => String(x.id)));
+}
+
+/**
+ * Fresh lookup for one `unknown` charge: the customer's PaymentIntents that may be it — made for this operation
+ * (metadata.pms_operation) and charged or on their way, or any succeeded one of the same amount not on the ledger yet.
+ * `{ candidates }`, or `{ unreachable: true }` when Stripe cannot tell (not configured / unreachable, no saved customer,
+ * too many pages).
+ */
+export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; bookingId: number; opId: number }) {
+  const op = await tx((c) => loadOp(c, o.ownerId, o.bookingId, o.opId, false));
+  if (op.status !== "unknown" || !isOperation(op.reference)) throw Error("NOT_UNKNOWN");
+  const listed = await customerIntents(intents, op.customer, op.createdAt);
+  if (!listed) return { unreachable: true as const, candidates: [] };
+  const recorded = await tx((c) => recordedIntents(c, o.ownerId, listed.map((i) => i.id)));
+  const candidates = listed.filter((i) => (i.metadata?.pms_operation === op.reference && ["succeeded", "processing", "requires_capture"].includes(i.status)) || (i.status === "succeeded" && amountOf(i) === op.amountCents && !recorded.has(i.id)));
+  return { unreachable: false as const, candidates: candidates.map((i) => ({ id: i.id, status: i.status, amountCents: amountOf(i) || Number(i.amount ?? 0), created: Number(i.created ?? 0) })) };
+}
+
+/**
+ * «Η χρέωση έγινε — καταχώρηση»: the PaymentIntent is retrieved from Stripe and recorded on the ledger (folio payment
+ * line, total and balance recomputed, overpayment flagged — as the run records a charge it finds) only when it
+ * succeeded, belongs to the booking's Stripe customer, has the charge's amount, was not made for another operation and
+ * is not recorded already. The `unknown` operation becomes that PaymentIntent's row (`succeeded`), its attempt
+ * `reviewed`. Idempotent on the PaymentIntent id: a repeat returns `already`.
+ */
+export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntents, o: { ownerId: string; actor: string; bookingId: number; opId: number; paymentIntentId: string }) {
+  const pi = String(o.paymentIntentId).trim();
+  if (!/^pi_[A-Za-z0-9_]{1,200}$/.test(pi)) throw Error("INVALID_PAYMENT_ID");
+  const first = await tx((c) => loadOp(c, o.ownerId, o.bookingId, o.opId, false));
+  if (first.status === "succeeded" && first.providerReference === pi) return { already: true, reference: pi };
+  if (first.status !== "unknown" || !isOperation(first.reference)) throw Error("NOT_UNKNOWN");
+  let intent: Intent;
+  try {
+    intent = (await intents.retrieve(pi)) as unknown as Intent;
+  } catch (e) {
+    throw Error((e as { code?: string })?.code === "resource_missing" ? "PI_NOT_FOUND" : "STRIPE_UNREACHABLE");
+  }
+  if (!intent || intent.id !== pi) throw Error("PI_NOT_FOUND");
+  if (intent.status !== "succeeded") throw Error("PI_NOT_SUCCEEDED");
+  if (!first.customer || customerOf(intent) !== first.customer) throw Error("PI_CUSTOMER_MISMATCH");
+  if (amountOf(intent) !== first.amountCents) throw Error("PI_AMOUNT_MISMATCH");
+  if (intent.metadata?.pms_operation && intent.metadata.pms_operation !== first.reference) throw Error("PI_OTHER_OPERATION");
+  return tx(async (c) => {
+    const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, true);
+    if (op.status === "succeeded" && op.providerReference === pi) return { already: true, reference: pi };
+    if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
+    const taken = await c.query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND id<>$2`, [pi, op.id]);
+    if (taken.rowCount || (await recordedIntents(c, o.ownerId, [pi])).size) throw Error("PI_ALREADY_RECORDED");
+    const amount = amountOf(intent);
+    await c.query(`UPDATE payment_transactions SET provider_reference=$1,status='succeeded',amount_cents=$2 WHERE id=$3 AND status='unknown'`, [pi, amount, op.id]);
+    await recordPayment(c, o.ownerId, o.bookingId, pi, amount, op.reference.startsWith("autoop_") ? "Αυτόματη χρέωση υπολοίπου / Automatic balance charge" : "Stripe card charge (PMS)", o.actor);
+    await closeUnknownAttempt(c, o.ownerId, o.bookingId, op.reference);
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `Καταχωρήθηκε η χρέωση κάρτας ${euro(amount)} · ${op.bookingReference} (${pi}) · επιβεβαίωση από χρήστη #${o.actor}`, titleEn: `Card charge ${euro(amount)} · ${op.bookingReference} (${pi}) recorded · confirmed by user #${o.actor}`, link: `/pms/reservations/${o.bookingId}` });
+    return { already: false, reference: pi };
+  });
+}
+
+/**
+ * «Δεν έγινε χρέωση»: a fresh lookup at Stripe must find no matching PaymentIntent (lookupUnknownCharge), else
+ * `UNKNOWN_CHARGE_FOUND:<pi>`; when Stripe cannot tell, staff must type a NO_CHARGE_CONFIRMATIONS text
+ * (`CONFIRM_NO_CHARGE` otherwise). The charge and its attempt become `reviewed`: automatic collection and cancellation
+ * of the booking go on.
+ */
+export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; actor: string; bookingId: number; opId: number; confirmText?: string }) {
+  const lookup = await lookupUnknownCharge(tx, intents, o);
+  if (lookup.candidates.length) throw Error(`UNKNOWN_CHARGE_FOUND:${lookup.candidates[0].id}`);
+  const typed = String(o.confirmText ?? "").trim().toUpperCase();
+  if (lookup.unreachable && !NO_CHARGE_CONFIRMATIONS.includes(typed)) throw Error("CONFIRM_NO_CHARGE");
+  return tx(async (c) => {
+    const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, true);
+    if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
+    await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE id=$1 AND status='unknown'`, [op.id]);
+    await closeUnknownAttempt(c, o.ownerId, o.bookingId, op.reference);
+    const how = lookup.unreachable ? { el: "χωρίς έλεγχο Stripe (δεν απάντησε)", en: "without a Stripe check (unreachable)" } : { el: "έλεγχος Stripe: καμία χρέωση", en: "Stripe check: no charge" };
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}`, titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}`, link: `/pms/reservations/${o.bookingId}` });
+    return { checkedAtStripe: !lookup.unreachable };
+  });
+}

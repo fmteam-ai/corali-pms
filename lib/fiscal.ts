@@ -26,6 +26,9 @@ export async function issueDocument(ownerId: string, bookingId: number, payer: "
     const booking = (await c.query(`SELECT id,total_cents,balance_cents,check_in,check_out,folio_initialized_at,created_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, bookingId])).rows[0];
     if (!booking) throw Error("NOT_FOUND");
     await ensureFolio(c, ownerId, booking);
+    // The document covers the payments read here: its created_at is this moment (tagPayments tags the lines posted up
+    // to it), not the later insert — a payment posted while the document is built waits for the next one.
+    const cutoff = Date.now();
     const folio = await loadFolio(c, ownerId, bookingId);
     const previous = (await c.query(`SELECT buckets_json,payments_json FROM fiscal_documents WHERE owner_id=$1 AND booking_id=$2 AND payer=$3 AND status<>'cancelled'`, [ownerId, bookingId, payer])).rows;
     const remaining = remainingBuckets(payerBuckets(folio.nights, folio.entries, payer), previous.map((p) => JSON.parse(p.buckets_json)));
@@ -50,8 +53,8 @@ export async function issueDocument(ownerId: string, bookingId: number, payer: "
     const now = Date.now();
     const r = await c.query(
       `INSERT INTO fiscal_documents(owner_id,booking_id,payer,invoice_type,series,aa,issue_date,buckets_json,payments_json,document_json,total_cents,status,environment,created_by,created_at,updated_at,next_attempt_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',$12,$13,$14,$14,$14) RETURNING id`,
-      [ownerId, bookingId, payer, invoiceType, series, document.aa, document.issueDate, JSON.stringify(remaining), JSON.stringify(document.paymentMethods), JSON.stringify(document), document.totals.gross, mydata.settings.environment === "prod" ? "prod" : "dev", actor, now],
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',$12,$13,$15,$14,$14) RETURNING id`,
+      [ownerId, bookingId, payer, invoiceType, series, document.aa, document.issueDate, JSON.stringify(remaining), JSON.stringify(document.paymentMethods), JSON.stringify(document), document.totals.gross, mydata.settings.environment === "prod" ? "prod" : "dev", actor, now, cutoff],
     );
     return Number(r.rows[0].id);
   });
@@ -68,8 +71,9 @@ function documentTag(invoiceType: unknown, series: unknown, aa: unknown) {
 
 /**
  * The payments of the payer not yet on a document get the tag of the document just accepted (documentTag). Only the
- * payments the document covers: posted no later than the document was created (its payments_json holds amounts per
- * payment type, not line ids) — a payment taken afterwards waits for the next document. The reference is unique per
+ * payments the document covers: posted no later than the folio was read for it (issueDocument stores that moment as the
+ * document's created_at; its payments_json holds amounts per payment type, not line ids) — a payment taken afterwards
+ * waits for the next document. The reference is unique per
  * booking for payment lines (idx_folio_payment_reference), so with several lines each one gets its own, deterministic
  * reference «A-17#<line id>»; a single line keeps the plain tag. One statement: all tagged or none. A failure never
  * undoes the accepted document, but is logged and reported to staff instead of being swallowed.

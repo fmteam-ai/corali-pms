@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, reviewUnknownOperations } from "./payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, unknownCardCharges } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -35,6 +35,13 @@ export async function revokeOpenLinks(client, owner, bookingId, exceptId = 0) {
 export async function openPaymentRequest(client, owner, booking, amount, reason, { tokenHash, tokenSealed, deadline, now = Date.now() }) {
   const locked = (await client.query(`SELECT balance_deadline_at,status,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, booking.id])).rows[0];
   if (!locked || locked.balance_deadline_at !== null || locked.status !== "confirmed" || !(Number(locked.balance_cents) > 0)) return null;
+  // a card charge with an unknown result: the card may already have paid — no link, no deadline until it is resolved
+  // (hourly re-lookup or staff); staff are told once per charge
+  const [unknown] = await unknownCardCharges(client, owner, booking.id);
+  if (unknown) {
+    await unknownChargeNotice(client, owner, booking.id, String(booking.reference), unknown, now);
+    return null;
+  }
   const expire = await revokeOpenLinks(client, owner, booking.id);
   await client.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,$3,$4,'active',$5,$6)`, [owner, booking.id, tokenHash, tokenSealed, deadline, now]);
   await client.query(`UPDATE bookings SET balance_deadline_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [deadline, owner, booking.id]);
@@ -46,18 +53,24 @@ export async function openPaymentRequest(client, owner, booking, amount, reason,
   return { queued, expire };
 }
 
+/** «Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe…»: once per unknown charge (stable key in the link's fragment). */
+export async function unknownChargeNotice(client, owner, bookingId, reference, op, now = Date.now()) {
+  const link = `/pms/reservations/${bookingId}#unknown-charge-${op.id}`;
+  const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
+  if (seen.rowCount) return false;
+  await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${UNKNOWN_CHARGE_NOTICE.el} · ${euro(op.amountCents)} · ${reference} · δεν στάλθηκε σύνδεσμος πληρωμής`.slice(0, 300), `${UNKNOWN_CHARGE_NOTICE.en} · ${euro(op.amountCents)} · ${reference} · no payment link sent`.slice(0, 300), link, now]);
+  return true;
+}
+
 /**
  * Whether a booking past its payment deadline is cancelled now (call with the transaction open):
  * "cancel"; "cleared" when nothing is owed any more (deadline removed, booking kept); "skip" when not due, or a payment
  * is on its way (payment-progress-core: Stripe page open or completed and awaiting the bank, card payment processing,
  * PMS card charge with an unknown result). A link paid for less than the balance keeps the deadline (lib/balance-webhook).
- * Also "skip" while the booking has a card charge whose result became `unknown` (markOperationUnknown, or the PMS after
- * 23 hours) since the current deadline was set: the card may in fact have been charged, so staff decide — check Stripe,
- * then either record / charge, or press «keep» (clear_deadline: no automatic cancellation, the unknown charge marked
- * `reviewed`) or cancel the booking by hand. Staff are told once per deadline (cancelBlockedNotice).
- * The deadline was set when openPaymentRequest (its only writer) wrote its `payment_requested` attempt, in the same
- * transaction: an `unknown` charge older than that was already there when this deadline began (staff were told then)
- * and never holds this or any later deadline.
+ * Also "skip" while the booking has any card charge whose result is `unknown` (payment-progress-core
+ * UNKNOWN_CHARGE_NOTICE), whenever it was made: the card may in fact have been charged. Such a charge never lingers
+ * silently — the hourly run looks it up again and staff resolve it in the PMS («Η χρέωση έγινε» / «Δεν έγινε χρέωση») —
+ * so the cancellation simply waits for it. Staff are told once per deadline (cancelBlockedNotice).
  */
 export async function cancelVerdict(client, owner, bookingId, now = Date.now()) {
   const locked = (await client.query(`SELECT reference,status,balance_cents,balance_deadline_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId])).rows[0];
@@ -68,13 +81,9 @@ export async function cancelVerdict(client, owner, bookingId, now = Date.now()) 
   }
   if (!deadlineExpired(locked, now)) return "skip";
   if (await paymentInProgress(client, owner, bookingId, now)) return "skip";
-  // when this deadline was set (its `payment_requested` attempt, see above); an `unknown` charge counts when it was made,
-  // or became unknown (its `unknown` attempt), since then
-  const setAt = Number((await client.query(`SELECT COALESCE(max(created_at),0)::bigint AS at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND status='payment_requested'`, [owner, bookingId])).rows[0]?.at ?? 0);
-  const unknown = (await client.query(`SELECT t.amount_cents FROM payment_transactions t WHERE t.owner_id=$1 AND t.booking_id=$2 AND t.provider='stripe' AND t.kind='payment' AND t.status='unknown' AND (t.provider_reference LIKE 'pmsop\\_%' OR t.provider_reference LIKE 'autoop\\_%')
-      AND (t.created_at>=$3::bigint OR EXISTS (SELECT 1 FROM balance_collection_attempts u WHERE u.owner_id=t.owner_id AND u.booking_id=t.booking_id AND u.provider_reference=t.provider_reference AND u.status='unknown' AND u.created_at>=$3::bigint)) ORDER BY t.id DESC LIMIT 1`, [owner, bookingId, setAt])).rows[0];
+  const [unknown] = await unknownCardCharges(client, owner, bookingId);
   if (unknown) {
-    await cancelBlockedNotice(client, owner, bookingId, locked, Number(unknown.amount_cents), now);
+    await cancelBlockedNotice(client, owner, bookingId, locked, unknown.amountCents, now);
     return "skip";
   }
   return "cancel";
@@ -83,8 +92,8 @@ export async function cancelVerdict(client, owner, bookingId, now = Date.now()) 
 /** The automatic cancellation waits for staff (card charge with an unknown result): one notice per deadline. */
 async function cancelBlockedNotice(client, owner, bookingId, b, amount, now) {
   const deadline = Number(b.balance_deadline_at);
-  const titleEl = `ΕΛΕΓΞΤΕ: η αυτόματη ακύρωση της ${b.reference} (προθεσμία ${deadlineLabel(deadline, "el")}) σταμάτησε · χρέωση κάρτας ${euro(amount)} με άγνωστο αποτέλεσμα · ελέγξτε στο Stripe, μετά «Διατήρηση κράτησης» ή ακύρωση από το PMS`;
-  const titleEn = `CHECK: automatic cancellation of ${b.reference} (deadline ${deadlineLabel(deadline, "en")}) is on hold · card charge ${euro(amount)} with an unknown result · check Stripe, then «Keep the booking» or cancel it in the PMS`;
+  const titleEl = `${UNKNOWN_CHARGE_NOTICE.el} · ${euro(amount)} · ${b.reference} · η αυτόματη ακύρωση (προθεσμία ${deadlineLabel(deadline, "el")}) σταμάτησε`;
+  const titleEn = `${UNKNOWN_CHARGE_NOTICE.en} · ${euro(amount)} · ${b.reference} · automatic cancellation (deadline ${deadlineLabel(deadline, "en")}) on hold`;
   // one per deadline: deduplicated on a stable key carried by the link (the fragment does not change the page), not on
   // the wording (another amount or a renamed reference would notify again)
   const link = `/pms/reservations/${bookingId}#cancel-hold-${deadline}`;
@@ -127,7 +136,7 @@ async function recalcLedger(client, owner, bookingId) {
   const entries = (await client.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, bookingId])).rows;
   const t = folioTotals(nights, entries);
   await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2::bigint),balance_deadline_at=CASE WHEN $2::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$3 AND id=$4`, [t.charges, t.balance, owner, bookingId]);
-  if (Number(t.balance) <= 0) await reviewUnknownOperations(client, owner, bookingId);
+  // (a card charge with an `unknown` result is never resolved here: payment-progress-core UNKNOWN_CHARGE_NOTICE)
   return true;
 }
 
@@ -142,8 +151,7 @@ async function postLedgerPayment(client, owner, b, reference, amount, { descript
   const f = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [owner, b.id, description, -amount, actor, now, reference]);
   // (a stay without nights has no ledger to recompute: the stored balance goes down by the payment)
   if (!(await recalcLedger(client, owner, b.id)) && f.rowCount) {
-    const r = await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3 RETURNING balance_cents`, [amount, owner, b.id]);
-    if (r.rows[0] && Number(r.rows[0].balance_cents) <= 0) await reviewUnknownOperations(client, owner, b.id);
+    await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, b.id]);
   }
   // more than was owed just before (also paid by link or in cash meanwhile): reception checks for a refund
   const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
@@ -257,6 +265,9 @@ export async function findOperationByList(stripe, customer, operation, createdAt
   return null;
 }
 
+/** An operation the run may still settle from Stripe's answer: `pending`, or `unknown` (looked up again every run). */
+const OPEN_OPERATION = ["pending", "unknown"];
+
 const BOOKING_LOCK = `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,balance_deadline_at,payment_provider,payment_customer_ref,payment_method_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`;
 
 /**
@@ -269,6 +280,8 @@ export async function beginAutoCharge(client, owner, bookingId, { hasKey = true,
   if (!b || b.status !== "confirmed" || !(Number(b.balance_cents) > 0) || b.balance_deadline_at !== null) return { kind: "skip", reason: "not_due" };
   await releaseStaleCheckouts(client, owner, bookingId, now);
   if (await paymentInProgress(client, owner, bookingId, now)) return { kind: "skip", reason: "in_progress" };
+  // a card charge with an unknown result: never charged (nor sent a link) automatically until it is resolved
+  if ((await unknownCardCharges(client, owner, bookingId)).length) return { kind: "skip", reason: "unknown" };
   const amount = Number(b.balance_cents);
   if (!(b.payment_provider === "stripe" && b.payment_customer_ref && b.payment_method_ref && hasKey)) {
     await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,error,created_at) VALUES($1,$2,$3,'no_card',NULL,$4)`, [owner, bookingId, amount, now]);
@@ -301,7 +314,7 @@ export async function settleAutoOperation(client, owner, bookingId, opId, intent
   const b = (await client.query(BOOKING_LOCK, [owner, bookingId])).rows[0];
   if (!b) return { kind: "settled" };
   const op = (await client.query(`SELECT id,status,amount_cents FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [opId, owner])).rows[0];
-  if (!op || op.status !== "pending") return { kind: "settled" };
+  if (!op || !OPEN_OPERATION.includes(op.status)) return { kind: "settled" };
   if (intent.status === "succeeded" || intent.status === "processing") {
     // the operation row becomes the PaymentIntent's row (unless the PaymentIntent was somehow recorded already)
     const taken = await client.query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND id<>$2`, [intent.id, opId]);
@@ -311,7 +324,7 @@ export async function settleAutoOperation(client, owner, bookingId, opId, intent
       await recordAutoCharge(client, owner, b, intent.id, Number(intent.amount_received ?? intent.amount ?? op.amount_cents), now);
       return { kind: "succeeded", booking: b };
     }
-    await client.query(`UPDATE payment_transactions SET status='processing' WHERE provider='stripe' AND provider_reference=$1 AND status='pending'`, [intent.id]);
+    await client.query(`UPDATE payment_transactions SET status='processing' WHERE provider='stripe' AND provider_reference=$1 AND status IN ('pending','unknown')`, [intent.id]);
     await recordProcessing(client, owner, b, intent.id, Number(op.amount_cents), now);
     return { kind: "processing", booking: b };
   }
@@ -321,7 +334,7 @@ export async function settleAutoOperation(client, owner, bookingId, opId, intent
 
 /** The operation failed at Stripe (declined, authentication needed…): closed, attempt `failed`; the caller sends the link. */
 export async function failAutoOperation(client, owner, booking, opId, amount, reason, reference, now = Date.now()) {
-  const u = await client.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status='pending' RETURNING id`, [opId]);
+  const u = await client.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status IN ('pending','unknown') RETURNING id`, [opId]);
   if (!u.rowCount) return { kind: "settled" };
   await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,'failed',$4,$5,$6)`, [owner, booking.id, amount, reference, reason, now]);
   return { kind: "failed", booking, amount, reason };
@@ -333,7 +346,15 @@ export async function failAutoOperation(client, owner, booking, opId, amount, re
  * what is needed to look them up. Each counts as «payment in progress» until resolved here or by the PMS.
  */
 export async function pendingCardOperations(client, owner) {
-  return (await client.query(`SELECT t.id,t.booking_id,t.provider_reference,t.amount_cents,t.created_at,b.reference,b.payment_customer_ref FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.kind='payment' AND t.status='pending' AND (t.provider_reference LIKE 'autoop\\_%' OR t.provider_reference LIKE 'pmsop\\_%') ORDER BY t.id`, [owner])).rows;
+  return (await client.query(`SELECT t.id,t.status,t.booking_id,t.provider_reference,t.amount_cents,t.created_at,b.reference,b.payment_customer_ref FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.kind='payment' AND t.status='pending' AND (t.provider_reference LIKE 'autoop\\_%' OR t.provider_reference LIKE 'pmsop\\_%') ORDER BY t.id`, [owner])).rows;
+}
+
+/**
+ * Card charges with an `unknown` result (payment-progress-core UNKNOWN_CHARGE_NOTICE), looked up at Stripe again on
+ * every run (resolveCardOperation): a charge Stripe made is recorded, one provably never made is closed.
+ */
+export async function unknownCardOperations(client, owner) {
+  return (await client.query(`SELECT t.id,t.status,t.booking_id,t.provider_reference,t.amount_cents,t.created_at,b.reference,b.payment_customer_ref FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.kind='payment' AND t.status='unknown' AND (t.provider_reference LIKE 'autoop\\_%' OR t.provider_reference LIKE 'pmsop\\_%') ORDER BY t.id`, [owner])).rows;
 }
 
 /**
@@ -345,8 +366,8 @@ export async function markOperationUnknown(client, owner, row, now = Date.now())
   const u = await client.query(`UPDATE payment_transactions SET status='unknown' WHERE id=$1 AND status='pending' RETURNING id`, [row.id]);
   if (!u.rowCount) return false;
   await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, row.booking_id, Number(row.amount_cents), row.provider_reference, now]);
-  if (String(row.provider_reference).startsWith("pmsop_")) await notify(client, owner, row.booking_id, `ΕΛΕΓΞΤΕ στο Stripe τη χρέωση κάρτας από το PMS ${euro(row.amount_cents)} · ${row.reference}: άγνωστο αποτέλεσμα · αν δεν χρεώθηκε, χρεώστε ή στείλτε σύνδεσμο από το PMS`, `CHECK in Stripe the PMS card charge ${euro(row.amount_cents)} · ${row.reference}: result unknown · if not charged, charge or send a link from the PMS`, now);
-  else await notify(client, owner, row.booking_id, `ΕΛΕΓΞΤΕ στο Stripe την αυτόματη χρέωση υπολοίπου ${euro(row.amount_cents)} · ${row.reference}: άγνωστο αποτέλεσμα · αν δεν χρεώθηκε, χρεώστε ή στείλτε σύνδεσμο από το PMS`, `CHECK in Stripe the automatic balance charge ${euro(row.amount_cents)} · ${row.reference}: result unknown · if not charged, charge or send a link from the PMS`, now);
+  if (String(row.provider_reference).startsWith("pmsop_")) await notify(client, owner, row.booking_id, `ΕΛΕΓΞΤΕ στο Stripe τη χρέωση κάρτας από το PMS ${euro(row.amount_cents)} · ${row.reference}: άγνωστο αποτέλεσμα · ${UNKNOWN_CHARGE_NOTICE.el}`, `CHECK in Stripe the PMS card charge ${euro(row.amount_cents)} · ${row.reference}: result unknown · ${UNKNOWN_CHARGE_NOTICE.en}`, now);
+  else await notify(client, owner, row.booking_id, `ΕΛΕΓΞΤΕ στο Stripe την αυτόματη χρέωση υπολοίπου ${euro(row.amount_cents)} · ${row.reference}: άγνωστο αποτέλεσμα · ${UNKNOWN_CHARGE_NOTICE.el}`, `CHECK in Stripe the automatic balance charge ${euro(row.amount_cents)} · ${row.reference}: result unknown · ${UNKNOWN_CHARGE_NOTICE.en}`, now);
   return true;
 }
 
@@ -359,7 +380,7 @@ export async function settlePmsOperation(client, owner, bookingId, opId, intent,
   const b = (await client.query(LEDGER_LOCK, [owner, bookingId])).rows[0];
   if (!b) return { kind: "settled" };
   const op = (await client.query(`SELECT id,status,amount_cents FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [opId, owner])).rows[0];
-  if (!op || op.status !== "pending") return { kind: "settled" };
+  if (!op || !OPEN_OPERATION.includes(op.status)) return { kind: "settled" };
   if (intent.status === "succeeded" || intent.status === "processing") {
     const taken = await client.query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND id<>$2`, [intent.id, opId]);
     if (taken.rowCount) {
@@ -408,14 +429,37 @@ export async function collectBooking(tx, stripe, owner, bookingId, { hasKey = tr
  * Old enough: AUTO_LOOKUP_TRUSTED_AFTER_MS for an automatic charge (only this run sends it), PMS_ABANDON_AFTER_MS for a
  * PMS charge (`pmsop_…`): the PMS replays it with the same Stripe key while recent, and Stripe's answer to a replay is
  * recorded even over `abandoned` while this run, seeing no payment in progress, would charge the card as well — so the
- * run waits far beyond the PMS's blind-replay window. (Before review 6 the run never abandoned a PMS charge: one Stripe
- * never saw ended `unknown` at 23 h and blocked automatic collection for good.)
+ * run waits far beyond the PMS's blind-replay window.
+ * An `unknown` operation (unknownCardOperations) is looked up the same way on every run (a list by customer from the
+ * operation's time has no age limit, unlike Stripe's search): found → recorded as above and its `unknown` attempt
+ * closed; provably absent and older than PMS_ABANDON_AFTER_MS → `abandoned`, attempt closed, staff told; Stripe still
+ * cannot tell (unreachable, no saved customer, too many pages) → stays `unknown` (staff resolve it in the PMS).
  */
 export async function resolveCardOperation(tx, stripe, owner, row, now = Date.now()) {
   const age = now - Number(row.created_at);
   const pms = String(row.provider_reference).startsWith("pmsop_");
+  const unknown = row.status === "unknown";
   const found = await findOperationByList(stripe, row.payment_customer_ref, String(row.provider_reference), Number(row.created_at));
-  if (found?.intent) return tx((client) => (pms ? settlePmsOperation : settleAutoOperation)(client, owner, Number(row.booking_id), Number(row.id), found.intent, now));
+  if (found?.intent) {
+    return tx(async (client) => {
+      const r = await (pms ? settlePmsOperation : settleAutoOperation)(client, owner, Number(row.booking_id), Number(row.id), found.intent, now);
+      // resolved (recorded, failed, processing, or the PaymentIntent already recorded elsewhere): its attempt is closed
+      const still = (await client.query(`SELECT 1 FROM payment_transactions WHERE id=$1 AND status='unknown'`, [row.id])).rowCount;
+      if (unknown && !still) await closeUnknownAttempt(client, owner, Number(row.booking_id), String(row.provider_reference));
+      return r;
+    });
+  }
+  if (unknown) {
+    if (!found || age <= PMS_ABANDON_AFTER_MS) return { kind: "unknown" };
+    return tx(async (client) => {
+      await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
+      const u = await client.query(`UPDATE payment_transactions SET status='abandoned' WHERE id=$1 AND status='unknown'`, [row.id]);
+      if (!u.rowCount) return { kind: "settled" };
+      await closeUnknownAttempt(client, owner, Number(row.booking_id), String(row.provider_reference));
+      await notify(client, owner, row.booking_id, `Η χρέωση κάρτας ${euro(row.amount_cents)} · ${row.reference} με άγνωστο αποτέλεσμα δεν έγινε (δεν υπάρχει στο Stripe) · έκλεισε`, `The card charge ${euro(row.amount_cents)} · ${row.reference} with an unknown result was not made (not at Stripe) · closed`, now);
+      return { kind: "abandoned" };
+    });
+  }
   if (found && age > (pms ? PMS_ABANDON_AFTER_MS : AUTO_LOOKUP_TRUSTED_AFTER_MS)) {
     const u = await tx((client) => client.query(`UPDATE payment_transactions SET status='abandoned' WHERE id=$1 AND status='pending'`, [row.id]));
     return { kind: u.rowCount ? "abandoned" : "settled" };
