@@ -439,9 +439,13 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     }
     const owed = Number((await c.query(`SELECT COALESCE(SUM(GREATEST(balance_cents,0)),0)::bigint AS owed FROM bookings WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} AND status<>'cancelled'`, [o.ownerId, o.bookingId])).rows[0].owed);
     if (amount > owed && !o.confirmExceedsBalance) throw Error(`CONFIRM_CAPTURE_EXCEEDS_BALANCE:${owed}`);
+    // a re-capture after a restore (an earlier capture's answer was lost, capture_sent_at kept): a new idempotency key,
+    // from that earlier capture's time — Stripe would replay a stored 5xx of the first key for 24 h; the same press
+    // (or a double click: the second sees `capturing`) keeps one key
+    const previous = row?.capture_sent_at == null ? null : Number(row.capture_sent_at);
     if (row) await c.query(`UPDATE payment_transactions SET status='capturing',amount_cents=$2,capture_sent_at=$3 WHERE id=$1`, [row.id, amount, now]);
     else await c.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at,capture_sent_at) VALUES($1,$2,'stripe',$3,'payment','capturing',$4,'EUR',$5,$6)`, [o.ownerId, o.bookingId, ref, amount, Number(b.stripe_authorized_at) || now, now]);
-    return { kind: "capture" as const, hold: hold(amount) };
+    return { kind: "capture" as const, hold: hold(amount), key: `corali-capture-${ref}-${amount}${previous === null ? "" : `-${previous}`}` };
   });
   if (step.kind === "settled") return { action: "authorization_settled" as const, status: step.status };
   if (step.kind === "pending") throw Error("CAPTURE_PENDING");
@@ -449,7 +453,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
   if (step.kind === "reread") return rereadCapture(tx, intents, o, hold);
   let checked: Intent | null;
   try {
-    const intent = (await intents.capture(ref, { amount_to_capture: amount, expand: ["latest_charge"] }, { idempotencyKey: `corali-capture-${ref}-${amount}` })) as Intent & { lastResponse?: { headers?: Record<string, string> } };
+    const intent = (await intents.capture(ref, { amount_to_capture: amount, expand: ["latest_charge"] }, { idempotencyKey: step.key })) as Intent & { lastResponse?: { headers?: Record<string, string> } };
     if (intent.status !== "succeeded") {
       // Stripe answered without capturing: whatever it says is what the row becomes
       if (intent.status === "requires_capture") await tx((c) => restoreAuthorization(c, o.ownerId, ref));
@@ -514,13 +518,15 @@ export async function releaseAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if (!b) throw Error("NOT_FOUND");
     if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
     const ref = String(b.stripe_authorization_ref);
-    const row = (await c.query(`SELECT status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
+    const row = (await c.query(`SELECT status,amount_cents,capture_sent_at FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
     if (row && settledHold(row.status)) {
       await clearAuthorizationRef(c, o.ownerId, ref);
       return { kind: "settled" as const, status: String(row.status) };
     }
     if (row && row.status !== "authorized") throw Error(row.status === "capturing" ? "CAPTURE_PENDING" : row.status === "unknown" ? "PAYMENT_UNKNOWN" : "NO_AUTHORIZATION");
-    return { kind: "release" as const, hold: { ref, bookingId: o.bookingId, bookingReference: String(b.reference), amount: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0) } as Hold };
+    // (`uncaptured`: no capture of the PMS outstanding — an `authorized` row restored after a capture whose answer was
+    // lost keeps its capture_sent_at: that capture may still have gone through)
+    return { kind: "release" as const, uncaptured: row?.capture_sent_at == null, hold: { ref, bookingId: o.bookingId, bookingReference: String(b.reference), amount: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0) } as Hold };
   });
   if (step.kind === "settled") return { action: "authorization_settled" as const, status: step.status };
   const hold = step.hold, ref = hold.ref;
@@ -533,8 +539,9 @@ export async function releaseAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     const verdict = authorizationVerdict(current, ref);
     if (current && "forbidden" in current) throw Error("STRIPE_PERMISSION");
     if (!current || verdict === "wait" || verdict === "authorized") throw e;
-    // (only an `authorized` hold is released: no capture of the PMS was sent for it)
-    if ("missing" in current) return holdCapture(tx, o.ownerId, hold, current, hold.amount, true);
+    // (only an `authorized` hold is released; uncaptured unless a capture of the PMS was sent for it and it was restored
+    // after that capture's answer was lost — capture_sent_at kept)
+    if ("missing" in current) return holdCapture(tx, o.ownerId, hold, current, hold.amount, step.uncaptured);
     if (verdict === "hold") return holdCapture(tx, o.ownerId, hold, current, Number(current.amount_received ?? hold.amount));
     if (verdict === "record") {
       await tx((c) => recordCapture(c, o.ownerId, hold, Number(current.amount_received ?? hold.amount), o.actor ?? "stripe"));

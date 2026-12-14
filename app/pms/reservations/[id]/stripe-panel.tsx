@@ -12,7 +12,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
 type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
-const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
+const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", missing: "stp.unknown.typeConfirmMissing", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["CLOSE_CHECK_MONEY", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
 
 // Stripe virtual terminal: capture / release a held amount, or charge the card saved at booking.
@@ -88,8 +88,8 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.closeCheck.confirmCapture"))) { setBusy(false); return act({ ...body, confirmCapture: true }, null); }
         return;
       }
-      // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / no Stripe customer / too many payments) or shows only
-      // a disputed or other-currency charge: staff type the confirmation
+      // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / no Stripe customer / too many payments / the payment
+      // not found with the current key) or shows only a disputed or other-currency charge: staff type the confirmation
       if (code === "CONFIRM_NO_CHARGE" && !("confirmText" in body)) {
         const typed = prompt(t(TYPE_CONFIRM[detail ?? ""] ?? "stp.unknown.typeConfirm"));
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }

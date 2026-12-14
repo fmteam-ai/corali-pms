@@ -276,7 +276,8 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
  * the typed close below also pauses the stay: deadline removed, `close_hold`, as closeCheck); the key may not read payments
  * → `STRIPE_PERMISSION` (any row); its PaymentIntent still payable by the guest → `CLOSE_CHECK_OPEN`; when Stripe
  * cannot tell, or a match is disputed or in another currency, staff must type a NO_CHARGE_CONFIRMATIONS text (`CONFIRM_NO_CHARGE:<unreachable|no_customer|
- * too_many|currency|disputed>` otherwise, for the prompt). The charge and its attempt become `reviewed`: automatic
+ * too_many|missing|currency|disputed>` otherwise, for the prompt; `missing`: a row not made from a card hold whose PaymentIntent
+ * Stripe does not find with the current key — PAYMENT_MISSING_NOTICE, the money may be under another Stripe account). The charge and its attempt become `reviewed`: automatic
  * collection and cancellation of the booking go on — except after a disputed match: a `dispute_hold` attempt keeps
  * automatic charging of the booking's card off (balance-collection-core attemptAllowed) until staff act (charge from the
  * PMS, or take the payment another way).
@@ -301,7 +302,10 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
   const live = lookup.candidates.find((x) => x.live);
   if (live) throw Error(`UNKNOWN_CHARGE_FOUND:${live.id}`);
   const problems = new Set(lookup.candidates.map((x) => x.problem));
-  const typed = lookup.unreachable ? lookup.reason : problems.has("currency") ? "currency" : problems.has("disputed") ? "disputed" : null;
+  // (its PaymentIntent not at Stripe for this key — not a card hold: the key / account may have changed, the money may be
+  // under the other account — never proof of «no charge»: typed, PAYMENT_MISSING_NOTICE in the prompt and the notice)
+  const missing = "missing" in lookup && lookup.missing === true;
+  const typed = lookup.unreachable ? lookup.reason : missing ? "missing" : problems.has("currency") ? "currency" : problems.has("disputed") ? "disputed" : null;
   if (typed && !noChargeConfirmed(o.confirmText)) throw Error(`CONFIRM_NO_CHARGE:${typed}`);
   // (left: only fully refunded matches — no typing, the notice says so)
   const why = typed ?? (lookup.candidates.length ? "refunded" : null);
@@ -317,6 +321,7 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
       unreachable: { el: "χωρίς έλεγχο Stripe (δεν απάντησε)", en: "without a Stripe check (unreachable)" },
       no_customer: { el: "χωρίς έλεγχο Stripe (η κράτηση δεν έχει πελάτη Stripe)", en: "without a Stripe check (no Stripe customer on the booking)" },
       too_many: { el: "Ο έλεγχος στο Stripe δεν ολοκληρώθηκε (πολλές πληρωμές)", en: "The Stripe check did not finish (too many payments)" },
+      missing: { el: `Το Stripe δεν βρίσκει την πληρωμή με το τρέχον κλειδί (επιβεβαίωση με πληκτρολόγηση) · ${PAYMENT_MISSING_NOTICE.el}`, en: `Stripe does not find the payment with the current key (typed confirmation) · ${PAYMENT_MISSING_NOTICE.en}` },
       currency: { el: "στο Stripe χρέωση σε άλλο νόμισμα — επιβεβαίωση με πληκτρολόγηση", en: "Stripe shows a charge in another currency — typed confirmation" },
       disputed: { el: "στο Stripe χρέωση σε αμφισβήτηση — επιβεβαίωση με πληκτρολόγηση · η αυτόματη χρέωση της κάρτας σταματά για την κράτηση", en: "Stripe shows a disputed charge — typed confirmation · automatic charging of the card stops for this booking" },
       refunded: { el: "στο Stripe μόνο χρέωση με πλήρη επιστροφή χρημάτων", en: "Stripe shows only a fully refunded charge" },

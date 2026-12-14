@@ -3476,11 +3476,13 @@ test("R16 MED-1: «Δεν έγινε χρέωση» on a money hold made from a 
   await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,20000,'unknown','pi_r16_m1_mark',$3,$4)`, [o, b.id, progress.HOLD_FROM_AUTHORIZATION, Date.now()]);
   assert.equal(await holdOf(t, b.id, "pi_r16_m1_mark"), true);
   await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: b.id, opId: Number((await r14Row(t, "pi_r16_m1_mark")).id) }), /USE_CLOSE_CHECK/);
-  // not a card hold (a balance-link payment) Stripe does not find: «Δεν έγινε χρέωση» as before
+  // not a card hold (a balance-link payment) Stripe does not find: «Δεν έγινε χρέωση» with the typed confirmation (R18 LOW-1:
+  // not found with the current key is no proof of «no charge»)
   const c = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_m1_link','payment','unknown',20000,$3)`, [o, c.id, Date.now()]);
   assert.equal(await holdOf(t, c.id, "pi_r16_m1_link"), false);
-  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId: Number((await r14Row(t, "pi_r16_m1_link")).id) })).checkedAtStripe, true);
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId: Number((await r14Row(t, "pi_r16_m1_link")).id) }), /^Error: CONFIRM_NO_CHARGE:missing$/);
+  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId: Number((await r14Row(t, "pi_r16_m1_link")).id), confirmText: "NO CHARGE" })).checkedAtStripe, true);
   assert.equal((await r14Row(t, "pi_r16_m1_link")).status, "reviewed");
   // the lookup says why it found nothing
   const d = await t.booking({ card: true });
@@ -3511,8 +3513,8 @@ test("R16 NIT: an authorized hold never captured that Stripe no longer finds is 
   const releasing = { ...read(() => { throw notFound(); }), cancel: async () => { throw notFound(); } };
   await assert.rejects(cardCharge.releaseAuthorization(t.tx, releasing, { ownerId: o, bookingId: r.id }), /AUTHORIZATION_MISSING/);
   assert.equal(await attemptError(t, "pi_r16_unc_rel"), progress.AUTHORIZATION_UNCAPTURED);
-  // «Δεν έγινε χρέωση» is fine for it (nothing was captured by the PMS)
-  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: r.id, opId: Number((await r14Row(t, "pi_r16_unc_rel")).id) })).checkedAtStripe, true);
+  // «Δεν έγινε χρέωση» is its path (nothing was captured by the PMS) — typed, as any payment not found with the current key (R18)
+  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: r.id, opId: Number((await r14Row(t, "pi_r16_unc_rel")).id), confirmText: "NO CHARGE" })).checkedAtStripe, true);
   // a capture Stripe refused: the hold is `authorized` again with no capture time; found missing later → uncaptured
   // (R17 LOW-1: refused outright — a requires_capture re-read after a timeout keeps the capture time instead)
   const b = await heldBooking(t, "pi_r16_restore");
@@ -3714,4 +3716,87 @@ test("R17 NIT-3: the run's re-lookup of a PaymentIntent money hold the key may n
   await t2.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r17_n3b','payment','unknown',20000,$3)`, [o, b2.id, Date.now()]);
   assert.equal((await collection.resolveCardOperation(t2.tx, fakeAutoStripe(t2.state, { retrieve: () => null }), o, (await collection.unknownCardOperations(t2.pool, o)).find((r: any) => r.provider_reference === "pi_r17_n3b")!)).kind, "unknown");
   assert.equal((await t2.notes()).filter((n) => n === progress.STRIPE_PERMISSION_NOTICE.el).length, 0);
+});
+
+// ---------------- Review 18 ----------------
+
+test("R18 LOW-1: «Δεν έγινε χρέωση» of a PaymentIntent money hold (not a card hold) that Stripe does not find with the current key needs the typed confirmation (CONFIRM_NO_CHARGE:missing); the notice says so, never «καμία χρέωση»", async () => {
+  const t = await setup();
+  const read = (r: () => any) => captureIntents(t.state, { capture: () => ({}), retrieve: r });
+  const c = await t.booking({ card: true, deadline: Date.now() + 86_400_000 });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r18_l1','payment','unknown',20000,$3)`, [o, c.id, Date.now()]);
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'unknown','pi_r18_l1',$3)`, [o, c.id, Date.now()]);
+  const opId = Number((await r14Row(t, "pi_r18_l1")).id);
+  assert.equal(await holdOf(t, c.id, "pi_r18_l1"), false);
+  for (const confirmText of [undefined, "", "yes"]) await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId, confirmText }), /^Error: CONFIRM_NO_CHARGE:missing$/);
+  assert.equal((await r14Row(t, "pi_r18_l1")).status, "unknown", "nothing closed without typing");
+  assert.equal(Number((await t.row(`SELECT count(*)::int AS n FROM balance_collection_attempts WHERE booking_id=$1 AND status='unknown'`, [c.id])).n), 1, "automatic collection stays stopped");
+  // typed (accents and case ignored): closed, the notice carries the «not found with this key» text
+  const r = await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId, confirmText: " δεν  εγινε " });
+  assert.deepEqual({ ...r }, { checkedAtStripe: true, reason: "missing" });
+  assert.equal((await r14Row(t, "pi_r18_l1")).status, "reviewed");
+  const note = (await t.notes()).find((n) => n.startsWith("«Δεν έγινε χρέωση»") && n.includes(c.reference));
+  assert.ok(note?.includes("Το Stripe δεν βρίσκει την πληρωμή με το τρέχον κλειδί"), note);
+  assert.ok(note?.includes(progress.PAYMENT_MISSING_NOTICE.el), note);
+  assert.ok(!note?.includes("καμία χρέωση"), note);
+  const en = (await t.row(`SELECT title_en FROM pms_notifications WHERE title_el=$1`, [note])).title_en;
+  assert.ok(en.includes(progress.PAYMENT_MISSING_NOTICE.en), en);
+  // route passes the reason through; the panel prompts with its own text (the same typed path as `unreachable`)
+  assert.ok(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8").includes(`m.startsWith("CONFIRM_NO_CHARGE:")`));
+  assert.match(readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8"), /missing: "stp\.unknown\.typeConfirmMissing"/);
+  assert.ok((pmsDictionaries as any).el["stp.unknown.typeConfirmMissing"].includes(progress.PAYMENT_MISSING_NOTICE.el));
+  assert.ok((pmsDictionaries as any).el["stp.unknown.typeConfirmMissing"].includes("ΔΕΝ ΕΓΙΝΕ"));
+  assert.ok((pmsDictionaries as any).en["stp.unknown.typeConfirmMissing"].includes(progress.PAYMENT_MISSING_NOTICE.en));
+  assert.ok((pmsDictionaries as any).en["stp.unknown.typeConfirmMissing"].includes("NO CHARGE"));
+});
+
+test("R18 NIT-2: releasing a hold restored after a capture whose answer was lost (capture_sent_at kept) that Stripe no longer finds is a «capture may have gone through» hold, not AUTHORIZATION_UNCAPTURED", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r18_n2");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("timeout"); } }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("never"); }, retrieve: (id) => ({ id, status: "requires_capture", amount: 20000 }) }), { ownerId: o, actor: "7", bookingId: b.id, now: later() }), /CAPTURE_NOT_DONE/);
+  assert.deepEqual([(await r14Row(t, "pi_r18_n2")).status, (await r14Row(t, "pi_r18_n2")).capture_sent_at !== null], ["authorized", true]);
+  const releasing = { ...captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw notFound(); } }), cancel: async () => { throw notFound(); } };
+  await assert.rejects(cardCharge.releaseAuthorization(t.tx, releasing, { ownerId: o, bookingId: b.id }), /AUTHORIZATION_MISSING/);
+  assert.equal(await attemptError(t, "pi_r18_n2"), progress.HOLD_FROM_AUTHORIZATION);
+  assert.equal(await holdOf(t, b.id, "pi_r18_n2"), true);
+});
+
+/** Stripe for a capture that records each press's idempotency key; `answer(n)` answers the n-th capture. No inTx check (used concurrently). */
+function keyedCapture(answer: (n: number) => any, retrieve?: (id: string) => any) {
+  const keys: string[] = [];
+  return {
+    keys,
+    capture: async (_id: string, _params: any, opts: { idempotencyKey: string }) => { keys.push(opts.idempotencyKey); await new Promise((r) => setTimeout(r, 5)); return answer(keys.length); },
+    retrieve: async (id: string) => { if (!retrieve) throw Error("network"); return retrieve(id); },
+    create: async () => { throw Error("not used"); }, list: async () => ({ data: [], has_more: false }), cancel: async () => ({}),
+  };
+}
+
+test("R18 NIT-3: a capture pressed again after a restore (its first answer lost) uses a new idempotency key (a stored 5xx is not replayed); the same press stays idempotent, and two concurrent presses capture once", async () => {
+  const t = await setup();
+  const captured = (id: string) => ({ id, status: "succeeded", amount_received: 20000, currency: "eur", latest_charge: okCharge });
+  const b = await heldBooking(t, "pi_r18_n3");
+  const first = keyedCapture(() => { throw Error("timeout"); });
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, first, { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  assert.deepEqual(first.keys, ["corali-capture-pi_r18_n3-20000"], "a first capture keeps its key");
+  const sent = Number((await r14Row(t, "pi_r18_n3")).capture_sent_at);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("never"); }, (id) => ({ id, status: "requires_capture", amount: 20000 })), { ownerId: o, actor: "7", bookingId: b.id, now: later() }), /CAPTURE_NOT_DONE/);
+  const second = keyedCapture(() => captured("pi_r18_n3"));
+  assert.equal((await cardCharge.captureAuthorization(t.tx, second, { ownerId: o, actor: "7", bookingId: b.id })).action, "capture");
+  assert.equal(second.keys.length, 1);
+  assert.notEqual(second.keys[0], first.keys[0], "a re-capture after a restore is a new request at Stripe");
+  assert.equal(second.keys[0], `corali-capture-pi_r18_n3-20000-${sent}`, "deterministic: from the previous capture's time");
+  assert.deepEqual(await piLines(t, b.id), [[-20000, "pi_r18_n3"]]);
+  // two presses at once after a restore: the row lock and `capturing` let only one reach Stripe
+  const d = await heldBooking(t, "pi_r18_n3_dup");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("timeout"); }), { ownerId: o, actor: "7", bookingId: d.id }), /CAPTURE_PENDING/);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("never"); }, (id) => ({ id, status: "requires_capture", amount: 20000 })), { ownerId: o, actor: "7", bookingId: d.id, now: later() }), /CAPTURE_NOT_DONE/);
+  const both = keyedCapture(() => captured("pi_r18_n3_dup"));
+  const results = await Promise.allSettled([1, 2].map(() => cardCharge.captureAuthorization(t.tx, both, { ownerId: o, actor: "7", bookingId: d.id })));
+  assert.equal(both.keys.length, 1, "one capture call");
+  assert.equal(results.filter((r) => r.status === "fulfilled" && (r.value as any).action === "capture").length, 1);
+  const other = results.find((r) => !(r.status === "fulfilled" && (r.value as any).action === "capture"))!;
+  assert.ok(other.status === "rejected" ? /CAPTURE_PENDING/.test(String(other.reason)) : (other.value as any).action === "authorization_settled", String((other as any).reason ?? JSON.stringify((other as any).value)));
+  assert.deepEqual(await piLines(t, d.id), [[-20000, "pi_r18_n3_dup"]]);
 });
