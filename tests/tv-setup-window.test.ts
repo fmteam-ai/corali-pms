@@ -1,6 +1,6 @@
 // Security review 14/12/2026 (Corali TV 1.30): a guest must not be able to open the TV's setup screen and bind the TV to
-// their own server. The PMS opens a short set-up window (SETUP_WINDOW, ≤ 15′) for one TV — owner / admin, password +
-// 2FA, a written reason, audit + notification, rate limit, only to an app that knows the command (≥ 1.30). Real route
+// their own server. The PMS opens a short set-up window (SETUP_WINDOW, ≤ 15′) for one TV — owner only (like the
+// emergency unlock; independent review 14/12, finding 4), password + 2FA, a written reason, audit + notification, rate limit, only to an app that knows the command (≥ 1.30). Real route
 // + real schema (PGlite) + the sources of the app / page parts that close the hole.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +10,7 @@ import { room, cmds } from "./helpers/tv-fixtures.ts";
 import { ALL_COMMANDS, reportStatus, setupWindowMinutes, SETUP_WINDOW_APP, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
 import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
+const src = (p: string) => readFileSync(p, "utf8");
 const dbs: DB[] = [];
 after(async () => { for (const d of dbs) await d.pg.close(); });
 async function setup(user: TestUser = owner()) {
@@ -34,7 +35,7 @@ test("S1. the command: in the list, minutes 1..15 (default 10), app ≥ 1.30 (ve
   assert.deepEqual([SETUP_WINDOW_APP, SETUP_WINDOW_MINUTES, SETUP_WINDOW_MAX_MINUTES], [31, 10, 15]);
   assert.deepEqual([setupWindowMinutes(), setupWindowMinutes(1), setupWindowMinutes(15), setupWindowMinutes(16), setupWindowMinutes(0), setupWindowMinutes(2.5), setupWindowMinutes("x" as never)], [10, 1, 15, null, null, null, null]);
   assert.equal(COMMAND_CAPABILITY.SETUP_WINDOW, null);
-  assert.equal(commandAllowed("SETUP_WINDOW", {}), true, "gated at queue time (owner/admin + 2FA) and by version at delivery");
+  assert.equal(commandAllowed("SETUP_WINDOW", {}), true, "gated at queue time (owner + 2FA) and by version at delivery");
 });
 
 test("S2. EXECUTED only when the TV reports the window it opened (SETUP_WINDOW:<minutes>)", () => {
@@ -45,17 +46,25 @@ test("S2. EXECUTED only when the TV reports the window it opened (SETUP_WINDOW:<
   assert.equal(reportStatus(d, { status: "FAILED", error: "BAD_VALUE" }), "FAILED");
 });
 
-test("S3. only owner / admin; reception (integrations.write but not admin) is refused", async () => {
+test("S3. owner only (parity with the emergency unlock): admin and reception (integrations.write) are refused", async () => {
   await setup({ id: 9, ownerId: OWNER, username: "mgr", role: "manager", permissions: { "integrations.write": true } });
   const r = await appRoom(harness.db!, "301");
   const res = await open(r.id);
   assert.ok([403].includes(res.status), JSON.stringify(res.body));
-  assert.ok(["OWNER_ADMIN_ONLY", "FORBIDDEN"].includes(res.body.error), res.body.error);
+  assert.ok(["OWNER_ONLY", "FORBIDDEN"].includes(res.body.error), res.body.error);
   assert.equal((await cmds(harness.db!, r.id)).length, 0);
+  // independent review 14/12, finding 4a: an admin is refused too — before the password / 2FA is even asked
+  const db = await setup(admin());
+  const r2 = await appRoom(db, "309");
+  const res2 = await open(r2.id);
+  assert.equal(res2.status, 403, JSON.stringify(res2.body));
+  assert.equal(res2.body.error, "OWNER_ONLY");
+  assert.equal(harness.stepUpCalls.length, 0, "no step-up for a refused role");
+  assert.equal((await cmds(db, r2.id)).length, 0);
 });
 
 test("S4. password + 2FA (second factor required) and a written reason; nothing queued without them", async () => {
-  const db = await setup(admin());
+  const db = await setup();
   const r = await appRoom(db, "302");
   const noStep = await post(sound(), "/api/pms/tv/sound", { action: "setup_window", roomId: r.id, reason: "αλλαγή Wi-Fi δωματίου" });
   assert.equal(noStep.status, 401);
@@ -134,6 +143,23 @@ test("S8. delivery: an older app never gets it (APP_TOO_OLD); a plain window is 
   assert.deepEqual((await db.query(`SELECT status,error FROM tv_screen_commands WHERE room_id=$1`, [b.id])).rows.map((x) => [x.status, x.error]), [["FAILED", "ROOM_OCCUPIED"]]);
 });
 
+test("S6b. the command is queued in the SAME transaction as the audit row and the notification: a failed audit leaves nothing queued (finding 4b)", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "310");
+  // the audit row of this action cannot be written (e.g. the audit table refuses it)
+  await db.query(`ALTER TABLE audit_logs ADD CONSTRAINT test_no_setup_audit CHECK (action <> 'tv.setup_window')`);
+  let status = 0;
+  try { status = (await open(r.id)).status; } catch { status = 500; }
+  assert.ok(status >= 400, `not a success (${status})`);
+  assert.equal((await cmds(db, r.id)).length, 0, "no SETUP_WINDOW command without its audit row");
+  assert.equal((await db.query(`SELECT 1 FROM pms_notifications`)).rows.length, 0, "no notification either");
+  // the route passes its transaction client to queueCommand (a pooled db() query would commit on its own connection)
+  const route = src("app/api/pms/tv/sound/route.ts");
+  const block = route.slice(route.indexOf(`if (x.action === "setup_window")`), route.indexOf(`if (x.action === "language")`));
+  assert.match(block, /withTransaction\(async \(c\) => \{[\s\S]*queueCommand\([^)]*\{[^}]*client: c[\s\S]*recordAudit\([\s\S]*pushNotification\(c,/, "queue → audit → notification, one transaction");
+  assert.match(block, /if \(u\.role !== "owner"\) return Response\.json\(\{ ok: false, error: "OWNER_ONLY" \}/);
+});
+
 test("S9. rate limit: at most 10 windows an hour per user", async () => {
   const db = await setup();
   const r = await appRoom(db, "308");
@@ -144,7 +170,6 @@ test("S9. rate limit: at most 10 windows an hour per user", async () => {
 });
 
 // ───────────── the app and the page (sources) ─────────────
-const src = (p: string) => readFileSync(p, "utf8");
 
 test("S10. app: allow-listed hotel servers only; the setup screen behind the gate; the window command; 1.30", () => {
   const guard = src("android-tv/src/gr/hotelcorali/tv/TvGuard.java");
@@ -186,10 +211,11 @@ test("S12. page shim: accepts the port only from the app (source null, the exact
   for (const p of ["app/tv/[token]/tv-screen.tsx", "app/tv/[token]/tv-assistant.tsx"]) assert.doesNotMatch(src(p), /window\.CoraliTV(App|Voice)/, `${p} goes through the shim`);
 });
 
-test("S13. PMS card: the button, owner/admin only, for apps 1.30+", () => {
+test("S13. PMS card: the button, owner only (like the emergency unlock), for apps 1.30+", () => {
   const ui = src("app/pms/tv/room-tv-cards.tsx");
   assert.match(ui, /Άνοιγμα ρύθμισης TV \(10′\)/);
-  assert.match(ui, /canLock && d && \(d\.app \?\? 0\) >= 31/);
+  assert.match(ui, /isOwner && d && \(d\.app \?\? 0\) >= 31/);
+  assert.doesNotMatch(ui, /canLock && d && \(d\.app \?\? 0\) >= 31/, "not for admins any more");
   assert.match(ui, /action: "setup_window"/);
   assert.match(ui, /ROOM_OCCUPIED_CONFIRM/);
 });

@@ -1,0 +1,86 @@
+// Independent review 14/12/2026 of Corali TV 1.30 — source-level rules of the Android app (android-tv/src), checked by
+// reading the Java sources (the JVM tests in android-tv/test cover the pure rules: GuardTest → TvGuard / Outage /
+// LinkHistory).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const javaFiles = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+  const p = join(dir, f);
+  return statSync(p).isDirectory() ? javaFiles(p) : p.endsWith(".java") ? [p] : [];
+});
+const src = (p: string) => readFileSync(p, "utf8");
+const APP = "android-tv/src/gr/hotelcorali/tv";
+
+test("finding 3: every HttpURLConnection the app opens is followed at once by setInstanceFollowRedirects(false)", () => {
+  let n = 0;
+  for (const f of javaFiles("android-tv/src")) {
+    const lines = src(f).split("\n");
+    lines.forEach((line, i) => {
+      if (!/\.openConnection\(\)/.test(line)) return;
+      n++;
+      const next = lines.slice(i + 1).find((l) => l.trim() !== "" && !l.trim().startsWith("//")) ?? "";
+      assert.match(next, /\bhttp\.setInstanceFollowRedirects\(false\);/, `${f}:${i + 1} — the statement after openConnection() must turn redirects off`);
+    });
+  }
+  assert.ok(n >= 7, `all connections found (${n})`);
+  assert.doesNotMatch(javaFiles("android-tv/src").map(src).join("\n"), /setInstanceFollowRedirects\(true\)|HttpURLConnection\.setFollowRedirects\(/);
+});
+
+test("finding 3: a 3xx is a failure, never read as the hotel server's answer", () => {
+  assert.match(src(`${APP}/SetupActivity.java`), /if \(code >= 300 && code < 400\) throw new java\.io\.IOException/);
+  assert.match(src(`${APP}/Tv2Client.java`), /if \(code >= 300 && code < 400\) return new Answer\(code/);
+  assert.match(src(`${APP}/PrivacyAgent.java`), /if \(code >= 300 && code < 400\) return null;/);
+  assert.match(src(`${APP}/DeviceSession.java`), /if \(code != 200\)/);
+  assert.match(src(`${APP}/AppUpdater.java`), /getResponseCode\(\) != 200/);
+  const wake = src(`${APP}/WakeService.java`);
+  assert.match(wake, /observe\(Outage\.classify\(code\)\)/, "the 20-second check classifies a 3xx as «not reached»");
+});
+
+test("finding 1: a revoked / replaced TV forgets its previous link; Restore only inside the PMS window", () => {
+  const prefs = src(`${APP}/Prefs.java`);
+  const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
+  assert.match(clear, /LinkHistory\.revoke\(m\)/, "clearTv2 drops prev_* (LinkHistory.revoke)");
+  assert.match(clear, /putLinks\(e, m\)/, "and writes the link keys exactly (removed keys are removed)");
+  assert.match(clear, /\.remove\("setup_until"\)/, "and ends any set-up window");
+  const restore = prefs.slice(prefs.indexOf("boolean restorePreviousScreen("), prefs.indexOf("private java.util.Map<String, String> links()"));
+  assert.match(restore, /^boolean restorePreviousScreen\(long now\) \{(?:\s*\/\/[^\n]*)*\s*if \(!setupAction\(TvGuard\.Action\.RESTORE, now\)\) return false;/, "the mode is checked first");
+  assert.doesNotMatch(prefs, /last_ok_at|lastOkAt/, "no wall-clock «last contact» any more (finding 2)");
+});
+
+test("findings 2 + 5: SetupActivity gates every button / field on the mode and re-checks the gate", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  // every interactive view created on the screen is registered with gate(...)
+  const views = [...s.matchAll(/(?:final )?(?:Button|CheckBox) (\w+) = (?:button\(|new CheckBox\()/g)].map((m) => m[1]);
+  views.push("connect", "code", "server");
+  assert.ok(views.length >= 10, views.join(","));
+  for (const v of views) assert.match(s, new RegExp(`gate\\(TvGuard\\.Action\\.\\w+, (?:[\\w, ]*\\b)?${v}\\b`), `${v} is gated`);
+  const expect: Record<string, string> = { restore: "RESTORE", baseline: "SAVE_BASELINE", wake: "OPEN_ON_WAKE", allow: "SETTINGS_INTENTS", admin: "SETTINGS_INTENTS", battery: "SETTINGS_INTENTS", adb: "ADB_CHECK", connect: "CONNECT_CODE", code: "CONNECT_CODE", server: "CONNECT_CODE", back: "INFO" };
+  for (const [v, a] of Object.entries(expect)) assert.match(s, new RegExp(`gate\\(TvGuard\\.Action\\.${a}, (?:[\\w, ]*\\b)?${v}\\b`), `${v} → ${a}`);
+  // checked again at the moment of use (a window may end while a dialog is open)
+  for (const a of ["RESTORE", "SAVE_BASELINE", "OPEN_ON_WAKE", "SETTINGS_INTENTS", "ADB_CHECK", "CONNECT_CODE"]) assert.match(s, new RegExp(`allowed\\(TvGuard\\.Action\\.${a}\\)`), `${a} re-checked on use`);
+  assert.doesNotMatch(s, /staffWindow|final boolean staff\b/, "no gate computed once in onCreate");
+  // finding 5: re-check on resume, at the window's end, and close when the gate closes; a connect ends the window
+  assert.match(s, /protected void onResume\(\) \{\s*super\.onResume\(\);\s*applyGate\(\);/);
+  assert.match(s, /main\.postDelayed\(recheck, /);
+  assert.match(s, /until - now \+ 100/, "next re-check at the end of the PMS window");
+  assert.match(s, /if \(m == TvGuard\.Mode\.CLOSED\) \{ closeGate\(\); return; \}/);
+  assert.match(s, /prefs\.setSetupUntil\(0\); \/\/ 1\.30 \(finding 5\)/, "the window ends after a successful connect");
+  assert.match(src(`${APP}/Tv2Client.java`), /if \(!before\.equals\(prefs\.screenUrl\(\)\)\) prefs\.setSetupUntil\(0\);/, "and after a tv2 bind to another link");
+});
+
+test("finding 2: the offline recovery is fed by the running service only (monotonic clock, network state, reset on wake / boot)", () => {
+  const w = src(`${APP}/WakeService.java`);
+  assert.match(w, /Outage\.SERVICE\.observe\(r, r != Outage\.Result\.UNREACHABLE \|\| networkUp\(\), android\.os\.SystemClock\.elapsedRealtime\(\)\)/);
+  assert.match(w, /NET_CAPABILITY_INTERNET/);
+  assert.ok((w.match(/Outage\.SERVICE\.reset\(\)/g) ?? []).length >= 3, "screen-on, service start, boot");
+  assert.match(w, /observe\(r\.optBoolean\("ok"\) \? Outage\.Result\.OK : Outage\.Result\.REJECTED\)/);
+  assert.match(src(`${APP}/Prefs.java`), /Outage\.SERVICE\.recovery\(android\.os\.SystemClock\.elapsedRealtime\(\)\)/);
+});
+
+test("User-Agent: CoraliTV2/<installed versionName> (nothing on the server parses it); CoraliTV/1.15 unchanged (legacy pairing display)", () => {
+  const m = src(`${APP}/MainActivity.java`);
+  assert.match(m, /" CoraliTV\/1\.15 CoraliTV2\/" \+ appVersion\(\)/);
+  assert.doesNotMatch(m, /CoraliTV2\/1\.28/);
+});

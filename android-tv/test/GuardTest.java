@@ -5,10 +5,13 @@ import java.util.Map;
 
 /**
  * JVM test of Corali TV 1.30's security rules (security review 14/12/2026, finding 1), pure — no Android classes:
- *   javac --release 8 -d /tmp/cls android-tv/src/gr/hotelcorali/tv/{TvGuard,LinkHistory,PrivacyParse}.java android-tv/test/GuardTest.java
+ *   javac --release 8 -d /tmp/cls android-tv/src/gr/hotelcorali/tv/{TvGuard,Outage,LinkHistory,PrivacyParse}.java android-tv/test/GuardTest.java
  *   java -cp /tmp/cls gr.hotelcorali.tv.GuardTest
  * • TvGuard.allowedUrl: only the hotel's servers (https, no explicit port, host on the fixed list, any letter case);
- * • TvGuard.setupAllowed: when the set-up screen may open (no room; a PMS window ≤ 15 min; 30 min without the server);
+ * • TvGuard.setupMode / allowed: when the set-up screen opens and what it may do (no room; a PMS window ≤ 15 min;
+ *   an outage observed by the running service — Outage — only a new code then);
+ * • Outage: the offline recovery counts only failed checks observed in this boot with the network up (standby, reboot,
+ *   4xx, network down and wall-clock jumps open nothing);
  * • LinkHistory.saveAllowed / restoreAllowed (what Prefs.saveScreen / restorePreviousScreen run): never a foreign host.
  */
 public final class GuardTest {
@@ -32,19 +35,89 @@ public final class GuardTest {
         };
         for (String u : refused) check(!TvGuard.allowedUrl(u), "refused: " + u);
 
-        // ---- the set-up gate (pure): configured, setupUntil, lastOkAt, now
+        // ---- the set-up gate (pure): which mode — configured, setupUntil, now, outage observed by the service
         long now = 1_800_000_000_000L, min = 60_000L;
-        check(TvGuard.setupAllowed(false, 0, 0, now), "a TV without a room: the set-up screen opens freely");
-        check(!TvGuard.setupAllowed(true, 0, now - 5 * min, now), "a TV with a room, no PMS window, server reached 5 min ago: closed");
-        check(!TvGuard.setupAllowed(true, 0, 0, now), "a TV with a room and no recorded contact: closed (Prefs starts the clock at first use)");
-        check(TvGuard.setupAllowed(true, now + 10 * min, now - min, now), "inside the PMS window (10 min left): open");
-        check(TvGuard.setupAllowed(true, now + 15 * min, now - min, now), "a 15-minute window: open");
-        check(!TvGuard.setupAllowed(true, now + 16 * min, now - min, now), "a window more than 15 min ahead (clock moved back / bad value): closed");
-        check(!TvGuard.setupAllowed(true, now - 1, now - min, now), "the window has ended: closed");
-        check(!TvGuard.setupAllowed(true, 0, now - 29 * min, now), "29 min without the server: still closed");
-        check(TvGuard.setupAllowed(true, 0, now - 30 * min, now), "30 min without the server (network / server down): open for recovery");
-        check(!TvGuard.setupAllowed(true, 0, now + 60 * min, now), "a last contact in the future (clock moved back): closed");
-        check(!TvGuard.staffWindow(true, 0, now) && TvGuard.staffWindow(true, now + 5 * min, now) && TvGuard.staffWindow(false, 0, now), "baseline only in the PMS window or on a TV without a room (not in the offline recovery)");
+        check(TvGuard.setupMode(false, 0, now, false) == TvGuard.Mode.UNCONFIGURED, "a TV without a room: the set-up screen opens (UNCONFIGURED)");
+        check(TvGuard.setupMode(true, 0, now, false) == TvGuard.Mode.CLOSED, "a TV with a room, no PMS window, no observed outage: closed");
+        check(TvGuard.setupMode(true, now + 10 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "inside the PMS window (10 min left): PMS_WINDOW");
+        check(TvGuard.setupMode(true, now + 15 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "a 15-minute window: PMS_WINDOW");
+        check(TvGuard.setupMode(true, now + 16 * min, now, false) == TvGuard.Mode.CLOSED, "a window more than 15 min ahead (clock moved back / bad value): closed");
+        check(TvGuard.setupMode(true, now - 1, now, false) == TvGuard.Mode.CLOSED, "the window has ended: closed");
+        check(TvGuard.setupMode(true, 0, now, true) == TvGuard.Mode.OFFLINE_RECOVERY, "an outage observed by the service: OFFLINE_RECOVERY");
+        check(TvGuard.setupMode(true, now + 5 * min, now, true) == TvGuard.Mode.PMS_WINDOW, "PMS window and outage: the PMS window wins (staff)");
+        check(TvGuard.setupMode(false, now + 5 * min, now, true) == TvGuard.Mode.UNCONFIGURED, "no room (revoked) with a stale window: UNCONFIGURED, not the staff window");
+
+        // ---- which set-up actions each mode allows (finding 1 + 2)
+        for (TvGuard.Action x : TvGuard.Action.values()) {
+            check(TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, x), "PMS window allows " + x);
+            check(!TvGuard.allowed(TvGuard.Mode.CLOSED, x), "closed allows nothing: " + x);
+            boolean rec = x == TvGuard.Action.CONNECT_CODE || x == TvGuard.Action.INFO;
+            check(TvGuard.allowed(TvGuard.Mode.OFFLINE_RECOVERY, x) == rec, "offline recovery " + (rec ? "allows " : "refuses ") + x);
+        }
+        check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.RESTORE), "a TV without a room (new / revoked) never restores the previous link");
+        check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SAVE_BASELINE), "a TV without a room never saves a baseline");
+        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.CONNECT_CODE) && TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.INFO), "a TV without a room (new / revoked) can be connected with a new PMS code");
+        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SETTINGS_INTENTS), "installation (no room yet): the permission screens are offered");
+        check(!TvGuard.allowed(null, TvGuard.Action.INFO) && !TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, null), "null mode / action: refused");
+
+        // ---- the offline recovery: an outage the running service observed in THIS boot (elapsedRealtime, network up)
+        long s = 5 * min, step = 20_000L; // checks every 20 s
+        Outage o = new Outage();
+        for (long t = 0; t <= 30 * min; t += step) o.observe(Outage.Result.UNREACHABLE, true, s + t);
+        check(o.recovery(s + 30 * min), "30 min of failed checks, network up (server down): recovery");
+        check(o.recovery(s + 30 * min + 2 * min), "...still within 3 min of the last failure");
+        check(!o.recovery(s + 30 * min + 4 * min), "...but not 4 min after the last observed failure (the service stopped observing)");
+        Outage o29 = new Outage();
+        for (long t = 0; t <= 29 * min; t += step) o29.observe(Outage.Result.UNREACHABLE, true, s + t);
+        check(!o29.recovery(s + 29 * min), "29 min of failed checks: no recovery yet");
+        // standby / power-off: the wall clock (and elapsedRealtime) moves on, nothing observed in between
+        Outage sb = new Outage();
+        sb.observe(Outage.Result.UNREACHABLE, true, s);
+        sb.observe(Outage.Result.UNREACHABLE, true, s + step);
+        for (long t = 8 * 60 * min; t <= 8 * 60 * min + 5 * min; t += step) sb.observe(Outage.Result.UNREACHABLE, true, s + t);
+        check(!sb.recovery(s + 8 * 60 * min + 5 * min), "8 h of standby between two failures is not an observed outage");
+        Outage sparse = new Outage();
+        for (long t = 0; t <= 40 * min; t += 4 * min) sparse.observe(Outage.Result.UNREACHABLE, true, s + t);
+        check(!sparse.recovery(s + 40 * min), "failures 4 min apart (service paused / CPU asleep): no recovery");
+        // a reboot: the tracker lives in memory (a new process starts empty) — elapsedRealtime restarts near 0
+        Outage boot = new Outage();
+        check(!boot.recovery(10 * min), "after a reboot nothing is observed: no recovery");
+        for (long t = 0; t <= 31 * min; t += step) boot.observe(Outage.Result.UNREACHABLE, true, s + t);
+        boot.reset();
+        check(!boot.recovery(s + 31 * min), "screen-on / wake resets the observed outage");
+        // a 4xx (token revoked / unknown) is NOT an outage, however long it lasts
+        Outage rev = new Outage();
+        for (long t = 0; t <= 120 * min; t += step) rev.observe(Outage.classify(t % 2 == 0 ? 401 : 404), true, s + t);
+        check(!rev.recovery(s + 120 * min) && rev.rejected(), "2 h of 401 / 404 (revoked token): no recovery, kept as «rejected»");
+        Outage mix = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) mix.observe(t == 15 * min ? Outage.Result.REJECTED : Outage.Result.UNREACHABLE, true, s + t);
+        check(!mix.recovery(s + 31 * min), "a 4xx in the middle restarts the run");
+        check(Outage.classify(403) == Outage.Result.REJECTED && Outage.classify(404) == Outage.Result.REJECTED && Outage.classify(429) == Outage.Result.REJECTED, "classify: 4xx → REJECTED");
+        check(Outage.classify(500) == Outage.Result.UNREACHABLE && Outage.classify(503) == Outage.Result.UNREACHABLE && Outage.classify(302) == Outage.Result.UNREACHABLE && Outage.classify(301) == Outage.Result.UNREACHABLE, "classify: 5xx / 3xx (redirects not followed) → UNREACHABLE");
+        // a successful check resets
+        Outage okr = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) okr.observe(t == 20 * min ? Outage.Result.OK : Outage.Result.UNREACHABLE, true, s + t);
+        check(!okr.recovery(s + 31 * min), "a successful check in the middle restarts the run");
+        // network down (no Wi-Fi / cable): not the server's outage
+        Outage down = new Outage();
+        for (long t = 0; t <= 60 * min; t += step) down.observe(Outage.Result.UNREACHABLE, false, s + t);
+        check(!down.recovery(s + 60 * min), "1 h without network (device offline): no recovery");
+        Outage flap = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) flap.observe(Outage.Result.UNREACHABLE, t != 16 * min, s + t);
+        check(!flap.recovery(s + 31 * min), "network down in the middle restarts the run");
+        Outage srv = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) srv.observe(Outage.Result.UNREACHABLE, true, s + t);
+        check(srv.recovery(s + 31 * min) && !srv.rejected(), "network up, server unreachable / 5xx for 31 min: recovery");
+        // NTP / a wrong boot clock: the wall clock jumps years, the monotonic clock does not — the tracker never sees it
+        Outage ntp = new Outage();
+        ntp.observe(Outage.Result.UNREACHABLE, true, s);
+        check(!ntp.recovery(s + step), "a wall-clock jump (NTP correcting a wrong boot clock) opens nothing: one failure, 20 s observed");
+        check(TvGuard.setupMode(true, now + 365L * 24 * 60 * min, now, false) == TvGuard.Mode.CLOSED, "a set-up window «a year ahead» after the clock was corrected: closed");
+        Outage back = new Outage();
+        back.observe(Outage.Result.UNREACHABLE, true, s + 40 * min);
+        back.observe(Outage.Result.UNREACHABLE, true, s);
+        check(!back.recovery(s), "time going backwards restarts the run");
+
         check(TvGuard.setupWindowEnd(10, now) == now + 10 * min && TvGuard.setupWindowEnd(15, now) == now + 15 * min, "SETUP_WINDOW 10 / 15 min");
         check(TvGuard.setupWindowEnd(0, now) == -1 && TvGuard.setupWindowEnd(16, now) == -1 && TvGuard.setupWindowEnd(-5, now) == -1, "SETUP_WINDOW 0 / 16 / negative refused");
 
@@ -68,6 +141,31 @@ public final class GuardTest {
         LinkHistory.save(oldServer, prod, "113", "https://booking.hotelcorali.gr");
         check(!LinkHistory.restoreAllowed(oldServer) && prod.equals(oldServer.get(LinkHistory.URL)), "restore refused when only the previous SERVER is foreign");
         check(!LinkHistory.restoreAllowed(new HashMap<String, String>()), "no previous link: refused");
+
+        // ---- finding 1: a revoked / replaced TV (Prefs.clearTv2) forgets the previous link too
+        Map<String, String> rv = new HashMap<String, String>();
+        LinkHistory.saveAllowed(rv, test, "113", "https://booking-test.hotelcorali.gr");
+        LinkHistory.saveAllowed(rv, prod, "113", "https://booking.hotelcorali.gr");
+        check(LinkHistory.hasAllowedPrevious(rv), "before the revocation a previous link exists");
+        LinkHistory.revoke(rv);
+        check(!TvGuard.allowedUrl(rv.get(LinkHistory.URL)), "revoked: no room link (the TV counts as not set up)");
+        check(!LinkHistory.hasPrevious(rv) && !LinkHistory.restoreAllowed(rv) && !rv.containsKey(LinkHistory.PREV_URL) && !rv.containsKey(LinkHistory.PREV_SERVER) && !rv.containsKey(LinkHistory.PREV_ROOM), "revoked: the previous link is gone — Restore cannot rebind a revoked TV");
+        check("https://booking.hotelcorali.gr".equals(rv.get(LinkHistory.SERVER)), "revoked: the server address stays for the set-up field");
+        java.util.Set<String> keys = new java.util.HashSet<String>(java.util.Arrays.asList(LinkHistory.KEYS));
+        check(keys.contains(LinkHistory.PREV_URL) && keys.contains(LinkHistory.PREV_ROOM) && keys.contains(LinkHistory.PREV_SERVER) && keys.size() == 6, "LinkHistory.KEYS lists every link key (Prefs reads / writes / removes exactly these)");
+
+        // ---- finding 8: «https://» in any letter case, like TvGuard
+        Map<String, String> uc = new HashMap<String, String>();
+        uc.put(LinkHistory.URL, prod);
+        uc.put(LinkHistory.PREV_URL, "HTTPS://BOOKING-TEST.hotelcorali.gr/tv/TESTTOKEN0123456789abcd");
+        uc.put(LinkHistory.PREV_SERVER, "HTTPS://Booking-Test.HotelCorali.gr");
+        check(LinkHistory.hasPrevious(uc) && LinkHistory.hasAllowedPrevious(uc), "a previous link written as HTTPS://… counts (as TvGuard does)");
+        Map<String, String> ucs = new HashMap<String, String>();
+        ucs.put(LinkHistory.URL, "HTTPS://BOOKING.hotelcorali.gr/tv/OLDTOKEN0123456789abcdef");
+        LinkHistory.save(ucs, prod, "113", "https://booking.hotelcorali.gr");
+        check("HTTPS://BOOKING.hotelcorali.gr/tv/OLDTOKEN0123456789abcdef".equals(ucs.get(LinkHistory.PREV_URL)), "save: a current link written as HTTPS://… is kept as the previous one");
+        check(TvGuard.boundElsewhere("HTTPS://EVIL.example/tv/x") && TvGuard.boundElsewhere("https://evil.example/tv/x"), "boundElsewhere: a foreign https link in any letter case fails closed");
+        check(!TvGuard.boundElsewhere(prod) && !TvGuard.boundElsewhere("HTTPS://BOOKING.hotelcorali.gr/tv/x") && !TvGuard.boundElsewhere("") && !TvGuard.boundElsewhere(null), "boundElsewhere: a hotel link (any case) or none is not «elsewhere»");
 
         if (failed > 0) { System.out.println(failed + " FAILED"); System.exit(1); }
         System.out.println("GuardTest: ALL OK");

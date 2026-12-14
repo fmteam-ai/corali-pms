@@ -10,13 +10,15 @@ import java.util.Map;
 final class LinkHistory {
     static final String URL = "screen_url", ROOM = "room", SERVER = "server";
     static final String PREV_URL = "prev_screen_url", PREV_ROOM = "prev_room", PREV_SERVER = "prev_server";
+    /** Every key of the link history (Prefs reads / writes exactly these). */
+    static final String[] KEYS = {URL, ROOM, SERVER, PREV_URL, PREV_ROOM, PREV_SERVER};
 
     private LinkHistory() {}
 
     /** A new link is saved: the current one (if any, and different) becomes the previous one. */
     static void save(Map<String, String> m, String url, String room, String server) {
         String cur = value(m, URL);
-        if (cur.startsWith("https://") && !cur.equals(url)) {
+        if (isHttps(cur) && !cur.equals(url)) {
             m.put(PREV_URL, cur);
             m.put(PREV_ROOM, value(m, ROOM));
             m.put(PREV_SERVER, value(m, SERVER));
@@ -27,7 +29,7 @@ final class LinkHistory {
     }
 
     static boolean hasPrevious(Map<String, String> m) {
-        return value(m, PREV_URL).startsWith("https://") && !value(m, PREV_URL).equals(value(m, URL));
+        return isHttps(value(m, PREV_URL)) && !value(m, PREV_URL).equals(value(m, URL));
     }
 
     /** Swaps current and previous (so the same button also switches back). False when there is no previous link. */
@@ -63,6 +65,22 @@ final class LinkHistory {
     static boolean restoreAllowed(Map<String, String> m) {
         return hasAllowedPrevious(m) && restore(m);
     }
+
+    /**
+     * 1.30 (security review 14/12, finding 1): the PMS revoked / replaced this TV (Prefs.clearTv2) — the room link AND
+     * the previous link are forgotten, so the TV counts as not set up and nothing can rebind it without a new PMS code.
+     * The server address stays (the set-up field's default).
+     */
+    static void revoke(Map<String, String> m) {
+        m.put(URL, "");
+        m.remove(ROOM);
+        m.remove(PREV_URL);
+        m.remove(PREV_ROOM);
+        m.remove(PREV_SERVER);
+    }
+
+    /** "https://" in any letter case (URI schemes are case-insensitive — the same rule as TvGuard.origin). */
+    static boolean isHttps(String url) { return url != null && url.regionMatches(true, 0, "https://", 0, 8); }
 
     /** A short fingerprint of a link (never the token itself): compare before / after a restore. */
     static String fingerprint(String url) {

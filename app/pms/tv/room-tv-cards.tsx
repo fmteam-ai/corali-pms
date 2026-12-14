@@ -139,7 +139,7 @@ const TRIAL_ERR: Record<string, string> = {
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο.", STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης.", STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα τον κωδικό 2FA στο προφίλ σας.", STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.", OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής.",
-  OWNER_ADMIN_ONLY: "Μόνο διαχειριστής.", APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά (χρειάζεται 1.30+). Επόμενο: ενημέρωση εφαρμογής.", NO_SCREEN: "Δεν υπάρχει TV σε αυτό το δωμάτιο.",
+  OWNER_ADMIN_ONLY: "Μόνο διαχειριστής.", OWNER_ONLY: "Μόνο ο ιδιοκτήτης.", APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά (χρειάζεται 1.30+). Επόμενο: ενημέρωση εφαρμογής.", NO_SCREEN: "Δεν υπάρχει TV σε αυτό το δωμάτιο.",
   TOO_MANY_ATTEMPTS: "Πολλές προσπάθειες — ξανά σε 1 ώρα.", INVALID_INPUT: "Γράψτε την αιτία (τουλάχιστον 5 γράμματα).",
   ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη.", NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία.", UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο.",
 };
@@ -409,12 +409,12 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     })()}
                   </section>
                 )}
-                {/* 1.30 (security review): open the TV's setup screen for 10′ — owner/admin, password + 2FA, reason; only apps 1.30+ */}
-                {canLock && d && (d.app ?? 0) >= 31 && (() => {
+                {/* 1.30 (security review): open the TV's setup screen for 10′ — owner only (like the emergency unlock), password + 2FA, reason; only apps 1.30+ */}
+                {isOwner && d && (d.app ?? 0) >= 31 && (() => {
                   const key = `${s.room_id}:setup`;
                   return (
                     <section className="rtvSection wide">
-                      <h4><span aria-hidden>⚙</span>Για τεχνικό: ρύθμιση της TV <small>διαχειριστής · κωδικός + 2FA · καταγράφεται</small></h4>
+                      <h4><span aria-hidden>⚙</span>Για τεχνικό: ρύθμιση της TV <small>ιδιοκτήτης · κωδικός + 2FA · καταγράφεται</small></h4>
                       <div className="rtvTrial">
                         <span className="rtvLabel">Άνοιγμα ρύθμισης TV (10′)</span>
                         <span className="rtvValue"><small>Η οθόνη ρύθμισης της TV (σύνδεσμος δωματίου) ανοίγει μόνο μετά από αυτό, για 10 λεπτά: στην TV κρατήστε πατημένο το «Πίσω» 3 δευτερόλεπτα.</small></span>

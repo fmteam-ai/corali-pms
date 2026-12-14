@@ -9,17 +9,26 @@ TV starts or wakes from standby.
 - **Auto-start:** Android 10+ needs "Display over other apps" for the app (button on the set-up screen). Without it,
   Projectivy Launcher can launch Corali TV at start-up.
 - **Set-up screen again:** hold Back for 3 seconds. A short Back goes to the TV's home screen. Since 1.30 (versionCode 31,
-  security review 14/12/2026) a TV that already has a room opens it only (a) for 10′ after PMS → Corali TV → room card →
-  «Άνοιγμα ρύθμισης TV (10′)» (owner / admin, password + 2FA, reason; command `SETUP_WINDOW`, max 15′), or (b) after
-  30′ without reaching its server (recovery). Otherwise a toast says «Η ρύθμιση ανοίγει από το PMS». A TV without a room
-  opens it freely. Saving a new baseline needs (a).
+  security review 14/12/2026 + independent review) a TV that already has a room opens it only (a) for 10′ after PMS →
+  Corali TV → room card → «Άνοιγμα ρύθμισης TV (10′)» (owner only, password + 2FA, reason; command `SETUP_WINDOW`,
+  max 15′), or (b) in the offline recovery: the running app saw, in this boot, ≥ 30′ of failed checks of its server
+  while the TV's network was up (`Outage`: monotonic clock; standby, reboot, screen-on, a successful check, network
+  down or a 4xx revoked/unknown link start it again). Otherwise a toast says «Η ρύθμιση ανοίγει από το PMS». The screen
+  re-checks the gate (on resume, at the end of the window, every 15″) and closes when it is closed; a connect ends the
+  window. What each mode allows (`TvGuard.allowed`): (a) everything; (b) only a new PMS code (hotel servers only) and
+  the information — no restore, baseline, wake setting, Android Settings screens or ADB check; a TV without a room (new,
+  or revoked by the PMS — its previous link is forgotten too) opens freely for a new code and the installation
+  permissions, but never «Restore previous link» or «Save baseline».
 - **Hotel servers only (1.30):** links, set-up codes, commands, updates and reports go only to `https://` without a port
   on `booking.hotelcorali.gr` or `booking-test.hotelcorali.gr` (`TvGuard.ALLOWED_HOSTS`). A TV bound to any other host
   stops taking its commands and shows the set-up screen. Restoring the previous link refuses a foreign one.
 - **Page bridge (1.30):** the Apps / voice functions reach the page over a private `MessagePort`
   (`PageBridge`, `WebView.postWebMessage` to the hotel origin's main frame only) instead of the global
   `window.CoraliTVApp` / `window.CoraliTVVoice`, which were visible to every frame (YouTube iframe included). The page
-  (`app/tv/[token]/tv-bridge.ts`) still uses those globals with a 1.29 app. Apps open only if listed by the PMS page.
+  (`app/tv/[token]/tv-bridge.ts`) still uses those globals with a 1.29 app. The security boundary is the hotel origin
+  (`TvGuard`) + the main frame: an iframe or another origin never gets the port. `AppBridge.open` also refuses a
+  package the page did not list in its last `installed()` question, but that is only a consistency check, not a
+  control — the same page chooses the list.
 
 ## Build
 

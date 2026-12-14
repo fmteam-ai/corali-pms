@@ -34,6 +34,7 @@ final class Tv2Client {
         // 1.30 (security review): the v207 identity talks only to one of the hotel's servers (TvGuard list)
         if (!TvGuard.allowedUrl(url)) throw new java.io.IOException("HOST_NOT_ALLOWED");
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
+        http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
         try {
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
@@ -47,6 +48,7 @@ final class Tv2Client {
                 out.close();
             }
             int code = http.getResponseCode();
+            if (code >= 300 && code < 400) return new Answer(code, new JSONObject().put("ok", false).put("error", "HTTP_" + code));
             long date = http.getDate();
             if (date > 0 && "GET".equals(method)) clockOffset = date - System.currentTimeMillis();
             InputStream in = code >= 400 ? http.getErrorStream() : http.getInputStream();
@@ -185,7 +187,10 @@ final class Tv2Client {
         long until = System.currentTimeMillis() + lifetime;
         String server = prefs.tv2Server();
         prefs.setTv2Session(session, until);
+        String before = prefs.screenUrl();
         prefs.saveScreen(server + "/tv/" + Uri.encode(a.body.getString("screenToken")), a.body.optString("room"), server);
+        // 1.30 (security review 14/12, finding 5): a new connection (another room / link) ends any set-up window
+        if (!before.equals(prefs.screenUrl())) prefs.setSetupUntil(0);
         prefs.setBinding(a.body.optLong("bindingVersion", -1), a.body.optLong("screenId", 0), "VERIFIED");
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);

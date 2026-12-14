@@ -64,6 +64,7 @@ final class DeviceSession {
             String origin = prefs.screenOrigin(); // 1.30: only one of the hotel's servers (TvGuard)
             if (token == null || origin == null) return false;
             http = (HttpURLConnection) new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/device-session").openConnection();
+            http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
             http.setRequestMethod("POST");

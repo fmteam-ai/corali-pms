@@ -42,20 +42,33 @@ public class SetupActivity extends Activity {
     private TextView autoStart;
     private TextView screenOff;
     private Button connect;
+    private TextView modeNote;
+
+    /**
+     * 1.30 (security review 14/12, findings 1, 2, 5): every button / field of this screen is gated on what the current
+     * mode allows (TvGuard.allowed) — re-checked on onResume, at the end of the PMS window and every 15 s (the outage
+     * ends with the next successful check); the screen closes as soon as the gate is closed.
+     */
+    private final java.util.EnumMap<TvGuard.Action, java.util.List<View>> gated = new java.util.EnumMap<TvGuard.Action, java.util.List<View>>(TvGuard.Action.class);
+    /** Buttons whose work is running (kept disabled whatever the mode). */
+    private final java.util.Set<View> busy = new java.util.HashSet<View>();
+    private static final long RECHECK_MS = 15_000;
+    private final Runnable recheck = new Runnable() {
+        @Override
+        public void run() { applyGate(); }
+    };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = new Prefs(this);
         // 1.30 (security review): on a TV with a room the set-up screen opens only inside a set-up window the PMS opened
-        // for this TV, or after 30 minutes without contact with its server (recovery) — checked here too, not only on
-        // the long Back press (e.g. a restored task).
+        // for this TV, or during an outage of its server observed by the running service (recovery: a new code only) —
+        // checked here too, not only on the long Back press (e.g. a restored task).
         if (!prefs.setupAllowed(System.currentTimeMillis())) {
-            android.widget.Toast.makeText(this, Prefs.t("Η ρύθμιση ανοίγει από το PMS", "Setup opens from the PMS"), android.widget.Toast.LENGTH_SHORT).show();
-            finish();
+            closeGate();
             return;
         }
-        final boolean staff = prefs.staffWindow(System.currentTimeMillis());
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -66,6 +79,9 @@ public class SetupActivity extends Activity {
         box.addView(text(prefs.configured()
                 ? Prefs.t("Συνδεδεμένη με το δωμάτιο ", "Connected to room ") + prefs.room()
                 : Prefs.t("Η τηλεόραση δεν έχει συνδεθεί ακόμα με δωμάτιο.", "This TV is not connected to a room yet."), 22, false));
+        modeNote = text("", 18, false);
+        modeNote.setTextColor(Color.rgb(242, 196, 109));
+        box.addView(modeNote);
         // 1.21: the current link (server and a fingerprint — never the token) and, after a switch, a one-press
         // restore of the previous link exactly as it was (same room, server and token; no new code needed).
         if (prefs.configured()) {
@@ -75,16 +91,19 @@ public class SetupActivity extends Activity {
         if (prefs.hasPreviousScreen()) {
             final Button restore = button(Prefs.t("Επαναφορά προηγούμενης σύνδεσης: δωμάτιο ", "Restore previous link: room ") + prefs.previousRoom()
                     + " · " + prefs.previousServer() + Prefs.t(" · αποτύπωμα ", " · fingerprint ") + LinkHistory.fingerprint(prefs.previousScreenUrl()));
+            gate(TvGuard.Action.RESTORE, restore);
             restore.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (!allowed(TvGuard.Action.RESTORE)) return;
                     new android.app.AlertDialog.Builder(SetupActivity.this)
                             .setMessage(Prefs.t("Η TV θα συνδεθεί ξανά με τον προηγούμενο σύνδεσμο (ίδιο δωμάτιο, server και σύνδεσμο), χωρίς νέο κωδικό. Συνέχεια;",
                                     "The TV will connect again with its previous link (same room, server and link), without a new code. Continue?"))
                             .setPositiveButton(Prefs.t("Επαναφορά", "Restore"), new android.content.DialogInterface.OnClickListener() {
                                 @Override
                                 public void onClick(android.content.DialogInterface d, int w) {
-                                    if (!prefs.restorePreviousScreen()) return;
+                                    // only inside the PMS window (Prefs.restorePreviousScreen checks the mode again)
+                                    if (!prefs.restorePreviousScreen(System.currentTimeMillis())) { applyGate(); return; }
                                     BootLog.add(SetupActivity.this, "link restored: room " + prefs.room() + " · " + prefs.server() + " · " + LinkHistory.fingerprint(prefs.screenUrl()));
                                     WakeService.start(SetupActivity.this);
                                     startActivity(new Intent(SetupActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
@@ -113,6 +132,7 @@ public class SetupActivity extends Activity {
             @Override
             public void onClick(View v) { redeem(); }
         });
+        gate(TvGuard.Action.CONNECT_CODE, code, connect);
         box.addView(connect);
 
         status = text("", 20, false);
@@ -126,6 +146,7 @@ public class SetupActivity extends Activity {
             @Override
             public void onClick(View v) { openOverlaySettings(); }
         });
+        gate(TvGuard.Action.SETTINGS_INTENTS, allow);
         box.addView(allow);
 
         // Screen off from the PMS (check-out / «Σβήσιμο οθόνης»): device admin with the force-lock policy only.
@@ -135,6 +156,7 @@ public class SetupActivity extends Activity {
         admin.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (!allowed(TvGuard.Action.SETTINGS_INTENTS)) return;
                 Intent i = new Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                         .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, ScreenAdmin.name(SetupActivity.this))
                         .putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
@@ -142,11 +164,13 @@ public class SetupActivity extends Activity {
                 try { startActivity(i); } catch (RuntimeException e) { screenOff.setText(Prefs.t("Η τηλεόραση δεν δείχνει αυτή την άδεια.", "This TV does not offer this permission.")); }
             }
         });
+        gate(TvGuard.Action.SETTINGS_INTENTS, admin);
         box.addView(admin);
         Button battery = button(Prefs.t("Χωρίς περιορισμό ενέργειας", "No battery / power limits"));
         battery.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (!allowed(TvGuard.Action.SETTINGS_INTENTS)) return;
                 try {
                     startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + getPackageName())));
                 } catch (RuntimeException e) {
@@ -154,6 +178,7 @@ public class SetupActivity extends Activity {
                 }
             }
         });
+        gate(TvGuard.Action.SETTINGS_INTENTS, battery);
         box.addView(battery);
 
         // 1.11 pilot: can this app reach the TV's own ADB? Read-only (pm list packages -3); changes nothing.
@@ -162,6 +187,8 @@ public class SetupActivity extends Activity {
         adb.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (!allowed(TvGuard.Action.ADB_CHECK)) return;
+                busy.add(adb);
                 adb.setEnabled(false);
                 adbResult.setText(Prefs.t("Έλεγχος… Αν εμφανιστεί «Να επιτρέπεται ο εντοπισμός σφαλμάτων;», τσεκάρετε «Να επιτρέπεται πάντα» και πατήστε OK (έως 60″).",
                         "Checking… If “Allow USB debugging?” appears, tick “Always allow” and press OK (up to 60 s)."));
@@ -172,7 +199,8 @@ public class SetupActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                adb.setEnabled(true);
+                                busy.remove(adb);
+                                adb.setEnabled(prefs.setupAction(TvGuard.Action.ADB_CHECK, System.currentTimeMillis()));
                                 StringBuilder sb = new StringBuilder();
                                 sb.append(r.status == SelfAdbProbe.Status.PASS ? "✓ PASS" : "✗ " + r.status.name()).append(" — ").append(r.detail);
                                 if (r.status == SelfAdbProbe.Status.PASS) {
@@ -189,6 +217,7 @@ public class SetupActivity extends Activity {
                 }, "corali-self-adb-probe").start();
             }
         });
+        gate(TvGuard.Action.ADB_CHECK, adb);
         box.addView(adb);
         box.addView(adbResult);
 
@@ -198,25 +227,31 @@ public class SetupActivity extends Activity {
                 : Prefs.t("Δεν έχει αποθηκευτεί αρχική κατάσταση — ο καθαρισμός στο check-out δεν μπορεί να ολοκληρωθεί.", "No baseline saved — the check-out clearing cannot complete."), 18, false);
         final Button baseline = button(Prefs.t("Αποθήκευση αρχικής κατάστασης (TV χωρίς επισκέπτη)", "Save baseline (TV without a guest)"));
         // 1.30: the baseline decides what the check-out clearing keeps — only inside the PMS's set-up window (staff in
-        // the room), never in the offline recovery (anyone could be in front of the TV then)
-        baseline.setEnabled(staff);
-        if (!staff) baseResult.append(Prefs.t("\nΗ αποθήκευση γίνεται μόνο όταν ανοίξει η ρύθμιση από το PMS.", "\nSaving is possible only when setup is opened from the PMS."));
+        // the room), never in the offline recovery (anyone could be in front of the TV then) nor on a TV without a room
+        gate(TvGuard.Action.SAVE_BASELINE, baseline);
         baseline.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (!allowed(TvGuard.Action.SAVE_BASELINE)) return;
                 new android.app.AlertDialog.Builder(SetupActivity.this)
                         .setMessage(Prefs.t("Μόνο όταν η TV δεν έχει τίποτα από επισκέπτη: μόνο ο λογαριασμός Google του ξενοδοχείου, οι εφαρμογές του ξενοδοχείου και το τηλεχειριστήριο. Ό,τι υπάρχει τώρα θεωρείται «του ξενοδοχείου» και δεν θα καθαρίζεται.",
                                 "Only when the TV has nothing from a guest: just the hotel's Google account, the hotel's apps and the remote. Whatever is there now counts as the hotel's and will not be cleared."))
                         .setPositiveButton(Prefs.t("Αποθήκευση", "Save"), new android.content.DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(android.content.DialogInterface d, int w) {
+                                if (!allowed(TvGuard.Action.SAVE_BASELINE)) return; // the window may have ended meanwhile
+                                busy.add(baseline);
                                 baseline.setEnabled(false);
                                 baseResult.setText(Prefs.t("Ανάγνωση…", "Reading…"));
                                 new Thread(new Runnable() {
                                     @Override
                                     public void run() {
                                         final String r = PrivacyAgent.saveBaseline(SetupActivity.this);
-                                        runOnUiThread(new Runnable() { @Override public void run() { baseline.setEnabled(true); baseResult.setText(r); } });
+                                        runOnUiThread(new Runnable() { @Override public void run() {
+                                            busy.remove(baseline);
+                                            baseline.setEnabled(prefs.setupAction(TvGuard.Action.SAVE_BASELINE, System.currentTimeMillis()));
+                                            baseResult.setText(r);
+                                        } });
                                     }
                                 }, "corali-baseline").start();
                             }
@@ -248,10 +283,15 @@ public class SetupActivity extends Activity {
         wake.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean on) {
+                if (!allowed(TvGuard.Action.OPEN_ON_WAKE)) {
+                    if (on != prefs.openOnWake()) b.setChecked(prefs.openOnWake()); // back to the saved value
+                    return;
+                }
                 prefs.setOpenOnWake(on);
                 WakeService.start(SetupActivity.this);
             }
         });
+        gate(TvGuard.Action.OPEN_ON_WAKE, wake);
         box.addView(wake);
 
         box.addView(text(Prefs.t("Διεύθυνση server (δεν χρειάζεται αλλαγή)", "Server address (no need to change)"), 16, false));
@@ -261,6 +301,7 @@ public class SetupActivity extends Activity {
         server.setTextSize(18);
         server.setTextColor(Color.WHITE);
         server.setSingleLine(true);
+        gate(TvGuard.Action.CONNECT_CODE, server);
         box.addView(server, new LinearLayout.LayoutParams(720, -2));
 
         if (prefs.configured()) {
@@ -269,6 +310,7 @@ public class SetupActivity extends Activity {
                 @Override
                 public void onClick(View v) { finish(); }
             });
+            gate(TvGuard.Action.INFO, back);
             box.addView(back);
         }
 
@@ -279,11 +321,71 @@ public class SetupActivity extends Activity {
         scroll.addView(box);
         setContentView(scroll);
         code.requestFocus();
+        applyGate();
+    }
+
+    /** Registers views that only the given action may use. */
+    private void gate(TvGuard.Action a, View... views) {
+        java.util.List<View> l = gated.get(a);
+        if (l == null) gated.put(a, l = new java.util.ArrayList<View>());
+        java.util.Collections.addAll(l, views);
+    }
+
+    /** At the moment of use: may this action run now? (A closed gate closes the screen.) */
+    private boolean allowed(TvGuard.Action a) {
+        TvGuard.Mode m = prefs.setupMode(System.currentTimeMillis());
+        if (m == TvGuard.Mode.CLOSED) { closeGate(); return false; }
+        return TvGuard.allowed(m, a);
+    }
+
+    /**
+     * 1.30 (finding 5): re-checks the gate — closes the screen when it is closed, enables only what the mode allows
+     * and schedules the next check (at the end of the PMS window, else in 15 s).
+     */
+    private void applyGate() {
+        main.removeCallbacks(recheck);
+        if (isFinishing()) return;
+        long now = System.currentTimeMillis();
+        TvGuard.Mode m = prefs.setupMode(now);
+        if (m == TvGuard.Mode.CLOSED) { closeGate(); return; }
+        for (java.util.Map.Entry<TvGuard.Action, java.util.List<View>> e : gated.entrySet()) {
+            boolean ok = TvGuard.allowed(m, e.getKey());
+            for (View v : e.getValue()) {
+                v.setEnabled(ok && !busy.contains(v));
+                v.setFocusable(ok);
+            }
+        }
+        if (m == TvGuard.Mode.OFFLINE_RECOVERY) {
+            modeNote.setText(Prefs.t("Ο server του ξενοδοχείου δεν απαντά: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
+                    "The hotel server does not answer: only a new code from the PMS can be entered. Other settings open from the PMS."));
+        } else if (m == TvGuard.Mode.UNCONFIGURED) {
+            modeNote.setText(Prefs.t("Η αποθήκευση αρχικής κατάστασης γίνεται μετά τη σύνδεση, όταν ανοίξει η ρύθμιση από το PMS.",
+                    "The baseline is saved after connecting, when setup is opened from the PMS."));
+        } else {
+            modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS.", "Setup was opened from the PMS."));
+        }
+        long next = RECHECK_MS, until = prefs.setupUntil();
+        if (m == TvGuard.Mode.PMS_WINDOW && until > now) next = Math.min(next, until - now + 100);
+        main.postDelayed(recheck, Math.max(250, next));
+    }
+
+    private void closeGate() {
+        main.removeCallbacks(recheck);
+        if (isFinishing()) return;
+        android.widget.Toast.makeText(this, Prefs.t("Η ρύθμιση ανοίγει από το PMS", "Setup opens from the PMS"), android.widget.Toast.LENGTH_SHORT).show();
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        main.removeCallbacks(recheck);
+        super.onDestroy();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        applyGate(); // 1.30 (finding 5): the window may have ended while another screen was in front
         autoStart.setText(Prefs.canAutoStart(this)
                 ? Prefs.t("✓ Αυτόματη εκκίνηση: επιτρέπεται", "✓ Auto-start: allowed")
                 : Prefs.t("✗ Αυτόματη εκκίνηση: δεν επιτρέπεται ακόμα — ενεργοποιήστε «Εμφάνιση πάνω από άλλες εφαρμογές».",
@@ -300,6 +402,7 @@ public class SetupActivity extends Activity {
     }
 
     private void redeem() {
+        if (!allowed(TvGuard.Action.CONNECT_CODE)) return;
         final String c = code.getText().toString().trim();
         final String base = server.getText().toString().trim().replaceAll("/+$", "");
         if (!c.matches("\\d{6}")) { status.setText(Prefs.t("Πληκτρολογήστε τους 6 αριθμούς.", "Type the 6 digits.")); return; }
@@ -347,6 +450,7 @@ public class SetupActivity extends Activity {
                         // A new room / binding: the verified binding is the one the PMS just gave (none while pending).
                         prefs.setBinding("VERIFIED".equals(fState) ? fBinding : -1, fScreen, fState);
                         prefs.setSessionUntil(0);
+                        prefs.setSetupUntil(0); // 1.30 (finding 5): connected — the set-up window does not linger
                         WakeService.start(SetupActivity.this);
                         status.setText(Prefs.t("Συνδέθηκε με το δωμάτιο ", "Connected to room ") + fRoom
                                 + ("PENDING".equals(fState) ? Prefs.t(" — αναμένει έγκριση στο PMS (Corali TV → Ταυτότητα TV)", " — waiting for approval in PMS (Corali TV → TV identity)") : ""));
@@ -364,6 +468,7 @@ public class SetupActivity extends Activity {
     private static JSONObject post(String address, String body) throws Exception {
         if (!Prefs.allowedUrl(address)) throw new java.io.IOException("HOST_NOT_ALLOWED"); // 1.30: hotel servers only
         HttpURLConnection http = (HttpURLConnection) new URL(address).openConnection();
+        http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
         if (signer != null) signer.sign(http);
         try {
             http.setConnectTimeout(15_000);
@@ -374,7 +479,9 @@ public class SetupActivity extends Activity {
             OutputStream out = http.getOutputStream();
             out.write(body.getBytes(StandardCharsets.UTF_8));
             out.close();
-            InputStream in = http.getResponseCode() < 400 ? http.getInputStream() : http.getErrorStream();
+            int code = http.getResponseCode();
+            if (code >= 300 && code < 400) throw new java.io.IOException("HTTP_" + code); // a redirect: not the hotel server's answer
+            InputStream in = code < 400 ? http.getInputStream() : http.getErrorStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[4096];
             for (int n; in != null && (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
@@ -385,6 +492,7 @@ public class SetupActivity extends Activity {
     }
 
     private void openOverlaySettings() {
+        if (!allowed(TvGuard.Action.SETTINGS_INTENTS)) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         try {
             startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));

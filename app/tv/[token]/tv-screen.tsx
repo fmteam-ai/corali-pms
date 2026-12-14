@@ -1,6 +1,6 @@
 "use client";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { validPlaying, zap } from "./channel-nav";
+import { channelKey, keepPlaying, playingIndex, zapKey } from "./channel-nav";
 import type { IconType } from "react-icons";
 import { FaUmbrellaBeach, FaRobot, FaBan, FaBath, FaBed, FaTv, FaThLarge, FaBirthdayCake, FaCheck, FaGlassCheers, FaPhoneAlt, FaPumpSoap, FaTaxi, FaTools, FaHeart, FaLayerGroup, FaBroom, FaConciergeBell, FaEuroSign, FaExclamation, FaHome, FaMapMarkedAlt, FaRegCalendarCheck, FaRegClock, FaRegEnvelope, FaRegLightbulb, FaSuitcaseRolling, FaWhatsapp, FaWifi } from "react-icons/fa";
 import { WiCloud, WiCloudy, WiDayCloudy, WiDaySunny, WiFog, WiRain, WiShowers, WiSnow, WiThunderstorm } from "react-icons/wi";
@@ -124,10 +124,12 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const [dnd, setDnd] = useState<boolean | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [transferError, setTransferError] = useState("");
-  const [playingRaw, setPlaying] = useState<number | null>(null);
-  // the channel list is refreshed by polling: a channel removed while it played (or an emptied list) means nothing plays
-  // — derived here, so the player closes and the keys are never captured by a missing channel (review 14/12/2026)
-  const playing = data ? validPlaying(playingRaw, data.channels.length) : playingRaw;
+  // The playing channel by its stable key (name + stream), never its index: the list is refreshed by polling, so a
+  // channel removed before it must not switch the TV to another channel (independent review 14/12/2026, finding 7).
+  const [playingKey, setPlaying] = useState<string | null>(null);
+  // derived on every render: a refresh without the channel (or an emptied list) means nothing plays — the player closes
+  // and the keys are never captured by a missing channel (review 14/12/2026)
+  const playing = data ? playingIndex(data.channels, playingKey) : null;
   const [problemOpen, setProblemOpen] = useState(false);
   // v176: «Is everything all right?» (second day of the stay): ask → topics (if not) → thanks. «Later» hides it today.
   const [instay, setInstay] = useState<null | { step: "ask" | "topics" | "thanks"; good: boolean; topics: string[] }>(null);
@@ -279,10 +281,10 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
       if (["Escape", "Backspace", "GoBack", "BrowserBack"].includes(e.key)) { if (back()) e.preventDefault(); return; }
       const channels = data?.channels ?? [];
       // the channel may have been removed while it played (the list is refreshed): then nothing plays — keys work again
-      if (playing === null && playingRaw !== null) setPlaying(null); // forget a removed channel's index
+      if (playing === null && playingKey !== null) setPlaying(null); // forget a removed channel
       if (playing !== null) {
-        const next = zap(playing, channels.length, e.key);
-        if (next !== playing) setPlaying(next);
+        const next = zapKey(channels, playingKey, e.key);
+        if (next !== playingKey) setPlaying(next);
         e.preventDefault();
         return;
       }
@@ -340,6 +342,8 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
       try {
         const r = await fetch(`/api/public/tv/${encodeURIComponent(token)}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`, { cache: "no-store" });
         if (!live) return;
+        // the room's data is gone (401 / 404): the playing channel is forgotten too (it never reopens by itself)
+        if (r.status === 401 || r.status === 404) setPlaying(null);
         // 401: the room has a verified TV and this is not it (a copied link) — nothing of the room is shown.
         if (r.status === 401) {
           const e = await r.json().catch(() => null);
@@ -348,7 +352,8 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
         }
         if (r.status === 404) { setPairCode(null); setMissing(true); setData(null); return; }
         const d = await r.json();
-        if (d.ok) { setData(d); setMissing(false); setPairCode(null); }
+        // a refresh forgets a channel that left the list, so an emptied-then-refilled list never reopens the player
+        if (d.ok) { setData(d); setPlaying((k) => keepPlaying(d.channels, k)); setMissing(false); setPairCode(null); }
       } catch { /* keep the last screen while offline */ }
     };
     reloadData.current = () => void load();
@@ -471,7 +476,7 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
           </div>
           <div className="tvChannelGrid" ref={panelRef}>
             {data.channels.map((c, i) => (
-              <button type="button" key={`${c.name}-${i}`} className="tvChannel" onClick={() => setPlaying(i)}>
+              <button type="button" key={`${c.name}-${i}`} className="tvChannel" onClick={() => setPlaying(channelKey(c))}>
                 <span className="tvChannelLogo">{c.logo ? <img src={c.logo} alt="" /> : <FaTv aria-hidden />}</span>
                 <b>{c.name}</b>
                 <small>{data.channelTexts[c.category]}</small>
@@ -591,7 +596,7 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
           </article>
         </div>
       )}
-      {playing !== null && data.channels[playing] && <ChannelPlayer key={playing} channel={data.channels[playing]} texts={data.channelTexts} onClose={() => setPlaying(null)} />}
+      {playing !== null && data.channels[playing] && <ChannelPlayer key={playingKey ?? ""} channel={data.channels[playing]} texts={data.channelTexts} onClose={() => setPlaying(null)} />}
       {message && (
         <div className={`tvMsg theme-${message.theme}${message.urgent ? " urgent" : ""}${message.image ? " withPhoto" : ""}`} role="alertdialog" aria-labelledby="tvMsgHead">
           {(message.theme === "birthday" || message.theme === "celebration") && <Confetti />}

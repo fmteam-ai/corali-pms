@@ -129,7 +129,9 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setUserAgentString(s.getUserAgentString() + " CoraliTV/1.15 CoraliTV2/1.28");
+        // «CoraliTV/1.15» stays as is (the PMS shows it for legacy pairing requests: app/pms/tv/privacy-manager.tsx);
+        // «CoraliTV2/<version>» follows the installed app (android:versionName) — nothing on the server parses it.
+        s.setUserAgentString(s.getUserAgentString() + " CoraliTV/1.15 CoraliTV2/" + appVersion());
         // Apps tab (open the streaming apps installed on this TV) and Assistant tab (voice input through the remote's
         // microphone, answers read aloud). 1.30 (security review): no addJavascriptInterface any more — those objects
         // were reachable from every frame (the YouTube iframe too). The page gets a private port, main frame only, from
@@ -378,5 +380,14 @@ public class MainActivity extends Activity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** android:versionName of the installed app (1.30), for the WebView's User-Agent. */
+    private String appVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (v != null && v.matches("[0-9][0-9.]{0,15}")) return v;
+        } catch (Exception ignored) { }
+        return "0"; // unreadable (never expected): no made-up version
     }
 }

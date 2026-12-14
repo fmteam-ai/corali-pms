@@ -107,9 +107,9 @@ final class AppUpdater {
         if (dir != null) new File(dir, FILE_NAME).delete();
         if (!TvGuard.allowedUrl(url)) throw new java.io.IOException("HOST_NOT_ALLOWED"); // 1.30: hotel servers only
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
+        http.setInstanceFollowRedirects(false);
         http.setConnectTimeout(20_000);
         http.setReadTimeout(60_000);
-        http.setInstanceFollowRedirects(false);
         try {
             if (http.getResponseCode() != 200) throw new Exception("HTTP_" + http.getResponseCode());
             return readChecked(http.getInputStream(), sha);

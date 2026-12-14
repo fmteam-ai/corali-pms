@@ -529,6 +529,7 @@ final class PrivacyAgent {
         try {
             URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/privacy");
             http = (HttpURLConnection) url.openConnection();
+            http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
             prefs.sign(http);
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
@@ -540,6 +541,7 @@ final class PrivacyAgent {
             out.close();
             int code = http.getResponseCode();
             BootLog.add(c, "privacy " + what + " → HTTP " + code);
+            if (code >= 300 && code < 400) return null; // a redirect is not the PMS's answer (the PMS retries)
             InputStream in = code < 400 ? http.getInputStream() : http.getErrorStream();
             if (in == null) return null;
             ByteArrayOutputStream buf = new ByteArrayOutputStream();

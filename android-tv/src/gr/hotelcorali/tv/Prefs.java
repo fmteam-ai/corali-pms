@@ -34,27 +34,25 @@ final class Prefs {
     /** 1.30: the origin of the room link when it is on the hotel's list (every request of the app goes there); else null. */
     String screenOrigin() { return TvGuard.origin(screenUrl()); }
     /** 1.30: the TV holds a room link whose host is NOT on the hotel's list (set up by an older app): fail closed. */
-    boolean boundElsewhere() { return screenUrl().startsWith("https://") && !allowedUrl(screenUrl()); }
+    boolean boundElsewhere() { return TvGuard.boundElsewhere(screenUrl()); }
 
     /** 1.30 (security review): https, no explicit port, host on the hotel's fixed list (case-insensitive). */
     static boolean allowedUrl(String url) { return TvGuard.allowedUrl(url); }
 
-    /** 1.30: the end of the set-up window the PMS opened (SETUP_WINDOW), and the last successful check of the server. */
+    /** 1.30: the end of the set-up window the PMS opened (SETUP_WINDOW); 0 = none. */
     long setupUntil() { return p.getLong("setup_until", 0); }
     void setSetupUntil(long t) { p.edit().putLong("setup_until", t).commit(); }
-    long lastOkAt() { return p.getLong("last_ok_at", 0); }
-    void setLastOkAt(long t) { p.edit().putLong("last_ok_at", t).apply(); }
-    /** The offline-recovery clock starts the first time it is needed (e.g. right after the update from 1.29). */
-    long lastOkAtOrStart(long now) {
-        long t = lastOkAt();
-        if (t > 0 && t <= now) return t;
-        p.edit().putLong("last_ok_at", now).commit();
-        return now;
+    /**
+     * 1.30 (security review 14/12, findings 1, 2, 5): the set-up screen's mode now (TvGuard.setupMode) — no room, the
+     * PMS window, or an outage the running service observed in this boot (Outage.SERVICE, monotonic clock).
+     */
+    TvGuard.Mode setupMode(long now) {
+        return TvGuard.setupMode(configured(), setupUntil(), now, Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
     }
-    /** May the set-up screen open now (TvGuard.setupAllowed)? */
-    boolean setupAllowed(long now) { return TvGuard.setupAllowed(configured(), setupUntil(), configured() ? lastOkAtOrStart(now) : 0, now); }
-    /** May the set-up screen save a baseline now (PMS window or a TV without a room — not the offline recovery)? */
-    boolean staffWindow(long now) { return TvGuard.staffWindow(configured(), setupUntil(), now); }
+    /** May the set-up screen open now? */
+    boolean setupAllowed(long now) { return setupMode(now) != TvGuard.Mode.CLOSED; }
+    /** May the set-up screen do this now (TvGuard.allowed for the current mode)? */
+    boolean setupAction(TvGuard.Action a, long now) { return TvGuard.allowed(setupMode(now), a); }
     boolean openOnWake() { return p.getBoolean("open_on_wake", true); }
     long lastUrgent() { return p.getLong("last_urgent", 0); }
     /** The last PMS screen command run (each id once, also after a restart). */
@@ -188,8 +186,15 @@ final class Prefs {
     void setTv2ReportedHash(String h) { p.edit().putString("tv2_reported_hash", h).apply(); }
     /** 1.22: the device was revoked / replaced / is unknown — forget the room and register again (install window). */
     void clearTv2() {
-        p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
-                .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putString(LinkHistory.URL, "").putLong("binding_version", -1).putString("identity_state", "").commit();
+        // 1.30 (security review 14/12, finding 1): the previous link is forgotten too (LinkHistory.revoke) — else a
+        // revoked TV, now «not set up», could be rebound by «Restore» without the PMS — and any set-up window ends.
+        java.util.Map<String, String> m = links();
+        LinkHistory.revoke(m);
+        SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
+                .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putLong("binding_version", -1).putString("identity_state", "")
+                .remove("setup_until");
+        putLinks(e, m);
+        e.commit();
     }
     long tv2ReportedAt() { return p.getLong("tv2_reported_at", 0); }
     void setTv2ReportedAt(long t) { p.edit().putLong("tv2_reported_at", t).apply(); }
@@ -225,19 +230,23 @@ final class Prefs {
      * installation on the other server (binding, device session) is not carried over: the PMS of the restored link
      * answers it again on the next check.
      */
-    boolean restorePreviousScreen() {
+    boolean restorePreviousScreen(long now) {
+        // 1.30 (security review 14/12, finding 1): only inside the PMS's set-up window — never in the offline recovery
+        // and never merely because the TV has no room (a revoked TV must not rebind itself without the PMS)
+        if (!setupAction(TvGuard.Action.RESTORE, now)) return false;
         java.util.Map<String, String> m = links();
         // 1.30: never back to a link / server that is not on the hotel's list (TvGuard)
         if (!LinkHistory.restoreAllowed(m)) return false;
         storeLinks(m);
         setBinding(-1, 0, "");
         setSessionUntil(0);
+        setSetupUntil(0); // finding 5: the window ends with the new connection
         return true;
     }
 
     private java.util.Map<String, String> links() {
         java.util.Map<String, String> m = new java.util.HashMap<String, String>();
-        for (String k : new String[]{LinkHistory.URL, LinkHistory.ROOM, LinkHistory.SERVER, LinkHistory.PREV_URL, LinkHistory.PREV_ROOM, LinkHistory.PREV_SERVER}) {
+        for (String k : LinkHistory.KEYS) {
             String v = p.getString(k, null);
             if (v != null) m.put(k, v);
         }
@@ -246,8 +255,16 @@ final class Prefs {
 
     private void storeLinks(java.util.Map<String, String> m) {
         SharedPreferences.Editor e = p.edit();
-        for (java.util.Map.Entry<String, String> x : m.entrySet()) e.putString(x.getKey(), x.getValue());
+        putLinks(e, m);
         e.commit();
+    }
+
+    /** Writes the link keys exactly as the map has them (a key missing from the map is removed). */
+    private static void putLinks(SharedPreferences.Editor e, java.util.Map<String, String> m) {
+        for (String k : LinkHistory.KEYS) {
+            String v = m.get(k);
+            if (v == null) e.remove(k); else e.putString(k, v);
+        }
     }
     void setOpenOnWake(boolean on) { p.edit().putBoolean("open_on_wake", on).apply(); }
 

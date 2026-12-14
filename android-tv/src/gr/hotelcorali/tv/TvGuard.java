@@ -6,7 +6,8 @@ import java.util.Locale;
 /**
  * Corali TV 1.30 (security review 14/12/2026, finding 1): pure rules (no Android classes, JVM-tested) for
  * • the hotel servers this app ever talks to or takes commands from — a fixed list, never what someone types on the TV;
- * • when the staff set-up screen may open on a TV that already has a room.
+ * • when the staff set-up screen may open, and what it may do in each mode (independent review 14/12: findings 1, 2;
+ *   the offline recovery's outage is measured by Outage).
  *
  * The list holds exactly the hosts that serve the TV pages and the TV API (/tv/…, /api/public/tv…, /api/public/tv2/…):
  * the booking role of the PMS (lib/app-role.ts routes /api/public and /tv only to the booking host) — production
@@ -18,8 +19,6 @@ final class TvGuard {
     static final String[] ALLOWED_HOSTS = {"booking.hotelcorali.gr", "booking-test.hotelcorali.gr"};
     /** The longest set-up window the PMS can open (SETUP_WINDOW value in minutes). */
     static final int SETUP_WINDOW_MAX_MIN = 15;
-    /** Without a successful check of its own (allowed) server for this long, the set-up screen opens (recovery). */
-    static final long OFFLINE_RECOVERY_MS = 30 * 60_000L;
 
     private TvGuard() {}
 
@@ -45,20 +44,66 @@ final class TvGuard {
     static boolean allowedUrl(String url) { return origin(url) != null; }
 
     /**
-     * May the set-up screen open now? A TV without a room: always. A TV with a room: only inside a set-up window the
-     * PMS opened for it (at most {@link #SETUP_WINDOW_MAX_MIN} minutes ahead — a clock moved back cannot stretch it),
-     * or when its own server has not answered a check for {@link #OFFLINE_RECOVERY_MS} (network / server down).
+     * 1.30 (security review 14/12, findings 1 and 2): why the set-up screen is open — or CLOSED.
+     * • UNCONFIGURED: no room link on the hotel's servers (a new TV, or one the PMS revoked / replaced — Prefs.clearTv2);
+     * • PMS_WINDOW: a TV with a room inside a set-up window the PMS opened for it (staff in the room with the PMS's go-ahead);
+     * • OFFLINE_RECOVERY: a TV with a room whose running service observed, in this boot, the hotel server unreachable
+     *   for {@link Outage#MIN_SPAN_MS} while the network was up ({@link Outage#recovery}).
      */
-    static boolean setupAllowed(boolean configured, long setupUntil, long lastOkAt, long now) {
-        if (!configured) return true;
-        if (setupUntil > now && setupUntil - now <= SETUP_WINDOW_MAX_MIN * 60_000L) return true;
-        return lastOkAt > 0 && now >= lastOkAt && now - lastOkAt >= OFFLINE_RECOVERY_MS;
+    enum Mode { CLOSED, UNCONFIGURED, PMS_WINDOW, OFFLINE_RECOVERY }
+
+    /** Everything the set-up screen can do (SetupActivity gates each button / action on {@link #allowed}). */
+    enum Action {
+        /** Type a new PMS code (and the server field: still only a hotel server on the list). */
+        CONNECT_CODE,
+        /** Read-only information (room, link fingerprint, installation, start-up log, version) and «Back to the screen». */
+        INFO,
+        /** «Restore previous link» (rebinds the TV to its earlier room / token without a code). */
+        RESTORE,
+        /** «Save baseline» (decides what the check-out clearing keeps). */
+        SAVE_BASELINE,
+        /** The «open the screen when the TV wakes» setting. */
+        OPEN_ON_WAKE,
+        /** Android Settings screens: display over other apps, device admin, battery limits. */
+        SETTINGS_INTENTS,
+        /** The read-only local ADB check (may show Android's «Allow USB debugging?» for the app's own key). */
+        ADB_CHECK,
     }
 
-    /** Only the PMS window (staff in the room with the PMS's go-ahead) — not the offline recovery — may save a baseline. */
-    static boolean staffWindow(boolean configured, long setupUntil, long now) {
-        return !configured || (setupUntil > now && setupUntil - now <= SETUP_WINDOW_MAX_MIN * 60_000L);
+    /** A set-up window the PMS opened that has not ended (at most {@link #SETUP_WINDOW_MAX_MIN} minutes ahead — a clock moved back cannot stretch it). */
+    static boolean windowOpen(long setupUntil, long now) {
+        return setupUntil > now && setupUntil - now <= SETUP_WINDOW_MAX_MIN * 60_000L;
     }
+
+    /** The set-up screen's mode now; outageObserved = {@link Outage#recovery} of the running service (this boot). */
+    static Mode setupMode(boolean configured, long setupUntil, long now, boolean outageObserved) {
+        if (!configured) return Mode.UNCONFIGURED;
+        if (windowOpen(setupUntil, now)) return Mode.PMS_WINDOW;
+        return outageObserved ? Mode.OFFLINE_RECOVERY : Mode.CLOSED;
+    }
+
+    /**
+     * Which action each mode allows.
+     * • PMS_WINDOW: everything.
+     * • OFFLINE_RECOVERY: ONLY a new PMS code (for a hotel server on the list) and the information — anyone may be in
+     *   front of the TV then: no restore, no baseline, no setting, no Android Settings screen, no ADB prompt.
+     * • UNCONFIGURED (installation, or a revoked TV): a new PMS code, the information and what an installation needs
+     *   (permissions, ADB check, wake setting) — never Restore (it would rebind a revoked TV without the PMS) and never
+     *   a baseline (that needs a verified room binding the PMS gave, i.e. a PMS window after connecting).
+     * • CLOSED: nothing (the screen closes).
+     */
+    static boolean allowed(Mode mode, Action a) {
+        if (mode == null || a == null) return false;
+        switch (mode) {
+            case PMS_WINDOW: return true;
+            case OFFLINE_RECOVERY: return a == Action.CONNECT_CODE || a == Action.INFO;
+            case UNCONFIGURED: return a != Action.RESTORE && a != Action.SAVE_BASELINE;
+            default: return false;
+        }
+    }
+
+    /** 1.30: a room link on https whose host is NOT on the hotel's list (set up by an older app) — any letter case. */
+    static boolean boundElsewhere(String url) { return LinkHistory.isHttps(url) && !allowedUrl(url); }
 
     /** The end of a set-up window the PMS asked for (minutes 1–15), or -1 for any other value. */
     static long setupWindowEnd(long minutes, long now) {

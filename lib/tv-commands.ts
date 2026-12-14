@@ -1,5 +1,6 @@
 // Corali TV screen commands (v158): PMS → Corali TV app (≥ 1.8) with delivery and execution reports.
 // See scripts/tv-command-core.mjs for the rules (statuses, expiry, what counts as EXECUTED).
+import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
@@ -87,9 +88,12 @@ export async function expectedVolume(ownerId: string, roomId: number): Promise<n
 }
 
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */
-export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock" | "empty_room", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number } = {}): Promise<CommandRow | null> {
+export async function queueCommand(ownerId: string, roomId: number, command: TvCommand, source: "manual" | "auto" | "reset" | "maintenance" | "relock" | "empty_room", userId: number | null, value: number | null = null, opts: { supersede?: boolean; ttlMs?: number; notBefore?: number; client?: Pick<PoolClient, "query"> } = {}): Promise<CommandRow | null> {
   const now = Date.now();
-  const room = (await db().query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
+  // independent review 14/12/2026 (finding 4b): a caller's transaction client — the command commits (or rolls back)
+  // together with the caller's audit row / notification
+  const q = opts.client ?? db();
+  const room = (await q.query(`SELECT volume_percent FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
   if (!room) return null;
   const policy = (await soundPolicies(ownerId))[roomId];
   // owner 13/12/2026: a volume command stays inside the room's enforced limits [min, max] (SET_VOLUME clamped, a
@@ -106,9 +110,9 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // 1.29: nor the automatic language of a check-in / check-out (sent once per stay event, never re-queued)
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
   // 13/12: nor the steps of an automatic self-check (each runs once, in order, and ends with the lock)
-  if (opts.supersede !== false) await db().query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency'`, [ownerId, roomId, now]);
+  if (opts.supersede !== false) await q.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency'`, [ownerId, roomId, now]);
   const cap = policy?.enforceMax ? policy.maxVolume : null;
-  const r = await db().query(
+  const r = await q.query(
     `INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_by,created_at,expires_at,value,cap,not_before) VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7,$8,$9,$10) RETURNING *`,
     // v164: a scheduled command (standby test) is handed over only from not_before, and expires ttl after it.
     [ownerId, roomId, command, source, userId, now, (opts.notBefore ?? now) + (opts.ttlMs ?? COMMAND_TTL_MS), value, cap, opts.notBefore ?? null],

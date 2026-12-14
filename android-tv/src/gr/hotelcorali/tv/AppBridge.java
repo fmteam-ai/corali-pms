@@ -9,8 +9,10 @@ import org.json.JSONArray;
 /**
  * The welcome page's Apps tab: which streaming apps (Netflix, YouTube, ...) are installed on this TV, and open one.
  * Only launches apps that have a TV or phone launcher entry; it cannot read or change their data.
- * 1.30: reached only through PageBridge (the main frame of the hotel page, never an iframe), and it opens only an app
- * the page listed in its last installed() question (the apps the PMS set for this room).
+ * 1.30: reached only through PageBridge — the security boundary is the hotel origin (TvGuard list) + the main frame:
+ * an iframe (the YouTube player) or any other origin never gets the port. open() also refuses a package the page did
+ * not ask about in its last installed() question; that is NOT a security control (the same page chooses that list) —
+ * only a consistency check so the Apps tab opens what it shows (independent review 14/12/2026, finding 6).
  */
 public class AppBridge {
     private final Activity activity;

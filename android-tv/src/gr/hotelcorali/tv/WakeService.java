@@ -52,6 +52,8 @@ public class WakeService extends Service {
         @Override
         public void onReceive(Context context, Intent intent) {
             Prefs prefs = new Prefs(context);
+            // 1.30 (security review 14/12, finding 2): the offline recovery needs an outage observed again after a wake
+            Outage.SERVICE.reset();
             if (prefs.blank() && BlackScreenActivity.active) { BootLog.add(context, "SCREEN_ON with the black screen in front — left as is"); return; }
             if (prefs.configured() && prefs.openOnWake() && background != null) {
                 BootLog.add(context, "SCREEN_ON (TV turned on)");
@@ -334,6 +336,7 @@ public class WakeService extends Service {
             }
             URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/command");
             http = (HttpURLConnection) url.openConnection();
+            http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
             prefs.sign(http);
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
@@ -1028,13 +1031,31 @@ public class WakeService extends Service {
         }
         URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/urgent" + state);
         HttpURLConnection http = (HttpURLConnection) url.openConnection();
+        http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)
         try {
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);
             prefs.sign(http);
-            int code = http.getResponseCode();
+            int code;
+            JSONObject r = null;
+            try {
+                code = http.getResponseCode();
+                if (code == 200) {
+                    InputStream in = http.getInputStream();
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[2048];
+                    for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
+                    r = new JSONObject(buf.toString("UTF-8"));
+                }
+            } catch (Exception e) {
+                // no answer from the hotel server (connection / timeout / not its JSON, e.g. a captive portal)
+                observe(Outage.Result.UNREACHABLE);
+                throw e;
+            }
             if (code != 200) {
                 Log.w(TAG, "check → HTTP " + code);
+                // 1.30 (finding 2): 4xx = the server refused this TV's link (not an outage); 3xx / 5xx = not reached
+                observe(Outage.classify(code));
                 // 1.22: the room's screen link was renewed in the PMS («νέος σύνδεσμος»): the stored token is gone.
                 // Dropping the tv2 session makes the next renewal fetch the room's current link at once.
                 if (code == 404 && !prefs.tv2DeviceId().isEmpty()) {
@@ -1044,14 +1065,9 @@ public class WakeService extends Service {
                 }
                 return null;
             }
-            InputStream in = http.getInputStream();
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            byte[] chunk = new byte[2048];
-            for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
-            JSONObject r = new JSONObject(buf.toString("UTF-8"));
+            // 1.30: the server answered — any observed outage ends ({ok:false}: it refused this TV, not an outage)
+            observe(r.optBoolean("ok") ? Outage.Result.OK : Outage.Result.REJECTED);
             if (r.optBoolean("ok")) {
-                // 1.30: the server answered — the set-up screen's offline recovery (30 min without contact) starts again
-                prefs.setLastOkAt(System.currentTimeMillis());
                 if (acSent != null) acPending.compareAndSet(acSent, null);
                 if (bhSent != null && r.optBoolean("bhOk")) prefs.setBaselineTagsSent(bl); // review: only when the PMS took them
                 identity(prefs, r.optJSONObject("identity"));
@@ -1064,9 +1080,30 @@ public class WakeService extends Service {
         }
     }
 
+    /**
+     * 1.30 (security review 14/12, finding 2): one check of the hotel server for the set-up screen's offline recovery —
+     * with whether the device reports an active network now and the monotonic clock (never the wall clock).
+     */
+    private void observe(Outage.Result r) {
+        Outage.SERVICE.observe(r, r != Outage.Result.UNREACHABLE || networkUp(), android.os.SystemClock.elapsedRealtime());
+    }
+
+    /** The device reports an active network connection with internet capability (Wi-Fi / Ethernet up). */
+    private boolean networkUp() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            android.net.Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
+            return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException e) {
+            return false; // unknown: not counted
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        Outage.SERVICE.reset(); // 1.30 (finding 2): a (re)started service has observed nothing yet
         try { SelfAdbProbe.ownApk = getPackageManager().getApplicationInfo(getPackageName(), 0).sourceDir; } catch (Exception ignored) { }
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1109,6 +1146,7 @@ public class WakeService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && intent.getBooleanExtra("boot", false)) {
             BootLog.add(this, "SERVICE running after boot");
+            Outage.SERVICE.reset(); // 1.30 (finding 2): nothing observed in this boot yet
             scheduleVisibleChecks("boot", new long[]{4_000, 12_000, 25_000, 45_000, 75_000});
         }
         if (intent != null && intent.getBooleanExtra("power_on", false)) {

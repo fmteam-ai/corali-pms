@@ -17,7 +17,8 @@ import org.json.JSONObject;
  * new message channel and posts one end to the MAIN frame only, with the hotel's own origin as the exact target
  * (WebView.postWebMessage: delivered only if the main frame IS that origin; frames never get it). The page
  * (app/tv/[token]/tv-bridge.ts) asks over that port; every request is checked again here: the main frame must still be
- * the room's page on one of the hotel's servers (TvGuard), and an app is opened only if the page listed it.
+ * the room's page on one of the hotel's servers (TvGuard). That (hotel origin + main frame) is the security boundary;
+ * AppBridge's «only a package the page listed» check is not one (the same page picks the list — finding 6, 14/12).
  * The voice result still comes back with evaluateJavascript (main frame only), as before.
  */
 final class PageBridge {

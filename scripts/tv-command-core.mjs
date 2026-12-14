@@ -96,8 +96,8 @@ export function autoLanguageDecision(stay, lastOut, done = new Set()) {
 }
 /**
  * Corali TV 1.30 (security review 14/12/2026): on a TV with a room the staff set-up screen (Back held 3 s) no longer
- * opens for anyone — only inside a set-up window the PMS opens for that TV (value = minutes, 1–15), or after 30 minutes
- * without contact with its server (recovery, on the TV itself). Owner / admin, password + 2FA, a written reason,
+ * opens for anyone — only inside a set-up window the PMS opens for that TV (value = minutes, 1–15), or during an
+ * outage of its server the TV observed itself (recovery: a new code only). Owner only, password + 2FA, a written reason,
  * audited; a guest in the room must be confirmed. Only a TV app ≥ 1.30 (versionCode 31) gets it (older apps do not
  * know it). EXECUTED only when the app reports the window it opened («SETUP_WINDOW:<minutes>»).
  */
