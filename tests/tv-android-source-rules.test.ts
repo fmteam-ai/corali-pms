@@ -332,5 +332,5 @@ test("6th review: a Settings button whose screen does not exist never caps the w
   assert.doesNotMatch(readme, /everything but «Save baseline»/, "the README no longer describes the old maintenance rules");
   assert.match(readme, /maintenance window[^.]*only a new code on the bound host/i);
   assert.match(readme, /5′ cap|5-minute cap|5 minutes/);
-  assert.match(src(`${APP}/TvGuard.java`), /Μετά από ρύθμιση Android η ρύθμιση μένει ανοιχτή έως 5′\./);
+  assert.match(src(`${APP}/TvGuard.java`), /Από τη στιγμή που ανοίγει οθόνη ρυθμίσεων Android, η ρύθμιση κλείνει το πολύ σε 5′ — ακόμη κι αν επιστρέψετε νωρίτερα\./);
 });

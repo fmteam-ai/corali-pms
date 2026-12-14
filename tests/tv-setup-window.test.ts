@@ -515,8 +515,6 @@ const stay = async (db: DB, roomId: number, status = "checked_in") => Number((aw
 /** A set-up window the TV opened 5′ ago (EXECUTED). */
 const openedWindow = (db: DB, roomId: number) => db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$4,10)`, [OWNER, roomId, Date.now() - 5 * 60_000, Date.now() + 60_000]);
 const closes = async (db: DB, roomId: number) => (await db.query(`SELECT source,status FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' AND value=0`, [roomId])).rows.map((x) => `${x.source}:${x.status}`);
-/** The route does not await the close into its answer: wait for it a little. */
-const settle = async (f: () => Promise<unknown[]>, want: number) => { for (let i = 0; i < 50; i++) { if ((await f()).length >= want) return; await new Promise((r) => setTimeout(r, 20)); } };
 /**
  * 5th independent review (NIT 4): records every closeSetupWindowAtCheckIn call the route / confirmOrder makes (the real
  * function still runs). The route and confirmOrder call it synchronously before they answer, so once the request has
@@ -542,9 +540,13 @@ test("4th review LOW 2: moving a CHECKED-IN guest to another room closes a set-u
   await openedWindow(db, b.id);
   await openedWindow(db, d.id);
   const guest = await stay(db, a.id);
-  const res = await patch(guest, { version: 1, action: "move", roomId: b.id });
-  assert.equal(res.status, 200, JSON.stringify(res.body));
-  await settle(() => closes(db, b.id), 1);
+  // 7th review NIT 2: deterministic — await the hook's own promise, no polling with a time limit
+  await spyCloses(async (calls) => {
+    const res = await patch(guest, { version: 1, action: "move", roomId: b.id });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(calls.map((x) => x.roomId), [b.id], "the hook was called for the new room before the answer");
+    await Promise.all(calls.map((x) => x.done));
+  });
   assert.deepEqual(await closes(db, b.id), ["auto:PENDING"], "the new room's window is closed (SETUP_WINDOW 0, auto)");
   assert.deepEqual(await closes(db, a.id), [], "nothing for the room left behind");
   // a confirmed (not yet arrived) booking moved into a room with a window: no close — nobody is in the room yet
@@ -571,9 +573,12 @@ test("4th review LOW 2: an upgrade confirmed for a guest already CHECKED IN move
   await openedWindow(db, b.id);
   const guest = await stay(db, a.id);
   const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
-  await orders.confirmOrder(OWNER, order, 1);
+  await spyCloses(async (calls) => { // 7th review NIT 2: deterministic
+    await orders.confirmOrder(OWNER, order, 1);
+    assert.deepEqual(calls.map((x) => x.roomId), [b.id]);
+    await Promise.all(calls.map((x) => x.done));
+  });
   assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "moved to the suite");
-  await settle(() => closes(db, b.id), 1);
   assert.deepEqual(await closes(db, b.id), ["auto:PENDING"]);
   const lib = src("lib/guest-orders.ts");
   assert.match(lib, /if \(movedInto\) void closeSetupWindowAtCheckIn\(ownerId, movedInto\)\.catch\(/, "after the transaction, never awaited");

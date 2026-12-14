@@ -462,7 +462,7 @@ public final class GuardTest {
         check(pw[1].contains("leave this screen") && pm[1].contains("leave this screen"), "N7: the English text says it too");
         check(!pm[0].contains("αποθήκευση αρχικής"), "N7: the maintenance note says what is allowed, plainly");
         // ---- 6th review NIT 2: the plain window (which can open Android Settings) warns about the 5′ cap; maintenance cannot open them
-        check(pw[0].contains("Μετά από ρύθμιση Android η ρύθμιση μένει ανοιχτή έως 5′.") && pw[1].contains("5′"), "R6: the PMS window note warns about the 5′ cap after Android Settings");
-        check(!pm[0].contains("ρύθμιση Android η ρύθμιση"), "R6: the maintenance note does not mention Android Settings (not allowed there)");
+        check(pw[0].contains("Από τη στιγμή που ανοίγει οθόνη ρυθμίσεων Android, η ρύθμιση κλείνει το πολύ σε 5′ — ακόμη κι αν επιστρέψετε νωρίτερα.") && pw[1].contains("even if you come back sooner") && pw[1].contains("5′"), "R6: the PMS window note warns about the 5′ cap after Android Settings");
+        check(!pm[0].contains("ρυθμίσεων Android"), "R6: the maintenance note does not mention Android Settings (not allowed there)");
     }
 }
