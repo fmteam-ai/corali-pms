@@ -371,3 +371,51 @@ test("one room posts exactly what the folio posted before multi-room pricing (45
     assert.equal(Number(b.total_cents), Number(session.total_cents));
   }
 });
+
+test("bookings.booking_session_id links every room to its session: split room still recognised after staff edit the email and the payment line is gone", async () => {
+  const t = await setup(3, `($1,'Cleaning','fee',3000,'per_booking',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+  const { availability, session, bookings } = await checkoutAndFulfil(t, { adults: 4, rooms: 3, roomIds: [1, 2, 3] }, full);
+  assert.deepEqual(bookings.map((b) => Number(b.booking_session_id)), [1, 2, 3].map(() => Number(session.id)));
+  const b = bookings[1];
+  await t.pool.query(`UPDATE bookings SET guest_email='changed-by-staff@example.com' WHERE id=$1`, [b.id]);
+  await t.pool.query(`DELETE FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='payment'`, [o, b.id]);
+  const self = selfServiceModule(t.pool, availability);
+  const row = (await t.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [b.id])).rows[0];
+  const q = await self.quoteChange(t.pool, row, IN, "2027-07-13", "en");
+  assert.equal(q.ok, true, JSON.stringify(q));
+  assert.deepEqual(plain(q.chargesByCategory), { tax: 450, fee: 1000 }, "its third of the cleaning, not the whole €30");
+  assert.equal(q.differenceCents, -10000 - 150);
+  // A booking not made online (no session) is not split.
+  await t.pool.query(`UPDATE bookings SET booking_session_id=NULL,guest_email='other@example.com' WHERE id=$1`, [b.id]);
+  const q2 = await self.quoteChange(t.pool, (await t.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [b.id])).rows[0], IN, "2027-07-13", "en");
+  assert.equal(q2.chargesByCategory.fee, 3000);
+});
+
+test("applyChange one night shorter: accommodation and climate buckets go down, fees only by a per-night share; no discount line", async () => {
+  const tokens = moduleFromSource("lib/security/tokens.ts");
+  const change = async (charges: string, rooms: number, adults: number) => {
+    const t = await setup(rooms, charges);
+    const { availability, bookings } = await checkoutAndFulfil(t, { adults, rooms, roomIds: Array.from({ length: rooms }, (_, i) => i + 1) }, full);
+    const b = bookings[0], token = tokens.newOpaqueToken();
+    await t.pool.query(`INSERT INTO booking_manage_tokens(owner_id,booking_id,token_hash,status,expires_at,created_by,created_at) VALUES($1,$2,$3,'active',$4,'test',1)`, [o, b.id, tokens.hashToken(token), Date.now() + 3_600_000]);
+    const self = selfServiceModule(t.pool, availability);
+    const row = (await t.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [b.id])).rows[0];
+    const before = await folioOf(t.pool, b.id);
+    const q = await self.quoteChange(t.pool, row, IN, "2027-07-13", "en");
+    await self.applyChange(token, IN, "2027-07-13", q.newTotalCents, "en");
+    const after = await folioOf(t.pool, b.id);
+    assert.equal(after.entryRows.filter((e) => e.entry_type === "discount").length, 0, "no discount line");
+    return { q, before: plain(fiscal.payerBuckets(before.nightRows, before.entryRows, "guest")) as any, after: plain(fiscal.payerBuckets(after.nightRows, after.entryRows, "guest")) as any };
+  };
+  // Per-booking cleaning + climate fee, 2 rooms: fees unchanged.
+  const a = await change(`($1,'Cleaning','fee',3000,'per_booking',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`, 2, 2);
+  assert.deepEqual(a.before, { accommodation: 40000, extras: 0, fees: 1500, climate: 600 });
+  assert.deepEqual(a.after, { accommodation: 30000, extras: 0, fees: 1500, climate: 450 });
+  assert.equal(a.q.differenceCents, -10150);
+  // A per-night fee, 3 rooms: fees go down by this room's per-night share (4 × 1000 / 3 → 3 × 1000 / 3).
+  const b = await change(`($1,'Service','fee',1000,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`, 3, 3);
+  assert.deepEqual(b.before, { accommodation: 40000, extras: 0, fees: 1334, climate: 600 });
+  assert.deepEqual(b.after, { accommodation: 30000, extras: 0, fees: 1000, climate: 450 });
+  // Sum of the buckets after = the quoted new total.
+  assert.equal(b.after.accommodation + b.after.fees + b.after.climate, b.q.newTotalCents);
+});

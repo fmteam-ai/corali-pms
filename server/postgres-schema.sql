@@ -4318,3 +4318,8 @@ ALTER TABLE pms_staff_users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
 -- a later guest date change of one room compares like with like. One nullable column (no default) on the existing
 -- booking_sessions; sessions without it (created before) are split as before. Nothing else changes.
 ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS room_prices_json TEXT;
+
+-- Multi-room online booking: the checkout session each room's reservation came from, so a later guest date change of
+-- one room knows it holds only its share of the booking's per-booking / per-night charges. One nullable column (no
+-- default) on the existing bookings; NULL for every other booking (and those created before). Nothing else changes.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booking_session_id BIGINT;
