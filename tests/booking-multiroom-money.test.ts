@@ -1083,7 +1083,7 @@ test("R21C-2: a guest date change while a balance page for the OLD amount is in 
         if (o2.changeMeanwhile) await t.pool.query(`UPDATE balance_payment_links SET checkout_session_id='cs_r21c_new' WHERE token_hash='h-page'`);
         return new Map(state === "unread" || state === "complete" ? [] : [["cs_r21c_page", state]]);
       },
-      expireCheckoutSessions: async (_o: string, ids: string[]) => { assert.equal(tx.inTx, false, "Stripe expire after commit"); expired.push(ids); return o2.expireOk === false ? [] : ids; },
+      expireCheckoutSessions: async (_o: string, ids: string[]) => { assert.equal(tx.inTx, false, "Stripe expire after commit"); expired.push(plain(ids)); return o2.expireOk === false ? [] : ids; },
     };
     const notices: { titleEl: string; titleEn: string }[] = [];
     const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices, undefined, balancePayment, stripeExpire, tx);
@@ -1115,10 +1115,12 @@ test("R21C-2: a guest date change while a balance page for the OLD amount is in 
   assert.deepEqual(gone.expired, []);
   assert.deepEqual(gone.links, [["h-old", "revoked"], ["h-page", "revoked"], ["new", "active"]]);
 
-  // complete / processing (money in flight), or Stripe not read: kept, no new link; staff told why (el / en)
+  // complete / processing (money in flight), or Stripe not read: kept, no new link; staff told why (el / en).
+  // R22A: after commit an expire is tried on the page not read — a complete one Stripe refuses: kept; one Stripe closes
+  // (it was still open after all): revoked
   for (const state of ["complete", "unread"] as const) {
-    const kept = await run(state);
-    assert.deepEqual([kept.payUrl, kept.links, kept.expired], [null, [["h-old", "revoked"], ["h-page", "checkout_pending"]], []], state);
+    const kept = await run(state, { expireOk: state === "unread" });
+    assert.deepEqual([kept.payUrl, kept.links, kept.expired], [null, [["h-old", "revoked"], ["h-page", state === "unread" ? "revoked" : "checkout_pending"]], [["cs_r21c_page"]]], state);
     const n = change(kept.notices);
     assert.ok(n.titleEl.includes(` · ${NOTICE_EL}`), n.titleEl);
     assert.ok(n.titleEn.includes(` · ${NOTICE_EN}`), n.titleEn);
@@ -1156,4 +1158,138 @@ test("R21C-2: stripe-expire — checkoutPageStates returns only open / expired p
   const none = load(null);
   assert.equal((await none.checkoutPageStates(o, ["cs_open"])).size, 0, "no Stripe key: nothing read → every page kept");
   assert.deepEqual(plain(await none.expireCheckoutSessions(o, ["cs_open"])), []);
+});
+
+// ───────────── review 22B ─────────────
+
+test("R22B MED: the climate credit is weighted by the configured rates only when EVERY old night is covered by an active rate; otherwise the per-night average (winter row deactivated: 2×€1.50 + 2×€8 charged)", async () => {
+  // 30 Mar – 3 Apr 2027: charged 150 + 150 + 800 + 800 = 1900; the winter (€1.50) row has since been deactivated
+  const seasons: [string, string, number, string, number, string | null, string | null][] = [["Climate resilience fee", "climate_resilience", 150, "per_room_night", 0, "2026-11-01", "2027-03-31"], ["Climate resilience fee", "climate_resilience", 800, "per_room_night", 1, "2027-04-01", "2027-10-31"]];
+  const run = async (checkIn: string, checkOut: string) => {
+    const t = await setup(1, "");
+    await chargesTable(t, seasons);
+    const id = await phoneBooking(t.pool, 4, [["tax", "Climate resilience fee", 1900]], "2027-03-30");
+    const r = await changeDates(t, id, checkOut, availabilityModule(t.pool), checkIn);
+    return { lines: plain(r.q.chargeLines).map((l: { category: string; amountCents: number }) => [l.category, l.amountCents]), climate: r.after.climate };
+  };
+  // drop Apr 1 + Apr 2: the average (1900 / 4 × 2 = 950), never the whole 1900 (only the summer row is active)
+  assert.deepEqual(await run("2027-03-30", "2027-04-01"), { lines: [["tax", -950]], climate: 950 });
+  // drop Mar 30 + Mar 31: the average 950, never 0 (no active rate covers those nights)
+  assert.deepEqual(await run("2027-04-01", "2027-04-03"), { lines: [["tax", -950]], climate: 950 });
+});
+
+test("R22B NIT-3: several payers with a binding cap — the rounding rest never takes a payer's climate bucket below zero (clamped, moved to a payer with room); quote = apply", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',555,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1000, "guest"], ["tax", "Correction (manual)", -500, "guest"], ["tax", "Climate resilience fee", 333, "company"], ["tax", "Climate resilience fee", 333, "agency"]]);
+  const before = await folioOf(t.pool, id);
+  const r = await changeDates(t, id, "2027-07-11");
+  const after = await folioOf(t.pool, id);
+  const credit = plain(r.q.chargeLines).reduce((a: number, l: { amountCents: number }) => a + l.amountCents, 0);
+  assert.equal(credit, -833, "credit capped by the guest's €5 net tax (500 × 1666 / 1000)");
+  for (const payer of ["guest", "company", "agency"]) {
+    const b = plain(fiscal.payerBuckets(after.nightRows, after.entryRows, payer)) as { climate: number };
+    assert.ok(b.climate >= 0, `${payer}: ${b.climate}`);
+  }
+  assert.equal((plain(fiscal.payerBuckets(before.nightRows, before.entryRows, "guest")) as { climate: number }).climate, 500);
+  assert.equal((plain(fiscal.payerBuckets(after.nightRows, after.entryRows, "guest")) as { climate: number }).climate, 0);
+});
+
+/** A phone booking with a balance page for the OLD amount in progress (h-page, cs_r22b_page) and an active link (h-old). */
+async function bookingWithPage(t: Awaited<ReturnType<typeof setup>>, paid = false) {
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  if (paid) await t.pool.query(`UPDATE bookings SET balance_cents=0 WHERE id=$1`, [id]);
+  const now = Date.now();
+  await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,'h-old','active',$3,$4)`, [o, id, now + 86_400_000, now]);
+  await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at,checkout_session_id,checkout_expires_at,amount_cents) VALUES($1,$2,'h-page','checkout_pending',$3,$4,'cs_r22b_page',$5,31500)`, [o, id, now + 86_400_000, now, now + 20 * 60_000]);
+  return id;
+}
+const R22_NOTICE_EL = "πληρωμή σε εξέλιξη στη σελίδα πληρωμής — δεν δημιουργήθηκε νέος σύνδεσμος· ελέγξτε μετά την ολοκλήρωση";
+const R22_NOTICE_EN = "payment in progress on the payment page — no new link made; check once it completes";
+const linkStates = async (t: Awaited<ReturnType<typeof setup>>, id: unknown) => (await t.pool.query(`SELECT token_hash,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [id])).rows.map((x) => [x.token_hash === "h-old" || x.token_hash === "h-page" ? x.token_hash : "new", x.status]);
+
+test("R22B LOW-3: a page in progress is named in the staff notice when a refund is due too; a guest cancellation checks it before revoking the links and says so", async () => {
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const stripeExpire = { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async () => [] };
+  // shorter stay, fully paid → refund due, page kept in progress (Stripe not read)
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await bookingWithPage(t, true);
+  const notices: { titleEl: string; titleEn: string }[] = [];
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices, undefined, balancePayment, stripeExpire);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, "2027-07-12", "en");
+  assert.ok(q.ok && q.refundDueCents > 0, JSON.stringify(q));
+  await self.applyChange(await manageToken(t.pool, id), IN, "2027-07-12", q.newTotalCents, "en");
+  const n = notices.find((x) => x.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
+  assert.ok(n.titleEl.includes(R22_NOTICE_EL), n.titleEl);
+  assert.ok(n.titleEn.includes(R22_NOTICE_EN), n.titleEn);
+  // cancellation
+  const t2 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id2 = await bookingWithPage(t2);
+  const notices2: { titleEl: string; titleEn: string }[] = [];
+  const self2 = selfServiceModule(t2.pool, availabilityModule(t2.pool), { PUBLIC_BOOKING_MODE: "open" }, notices2, undefined, balancePayment, stripeExpire);
+  await self2.cancelBooking(await manageToken(t2.pool, id2));
+  const c = notices2.find((x) => x.titleEl.startsWith("Ακύρωση από τον επισκέπτη"))!;
+  assert.ok(c.titleEl.includes(R22_NOTICE_EL), c.titleEl);
+  assert.ok(c.titleEn.includes(R22_NOTICE_EN), c.titleEn);
+  // no page in progress: no such words
+  const t3 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id3 = await phoneBooking(t3.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const notices3: { titleEl: string; titleEn: string }[] = [];
+  await selfServiceModule(t3.pool, availabilityModule(t3.pool), { PUBLIC_BOOKING_MODE: "open" }, notices3, undefined, balancePayment, stripeExpire).cancelBooking(await manageToken(t3.pool, id3));
+  assert.ok(!notices3[0].titleEl.includes(R22_NOTICE_EL), notices3[0].titleEl);
+});
+
+test("R22B NIT-1: a balance due with no link only because a page is in progress → applyChange says paymentInProgress; the guest page shows it in every language", async () => {
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await bookingWithPage(t);
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, [], undefined, balancePayment, { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async () => [] });
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+  assert.deepEqual([r.payUrl, r.paymentUnderReview, r.paymentInProgress], [null, false, true]);
+  // a new link made: not in progress
+  const t2 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id2 = await phoneBooking(t2.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const self2 = selfServiceModule(t2.pool, availabilityModule(t2.pool), { PUBLIC_BOOKING_MODE: "open" }, [], undefined, balancePayment, { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async () => [] });
+  const q2 = await self2.quoteChange(t2.pool, await bookingRow(t2.pool, self2, id2), IN, OUT, "en");
+  const r2 = await self2.applyChange(await manageToken(t2.pool, id2), IN, OUT, q2.newTotalCents, "en");
+  assert.equal(r2.paymentInProgress, false);
+  assert.match(String(r2.payUrl), /^\/pay-balance/);
+  const text = moduleFromSource("lib/payment-review-text.ts");
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) assert.ok(String(text.PAYMENT_IN_PROGRESS_TEXT[lang] ?? "").length > 10, lang);
+  assert.equal(text.PAYMENT_IN_PROGRESS_TEXT.el, "Η προηγούμενη πληρωμή σας βρίσκεται σε επεξεργασία — θα σας ενημερώσουμε για το υπόλοιπο.");
+  assert.match(readFileSync("app/api/public/manage-booking/change/route.ts", "utf8"), /paymentInProgress: r\.paymentInProgress/);
+  assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentInProgress&&!d\.payUrl&&!d\.paymentUnderReview\?` \$\{paymentInProgressText\(lang\)\}`/);
+});
+
+test("R22A: after commit — closing the old pages fails (DB error): the committed date change still succeeds; a page Stripe could not be read is closed best effort and revoked only once Stripe confirms", async () => {
+  const realBalance = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const run = async (o2: { state?: "open" | null; expireOk?: boolean; revokeFails?: boolean }) => {
+    const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+    const id = await bookingWithPage(t);
+    const expired: string[][] = [];
+    const stripeExpire = {
+      checkoutPageStates: async () => new Map(o2.state ? [["cs_r22b_page", o2.state]] : []),
+      expireCheckoutSessions: async (_o: string, ids: string[]) => { if (ids.length) expired.push(plain(ids)); return o2.expireOk === false ? [] : ids; },
+    };
+    const balancePayment = o2.revokeFails ? { ...realBalance, revokeClosedPages: async () => { throw Error("connection terminated"); } } : realBalance;
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices, undefined, balancePayment, stripeExpire);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+    const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+    return { r, expired, links: await linkStates(t, id), notices, checkOut: (await t.pool.query(`SELECT check_out FROM bookings WHERE id=$1`, [id])).rows[0].check_out };
+  };
+  // (a) the page was open at Stripe and closed, but revoking it fails after commit: still a success for the guest
+  const failed = await run({ state: "open", revokeFails: true });
+  assert.equal(String(failed.checkOut).slice(0, 10), OUT);
+  assert.match(String(failed.r.payUrl), /^\/pay-balance/);
+  // (b) Stripe not read: closed best effort after commit, revoked once Stripe confirms
+  const unread = await run({ state: null });
+  assert.deepEqual(unread.expired, [["cs_r22b_page"]]);
+  assert.deepEqual(unread.links, [["h-old", "revoked"], ["h-page", "revoked"]]);
+  assert.equal(unread.r.payUrl, null);
+  assert.ok(unread.notices.some((n) => /έκλεισε στο Stripe/.test(n.titleEl) && /closed at Stripe/.test(n.titleEn)), JSON.stringify(unread.notices));
+  // Stripe refuses (complete / processing): kept, never revoked
+  const kept = await run({ state: null, expireOk: false });
+  assert.deepEqual(kept.expired, [["cs_r22b_page"]]);
+  assert.deepEqual(kept.links, [["h-old", "revoked"], ["h-page", "checkout_pending"]]);
 });

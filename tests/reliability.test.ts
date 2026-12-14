@@ -234,13 +234,42 @@ test("R21B HIGH-1: a payment reconciliation that has never run while Stripe / th
     assert.match(folio!.text, /^Συμφωνία folio: δεν έχει τρέξει ποτέ/);
     assert.deepEqual(folio!.action, { type: "reconcile_now" });
     assert.ok(!p.items.some((i) => i.key === "recon:stripe:never"), "Stripe not in use");
-    // Stripe connected: the Stripe check is in use too
-    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,'x','qa',$2)`, [o, now]);
-    p = await payments();
+    // Stripe connected (a readable key — R22B: usable as the cron works it out): the Stripe check is in use too
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, "r21b-doc-key"), now]);
+    p = (await checkReliability({ pool, owner: o, now, documentKey: "r21b-doc-key" })).areas.find((a) => a.key === "payments")!;
     assert.equal(p.items.find((i) => i.key === "recon:stripe:never")?.level, "warn");
     // once each has run, the «never» warning is gone
     await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status) VALUES($1,'folio',$2,'ok'),($1,'stripe',$2,'ok')`, [o, now - 3_600_000]);
     p = await payments();
     assert.ok(!p.items.some((i) => /never/.test(i.key)), JSON.stringify(p.items));
   } finally { await db.close(); }
+});
+
+test("R22B NIT-2: «Stripe never ran» warns only when Stripe is usable as the cron works it out (an active connection with a readable key / STRIPE_SECRET_KEY, allowed here) — never from old payment_transactions", async () => {
+  const db = new PGlite();
+  const saved = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z"), documentKey = "r22b-doc-key";
+    const never = async () => (await checkReliability({ pool, owner: o, now, documentKey })).areas.find((a) => a.key === "payments")?.items.some((i) => i.key === "recon:stripe:never") ?? false;
+    // old Stripe payments, no connection, no key: not usable
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pi_old','payment','succeeded',1000,1)`, [o]);
+    assert.equal(await never(), false, "old payment_transactions alone");
+    // a disabled connection: not usable
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',0,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
+    assert.equal(await never(), false, "disabled connection");
+    // an active connection whose key is unreadable: not usable (the cron would not run it either)
+    await db.query(`UPDATE provider_connections SET active=1,secrets_encrypted='x'`);
+    assert.equal(await never(), false, "unreadable key");
+    // a live key in a Corali test environment: refused
+    await db.query(`UPDATE provider_connections SET secrets_encrypted=$1`, [sealSecrets({ secretKey: "sk_live_x" }, documentKey)]);
+    await db.exec(`CREATE TABLE IF NOT EXISTS public.corali_test_environment(owner_id text)`);
+    await db.query(`INSERT INTO public.corali_test_environment(owner_id) VALUES($1)`, [o]);
+    assert.equal(await never(), false, "live key refused in a test environment");
+    // a test key there: usable → the warning
+    await db.query(`UPDATE provider_connections SET secrets_encrypted=$1`, [sealSecrets({ secretKey: "sk_test_x" }, documentKey)]);
+    assert.equal(await never(), true, "usable");
+  } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
 });

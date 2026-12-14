@@ -16,3 +16,14 @@ test("R21B NIT: the «κλιματ» stem never matches air-conditioning («κλ
   for (const name of ["Τέλος κλιματικής ανθεκτικότητας", "ΚΛΙΜΑΤΙΚΗ ΚΡΙΣΗ", "Κλιματικό τέλος", "Klimaresilienzgebühr", "Climate fee"]) assert.equal(isClimateFee({ name }), true, name);
   assert.equal(isClimateFee({ name: "Κλιματισμός", name_el: "Τέλος κλιματικής κρίσης" }), true, "another of its names is the climate fee");
 });
+
+test("R22B LOW-1: positive climate-fee stems only — no air-conditioning word in any language is the climate fee; every climate-fee name used in seed data / tests still is", () => {
+  for (const name of ["κλιματιστικό", "Κλιματιστικό δωματίου", "κλιματιζόμενο", "Κλιματιζόμενο δωμάτιο", "κλιματισμός", "Klimaanlage", "Klimagerät", "Klimatisierung", "klimatyzacja", "klimatizace", "climatisation", "Climatización", "air condition", "Air conditioning", "A/C"]) {
+    assert.equal(isClimateFee({ name }), false, name);
+    assert.equal(chargeMode({ name, calculation_mode: "per_booking" }), "per_booking", name);
+  }
+  for (const name of ["Climate resilience fee", "Climate Crisis Resilience Fee", "Τέλος ανθεκτικότητας στην κλιματική κρίση", "Τέλος Ανθεκτικότητας στην Κλιματική Κρίση", "ΤΕΛΟΣ ΑΝΘΕΚΤΙΚΟΤΗΤΑΣ", "Τέλος ανθεκτικότητας 3 νύχτες", "Τέλος κλιματικής κρίσης", "Κλιματικό τέλος", "Klimaresilienzgebühr", "Klimaabgabe", "Taxe de résilience", "Taxe climatique", "Tassa climatica", "Tasa climática", "Opłata klimatyczna", "Klimatický poplatek", "climate fee"]) {
+    assert.equal(isClimateFee({ name }), true, name);
+    assert.equal(chargeMode({ name, calculation_mode: "per_booking" }), "per_room_night", name);
+  }
+});

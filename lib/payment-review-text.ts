@@ -29,3 +29,16 @@ export const paymentReviewText = (lang: BookingLanguage, reason?: string | boole
   const texts = reason === "authorization" ? AUTHORIZATION_REVIEW_TEXT : PAYMENT_REVIEW_TEXT;
   return texts[lang] ?? texts.en;
 };
+/**
+ * R22B: what the guest sees after a date change that left a balance due while a payment page for the old amount is
+ * still in progress (no new link was made — lib/guest-self-service applyChange `paymentInProgress`).
+ */
+export const PAYMENT_IN_PROGRESS_TEXT: Record<BookingLanguage, string> = {
+  el: "Η προηγούμενη πληρωμή σας βρίσκεται σε επεξεργασία — θα σας ενημερώσουμε για το υπόλοιπο.",
+  en: "Your previous payment is being processed — we will let you know about the balance.",
+  fr: "Votre paiement précédent est en cours de traitement — nous vous informerons du solde.",
+  de: "Ihre vorherige Zahlung wird bearbeitet — wir informieren Sie über den Restbetrag.",
+  it: "Il tuo pagamento precedente è in elaborazione — ti informeremo sul saldo.",
+  es: "Tu pago anterior se está procesando — te informaremos sobre el saldo pendiente.",
+};
+export const paymentInProgressText = (lang: BookingLanguage) => PAYMENT_IN_PROGRESS_TEXT[lang] ?? PAYMENT_IN_PROGRESS_TEXT.en;

@@ -2,9 +2,10 @@
 // Names are compared with JavaScript case folding, which (unlike a C-locale database) handles Greek capitals.
 
 type ChargeLike = { category?: unknown; name?: unknown; name_el?: unknown; name_en?: unknown; name_translations_json?: unknown };
-// Matched on the folded text (no accents, lower case). «κλιματ» / «klima» never as air-conditioning: «κλιματισμός»
-// (κλιματισμ…), «Klimaanlage».
-const stems = [/κλιματ(?!ισμ)/, /ανθεκτικ/, /climate/, /climatic/, /resilience/, /klima(?!anlag)/];
+// Matched on the folded text (no accents, lower case). R22B: positive stems of the fee only, never a bare «κλιματ» /
+// «klima» / «climat»: air-conditioning words (κλιματιστικό, κλιματιζόμενο, κλιματισμός, Klimaanlage, Klimagerät,
+// Klimatisierung, klimatyzacja, klimatizace, climatisation, climatización, air condition) are never the climate fee.
+const stems = [/κλιματικ/, /ανθεκτικοτητ/, /climate/, /climatic/, /climatiq/, /resilien/, /klimaresilien/, /klimaabgabe/, /klimatyczn/, /klimatick/];
 const fold = (v: unknown) => String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 export function isClimateFee(c: ChargeLike): boolean {

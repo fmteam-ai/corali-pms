@@ -11,7 +11,7 @@ import { planOutbox } from "../scripts/channel-core.mjs";
 import { spawnSync } from "node:child_process";
 import { saveReconciliation, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
-import { moneyReconcileDue } from "../scripts/reliability-core.mjs";
+import { moneyReconcileDue, moneyReconcileGate } from "../scripts/reliability-core.mjs";
 import { REHEARSAL_MARKER, backupTime, evaluateRehearsal, newestBackup, sameDatabase, tablesWithData, targetDecision } from "../scripts/restore-rehearsal-core.mjs";
 import { contentHash, fileManifest, verifyManifest } from "../scripts/release-evidence-core.mjs";
 
@@ -415,7 +415,7 @@ test("R20B MED-4: a failed folio reconciliation is saved as a failed run and the
   let stripeRan = false;
   const deps = {
     athens: () => ({ hour: 4, minute: 12 }),
-    moneyReconcileDue: () => true,
+    moneyReconcileGate: () => ({ folio: true, stripe: true, due: true }),
     otaReconcile: async () => ({ active: false, mismatches: [] }),
     queueOtaResync: async () => undefined,
     pool: { query: async () => ({ rows: [{ at: null }] }) }, owner: o,
@@ -456,9 +456,10 @@ test("R21B HIGH-1: the cron gates the money checks on moneyReconcileDue and the 
   const start = worker.indexOf("async function runReconciliations(){");
   const body = worker.slice(start, worker.indexOf("return out}", start));
   // (R21C: the last successful run and the last attempt — an ERROR run is retried hourly that day)
-  assert.match(body, /process\.env\.RECONCILE_NOW==="1"\|\|\(f=>moneyReconcileDue\(Date\.now\(\),f\.ok_at,f\.at\)\)\(\(await pool\.query\(`SELECT max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'`,\[owner\]\)\)\.rows\[0\]\?\?\{\}\)/);
+  // (R22B: each part from its own runs — GROUP BY kind — through moneyReconcileGate)
+  assert.match(body, /const gate=process\.env\.RECONCILE_NOW==="1"\?\{folio:true,stripe:Boolean\(key\)\}:moneyReconcileGate\(Date\.now\(\),runs,Boolean\(key\)\)/);
   assert.doesNotMatch(body, /t\.minute===12/);
-  assert.match(worker, /import \{moneyReconcileDue,runReliabilityAlerts\} from "\.\/reliability-core\.mjs";/);
+  assert.match(worker, /import \{moneyReconcileGate,runReliabilityAlerts\} from "\.\/reliability-core\.mjs";/);
 });
 
 test("R21B HIGH-1: runReconciliations runs the money checks when due, skips them when a folio run was saved today after 04:00", async () => {
@@ -468,9 +469,9 @@ test("R21B HIGH-1: runReconciliations runs the money checks when due, skips them
   const make = (lastAt: number | null, env: Record<string, string> = {}) => {
     const kinds: string[] = [];
     const deps = {
-      athens: () => ({ hour: 10, minute: 33 }), moneyReconcileDue,
+      athens: () => ({ hour: 10, minute: 33 }), moneyReconcileGate,
       otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
-      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ ok_at: lastAt == null ? null : String(lastAt), at: lastAt == null ? null : String(lastAt) }] }; } }, owner: o,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ kind: "folio", ok_at: lastAt == null ? null : String(lastAt), at: lastAt == null ? null : String(lastAt) }] }; } }, owner: o,
       saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
       reconcile: async () => ({ issues: [], totals: {} }),
       credentials: async () => null, stripeKeyAllowed: () => true, testEnvironmentAt: async () => true, stripeReconcile: async () => ({ issues: [], totals: {} }),
@@ -552,15 +553,15 @@ test("R21C-1: the cron reads the last successful folio run and the last attempt 
   const start = worker.indexOf("async function runReconciliations(){");
   const end = worker.indexOf("return out}", start) + "return out}".length;
   const body = worker.slice(start, end);
-  assert.match(body, /max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'/);
-  assert.match(body, /moneyReconcileDue\(Date\.now\(\),f\.ok_at,f\.at\)/);
+  assert.match(body, /max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind IN \('folio','stripe'\) GROUP BY kind/);
+  assert.match(body, /moneyReconcileGate\(Date\.now\(\),runs,Boolean\(key\)\)/);
   const RealDate = Date;
   const runAt = async (nowIso: string, row: { ok_at: string | null; at: string | null }) => {
     const now = Date.parse(nowIso), kinds: string[] = [];
     const deps = {
-      moneyReconcileDue,
+      moneyReconcileGate,
       otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
-      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [row] }; } }, owner: o,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ kind: "folio", ...row }] }; } }, owner: o,
       saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
       reconcile: async () => ({ issues: [], totals: {} }),
       credentials: async () => null, stripeKeyAllowed: () => true, testEnvironmentAt: async () => true, stripeReconcile: async () => ({ issues: [], totals: {} }),
@@ -593,4 +594,52 @@ test("R21C-3: a `reviewed` PaymentIntent row (pi_ — «Δεν έγινε χρέ
     assert.equal(r.issues[0].detail, "CR-1: χρεώθηκε στο Stripe αλλά έκλεισε στο PMS χωρίς πληρωμή («Δεν έγινε χρέωση» / «Κλείσιμο ελέγχου») — κίνδυνος διπλής χρέωσης, ελέγξτε (το Stripe κρατά €50.00 · pi_21c_kept).");
     assert.equal((r.issues[2].detail.match(/pi_21c_nobooking/g) ?? []).length, 1, `the pi_ named once without a booking reference: ${r.issues[2].detail}`);
   } finally { await db.close(); }
+});
+
+// ───────────── review 22B ─────────────
+
+test("R22B LOW-2: the money gate reads each part's own runs — folio OK + Stripe ERROR today retries Stripe hourly; a hotel without Stripe never loops on Stripe", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const ok = String(at("2026-07-15T01:03:00Z")), err = String(at("2026-07-15T01:03:30Z")); // 04:03 Athens
+  const runs = { folio: { ok_at: ok, at: ok }, stripe: { ok_at: null, at: err } };
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T01:33:00Z"), runs, true), { folio: false, stripe: false, due: false }, "04:33: Stripe error 30′ ago — not yet");
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T02:13:00Z"), runs, true), { folio: false, stripe: true, due: true }, "05:13: Stripe retried, folio not run again");
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T02:13:00Z"), runs, false), { folio: false, stripe: false, due: false }, "Stripe not usable: never due for Stripe");
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T02:13:00Z"), { folio: { ok_at: ok, at: ok } }, false), { folio: false, stripe: false, due: false }, "no Stripe run ever, no Stripe: no loop");
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T02:13:00Z"), { folio: { ok_at: ok, at: ok } }, true), { folio: false, stripe: true, due: true }, "Stripe usable, never ran: due");
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T02:13:00Z"), {}, false), { folio: true, stripe: false, due: true });
+  assert.deepEqual(moneyReconcileGate(at("2026-07-15T00:13:00Z"), {}, true), { folio: false, stripe: false, due: false }, "before 04:00");
+});
+
+test("R22B LOW-2: the cron works out whether Stripe is usable before the gate, reads the runs GROUP BY kind and runs only the due part(s)", async () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = worker.indexOf("async function runReconciliations(){");
+  const end = worker.indexOf("return out}", start) + "return out}".length;
+  const body = worker.slice(start, end);
+  assert.match(body, /SELECT kind,max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind IN \('folio','stripe'\) GROUP BY kind/);
+  assert.ok(body.indexOf("stripeKeyAllowed(rawKey,await testEnvironmentAt") < body.indexOf("moneyReconcileGate("), "Stripe usable worked out before the gate");
+  assert.match(body, /moneyReconcileGate\(Date\.now\(\),runs,Boolean\(key\)\)/);
+  assert.match(worker, /import \{moneyReconcileGate,runReliabilityAlerts\} from "\.\/reliability-core\.mjs";/);
+  const RealDate = Date;
+  const runAt = async (nowIso: string, rows: Record<string, unknown>[], key: string | null) => {
+    const now = Date.parse(nowIso), kinds: string[] = [];
+    const deps = {
+      moneyReconcileGate,
+      otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows }; } }, owner: o,
+      saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
+      reconcile: async () => ({ issues: [], totals: {} }),
+      credentials: async () => (key ? { secrets: { secretKey: key } } : null), stripeKeyAllowed: () => true, testEnvironmentAt: async () => false, stripeReconcile: async () => ({ issues: [], totals: {} }),
+      process: { env: {} },
+    };
+    (globalThis as { Date: DateConstructor }).Date = class extends RealDate { constructor(...a: []) { super(...(a.length ? a : [now] as unknown as [])); } static now() { return now; } } as DateConstructor;
+    try { await new Function(...Object.keys(deps), `${body}; return runReconciliations;`)(...Object.values(deps))(); } finally { (globalThis as { Date: DateConstructor }).Date = RealDate; }
+    return kinds;
+  };
+  const ok = String(Date.parse("2026-07-15T01:03:00Z")), err = String(Date.parse("2026-07-15T01:03:30Z"));
+  const rows = [{ kind: "folio", ok_at: ok, at: ok }, { kind: "stripe", ok_at: null, at: err }];
+  assert.deepEqual(await runAt("2026-07-15T01:33:00Z", rows, "sk_test_x"), [], "Stripe error 30′ ago");
+  assert.deepEqual(await runAt("2026-07-15T02:13:00Z", rows, "sk_test_x"), ["stripe"], "folio OK + Stripe error → only Stripe retried an hour later");
+  assert.deepEqual(await runAt("2026-07-15T02:13:00Z", [{ kind: "folio", ok_at: ok, at: ok }], null), [], "no Stripe: nothing, every pass");
+  assert.deepEqual(await runAt("2026-07-15T02:13:00Z", [], null), ["folio"]);
 });

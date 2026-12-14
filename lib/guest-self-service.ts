@@ -2,7 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { disputeHold, holdNotice, openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { checkoutInProgress, disputeHold, holdNotice, openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -115,9 +115,10 @@ const payerOf = (v: unknown): Payer => (v === "company" || v === "agency" ? v : 
 /**
  * A date-change correction of `delta` for the folio lines it corrects, split by who pays them: all one payer → one line
  * for that payer (company-paid lines stay company); several → split in proportion to each payer's share of the lines
- * (the rounding rest on the largest share).
+ * (the rounding rest on the largest share). R22B: `room` (a credit only) — what each payer may be credited at most (its
+ * net tax): no payer's line goes beyond it through the rounding rest; the excess goes to a payer with room, else dropped.
  */
-function linesByPayer(category: ChargeLine["category"], description: string, delta: number, matched: FolioLine[]): ChargeLine[] {
+function linesByPayer(category: ChargeLine["category"], description: string, delta: number, matched: FolioLine[], room?: Map<Payer, number>): ChargeLine[] {
   if (!delta) return [];
   const shares = new Map<Payer, number>();
   for (const l of matched) shares.set(payerOf(l.payer), (shares.get(payerOf(l.payer)) ?? 0) + Number(l.amount_cents));
@@ -128,6 +129,12 @@ function linesByPayer(category: ChargeLine["category"], description: string, del
   const out = payers.map(([payer, v]) => ({ category, description, amountCents: Math.trunc((delta * v) / total), payer }));
   const rest = delta - out.reduce((a, l) => a + l.amountCents, 0);
   out.find((l) => l.payer === largest)!.amountCents += rest;
+  if (room && delta < 0) {
+    const floor = (p: Payer) => -Math.max(0, room.get(p) ?? 0);
+    let excess = 0;
+    for (const l of out) if (l.amountCents < floor(l.payer)) { excess += l.amountCents - floor(l.payer); l.amountCents = floor(l.payer); }
+    for (const l of out) { if (!excess) break; const take = Math.max(excess, Math.min(0, floor(l.payer) - l.amountCents)); l.amountCents += take; excess -= take; }
+  }
   return out;
 }
 
@@ -254,11 +261,13 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   // staff added by hand (a city tax…): a tax line posted by online checkout (actor `online`) or by an earlier date change
   // (`guest-change`), or one whose words name the climate fee (lib/climate-fee stems, or a configured climate charge's
   // name — a phone booking's fee typed by staff); any other tax line is never credited or re-priced here. The nights the
-  // stay keeps are not touched. The nights it loses are credited at their share of what those climate lines charged,
-  // weighted by the configured rates of the old nights (R21B: charged × climateFor(removed) / climateFor(old) — a stay
-  // across a season boundary gets back the dropped night's own rate's share, not the average), else, with no configured
-  // rate covering the old nights, × removed / old nights. Either way whatever the rate is today: a rate raised or lowered
-  // since the booking neither over- nor under-refunds, a deactivated one never leaves the old nights charged. The nights it
+  // stay keeps are not touched. The nights it loses are credited at their share of what those climate lines charged:
+  // when EVERY old night is covered by an active configured rate, weighted by those rates (R21B: charged ×
+  // climateFor(removed) / climateFor(old) — a stay across a season boundary gets back the dropped night's own rate's
+  // share, not the average); otherwise (R22B: a night no active rate covers any more, e.g. a deactivated season row —
+  // its weight would be 0) the per-night average, × removed / old nights. Either way whatever the rate is today: a rate
+  // raised or lowered since the booking neither over- nor under-refunds, a deactivated one never leaves the old nights
+  // charged (nor takes all the credit to the nights still rated). The nights it
   // gains are charged at the rate(s) valid that night (a seasonal rate, valid_from / valid_to; a per-room-night rate is
   // this room's, a per-night one shared by the rooms of an online multi-room booking is this room's share); a gained
   // night no active rate covers at the folio's own share per night (staff told when the length changes). The credit is
@@ -288,8 +297,9 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     const perFolio = (nights: number) => (oldNights.length ? Math.round((charged * nights) / oldNights.length) : 0);
     const removed = oldNights.filter((n) => !kept.has(n)), added = newNights.filter((n) => !had.has(n));
     const addedRated = added.filter(covered);
-    // weighted by the configured rates of the old nights (a season-crossing stay); none configured: the per-night average
-    const ratedOld = climateFor(oldNights);
+    // weighted by the active rates of the old nights only when every old night has one (a season-crossing stay);
+    // otherwise (one not covered any more) the per-night average
+    const ratedOld = oldNights.every(covered) ? climateFor(oldNights) : 0;
     const weighted = ratedOld > 0 ? Math.round((charged * climateFor(removed)) / ratedOld) : perFolio(removed.length);
     // each payer's share of the credit (linesByPayer: in proportion to its climate lines) stays within its net tax
     const taxBy = (pick: (l: FolioLine) => boolean) => { const m = new Map<Payer, number>(); for (const l of lines) if (l.category === "tax" && pick(l)) m.set(payerOf(l.payer), (m.get(payerOf(l.payer)) ?? 0) + Number(l.amount_cents)); return m; };
@@ -299,11 +309,13 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     const credit = Math.max(0, Math.min(cap, weighted));
     const unrated = added.length - addedRated.length;
     const extra = climateFor(addedRated) + perFolio(unrated);
-    const delta = extra - credit;
+    // a credit only: each payer's line stays within its net tax (allTaxBy) — the rounding rest included (R22B)
+    const climateLines = linesByPayer("tax", CLIMATE_CHANGE_LABEL, extra - credit, taxLines, allTaxBy);
+    const delta = climateLines.reduce((a, l) => a + l.amountCents, 0);
     if (unrated && newNights.length !== oldNights.length) notAdjusted = true;
     oldCharges += oldTax;
     chargesByCategory.tax = oldTax + delta;
-    chargeLines.push(...linesByPayer("tax", CLIMATE_CHANGE_LABEL, delta, taxLines));
+    chargeLines.push(...climateLines);
   } else if (climateNew.length) notAdjusted = true;
   // tax lines that are not the climate fee stay as they are: on both sides of the difference
   const manualTax = lines.filter((l) => l.category === "tax" && !isClimateLine(l)).reduce((a, l) => a + Number(l.amount_cents), 0);
@@ -374,8 +386,8 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
 export async function applyChange(token: string, checkIn: string, checkOut: string, expectedTotalCents: number, lang: BookingLanguage) {
   // R21C: the state at Stripe of a balance page in progress (for the OLD amount) is read BEFORE the transaction — never
   // inside it — and re-checked under the lock (revokeLinksForNewAmount): an open page is closed after commit, then revoked
-  const pages = await balancePageStates(token);
-  const { expire, close, reference, bookingId, ...result } = await withTransaction(async (c) => {
+  const { ids: read, states: pages } = await balancePageStates(token);
+  const { expire, close, retry, reference, bookingId, ...result } = await withTransaction(async (c) => {
     const b = await bookingForToken(c, token, true);
     if (!b) throw Error("INVALID_TOKEN");
     const quote = await quoteChange(c, b, checkIn, checkOut, lang);
@@ -409,12 +421,18 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // every open link was for the old amount — except one whose Stripe page is in progress: kept, and no new link beside
     // it (R21C: a page Stripe showed open is closed after commit instead — `close` — and no longer blocks a new link)
     const { expire, inProgress, close } = await revokeLinksForNewAmount(c, owner, Number(b.id), now, pages);
+    // R22A: a page kept only because Stripe could not be read about it (asked, no answer): closed best effort after
+    // commit too, and revoked only once Stripe confirms (a complete / processing page: Stripe refuses, it stays kept)
+    const unread = read.filter((id) => !pages.has(id));
+    const retry = inProgress && unread.length ? (await c.query(`SELECT id,checkout_session_id FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_session_id=ANY($3::text[]) ORDER BY id`, [owner, b.id, unread])).rows.map((r) => ({ linkId: Number(r.id), sessionId: String(r.checkout_session_id) })) : [];
     const held = Number(after.balance_cents) > 0 || quote.refundDueCents > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
     const paymentReviewReason = Number(after.balance_cents) > 0 ? held : null;
     const paymentUnderReview = Boolean(paymentReviewReason);
     const reviewed = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? await heldMoneyNotice(c, owner, Number(b.id), "balance") : quote.refundDueCents > 0 && held ? await heldMoneyNotice(c, owner, Number(b.id), "refund") : { el: "", en: "" };
-    // R21C: a balance due beside a page in progress: staff told why no new link was made
-    const busy = Number(after.balance_cents) > 0 && !paymentUnderReview && inProgress ? CHECKOUT_IN_PROGRESS_NO_LINK : { el: "", en: "" };
+    // R21C: a balance due beside a page in progress: staff told why no new link was made; R22B: a refund due too (the
+    // page may still be paid — check it before refunding)
+    const paymentInProgress = Number(after.balance_cents) > 0 && !paymentUnderReview && inProgress;
+    const busy = inProgress && (paymentInProgress || quote.refundDueCents > 0) ? CHECKOUT_IN_PROGRESS_NO_LINK : { el: "", en: "" };
     const review = { el: `${reviewed.el}${busy.el}`, en: `${reviewed.en}${busy.en}` };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
@@ -423,30 +441,39 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
       await c.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,$3,'active',$4,$5)`, [owner, b.id, hashToken(payToken), Date.parse(`${checkOut}T00:00:00Z`) + 3 * 86_400_000, now]);
       payUrl = `/pay-balance?token=${payToken}&lang=${lang}`;
     }
-    return { booking: after, quote, payUrl, paymentUnderReview, paymentReviewReason, expire, close, reference: String(b.reference), bookingId: Number(b.id) };
+    // R22B NIT-1: no link only because a page is in progress — the guest is told the previous payment is being processed
+    return { booking: after, quote, payUrl, paymentUnderReview, paymentReviewReason, paymentInProgress: paymentInProgress && !payUrl, expire, close, retry, reference: String(b.reference), bookingId: Number(b.id) };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
-  if (close.length) await closeOldPages(close, reference, bookingId);
+  // R22A: the change is committed — a failure here (DB, notification) is logged, never a failed change for the guest;
+  // a page left checkout_pending is settled by the stale-page path
+  if (close.length || retry.length) await closeOldPages(close, retry, reference, bookingId).catch((e) => console.error("Guest date change: closing the old payment pages failed", e));
   return result;
 }
 
-/** R21C: before applyChange's transaction — the Stripe state of the booking's balance pages in progress (none read: an empty map). */
-async function balancePageStates(token: string): Promise<Map<string, CheckoutPageState>> {
+/** R21C: before applyChange's transaction — the Stripe state of the booking's balance pages in progress (none read: an empty map); `ids`: the pages asked about. */
+async function balancePageStates(token: string): Promise<{ ids: string[]; states: Map<string, CheckoutPageState> }> {
   const b = await bookingForToken(db(), token);
-  if (!b) return new Map();
+  if (!b) return { ids: [], states: new Map() };
   const ids = (await db().query(`SELECT checkout_session_id FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_session_id IS NOT NULL`, [env().PMS_OWNER_ID, b.id])).rows.map((r) => String(r.checkout_session_id));
-  return ids.length ? checkoutPageStates(env().PMS_OWNER_ID, ids) : new Map();
+  return { ids, states: ids.length ? await checkoutPageStates(env().PMS_OWNER_ID, ids) : new Map() };
 }
 
 /**
  * R21C: after applyChange commits — the open pages for the old amount are closed at Stripe, then their links revoked. One
  * Stripe would not close (just completed, Stripe not answering): its link stays checkout_pending — the new link cannot be
  * paid beside it (checkoutInProgress) and the stale-page path settles it — and staff are told.
+ * R22A: `retry` — pages Stripe could not be read about (kept, no new link made): closed best effort; one Stripe closed is
+ * revoked and staff are told to send the guest a link for the new balance; one it would not close stays kept (silently:
+ * staff were already told a payment is in progress).
  */
-async function closeOldPages(close: { linkId: number; sessionId: string }[], reference: string, bookingId: number) {
+async function closeOldPages(close: { linkId: number; sessionId: string }[], retry: { linkId: number; sessionId: string }[], reference: string, bookingId: number) {
   const owner = env().PMS_OWNER_ID;
-  const closed = new Set((await expireCheckoutSessions(owner, close.map((p) => p.sessionId))) ?? []);
-  await revokeClosedPages(db(), owner, close.filter((p) => closed.has(p.sessionId)));
+  const closed = new Set((await expireCheckoutSessions(owner, [...close, ...retry].map((p) => p.sessionId))) ?? []);
+  await revokeClosedPages(db(), owner, [...close, ...retry].filter((p) => closed.has(p.sessionId)));
+  if (retry.some((p) => closed.has(p.sessionId))) {
+    await pushNotification(db(), owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${reference} · η σελίδα πληρωμής για το παλιό ποσό έκλεισε στο Stripe — στείλτε στον επισκέπτη σύνδεσμο για το νέο υπόλοιπο`.slice(0, 300), titleEn: `Guest changed dates: ${reference} · the payment page for the old amount was closed at Stripe — send the guest a link for the new balance`.slice(0, 300), link: `/pms/reservations/${bookingId}` });
+  }
   if (close.some((p) => !closed.has(p.sessionId))) {
     await pushNotification(db(), owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${reference} · η σελίδα πληρωμής για το παλιό ποσό δεν έκλεισε στο Stripe — παραμένει σε εξέλιξη έως την ολοκλήρωση ή τη λήξη της· ο νέος σύνδεσμος πληρώνεται μετά· ελέγξτε μετά την ολοκλήρωση`.slice(0, 300), titleEn: `Guest changed dates: ${reference} · the payment page for the old amount could not be closed at Stripe — it stays in progress until it completes or expires; the new link can be paid after; check once it completes`.slice(0, 300), link: `/pms/reservations/${bookingId}` });
   }
@@ -461,6 +488,8 @@ export async function cancelBooking(token: string) {
     if (!policy.canCancel) throw Error("NOT_ALLOWED");
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await c.query(`UPDATE bookings SET status='cancelled',cancelled_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [now, owner, b.id]);
+    // R22B: a balance page in progress (may still be paid) — read before the links are revoked; staff told below
+    const busy = (await checkoutInProgress(c, owner, Number(b.id), now)) ? CHECKOUT_IN_PROGRESS_NO_LINK : { el: "", en: "" };
     const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];
     await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_cancel',$3,$4,$5)`, [owner, b.id, JSON.stringify(b), JSON.stringify(after), now]);
@@ -472,7 +501,7 @@ export async function cancelBooking(token: string) {
     // more or less than the folio shows — check Stripe before any refund), a dispute / closed-check hold, and an open card
     // hold of the stay (staff release it, never automatically here)
     const held = await heldMoneyNotice(c, owner, Number(b.id), "refund");
-    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${held.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${held.en}`, link: `/pms/reservations/${b.id}` });
+    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${held.el}${busy.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${held.en}${busy.en}`, link: `/pms/reservations/${b.id}` });
     return { booking: after, refundCents: policy.refundCents, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
