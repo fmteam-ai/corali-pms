@@ -73,6 +73,9 @@ test("v189 heartbeat: start / finish / overlap / killed and the dead-man switch 
 test("v189 cancellable steps: after the time limit the step's fetch is aborted and its queries are refused", async () => {
   const { db, pool } = await fresh();
   const original = globalThis.fetch;
+  // The runner's time-limit timer is unref'd (in production the database pool keeps the process alive); the stubbed
+  // never-answering fetch holds no handle, so keep the test process alive until the step has timed out.
+  const keepAlive = setInterval(() => {}, 1000);
   let aborted = false;
   // A server that never answers: resolves only through the abort signal.
   globalThis.fetch = ((_u: unknown, init?: RequestInit) => new Promise((_, reject) => { init?.signal?.addEventListener("abort", () => { aborted = true; reject(new Error("aborted")); }); })) as typeof fetch;
@@ -101,7 +104,7 @@ test("v189 cancellable steps: after the time limit the step's fetch is aborted a
     await runner.drain(1000);
     assert.deepEqual([...records].sort(), ["Hanging step:late_ok", "Hanging step:timeout", "Quick:ok", "Tx:ok"]);
     assert.deepEqual(runner.counts, { ok: 2, failed: 1, skipped: 0, late: 1 });
-  } finally { globalThis.fetch = original; await db.close(); }
+  } finally { clearInterval(keepAlive); globalThis.fetch = original; await db.close(); }
 });
 
 test("v189 step leases: a step still running from the previous run is skipped, not run twice", async () => {
