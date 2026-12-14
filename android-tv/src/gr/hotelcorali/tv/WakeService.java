@@ -136,12 +136,21 @@ public class WakeService extends Service {
         }
         if ("SETUP_WINDOW".equals(type)) {
             // 1.30 (security review): staff may open the set-up screen (Back held 3 s) for value minutes (1–15).
-            // 2nd independent review (finding 1): the end on the monotonic clock of this boot — never the wall clock
-            long end = TvGuard.setupWindowEnd(c.optLong("value", 0), mono());
-            if (end < 0) { report(id, false, pm.isInteractive(), "BAD_VALUE"); return; }
-            prefs.openSetupWindow(end, bootCount());
-            BootLog.add(this, "set-up window from the PMS: " + c.optLong("value", 0) + " min");
-            try { report(id, true, pm.isInteractive(), "", new JSONObject().put("detail", "SETUP_WINDOW:" + c.optLong("value", 0))); } catch (org.json.JSONException ignored) { }
+            // 2nd independent review (finding 1): the end on the monotonic clock of this boot — never the wall clock.
+            // 3rd independent review: value 0 closes the window now (finding 1b); 101–115 is a MAINTENANCE window for an
+            // occupied room — no «Save baseline» (finding 1c); without BOOT_COUNT a window could never open, so the TV
+            // reports FAILED NO_BOOT_COUNT instead of a window it does not have (finding 2).
+            final long value = c.optLong("value", -1);
+            String err = TvGuard.setupWindowError(value, bootCount());
+            if (err != null) { report(id, false, pm.isInteractive(), err); return; }
+            if (TvGuard.setupWindowClose(value)) {
+                prefs.endSetupWindow();
+                BootLog.add(this, "set-up window closed by the PMS");
+            } else {
+                prefs.openSetupWindow(TvGuard.setupWindowEnd(TvGuard.setupWindowMinutes(value), mono()), bootCount(), TvGuard.setupWindowMaintenance(value));
+                BootLog.add(this, "set-up window from the PMS: " + TvGuard.setupWindowMinutes(value) + " min" + (TvGuard.setupWindowMaintenance(value) ? " (maintenance: no baseline)" : ""));
+            }
+            try { report(id, true, pm.isInteractive(), "", new JSONObject().put("detail", "SETUP_WINDOW:" + value)); } catch (org.json.JSONException ignored) { }
             return;
         }
         if ("SET_LANGUAGE".equals(type)) {
@@ -1056,7 +1065,8 @@ public class WakeService extends Service {
             if (code != 200) {
                 Log.w(TAG, "check → HTTP " + code);
                 // 1.30 (finding 2): 4xx = the server refused this TV's link (not an outage); 3xx / 5xx = not reached
-                observe(Outage.classify(code));
+                // 3rd review (finding 4): a 429, or a 403 without the server's JSON (a proxy / portal page), = not reached
+                observe(Outage.classify(code, Outage.looksLikeJson(errorBody(http))));
                 // 1.22: the room's screen link was renewed in the PMS («νέος σύνδεσμος»): the stored token is gone.
                 // Dropping the tv2 session makes the next renewal fetch the room's current link at once.
                 if (code == 404 && !prefs.tv2DeviceId().isEmpty()) {
@@ -1089,13 +1099,32 @@ public class WakeService extends Service {
         Outage.SERVICE.observe(r, r != Outage.Result.UNREACHABLE || networkUp(), android.os.SystemClock.elapsedRealtime());
     }
 
-    /** The device reports an active network connection with internet capability (Wi-Fi / Ethernet up). */
+    /** The first 4 KB of an error answer's body ("" when there is none) — only to tell the server's JSON from a page. */
+    private static String errorBody(HttpURLConnection http) {
+        try {
+            InputStream in = http.getErrorStream();
+            if (in == null) return "";
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            for (int n; buf.size() < 4096 && (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
+            in.close();
+            return buf.toString("UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * The device reports an active network connection with internet capability that Android VALIDATED (it reached the
+     * internet — 3rd review finding 4: a Wi-Fi without internet / behind a captive portal is not «network up»).
+     */
     private boolean networkUp() {
         try {
             android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             android.net.Network n = cm == null ? null : cm.getActiveNetwork();
             android.net.NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
-            return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         } catch (RuntimeException e) {
             return false; // unknown: not counted
         }
@@ -1152,6 +1181,7 @@ public class WakeService extends Service {
         if (intent != null && intent.getBooleanExtra("boot", false)) {
             BootLog.add(this, "SERVICE running after boot");
             Outage.SERVICE.reset(); // 1.30 (finding 2): nothing observed in this boot yet
+            new Prefs(this).endSetupWindow(); // 3rd review (finding 3): no window survives a reboot, even with a stuck BOOT_COUNT
             scheduleVisibleChecks("boot", new long[]{4_000, 12_000, 25_000, 45_000, 75_000});
         }
         if (intent != null && intent.getBooleanExtra("power_on", false)) {

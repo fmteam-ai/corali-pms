@@ -19,6 +19,17 @@ final class TvGuard {
     static final String[] ALLOWED_HOSTS = {"booking.hotelcorali.gr", "booking-test.hotelcorali.gr"};
     /** The longest set-up window the PMS can open (SETUP_WINDOW value in minutes). */
     static final int SETUP_WINDOW_MAX_MIN = 15;
+    /**
+     * 3rd independent review (14/12, finding 1b): SETUP_WINDOW value 0 = close the window now (the PMS's «Κλείσιμο
+     * ρύθμισης TV», and automatically at check-in).
+     */
+    static final int SETUP_WINDOW_CLOSE = 0;
+    /**
+     * 3rd independent review (finding 1c): a window the PMS sent knowingly to an OCCUPIED room («maintenance») is
+     * value 100 + minutes (101–115): everything but «Save baseline». Backward-safe — an earlier 1.30 build refuses any
+     * value above 15 (BAD_VALUE), so it can never turn a maintenance window into a full one.
+     */
+    static final int SETUP_WINDOW_MAINTENANCE = 100;
 
     private TvGuard() {}
 
@@ -51,18 +62,31 @@ final class TvGuard {
      *   room link on the hotel's servers (the PMS revoked / replaced it — Prefs.clearTv2 — or an older app bound it to
      *   another host): it opens without a PMS window (it has no PMS channel any more) but allows only a new PMS code;
      * • PMS_WINDOW: a TV with a room inside a set-up window the PMS opened for it (staff in the room with the PMS's go-ahead);
+     * • PMS_MAINTENANCE (3rd independent review, finding 1c): a PMS window sent knowingly to an OCCUPIED room — everything
+     *   but «Save baseline» (a guest's apps / accounts must never become «the hotel's»);
      * • OFFLINE_RECOVERY: a TV with a room whose running service observed, in this boot, the hotel server unreachable
      *   for {@link Outage#MIN_SPAN_MS} while the network was up, or refusing this TV's link that long
      *   ({@link Outage#recovery}).
      */
-    enum Mode { CLOSED, UNCONFIGURED, REVOKED, PMS_WINDOW, OFFLINE_RECOVERY }
+    enum Mode { CLOSED, UNCONFIGURED, REVOKED, PMS_WINDOW, PMS_MAINTENANCE, OFFLINE_RECOVERY }
+
+    /** Either kind of PMS window (plain or maintenance). */
+    static boolean pmsWindow(Mode m) { return m == Mode.PMS_WINDOW || m == Mode.PMS_MAINTENANCE; }
 
     /** Everything the set-up screen can do (SetupActivity gates each button / action on {@link #allowed}). */
     enum Action {
         /** Type a new PMS code (and the server field: a hotel server on the list — in OFFLINE_RECOVERY / REVOKED only the host of the last binding, connectAllowed). */
         CONNECT_CODE,
-        /** Read-only information (room, link fingerprint, installation, start-up log, version) and «Back to the screen». */
-        INFO,
+        /** Read-only basic information (room, link fingerprint, mode note, version) and «Back to the screen». */
+        INFO_BASIC,
+        /**
+         * 3rd independent review (finding 6): the installation id prefix, identity state and binding version — needed to
+         * pair a fresh install (UNCONFIGURED) and for staff in a PMS window; never shown to whoever stands in front of a
+         * revoked / offline TV.
+         */
+        INFO_INSTALL,
+        /** 3rd independent review (finding 6): the start-up log (40 lines of diagnostics) — only in a PMS window. */
+        INFO_DIAG,
         /** «Restore previous link» (rebinds the TV to its earlier room / token without a code). */
         RESTORE,
         /** «Save baseline» (decides what the check-out clearing keeps). */
@@ -94,36 +118,57 @@ final class TvGuard {
 
     /**
      * The set-up screen's mode now. everBound = {@link #everBound} (bound to a room at least once); windowOpen =
-     * {@link #windowOpen} (monotonic, this boot); outageObserved = {@link Outage#recovery} of the running service (this
-     * boot). A PMS window allows everything, also on a revoked TV.
+     * {@link #windowOpen} (monotonic, this boot); maintenance = the open window is a maintenance one (3rd review, finding
+     * 1c); outageObserved = {@link Outage#recovery} of the running service (this boot). A PMS window allows everything
+     * (a maintenance one: everything but the baseline), also on a revoked TV.
      */
-    static Mode setupMode(boolean configured, boolean everBound, boolean windowOpen, boolean outageObserved) {
+    static Mode setupMode(boolean configured, boolean everBound, boolean windowOpen, boolean maintenance, boolean outageObserved) {
         if (!configured && !everBound) return Mode.UNCONFIGURED;
-        if (windowOpen) return Mode.PMS_WINDOW;
+        if (windowOpen) return maintenance ? Mode.PMS_MAINTENANCE : Mode.PMS_WINDOW;
         if (!configured) return Mode.REVOKED;
         return outageObserved ? Mode.OFFLINE_RECOVERY : Mode.CLOSED;
+    }
+
+    /** {@link #setupMode(boolean, boolean, boolean, boolean, boolean)} for a plain (not maintenance) window. */
+    static Mode setupMode(boolean configured, boolean everBound, boolean windowOpen, boolean outageObserved) {
+        return setupMode(configured, everBound, windowOpen, false, outageObserved);
     }
 
     /**
      * Which action each mode allows.
      * • PMS_WINDOW: everything.
-     * • OFFLINE_RECOVERY and REVOKED: ONLY a new PMS code (for the hotel server of the last binding — connectAllowed) and the information — anyone
+     * • PMS_MAINTENANCE (3rd review, finding 1c): everything but SAVE_BASELINE — a guest is in the room.
+     * • OFFLINE_RECOVERY and REVOKED: ONLY a new PMS code (for the hotel server of the last binding — connectAllowed) and the basic information — anyone
      *   may be in front of the TV then (a guest room): no restore, no baseline, no setting, no Android Settings screen, no
-     *   ADB prompt.
-     * • UNCONFIGURED (a fresh install, never bound): a new PMS code, the information and what an installation needs
-     *   (permissions, ADB check, wake setting) — never Restore (it would rebind a revoked TV without the PMS) and never
-     *   a baseline (that needs a verified room binding the PMS gave, i.e. a PMS window after connecting).
+     *   ADB prompt, no start-up log, no installation id (3rd review, finding 6).
+     * • UNCONFIGURED (a fresh install, never bound): a new PMS code, the basic information + installation id (needed for
+     *   pairing) and what an installation needs (permissions, ADB check, wake setting) — never Restore (it would rebind a
+     *   revoked TV without the PMS), never a baseline (that needs a verified room binding the PMS gave, i.e. a PMS window
+     *   after connecting) and no start-up log (3rd review, finding 6: only in a PMS window).
      * • CLOSED: nothing (the screen closes).
      */
     static boolean allowed(Mode mode, Action a) {
         if (mode == null || a == null) return false;
         switch (mode) {
             case PMS_WINDOW: return true;
+            case PMS_MAINTENANCE: return a != Action.SAVE_BASELINE;
             case OFFLINE_RECOVERY:
-            case REVOKED: return a == Action.CONNECT_CODE || a == Action.INFO;
-            case UNCONFIGURED: return a != Action.RESTORE && a != Action.SAVE_BASELINE;
+            case REVOKED: return a == Action.CONNECT_CODE || a == Action.INFO_BASIC;
+            case UNCONFIGURED: return a != Action.RESTORE && a != Action.SAVE_BASELINE && a != Action.INFO_DIAG;
             default: return false;
         }
+    }
+
+    /**
+     * 3rd independent review (14/12, finding 1a): does leaving the set-up screen end the PMS window? Yes when it finishes
+     * (Back, «Back to the screen») or stops for any other reason (Home, another app) — a guest holding Back 3 s later must
+     * not find the rest of the staff's window. Not on a configuration change (the activity is recreated at once), and
+     * not while a screen the set-up screen opened itself is in front (Android Settings for the permissions: staff come
+     * back to it) unless it is finishing.
+     */
+    static boolean leaveEndsWindow(boolean finishing, boolean changingConfigurations, boolean ownScreenInFront) {
+        if (changingConfigurations) return false;
+        return finishing || !ownScreenInFront;
     }
 
     /**
@@ -203,7 +248,8 @@ final class TvGuard {
         if (h == null || !allowed(mode, Action.CONNECT_CODE)) return false;
         switch (mode) {
             case UNCONFIGURED:
-            case PMS_WINDOW: return true;
+            case PMS_WINDOW:
+            case PMS_MAINTENANCE: return true;
             case OFFLINE_RECOVERY:
             case REVOKED: return h.equals(lockedHost(boundHost));
             default: return false;
@@ -221,5 +267,41 @@ final class TvGuard {
     /** The end of a set-up window the PMS asked for (minutes 1–15) on the monotonic clock, or -1 for any other value. */
     static long setupWindowEnd(long minutes, long elapsedNow) {
         return minutes >= 1 && minutes <= SETUP_WINDOW_MAX_MIN ? elapsedNow + minutes * 60_000L : -1;
+    }
+
+    /** 3rd review (finding 1b): SETUP_WINDOW value 0 closes the window. */
+    static boolean setupWindowClose(long value) { return value == SETUP_WINDOW_CLOSE; }
+
+    /** 3rd review (finding 1c): a maintenance window (value 101–115). */
+    static boolean setupWindowMaintenance(long value) {
+        return value > SETUP_WINDOW_MAINTENANCE && value <= SETUP_WINDOW_MAINTENANCE + SETUP_WINDOW_MAX_MIN;
+    }
+
+    /** The minutes of a window value (1–15 plain, 101–115 maintenance), or -1 for anything else (0 included). */
+    static int setupWindowMinutes(long value) {
+        if (value >= 1 && value <= SETUP_WINDOW_MAX_MIN) return (int) value;
+        if (setupWindowMaintenance(value)) return (int) (value - SETUP_WINDOW_MAINTENANCE);
+        return -1;
+    }
+
+    /**
+     * Why a SETUP_WINDOW command cannot be carried out — reported FAILED with this error — or null. «BAD_VALUE»: not 0,
+     * 1–15 or 101–115. «NO_BOOT_COUNT» (3rd review, finding 2): Settings.Global.BOOT_COUNT is missing (-1), so a window
+     * could never open (windowOpen) — the TV must not report it opened. A close needs no boot count.
+     */
+    static String setupWindowError(long value, int bootCount) {
+        if (setupWindowClose(value)) return null;
+        if (setupWindowMinutes(value) < 0) return "BAD_VALUE";
+        if (bootCount < 0) return "NO_BOOT_COUNT";
+        return null;
+    }
+
+    /**
+     * 3rd independent review (finding 5): the room link a redeem returns must be on the SAME hotel host the code was
+     * redeemed at (both on the list) — bound_host follows the link, so a server may never move the TV to another host.
+     */
+    static boolean redeemLinkAllowed(String url, String redeemedAt) {
+        String h = host(url);
+        return h != null && h.equals(host(redeemedAt));
     }
 }

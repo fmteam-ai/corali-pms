@@ -354,19 +354,23 @@ function EmergencyPanel({ roomCode, busy, onGo, onCancel }: { roomCode: string; 
   const [reason, setReason] = useState("");
   const [occupied, setOccupied] = useState(false);
   const [err, setErr] = useState("");
+  /** 3rd independent review (finding 7): a declined «guest in the room» confirmation — nothing was sent. */
+  const CANCELLED_NO_CHANGE = "Ακυρώθηκε — η TV δεν άλλαξε.";
   return (
     <div className="tvsPanel tvsEmergency">
       <p><b>🔓 Έκτακτο ξεκλείδωμα · {roomCode}</b><br />Μόνο σε ανάγκη. Η τηλεόραση ξεκλειδώνει και κλειδώνει ξανά μόνη της σε 15 λεπτά. Καταγράφεται και ειδοποιείται ο ιδιοκτήτης.</p>
       <textarea rows={2} maxLength={300} placeholder="Αιτία (υποχρεωτική)" value={reason} onChange={(e) => setReason(e.target.value)} />
       {occupied && <p className="tvsBad">⚠ Υπάρχει επισκέπτης στο δωμάτιο. Αν συνεχίσετε, η τηλεόραση του επισκέπτη θα ξεκλειδωθεί για 15 λεπτά. Γράψτε ξανά τους κωδικούς για να επιβεβαιώσετε (ο ίδιος κωδικός 2FA ισχύει: δεν έχει χρησιμοποιηθεί ακόμα).</p>}
-      <StepUp busy={busy || reason.trim().length < 5} label={occupied ? "Ναι, ξεκλείδωμα με επισκέπτη" : "🔓 Έκτακτο ξεκλείδωμα"} onCancel={onCancel} onGo={async (stepUp) => {
+      {/* 3rd independent review (finding 7): declining the «guest in the room» question says that nothing changed and
+          keeps the panel and the reason (the 2FA code was not used) — never a silent close */}
+      <StepUp busy={busy || reason.trim().length < 5} label={occupied ? "Ναι, ξεκλείδωμα με επισκέπτη" : "🔓 Έκτακτο ξεκλείδωμα"} onCancel={occupied ? () => { setOccupied(false); setErr(CANCELLED_NO_CHANGE); } : onCancel} onGo={async (stepUp) => {
         setErr("");
         const e = await onGo({ reason: reason.trim(), confirmOccupied: occupied, stepUp });
         if (e === "ROOM_OCCUPIED_CONFIRM") { setOccupied(true); return; }
         if (e) setErr(`✗ ${actionError(e)}`);
       }} />
       {reason.trim().length > 0 && reason.trim().length < 5 && <small className="tvsWhy">γράψτε την αιτία (τουλάχιστον 5 γράμματα)</small>}
-      {err && <p className="tvsBad" role="status">{err}</p>}
+      {err && <p className={err === CANCELLED_NO_CHANGE ? "tvsWhy" : "tvsBad"} role="status">{err}</p>}
     </div>
   );
 }

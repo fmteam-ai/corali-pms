@@ -69,5 +69,6 @@ export declare function confirmSelfCheck(c: Q, x: { owner: string; deviceId: str
 export declare const EMERGENCY_UNLOCK_MS: number;
 export declare const EMERGENCY_PER_DAY: number;
 export declare const EMERGENCY_ONLINE_MS: number;
+export declare function emergencyUnlockPreflight(c: Q, x: { owner: string; roomId: number; now?: number }): Promise<R>;
 export declare function emergencyUnlock(c: Q, x: { owner: string; roomId: number; reason: string; by: string; role?: string; ownerVerified?: boolean; confirmOccupied?: boolean; now?: number }): Promise<R>;
 export declare function emergencyLock(c: Q, x: { owner: string; roomId: number; by: string; now?: number }): Promise<R>;

@@ -8,7 +8,8 @@ package gr.hotelcorali.tv;
  * {@link #MIN_SPAN_MS} with at least {@link #MIN_FAILURES} checks, each made while the device reported an active network
  * connection. Two kinds of run are tracked SEPARATELY, and either one reaching the threshold opens the recovery:
  * • UNREACHABLE: the hotel server cannot be reached (connection / timeout / DNS error, 3xx, 5xx, not its JSON);
- * • REJECTED (follow-up decision 1, 14/12): the server answers and refuses this TV's link (4xx / {ok:false}) — e.g. a
+ * • REJECTED (follow-up decision 1, 14/12): the server answers and refuses this TV's link (4xx except 429 and a 403
+ *   without its JSON — 3rd review finding 4 — / {ok:false}) — e.g. a
  *   legacy TV whose link was renewed in the PMS, which can never receive a set-up window again. Before, a permanent 4xx
  *   opened the recovery through the wall clock; now only an observed 30-minute run of them does.
  * The recovery mode only allows a new PMS code (for a hotel server on the list) and the information
@@ -62,9 +63,24 @@ final class Outage {
     private final Run unreachable = new Run(), refused = new Run();
     private boolean rejected;
 
-    /** A check that got an HTTP status other than 200: 4xx → REJECTED; anything else (3xx, 5xx, 1xx, other 2xx) → UNREACHABLE. */
-    static Result classify(int httpCode) {
+    /**
+     * A check that got an HTTP status other than 200: 4xx → REJECTED; anything else (3xx, 5xx, 1xx, other 2xx) →
+     * UNREACHABLE. 3rd independent review (14/12, finding 4): a 429 (rate limited — a proxy / CDN in front, or the
+     * server shedding load) and a 403 WITHOUT the hotel server's JSON body (a captive portal, WAF or proxy page) are not
+     * the hotel server refusing this TV's link: UNREACHABLE. jsonBody = the error body is a JSON object
+     * ({@link #looksLikeJson}).
+     */
+    static Result classify(int httpCode, boolean jsonBody) {
+        if (httpCode == 429) return Result.UNREACHABLE;
+        if (httpCode == 403 && !jsonBody) return Result.UNREACHABLE;
         return httpCode >= 400 && httpCode < 500 ? Result.REJECTED : Result.UNREACHABLE;
+    }
+
+    /** The (error) body of an answer is a JSON object — what the hotel server sends — not an HTML / text page. */
+    static boolean looksLikeJson(String body) {
+        if (body == null) return false;
+        String t = body.trim();
+        return t.length() >= 2 && t.charAt(0) == '{' && t.charAt(t.length() - 1) == '}';
     }
 
     /** Boot, screen-on / wake: an outage must be observed again from now. */

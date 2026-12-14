@@ -6,7 +6,7 @@ import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
-import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_CLOSE_LOOKBACK_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
@@ -85,6 +85,29 @@ export async function expectedVolume(ownerId: string, roomId: number): Promise<n
   )).rows[0];
   if (pending && pending.v !== null) return Number(pending.v);
   return room.volume_percent === null || room.volume_percent === undefined ? null : Number(room.volume_percent);
+}
+
+/**
+ * 3rd independent review of Corali TV 1.30 (14/12/2026, finding 1b): a check-in closes the TV's set-up window. Queued
+ * (SETUP_WINDOW 0, source auto) only when a window was opened for the room recently — a SETUP_WINDOW > 0 queued within
+ * SETUP_WINDOW_CLOSE_LOOKBACK_MS (20′, longer than any window) that was not cancelled / failed, with no close queued after
+ * it; a waiting open is replaced by the close (queueCommand). Never throws: a failure is logged and the check-in goes on
+ * (the caller does not await it into the response). Returns whether a close was queued.
+ */
+export async function closeSetupWindowAtCheckIn(ownerId: string, roomId: number, now = Date.now()): Promise<boolean> {
+  try {
+    const last = (await db().query(
+      `SELECT c.value FROM tv_screen_commands c JOIN tv_screens s ON s.owner_id=c.owner_id AND s.room_id=c.room_id AND s.active=1
+        WHERE c.owner_id=$1 AND c.room_id=$2 AND c.command='SETUP_WINDOW' AND c.created_at>$3 AND c.status NOT IN ('CANCELLED','FAILED') AND s.app_version>=$4
+        ORDER BY c.id DESC LIMIT 1`,
+      [ownerId, roomId, now - SETUP_WINDOW_CLOSE_LOOKBACK_MS, SETUP_WINDOW_APP],
+    )).rows[0];
+    if (!last || Number(last.value) === SETUP_WINDOW_CLOSE) return false;
+    return Boolean(await queueCommand(ownerId, roomId, "SETUP_WINDOW", "auto", null, SETUP_WINDOW_CLOSE, { ttlMs: SETUP_WINDOW_CLOSE_LOOKBACK_MS }));
+  } catch (e) {
+    console.error("TV set-up window close at check-in failed", e instanceof Error ? e.message : e);
+    return false;
+  }
 }
 
 /** Queue a command for the room; an older one still waiting is CANCELLED (the newest wins). */
@@ -205,11 +228,13 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   );
   // security review 14/12/2026 (Corali TV 1.30): a set-up window only to an app that knows it (≥ 1.30) — an older app
   // would answer UNKNOWN_COMMAND — and a plain one (no guest confirmed when it was sent) not once a guest checked in.
-  const setup = (await db().query(`SELECT c.id,c.source,s.app_version FROM tv_screen_commands c LEFT JOIN tv_screens s ON s.owner_id=c.owner_id AND s.room_id=c.room_id WHERE c.owner_id=$1 AND c.room_id=$2 AND c.status='PENDING' AND c.command='SETUP_WINDOW'`, [ownerId, roomId])).rows;
+  // 3rd independent review (finding 1b): a CLOSE (value 0) is always handed out — it only takes rights away.
+  const setup = (await db().query(`SELECT c.id,c.source,c.value,s.app_version FROM tv_screen_commands c LEFT JOIN tv_screens s ON s.owner_id=c.owner_id AND s.room_id=c.room_id WHERE c.owner_id=$1 AND c.room_id=$2 AND c.status='PENDING' AND c.command='SETUP_WINDOW'`, [ownerId, roomId])).rows;
   if (setup.length) {
     const occupiedNow = Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [ownerId, roomId])).rowCount);
     for (const w of setup) {
-      const why = w.app_version === null || w.app_version === undefined || Number(w.app_version) < SETUP_WINDOW_APP ? "APP_TOO_OLD" : occupiedNow && String(w.source) !== "maintenance" ? "ROOM_OCCUPIED" : null;
+      const closing = w.value !== null && w.value !== undefined && Number(w.value) === SETUP_WINDOW_CLOSE;
+      const why = w.app_version === null || w.app_version === undefined || Number(w.app_version) < SETUP_WINDOW_APP ? "APP_TOO_OLD" : occupiedNow && !closing && String(w.source) !== "maintenance" ? "ROOM_OCCUPIED" : null;
       if (why) await db().query(`UPDATE tv_screen_commands SET status='FAILED',error=$3,finished_at=$4 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [ownerId, w.id, why, now]);
     }
   }

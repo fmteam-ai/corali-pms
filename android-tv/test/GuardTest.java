@@ -127,15 +127,15 @@ public final class GuardTest {
         for (TvGuard.Action x : TvGuard.Action.values()) {
             check(TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, x), "PMS window allows " + x);
             check(!TvGuard.allowed(TvGuard.Mode.CLOSED, x), "closed allows nothing: " + x);
-            boolean rec = x == TvGuard.Action.CONNECT_CODE || x == TvGuard.Action.INFO;
+            boolean rec = x == TvGuard.Action.CONNECT_CODE || x == TvGuard.Action.INFO_BASIC;
             check(TvGuard.allowed(TvGuard.Mode.OFFLINE_RECOVERY, x) == rec, "offline recovery " + (rec ? "allows " : "refuses ") + x);
             check(TvGuard.allowed(TvGuard.Mode.REVOKED, x) == rec, "revoked TV " + (rec ? "allows " : "refuses ") + x);
         }
         check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.RESTORE), "a fresh TV never restores the previous link");
         check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SAVE_BASELINE), "a TV without a room never saves a baseline");
-        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.CONNECT_CODE) && TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.INFO), "a fresh TV can be connected with a new PMS code");
+        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.CONNECT_CODE) && TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.INFO_BASIC), "a fresh TV can be connected with a new PMS code");
         check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SETTINGS_INTENTS), "installation (no room yet): the permission screens are offered");
-        check(!TvGuard.allowed(null, TvGuard.Action.INFO) && !TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, null), "null mode / action: refused");
+        check(!TvGuard.allowed(null, TvGuard.Action.INFO_BASIC) && !TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, null), "null mode / action: refused");
 
         // ---- the offline recovery: an outage the running service observed in THIS boot (elapsedRealtime, network up)
         long s = 5 * min, step = 20_000L; // checks every 20 s
@@ -166,7 +166,7 @@ public final class GuardTest {
         // follow-up decision 1: an OBSERVED run of rejected checks (4xx / {ok:false}: a legacy TV whose link was renewed)
         // opens the recovery too — same rules as the unreachable run, tracked separately (never mixed)
         Outage rev = new Outage();
-        for (long t = 0; t <= 30 * min; t += step) rev.observe(Outage.classify(t % 2 == 0 ? 401 : 404), true, s + t);
+        for (long t = 0; t <= 30 * min; t += step) rev.observe(Outage.classify(t % 2 == 0 ? 401 : 404, true), true, s + t);
         check(rev.recovery(s + 30 * min) && rev.rejected(), "30 min of observed 401 / 404: recovery (a new PMS code only), kept as «rejected»");
         check(!rev.recovery(s + 30 * min + 4 * min), "...not once the rejections stopped being observed (4 min)");
         Outage rev29 = new Outage();
@@ -195,8 +195,8 @@ public final class GuardTest {
         Outage mix2 = new Outage();
         for (long t = 0; t <= 31 * min; t += step) mix2.observe(t < 15 * min ? Outage.Result.UNREACHABLE : Outage.Result.REJECTED, true, s + t);
         check(!mix2.recovery(s + 31 * min), "15 min unreachable then 16 min 4xx: neither run reaches 30 min");
-        check(Outage.classify(403) == Outage.Result.REJECTED && Outage.classify(404) == Outage.Result.REJECTED && Outage.classify(429) == Outage.Result.REJECTED, "classify: 4xx → REJECTED");
-        check(Outage.classify(500) == Outage.Result.UNREACHABLE && Outage.classify(503) == Outage.Result.UNREACHABLE && Outage.classify(302) == Outage.Result.UNREACHABLE && Outage.classify(301) == Outage.Result.UNREACHABLE, "classify: 5xx / 3xx (redirects not followed) → UNREACHABLE");
+        check(Outage.classify(403, true) == Outage.Result.REJECTED && Outage.classify(404, true) == Outage.Result.REJECTED, "classify: 4xx with the server's JSON → REJECTED (429 / a 403 page: 3rd review, below)");
+        check(Outage.classify(500, false) == Outage.Result.UNREACHABLE && Outage.classify(503, true) == Outage.Result.UNREACHABLE && Outage.classify(302, false) == Outage.Result.UNREACHABLE && Outage.classify(301, false) == Outage.Result.UNREACHABLE, "classify: 5xx / 3xx (redirects not followed) → UNREACHABLE");
         // a successful check resets
         Outage okr = new Outage();
         for (long t = 0; t <= 31 * min; t += step) okr.observe(t == 20 * min ? Outage.Result.OK : Outage.Result.UNREACHABLE, true, s + t);
@@ -269,7 +269,79 @@ public final class GuardTest {
         check(TvGuard.boundElsewhere("HTTPS://EVIL.example/tv/x") && TvGuard.boundElsewhere("https://evil.example/tv/x"), "boundElsewhere: a foreign https link in any letter case fails closed");
         check(!TvGuard.boundElsewhere(prod) && !TvGuard.boundElsewhere("HTTPS://BOOKING.hotelcorali.gr/tv/x") && !TvGuard.boundElsewhere("") && !TvGuard.boundElsewhere(null), "boundElsewhere: a hotel link (any case) or none is not «elsewhere»");
 
+        thirdReview(now, min);
+
         if (failed > 0) { System.out.println(failed + " FAILED"); System.exit(1); }
         System.out.println("GuardTest: ALL OK");
+    }
+
+    /** 3rd independent review of 1.30 (14/12/2026). */
+    private static void thirdReview(long now, long min) {
+        String prod = "https://booking.hotelcorali.gr/tv/PRODTOKEN0123456789abcd", test = "https://booking-test.hotelcorali.gr/tv/TESTTOKEN0123456789abcd";
+        String PS = "https://booking.hotelcorali.gr", TS = "https://booking-test.hotelcorali.gr";
+
+        // ---- finding 1a: leaving the set-up screen ends the PMS window (back / finish / Home), not a rotation, not a
+        // screen the activity opened itself (Android Settings for the permissions)
+        check(TvGuard.leaveEndsWindow(true, false, false), "1a: finishing (Back / «Back to the screen») ends the window");
+        check(TvGuard.leaveEndsWindow(false, false, false), "1a: stopped without finishing (Home / another app in front) ends the window");
+        check(TvGuard.leaveEndsWindow(true, false, true), "1a: finishing ends it even while an own settings screen was opened");
+        check(!TvGuard.leaveEndsWindow(false, true, false) && !TvGuard.leaveEndsWindow(true, true, false), "1a: a configuration change (rotation) keeps it");
+        check(!TvGuard.leaveEndsWindow(false, false, true), "1a: an Android Settings screen the set-up screen opened itself keeps it (staff come back)");
+
+        // ---- finding 1b / 1c: the SETUP_WINDOW value — 0 = close now; 1–15 = a window; 101–115 = a MAINTENANCE window
+        check(TvGuard.setupWindowClose(0) && !TvGuard.setupWindowClose(10) && !TvGuard.setupWindowClose(110), "1b: value 0 closes the window");
+        check(TvGuard.setupWindowMinutes(10) == 10 && TvGuard.setupWindowMinutes(1) == 1 && TvGuard.setupWindowMinutes(15) == 15, "1c: 1–15 = a plain window of that many minutes");
+        check(TvGuard.setupWindowMinutes(110) == 10 && TvGuard.setupWindowMinutes(101) == 1 && TvGuard.setupWindowMinutes(115) == 15, "1c: 101–115 = a maintenance window (value − 100 minutes)");
+        check(!TvGuard.setupWindowMaintenance(10) && TvGuard.setupWindowMaintenance(110) && !TvGuard.setupWindowMaintenance(0), "1c: only 101–115 is maintenance");
+        for (long bad : new long[]{-1, 16, 99, 100, 116, 200, 1000, Long.MAX_VALUE, Long.MIN_VALUE}) check(TvGuard.setupWindowMinutes(bad) == -1 && "BAD_VALUE".equals(TvGuard.setupWindowError(bad, 17)), "1c: value " + bad + " refused (BAD_VALUE)");
+        check(TvGuard.setupWindowError(10, 17) == null && TvGuard.setupWindowError(110, 17) == null, "a window on a TV with a boot count: no error");
+
+        // ---- finding 2: no BOOT_COUNT → the window can never open: the TV reports FAILED NO_BOOT_COUNT (not EXECUTED)
+        check("NO_BOOT_COUNT".equals(TvGuard.setupWindowError(10, -1)) && "NO_BOOT_COUNT".equals(TvGuard.setupWindowError(110, -1)), "2: no BOOT_COUNT → NO_BOOT_COUNT");
+        check(TvGuard.setupWindowError(0, -1) == null, "2: a close needs no boot count (it only clears the stored window)");
+        check("BAD_VALUE".equals(TvGuard.setupWindowError(16, -1)), "2: a bad value is reported as such first");
+
+        // ---- finding 1c: the matrix — a maintenance window (occupied room) allows everything except Save baseline
+        check(TvGuard.setupMode(true, true, true, true, false) == TvGuard.Mode.PMS_MAINTENANCE, "1c: a maintenance window → PMS_MAINTENANCE");
+        check(TvGuard.setupMode(true, true, true, false, false) == TvGuard.Mode.PMS_WINDOW, "1c: a plain window → PMS_WINDOW");
+        check(TvGuard.setupMode(true, true, false, true, false) == TvGuard.Mode.CLOSED, "1c: a maintenance flag without an open window opens nothing");
+        check(TvGuard.setupMode(false, true, true, true, true) == TvGuard.Mode.PMS_MAINTENANCE, "1c: revoked TV inside a maintenance window: PMS_MAINTENANCE");
+        check(TvGuard.setupMode(false, false, true, true, false) == TvGuard.Mode.UNCONFIGURED, "1c: never bound: UNCONFIGURED whatever is stored");
+        for (TvGuard.Action x : TvGuard.Action.values()) {
+            check(TvGuard.allowed(TvGuard.Mode.PMS_MAINTENANCE, x) == (x != TvGuard.Action.SAVE_BASELINE), "1c: maintenance window " + (x != TvGuard.Action.SAVE_BASELINE ? "allows " : "refuses ") + x);
+            check(TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, x), "plain PMS window allows " + x);
+        }
+        check(TvGuard.connectAllowed(TvGuard.Mode.PMS_MAINTENANCE, "booking.hotelcorali.gr", TS) && TvGuard.lockedServer(TvGuard.Mode.PMS_MAINTENANCE, "booking.hotelcorali.gr") == null, "1c: a maintenance window may switch host (like a PMS window)");
+        check(TvGuard.pmsWindow(TvGuard.Mode.PMS_WINDOW) && TvGuard.pmsWindow(TvGuard.Mode.PMS_MAINTENANCE) && !TvGuard.pmsWindow(TvGuard.Mode.OFFLINE_RECOVERY) && !TvGuard.pmsWindow(null), "pmsWindow(): both window modes");
+
+        // ---- finding 6: information split — the start-up log only in a PMS window; the installation id prefix only on a
+        // fresh install (needed for pairing) and in a PMS window; basic information everywhere the screen opens
+        for (TvGuard.Mode md : TvGuard.Mode.values()) {
+            boolean open = md != TvGuard.Mode.CLOSED;
+            check(TvGuard.allowed(md, TvGuard.Action.INFO_BASIC) == open, "6: " + md + (open ? " shows" : " hides") + " the basic information");
+            boolean diag = md == TvGuard.Mode.PMS_WINDOW || md == TvGuard.Mode.PMS_MAINTENANCE;
+            check(TvGuard.allowed(md, TvGuard.Action.INFO_DIAG) == diag, "6: " + md + (diag ? " shows" : " hides") + " the start-up log");
+            boolean inst = diag || md == TvGuard.Mode.UNCONFIGURED;
+            check(TvGuard.allowed(md, TvGuard.Action.INFO_INSTALL) == inst, "6: " + md + (inst ? " shows" : " hides") + " the installation id prefix");
+        }
+        check(!TvGuard.allowed(TvGuard.Mode.REVOKED, TvGuard.Action.INFO_DIAG) && !TvGuard.allowed(TvGuard.Mode.REVOKED, TvGuard.Action.INFO_INSTALL), "6: a REVOKED TV shows neither the log nor the installation id");
+
+        // ---- finding 4: Outage.classify — a 429, and a 403 without a JSON body (a proxy / WAF page), are not the hotel
+        // server refusing this TV: UNREACHABLE
+        check(Outage.classify(429, true) == Outage.Result.UNREACHABLE && Outage.classify(429, false) == Outage.Result.UNREACHABLE, "4: 429 (rate limited) → UNREACHABLE");
+        check(Outage.classify(403, false) == Outage.Result.UNREACHABLE, "4: 403 without a JSON body → UNREACHABLE");
+        check(Outage.classify(403, true) == Outage.Result.REJECTED, "4: 403 with the server's JSON → REJECTED");
+        check(Outage.classify(401, true) == Outage.Result.REJECTED && Outage.classify(404, false) == Outage.Result.REJECTED && Outage.classify(410, true) == Outage.Result.REJECTED, "4: other 4xx → REJECTED");
+        check(Outage.classify(500, true) == Outage.Result.UNREACHABLE && Outage.classify(302, false) == Outage.Result.UNREACHABLE, "4: 5xx / 3xx → UNREACHABLE");
+        check(Outage.looksLikeJson(" {\"ok\":false} \n") && !Outage.looksLikeJson("<html>403</html>") && !Outage.looksLikeJson("") && !Outage.looksLikeJson(null), "4: a JSON object body is told apart from an HTML page");
+
+        // ---- finding 5: the link a redeem returns must be on the host the code was redeemed at
+        check(TvGuard.redeemLinkAllowed(prod, PS) && TvGuard.redeemLinkAllowed(test, TS) && TvGuard.redeemLinkAllowed(prod, "https://BOOKING.hotelcorali.gr/"), "5: link on the redeem host: accepted");
+        check(!TvGuard.redeemLinkAllowed(test, PS), "5: the production server returning a TEST link: refused");
+        check(!TvGuard.redeemLinkAllowed(prod, TS), "5: the test server returning a PRODUCTION link: refused");
+        check(!TvGuard.redeemLinkAllowed("https://evil.example/tv/x", PS) && !TvGuard.redeemLinkAllowed(prod, "https://evil.example") && !TvGuard.redeemLinkAllowed(null, PS), "5: foreign / missing: refused");
+        Map<String, String> sv = new HashMap<String, String>();
+        check(!LinkHistory.saveAllowed(sv, test, "113", PS) && sv.isEmpty(), "5: saveScreen refuses a link whose host is not the server's (bound_host can only be the redeem host)");
+        check(LinkHistory.saveAllowed(sv, test, "113", TS) && TS.equals(sv.get(LinkHistory.SERVER)), "5: same host: saved");
     }
 }

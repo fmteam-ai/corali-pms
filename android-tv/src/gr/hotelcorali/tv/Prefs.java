@@ -56,11 +56,17 @@ final class Prefs {
      */
     long setupElapsedEnd() { return p.getLong("setup_elapsed_end", 0); }
     int setupBoot() { return p.getInt("setup_boot", -1); }
-    void openSetupWindow(long elapsedEnd, int boot) {
-        p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).remove("setup_until").commit();
+    /** 3rd independent review (finding 1c): maintenance = a window for an OCCUPIED room (everything but the baseline). */
+    void openSetupWindow(long elapsedEnd, int boot, boolean maintenance) {
+        p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).putBoolean("setup_maintenance", maintenance).remove("setup_until").commit();
     }
-    /** Ends any set-up window (a new connection, a revocation, or it has passed). "setup_until": an earlier 1.30 build's wall-clock value. */
-    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_until").commit(); }
+    /** The stored window is a maintenance one (no «Save baseline»). */
+    boolean setupMaintenance() { return p.getBoolean("setup_maintenance", false); }
+    /**
+     * Ends any set-up window (a new connection, a revocation, it has passed, staff left the set-up screen, the PMS closed
+     * it, a reboot). "setup_until": an earlier 1.30 build's wall-clock value.
+     */
+    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until").commit(); }
     /** Is the PMS's set-up window open now (TvGuard.windowOpen: monotonic clock, this boot)? A window that has passed is cleared. */
     boolean setupWindowOpen() {
         long end = setupElapsedEnd(), now = android.os.SystemClock.elapsedRealtime();
@@ -77,7 +83,8 @@ final class Prefs {
      * PMS window (monotonic, this boot), or an outage the running service observed in this boot (Outage.SERVICE).
      */
     TvGuard.Mode setupMode() {
-        return TvGuard.setupMode(configured(), everBound(), setupWindowOpen(), Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
+        // arguments run left to right: setupWindowOpen() clears a passed window (with its maintenance flag) before it is read
+        return TvGuard.setupMode(configured(), everBound(), setupWindowOpen(), setupMaintenance(), Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
     }
     /**
      * Follow-up decision 2 (14/12): this TV has been bound to a room at least once («ever_bound»: set on every bind,
@@ -262,7 +269,7 @@ final class Prefs {
         LinkHistory.revoke(m);
         SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
                 .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putLong("binding_version", -1).putString("identity_state", "")
-                .remove("setup_elapsed_end").remove("setup_boot").remove("setup_until");
+                .remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until");
         putLinks(e, m);
         e.commit();
     }

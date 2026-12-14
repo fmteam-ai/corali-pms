@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { freshDb, harness, loadRoute, loadModule, owner, admin, post, OWNER, type DB, type TestUser } from "./helpers/route-harness.ts";
 import { room, cmds, drifted } from "./helpers/tv-fixtures.ts";
-import { ALL_COMMANDS, reportStatus, setupWindowMinutes, SETUP_WINDOW_APP, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
+import { ALL_COMMANDS, parseSetupWindowValue, reportStatus, setupWindowMinutes, setupWindowValue, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAINTENANCE_OFFSET, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
 import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
 const src = (p: string) => readFileSync(p, "utf8");
@@ -124,9 +124,10 @@ test("S7. a guest in the room: asks for confirmation first; confirmed → source
   const commands = loadModule("lib/tv-commands.ts");
   const ans = await commands.agentCheck(OWNER, r.id, { interactive: true, version: 31, admin: true });
   assert.equal(ans.command?.command, "SETUP_WINDOW");
-  assert.equal(Number(ans.command?.value), 10);
+  // 3rd review 1c: a window for an occupied room is a MAINTENANCE window (100 + minutes: everything but Save baseline)
+  assert.equal(Number(ans.command?.value), 110);
   // the TV reports the window it opened → EXECUTED
-  assert.equal(await commands.agentReport(OWNER, r.id, Number(ans.command.id), { status: "EXECUTED", interactive: true, detail: "SETUP_WINDOW:10" }), "EXECUTED");
+  assert.equal(await commands.agentReport(OWNER, r.id, Number(ans.command.id), { status: "EXECUTED", interactive: true, detail: "SETUP_WINDOW:110" }), "EXECUTED");
 });
 
 test("S8. delivery: an older app never gets it (APP_TOO_OLD); a plain window is not handed out once a guest checked in", async () => {
@@ -178,7 +179,7 @@ test("S10. app: allow-listed hotel servers only; the setup screen behind the gat
   assert.match(main, /setupAllowed\(/, "Back 3 s opens the setup screen only through the gate");
   const setupAct = src("android-tv/src/gr/hotelcorali/tv/SetupActivity.java");
   assert.match(setupAct, /if \(!prefs\.setupAllowed\(/, "the setup screen itself refuses to open when the gate is closed");
-  assert.match(setupAct, /Prefs\.allowedUrl\(/, "the returned link must be a hotel link");
+  assert.match(setupAct, /TvGuard\.redeemLinkAllowed\(r\.optString\("url"\), origin\)/, "the returned link must be a hotel link on the redeem host (3rd review finding 5)");
   const prefs = src("android-tv/src/gr/hotelcorali/tv/Prefs.java");
   assert.match(prefs, /LinkHistory\.restoreAllowed\(/);
   assert.match(prefs, /LinkHistory\.saveAllowed\(/);
@@ -320,4 +321,162 @@ test("2nd review finding 6: SETUP_WINDOW neither supersedes nor is superseded by
   assert.equal(s2.filter((x) => x.startsWith("SETUP_WINDOW/") && x.endsWith(":PENDING"))[0], "SETUP_WINDOW/manual:PENDING");
   const pendingWindow = (await db.query(`SELECT value FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' AND status='PENDING'`, [r.id])).rows;
   assert.deepEqual(pendingWindow.map((x) => Number(x.value)), [5], "the newest window wins");
+});
+
+// ───────────── 3rd independent review of 1.30 (14/12/2026) ─────────────
+
+const close = (roomId: number, extra: Record<string, unknown> = {}) => post(sound(), "/api/pms/tv/sound", { action: "setup_window_close", roomId, ...extra });
+
+test("3rd review 1b/1c: the SETUP_WINDOW value — 0 closes, 1–15 a window, 101–115 a MAINTENANCE window (no baseline); anything else refused", () => {
+  assert.equal(SETUP_WINDOW_CLOSE, 0);
+  assert.equal(SETUP_WINDOW_MAINTENANCE_OFFSET, 100);
+  assert.deepEqual([setupWindowValue(10), setupWindowValue(10, { maintenance: true }), setupWindowValue(15, { maintenance: true }), setupWindowValue(16), setupWindowValue(0, { maintenance: true })], [10, 110, 115, null, null]);
+  assert.deepEqual(parseSetupWindowValue(0), { close: true });
+  assert.deepEqual(parseSetupWindowValue(10), { close: false, minutes: 10, maintenance: false });
+  assert.deepEqual(parseSetupWindowValue(110), { close: false, minutes: 10, maintenance: true });
+  for (const bad of [-1, 16, 100, 116, 2.5, null, "10"]) assert.equal(parseSetupWindowValue(bad as never), null, String(bad));
+  // EXECUTED only with the exact value echoed: «SETUP_WINDOW:0» for a close, «SETUP_WINDOW:110» for a maintenance window
+  assert.equal(reportStatus({ status: "DELIVERED", command: "SETUP_WINDOW", value: 0, cap: null }, { status: "EXECUTED", detail: "SETUP_WINDOW:0" }), "EXECUTED");
+  assert.equal(reportStatus({ status: "DELIVERED", command: "SETUP_WINDOW", value: 110, cap: null }, { status: "EXECUTED", detail: "SETUP_WINDOW:110" }), "EXECUTED");
+  assert.equal(reportStatus({ status: "DELIVERED", command: "SETUP_WINDOW", value: 110, cap: null }, { status: "EXECUTED", detail: "SETUP_WINDOW:10" }), "UNVERIFIED", "a plain window opened where a maintenance one was asked is not proof");
+  // finding 2: a TV without BOOT_COUNT reports FAILED NO_BOOT_COUNT — never EXECUTED
+  assert.equal(reportStatus({ status: "DELIVERED", command: "SETUP_WINDOW", value: 10, cap: null }, { status: "FAILED", error: "NO_BOOT_COUNT" }), "FAILED");
+});
+
+test("3rd review 1c: a window sent to an OCCUPIED room (confirmed) carries the maintenance encoding (value 100 + minutes)", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "320");
+  await checkIn(db, r.id);
+  const ok = await open(r.id, { confirmOccupied: true });
+  assert.equal(ok.body.ok, true, JSON.stringify(ok.body));
+  assert.equal(ok.body.minutes, 10);
+  assert.deepEqual((await db.query(`SELECT value,source FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [Number(x.value), x.source]), [[110, "maintenance"]]);
+  const r2 = await appRoom(db, "321");
+  await open(r2.id, { stepUp: { password: "pw", code: "222222" } });
+  assert.deepEqual((await db.query(`SELECT value FROM tv_screen_commands WHERE room_id=$1`, [r2.id])).rows.map((x) => Number(x.value)), [10], "an empty room: a plain window");
+});
+
+test("3rd review 1b: «Κλείσιμο ρύθμισης TV» — owner only, no 2FA (it only reduces rights), audited; replaces a pending open; delivered also to an occupied room", async () => {
+  const db = await setup();
+  const commands = loadModule("lib/tv-commands.ts");
+  const r = await appRoom(db, "322");
+  assert.equal((await open(r.id)).body.ok, true);
+  harness.stepUpCalls.length = 0;
+  const res = await close(r.id);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.ok, true);
+  assert.equal(harness.stepUpCalls.length, 0, "no step-up for a close");
+  const rows = (await db.query(`SELECT command,value,source,status,error FROM tv_screen_commands WHERE room_id=$1 ORDER BY id`, [r.id])).rows.map((x) => [x.command, Number(x.value), x.source, x.status, x.error || ""]);
+  assert.deepEqual(rows, [["SETUP_WINDOW", 10, "manual", "CANCELLED", "SUPERSEDED"], ["SETUP_WINDOW", 0, "manual", "PENDING", ""]], "the close replaces the waiting open");
+  const a = (await db.query(`SELECT user_id,payload_after FROM audit_logs WHERE action='tv.setup_window_close'`)).rows;
+  assert.equal(a.length, 1, "audited");
+  assert.equal((a[0].payload_after as Record<string, unknown>).roomId, r.id);
+  // a guest checked in meanwhile: a close is still handed out (it only takes rights away)
+  await checkIn(db, r.id);
+  const ans = await commands.agentCheck(OWNER, r.id, { interactive: true, version: 31, admin: true });
+  assert.equal(ans.command?.command, "SETUP_WINDOW");
+  assert.equal(Number(ans.command?.value), 0);
+  assert.equal(await commands.agentReport(OWNER, r.id, Number(ans.command.id), { status: "EXECUTED", interactive: true, detail: "SETUP_WINDOW:0" }), "EXECUTED");
+  // an admin / manager may not
+  const db2 = await setup(admin());
+  const r2 = await appRoom(db2, "323");
+  const no = await close(r2.id);
+  assert.equal(no.status, 403);
+  assert.equal(no.body.error, "OWNER_ONLY");
+  assert.equal((await cmds(db2, r2.id)).length, 0);
+  // an app older than 1.30 cannot have a window
+  const db3 = await setup();
+  const old = await appRoom(db3, "324", 30);
+  assert.equal((await close(old.id)).body.error, "APP_TOO_OLD");
+});
+
+test("3rd review 1b: check-in closes a window opened in the last 20′ (SETUP_WINDOW 0, auto); nothing otherwise; a failure never throws", async () => {
+  const db = await setup();
+  const commands = loadModule("lib/tv-commands.ts");
+  const rows = async (roomId: number) => (await db.query(`SELECT value,source,status FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' ORDER BY id`, [roomId])).rows.map((x) => `${Number(x.value)}/${x.source}:${x.status}`);
+  // a window the TV opened 5′ ago → a close is queued
+  const a = await appRoom(db, "330");
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$4,10)`, [OWNER, a.id, Date.now() - 5 * 60_000, Date.now() + 60_000]);
+  assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, a.id), true);
+  assert.deepEqual(await rows(a.id), ["10/manual:EXECUTED", "0/auto:PENDING"]);
+  // still waiting (never delivered) → cancelled by the close
+  const b = await appRoom(db, "331");
+  await commands.queueCommand(OWNER, b.id, "SETUP_WINDOW", "manual", 1, 10, { ttlMs: 5 * 60_000 });
+  assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, b.id), true);
+  assert.deepEqual(await rows(b.id), ["10/manual:CANCELLED", "0/auto:PENDING"]);
+  // opened 30′ ago (longer than any window) / never / cancelled / failed → nothing
+  const c = await appRoom(db, "332");
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$3,10),($1,$2,'SETUP_WINDOW','manual','CANCELLED',$4,$4,10),($1,$2,'SETUP_WINDOW','manual','FAILED',$4,$4,10)`, [OWNER, c.id, Date.now() - 30 * 60_000, Date.now() - 60_000]);
+  assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, c.id), false);
+  assert.equal((await rows(c.id)).filter((x) => x.startsWith("0/")).length, 0);
+  const d = await appRoom(db, "333");
+  assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, d.id), false);
+  assert.equal((await rows(d.id)).length, 0);
+  // already closed after the open → not queued again
+  const e = await appRoom(db, "334");
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$3,10),($1,$2,'SETUP_WINDOW','manual','EXECUTED',$4,$4,0)`, [OWNER, e.id, Date.now() - 6 * 60_000, Date.now() - 60_000]);
+  assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, e.id), false);
+  // a failure (the table refuses the insert) is caught and logged — the check-in is never broken by it
+  const f = await appRoom(db, "335");
+  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$3,10)`, [OWNER, f.id, Date.now() - 60_000]);
+  await db.query(`ALTER TABLE tv_screen_commands ADD CONSTRAINT test_no_close CHECK (NOT (command='SETUP_WINDOW' AND value=0)) NOT VALID`);
+  const errs: unknown[] = []; const prevErr = console.error; console.error = (...x: unknown[]) => { errs.push(x); };
+  try { assert.equal(await commands.closeSetupWindowAtCheckIn(OWNER, f.id), false); } finally { console.error = prevErr; }
+  assert.equal(errs.length, 1, "logged");
+  // the reservation route calls it after the check-in transaction, never awaited into the response, failures caught
+  const route = src("app/api/pms/reservations/[id]/route.ts");
+  assert.match(route, /if\(input\.action==="check_in"&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/);
+});
+
+test("3rd review 7: the set-up window's rate limit runs BEFORE the step-up — a 429 never burns a valid 2FA code", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "340");
+  for (let i = 0; i < 10; i++) assert.equal((await open(r.id)).body.ok, true, `#${i + 1}`);
+  const totp = consumingStepUp();
+  try {
+    harness.stepUpCalls.length = 0;
+    const res = await open(r.id, { stepUp: { password: "pw", code: "999999" } });
+    assert.equal(res.status, 429);
+    assert.equal(res.body.error, "TOO_MANY_ATTEMPTS");
+    assert.equal(harness.stepUpCalls.length, 0, "the step-up was not run");
+    assert.equal(totp.used.size, 0, "the 2FA code is still unused");
+  } finally { totp.restore(); }
+  const route = src("app/api/pms/tv/sound/route.ts");
+  const block = route.slice(route.indexOf(`if (x.action === "setup_window")`), route.indexOf(`if (x.action === "setup_window_close")`));
+  assert.ok(block.indexOf("allowAttempt(") > 0 && block.indexOf("allowAttempt(") < block.indexOf("verifyStepUp("), "allowAttempt before verifyStepUp");
+});
+
+test("3rd review 7: the emergency unlock — the refusals that need no 2FA (daily limit, TV offline) are answered BEFORE the step-up", async () => {
+  const db = await setup();
+  const x = await drifted(db, "341", false);
+  const totp = consumingStepUp();
+  try {
+    const t = Date.now();
+    for (let i = 0; i < 3; i++) await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'MENU_UNLOCK','emergency','EXECUTED',$3,$3,15)`, [OWNER, x.r.id, t - (i + 1) * 60_000]);
+    harness.stepUpCalls.length = 0;
+    const res = await post(sound(), "/api/pms/tv/sound", { action: "emergency_unlock", roomId: x.r.id, reason: "guest locked out of HDMI", stepUp: PW });
+    assert.equal(res.body.error, "EMERGENCY_LIMIT", JSON.stringify(res.body));
+    assert.equal(res.status, 429);
+    assert.equal(harness.stepUpCalls.length, 0, "no step-up for a refusal known in advance");
+    assert.equal(totp.used.size, 0, "the 2FA code is still unused");
+    const y = await drifted(db, "342", false);
+    await db.query(`UPDATE tv_screens SET screen_seen_at=$2 WHERE id=$1`, [y.r.screen, Date.now() - 10 * 60_000]);
+    const off = await post(sound(), "/api/pms/tv/sound", { action: "emergency_unlock", roomId: y.r.id, reason: "guest locked out of HDMI", stepUp: PW });
+    assert.equal(off.body.error, "TV_OFFLINE", JSON.stringify(off.body));
+    assert.equal(harness.stepUpCalls.length, 0);
+  } finally { totp.restore(); }
+});
+
+test("3rd review 1b / 2 / 7: the card — close button, NO_BOOT_COUNT explained, a declined «guest in the room» keeps the fields and says so (also the emergency panel)", () => {
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  assert.match(ui, /Κλείσιμο ρύθμισης TV/);
+  assert.match(ui, /action: "setup_window_close"/);
+  assert.match(ui, /NO_BOOT_COUNT: "[^"]+"/, "the TV's NO_BOOT_COUNT has a Greek explanation");
+  assert.match(ui, /Ακυρώθηκε — η TV δεν άλλαξε/);
+  const fn = ui.slice(ui.indexOf("async function setupWindow("), ui.indexOf("/** Start / confirm a physical test"));
+  assert.doesNotMatch(fn, /if \(!again\) setStep\(\{ key: "", password: "", code: "" \}\)/, "the fields are not cleared when the confirm is declined");
+  assert.match(fn, /declined/);
+  const simple = src("app/pms/tv/room-tv-simple.tsx");
+  const panel = simple.slice(simple.indexOf("function EmergencyPanel("));
+  assert.match(panel, /Ακυρώθηκε — η TV δεν άλλαξε/, "the emergency panel says so too");
 });

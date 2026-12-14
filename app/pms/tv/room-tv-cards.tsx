@@ -71,11 +71,16 @@ const WHY: Record<string, string> = {
   SELF_ADB_PROTOCOL_ERROR: "Απρόσμενη απάντηση του ADB της TV. Επόμενο: δοκιμάστε ξανά· αν επαναληφθεί, τεχνικός.",
   ADB_NOT_TRUSTED: "Η TV δεν εμπιστεύεται πια το ADB της εφαρμογής. Επόμενο: τεχνικός μπροστά στην TV.",
   DEVICE_UNBOUND: "Η TV αποσυνδέθηκε από το δωμάτιο.",
+  // 3rd independent review of Corali TV 1.30 (finding 2): the TV has no boot counter — a set-up window could never open
+  NO_BOOT_COUNT: "Η TV δεν δίνει μετρητή εκκινήσεων (BOOT_COUNT), οπότε η ρύθμιση ΔΕΝ άνοιξε — με ασφάλεια ανοίγει μόνο σε TV που τον δίνει. Επόμενο: τεχνικός (π.χ. ενημέρωση firmware).",
+  BAD_VALUE: "Η TV δεν δέχτηκε την τιμή της εντολής (π.χ. παλιότερη έκδοση 1.30). Επόμενο: ενημέρωση εφαρμογής.",
 };
 /** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
 const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
 /** the same OPEN_FACTORY_MENU opens the Design Menu with value 1 */
-const cmdName = (x: { command: string; value?: number | null }) => (x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : x.command === "SET_LANGUAGE" ? (x.value === 1 ? "Γλώσσα TV: Ελληνικά" : x.value === 2 ? "Γλώσσα TV: English" : "Γλώσσα TV") : CMD[x.command] ?? x.command);
+const cmdName = (x: { command: string; value?: number | null }) => (x.command === "SETUP_WINDOW" && x.value === 0 ? "Κλείσιμο ρύθμισης TV" : x.command === "SETUP_WINDOW" && (x.value ?? 0) > 100 ? "Άνοιγμα ρύθμισης TV (συντήρηση)" : x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : x.command === "SET_LANGUAGE" ? (x.value === 1 ? "Γλώσσα TV: Ελληνικά" : x.value === 2 ? "Γλώσσα TV: English" : "Γλώσσα TV") : CMD[x.command] ?? x.command);
+/** 3rd independent review (finding 7): a declined «guest in the room» confirmation — nothing was sent */
+const CANCELLED_NO_CHANGE = "Ακυρώθηκε — η TV δεν άλλαξε.";
 /** «sent, waiting for the TV» stops being shown once the TV answered (the status line says the rest) */
 const SENT = "Στάλθηκε — η κατάσταση ενημερώνεται μόλις απαντήσει η TV.";
 const live = (m: string | undefined, x: { status: string } | null | undefined) => (m && !(m === SENT && x && !["PENDING", "DELIVERED"].includes(x.status)) ? m : "");
@@ -195,14 +200,28 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
    *  the server asks first (before the 2FA code is used — 2nd review finding 2) and the card sends once more, confirmed. */
   async function setupWindow(roomId: number, code: string, reason: string, confirmOccupied = false): Promise<void> {
     setWhere((w) => ({ ...w, [roomId]: "setup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
-    let again = false;
+    // 3rd independent review (finding 7): «guest in the room — continue?» declined → nothing was sent (the 2FA code is
+    // unused) and the fields stay as they were; the card SAYS that nothing changed instead of clearing them silently
+    let again = false, declined = false;
     try {
       const r = await (await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setup_window", roomId, minutes: 10, reason, confirmOccupied, stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
-      if (r.ok === false && r.error === "ROOM_OCCUPIED_CONFIRM" && !confirmOccupied) again = window.confirm(`Υπάρχει επισκέπτης στο ${code}. Άνοιγμα ρύθμισης της TV παρ' όλα αυτά; (καταγράφεται)`);
-      else setMsg((m) => ({ ...m, [roomId]: r.ok ? `Στάλθηκε: για ${r.minutes ?? 10}′ η ρύθμιση ανοίγει στην TV κρατώντας πατημένο το «Πίσω» 3 δευτερόλεπτα.` : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      if (r.ok === false && r.error === "ROOM_OCCUPIED_CONFIRM" && !confirmOccupied) {
+        again = window.confirm(`Υπάρχει επισκέπτης στο ${code}. Άνοιγμα ρύθμισης της TV για συντήρηση παρ' όλα αυτά; (καταγράφεται· χωρίς «αποθήκευση αρχικής κατάστασης»)`);
+        declined = !again;
+        if (declined) setMsg((m) => ({ ...m, [roomId]: CANCELLED_NO_CHANGE }));
+      } else setMsg((m) => ({ ...m, [roomId]: r.ok ? `Στάλθηκε: για ${r.minutes ?? 10}′ η ρύθμιση ανοίγει στην TV κρατώντας πατημένο το «Πίσω» 3 δευτερόλεπτα${r.maintenance ? " (συντήρηση: χωρίς αποθήκευση αρχικής κατάστασης)" : ""}. Κλείνει μόλις ο τεχνικός βγει από την οθόνη ρύθμισης ή με «Κλείσιμο ρύθμισης TV».` : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
-    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); if (!again) setStep({ key: "", password: "", code: "" }); }
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); if (!again && !declined) setStep({ key: "", password: "", code: "" }); }
     if (again) await setupWindow(roomId, code, reason, true);
+  }
+  /** 3rd independent review (finding 1b): close the TV's set-up window now — owner only, no 2FA (it only reduces rights), recorded. */
+  async function setupClose(roomId: number): Promise<void> {
+    setWhere((w) => ({ ...w, [roomId]: "setup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
+    try {
+      const r = await (await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setup_window_close", roomId }) })).json().catch(() => ({}));
+      setMsg((m) => ({ ...m, [roomId]: r.ok ? "Στάλθηκε: η ρύθμιση της TV κλείνει μόλις η TV πάρει την εντολή." : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      void load();
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); }
   }
   /** Start / confirm a physical test from the card (central administrator, with password + 2FA; recorded). */
   /** v207 (owner 4/12/2026): the supervised check-out clearing test of this room's latest check-out (30′). */
@@ -428,6 +447,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                               <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
                             </span>
                           : <button type="button" className="rtvBtn" disabled={busy || !online} title={!online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => setStep({ key, password: "", code: "" })}>⚙ Άνοιγμα ρύθμισης TV (10′)</button>}
+                        {/* 3rd independent review (finding 1b): close it now (owner, no 2FA — it only takes rights away; recorded) */}
+                        <button type="button" className="rtvBtn" disabled={busy} onClick={() => void setupClose(s.room_id)}>✕ Κλείσιμο ρύθμισης TV</button>
                         {where[s.room_id] === "setup" && msg[s.room_id] ? <div className={`rtvInline ${msg[s.room_id].startsWith("✗") ? "bad" : "ok"}`} role="status" style={{ gridColumn: "1 / -1" }}>{msg[s.room_id]}</div> : null}
                       </div>
                     </section>

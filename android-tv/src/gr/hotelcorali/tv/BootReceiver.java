@@ -18,6 +18,9 @@ public class BootReceiver extends BroadcastReceiver {
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         BootLog.add(context, "RECEIVER " + action.replace("android.intent.action.", "") + " · room=" + (prefs.configured() ? prefs.room() : "-")
                 + " · overlay=" + (Prefs.canAutoStart(context) ? "yes" : "NO") + " · screen=" + (pm != null && pm.isInteractive() ? "on" : "off"));
+        // 3rd independent review (14/12, finding 3): a boot ends any stored set-up window — unconditionally, not only via
+        // BOOT_COUNT (which some firmware may not advance); an app update is not a boot
+        if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) prefs.endSetupWindow();
         if (!prefs.configured()) {
             // 1.22 (zero-touch): an unregistered TV opens the app at start-up — logo only — and registers itself
             // while staff have an install window open in the PMS.

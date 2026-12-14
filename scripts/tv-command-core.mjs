@@ -110,6 +110,33 @@ export function setupWindowMinutes(raw = SETUP_WINDOW_MINUTES) {
   const n = Number(raw);
   return Number.isInteger(n) && n >= 1 && n <= SETUP_WINDOW_MAX_MINUTES ? n : null;
 }
+/**
+ * 3rd independent review of 1.30 (14/12/2026): the SETUP_WINDOW value on the wire (an INTEGER column, read by the TV as
+ * a long — only Corali TV 1.30 parses it, see TvGuard.setupWindowMinutes / setupWindowError):
+ * • 0 = close the window now (finding 1b: «Κλείσιμο ρύθμισης TV», and automatically at check-in);
+ * • 1–15 = a set-up window of that many minutes;
+ * • 101–115 = a MAINTENANCE window (100 + minutes) sent knowingly to an OCCUPIED room — everything but «Save baseline»
+ *   on the TV (finding 1c). Backward-safe: an earlier 1.30 build refuses any value above 15 (BAD_VALUE) instead of
+ *   opening a full window.
+ */
+export const SETUP_WINDOW_CLOSE = 0;
+export const SETUP_WINDOW_MAINTENANCE_OFFSET = 100;
+/** A check-in closes a window opened (a SETUP_WINDOW > 0 queued) within this long — longer than any window lasts. */
+export const SETUP_WINDOW_CLOSE_LOOKBACK_MS = 20 * 60_000;
+/** The wire value of a window of `minutes` (1–15), maintenance or not; null for invalid minutes. */
+export function setupWindowValue(minutes, { maintenance = false } = {}) {
+  const m = setupWindowMinutes(minutes);
+  return m === null ? null : maintenance ? SETUP_WINDOW_MAINTENANCE_OFFSET + m : m;
+}
+/** What a wire value means: { close: true } | { close: false, minutes, maintenance } | null (not a valid value). */
+export function parseSetupWindowValue(v) {
+  if (typeof v !== "number" || !Number.isInteger(v)) return null;
+  if (v === SETUP_WINDOW_CLOSE) return { close: true };
+  if (v >= 1 && v <= SETUP_WINDOW_MAX_MINUTES) return { close: false, minutes: v, maintenance: false };
+  const m = v - SETUP_WINDOW_MAINTENANCE_OFFSET;
+  if (m >= 1 && m <= SETUP_WINDOW_MAX_MINUTES) return { close: false, minutes: m, maintenance: true };
+  return null;
+}
 export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS, ...LANGUAGE_COMMANDS, ...SETUP_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;

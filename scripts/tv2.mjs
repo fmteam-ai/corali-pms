@@ -1341,17 +1341,34 @@ export async function confirmSelfCheck(c, { owner, deviceId, by, role = "admin",
 export const EMERGENCY_UNLOCK_MS = 15 * 60_000;
 export const EMERGENCY_PER_DAY = 3;
 export const EMERGENCY_ONLINE_MS = 90_000;
-export async function emergencyUnlock(c, { owner, roomId, reason, by, role = "admin", ownerVerified = false, confirmOccupied = false, now = Date.now() }) {
-  if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
-  const why = String(reason ?? "").trim();
-  if (why.length < 5) return fail("REASON_REQUIRED");
-  const s = (await c.query(`SELECT s.*,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 ORDER BY s.id LIMIT 1 FOR UPDATE OF s`, [owner, roomId])).rows[0];
+/**
+ * The checks of an emergency unlock that need neither the owner's step-up nor a lock (no TV with a tv2 identity, binding
+ * changed, TV offline, the daily limit) — the route runs them BEFORE verifyStepUp (3rd independent review 14/12/2026,
+ * finding 7: a refusal after the step-up burned the one-time 2FA code). Read-only; emergencyUnlock runs them again,
+ * locked, inside its transaction. ok({ screen, device }) or fail(code).
+ */
+async function emergencyChecks(c, { owner, roomId, now = Date.now(), lock = false }) {
+  const s = (await c.query(`SELECT s.*,r.code AS room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 ORDER BY s.id LIMIT 1${lock ? " FOR UPDATE OF s" : ""}`, [owner, roomId])).rows[0];
   if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NO_SCREEN");
   const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length));
   if (!d || d.status !== "ACTIVE" || Number(d.tv_screen_id) !== Number(s.id) || Number(s.binding_version) !== Number(d.binding_version)) return fail("BINDING_CHANGED");
   if (!(s.screen_seen_at !== null && now - Number(s.screen_seen_at) <= EMERGENCY_ONLINE_MS)) return fail("TV_OFFLINE");
   const used = Number((await c.query(`SELECT count(*)::int AS n FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND source='emergency' AND command='MENU_UNLOCK' AND status<>'CANCELLED' AND created_at>$3`, [owner, roomId, now - 86_400_000])).rows[0]?.n ?? 0);
   if (used >= EMERGENCY_PER_DAY) return fail("EMERGENCY_LIMIT");
+  return ok({ screen: s, device: d });
+}
+/** The route's pre-check before the step-up (see emergencyChecks). */
+export async function emergencyUnlockPreflight(c, { owner, roomId, now = Date.now() }) {
+  const r = await emergencyChecks(c, { owner, roomId, now });
+  return r.ok ? ok({}) : r;
+}
+export async function emergencyUnlock(c, { owner, roomId, reason, by, role = "admin", ownerVerified = false, confirmOccupied = false, now = Date.now() }) {
+  if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
+  const why = String(reason ?? "").trim();
+  if (why.length < 5) return fail("REASON_REQUIRED");
+  const chk = await emergencyChecks(c, { owner, roomId, now, lock: true });
+  if (!chk.ok) return chk;
+  const s = chk.screen, d = chk.device;
   const guest = await occupied(c, owner, roomId);
   if (guest && confirmOccupied !== true) return fail("ROOM_OCCUPIED_CONFIRM", { occupied: true });
   // a newer unlock replaces any scheduled re-lock; the new one comes 15′ from now

@@ -24,6 +24,15 @@ TV starts or wakes from standby.
   it opens without a PMS window but allows only the same as the recovery (a new code + information). Only a TV that
   was NEVER bound (fresh install) opens freely for a new code and the installation permissions (overlay, device admin,
   battery, ADB check, wake setting) — still never «Restore previous link» or «Save baseline».
+  3rd independent review (14/12/2026): the window ENDS when staff leave the set-up screen (Back, «Back to the screen»,
+  Home / another app — not a rotation, not the Android Settings screens the set-up screen opens itself), when the PMS
+  sends «✕ Κλείσιμο ρύθμισης TV» (`SETUP_WINDOW` value 0, owner only, no 2FA — closing only reduces rights; audited),
+  automatically at check-in if a window was opened in the last 20′, and at every boot. A window sent to an OCCUPIED room
+  (confirmed) is a maintenance window (value 100 + minutes): everything but «Save baseline». A TV without
+  `Settings.Global.BOOT_COUNT` reports `NO_BOOT_COUNT` (FAILED) instead of a window it can never open. The start-up log
+  shows only in a PMS window, the installation-id prefix only on a fresh install and in a PMS window. «Network up» for
+  the recovery needs a VALIDATED network; a 429 or a 403 without the server's JSON counts as unreachable. A redeem keeps
+  only a link on the host the code was redeemed at.
 - **Hotel servers only (1.30):** links, set-up codes, commands, updates and reports go only to `https://` without a port
   on `booking.hotelcorali.gr` or `booking-test.hotelcorali.gr` (`TvGuard.ALLOWED_HOSTS`). A TV bound to any other host
   stops taking its commands and shows the set-up screen. Restoring the previous link refuses a foreign one. Both hosts

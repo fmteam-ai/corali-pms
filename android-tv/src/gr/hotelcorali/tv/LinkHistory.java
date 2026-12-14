@@ -47,11 +47,13 @@ final class LinkHistory {
 
     /**
      * 1.30 (security review): save only a link AND a server on the hotel's fixed list (TvGuard); the server is stored
-     * as its canonical origin. False: nothing changed.
+     * as its canonical origin. 3rd independent review (14/12, finding 5): the link must be on the SAME host as the server
+     * (the one the code was redeemed at / the tv2 server) — bound_host follows the link, so a server can never move the
+     * TV to the other hotel host. False: nothing changed.
      */
     static boolean saveAllowed(Map<String, String> m, String url, String room, String server) {
         String origin = TvGuard.origin(server);
-        if (!TvGuard.allowedUrl(url) || origin == null) return false;
+        if (!TvGuard.allowedUrl(url) || origin == null || !TvGuard.redeemLinkAllowed(url, origin)) return false;
         save(m, url, room == null ? "" : room, origin);
         return true;
     }

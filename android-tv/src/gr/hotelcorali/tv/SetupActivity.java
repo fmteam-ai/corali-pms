@@ -43,6 +43,13 @@ public class SetupActivity extends Activity {
     private TextView screenOff;
     private Button connect;
     private TextView modeNote;
+    /** 3rd independent review (finding 6): filled only while the mode allows them (applyGate), else empty and hidden. */
+    private TextView installLine, bootLogTitle, bootLog;
+    /**
+     * 3rd independent review (finding 1a): true while a screen this activity opened itself (Android Settings: overlay,
+     * device admin, battery) is in front — leaving for it does not end the PMS window (staff come back); reset in onResume.
+     */
+    private boolean ownScreenInFront;
 
     /**
      * 1.30 (security review 14/12, findings 1, 2, 5): every button / field of this screen is gated on what the current
@@ -161,7 +168,7 @@ public class SetupActivity extends Activity {
                         .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, ScreenAdmin.name(SetupActivity.this))
                         .putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                                 Prefs.t("Το Corali TV σβήνει μόνο την οθόνη στο check-out ή από το PMS.", "Corali TV only turns the screen off at check-out or from the PMS."));
-                try { startActivity(i); } catch (RuntimeException e) { screenOff.setText(Prefs.t("Η τηλεόραση δεν δείχνει αυτή την άδεια.", "This TV does not offer this permission.")); }
+                try { startOwn(i); } catch (RuntimeException e) { screenOff.setText(Prefs.t("Η τηλεόραση δεν δείχνει αυτή την άδεια.", "This TV does not offer this permission.")); }
             }
         });
         gate(TvGuard.Action.SETTINGS_INTENTS, admin);
@@ -172,9 +179,9 @@ public class SetupActivity extends Activity {
             public void onClick(View v) {
                 if (!allowed(TvGuard.Action.SETTINGS_INTENTS)) return;
                 try {
-                    startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + getPackageName())));
+                    startOwn(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + getPackageName())));
                 } catch (RuntimeException e) {
-                    try { startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (RuntimeException ignored) { }
+                    try { startOwn(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (RuntimeException ignored) { }
                 }
             }
         });
@@ -262,17 +269,18 @@ public class SetupActivity extends Activity {
         box.addView(baseline);
         box.addView(baseResult);
 
-        // 1.12 pilot: what happened at the last start-ups (receiver, service, attempts, visible or not).
         // 1.21 (v206): this installation as the PMS sees it (staff compare the first 8 characters before «Approve»).
-        String st = prefs.identityState();
-        box.addView(text(Prefs.t("Εγκατάσταση: ", "Installation: ") + prefs.installId().substring(0, 8) + "… · "
-                + (st.isEmpty() ? Prefs.t("δεν έχει επικοινωνήσει ακόμα", "not reported yet") : st)
-                + (prefs.bindingVersion() > 0 ? Prefs.t(" · σύνδεση ", " · binding ") + prefs.bindingVersion() : ""), 16, false));
-        box.addView(text(Prefs.t("Καταγραφή εκκίνησης (τελευταίες εγγραφές)", "Start-up log (latest entries)"), 20, true));
-        final TextView bootLog = text("", 14, false);
+        // 1.12 pilot: what happened at the last start-ups (receiver, service, attempts, visible or not).
+        // 3rd independent review (finding 6): the installation id only on a fresh install (pairing) / in a PMS window, the
+        // start-up log only in a PMS window — filled by applyGate while allowed, never on a revoked / offline TV.
+        installLine = text("", 16, false);
+        gate(TvGuard.Action.INFO_INSTALL, installLine);
+        box.addView(installLine);
+        bootLogTitle = text(Prefs.t("Καταγραφή εκκίνησης (τελευταίες εγγραφές)", "Start-up log (latest entries)"), 20, true);
+        bootLog = text("", 14, false);
         bootLog.setTypeface(Typeface.MONOSPACE);
-        String log = BootLog.tail(this, 40);
-        bootLog.setText(log.isEmpty() ? Prefs.t("— καμία εγγραφή ακόμα —", "— no entries yet —") : log);
+        gate(TvGuard.Action.INFO_DIAG, bootLogTitle, bootLog);
+        box.addView(bootLogTitle);
         box.addView(bootLog);
 
         CheckBox wake = new CheckBox(this);
@@ -307,10 +315,11 @@ public class SetupActivity extends Activity {
         if (prefs.configured()) {
             Button back = button(Prefs.t("Επιστροφή στην οθόνη", "Back to the screen"));
             back.setOnClickListener(new View.OnClickListener() {
+                // 3rd independent review (finding 1a): staff leaving the set-up screen end the PMS window
                 @Override
-                public void onClick(View v) { finish(); }
+                public void onClick(View v) { leaveWindow("back button"); finish(); }
             });
-            gate(TvGuard.Action.INFO, back);
+            gate(TvGuard.Action.INFO_BASIC, back);
             box.addView(back);
         }
 
@@ -349,11 +358,21 @@ public class SetupActivity extends Activity {
         if (m == TvGuard.Mode.CLOSED) { closeGate(); return; }
         for (java.util.Map.Entry<TvGuard.Action, java.util.List<View>> e : gated.entrySet()) {
             boolean ok = TvGuard.allowed(m, e.getKey());
+            boolean info = e.getKey() == TvGuard.Action.INFO_INSTALL || e.getKey() == TvGuard.Action.INFO_DIAG;
             for (View v : e.getValue()) {
                 v.setEnabled(ok && !busy.contains(v));
-                v.setFocusable(ok);
+                v.setFocusable(ok && !info);
+                if (info) v.setVisibility(ok ? View.VISIBLE : View.GONE);
             }
         }
+        // 3rd independent review (finding 6): the installation id / start-up log text exists only while allowed
+        boolean inst = TvGuard.allowed(m, TvGuard.Action.INFO_INSTALL), diag = TvGuard.allowed(m, TvGuard.Action.INFO_DIAG);
+        String st = inst ? prefs.identityState() : "";
+        installLine.setText(inst ? Prefs.t("Εγκατάσταση: ", "Installation: ") + prefs.installId().substring(0, 8) + "… · "
+                + (st.isEmpty() ? Prefs.t("δεν έχει επικοινωνήσει ακόμα", "not reported yet") : st)
+                + (prefs.bindingVersion() > 0 ? Prefs.t(" · σύνδεση ", " · binding ") + prefs.bindingVersion() : "") : "");
+        String log = diag ? BootLog.tail(this, 40) : "";
+        bootLog.setText(diag ? (log.isEmpty() ? Prefs.t("— καμία εγγραφή ακόμα —", "— no entries yet —") : log) : "");
         // 2nd independent review (finding 4): in the offline recovery / on a revoked TV the server field is locked to the
         // host of the TV's last binding (switching host needs a PMS window — TvGuard.connectAllowed)
         String locked = TvGuard.lockedServer(m, prefs.boundHost());
@@ -368,6 +387,9 @@ public class SetupActivity extends Activity {
         } else if (m == TvGuard.Mode.REVOKED) {
             modeNote.setText(Prefs.t("Η σύνδεση της TV ακυρώθηκε από το PMS: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
                     "The PMS revoked this TV's link: only a new code from the PMS can be entered. Other settings open from the PMS."));
+        } else if (m == TvGuard.Mode.PMS_MAINTENANCE) {
+            modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS για συντήρηση (επισκέπτης στο δωμάτιο): δεν επιτρέπεται αποθήκευση αρχικής κατάστασης.",
+                    "Setup was opened from the PMS for maintenance (guest in the room): the baseline cannot be saved."));
         } else if (m == TvGuard.Mode.UNCONFIGURED) {
             modeNote.setText(Prefs.t("Η αποθήκευση αρχικής κατάστασης γίνεται μετά τη σύνδεση, όταν ανοίξει η ρύθμιση από το PMS.",
                     "The baseline is saved after connecting, when setup is opened from the PMS."));
@@ -375,7 +397,7 @@ public class SetupActivity extends Activity {
             modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS.", "Setup was opened from the PMS."));
         }
         long next = RECHECK_MS, left = prefs.setupWindowLeftMs();
-        if (m == TvGuard.Mode.PMS_WINDOW && left > 0) next = Math.min(next, left + 100);
+        if (TvGuard.pmsWindow(m) && left > 0) next = Math.min(next, left + 100);
         main.postDelayed(recheck, Math.max(250, next));
     }
 
@@ -396,6 +418,7 @@ public class SetupActivity extends Activity {
     protected void onResume() {
         super.onResume();
         applyGate(); // 1.30 (finding 5): the window may have ended while another screen was in front
+        ownScreenInFront = false; // back from a Settings screen this activity opened (3rd review finding 1a)
         autoStart.setText(Prefs.canAutoStart(this)
                 ? Prefs.t("✓ Αυτόματη εκκίνηση: επιτρέπεται", "✓ Auto-start: allowed")
                 : Prefs.t("✗ Αυτόματη εκκίνηση: δεν επιτρέπεται ακόμα — ενεργοποιήστε «Εμφάνιση πάνω από άλλες εφαρμογές».",
@@ -407,8 +430,42 @@ public class SetupActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // 3rd independent review (finding 1a): leaving with Back ends the PMS window (a guest holding Back 3 s later must
+        // not find the rest of it)
+        leaveWindow("back");
         // Not set up yet: leave to the TV's home screen instead of returning to an empty welcome screen.
         if (prefs.configured()) super.onBackPressed(); else moveTaskToBack(true);
+    }
+
+    /**
+     * 3rd independent review (finding 1a): the set-up screen stops — Back / finish, Home, another app in front — and is
+     * not just being recreated (a configuration change) nor showing a Settings screen it opened itself: the PMS window
+     * ends (TvGuard.leaveEndsWindow).
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (prefs == null) return;
+        if (TvGuard.leaveEndsWindow(isFinishing(), isChangingConfigurations(), ownScreenInFront)) leaveWindow("left the set-up screen");
+    }
+
+    /** Ends a PMS set-up window (plain or maintenance) when staff leave the set-up screen; nothing else changes. */
+    private void leaveWindow(String why) {
+        if (prefs == null) return;
+        boolean open = prefs.setupWindowOpen();
+        prefs.endSetupWindow();
+        if (open) BootLog.add(this, "set-up window ended: " + why);
+    }
+
+    /** Opens a screen of Android (Settings) for staff — leaving for it keeps the PMS window (see onStop). */
+    private void startOwn(Intent i) {
+        ownScreenInFront = true;
+        try {
+            startActivity(i);
+        } catch (RuntimeException e) {
+            ownScreenInFront = false;
+            throw e;
+        }
     }
 
     private void redeem() {
@@ -436,8 +493,9 @@ public class SetupActivity extends Activity {
                     // 1.21 (v206): the setup code (made by staff for this room) also enrolls this installation.
                     JSONObject r = post(origin + "/api/public/tv/setup", sign, new JSONObject().put("code", c)
                             .put("installId", prefs.installId()).put("version", WakeService.VERSION_CODE).toString());
-                    // 1.30: the room link the server returns must be on the hotel's list too (else it is not saved)
-                    if (r.optBoolean("ok") && Prefs.allowedUrl(r.optString("url"))) {
+                    // 1.30: the room link the server returns must be on the hotel's list too (else it is not saved);
+                    // 3rd independent review (finding 5): and on the very host the code was redeemed at
+                    if (r.optBoolean("ok") && TvGuard.redeemLinkAllowed(r.optString("url"), origin)) {
                         url = r.getString("url");
                         room = r.optString("roomCode");
                         screenId = r.optLong("screenId", 0);
@@ -446,6 +504,8 @@ public class SetupActivity extends Activity {
                             idState = id.optString("state");
                             binding = id.isNull("bindingVersion") ? -1 : id.optLong("bindingVersion", -1);
                         }
+                    } else if (r.optBoolean("ok")) {
+                        error = Prefs.t("Μη αποδεκτός σύνδεσμος από τον server.", "The server returned a link that is not accepted.");
                     } else if ("TOO_MANY_ATTEMPTS".equals(r.optString("error"))) {
                         error = Prefs.t("Πολλές προσπάθειες. Δοκιμάστε ξανά σε 30 λεπτά.", "Too many attempts. Try again in 30 minutes.");
                     } else {
@@ -519,10 +579,10 @@ public class SetupActivity extends Activity {
         if (!allowed(TvGuard.Action.SETTINGS_INTENTS)) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         try {
-            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+            startOwn(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
         } catch (ActivityNotFoundException e) {
             try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+                startOwn(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
             } catch (ActivityNotFoundException e2) {
                 status.setText(Prefs.t("Αυτή η τηλεόραση δεν έχει τη ρύθμιση. Χρησιμοποιήστε το Projectivy Launcher (άνοιγμα εφαρμογής στην εκκίνηση = Corali TV).",
                         "This TV does not offer the setting. Use Projectivy Launcher (launch app on start-up = Corali TV)."));

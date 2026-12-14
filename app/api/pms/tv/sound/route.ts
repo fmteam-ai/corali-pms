@@ -7,9 +7,9 @@ import { listScreens } from "@/lib/tv";
 import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, roomsInUse, runReset, saveSoundPolicy, soundPolicies, SOUND_APP, volumeLimit } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
 import { soundPolicyInput, soundPresetInput } from "@/lib/tv-sound-input";
-import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, SETUP_WINDOW_APP, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
+import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES, setupWindowValue, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
-import { emergencyLock, emergencyUnlock, trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
+import { emergencyLock, emergencyUnlock, emergencyUnlockPreflight, trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 import { verifyStepUp } from "@/lib/step-up";
 import { pushNotification } from "@/lib/pms-notifications";
 
@@ -41,6 +41,10 @@ const input = z.discriminatedUnion("action", [
   // security review 14/12/2026 (Corali TV 1.30): open the TV's own set-up screen for staff for a few minutes (owner
   // only like the emergency unlock, password + 2FA, written reason, audited; a guest in the room must be confirmed)
   z.object({ action: z.literal("setup_window"), roomId: z.number().int().positive(), minutes: z.number().int().min(1).max(SETUP_WINDOW_MAX_MINUTES).optional(), reason: z.string().trim().min(5).max(300), confirmOccupied: z.boolean().optional(), stepUp: z.object({ password: z.string().max(200).optional(), code: z.string().max(20).optional() }).optional() }),
+  // 3rd independent review 14/12/2026 (finding 1b): close the TV's set-up window NOW (SETUP_WINDOW 0) — owner only like
+  // opening, but no password / 2FA: closing only takes rights away (a stolen session can at most end a technician's
+  // window early, which the owner reopens with 2FA). Still audited and rate-limited.
+  z.object({ action: z.literal("setup_window_close"), roomId: z.number().int().positive() }),
   // 1.29 (owner 12/12/2026): the TV's whole Android language for ONE room (reception too: it follows the guest)
   z.object({ action: z.literal("language"), roomId: z.number().int().positive(), lang: z.enum(["el", "en"]) }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
@@ -78,6 +82,11 @@ async function handlePOST(request: Request) {
     // 2nd independent review 14/12/2026 (finding 2): the guest question BEFORE the password + 2FA — verifying first
     // consumed the one-time code, and the confirmed resend of the same code then failed with TOTP_REPLAYED
     if (x.confirmOccupied !== true && (await roomOccupied(u.ownerId, x.roomId))) return occupiedConfirm();
+    // 3rd independent review 14/12/2026 (finding 7): every refusal known WITHOUT the step-up (no TV, binding changed, TV
+    // offline, the daily limit) is answered before it — verifyStepUp consumes the one-time 2FA code (emergencyUnlock
+    // checks them all again inside its transaction)
+    const pre = await emergencyUnlockPreflight(db(), { owner: u.ownerId, roomId: x.roomId });
+    if (!pre.ok) return Response.json(pre, { status: pre.error === "EMERGENCY_LIMIT" ? 429 : 409, headers: { "Cache-Control": "no-store" } });
     const why = await verifyStepUp(u.ownerId, u.id, "tv.emergency_unlock", x.stepUp, { requireSecondFactor: true });
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     const res = await withTransaction(async (c) => {
@@ -117,26 +126,49 @@ async function handlePOST(request: Request) {
     if (app.app_version === null || Number(app.app_version) < SETUP_WINDOW_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
     const occupied = await roomOccupied(u.ownerId, x.roomId);
     if (occupied && x.confirmOccupied !== true) return occupiedConfirm();
+    // 3rd independent review 14/12/2026 (finding 7): the rate limit BEFORE the step-up — a 429 after it burned a valid
+    // one-time 2FA code (every attempt that reaches the password check counts, a wrong password included)
+    if (!(await allowAttempt(`tv-setup-window:${u.ownerId}:${u.id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
     const why = await verifyStepUp(u.ownerId, u.id, "tv.setup_window", x.stepUp, { requireSecondFactor: true });
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    if (!(await allowAttempt(`tv-setup-window:${u.ownerId}:${u.id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
     const minutes = x.minutes ?? SETUP_WINDOW_MINUTES;
+    // 3rd independent review (finding 1c): a window for an OCCUPIED room is a MAINTENANCE window on the wire (100 +
+    // minutes) — the TV allows everything but «Save baseline» in it (a guest's apps / accounts never become the hotel's)
+    const value = setupWindowValue(minutes, { maintenance: occupied }) as number;
     // «maintenance»: sent with a guest in the room on purpose (confirmed); a plain one is not handed out once a guest checks in
     // a literal source per call (never from the request): «maintenance» = sent knowingly to an occupied room
     // independent review 14/12 (finding 4b): queued in the SAME transaction as its audit row and notification (as the
     // emergency unlock) — a failed audit / notification leaves no command behind
     const cmd = await withTransaction(async (c) => {
       const queued = occupied
-        ? await queueCommand(u.ownerId, x.roomId, "SETUP_WINDOW", "maintenance", u.id, minutes, { ttlMs: 5 * 60_000, client: c })
-        : await queueCommand(u.ownerId, x.roomId, "SETUP_WINDOW", "manual", u.id, minutes, { ttlMs: 5 * 60_000, client: c });
+        ? await queueCommand(u.ownerId, x.roomId, "SETUP_WINDOW", "maintenance", u.id, value, { ttlMs: 5 * 60_000, client: c })
+        : await queueCommand(u.ownerId, x.roomId, "SETUP_WINDOW", "manual", u.id, value, { ttlMs: 5 * 60_000, client: c });
       if (queued) {
-        await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "tv.setup_window", entity: "tv_screen_command", entityId: queued.id, after: { actor: u.id, reason: x.reason, roomId: x.roomId, minutes, occupied } }, c);
+        await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "tv.setup_window", entity: "tv_screen_command", entityId: queued.id, after: { actor: u.id, reason: x.reason, roomId: x.roomId, minutes, occupied, maintenance: occupied } }, c);
         await pushNotification(c, u.ownerId, { kind: "system", titleEl: `⚙ Άνοιγμα ρύθμισης TV στο δωμάτιο ${app.code} για ${minutes}′: «${x.reason.slice(0, 80)}»`, titleEn: `⚙ TV setup opened in room ${app.code} for ${minutes}′: "${x.reason.slice(0, 80)}"`, link: "/pms/tv" });
       }
       return queued;
     });
     if (!cmd) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
-    return Response.json({ ok: true, id: cmd.id, minutes, commands: await latestCommands(u.ownerId) }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: true, id: cmd.id, minutes, maintenance: occupied, commands: await latestCommands(u.ownerId) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (x.action === "setup_window_close") {
+    // 3rd independent review 14/12/2026 (finding 1b): end the TV's set-up window now (SETUP_WINDOW 0 → the TV runs
+    // endSetupWindow and reports «SETUP_WINDOW:0»). Owner only like opening it; no step-up — closing only reduces rights
+    // (decision documented above at the input); audited in the same transaction; it replaces a waiting open
+    // (queueCommand: one SETUP_WINDOW waits per room) and is handed out also to an occupied room (lib/tv-commands.ts).
+    if (u.role !== "owner") return Response.json({ ok: false, error: "OWNER_ONLY" }, { status: 403 });
+    const app = (await db().query(`SELECT s.app_version FROM tv_screens s WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1`, [u.ownerId, x.roomId])).rows[0];
+    if (!app) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
+    if (app.app_version === null || Number(app.app_version) < SETUP_WINDOW_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
+    if (!(await allowAttempt(`tv-setup-window-close:${u.ownerId}:${u.id}`, 30, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
+    const cmd = await withTransaction(async (c) => {
+      const queued = await queueCommand(u.ownerId, x.roomId, "SETUP_WINDOW", "manual", u.id, SETUP_WINDOW_CLOSE, { ttlMs: 20 * 60_000, client: c });
+      if (queued) await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "tv.setup_window_close", entity: "tv_screen_command", entityId: queued.id, after: { actor: u.id, roomId: x.roomId } }, c);
+      return queued;
+    });
+    if (!cmd) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
+    return Response.json({ ok: true, id: cmd.id, commands: await latestCommands(u.ownerId) }, { headers: { "Cache-Control": "no-store" } });
   }
   if (x.action === "language") {
     // Queued is not success: EXECUTED only when the TV read the new language back. The TV gets it only where its
