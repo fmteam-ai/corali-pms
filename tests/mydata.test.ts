@@ -121,6 +121,23 @@ test("transmit: an accepted document tags each untagged payment line of the paye
   await pay(one, 20000, null);
   await fiscal.transmit(o, await doc(one, 18));
   assert.deepEqual((await refs(one)).map((r) => r[2]), ["A-18"]);
+  // R6: only the payments the document covers — a payment posted after the document stays untagged (next document)
+  const docAt = async (b: number, aa: number, at: number, type = "11.2", payer = "guest") => Number((await pool.query(`INSERT INTO fiscal_documents(owner_id,booking_id,payer,invoice_type,series,aa,issue_date,buckets_json,document_json,total_cents,status,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,'A',$5,'2027-07-10','{}','{}',20000,'pending','7',$6,$6) RETURNING id`, [o, b, payer, type, aa, at])).rows[0].id);
+  const payAt = async (b: number, at: number, payer = "guest") => Number((await pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other','p',-1000,$3,'7',$4,'cash') RETURNING id`, [o, b, payer, at])).rows[0].id);
+  const later = await booking();
+  await payAt(later, 50);
+  const docId = await docAt(later, 30, 100);
+  await payAt(later, 200);
+  await fiscal.transmit(o, docId);
+  assert.deepEqual((await refs(later)).map((r) => r[2]), ["A-30", null], "the later payment is not on this document");
+  // R6: a receipt and an invoice of the same series and number on one booking never share a tag (unique per booking)
+  const both = await booking();
+  await payAt(both, 50, "guest");
+  await payAt(both, 50, "company");
+  await fiscal.transmit(o, await docAt(both, 40, 100, "11.2", "guest"));
+  await fiscal.transmit(o, await docAt(both, 40, 100, "2.1", "company"));
+  assert.deepEqual((await refs(both)).map((r) => r[2]), ["A-40", "2.1/A-40"]);
+  assert.equal(notices.length, 0, "no unique-index clash");
   // tagging fails: the document stays sent, staff are told and the error is logged
   const f = await booking();
   await pay(f, 20000, null);

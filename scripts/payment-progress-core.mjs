@@ -74,3 +74,20 @@ export function overpaymentNotice({ amount, balanceBefore, reference }) {
     titleEn: `CHECK: card charge ${euro(amount)} · ${reference} — more than the balance · overpaid ${euro(over)} · possible refund`,
   };
 }
+
+/**
+ * Staff resolved a card charge whose result was `unknown` (checked Stripe): its operation (`pmsop_…` / `autoop_…`) and
+ * its `unknown` collection attempt become `reviewed`, a terminal state that no longer holds the automatic collection
+ * (balance-collection-core attemptAllowed) or the automatic cancellation (balance-collection-db cancelVerdict). Done when
+ * staff press «Keep the booking» (clear_deadline) and when the balance is paid to zero (lib/folio-db recalcBooking and
+ * its mirror in balance-collection-db: same statements). Returns how many operations were marked.
+ */
+export const REVIEW_UNKNOWN_OPERATIONS_SQL = [
+  `UPDATE payment_transactions SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND provider='stripe' AND kind='payment' AND status='unknown' AND (provider_reference LIKE 'pmsop\\_%' OR provider_reference LIKE 'autoop\\_%')`,
+  `UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND status='unknown'`,
+];
+export async function reviewUnknownOperations(client, owner, bookingId) {
+  const r = await client.query(REVIEW_UNKNOWN_OPERATIONS_SQL[0], [owner, bookingId]);
+  await client.query(REVIEW_UNKNOWN_OPERATIONS_SQL[1], [owner, bookingId]);
+  return r.rowCount ?? 0;
+}

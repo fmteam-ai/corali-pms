@@ -1018,17 +1018,27 @@ test("R4-MED: the run's PMS recording flags an overpayment (paid in cash meanwhi
   assert.match(run, /if \(r\.kind === "failed"\) await requestPayment/, "only a failed automatic charge sends the link");
 });
 
-test("R4-MED/R5: nothing blocks forever — a pending PMS charge Stripe never saw stays pending for the run (the PMS's lookup closes it); one that cannot be looked up becomes unknown at 23 h (notice + blocking attempt)", async () => {
+test("R4-MED/R5/R6: nothing blocks forever — a pending PMS charge Stripe provably never saw is abandoned by the run only after PMS_ABANDON_AFTER_MS (60 min; the PMS replays blindly only < 10 min); one that cannot be looked up becomes unknown at 23 h (notice + blocking attempt)", async () => {
   const t = await setup();
   const a = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_never','payment','pending',20000,$3)`, [o, a.id, Date.now()]);
   let [row] = await collection.pendingCardOperations(t.pool, o);
   const empty = fakeAutoStripe(t.state, { list: () => [] });
+  assert.equal(collection.PMS_ABANDON_AFTER_MS, 60 * 60_000);
+  assert.ok(collection.PMS_ABANDON_AFTER_MS > cardCharge.LOOKUP_TRUSTED_AFTER_MS * 5, "far beyond the PMS's blind-replay window");
   assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 60_000)).kind, "pending", "too recent to trust «not found»");
-  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 11 * 60_000)).kind, "pending", "review 5: the run never abandons a PMS operation");
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 11 * 60_000)).kind, "pending", "race safety: a PMS replay may still be on its way");
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 59 * 60_000)).kind, "pending");
   assert.equal(await progress.paymentInProgress(t.pool, o, a.id), true);
-  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 23.5 * 3_600_000)).kind, "unknown", "provably absent but never abandoned by the run: unknown at 23 h");
-  await t.pool.query(`DELETE FROM balance_collection_attempts WHERE booking_id=$1`, [a.id]);
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 61 * 60_000)).kind, "abandoned", "provably absent and old: closed, collection not blocked");
+  assert.equal(await progress.paymentInProgress(t.pool, o, a.id), false);
+  assert.deepEqual((await t.pool.query(`SELECT status FROM balance_collection_attempts WHERE booking_id=$1`, [a.id])).rows, [], "no blocking `unknown` attempt");
+  // provably absent at 23 h (no run in between): abandoned too, never `unknown`
+  const late = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_late23','payment','pending',20000,$3)`, [o, late.id, Date.now()]);
+  [row] = (await collection.pendingCardOperations(t.pool, o)).filter((r: any) => r.provider_reference === "pmsop_late23");
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 23.5 * 3_600_000)).kind, "abandoned");
+  assert.equal(attemptAllowed((await t.pool.query(`SELECT status,created_at FROM balance_collection_attempts WHERE booking_id=$1 ORDER BY created_at DESC`, [late.id])).rows as any[], Date.now()), true);
   const u = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_dark','payment','pending',20000,$3)`, [o, u.id, Date.now()]);
   [row] = await collection.pendingCardOperations(t.pool, o);
@@ -1300,4 +1310,85 @@ test("R4b: automatic charges (immediate, found pending, completed after processi
   assert.equal(await t.tx((c) => collection.recordAutoCharge(c, o, d, "pi_dl", 20000)), true);
   assert.equal((await t.bookingRow(d.id)).balance_deadline_at, null);
   await assertLedgerConsistent(t, d.id);
+});
+
+// ---------------- Review 6 ----------------
+
+test("R6 MED-2: cancelVerdict waits only for an `unknown` card op made since the current deadline was set; an older one does not hold every future deadline", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const opAt = async (bookingId: number, ref: string, at: number) => t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','unknown',20000,$4)`, [o, bookingId, ref, at]);
+  const requested = async (bookingId: number, at: number) => t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,error,created_at) VALUES($1,$2,20000,'payment_requested','card_declined',$3)`, [o, bookingId, at]);
+  // unknown op from an earlier episode, then a new deadline set (openPaymentRequest writes its `payment_requested` attempt)
+  const old = await t.booking({ deadline: now - 60_000 });
+  await opAt(old.id, "pmsop_before", now - 5 * 86_400_000);
+  await requested(old.id, now - 2 * 86_400_000);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, old.id, now)), "cancel");
+  // unknown op made after the deadline was set: staff decide
+  const fresh = await t.booking({ deadline: now - 60_000 });
+  await requested(fresh.id, now - 2 * 86_400_000);
+  await opAt(fresh.id, "pmsop_after", now - 86_400_000);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, fresh.id, now)), "skip");
+  // openPaymentRequest itself writes the attempt the verdict compares with
+  const real = await t.booking({ card: true });
+  await opAt(real.id, "autoop_prev", now - 3 * 86_400_000);
+  await t.tx((c) => collection.openPaymentRequest(c, o, { ...real, channel: "direct" }, 20000, "card_declined", { tokenHash: "h_r6", tokenSealed: "sealed", deadline: now - 1, now: now - 2 * 86_400_000 }));
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, real.id, now)), "cancel");
+  // an op made before the deadline but whose result became unknown after it (pending until then): staff decide
+  const late = await t.booking({ deadline: now - 60_000 });
+  await requested(late.id, now - 2 * 86_400_000);
+  await opAt(late.id, "pmsop_late_unknown", now - 3 * 86_400_000);
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'unknown','pmsop_late_unknown',$3)`, [o, late.id, now - 86_400_000]);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, late.id, now)), "skip");
+});
+
+test("R6 MED-2: staff resolve an unknown card op — «Keep the booking» (clear_deadline) or a balance paid to zero marks it `reviewed`: collection and cancellation are no longer blocked", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const unknownOp = async (bookingId: number, ref: string) => {
+    await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','unknown',20000,$4)`, [o, bookingId, ref, now]);
+    await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'unknown',$3,$4)`, [o, bookingId, ref, now]);
+  };
+  const statuses = async (bookingId: number) => ({ ops: (await t.pool.query(`SELECT status FROM payment_transactions WHERE booking_id=$1 ORDER BY id`, [bookingId])).rows.map((r) => r.status), attempts: (await t.pool.query(`SELECT status FROM balance_collection_attempts WHERE booking_id=$1 ORDER BY id`, [bookingId])).rows.map((r) => r.status) });
+  const kept = await t.booking({ card: true, deadline: now - 1 });
+  await unknownOp(kept.id, "pmsop_k");
+  await t.tx((c) => progress.reviewUnknownOperations(c, o, kept.id));
+  assert.deepEqual(await statuses(kept.id), { ops: ["reviewed"], attempts: ["reviewed"] });
+  assert.equal(attemptAllowed((await t.pool.query(`SELECT status,created_at FROM balance_collection_attempts WHERE booking_id=$1`, [kept.id])).rows as any[], now + 86_400_000), true);
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /if \(r\.rowCount\) await reviewUnknownOperations\(c, ownerId, id\)/, "clear_deadline marks the booking's unknown ops reviewed");
+  assert.match(route, /if \(x\.action === "clear_deadline"\) \{\s*const cleared = await withTransaction\(\(c\) => keepBooking\(c, u\.ownerId, id\)\);/);
+  // paid to zero in the folio (TS) and by the run's ledger (JS): reviewed too
+  const ts = await t.booking({ card: true });
+  await unknownOp(ts.id, "pmsop_ts");
+  await t.tx(async (c) => {
+    const locked = (await c.query(`SELECT * FROM bookings WHERE id=$1 FOR UPDATE`, [ts.id])).rows[0];
+    await folioDb.ensureFolio(c, o, locked);
+    await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','cash',-20000,'guest','1',$3,'cash')`, [o, ts.id, now]);
+    await folioDb.recalcBooking(c, o, ts.id);
+  });
+  assert.deepEqual(await statuses(ts.id), { ops: ["reviewed"], attempts: ["reviewed"] });
+  const js = await t.booking({ card: true });
+  await unknownOp(js.id, "pmsop_js");
+  await t.tx((c) => collection.recordCardPayment(c, o, js.id, "pi_r6_js", 20000, { description: "Stripe card charge (PMS)", actor: "7" }));
+  assert.deepEqual((await statuses(js.id)).attempts, ["reviewed"]);
+  assert.ok((await statuses(js.id)).ops.includes("reviewed"));
+  // a partial payment leaves it for staff
+  const part = await t.booking({ card: true });
+  await unknownOp(part.id, "pmsop_part");
+  await t.tx((c) => collection.recordCardPayment(c, o, part.id, "pi_r6_part", 5000, { description: "Stripe card charge (PMS)", actor: "7" }));
+  assert.deepEqual((await statuses(part.id)).attempts, ["unknown"]);
+});
+
+test("R6 NIT: the «cancellation on hold» notice is deduplicated on a stable key (one per deadline), not on its wording", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const b = await t.booking({ deadline: now - 60_000 });
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,error,created_at) VALUES($1,$2,20000,'payment_requested','x',$3)`, [o, b.id, now - 86_400_000]);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_n1','payment','unknown',20000,$3)`, [o, b.id, now - 3_600_000]);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, b.id, now)), "skip");
+  // a second unknown op with another amount: still one notice for this deadline
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_n2','payment','unknown',7000,$3)`, [o, b.id, now - 60_000]);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, b.id, now)), "skip");
+  assert.equal((await t.notes()).filter((n) => n.startsWith("ΕΛΕΓΞΤΕ: η αυτόματη ακύρωση")).length, 1);
 });

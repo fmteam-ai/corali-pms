@@ -21,6 +21,7 @@ export type AutoStripe = { createIntent(form: URLSearchParams, idempotencyKey: s
 type Outcome = { kind: "skip"; reason: string } | { kind: "no_card" | "pending" | "failed"; booking: Booking; amount: number; reason?: string } | { kind: "succeeded" | "processing"; booking: Booking } | { kind: "settled" | "unknown" | "abandoned" } | { kind: "closed"; booking: Booking; reason: string };
 export declare const AUTO_OPERATION_STALE_MS: number;
 export declare const AUTO_LOOKUP_TRUSTED_AFTER_MS: number;
+export declare const PMS_ABANDON_AFTER_MS: number;
 export declare function findOperationByList(stripe: AutoStripe, customer: string | null | undefined, operation: string, createdAt: number): Promise<{ intent: Intent | null } | null>;
 export declare function beginAutoCharge(client: Q, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome | { kind: "charge"; booking: Booking; amount: number; op: { id: number; reference: string; amount: number; createdAt: number } }>;
 export declare function classifyCreate(response: { ok: boolean; status: number; body: unknown } | null): { kind: "intent"; intent: Intent } | { kind: "failed"; reason: string; reference: string | null } | { kind: "unknown" };

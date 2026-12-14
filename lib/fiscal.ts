@@ -59,20 +59,29 @@ export async function issueDocument(ownerId: string, bookingId: number, payer: "
   return docId;
 }
 
+/** Tag of a document on the payment lines: «A-17» for a receipt (11.2), «2.1/A-17» for any other type — a receipt and an
+ * invoice may share series and number, and the tag must be unique per booking (idx_folio_payment_reference). */
+function documentTag(invoiceType: unknown, series: unknown, aa: unknown) {
+  const number = `${series}-${aa}`;
+  return String(invoiceType) === "11.2" ? number : `${invoiceType}/${number}`;
+}
+
 /**
- * The payments of the payer not yet on a receipt get the number of the document just accepted («A-17»). The reference is
- * unique per booking for payment lines (idx_folio_payment_reference), so with several lines each one gets its own,
- * deterministic reference «A-17#<line id>»; a single line keeps the plain number. One statement: all tagged or none. A
- * failure never undoes the accepted document, but is logged and reported to staff instead of being swallowed.
+ * The payments of the payer not yet on a document get the tag of the document just accepted (documentTag). Only the
+ * payments the document covers: posted no later than the document was created (its payments_json holds amounts per
+ * payment type, not line ids) — a payment taken afterwards waits for the next document. The reference is unique per
+ * booking for payment lines (idx_folio_payment_reference), so with several lines each one gets its own, deterministic
+ * reference «A-17#<line id>»; a single line keeps the plain tag. One statement: all tagged or none. A failure never
+ * undoes the accepted document, but is logged and reported to staff instead of being swallowed.
  */
 async function tagPayments(ownerId: string, row: Record<string, unknown>) {
-  const number = `${row.series}-${row.aa}`;
+  const number = documentTag(row.invoice_type, row.series, row.aa);
   try {
     await db().query(
       `UPDATE folio_entries f SET receipt_reference=CASE WHEN n.lines=1 THEN $1 ELSE $1||'#'||f.id::text END
-         FROM (SELECT count(*)::int AS lines FROM folio_entries WHERE owner_id=$2 AND booking_id=$3 AND payer=$4 AND entry_type='payment' AND receipt_reference IS NULL) n
-        WHERE f.owner_id=$2 AND f.booking_id=$3 AND f.payer=$4 AND f.entry_type='payment' AND f.receipt_reference IS NULL`,
-      [number, ownerId, row.booking_id, row.payer],
+         FROM (SELECT count(*)::int AS lines FROM folio_entries WHERE owner_id=$2 AND booking_id=$3 AND payer=$4 AND entry_type='payment' AND receipt_reference IS NULL AND created_at<=$5) n
+        WHERE f.owner_id=$2 AND f.booking_id=$3 AND f.payer=$4 AND f.entry_type='payment' AND f.receipt_reference IS NULL AND f.created_at<=$5`,
+      [number, ownerId, row.booking_id, row.payer, Number(row.created_at)],
     );
   } catch (error) {
     console.error(`myDATA ${number}: tagging the payment lines failed`, error);

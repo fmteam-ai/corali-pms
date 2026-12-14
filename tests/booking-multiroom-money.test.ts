@@ -147,9 +147,9 @@ async function checkoutAndFulfil(t: Awaited<ReturnType<typeof setup>>, body: Rec
   return { availability, session: s, quotedTotal: Number(j.totalCents), bookings };
 }
 
-function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}) {
+function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}, notices: { titleEl: string; titleEn: string }[] = []) {
   const db = { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) };
-  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async () => 1 }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": { revokeOpenBalanceLinks: async () => [] }, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
+  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: unknown, n: { titleEl: string; titleEn: string }) => { notices.push(n); return 1; } }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": { revokeOpenBalanceLinks: async () => [] }, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
 }
 
 /** What quoteChange would charge for the same stay of this room (one-room quote for its own party) minus what its folio holds. */
@@ -501,14 +501,15 @@ test("guest date change never reverses a tax / fee line staff added by hand; onl
     ["tax", "Climate resilience fee", 600],
     ["fee", "Late arrival fee", 2000],
     ["tax", "City tax (manual)", 300],
-    ["tax", "Αλλαγή ημερομηνιών: υποχρεωτικές χρεώσεις / Date change: mandatory charges", -150],
-  ], "only the climate fee moves; no line cancels the manual ones");
-  // a line staff entered under a mandatory charge's name (phone booking) still counts as that charge
+    ["tax", "Αλλαγή ημερομηνιών: τέλος ανθεκτικότητας / Date change: climate resilience fee", -150],
+  ], "only the climate fee moves, by one night; no line cancels the manual ones");
+  // review 6: every tax line is the climate fee (its fiscal meaning); the change moves it by the nights only, so one
+  // more tax line in the folio changes nothing in the difference
   const mandatory = await self.quoteChange(t.pool, await bookingRow(t.pool, self, b.id), IN, "2027-07-12", "en");
-  assert.equal(mandatory.chargesByCategory.tax, 300);
+  assert.equal(mandatory.chargesByCategory.tax, 600 + 300 - 150 - 150);
   await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','tax','Climate resilience fee',150,'guest','7',1)`, [o, b.id]);
   const named = await self.quoteChange(t.pool, await bookingRow(t.pool, self, b.id), IN, "2027-07-12", "en");
-  assert.equal(named.differenceCents, mandatory.differenceCents - 150);
+  assert.equal(named.differenceCents, mandatory.differenceCents);
 });
 
 test("split by guest email only for an online booking without a session link (direct, folio posted by checkout), never a later booking of the same guest", async () => {
@@ -541,34 +542,34 @@ async function phoneBooking(pool: Q, nights: number, lines: [string, string, num
   return id;
 }
 
-test("guest date change of a phone booking whose climate fee staff typed under their own words: only the extra night, the fee is never charged twice", async () => {
+test("guest date change of a phone booking whose climate fee staff typed under their own words: only the extra night + its climate fee, the fee is never charged twice", async () => {
   const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
   const id = await phoneBooking(t.pool, 3, [["tax", "Τέλος ανθεκτικότητας 3 νύχτες", 1500]]);
   const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" });
   const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
   assert.equal(q.ok, true, JSON.stringify(q));
-  assert.equal(q.differenceCents, 10000, "one more night; no 4-night climate fee on top of the €15 already in the folio");
-  assert.equal(q.chargesCents, 0);
-  assert.deepEqual(plain(q.chargesByCategory), { tax: 0, fee: 0 });
-  assert.equal(q.mandatoryChargesRepriced, false);
-  assert.equal(q.newTotalCents, 31500 + 10000);
+  assert.equal(q.differenceCents, 10000 + 500, "one more night + one night's climate fee; never a 4-night fee on top of the €15 already in the folio");
+  assert.deepEqual(plain(q.chargesByCategory), { tax: 2000, fee: 0 });
+  assert.equal(q.mandatoryChargesRepriced, true);
+  assert.equal(q.newTotalCents, 31500 + 10500);
   await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
   const f = await folioOf(t.pool, id);
   assert.equal(f.nights, 40000);
-  assert.deepEqual(f.lines, [["charge", "tax", 1500]], "no date-change line: the staff line stays as it is");
+  assert.deepEqual(f.lines, [["charge", "tax", 1500], ["charge", "tax", 500]], "the staff line stays; the extra night's fee is its own line");
 });
 
 test("guest date change after a mandatory charge was renamed in settings: the line under the old name is not re-priced as if missing", async () => {
-  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
-  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1),($1,'Service','fee',1000,'per_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500], ["fee", "Service", 3000]]);
   const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" });
   const named = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
   assert.equal(named.mandatoryChargesRepriced, true, "a line under the configured name is the mandatory charge");
-  assert.equal(named.differenceCents, 10000 + 500, "one night + one night's climate fee");
-  await t.pool.query(`UPDATE mandatory_charges SET name='Climate fee' WHERE owner_id=$1`, [o]);
+  assert.equal(named.differenceCents, 10000 + 500 + 1000, "one night + one night's climate fee + one night's service");
+  assert.equal(named.chargesNotAdjusted, false);
+  await t.pool.query(`UPDATE mandatory_charges SET name=name||' (new)' WHERE owner_id=$1`, [o]);
   const renamed = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
-  assert.equal(renamed.mandatoryChargesRepriced, false);
-  assert.equal(renamed.differenceCents, 10000, "never the full 4-night fee (+€20) again");
+  assert.equal(renamed.differenceCents, 10000 + 500, "climate fee (a tax line) still by the night; the renamed service is not re-priced, never added in full (+€40)");
+  assert.equal(renamed.chargesNotAdjusted, true, "staff are told");
 });
 
 test("an online booking still re-prices its mandatory charges on a date change", async () => {
@@ -619,4 +620,94 @@ test("folio: a stored total above the posted lines is a «Pricing adjustment» c
   assert.deepEqual(old.lines, [["charge", "other", 777]]);
   assert.deepEqual((await folioOf(t.pool, now1)).entryRows, old.entryRows);
   assert.deepEqual((await folioOf(t.pool, now2)).entryRows, old.entryRows);
+});
+
+// ───────────── review 6: per-charge re-pricing, climate fee by the night ─────────────
+
+const CLIMATE_AND_CLEANING = `($1,'Final cleaning','fee',3000,'per_booking',1,1),($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`;
+const NOT_ADJUSTED_EL = "Το τέλος ανθεκτικότητας/υποχρεωτικές χρεώσεις δεν προσαρμόστηκαν — ελέγξτε";
+const NOT_ADJUSTED_EN = "Climate fee / mandatory charges not adjusted — check";
+/** Quote then apply a date change; returns the quote, the charge lines after, the buckets before / after and the notice. */
+async function changeDates(t: Awaited<ReturnType<typeof setup>>, id: unknown, checkOut: string, availability = availabilityModule(t.pool)) {
+  const notices: { titleEl: string; titleEn: string }[] = [];
+  const self = selfServiceModule(t.pool, availability, { PUBLIC_BOOKING_MODE: "open" }, notices);
+  const before = await folioOf(t.pool, id);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, checkOut, "en");
+  assert.equal(q.ok, true, JSON.stringify(q));
+  await self.applyChange(await manageToken(t.pool, id), IN, checkOut, q.newTotalCents, "en");
+  const after = await folioOf(t.pool, id);
+  const total = (f: Awaited<ReturnType<typeof folioOf>>) => f.nights + f.entryRows.filter((e) => e.entry_type !== "payment").reduce((a, e) => a + e.amount_cents, 0);
+  assert.equal(total(after) - total(before), q.differenceCents, "what applyChange posts = the quoted difference");
+  return { q, lines: after.entryRows.filter((e) => e.entry_type === "charge").map((e) => [e.category, e.amount_cents]), before: plain(fiscal.payerBuckets(before.nightRows, before.entryRows, "guest")) as any, after: plain(fiscal.payerBuckets(after.nightRows, after.entryRows, "guest")) as any, notice: notices[0] };
+}
+
+test("R6: phone booking with only a climate line + a configured final cleaning: no new cleaning line, climate +1 night only; staff are told", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r = await changeDates(t, id, OUT);
+  assert.equal(r.q.differenceCents, 10000 + 500, "one night + one night's climate fee; never a +€30 cleaning");
+  assert.deepEqual(r.lines, [["tax", 1500], ["tax", 500]]);
+  assert.deepEqual(r.before, { accommodation: 30000, extras: 0, fees: 0, climate: 1500 });
+  assert.deepEqual(r.after, { accommodation: 40000, extras: 0, fees: 0, climate: 2000 });
+  assert.ok(r.notice.titleEl.includes(NOT_ADJUSTED_EL), r.notice.titleEl);
+  assert.ok(r.notice.titleEn.includes(NOT_ADJUSTED_EN), r.notice.titleEn);
+});
+
+test("R6: shortening a phone booking credits one night of climate fee as a negative tax line", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const r = await changeDates(t, id, "2027-07-12");
+  assert.equal(r.q.differenceCents, -10000 - 500);
+  assert.deepEqual(r.lines, [["tax", 1500], ["tax", -500]]);
+  assert.deepEqual(r.after, { accommodation: 20000, extras: 0, fees: 0, climate: 1000 });
+});
+
+test("R6: a climate line staff typed in their own words is the climate fee: per-night difference, never the whole fee again", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Τέλος ανθεκτικότητας 3 νύχτες", 1500]]);
+  const r = await changeDates(t, id, OUT);
+  assert.equal(r.q.differenceCents, 10000 + 500);
+  assert.deepEqual(r.lines, [["tax", 1500], ["tax", 500]]);
+  assert.equal(r.after.climate, 2000);
+});
+
+test("R6: no climate line in the folio: none posted, only the nights move, and staff are told to check", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, []);
+  const r = await changeDates(t, id, OUT);
+  assert.equal(r.q.differenceCents, 10000);
+  assert.equal(r.q.mandatoryChargesRepriced, false);
+  assert.deepEqual(r.lines, []);
+  assert.ok(r.notice.titleEl.includes(NOT_ADJUSTED_EL));
+  assert.ok(r.notice.titleEn.includes(NOT_ADJUSTED_EN));
+});
+
+test("R6: a phone booking whose staff posted the configured cleaning keeps it re-priced per charge (per booking: unchanged); no notice when all are adjusted", async () => {
+  const t = await setup(1, `($1,'Service','fee',1000,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["fee", "Service", 3000], ["tax", "Climate resilience fee", 1500]]);
+  const r = await changeDates(t, id, OUT);
+  assert.equal(r.q.differenceCents, 10000 + 1000 + 500);
+  assert.deepEqual(r.after, { accommodation: 40000, extras: 0, fees: 4000, climate: 2000 });
+  assert.ok(!r.notice.titleEn.includes(NOT_ADJUSTED_EN), r.notice.titleEn);
+  // a second change finds the first change's per-charge line: re-priced again from the new total, never twice
+  const again = await changeDates(t, id, "2027-07-12");
+  assert.deepEqual(again.after, { accommodation: 20000, extras: 0, fees: 2000, climate: 1000 });
+});
+
+test("R6: online booking unchanged — all its charges re-priced, buckets move with the nights, no notice", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const { availability, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 1, roomIds: [1] }, full);
+  const r = await changeDates(t, bookings[0].id, "2027-07-13", availability);
+  assert.equal(r.q.differenceCents, -10000 - 500);
+  assert.deepEqual(r.before, { accommodation: 40000, extras: 0, fees: 3000, climate: 2000 });
+  assert.deepEqual(r.after, { accommodation: 30000, extras: 0, fees: 3000, climate: 1500 });
+  assert.ok(!r.notice.titleEn.includes(NOT_ADJUSTED_EN));
+});
+
+test("R6: multi-room share kept — a split room's climate moves by its own nights, its per-night fee share is re-priced", async () => {
+  const t = await setup(3, `($1,'Service','fee',1000,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+  const { availability, bookings } = await checkoutAndFulfil(t, { adults: 3, rooms: 3, roomIds: [1, 2, 3] }, full);
+  const r = await changeDates(t, bookings[0].id, "2027-07-13", availability);
+  assert.deepEqual(r.before, { accommodation: 40000, extras: 0, fees: 1334, climate: 600 });
+  assert.deepEqual(r.after, { accommodation: 30000, extras: 0, fees: 1000, climate: 450 });
 });

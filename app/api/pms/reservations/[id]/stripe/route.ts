@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import Stripe from "stripe";
 import { z } from "zod";
 import { audited } from "@/lib/audit";
@@ -7,6 +8,7 @@ import { db, withTransaction } from "@/lib/db";
 import { captureAuthorization, chargeSavedCard, releaseAuthorization } from "@/lib/pms-card-charge";
 import { stripeCredentials } from "@/lib/provider-connections";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { reviewUnknownOperations } from "../../../../../../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" on a reservation: capture or release a held authorization, or charge the saved card.
 const input = z.discriminatedUnion("action", [
@@ -34,6 +36,18 @@ function stripeError(e: unknown) {
   return null;
 }
 
+/**
+ * «Keep the booking»: staff keep it despite the unpaid balance — no automatic cancellation (the payment link stays valid
+ * until it expires). They were told to check Stripe for any card charge with an unknown result first, so pressing «keep»
+ * also resolves those (status `reviewed`, scripts/payment-progress-core reviewUnknownOperations): they no longer block the
+ * automatic collection or cancellation of this booking for good. Database only (no Stripe call).
+ */
+async function keepBooking(c: Pick<PoolClient, "query">, ownerId: string, id: number) {
+  const r = await c.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id=$2 AND balance_deadline_at IS NOT NULL`, [ownerId, id]);
+  if (r.rowCount) await reviewUnknownOperations(c, ownerId, id);
+  return r.rowCount ?? 0;
+}
+
 async function handlePOST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const u = await requireApiUser("folios.write");
   if (u instanceof Response) return u;
@@ -41,9 +55,8 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
     assertTrustedOrigin(request);
     const id = Number((await params).id), x = input.parse(await request.json());
     if (x.action === "clear_deadline") {
-      // Staff keep the booking despite the unpaid balance: no automatic cancellation (the payment link stays valid until it expires).
-      const r = await db().query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id=$2 AND balance_deadline_at IS NOT NULL`, [u.ownerId, id]);
-      return r.rowCount ? Response.json({ ok: true, action: "clear_deadline" }) : Response.json({ ok: false, error: "NO_DEADLINE" }, { status: 409 });
+      const cleared = await withTransaction((c) => keepBooking(c, u.ownerId, id));
+      return cleared ? Response.json({ ok: true, action: "clear_deadline" }) : Response.json({ ok: false, error: "NO_DEADLINE" }, { status: 409 });
     }
     const credentials = await stripeCredentials(u.ownerId);
     if (!credentials?.secretKey) return Response.json({ ok: false, error: "PAYMENT_NOT_CONFIGURED" }, { status: 400 });
