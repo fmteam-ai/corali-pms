@@ -56,7 +56,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
     // S3 attribution (nullable)
-    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"],
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
+    // multi-room money split: each room's own price at checkout (nullable, no default)
+    "room_prices_json"],
   bookings: ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"],
   campaigns: ["approved_by", "approved_at", "approved_hash"],
   // S6 inbox (nullable): comment / mention kind, lead link, thread reference
@@ -75,6 +77,8 @@ const C0_EXISTING = [
   // S3 attribution: nullable columns + one index on bookings.
   "booking_sessions.utm_source:text:YES:", "booking_sessions.utm_medium:text:YES:", "booking_sessions.utm_campaign:text:YES:", "booking_sessions.utm_content:text:YES:", "booking_sessions.utm_term:text:YES:", "booking_sessions.cid:text:YES:", "booking_sessions.lead_id:text:YES:", "booking_sessions.landing_at:bigint:YES:", "bookings.utm_source:text:YES:", "bookings.utm_medium:text:YES:", "bookings.utm_campaign:text:YES:", "bookings.utm_content:text:YES:", "bookings.utm_term:text:YES:", "bookings.cid:text:YES:", "bookings.lead_id:text:YES:", "bookings.landing_at:bigint:YES:",
   "CREATE INDEX idx_bookings_owner_cid ON public.bookings USING btree (owner_id, cid)",
+  // multi-room money split: each room's own price at checkout.
+  "booking_sessions.room_prices_json:text:YES:",
   // S6 inbox: nullable columns + one index on social_messages.
   "social_messages.kind:text:YES:", "social_messages.lead_id:bigint:YES:", "social_messages.thread_ref:text:YES:",
   "CREATE INDEX idx_social_messages_lead ON public.social_messages USING btree (owner_id, lead_id)",
@@ -268,7 +272,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
   // 116 = 115 + the TV minimum volume column (tv_sound_policies.min_volume, owner 13/12/2026)
   // 117 = 116 + the TOTP replay column (pms_staff_users.totp_last_step, review finding 7)
-  assert.equal(c0Statements.length, 117, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 indexes");
+  // 118 = 117 + each room's own price at checkout (booking_sessions.room_prices_json, multi-room money split)
+  assert.equal(c0Statements.length, 118, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 indexes");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

@@ -287,8 +287,8 @@ test("attribution: written at the engine's checkout and copied to the booking it
   const route = readFileSync("app/api/public/checkout/route.ts", "utf8");
   assert.match(route, /attribution:z\.unknown\(\)\.optional\(\)/, "bad attribution can never fail a checkout");
   assert.match(route, /const a=sanitizeAttribution\(i\.attribution,now\)/);
-  assert.match(route, /refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at\) VALUES/);
-  assert.match(route, /plan\.refundPercent,a\.utm_source,a\.utm_medium,a\.utm_campaign,a\.utm_content,a\.utm_term,a\.cid,a\.lead_id,a\.landing_at\]/);
+  assert.match(route, /refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at(,room_prices_json)?\) VALUES/);
+  assert.match(route, /plan\.refundPercent,a\.utm_source,a\.utm_medium,a\.utm_campaign,a\.utm_content,a\.utm_term,a\.cid,a\.lead_id,a\.landing_at(,JSON\.stringify\(roomPrices\))?\]/);
   const cols = route.match(/INSERT INTO booking_sessions\(([^)]*)\)/)![1].split(",").length, vals = route.match(/VALUES\((\$1,[^)]*)\) RETURNING id/)![1].split(",").length;
   assert.equal(cols, vals, "every column has a value");
   assert.equal(/a\.(utm|cid|lead|landing)[^,;]*(Cents|total|price)/i.test(route), false);

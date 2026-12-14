@@ -13,7 +13,7 @@ import { hotelToday } from "@/lib/tape-chart";
 import { applyOffer, bestOfferSet, combines, isPromotion, offerCoversNight, offerValue, offerFitsStay, promotionText, type Offer } from "@/lib/offers";
 
 type Lang = BookingLanguage;
-export type AvailabilityInput = { ownerId:string; checkIn:string; checkOut:string; adults:number; children:number; rooms:number; lang:Lang; couponCode?:string|null; guestEmail?:string|null; excludeBookingId?:number|null };
+export type AvailabilityInput = { ownerId:string; checkIn:string; checkOut:string; adults:number; children:number; rooms:number; lang:Lang; couponCode?:string|null; guestEmail?:string|null; excludeBookingId?:number|null; preferRoomId?:number|null };
 
 export function jsonArray<T>(value:unknown):T[]{
   try{const parsed=typeof value==="string"?JSON.parse(value):value;return Array.isArray(parsed)?parsed as T[]:[]}
@@ -33,6 +33,9 @@ export function refundPercentOf(planKey:string,value:unknown){if(planKey==="non_
 export async function publicAvailability(input:AvailabilityInput){
   const nights=differenceInCalendarDays(parseISO(input.checkOut),parseISO(input.checkIn));
   if(nights<1||nights>60) throw new Error("INVALID_DATES");
+  // Several rooms: each one is a reservation of its own and needs an adult (the rule of lib/booking-party-core.ts, which
+  // the routes and the form apply first; a single room keeps any stored party, e.g. a guest date change).
+  if(input.rooms>1&&Math.trunc(input.rooms)>Math.trunc(input.adults)) throw new Error("ROOMS_EXCEED_ADULTS");
   const dates=eachDayOfInterval({start:parseISO(input.checkIn),end:subDays(parseISO(input.checkOut),1)}).map(d=>d.toISOString().slice(0,10));
   const couponCode=normalizeCouponCode(input.couponCode);
   const [rooms,plans,policies,extras,charges,rules,specials,restrictions,revenue,couponRows]=await Promise.all([
@@ -66,6 +69,8 @@ export async function publicAvailability(input:AvailabilityInput){
   // Offers whose stay-level conditions hold (min nights, last-minute / early-booking window, arrival within the period).
   const stayOffers=(specials.rows as Offer[]).filter(o=>offerFitsStay(o,{checkIn:input.checkIn,nights,today:hotelToday()}));
   const grouped=new Map<string,typeof rooms.rows>(); for(const row of rooms.rows){const key=String(row.room_type);grouped.set(key,[...(grouped.get(key)??[]),row])}
+  // A guest date change prices the room the booking keeps when it is free (it is listed first in its category).
+  if(input.preferRoomId)for(const [key,list] of grouped)grouped.set(key,[...list.filter(r=>Number(r.id)===input.preferRoomId),...list.filter(r=>Number(r.id)!==input.preferRoomId)]);
   // What the guest sees of a room category (name, text, photos, amenities), with or without prices.
   const cardOf=(roomType:string,list:typeof rooms.rows)=>{const room=list[0];return {roomType,code:room.code,name:localized(room.name_translations_json,room.name_el,room.name_en,roomType),description:(list.map(r=>String((r.description_translations as Record<string,string>|null)?.[input.lang]??"").trim()||String(r.description??"").trim()).find(Boolean)||list.map(r=>localized(r.description_translations_json,r.description_el,r.description_en,"")).find(d=>String(d??"").trim()))??"",capacity:Number(room.capacity),amenities:jsonArray<string>(room.amenities),characteristics:cardAmenities<{icon:string;el:string;en:string;tr:string}>(list).map(a=>{let tr:Record<string,string>={};try{tr=JSON.parse(a.tr||"{}")}catch{tr={}}return {icon:amenityIcon(a.icon),name:amenityName({...tr,el:a.el,en:a.en},input.lang)}}),images:cardImages(list),availableCount:list.length}};
   // Season-rate rule with stay limits for one room and night (the last one wins).
@@ -92,10 +97,10 @@ export async function publicAvailability(input:AvailabilityInput){
       const planDiscount=pricing.adjustmentPercent<0,directDiscount=pricing.directPercent>0;
       type Promo={text:string;percent:number|null;amountCents:number|null};
       // Room totals for this plan with the offers that pass `skip`; also which discounts the applied offers exclude.
-      const totals=(skip:(o:Offer)=>boolean)=>{
+      const totals=(skip:(o:Offer)=>boolean,roomsIn:typeof selectedRooms=selectedRooms,withCoupon:typeof coupon=coupon)=>{
         let restricted=false,unpriced=false,noPlan=false,noDirect=false,couponExclusive=false;
         const promos=new Map<string,Promo>(),nonPromoTotals:number[]=[];
-        const roomTotals=selectedRooms.map(selected=>{
+        const roomTotals=roomsIn.map(selected=>{
           let base=0,nonPromoBase=0;
           for(const date of dates){
             const rule=stayRule(roomType,String(selected.code),date);
@@ -116,18 +121,27 @@ export async function publicAvailability(input:AvailabilityInput){
         });
         // An applied offer that does not combine with the plan's / direct discount replaces that discount.
         const adjustment=planDiscount&&noPlan?0:pricing.adjustmentPercent,direct=directDiscount&&noDirect?0:pricing.directPercent;
-        const offer=priceWithOffers({standardCents:priceForRoomTotals(roomTotals,adjustment),nonPromoStandardCents:priceForRoomTotals(nonPromoTotals,adjustment),directPercent:direct,coupon,couponExclusive});
+        const offer=priceWithOffers({standardCents:priceForRoomTotals(roomTotals,adjustment),nonPromoStandardCents:priceForRoomTotals(nonPromoTotals,adjustment),directPercent:direct,coupon:withCoupon,couponExclusive});
         // Price before the plan's own discount (e.g. non-refundable −10%) and before promotions, shown struck through so guests see what they save.
         const referenceCents=priceForRoomTotals(nonPromoTotals,Math.max(0,pricing.adjustmentPercent));
         return {restricted,unpriced,promos,offer,referenceCents,adjustment,direct,conflict:(planDiscount&&noPlan)||(directDiscount&&noDirect)};
       };
-      let best=totals(()=>false);
-      if(best.restricted||best.unpriced)return [];
+      const conflicting=(o:Offer)=>o.operation==="discount"&&((planDiscount&&!combines(o,"plan"))||(directDiscount&&!combines(o,"direct")));
       // Offers that exclude this plan's discount: the guest gets the cheaper of "offers instead of the discount" and "the discount without those offers".
-      if(best.conflict){const without=totals(o=>o.operation==="discount"&&((planDiscount&&!combines(o,"plan"))||(directDiscount&&!combines(o,"direct"))));if(without.offer.totalCents<best.offer.totalCents)best=without}
+      const priced=(roomsIn:typeof selectedRooms,withCoupon:typeof coupon)=>{
+        let x=totals(()=>false,roomsIn,withCoupon);
+        if(x.restricted||x.unpriced)return null;
+        if(x.conflict){const without=totals(conflicting,roomsIn,withCoupon);if(without.offer.totalCents<x.offer.totalCents)x=without}
+        return x;
+      };
+      const best=priced(selectedRooms,coupon);
+      if(!best)return [];
+      // Several rooms: what each room costs on its own (a one-room quote for it, without a promo code). Each room becomes
+      // a reservation of its own; its folio and a later guest date change (quoteChange, a one-room quote) use this price.
+      const roomPrices=selectedRooms.map(r=>({roomId:Number(r.id),cents:priced([r],null)?.offer.totalCents??0}));
       const {offer,promos,referenceCents}=best;
       if(offer.couponApplied)couponUsed=true;
-      return [{key:p.plan_key,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,promotions:[...promos].map(([name,x])=>({name,...x}))}];
+      return [{key:p.plan_key,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,roomPrices,promotions:[...promos].map(([name,x])=>({name,...x}))}];
     });
     return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom};
   }).filter(r=>r.plans.length>0);

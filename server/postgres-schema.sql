@@ -4312,3 +4312,9 @@ ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER;
 -- (login and step-up). One nullable column (no default, no CHECK) on the existing pms_staff_users; reset to NULL
 -- whenever the secret changes. Nothing else changes.
 ALTER TABLE pms_staff_users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
+
+-- Multi-room booking money split: what each room of the checkout costs on its own (one-room quote for that room, in
+-- room_allocations order, JSON [{"roomId":..,"cents":..}]), so each room's reservation and folio carry its own price and
+-- a later guest date change of one room compares like with like. One nullable column (no default) on the existing
+-- booking_sessions; sessions without it (created before) are split as before. Nothing else changes.
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS room_prices_json TEXT;

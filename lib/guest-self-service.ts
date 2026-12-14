@@ -61,7 +61,7 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     const gate = gateForStay(await loadBookingGate((sql, params) => db().query(sql, params), env().PMS_OWNER_ID, env().PUBLIC_BOOKING_MODE), checkOut, today);
     if (!gate.open) return { ok: false, error: "BOOKING_CLOSED" };
   }
-  const avail = await publicAvailability({ ownerId: env().PMS_OWNER_ID, checkIn, checkOut, adults: Number(b.adults ?? 1), children: Number(b.children ?? 0), rooms: 1, lang, excludeBookingId: Number(b.id) });
+  const avail = await publicAvailability({ ownerId: env().PMS_OWNER_ID, checkIn, checkOut, adults: Number(b.adults ?? 1), children: Number(b.children ?? 0), rooms: 1, lang, excludeBookingId: Number(b.id), preferRoomId: Number(b.room_id) || null });
   const entry = avail.rooms.find((r) => r.roomType === b.room_type);
   const plan = entry?.plans.find((p) => p.key === b.rate_policy) ?? entry?.plans.find((p) => p.key === "flexible");
   if (!entry || !plan) return { ok: false, error: "UNAVAILABLE" };
