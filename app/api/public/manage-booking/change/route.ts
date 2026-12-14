@@ -19,7 +19,7 @@ export async function POST(request: Request) {
     }
     if (x.expectedTotalCents === undefined) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const r = await applyChange(x.token, x.checkIn, x.checkOut, x.expectedTotalCents, lang);
-    return Response.json({ ok: true, booking: { check_in: r.booking.check_in, check_out: r.booking.check_out, total_cents: Number(r.booking.total_cents), balance_cents: Number(r.booking.balance_cents) }, refundDueCents: r.quote.refundDueCents, payUrl: r.payUrl, paymentUnderReview: r.paymentUnderReview }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: true, booking: { check_in: r.booking.check_in, check_out: r.booking.check_out, total_cents: Number(r.booking.total_cents), balance_cents: Number(r.booking.balance_cents) }, refundDueCents: r.quote.refundDueCents, payUrl: r.payUrl, paymentUnderReview: r.paymentUnderReview, paymentReviewReason: r.paymentReviewReason }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";

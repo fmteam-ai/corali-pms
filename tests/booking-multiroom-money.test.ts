@@ -833,5 +833,5 @@ test("R8 MED-1: a guest date change while a card op is unknown applies the dates
   assert.ok(notices.some((n) => n.titleEl.includes("άγνωστη χρέωση κάρτας") && n.titleEl.includes("δεν δημιουργήθηκε σύνδεσμος πληρωμής")), JSON.stringify(notices));
   const route = readFileSync("app/api/public/manage-booking/change/route.ts", "utf8");
   assert.match(route, /paymentUnderReview: r\.paymentUnderReview/);
-  assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentUnderReview\?` \$\{paymentReviewText\(lang\)\}`/);
+  assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /d\.paymentUnderReview\?` \$\{paymentReviewText\(lang,d\.paymentReviewReason\)\}`/);
 });

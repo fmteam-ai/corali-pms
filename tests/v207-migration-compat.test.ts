@@ -83,6 +83,8 @@ const C0_EXISTING = [
   "booking_sessions.room_prices_json:text:YES:",
   // multi-room money split: the checkout session of each room's reservation.
   "bookings.booking_session_id:bigint:YES:",
+  // review 13: the index on each reservation's checkout session (stay-wide money checks).
+  "CREATE INDEX idx_bookings_session ON public.bookings USING btree (owner_id, booking_session_id) WHERE (booking_session_id IS NOT NULL)",
   // S6 inbox: nullable columns + one index on social_messages.
   "social_messages.kind:text:YES:", "social_messages.lead_id:bigint:YES:", "social_messages.thread_ref:text:YES:",
   "CREATE INDEX idx_social_messages_lead ON public.social_messages USING btree (owner_id, lead_id)",
@@ -278,7 +280,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 117 = 116 + the TOTP replay column (pms_staff_users.totp_last_step, review finding 7)
   // 118 = 117 + each room's own price at checkout (booking_sessions.room_prices_json, multi-room money split)
   // 119 = 118 + the checkout session of each room's reservation (bookings.booking_session_id, multi-room money split)
-  assert.equal(c0Statements.length, 119, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 indexes");
+  // 120 = 119 + the index on each reservation's checkout session (idx_bookings_session, review 13)
+  assert.equal(c0Statements.length, 120, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

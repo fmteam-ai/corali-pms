@@ -10,7 +10,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 }
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
-type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number } | null };
+type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number } | null };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
 const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
@@ -60,6 +60,17 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmChargeDispute", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), disputed: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmDisputeHold: true }, null); }
         return;
       }
+      // CONFIRM_AUTHORIZATION_OPEN:<cents>: a hold on the card of the stay is still open (capturing it later would charge
+      // the guest again); staff may charge anyway after confirming — capturing or releasing the hold first is the normal way
+      if (code === "CONFIRM_AUTHORIZATION_OPEN" && !("confirmAuthorizationOpen" in body)) {
+        if (confirm(t("stp.confirmChargeAuthorization", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), held: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmAuthorizationOpen: true }, null); }
+        return;
+      }
+      // CONFIRM_CAPTURE_EXCEEDS_BALANCE:<cents owed>: the capture is more than the stay still owes (an overpayment)
+      if (code === "CONFIRM_CAPTURE_EXCEEDS_BALANCE" && !("confirmExceedsBalance" in body)) {
+        if (confirm(t("stp.confirmCaptureExceeds", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), owed: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmExceedsBalance: true }, null); }
+        return;
+      }
       // CONFIRM_PARTIAL_REFUND:<kept>,<refunded>: «Η χρέωση έγινε» on a partly refunded payment records the amount kept;
       // the figures confirmed are sent back (the server asks again with new ones if more was refunded meanwhile)
       if (code === "CONFIRM_PARTIAL_REFUND" && (body as { confirmPartial?: string }).confirmPartial !== detail) {
@@ -75,8 +86,8 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         return;
       }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
-      if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
+      if (d.ok || ["PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE"].includes(code)) { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
   /**
@@ -131,7 +142,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       )}
       {state.authorization && (
         <section>
-          <p><b>{t("stp.held", { amount: euro(state.authorization.cents) })}</b><small>{t("stp.heldAgo", { days: state.heldDays ?? 0 })}</small></p>
+          <p><b>{t("stp.held", { amount: euro(state.authorization.cents) })}</b><small>{t("stp.heldAgo", { days: state.heldDays ?? 0 })}</small>{state.authorization.capturing && <small role="status">{t("stp.capturePending")}</small>}</p>
           {canWrite && <div className="stripeRow">
             <label>{t("stp.amount")}<input type="number" min="0.01" step="0.01" max={state.authorization.cents / 100} value={capture} onChange={(e) => setCapture(e.target.value)} /></label>
             <button type="button" disabled={busy || !(cents(capture) > 0) || cents(capture) > state.authorization.cents} onClick={() => act({ action: "capture", amountCents: cents(capture) }, t("stp.confirmCapture", { amount: euro(cents(capture)) }))}>{t("stp.capture")}</button>

@@ -32,7 +32,8 @@ const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": moduleFromS
 const progressDep = { "../scripts/payment-progress-core.mjs": progress };
 const balancePayment = moduleFromSource("lib/balance-payment.ts", progressDep);
 const webhook = moduleFromSource("lib/balance-webhook.ts", { "@/lib/balance-payment": balancePayment, "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, ...progressDep });
-const cardCharge = moduleFromSource("lib/pms-card-charge.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, ...progressDep });
+const fulfillment = moduleFromSource("lib/booking-fulfillment.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/stripe-fulfillment": moduleFromSource("lib/stripe-fulfillment.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined } });
+const cardCharge = moduleFromSource("lib/pms-card-charge.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/booking-fulfillment": fulfillment, ...progressDep });
 
 async function setup() {
   const database = new PGlite();
@@ -467,7 +468,7 @@ test("F6 automatic collection: `processing` is not a failure (no link, no deadli
   const run = readFileSync("scripts/run-balance-collection.mjs", "utf8");
   assert.match(run, /const r = await collectBooking\(tx, stripe, owner, candidate\.id/);
   assert.match(run, /else if \(r\.kind === "processing"\) processing\+\+;/);
-  assert.match(run, /AND NOT \$\{paymentInProgressSql\(\{ owner: "bookings\.owner_id", booking: "bookings\.id", now: "\$4" \}\)\}/);
+  assert.match(run, /AND NOT \$\{paymentInProgressSql\(\{ owner: "bookings\.owner_id", booking: "bookings\.id", now: "\$4", authorization: false \}\)\}/);
   assert.match(run, /cancelVerdict\(client, owner, booking\.id/);
 });
 
@@ -1368,7 +1369,6 @@ test("R6 NIT: the «cancellation on hold» notice is deduplicated on a stable ke
 
 // ---------------- Review 7: an `unknown` card charge is never resolved silently ----------------
 
-const fulfillment = moduleFromSource("lib/booking-fulfillment.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/stripe-fulfillment": moduleFromSource("lib/stripe-fulfillment.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined } });
 const unknownCharge = moduleFromSource("lib/unknown-card-charge.ts", { "@/lib/booking-fulfillment": fulfillment, "@/lib/pms-card-charge": cardCharge, "@/lib/pms-notifications": notifications, ...progressDep });
 async function unknownOp(t: Awaited<ReturnType<typeof setup>>, bookingId: number, ref: string, x: { amount?: number; at?: number } = {}) {
   const at = x.at ?? Date.now() - 24 * 3_600_000;
@@ -1598,7 +1598,7 @@ test("R8 MED-1: the guest's balance checkout is refused while a card op is unkno
   assert.match(page, /underReview/);
   assert.ok(readFileSync("lib/payment-review-text.ts", "utf8").includes(REVIEW_EL));
   const route = readFileSync("app/api/public/pay-balance/route.ts", "utf8");
-  assert.match(route, /moneyHeld\(/);
+  assert.match(route, /paymentReview\(/, "R13: moneyHeld with its reason (an open card hold too)");
   assert.match(route, /PAYMENT_UNDER_REVIEW"\?409/);
 });
 
@@ -2450,7 +2450,9 @@ test("R12 MED-1: a capture that succeeded at Stripe but cannot be verified is a 
   assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_r12_state'`, [])).status, "unknown");
   const e = await heldBooking(t, "pi_r12_cx");
   await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw stateErr; }, retrieve: () => ({ id: "pi_r12_cx", status: "canceled" }) }), { ownerId: o, actor: "7", bookingId: e.id }), /unexpected state/);
-  assert.equal((await t.bookingRow(e.id)).stripe_authorization_ref, "pi_r12_cx");
+  // R13: a canceled hold is released (no longer blocks collection as an open authorization), Stripe's error still shown
+  assert.equal((await t.bookingRow(e.id)).stripe_authorization_ref, null);
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_r12_cx'`, [])).status, "released");
 });
 
 /** A three-room online booking whose deposit (27000 of 90000) came back partly refunded: confirmed, the deposit a money hold. */
@@ -2714,4 +2716,254 @@ test("R12 NITs: recordCardPayment never overwrites a settled row; settleProcessi
   const cleanRead = fakeAutoStripe(t.state, { create: (form) => ({ ...autoBody(form), body: { ...autoBody(form).body, id: "pi_r12_cb3" } }), retrieve: () => ({ id: "pi_r12_cb3", status: "succeeded", amount_received: 20000, currency: "eur", latest_charge: okCharge, metadata: { kind: "balance_auto" } }) });
   assert.equal((await collection.collectBooking(t.tx, cleanRead, o, c3.id)).kind, "succeeded");
   assert.deepEqual(await piLines(t, c3.id), [[-20000, "pi_r12_cb3"]]);
+});
+
+
+// ───────────── review 13 ─────────────
+
+const capturedClean = (id: string, x: Record<string, any> = {}) => ({ id, status: "succeeded", amount_received: 20000, currency: "eur", capture_method: "manual", latest_charge: okCharge, ...x });
+const later = () => Date.now() + progress.CAPTURE_REREAD_AFTER_MS + 1000;
+const authRow = async (t: Awaited<ReturnType<typeof setup>>, pi: string): Promise<Record<string, unknown>> => (await collection.openAuthorizationRows(t.pool, o)).find((r: any) => r.provider_reference === pi)!;
+const authStatus = async (t: Awaited<ReturnType<typeof setup>>, pi: string) => String((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference=$1`, [pi])).status);
+
+test("R13 MED-1: a capture whose answer never arrived stays `capturing` — no auto-charge, no link, no guest checkout; a second press re-reads (no second capture); the run re-reads it by id and records it once", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r13_net");
+  const net = captureIntents(t.state, { capture: () => { throw Object.assign(Error("socket hang up"), { type: "StripeConnectionError" }); } });
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, net, { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  assert.equal(await authStatus(t, "pi_r13_net"), "capturing");
+  assert.equal((await t.bookingRow(b.id)).stripe_authorization_ref, "pi_r13_net", "the PaymentIntent id is kept for the re-read");
+  assert.deepEqual(await piLines(t, b.id), []);
+  // every collection path sees money on its way
+  assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, b.id)), { kind: "skip", reason: "authorization" }, "the hourly run never charges the balance");
+  assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, b.id)), { kind: "skip", reason: "authorization" });
+  assert.equal((await t.notes()).filter((n) => n.includes("Ανοιχτή εγγύηση κάρτας") && n.includes("δεν χρεώθηκε αυτόματα")).length, 1, "staff told once");
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id), true);
+  assert.equal(await progress.paymentReview(t.pool, o, b.id), "authorization");
+  const hash = createHash("sha256").update("tok-r13").digest("hex");
+  await t.link(b.id, { status: "active", session: null, hash });
+  const sessions = fakeSessions(null);
+  await assert.rejects(balancePayment.startBalanceCheckout(t.tx, sessions, { ownerId: o, origin: "https://booking.test", token: "tok-r13", tokenHash: hash }), /PAYMENT_UNDER_REVIEW/, "guest checkout refused");
+  assert.equal(sessions.calls.created.length, 0);
+  const bRow = await t.bookingRow(b.id);
+  assert.equal(await t.tx((c) => collection.openPaymentRequest(c, o, { ...bRow, id: b.id } as any, 20000, "card_declined", { tokenHash: "h-r13", tokenSealed: "s", deadline: Date.now() + 1000 })), null, "no payment request");
+  assert.equal((await t.tx((c) => progress.unknownChargeHold(c, o, b.id)))?.authorization, true, "no reminder link");
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(b.id)), /CAPTURE_PENDING/, "staff «Χρέωση» refused while the capture is unconfirmed");
+  await assert.rejects(cardCharge.releaseAuthorization(t.tx, captureIntents(t.state, { capture: () => ({}) }), { ownerId: o, bookingId: b.id }), /CAPTURE_PENDING/);
+  // staff press «Είσπραξη» again: Stripe asked first, never a second capture
+  const again = captureIntents(t.state, { capture: () => { throw Error("never a second capture"); } });
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, again, { ownerId: o, actor: "7", bookingId: b.id, amountCents: 15000 }), /CAPTURE_PENDING/);
+  assert.deepEqual([again.calls.capture.length, again.calls.retrieve], [0, 1]);
+  // the run: too fresh → left alone; then captured and clean → recorded once
+  const row = await authRow(t, "pi_r13_net");
+  const clean = fakeAutoStripe(t.state, { retrieve: () => capturedClean("pi_r13_net") });
+  assert.equal((await collection.resolveAuthorization(t.tx, clean, o, row)).kind, "pending");
+  assert.equal((await collection.resolveAuthorization(t.tx, clean, o, row, later())).kind, "succeeded");
+  assert.equal((await collection.resolveAuthorization(t.tx, clean, o, row, later())).kind, "settled");
+  assert.deepEqual(await piLines(t, b.id), [[-20000, "pi_r13_net"]]);
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0);
+  assert.equal((await t.bookingRow(b.id)).stripe_authorization_ref, null);
+  assert.equal(await authStatus(t, "pi_r13_net"), "succeeded");
+  assert.equal(await progress.moneyHeld(t.pool, o, b.id), false);
+  assert.ok((await t.notes()).some((n) => n.startsWith("Καταγράφηκε η είσπραξη της εγγύησης €200.00")));
+  // a staff re-read finds it captured and clean: recorded once
+  const c = await heldBooking(t, "pi_r13_staff");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Object.assign(Error("timeout"), { type: "StripeAPIError", statusCode: 500 }); } }), { ownerId: o, actor: "7", bookingId: c.id }), /CAPTURE_PENDING/);
+  const reread = captureIntents(t.state, { capture: () => { throw Error("never"); }, retrieve: () => capturedClean("pi_r13_staff") });
+  assert.equal((await cardCharge.captureAuthorization(t.tx, reread, { ownerId: o, actor: "7", bookingId: c.id })).action, "capture");
+  assert.equal(reread.calls.capture.length, 0);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: () => capturedClean("pi_r13_staff") }), o, { ...(await t.row(`SELECT t.*,b.reference FROM payment_transactions t JOIN bookings b ON b.id=t.booking_id WHERE t.provider_reference='pi_r13_staff'`, [])), status: "capturing", created_at: 0 })).kind, "settled", "the run then finds it recorded");
+  assert.deepEqual(await piLines(t, c.id), [[-20000, "pi_r13_staff"]]);
+  // a Stripe refusal (nothing captured) is offered again
+  const d = await heldBooking(t, "pi_r13_refused");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Object.assign(Error("amount_too_large"), { type: "StripeInvalidRequestError", code: "amount_too_large" }); } }), { ownerId: o, actor: "7", bookingId: d.id }), /amount_too_large/);
+  assert.equal(await authStatus(t, "pi_r13_refused"), "authorized");
+  // the route maps the new codes; the panel shows the unconfirmed capture
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  for (const code of ["CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CONFIRM_AUTHORIZATION_OPEN:", "CONFIRM_CAPTURE_EXCEEDS_BALANCE:"]) assert.ok(route.includes(`"${code}"`), code);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /code === "CONFIRM_AUTHORIZATION_OPEN" && !\("confirmAuthorizationOpen" in body\)/);
+  assert.match(panel, /code === "CONFIRM_CAPTURE_EXCEEDS_BALANCE" && !\("confirmExceedsBalance" in body\)/);
+  for (const lang of ["el", "en"] as const) for (const key of ["stp.err.CAPTURE_PENDING", "stp.err.CAPTURE_NOT_DONE", "stp.confirmChargeAuthorization", "stp.confirmCaptureExceeds", "stp.capturePending"]) assert.ok((pmsDictionaries as any)[lang][key], `${lang} ${key}`);
+  assert.match((pmsDictionaries as any).el["stp.err.CAPTURE_PENDING"], /^Η είσπραξη της εγγύησης δεν επιβεβαιώθηκε — ελέγχεται αυτόματα/);
+});
+
+test("R13 MED-1: the re-read of a `capturing` hold — still held → `authorized` again (ref kept, staff may capture again); canceled → released; refunded → money hold", async () => {
+  const t = await setup();
+  const fail = () => captureIntents(t.state, { capture: () => { throw Error("network"); } });
+  // run: still requires_capture → authorized, held amount restored
+  const a = await heldBooking(t, "pi_r13_held");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, fail(), { ownerId: o, actor: "7", bookingId: a.id, amountCents: 15000 }), /CAPTURE_PENDING/);
+  assert.equal(Number((await t.row(`SELECT amount_cents FROM payment_transactions WHERE provider_reference='pi_r13_held'`, [])).amount_cents), 15000);
+  const held = fakeAutoStripe(t.state, { retrieve: () => ({ id: "pi_r13_held", status: "requires_capture", amount: 20000, amount_capturable: 20000, latest_charge: okCharge }) });
+  assert.equal((await collection.resolveAuthorization(t.tx, held, o, await authRow(t, "pi_r13_held"), later())).kind, "authorized");
+  assert.deepEqual([await authStatus(t, "pi_r13_held"), Number((await t.row(`SELECT amount_cents FROM payment_transactions WHERE provider_reference='pi_r13_held'`, [])).amount_cents), (await t.bookingRow(a.id)).stripe_authorization_ref], ["authorized", 20000, "pi_r13_held"]);
+  assert.deepEqual(await piLines(t, a.id), []);
+  assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, a.id)), { kind: "skip", reason: "authorization" }, "still an open hold");
+  assert.equal((await collection.resolveAuthorization(t.tx, held, o, await authRow(t, "pi_r13_held"), later())).kind, "authorized", "an `authorized` row still held: nothing to do");
+  // then captured normally
+  const ok = captureIntents(t.state, { capture: () => capturedClean("pi_r13_held") });
+  assert.equal((await cardCharge.captureAuthorization(t.tx, ok, { ownerId: o, actor: "7", bookingId: a.id })).action, "capture");
+  assert.deepEqual(await piLines(t, a.id), [[-20000, "pi_r13_held"]]);
+  // staff: a second press finds it still held → CAPTURE_NOT_DONE, no capture call, offered again
+  const b = await heldBooking(t, "pi_r13_staffheld");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, fail(), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  const look = captureIntents(t.state, { capture: () => { throw Error("never"); }, retrieve: () => ({ id: "pi_r13_staffheld", status: "requires_capture" }) });
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, look, { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_NOT_DONE/);
+  assert.deepEqual([look.calls.capture.length, await authStatus(t, "pi_r13_staffheld")], [0, "authorized"]);
+  // canceled (hold expired or released at Stripe) → released, collection goes on
+  const c = await heldBooking(t, "pi_r13_cx");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, fail(), { ownerId: o, actor: "7", bookingId: c.id }), /CAPTURE_PENDING/);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: () => ({ id: "pi_r13_cx", status: "canceled" }) }), o, await authRow(t, "pi_r13_cx"), later())).kind, "released");
+  assert.deepEqual([await authStatus(t, "pi_r13_cx"), (await t.bookingRow(c.id)).stripe_authorization_ref], ["released", null]);
+  assert.equal(await progress.paymentInProgress(t.pool, o, c.id), false);
+  assert.equal((await t.tx((c2) => collection.beginAutoCharge(c2, o, c.id))).kind, "charge", "collection resumes");
+  // an `authorized` hold that expired at Stripe is released by the run too (never blocks collection forever)
+  const e = await heldBooking(t, "pi_r13_expired");
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: () => ({ id: "pi_r13_expired", status: "canceled" }) }), o, await authRow(t, "pi_r13_expired"))).kind, "released");
+  assert.equal(await progress.paymentReview(t.pool, o, e.id), null);
+  // captured but refunded meanwhile → money hold (unknown), not recorded
+  const f = await heldBooking(t, "pi_r13_ref");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, fail(), { ownerId: o, actor: "7", bookingId: f.id }), /CAPTURE_PENDING/);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: () => capturedClean("pi_r13_ref", { latest_charge: partialCharge }) }), o, await authRow(t, "pi_r13_ref"), later())).kind, "unknown");
+  assert.deepEqual([await authStatus(t, "pi_r13_ref"), (await t.bookingRow(f.id)).stripe_authorization_ref], ["unknown", null]);
+  assert.deepEqual(await piLines(t, f.id), []);
+  assert.deepEqual((await progress.unknownCardCharges(t.pool, o, f.id)).map((x: any) => x.reference), ["pi_r13_ref"]);
+  // Stripe does not answer: stays capturing
+  const g = await heldBooking(t, "pi_r13_down");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, fail(), { ownerId: o, actor: "7", bookingId: g.id }), /CAPTURE_PENDING/);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, {}), o, await authRow(t, "pi_r13_down"), later())).kind, "pending");
+  assert.equal(await authStatus(t, "pi_r13_down"), "capturing");
+});
+
+test("R13 MED-1: an open authorization (stay-wide) blocks the automatic charge, links and reminders; staff «Χρέωση» needs CONFIRM_AUTHORIZATION_OPEN; capture beyond the balance needs CONFIRM_CAPTURE_EXCEEDS_BALANCE", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r13_open");
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id), true);
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id, Date.now(), { authorization: false }), false);
+  assert.deepEqual(await progress.openAuthorization(t.pool, o, b.id), { bookingId: b.id, reference: "pi_r13_open", amountCents: 20000, status: "authorized" });
+  assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, b.id)), { kind: "skip", reason: "authorization" });
+  const bRow = await t.bookingRow(b.id);
+  assert.equal(await t.tx((c) => collection.openPaymentRequest(c, o, { ...bRow, id: b.id } as any, 20000, "card_declined", { tokenHash: "h-r13o", tokenSealed: "s", deadline: Date.now() + 1000 })), null);
+  assert.ok(await t.tx((c) => progress.unknownChargeHold(c, o, b.id)));
+  assert.equal((await t.notes()).filter((n) => n.includes("δεν στάλθηκε σύνδεσμος πληρωμής") && n.includes("εγγύηση")).length, 1, "the reminder / link path tells staff once");
+  await t.tx((c) => progress.unknownChargeHold(c, o, b.id));
+  assert.equal((await t.notes()).filter((n) => n.includes("δεν στάλθηκε σύνδεσμος πληρωμής") && n.includes("εγγύηση")).length, 1);
+  // a legacy hold carried only on the booking counts too
+  const legacy = await t.booking({ card: true });
+  await t.pool.query(`UPDATE bookings SET stripe_authorization_ref='pi_r13_legacy',stripe_authorized_cents=5000 WHERE id=$1`, [legacy.id]);
+  assert.equal(await progress.paymentReview(t.pool, o, legacy.id), "authorization");
+  // staff «Χρέωση»: confirmed first, then charged
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(b.id)), /CONFIRM_AUTHORIZATION_OPEN:20000/);
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), { ...chargeInput(b.id, 5000), confirmAuthorizationOpen: true })).status, "succeeded");
+  // capture: the stay now owes 15000 — capturing 20000 asks first
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("never"); } }), { ownerId: o, actor: "7", bookingId: b.id }), /CONFIRM_CAPTURE_EXCEEDS_BALANCE:15000/);
+  assert.equal(await authStatus(t, "pi_r13_open"), "authorized", "nothing marked before staff confirm");
+  const ok = captureIntents(t.state, { capture: () => capturedClean("pi_r13_open", { amount_received: 15000 }) });
+  assert.equal((await cardCharge.captureAuthorization(t.tx, ok, { ownerId: o, actor: "7", bookingId: b.id, amountCents: 15000 })).action, "capture", "up to the balance: no question");
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0);
+  const c = await heldBooking(t, "pi_r13_over");
+  const over = captureIntents(t.state, { capture: () => capturedClean("pi_r13_over", { amount_received: 20000 }) });
+  await t.pool.query(`UPDATE bookings SET balance_cents=10000 WHERE id=$1`, [c.id]);
+  assert.equal((await cardCharge.captureAuthorization(t.tx, over, { ownerId: o, actor: "7", bookingId: c.id, confirmExceedsBalance: true })).action, "capture");
+  // the guest pages show the guarantee text in every language
+  const text = moduleFromSource("lib/payment-review-text.ts");
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) {
+    assert.ok(text.paymentReviewText(lang, "authorization") !== text.paymentReviewText(lang, "review"), lang);
+    assert.ok(text.AUTHORIZATION_REVIEW_TEXT[lang]);
+  }
+  assert.match(text.paymentReviewText("el", "authorization"), /εγγύηση/);
+  assert.match(readFileSync("app/pay-balance/payment-balance.tsx", "utf8"), /paymentReviewText\(lang,reviewReason\)/);
+  assert.match(readFileSync("app/manage-booking/manage-booking.tsx", "utf8"), /paymentReviewText\(lang,d\.paymentReviewReason\)/);
+  assert.match(readFileSync("app/api/public/pay-balance/route.ts", "utf8"), /reviewReason/);
+  // the run's candidate query leaves the hold to beginAutoCharge (which tells staff)
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /authorization: false \}\)/);
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /openAuthorizationRows\(pool, owner\)/);
+});
+
+/** A three-room online booking secured by a card hold (27000 of 90000 authorized on the first room). */
+async function threeRoomAuthorized(t: Awaited<ReturnType<typeof setup>>, pi: string, month = "09") {
+  for (let i = 1; i <= 3; i++) await t.pool.query(`INSERT INTO rooms(id,owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,$3,'double',2,1,10000,'available') ON CONFLICT DO NOTHING`, [i, o, `10${i}`]);
+  const source = (await t.pool.query(`INSERT INTO booking_sessions(owner_id,token,guest_first_name,guest_last_name,guest_email,guest_phone,country,check_in,check_out,guests,rooms_count,room_allocations,room_key,room_subtotal_cents,total_cents,recovery_due_at,created_at,updated_at,room_prices_json,status,payable_cents)
+    VALUES($1,$2,'Maria','K','maria@example.com','+30','GR',$5,$6,6,3,'[1,2,3]','double',90000,90000,0,$3,$3,$4,'payment_pending',27000) RETURNING *`, [o, `tok-${pi}`, Date.now(), JSON.stringify([{ roomId: 1, cents: 40000 }, { roomId: 2, cents: 30000 }, { roomId: 3, cents: 20000 }]), `2027-${month}-10`, `2027-${month}-14`])).rows[0];
+  const first = await t.tx(async (c) => {
+    const id = await fulfillment.fulfillBookingSession(c, o, source, { provider: "stripe", reference: pi, amountCents: 0, status: "authorized", authorizedCents: 27000, customerRef: "cus_1", paymentMethodRef: "pm_1" });
+    await c.query(`UPDATE bookings SET stripe_authorization_ref=$1,stripe_authorized_cents=27000,stripe_authorized_at=$2 WHERE id=$3`, [pi, Date.now(), id]);
+    return id;
+  });
+  const rooms = (await t.pool.query(`SELECT id FROM bookings WHERE booking_session_id=$1 ORDER BY id`, [source.id])).rows.map((r) => Number(r.id));
+  return { source, first, rooms };
+}
+
+test("R13 LOW-1: a multi-room hold blocks every room; its clean capture is split per room (pi#n) as the held / unverified path does; the run leaves a multi-room capture to staff, told it is «η εγγύηση»", async () => {
+  const t = await setup();
+  const { first, rooms } = await threeRoomAuthorized(t, "pi_r13_multi");
+  assert.equal(await authStatus(t, "pi_r13_multi"), "authorized");
+  for (const r of rooms) {
+    assert.equal(await progress.paymentReview(t.pool, o, r), "authorization", `room ${r}`);
+    assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, r)), { kind: "skip", reason: "authorization" });
+  }
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(rooms[2], 1000)), /CONFIRM_AUTHORIZATION_OPEN:27000/, "a sibling room asks too");
+  const ok = captureIntents(t.state, { capture: () => capturedClean("pi_r13_multi", { amount_received: 27000 }) });
+  assert.equal((await cardCharge.captureAuthorization(t.tx, ok, { ownerId: o, actor: "7", bookingId: first })).action, "capture");
+  assert.deepEqual(await Promise.all(rooms.map((r) => piLines(t, r))), [[[-12000, "pi_r13_multi#1"]], [[-9000, "pi_r13_multi#2"]], [[-6000, "pi_r13_multi#3"]]]);
+  assert.deepEqual((await Promise.all(rooms.map((r) => t.bookingRow(r)))).map((b) => Number(b.balance_cents)), [28000, 21000, 14000]);
+  assert.equal(await authStatus(t, "pi_r13_multi"), "succeeded");
+  for (const r of rooms) assert.equal(await progress.paymentReview(t.pool, o, r), null);
+  // the run: a multi-room capture found clean is not recorded on one room — a money hold, staff told it is the card hold
+  const m = await threeRoomAuthorized(t, "pi_r13_multi2", "10");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: m.first }), /CAPTURE_PENDING/);
+  const run = fakeAutoStripe(t.state, { retrieve: () => capturedClean("pi_r13_multi2", { amount_received: 27000, metadata: { booking_session_id: String(m.source.id) } }) });
+  assert.equal((await collection.resolveAuthorization(t.tx, run, o, await authRow(t, "pi_r13_multi2"), later())).kind, "unknown");
+  assert.equal(await authStatus(t, "pi_r13_multi2"), "unknown");
+  for (const r of m.rooms) assert.deepEqual(await piLines(t, r), []);
+  assert.equal((await t.notes()).filter((n) => n.includes("pi_r13_multi2") && n.startsWith("Η εγγύηση (δέσμευση κάρτας) €270.00") && n.includes("ανά δωμάτιο")).length, 1);
+  // the next run's re-read of the hold does not tell again; staff record it split per room
+  const [u] = (await collection.unknownCardOperations(t.pool, o)).filter((r: any) => r.provider_reference === "pi_r13_multi2");
+  assert.equal((await collection.resolveCardOperation(t.tx, run, o, u)).kind, "unknown");
+  assert.equal((await t.notes()).filter((n) => n.includes("pi_r13_multi2") && n.includes("ανά δωμάτιο")).length, 1);
+  const staff = staffIntents(t.state, [staffPi(capturedClean("pi_r13_multi2", { amount: 27000, amount_received: 27000, metadata: { booking_session_id: String(m.source.id) } }))]);
+  assert.equal((await unknownCharge.confirmUnknownCharged(t.tx, staff, { ownerId: o, actor: "5", bookingId: m.rooms[1], opId: Number(u.id) })).already, false);
+  assert.deepEqual(await Promise.all(m.rooms.map((r) => piLines(t, r))), [[[-12000, "pi_r13_multi2#1"]], [[-9000, "pi_r13_multi2#2"]], [[-6000, "pi_r13_multi2#3"]]]);
+  // a paid deposit keeps «η προκαταβολή» (resolveHeldIntent)
+  const { intent } = await threeRoomHeldDeposit(t, "pi_r13_dep");
+  const [d] = (await collection.unknownCardOperations(t.pool, o)).filter((r: any) => r.provider_reference === "pi_r13_dep");
+  await collection.resolveCardOperation(t.tx, fakeAutoStripe(t.state, { retrieve: () => ({ ...intent, latest_charge: okCharge }) }), o, d);
+  assert.ok((await t.notes()).some((n) => n.includes("pi_r13_dep") && n.startsWith("Η προκαταβολή €270.00")));
+});
+
+test("R13 LOW-2: sessionDepositShares leave cancelled rooms out (the rest split by their totals, own #n); all cancelled → on the booking itself", async () => {
+  const t = await setup();
+  const { first, rooms } = await threeRoomAuthorized(t, "pi_r13_shares");
+  const shares = async (amount: number) => JSON.parse(JSON.stringify(await t.tx((c) => fulfillment.sessionDepositShares(c, o, first, amount))));
+  assert.deepEqual(await shares(27000), [{ bookingId: rooms[0], cents: 12000, index: 0 }, { bookingId: rooms[1], cents: 9000, index: 1 }, { bookingId: rooms[2], cents: 6000, index: 2 }]);
+  await t.pool.query(`UPDATE bookings SET status='cancelled' WHERE id=$1`, [rooms[1]]);
+  assert.deepEqual(await shares(27000), [{ bookingId: rooms[0], cents: 18000, index: 0 }, { bookingId: rooms[2], cents: 9000, index: 2 }], "40000:20000 of the rooms still booked");
+  await t.pool.query(`UPDATE bookings SET status='cancelled' WHERE id=$1`, [rooms[0]]);
+  assert.deepEqual(await shares(27000), [{ bookingId: rooms[2], cents: 27000, index: 2 }]);
+  await t.pool.query(`UPDATE bookings SET status='cancelled' WHERE id=$1`, [rooms[2]]);
+  assert.equal(await shares(27000), null, "every room cancelled: recorded on the booking itself");
+});
+
+test("R13 NITs: dispute `prevented` is won (a refund still caught); release only from `authorized`; the booking-session index", async () => {
+  assert.ok(progress.DISPUTE_WON.includes("prevented"));
+  const prevented = { id: "pi_p", status: "succeeded", amount_received: 20000, currency: "eur", latest_charge: { amount_refunded: 0, refunded: false, disputed: true, dispute: { id: "dp", status: "prevented" } } };
+  assert.equal(progress.disputeOutcome(prevented.latest_charge), "won");
+  assert.equal(progress.intentMoneyProblem(prevented), null, "recordable");
+  assert.equal(progress.intentMoneyProblem({ ...prevented, latest_charge: { ...prevented.latest_charge, amount_refunded: 20000, refunded: true } })?.reason, "refunded", "prevented by refunding: still a refund");
+  const t = await setup();
+  for (const status of ["capturing", "unknown", "succeeded"]) {
+    const b = await heldBooking(t, `pi_r13_rel_${status}`);
+    await t.pool.query(`UPDATE payment_transactions SET status=$2 WHERE provider_reference=$1`, [`pi_r13_rel_${status}`, status]);
+    let cancelled = 0;
+    const intents = { ...captureIntents(t.state, { capture: () => ({}) }), cancel: async () => { cancelled++; return {}; } };
+    await assert.rejects(cardCharge.releaseAuthorization(t.tx, intents, { ownerId: o, bookingId: b.id }), status === "capturing" ? /CAPTURE_PENDING/ : status === "unknown" ? /PAYMENT_UNKNOWN/ : /NO_AUTHORIZATION/);
+    assert.equal(cancelled, 0, `${status}: never released at Stripe`);
+    assert.equal(await authStatus(t, `pi_r13_rel_${status}`), status);
+  }
+  const b = await heldBooking(t, "pi_r13_rel_ok");
+  assert.equal((await cardCharge.releaseAuthorization(t.tx, captureIntents(t.state, { capture: () => ({}) }), { ownerId: o, bookingId: b.id })).action, "release");
+  assert.deepEqual([await authStatus(t, "pi_r13_rel_ok"), (await t.bookingRow(b.id)).stripe_authorization_ref], ["released", null]);
+  const idx = await t.row(`SELECT indexdef FROM pg_indexes WHERE indexname='idx_bookings_session'`, []);
+  assert.match(String(idx?.indexdef), /\(owner_id, booking_session_id\) WHERE \(booking_session_id IS NOT NULL\)/);
 });

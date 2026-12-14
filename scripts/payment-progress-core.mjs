@@ -14,6 +14,9 @@
 //    and records it, abandons it when provably never made, or marks it `unknown` after 23 hours (notice to staff and an
 //    `unknown` collection attempt). An `unknown` charge is not «in progress» but blocks every automatic step of its
 //    booking until resolved (UNKNOWN_CHARGE_NOTICE below).
+//  - an open card authorization of the stay (a hold `authorized`, or `capturing`: a capture whose answer is not in yet),
+//    authorizationSql / openAuthorization below: no automatic charge, no payment link, no guest checkout until staff
+//    capture or release it (the hourly run re-reads `capturing` and `authorized` rows by PaymentIntent id).
 
 export const CHECKOUT_GRACE_MS = 2 * 3600_000;
 export const ASYNC_CHECKOUT_MS = 15 * 86_400_000;
@@ -26,12 +29,86 @@ export const STRIPE_LOOKUP_MAX_PAGES = 5;
 const checkoutSql = (owner, booking, now) => `pl.owner_id=${owner} AND pl.booking_id=${booking} AND pl.status='checkout_pending' AND pl.checkout_expires_at IS NOT NULL AND pl.checkout_expires_at>${now}::bigint-${CHECKOUT_GRACE_MS}`;
 const cardSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND (pt.status='processing' OR (pt.status='pending' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%')))`;
 
-/** SQL boolean expression; `owner`, `booking` and `now` are SQL expressions (placeholders or columns). */
-export function paymentInProgressSql({ owner, booking, now, checkout = true, card = true }) {
+/**
+ * An open card authorization of the stay (sameStaySql): a hold on the guest's card (manual-capture PaymentIntent) not yet
+ * captured or released — its row `authorized`, or `capturing` (a capture sent to Stripe whose answer is not in yet:
+ * lib/pms-card-charge captureAuthorization, re-read by the hourly run), or a reservation of the stay still carrying
+ * `stripe_authorization_ref`. The held money is on its way to the hotel: collecting the balance another way as well
+ * (automatic charge, payment link, guest checkout) would charge the guest twice once the hold is captured.
+ */
+const authorizationSql = (owner, booking) => `(EXISTS (SELECT 1 FROM payment_transactions pa WHERE pa.owner_id=${owner} AND pa.booking_id IN ${sameStaySql(owner, booking)} AND pa.provider='stripe' AND pa.status IN ('authorized','capturing')) OR EXISTS (SELECT 1 FROM bookings ba WHERE ba.owner_id=${owner} AND ba.id IN ${sameStaySql(owner, booking)} AND ba.stripe_authorization_ref IS NOT NULL))`;
+
+/**
+ * SQL boolean expression; `owner`, `booking` and `now` are SQL expressions (placeholders or columns). `authorization`:
+ * an open card authorization of the stay counts too (authorizationSql); a caller that asks staff instead (PMS charge) or
+ * tells staff itself (the run's beginAutoCharge) leaves it out.
+ */
+export function paymentInProgressSql({ owner, booking, now, checkout = true, card = true, authorization = true }) {
   const parts = [];
   if (checkout) parts.push(`EXISTS (SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql(owner, booking, now)})`);
   if (card) parts.push(`EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${cardSql(owner, booking)})`);
+  if (authorization) parts.push(authorizationSql(owner, booking));
   return parts.length ? `(${parts.join(" OR ")})` : "false";
+}
+
+/**
+ * The stay's open card authorization (authorizationSql), newest first: { bookingId, reference, amountCents, status:
+ * `authorized` | `capturing` }, or null.
+ */
+export async function openAuthorization(client, owner, bookingId) {
+  const r = await client.query(
+    `SELECT pa.booking_id,pa.provider_reference,pa.amount_cents,pa.status,0 AS src,pa.id FROM payment_transactions pa WHERE pa.owner_id=$1 AND pa.booking_id IN ${sameStaySql("$1", "$2")} AND pa.provider='stripe' AND pa.status IN ('authorized','capturing')
+     UNION ALL SELECT ba.id,ba.stripe_authorization_ref,COALESCE(ba.stripe_authorized_cents,0),'authorized',1,ba.id FROM bookings ba WHERE ba.owner_id=$1 AND ba.id IN ${sameStaySql("$1", "$2")} AND ba.stripe_authorization_ref IS NOT NULL
+     ORDER BY src,id DESC LIMIT 1`,
+    [owner, bookingId],
+  );
+  const x = r.rows[0];
+  return x ? { bookingId: Number(x.booking_id), reference: String(x.provider_reference ?? ""), amountCents: Number(x.amount_cents), status: String(x.status) } : null;
+}
+
+/** A capture (`capturing`) younger than this is not re-read by the run: Stripe's answer may still be on its way. */
+export const CAPTURE_REREAD_AFTER_MS = 5 * 60_000;
+/** The held amount named in notices (holdIntent `what`). */
+export const AUTHORIZATION_WHAT = { el: "η είσπραξη της εγγύησης (δέσμευση κάρτας)", en: "the captured card hold" };
+/** Staff told: the capture of a card hold was sent but not confirmed (lib/pms-card-charge CAPTURE_PENDING). */
+export const CAPTURE_PENDING_NOTICE = {
+  el: "Η είσπραξη της εγγύησης δεν επιβεβαιώθηκε — ελέγχεται αυτόματα",
+  en: "The capture of the card hold was not confirmed — it is checked automatically",
+};
+
+/**
+ * What Stripe's PaymentIntent (re-read with `latest_charge` expanded) says about an authorization row (`authorized` or
+ * `capturing`): `record` (captured, clean), `hold` (captured but refunded / disputed / another currency: a money hold),
+ * `authorized` (still held on the card: nothing was captured), `released` (canceled: hold released or expired), `wait`
+ * (Stripe did not answer, the charge is missing, or another status).
+ */
+export function authorizationVerdict(intent, ref) {
+  if (!intent || intent.id !== ref) return "wait";
+  if (intent.status === "succeeded") {
+    if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return "wait";
+    return intentMoneyProblem(intent) ? "hold" : "record";
+  }
+  if (intent.status === "requires_capture") return "authorized";
+  if (intent.status === "canceled") return "released";
+  return "wait";
+}
+
+/** The reservation no longer offers the hold for capture / release (it was captured, held for staff, or released). */
+export async function clearAuthorizationRef(client, owner, ref) {
+  await client.query(`UPDATE bookings SET stripe_authorization_ref=NULL,stripe_authorized_cents=NULL,stripe_authorized_at=NULL WHERE owner_id=$1 AND stripe_authorization_ref=$2`, [owner, ref]);
+}
+
+/** Nothing was captured (Stripe still holds the amount): a `capturing` row is `authorized` again, with the held amount. */
+export async function restoreAuthorization(client, owner, ref) {
+  const r = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=COALESCE((SELECT b.stripe_authorized_cents FROM bookings b WHERE b.owner_id=$1 AND b.stripe_authorization_ref=$2 LIMIT 1),amount_cents) WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status='capturing' RETURNING id`, [owner, ref]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** The hold was canceled at Stripe (released, or expired): its row `released`, no longer offered. */
+export async function releaseAuthorizationRow(client, owner, ref, from = ["authorized", "capturing"]) {
+  const r = await client.query(`UPDATE payment_transactions SET status='released' WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status=ANY($3::text[]) RETURNING id`, [owner, ref, from]);
+  await clearAuthorizationRef(client, owner, ref);
+  return (r.rowCount ?? 0) > 0;
 }
 
 /**
@@ -140,9 +217,19 @@ export async function disputeHold(client, owner, bookingId) {
   return x ? { id: Number(x.id), bookingId: Number(x.booking_id), amountCents: Number(x.amount_cents), reference: String(x.provider_reference ?? ""), createdAt: Number(x.created_at) } : null;
 }
 
-/** No way for the guest to pay (link, checkout, request): an unresolved money hold or an active dispute hold. */
+/**
+ * Why the guest has no way to pay (link, checkout, request): `review` (an unresolved money hold or an active dispute
+ * hold), `authorization` (an open card authorization of the stay: reception completes the payment by capturing or
+ * releasing it — openAuthorization), or null.
+ */
+export async function paymentReview(client, owner, bookingId) {
+  if ((await unknownCardCharges(client, owner, bookingId)).length > 0 || (await disputeHold(client, owner, bookingId))) return "review";
+  return (await openAuthorization(client, owner, bookingId)) ? "authorization" : null;
+}
+
+/** No way for the guest to pay (link, checkout, request): paymentReview. */
 export async function moneyHeld(client, owner, bookingId) {
-  return (await unknownCardCharges(client, owner, bookingId)).length > 0 || Boolean(await disputeHold(client, owner, bookingId));
+  return Boolean(await paymentReview(client, owner, bookingId));
 }
 
 /** A row reference that is a Stripe PaymentIntent (looked up by retrieve, not by operation metadata). */
@@ -150,8 +237,12 @@ export const isIntentReference = (ref) => /^pi_[A-Za-z0-9_]{1,200}$/.test(String
 /** A row reference that is one of our card operations (looked up by list, on metadata.pms_operation). */
 export const isOperationReference = (ref) => /^(pmsop|autoop)_/.test(String(ref ?? ""));
 
-/** Dispute statuses that leave the money with the hotel (won, or an inquiry closed without a chargeback). */
-export const DISPUTE_WON = ["won", "warning_closed"];
+/**
+ * Dispute statuses that leave the money with the hotel (won, an inquiry closed without a chargeback, or `prevented`: the
+ * dispute was stopped before it became a chargeback — the payment stands; a refund made to prevent it still shows on the
+ * charge and is caught by intentMoneyProblem's refund check).
+ */
+export const DISPUTE_WON = ["won", "warning_closed", "prevented"];
 /** Dispute statuses still open (the money is with the card holder's bank until Stripe decides). */
 export const DISPUTE_OPEN = ["warning_needs_response", "needs_response", "under_review", "warning_under_review"];
 
@@ -238,7 +329,7 @@ async function holdTail(client, owner, x) {
     `CHECK in Stripe: ${what.en} ${euro(x.amountCents)} · ${x.bookingReference} (${x.intent?.id ?? ""}) ${why.en} — not recorded automatically · ${UNKNOWN_CHARGE_NOTICE.en}`.slice(0, 300), link, x.now]);
 }
 
-const HOLDABLE = ["authorized", "pending", "processing", "unknown"];
+const HOLDABLE = ["authorized", "capturing", "pending", "processing", "unknown"];
 /**
  * A succeeded PaymentIntent that must not be recorded (intentMoneyProblem) and has no open operation row of ours (a
  * capture, a balance-link payment, a booking deposit, a replayed charge): it becomes a money hold — its row (by the
@@ -305,9 +396,17 @@ export async function unknownChargeNotice(client, owner, bookingId, reference, o
 export async function unknownChargeHold(client, owner, bookingId, now = Date.now()) {
   const [op] = await unknownCardCharges(client, owner, bookingId);
   const dispute = op ? null : await disputeHold(client, owner, bookingId);
-  if (!op && !dispute) return null;
+  const authorization = op || dispute ? null : await openAuthorization(client, owner, bookingId);
+  if (!op && !dispute && !authorization) return null;
   const b = (await client.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, bookingId])).rows[0];
   const reference = String(b?.reference ?? "");
+  if (authorization) {
+    const link = `/pms/reservations/${bookingId}#authorization-link-${authorization.reference}`;
+    if (!(await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) {
+      await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${AUTHORIZATION_OPEN_NOTICE.el} · ${euro(authorization.amountCents)} · ${reference} · δεν στάλθηκε σύνδεσμος πληρωμής`.slice(0, 300), `${AUTHORIZATION_OPEN_NOTICE.en} · ${euro(authorization.amountCents)} · ${reference} · no payment link sent`.slice(0, 300), link, now]);
+    }
+    return { id: 0, reference: authorization.reference, amountCents: authorization.amountCents, createdAt: now, authorization: true };
+  }
   if (op) {
     await unknownChargeNotice(client, owner, bookingId, reference, op, now);
     return op;
@@ -318,6 +417,12 @@ export async function unknownChargeHold(client, owner, bookingId, now = Date.now
   }
   return { id: 0, reference: dispute.reference, amountCents: dispute.amountCents, createdAt: dispute.createdAt, dispute: true };
 }
+
+/** An open card authorization of the stay: no automatic charge, no payment link until staff capture or release it. */
+export const AUTHORIZATION_OPEN_NOTICE = {
+  el: "Ανοιχτή εγγύηση κάρτας (δέσμευση) — εισπράξτε ή αποδεσμεύστε την (PMS → κράτηση) πριν από άλλη είσπραξη",
+  en: "Open card hold (authorization) — capture or release it (PMS → booking) before collecting another way",
+};
 
 /** A disputed payment of the booking: automatic collection and payment links stop until staff press «Άρση». */
 export const DISPUTE_HOLD_NOTICE = {

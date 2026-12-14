@@ -35,3 +35,5 @@ export declare function markOperationUnknown(client: Q, owner: string, row: Reco
 export declare function settlePmsOperation(client: Q, owner: string, bookingId: number, opId: number, intent: Intent, now?: number): Promise<Outcome>;
 export declare function collectBooking(tx: Tx, stripe: AutoStripe, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome>;
 export declare function resolveCardOperation(tx: Tx, stripe: AutoStripe, owner: string, row: Record<string, unknown>, now?: number): Promise<Outcome>;
+export declare function openAuthorizationRows(client: Q, owner: string): Promise<Record<string, unknown>[]>;
+export declare function resolveAuthorization(tx: Tx, stripe: AutoStripe, owner: string, row: Record<string, unknown>, now?: number): Promise<{ kind: "pending" | "authorized" | "released" | "unknown" | "settled" } | { kind: "succeeded"; booking: Booking }>;

@@ -12,4 +12,20 @@ export const PAYMENT_REVIEW_TEXT: Record<BookingLanguage, string> = {
   it: "Il tuo pagamento è in verifica presso la reception — ti contatteremo.",
   es: "La recepción está revisando tu pago — nos pondremos en contacto contigo.",
 };
-export const paymentReviewText = (lang: BookingLanguage) => PAYMENT_REVIEW_TEXT[lang] ?? PAYMENT_REVIEW_TEXT.en;
+/**
+ * What the guest sees instead of a way to pay while a guarantee is held on their card (an open card authorization of
+ * the stay: scripts/payment-progress-core openAuthorization) — reception completes the payment from it.
+ */
+export const AUTHORIZATION_REVIEW_TEXT: Record<BookingLanguage, string> = {
+  el: "Υπάρχει εγγύηση στην κάρτα σας — η ρεσεψιόν θα ολοκληρώσει την πληρωμή.",
+  en: "A guarantee is held on your card — reception will complete the payment.",
+  fr: "Une garantie est bloquée sur votre carte — la réception finalisera le paiement.",
+  de: "Auf Ihrer Karte ist eine Garantie reserviert — die Rezeption schließt die Zahlung ab.",
+  it: "Sulla tua carta è presente una garanzia — la reception completerà il pagamento.",
+  es: "Hay una garantía retenida en tu tarjeta — la recepción completará el pago.",
+};
+/** `reason`: payment-progress-core paymentReview (`authorization` → the guarantee text; anything else → the neutral one). */
+export const paymentReviewText = (lang: BookingLanguage, reason?: string | boolean | null) => {
+  const texts = reason === "authorization" ? AUTHORIZATION_REVIEW_TEXT : PAYMENT_REVIEW_TEXT;
+  return texts[lang] ?? texts.en;
+};

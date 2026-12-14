@@ -4323,3 +4323,8 @@ ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS room_prices_json TEXT;
 -- one room knows it holds only its share of the booking's per-booking / per-night charges. One nullable column (no
 -- default) on the existing bookings; NULL for every other booking (and those created before). Nothing else changes.
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booking_session_id BIGINT;
+
+-- The reservations of one online checkout (bookings.booking_session_id) are looked up on every money path of a stay
+-- (scripts/payment-progress-core sameStaySql: holds, authorizations, per-room splits). One partial index on the existing
+-- bookings, only for rows that have a session; nothing else changes.
+CREATE INDEX IF NOT EXISTS idx_bookings_session ON bookings(owner_id, booking_session_id) WHERE booking_session_id IS NOT NULL;

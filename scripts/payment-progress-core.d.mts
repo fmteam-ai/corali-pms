@@ -1,5 +1,5 @@
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }> };
-type Parts = { checkout?: boolean; card?: boolean };
+type Parts = { checkout?: boolean; card?: boolean; authorization?: boolean };
 export declare const CHECKOUT_GRACE_MS: number;
 export declare const ASYNC_CHECKOUT_MS: number;
 export declare const STRIPE_LOOKUP_SKEW_S: number;
@@ -25,9 +25,20 @@ export declare function intentMoneyProblem(intent: { currency?: string | null; a
 export declare function moneyProblemText(problem: MoneyProblem | null, intent: { currency?: string | null } | null | undefined): { el: string; en: string };
 export declare function holdProblemOperation(client: Q, owner: string, row: { id: number; booking_id: number; amount_cents: number; provider_reference: string; reference: string }, intent: FoundIntent, now?: number): Promise<{ kind: "settled" | "refunded" }>;
 export declare function unknownChargeNotice(client: Q, owner: string, bookingId: number, reference: string, op: UnknownOp, now?: number): Promise<boolean>;
-export declare function unknownChargeHold(client: Q, owner: string, bookingId: number, now?: number): Promise<(UnknownOp & { dispute?: boolean }) | null>;
+export declare function unknownChargeHold(client: Q, owner: string, bookingId: number, now?: number): Promise<(UnknownOp & { dispute?: boolean; authorization?: boolean }) | null>;
 export declare function disputeHold(client: Q, owner: string, bookingId: number): Promise<{ id: number; bookingId: number; amountCents: number; reference: string; createdAt: number } | null>;
 export declare function moneyHeld(client: Q, owner: string, bookingId: number): Promise<boolean>;
+export declare function paymentReview(client: Q, owner: string, bookingId: number): Promise<"review" | "authorization" | null>;
+export type OpenAuthorization = { bookingId: number; reference: string; amountCents: number; status: "authorized" | "capturing" };
+export declare function openAuthorization(client: Q, owner: string, bookingId: number): Promise<OpenAuthorization | null>;
+export declare const CAPTURE_REREAD_AFTER_MS: number;
+export declare const AUTHORIZATION_WHAT: { el: string; en: string };
+export declare const CAPTURE_PENDING_NOTICE: { el: string; en: string };
+export declare const AUTHORIZATION_OPEN_NOTICE: { el: string; en: string };
+export declare function authorizationVerdict(intent: FoundIntent | null | undefined, ref: string): "record" | "hold" | "authorized" | "released" | "wait";
+export declare function clearAuthorizationRef(client: Q, owner: string, ref: string): Promise<void>;
+export declare function restoreAuthorization(client: Q, owner: string, ref: string): Promise<boolean>;
+export declare function releaseAuthorizationRow(client: Q, owner: string, ref: string, from?: string[]): Promise<boolean>;
 export declare const DISPUTE_HOLD_NOTICE: { el: string; en: string };
 export declare function isIntentReference(ref: unknown): boolean;
 export declare function isOperationReference(ref: unknown): boolean;

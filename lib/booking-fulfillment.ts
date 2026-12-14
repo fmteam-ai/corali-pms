@@ -157,13 +157,23 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
  * fulfilment splits a paid deposit (allocateOnlineRooms on the checkout session, rooms in booking order), each with the
  * folio reference online fulfilment gives that room (`<payment>#<n>`). null when the booking is not one of several rooms
  * of a checkout session (recorded on the booking itself, as before). A session row that no longer matches its
- * reservations (room count changed) is split in proportion to the reservations' totals.
+ * reservations (room count changed) is split in proportion to the reservations' totals. Cancelled reservations of the
+ * session get nothing (the rest is split in proportion to the totals of the rooms still booked; each keeps its own `#n`);
+ * when every one is cancelled, null (recorded on the booking itself).
  */
 export async function sessionDepositShares(client: Queryable, ownerId: string, bookingId: number, amountCents: number): Promise<{ bookingId: number; cents: number; index: number }[] | null> {
   const me = (await client.query(`SELECT booking_session_id FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
   if (!me?.booking_session_id) return null;
-  const rooms = (await client.query(`SELECT id,total_cents FROM bookings WHERE owner_id=$1 AND booking_session_id=$2 ORDER BY id`, [ownerId, me.booking_session_id])).rows.map((r) => ({ id: Number(r.id), total: Number(r.total_cents) }));
-  if (rooms.length < 2) return null;
+  const all = (await client.query(`SELECT id,total_cents,status FROM bookings WHERE owner_id=$1 AND booking_session_id=$2 ORDER BY id`, [ownerId, me.booking_session_id])).rows.map((r, index) => ({ id: Number(r.id), total: Number(r.total_cents), cancelled: r.status === "cancelled", index }));
+  if (all.length < 2) return null;
+  // a cancelled room gets nothing (it owes nothing): the money goes to the rooms still booked, in proportion to their
+  // totals; every room cancelled → recorded on the booking itself (the first, where the deposit row sits)
+  const rooms = all.filter((r) => !r.cancelled);
+  if (!rooms.length) return null;
+  if (rooms.length < all.length) {
+    const split = splitProportional(amountCents, rooms.map((r) => r.total));
+    return rooms.map((r, i) => ({ bookingId: r.id, cents: split[i], index: r.index }));
+  }
   const source = (await client.query(`SELECT * FROM booking_sessions WHERE owner_id=$1 AND id=$2`, [ownerId, me.booking_session_id])).rows[0] as BookingSessionRow | undefined;
   let paid: number[] | null = null;
   try {

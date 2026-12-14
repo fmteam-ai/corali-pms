@@ -13,7 +13,7 @@ import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { paymentInProgressSql, releaseStaleCheckouts, withDisputeStatus } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -201,6 +201,12 @@ try {
       if (r.kind === "failed") await requestPayment(r.booking, r.amount, r.reason);
     } catch (error) { console.error(`Could not resolve the card charge ${row.provider_reference}`, error); }
   }
+  // Card holds: a capture whose answer never arrived (`capturing`) and holds that may have expired or been captured
+  // outside the PMS (`authorized`) are re-read by PaymentIntent id — recorded, held for staff, offered again or released.
+  // While open they block the automatic charge, payment links and guest checkout of their stay.
+  for (const row of key ? await openAuthorizationRows(pool, owner) : []) {
+    try { await resolveAuthorization(tx, stripe, owner, row); } catch (error) { console.error(`Could not check the card hold ${row.provider_reference}`, error); }
+  }
   // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
   await releaseStaleCheckouts(pool, owner, null, Date.now());
   const candidates = (await pool.query(
@@ -208,8 +214,9 @@ try {
     `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days FROM bookings
       WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NULL AND check_in>=$2 AND COALESCE(balance_charge_days,0)>=0
         AND check_in<=($2::date+COALESCE(balance_charge_days,$3)::int)::text
-        -- not while a payment is on its way (Stripe page, card payment processing, PMS charge with an unknown result)
-        AND NOT ${paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$4" })}`,
+        -- not while a payment is on its way (Stripe page, card payment processing, PMS charge with an unknown result);
+        -- an open card hold is checked per booking (beginAutoCharge: skipped, staff told once)
+        AND NOT ${paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$4", authorization: false })}`,
     [owner, today, policy.days, Date.now()],
   )).rows.filter((b) => collectionDue(b, b.balance_charge_days === null || b.balance_charge_days === undefined ? policy : { active: true, days: Number(b.balance_charge_days) }, today));
   let charged = 0, failed = 0, noCard = 0, processing = 0, pending = 0;

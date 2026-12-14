@@ -253,3 +253,21 @@ test("R12 LOW-2 / MED-1: Stripe reconciliation — `reviewed` is resolved, amoun
     assert.equal(r.totals.recorded, 4);
   } finally { await db.close(); }
 });
+
+test("R13 NIT: an `authorized` row of a captured PaymentIntent is reported at the net kept; a `capturing` one is «Σε έλεγχο»", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES ($1,1,'stripe','pi_auth13','payment','authorized',20000,$2),($1,1,'stripe','pi_cap13','payment','capturing',20000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, refunded: number) => ({ id, status: "succeeded", amount_received: 20000, created: sec - 3600, latest_charge: { amount_refunded: refunded, refunded: refunded >= 20000 } });
+    const page = { data: [pi("pi_auth13", 5000), pi("pi_cap13", 0)], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    const auth = r.issues.find((i) => i.providerRef === "pi_auth13")!;
+    assert.deepEqual([auth.kind, auth.level, auth.amountCents], ["stripe_not_recorded", "fail", 15000], "the net kept (20000 − 5000 refunded)");
+    const cap = r.issues.find((i) => i.providerRef === "pi_cap13")!;
+    assert.deepEqual([cap.kind, cap.level], ["under_review", "warn"]);
+    assert.equal(r.totals.underReview, 1);
+  } finally { await db.close(); }
+});

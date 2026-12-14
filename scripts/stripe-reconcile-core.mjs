@@ -66,9 +66,16 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
       if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: σημειώθηκε «Δεν έγινε χρέωση» στο PMS, αλλά το Stripe κρατά ${eur(net)} (${pi.id}) — ελέγξτε (π.χ. αμφισβήτηση).` });
       continue;
     }
-    // a hold the PMS never saw captured: Stripe took the money, the PMS still shows it held on the card
+    // a capture sent from the PMS whose answer is not in yet (`capturing`): re-read by the hourly run — «Σε έλεγχο»
+    if (row && row.status === "capturing") {
+      underReview++;
+      issues.push({ kind: "under_review", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `Σε έλεγχο: η είσπραξη της εγγύησης ${pi.id} (${eur(net)}${row.reference ? ` · ${row.reference}` : ""}) στάλθηκε από το PMS και επιβεβαιώνεται αυτόματα — δεν μετράει ακόμη ως καταχωρημένη.` });
+      continue;
+    }
+    // a hold the PMS never saw captured: Stripe took the money, the PMS still shows it held on the card (the amount the
+    // hotel kept: net of any refund, as for every other payment)
     if (row && row.status === "authorized") {
-      issues.push({ kind: "stripe_not_recorded", level: "fail", reference: row.reference ?? "—", amountCents: amount, providerRef: pi.id, detail: `Το Stripe εισέπραξε τη δέσμευση ${pi.id} (${eur(amount)}${row.reference ? ` · ${row.reference}` : ""}) αλλά το PMS τη δείχνει ακόμη δεσμευμένη — η είσπραξη δεν καταγράφηκε.` });
+      issues.push({ kind: "stripe_not_recorded", level: "fail", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `Το Stripe εισέπραξε τη δέσμευση ${pi.id} (${eur(net)}${net !== amount ? ` · ${eur(amount)} μείον επιστροφή ${eur(amount - net)}` : ""}${row.reference ? ` · ${row.reference}` : ""}) αλλά το PMS τη δείχνει ακόμη δεσμευμένη — η είσπραξη δεν καταγράφηκε.` });
       continue;
     }
     // only a payment the PMS counts as paid is «recorded»
