@@ -194,7 +194,9 @@ test("R17 NIT-2: a reconciliation run with only information items says «χωρ�
     const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
     assert.deepEqual(RECON_UNCHECKED_TEXT, { el: "χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν", en: "no differences; some payments not checked" });
     await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json) VALUES($1,'stripe',$2,'ok',$3)`, [o, now - 3_600_000, JSON.stringify([{ kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" }])]);
-    const info = async () => (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!.info.filter((s: string) => s.startsWith("Συμφωνία με Stripe ") && !s.includes("pi_info"));
+    // R24 NIT: a Stripe run counts only while Stripe is usable here
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, "r17-doc-key"), now]);
+    const info = async () => (await checkReliability({ pool, owner: o, now, documentKey: "r17-doc-key" })).areas.find((a) => a.key === "payments")!.info.filter((s: string) => s.startsWith("Συμφωνία με Stripe ") && !s.includes("pi_info"));
     assert.equal((await info()).length, 1);
     assert.match((await info())[0], /: χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν$/);
     await db.query(`UPDATE reconciliation_runs SET issues_json='[]'`);
@@ -299,4 +301,32 @@ test("R23 L2: a Stripe reconciliation's error / stale age is shown only while St
     k = await keys();
     assert.ok(k.includes("recon:stripe:stale") && k.includes("recon:stripe:error"), JSON.stringify(k));
   } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});
+
+test("R24 NIT: when Stripe is not usable, an old Stripe run's «no differences» is not shown as current — it says Stripe is not checked here", async () => {
+  const db = new PGlite();
+  const saved = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z"), documentKey = "r24-doc-key";
+    const info = async () => (await checkReliability({ pool, owner: o, now, documentKey })).areas.find((a) => a.key === "payments")!.info.filter((i) => /Stripe/.test(i));
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'stripe',$2,'ok','[]','')`, [o, now - 3_600_000]);
+    let lines = await info();
+    assert.ok(lines.some((l) => /δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ/.test(l)), JSON.stringify(lines));
+    assert.ok(!lines.some((l) => /χωρίς διαφορές/.test(l)), JSON.stringify(lines));
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
+    lines = await info();
+    assert.ok(lines.some((l) => /χωρίς διαφορές/.test(l)) && !lines.some((l) => /δεν ελέγχεται/.test(l)), JSON.stringify(lines));
+  } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});
+
+test("R24 NIT: the availability diagnostics probe uses the engine's validity rule (valid_from < check-out)", () => {
+  const src = readFileSync("app/api/pms/diagnostics/route.ts", "utf8");
+  const probe = src.slice(src.indexOf('name:"availability_5"'), src.indexOf('name:"availability_5"') + 600);
+  assert.match(probe, /valid_from<\$3/);
+  assert.doesNotMatch(probe, /valid_from<=\$3/);
+  assert.match(probe, /calculation_mode,valid_from,valid_to FROM/);
+  assert.match(readFileSync("lib/public-rate.ts", "utf8"), /valid_from\s*<\s*\$/);
 });

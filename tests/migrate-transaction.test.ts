@@ -170,6 +170,8 @@ test("R23 L1: init:charge-brand-names renames only the climate fee, never an air
   const fee = await add("Τέλος ανθεκτικότητας στην κλιματική κρίση");
   const feeEn = await add("Climate crisis resilience fee");
   const byCat = await add("Tax", "climate_resilience");
+  const caps = await add("ΤΕΛΟΣ ΑΝΘΕΚΤΙΚΟΤΗΤΑΣ ΣΤΗΝ ΚΛΙΜΑΤΙΚΗ ΚΡΙΣΗ");
+  const capsAc = await add("ΚΛΙΜΑΤΙΣΤΙΚΟ");
   await migrate(x.client, { schema: V206, ownerId: o, version: "v206" });
   const how = (await x.q(`SELECT how FROM schema_data_migrations WHERE key=$1`, [`init:charge-brand-names:${o}`]))[0]?.how;
   assert.equal(how, "applied", "no rooms → the rename ran");
@@ -177,7 +179,8 @@ test("R23 L1: init:charge-brand-names renames only the climate fee, never an air
   assert.deepEqual(await row(ac), { name_el: "Κλιματισμός", name_en: "Air conditioning" });
   assert.deepEqual(await row(acUnit), { name_el: "Κλιματιστικό δωματίου", name_en: "Κλιματιστικό δωματίου" }, "only the empty translations filled");
   assert.deepEqual(await row(ctrl), { name_el: "Climate control", name_en: "Climate control" });
-  for (const id of [fee, feeEn, byCat]) {
+  assert.deepEqual(await row(capsAc), { name_el: "ΚΛΙΜΑΤΙΣΤΙΚΟ", name_en: "ΚΛΙΜΑΤΙΣΤΙΚΟ" }, "R24: capitals of air-conditioning still not renamed");
+  for (const id of [fee, feeEn, byCat, caps]) {
     assert.deepEqual(await row(id), { name_el: "Τέλος ανθεκτικότητας στην κλιματική κρίση", name_en: "Climate Crisis Resilience Fee" });
   }
 });

@@ -261,7 +261,8 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
     // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
-    if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: ${issues.some((i) => i.level === "info") ? RECON_UNCHECKED_TEXT.el : "χωρίς διαφορές"}`);
+    if (!actionable) info("payments", `${label}: δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ (τελευταίος έλεγχος ${hhmm(run.ran_at)})`);
+    else if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: ${issues.some((i) => i.level === "info") ? RECON_UNCHECKED_TEXT.el : "χωρίς διαφορές"}`);
     if (actionable && now - Number(run.ran_at) > 36 * HOUR) add("payments", { key: `recon:${run.kind}:stale`, level: "warn", text: `${label}: τελευταίος έλεγχος ${hhmm(run.ran_at)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
   }
 
