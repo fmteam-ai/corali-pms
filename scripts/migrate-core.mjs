@@ -113,6 +113,8 @@ async function migrateLocked(client, o, now, inject) {
     // R23 L1: positive stems of the climate fee only (as lib/climate-fee.ts) — a bare «κλιματ» / "climate" also matched
     // «Κλιματισμός», «Κλιματιστικό» and "Climate control". Edited in place: a database where this key ran never re-runs it.
     // Greek capitals are listed too: ILIKE does not fold Greek case under a C collation.
+    // (No second pass for databases where this key already ran: an install with data records it as a baseline and never
+    // runs it, so no existing record is rewritten — RT-02 / the v206→v207 compatibility check depend on that.)
     await once(client, key("init:charge-brand-names"), `UPDATE mandatory_charges SET
         name_en='Climate Crisis Resilience Fee', name_el='Τέλος ανθεκτικότητας στην κλιματική κρίση'
       WHERE owner_id=$1 AND (category IN ('climate_resilience','climate_tax')

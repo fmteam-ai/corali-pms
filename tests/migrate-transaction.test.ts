@@ -157,6 +157,15 @@ test("RT-02 review: lock and statement time limits inside the transaction; a run
   assert.deepEqual((await q(`SELECT result FROM migration_runs ORDER BY id`)).map((r) => r.result), ["PASS", "ABORTED", "PASS"]);
 });
 
+test("R24 review: the climate rename lists the Greek capitals (PGlite folds Greek case, a C-collation server does not — so the rows alone cannot prove it)", () => {
+  const src = readFileSync("scripts/migrate-core.mjs", "utf8");
+  const i = src.indexOf('key("init:charge-brand-names")');
+  const sql = src.slice(i, src.indexOf("[o.ownerId]", i));
+  for (const pat of ["'%ΚΛΙΜΑΤΙΚ%'", "'%ΑΝΘΕΚΤΙΚΟΤΗΤ%'", "'%Ανθεκτικότητ%'", "'%κλιματικ%'", "'%Κλιματικ%'"]) assert.ok(sql.includes(pat), `lists ${pat}`);
+  assert.ok(!/'%(κλιματ|Κλιματ|ΚΛΙΜΑΤ)%'/.test(sql), "no bare «κλιματ» stem: it would catch Κλιματιστικό / ΚΛΙΜΑΤΙΣΤΙΚΟ");
+  assert.ok(ONE_TIME_INIT.includes("init:charge-brand-names"), "an install with data records it as a baseline and never rewrites its records");
+});
+
 test("R23 L1: init:charge-brand-names renames only the climate fee, never an air-conditioning charge", async () => {
   // An owner with charges but no rooms yet: hadOwner is false, so the one-time rename runs for it.
   const x = await database(V204);

@@ -258,7 +258,8 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     const actionable = run.kind !== "stripe" || stripeUsable;
     if (run.status === "error" && actionable) add("payments", { key: `recon:${run.kind}:error`, level: run.kind === "folio" ? "fail" : "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
     // (an `info` issue — e.g. not_checked: Stripe did not answer, checked again next time — is information, not a problem)
-    for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
+    // R24 review: while Stripe is not usable here an old Stripe run's items are not current problems either
+    if (actionable) for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
     // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
     if (!actionable) info("payments", `${label}: δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ (τελευταίος έλεγχος ${hhmm(run.ran_at)})`);

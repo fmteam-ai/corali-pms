@@ -92,6 +92,7 @@ test("v189 reliability center: heartbeat, devices never connected, backups, rele
     await db.query(`INSERT INTO alerts(id,owner_id,alert_key,title,created_at) VALUES(1,$1,'rel:x','Πρόβλημα Χ',$2)`, [o, now - 2 * H]);
     await db.query(`INSERT INTO alert_outbox(owner_id,alert_id,channel,recipient,status,attempts,last_error,created_at,updated_at) VALUES($1,1,'email','maria@hotel.gr','failed',6,'550 mailbox',$2,$2)`, [o, now - 2 * H]);
 
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, process.env.PMS_DOCUMENT_KEY!), now]); // R24 review: Stripe items count only while Stripe is usable
     const r = await checkReliability({ pool, owner: o, now, version: "v189" });
     const items = (k: string) => r.areas.find((a) => a.key === k)!.items;
     const text = (k: string) => items(k).map((i) => `${i.level}:${i.text}`).join("\n");
@@ -175,14 +176,15 @@ test("R16 MED-2: a reconciliation issue of level `info` (e.g. not_checked) is sh
       { kind: "x", level: "warn", reference: "CR-2", amountCents: 200, providerRef: "pi_warn", detail: "warn one" },
       { kind: "y", level: "fail", reference: "CR-3", amountCents: 300, providerRef: "pi_fail", detail: "fail one" },
     ])]);
-    const payments = (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!;
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, "r16-doc-key"), now]); // R24 review: Stripe items count only while Stripe is usable
+    const payments = (await checkReliability({ pool, owner: o, now, documentKey: "r16-doc-key" })).areas.find((a) => a.key === "payments")!;
     assert.ok(!payments.items.some((i) => i.text.includes("pi_info")), "not a fail / warn item");
     assert.ok(payments.info.some((s: string) => s.includes("pi_info")), "listed as information");
     assert.equal(payments.items.find((i) => i.text.includes("warn one"))?.level, "warn");
     assert.equal(payments.items.find((i) => i.text.includes("fail one"))?.level, "fail");
     // only info: the area is not red
     await db.query(`UPDATE reconciliation_runs SET issues_json=$1`, [JSON.stringify([{ kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" }])]);
-    assert.equal((await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!.status, "ok");
+    assert.equal((await checkReliability({ pool, owner: o, now, documentKey: "r16-doc-key" })).areas.find((a) => a.key === "payments")!.status, "ok");
   } finally { await db.close(); }
 });
 
@@ -319,6 +321,31 @@ test("R24 NIT: when Stripe is not usable, an old Stripe run's «no differences»
     await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
     lines = await info();
     assert.ok(lines.some((l) => /χωρίς διαφορές/.test(l)) && !lines.some((l) => /δεν ελέγχεται/.test(l)), JSON.stringify(lines));
+  } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});
+
+test("R24 review: while Stripe is not usable, an old Stripe run's problems and «not checked» items are not shown as current", async () => {
+  const db = new PGlite();
+  const saved = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z"), documentKey = "r24r-doc-key";
+    const issues = [
+      { kind: "amount_mismatch", level: "fail", reference: "CR-9", amountCents: 500, providerRef: "pi_fail", detail: "Πληρωμή pi_fail: διαφορά ποσού" },
+      { kind: "not_checked", level: "info", reference: "CR-8", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" },
+    ];
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'stripe',$2,'ok',$3,'')`, [o, now - 3_600_000, JSON.stringify(issues)]);
+    const area = async () => (await checkReliability({ pool, owner: o, now, documentKey })).areas.find((a) => a.key === "payments")!;
+    let p = await area();
+    assert.ok(!p.items.some((i: { key: string }) => i.key.startsWith("recon:stripe:")), JSON.stringify(p.items));
+    assert.ok(!p.info.some((l: string) => /pi_info|pi_fail/.test(l)), JSON.stringify(p.info));
+    assert.ok(p.info.some((l: string) => /δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ/.test(l)), JSON.stringify(p.info));
+    await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
+    p = await area();
+    assert.ok(p.items.some((i: { key: string; level: string }) => i.key.startsWith("recon:stripe:amount_mismatch:pi_fail") && i.level === "fail"), JSON.stringify(p.items));
+    assert.ok(p.info.some((l: string) => /pi_info: δεν ελέγχθηκε/.test(l)), JSON.stringify(p.info));
   } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
 });
 
