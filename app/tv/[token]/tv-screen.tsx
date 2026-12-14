@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { validPlaying, zap } from "./channel-nav";
 import type { IconType } from "react-icons";
 import { FaUmbrellaBeach, FaRobot, FaBan, FaBath, FaBed, FaTv, FaThLarge, FaBirthdayCake, FaCheck, FaGlassCheers, FaPhoneAlt, FaPumpSoap, FaTaxi, FaTools, FaHeart, FaLayerGroup, FaBroom, FaConciergeBell, FaEuroSign, FaExclamation, FaHome, FaMapMarkedAlt, FaRegCalendarCheck, FaRegClock, FaRegEnvelope, FaRegLightbulb, FaSuitcaseRolling, FaWhatsapp, FaWifi } from "react-icons/fa";
 import { WiCloud, WiCloudy, WiDayCloudy, WiDaySunny, WiFog, WiRain, WiShowers, WiSnow, WiThunderstorm } from "react-icons/wi";
@@ -123,7 +124,10 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const [dnd, setDnd] = useState<boolean | null>(null);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [transferError, setTransferError] = useState("");
-  const [playing, setPlaying] = useState<number | null>(null);
+  const [playingRaw, setPlaying] = useState<number | null>(null);
+  // the channel list is refreshed by polling: a channel removed while it played (or an emptied list) means nothing plays
+  // — derived here, so the player closes and the keys are never captured by a missing channel (review 14/12/2026)
+  const playing = data ? validPlaying(playingRaw, data.channels.length) : playingRaw;
   const [problemOpen, setProblemOpen] = useState(false);
   // v176: «Is everything all right?» (second day of the stay): ask → topics (if not) → thanks. «Later» hides it today.
   const [instay, setInstay] = useState<null | { step: "ask" | "topics" | "thanks"; good: boolean; topics: string[] }>(null);
@@ -264,9 +268,11 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
       }
       if (["Escape", "Backspace", "GoBack", "BrowserBack"].includes(e.key)) { if (back()) e.preventDefault(); return; }
       const channels = data?.channels ?? [];
+      // the channel may have been removed while it played (the list is refreshed): then nothing plays — keys work again
+      if (playing === null && playingRaw !== null) setPlaying(null); // forget a removed channel's index
       if (playing !== null) {
-        if (["ArrowUp", "ChannelUp", "PageUp"].includes(e.key)) setPlaying((playing + channels.length - 1) % channels.length);
-        else if (["ArrowDown", "ChannelDown", "PageDown"].includes(e.key)) setPlaying((playing + 1) % channels.length);
+        const next = zap(playing, channels.length, e.key);
+        if (next !== playing) setPlaying(next);
         e.preventDefault();
         return;
       }
