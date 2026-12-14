@@ -76,35 +76,29 @@ export async function folioView(client: Queryable, ownerId: string, booking: { i
   return { nights, entries, payers: folio.payers, summary: summarizeFolio(nights, entries), initialized: false };
 }
 
-type OnlineSource = { room_subtotal_cents: number; extras_cents: number; charge_breakdown: string; check_in: string; check_out: string };
+type OnlineSource = { check_in: string; check_out: string };
+type OnlineRoom = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: { name: string; category: string; amountCents: number }[] };
 
 /**
- * Itemised folio for a paid online booking (one booking per room): nightly room rates, extras, mandatory charges
- * (climate resilience fee as tax), the Stripe payment, and a discount/adjustment line so the ledger equals the charged total.
+ * Itemised folio for a paid online booking (one booking per room, money from allocateOnlineRooms): this room's own
+ * nightly room rates, extras, mandatory charges for its own guests (climate resilience fee as tax), the Stripe payment,
+ * and a discount/adjustment line so the ledger equals the room's charged total (promo codes, rounding, card fee share).
  */
-export async function postOnlineFolio(client: Queryable, ownerId: string, bookingId: number, source: OnlineSource, index: number, rooms: number, bookingTotal: number, paid: number, paymentReference: string) {
-  const share = (total: number) => {
-    const safe = Math.max(0, Math.trunc(Number(total) || 0));
-    return Math.floor(safe / rooms) + (index < safe % rooms ? 1 : 0);
-  };
+export async function postOnlineFolio(client: Queryable, ownerId: string, bookingId: number, source: OnlineSource, room: OnlineRoom, paymentReference: string) {
   const now = Date.now();
-  const room = share(source.room_subtotal_cents);
-  for (const night of evenNights(room, source.check_in, source.check_out)) {
+  const bookingTotal = room.totalCents, paid = room.paidCents;
+  const roomCents = Math.max(0, Math.trunc(Number(room.roomCents) || 0));
+  for (const night of evenNights(roomCents, source.check_in, source.check_out)) {
     await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','online',$5) ON CONFLICT DO NOTHING`, [ownerId, bookingId, night.stay_date, night.amount_cents, now]);
   }
-  let posted = room;
+  let posted = roomCents;
   const charge = async (category: string, description: string, amount: number) => {
     if (amount <= 0) return;
     posted += amount;
     await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest','online',$6)`, [ownerId, bookingId, category, description.slice(0, 300), amount, now]);
   };
-  await charge("extra", "Πρόσθετες υπηρεσίες / Extras", share(source.extras_cents));
-  let breakdown: { name?: unknown; category?: unknown; total_cents?: unknown }[] = [];
-  try { const parsed = JSON.parse(source.charge_breakdown || "[]"); if (Array.isArray(parsed)) breakdown = parsed; } catch { breakdown = []; }
-  for (const item of breakdown) {
-    const category = /climate/.test(String(item.category ?? "")) ? "tax" : "fee";
-    await charge(category, String(item.name ?? "Χρέωση / Charge"), share(Number(item.total_cents)));
-  }
+  await charge("extra", "Πρόσθετες υπηρεσίες / Extras", Math.trunc(Number(room.extrasCents) || 0));
+  for (const item of room.charges) await charge(item.category, item.name, Math.trunc(Number(item.amountCents) || 0));
   const difference = Math.trunc(bookingTotal) - posted;
   if (difference < 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'discount','other','Έκπτωση κράτησης / Booking discount',$3,'guest','online',$4)`, [ownerId, bookingId, difference, now]);
   if (difference > 0) await charge("other", "Διαφορά τιμολόγησης / Pricing adjustment", difference);

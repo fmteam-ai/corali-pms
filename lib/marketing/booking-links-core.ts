@@ -93,7 +93,8 @@ export function validateLinkSpec(s: LinkSpec, today: string): LinkProblem[] {
     if (nightsOf(s.checkIn, s.checkOut) > MAX_LINK_NIGHTS) p.push("TOO_LONG");
   }
   const intIn = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi;
-  if (!intIn(s.adults, 1, 10) || !intIn(s.children, 0, 6) || !intIn(s.rooms, 1, 5)) p.push("INVALID_PARTY");
+  // Never more rooms than adults: every room needs an adult (the booking engine's rule, lib/booking-party-core.ts).
+  if (!intIn(s.adults, 1, 10) || !intIn(s.children, 0, 6) || !intIn(s.rooms, 1, 5) || s.rooms > s.adults) p.push("INVALID_PARTY");
   if (!cleanId(s.cid)) p.push("INVALID_CID");
   if (!cleanUtm(s.utm?.source) || !cleanUtm(s.utm?.medium) || !cleanUtm(s.utm?.campaign) || cleanUtm(s.utm.source) !== String(s.utm.source).trim()) p.push("INVALID_UTM");
   if (s.roomType && !ROOM_TYPE_RE.test(s.roomType)) p.push("INVALID_ROOM_TYPE");

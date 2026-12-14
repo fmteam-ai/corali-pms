@@ -15,6 +15,7 @@ export type BookingSessionRow = {
   // S3 attribution (sanitised at checkout; copied as is, never used for amounts).
   utm_source?: string | null; utm_medium?: string | null; utm_campaign?: string | null; utm_content?: string | null; utm_term?: string | null;
   cid?: string | null; lead_id?: string | null; landing_at?: number | null; cancellation_days?: number | null; refund_percent?: number | null; room_subtotal_cents: number; extras_cents: number; charge_breakdown: string;
+  room_prices_json?: string | null; // each room's own price at checkout (nullable: older sessions)
 };
 
 export type ConfirmedPayment = {
@@ -43,6 +44,72 @@ export function splitGuests(adults: number, children: number, rooms: number): { 
 }
 
 /**
+ * Split `total` in proportion to `weights` (largest remainder; ties go to the earlier room), summing exactly to `total`.
+ * All weights 0 → an even split (splitCents). Never gives a room more than its weight when total ≤ the weights' sum.
+ */
+export function splitProportional(total: number, weights: number[]): number[] {
+  const t = Math.trunc(Number(total));
+  if (!Number.isSafeInteger(t) || t < 0 || weights.length < 1) throw new Error("INVALID_ALLOCATION");
+  const w = weights.map((x) => Math.max(0, Math.trunc(Number(x) || 0)));
+  const sum = w.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return splitCents(t, w.length);
+  // BigInt: total × weight can exceed 2^53.
+  const parts = w.map((x, index) => { const n = BigInt(t) * BigInt(x); return { index, cents: Number(n / BigInt(sum)), rest: Number(n % BigInt(sum)) }; });
+  let left = t - parts.reduce((a, p) => a + p.cents, 0);
+  for (const p of [...parts].sort((a, b) => b.rest - a.rest || a.index - b.index)) { if (left <= 0) break; p.cents += 1; left -= 1; }
+  return parts.map((p) => p.cents);
+}
+
+export type RoomCharge = { name: string; category: string; amountCents: number };
+/** One room's share of an online multi-room booking: its own price, charges and extras, and its part of the total / payment. */
+export type RoomAllocation = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: RoomCharge[] };
+type AllocationSource = Pick<BookingSessionRow, "total_cents" | "room_subtotal_cents" | "extras_cents" | "charge_breakdown" | "room_prices_json" | "check_in" | "check_out">;
+
+/**
+ * Money of a multi-room online booking per room (review: the total used to be split evenly while per-person charges
+ * depend on each room's guests). Each room is priced like a one-room quote for its own party, which is what a later
+ * guest date change of that room (quoteChange) compares against: its own room price (stored at checkout), the
+ * mandatory charges for its own guests (per person × its party, per room / per room-night once, per booking / per
+ * night as a one-room booking has them), and an even share of the extras. The session total (what the guest was
+ * quoted and pays) is then split in proportion to those per-room prices, so promo codes, discounts and rounding are
+ * spread proportionally and the sum never changes; the payment follows the same split. Sessions without stored room
+ * prices (created before) split the room price evenly.
+ */
+export function allocateOnlineRooms(source: AllocationSource, roomIds: number[], party: { adults: number; children: number }[], paidCents: number): RoomAllocation[] {
+  const n = roomIds.length;
+  if (n < 1 || party.length !== n) throw new Error("INVALID_ALLOCATION");
+  const cents = (v: unknown) => Math.max(0, Math.trunc(Number(v) || 0));
+  const nights = Math.max(1, Math.round((Date.parse(`${source.check_out}T00:00:00Z`) - Date.parse(`${source.check_in}T00:00:00Z`)) / 86_400_000) || 1);
+  let stored: { roomId?: unknown; cents?: unknown }[] = [];
+  try { const parsed = JSON.parse(source.room_prices_json || "[]"); if (Array.isArray(parsed)) stored = parsed; } catch { stored = []; }
+  const own = roomIds.map((id) => stored.find((r) => Number(r?.roomId) === id)?.cents);
+  const usable = own.every((c) => Number.isSafeInteger(Number(c)) && Number(c) >= 0) && own.some((c) => Number(c) > 0);
+  const rooms = usable ? own.map((c) => Number(c)) : splitCents(cents(source.room_subtotal_cents), n);
+  const extras = splitCents(cents(source.extras_cents), n);
+  let breakdown: { name?: unknown; category?: unknown; calculation_mode?: unknown; amount_cents?: unknown; total_cents?: unknown }[] = [];
+  try { const parsed = JSON.parse(source.charge_breakdown || "[]"); if (Array.isArray(parsed)) breakdown = parsed; } catch { breakdown = []; }
+  const perRoom = (item: (typeof breakdown)[number]) => {
+    const unit = Number(item.amount_cents), mode = String(item.calculation_mode ?? "");
+    const times = (people: number) => ({ per_person: people, per_room: 1, per_room_night: nights, per_night: nights, per_booking: 1 } as Record<string, number>)[mode];
+    if (!Number.isSafeInteger(unit) || unit < 0 || times(0) === undefined) return splitCents(cents(item.total_cents), n); // card fee, unknown mode: even share
+    return party.map((p) => unit * times(cents(p.adults) + cents(p.children)));
+  };
+  const charges = breakdown.map((item) => ({ item, amounts: perRoom(item) }));
+  const allocation = roomIds.map((_, index) => {
+    const list = charges.map(({ item, amounts }) => ({
+      name: String(item.name ?? "Χρέωση / Charge"),
+      // Climate fee = tax; a card processing fee is not a mandatory charge a date change re-prices (kept as "other").
+      category: String(item.category ?? "") === "card_fee" ? "other" : /climate/.test(String(item.category ?? "")) ? "tax" : "fee",
+      amountCents: amounts[index],
+    }));
+    return { roomCents: rooms[index], extrasCents: extras[index], charges: list, ownCents: rooms[index] + extras[index] + list.reduce((a, c) => a + c.amountCents, 0) };
+  });
+  const totals = splitProportional(cents(source.total_cents), allocation.map((a) => a.ownCents));
+  const paid = splitProportional(cents(paidCents), totals);
+  return allocation.map((a, index) => ({ totalCents: totals[index], paidCents: paid[index], roomCents: a.roomCents, extrasCents: a.extrasCents, charges: a.charges }));
+}
+
+/**
  * Turn a locked, verified booking session into confirmed reservations (one per room) with an itemised folio.
  * Payment-provider neutral: the caller verifies the provider's payment and holds the session row lock.
  */
@@ -50,9 +117,10 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   const roomIds = JSON.parse(source.room_allocations) as number[];
   // Directive §3: the shared lock + definition (scripts/room-hold-core.mjs), incl. confirmed late check-outs.
   await lockRooms(client, roomIds);
-  const charges = splitCents(Number(source.total_cents), roomIds.length);
-  const payments = splitCents(payment.amountCents, roomIds.length);
   const party = splitGuests(Number(source.guests), Number(source.children ?? 0), roomIds.length);
+  // Each room's total = its own one-room price for its own guests, scaled so the rooms sum to what the guest paid for.
+  const money = allocateOnlineRooms(source, roomIds, party, payment.amountCents);
+  const charges = money.map((m) => m.totalCents), payments = money.map((m) => m.paidCents);
   let firstBooking: number | undefined;
   for (const [index, roomId] of roomIds.entries()) {
     // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
@@ -66,7 +134,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     );
     const bookingId = Number(b.rows[0].id);
     firstBooking ??= bookingId;
-    await postOnlineFolio(client, ownerId, bookingId, source, index, roomIds.length, charges[index], payments[index], `${payment.reference}#${index + 1}`);
+    await postOnlineFolio(client, ownerId, bookingId, source, money[index], `${payment.reference}#${index + 1}`);
   }
   await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,status,amount_cents,currency,created_at) VALUES($1,$2,$3,$4,$5,$6,'EUR',$7) ON CONFLICT(provider,provider_reference) DO NOTHING`, [ownerId, firstBooking, payment.provider, payment.reference, payment.status ?? "succeeded", payment.status === "authorized" ? payment.authorizedCents ?? 0 : payment.amountCents, Date.now()]);
   await pushNotification(client, ownerId, { kind: "direct_booking", titleEl: `Νέα απευθείας κράτηση: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, titleEn: `New direct booking: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, link: `/pms/reservations/${firstBooking}` });
