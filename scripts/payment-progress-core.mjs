@@ -230,12 +230,13 @@ export async function paymentInProgress(client, owner, bookingId, now = Date.now
 }
 
 /**
- * Whether another balance link of the booking (id <> `exceptLinkId`; 0 = any link) has a Stripe page in progress — the
- * same definition as paymentInProgressSql's `checkout` (open, completed awaiting the bank, or stale and not yet confirmed
- * expired at Stripe). A second page beside it could be paid twice.
+ * Whether another balance link of the booking (id <> `exceptLinkId`; 0 = any link; an array: none of them) has a Stripe
+ * page in progress — the same definition as paymentInProgressSql's `checkout` (open, completed awaiting the bank, or stale
+ * and not yet confirmed expired at Stripe). A second page beside it could be paid twice.
  */
 export async function checkoutInProgress(client, owner, bookingId, now = Date.now(), exceptLinkId = 0) {
-  const r = await client.query(`SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")} AND pl.id<>$4 LIMIT 1`, [owner, bookingId, now, exceptLinkId]);
+  const except = Array.isArray(exceptLinkId) ? exceptLinkId.map(Number) : [Number(exceptLinkId)];
+  const r = await client.query(`SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")} AND pl.id<>ALL($4::bigint[]) LIMIT 1`, [owner, bookingId, now, except]);
   return (r.rowCount ?? r.rows.length) > 0;
 }
 

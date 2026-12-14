@@ -148,9 +148,9 @@ async function checkoutAndFulfil(t: Awaited<ReturnType<typeof setup>>, body: Rec
   return { availability, session: s, quotedTotal: Number(j.totalCents), bookings };
 }
 
-function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}, notices: { titleEl: string; titleEn: string }[] = [], ledger: Record<string, any> = { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, balancePayment: Record<string, any> = { revokeOpenBalanceLinks: async () => [], revokeLinksForNewAmount: async () => ({ expire: [], inProgress: false }) }) {
-  const db = { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) };
-  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/climate-fee": moduleFromSource("lib/climate-fee.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": ledger, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: unknown, n: { titleEl: string; titleEn: string }) => { notices.push(n); return 1; } }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
+function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}, notices: { titleEl: string; titleEn: string }[] = [], ledger: Record<string, any> = { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, balancePayment: Record<string, any> = { revokeOpenBalanceLinks: async () => [], revokeLinksForNewAmount: async () => ({ expire: [], inProgress: false, close: [] }) }, stripeExpire: Record<string, any> = { expireCheckoutSessions: async () => [], checkoutPageStates: async () => new Map() }, tx: { inTx: boolean } = { inTx: false }) {
+  const db = { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => { tx.inTx = true; try { return await fn(pool); } finally { tx.inTx = false; } } };
+  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/climate-fee": moduleFromSource("lib/climate-fee.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": ledger, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: unknown, n: { titleEl: string; titleEn: string }) => { notices.push(n); return 1; } }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": stripeExpire });
 }
 
 /** What quoteChange would charge for the same stay of this room (one-room quote for its own party) minus what its folio holds. */
@@ -1060,4 +1060,100 @@ test("R21B NIT: a balance due with an unknown charge AND an open card hold names
   assert.ok(c.titleEl.includes("Αμφισβήτηση πληρωμής — μην επιστρέψετε χρήματα για πληρωμή υπό αμφισβήτηση"), c.titleEl);
   assert.ok(c.titleEn.includes("Payment dispute — do not refund a payment under dispute"), c.titleEn);
   assert.ok(!/αυτόματη είσπραξη/.test(c.titleEl) && !/automatic collection/.test(c.titleEn), c.titleEl);
+});
+
+// ───────────── review 21C ─────────────
+
+test("R21C-2: a guest date change while a balance page for the OLD amount is in progress — open at Stripe: closed after commit, then revoked, a new link; complete / processing (or not read): kept, no new link, staff told why; expire refused: kept, staff told; re-checked under the lock", async () => {
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  type State = "open" | "expired" | "complete";
+  const run = async (state: State | "unread", o2: { expireOk?: boolean; changeMeanwhile?: boolean } = {}) => {
+    const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+    const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+    const now = Date.now();
+    await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,'h-old','active',$3,$4)`, [o, id, now + 86_400_000, now]);
+    await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at,checkout_session_id,checkout_expires_at,amount_cents) VALUES($1,$2,'h-page','checkout_pending',$3,$4,'cs_r21c_page',$5,31500)`, [o, id, now + 86_400_000, now, now + 20 * 60_000]);
+    const tx = { inTx: false }, read: string[][] = [], expired: string[][] = [];
+    const stripeExpire = {
+      // read BEFORE the transaction; Stripe never called inside it
+      checkoutPageStates: async (_o: string, ids: string[]) => {
+        assert.equal(tx.inTx, false, "Stripe read before the transaction");
+        read.push(ids);
+        // a new page made on the link meanwhile (between the Stripe read and the lock): the read no longer describes it
+        if (o2.changeMeanwhile) await t.pool.query(`UPDATE balance_payment_links SET checkout_session_id='cs_r21c_new' WHERE token_hash='h-page'`);
+        return new Map(state === "unread" || state === "complete" ? [] : [["cs_r21c_page", state]]);
+      },
+      expireCheckoutSessions: async (_o: string, ids: string[]) => { assert.equal(tx.inTx, false, "Stripe expire after commit"); expired.push(ids); return o2.expireOk === false ? [] : ids; },
+    };
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices, undefined, balancePayment, stripeExpire, tx);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+    assert.equal(q.ok, true, JSON.stringify(q));
+    const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+    const rows = (await t.pool.query(`SELECT id,token_hash,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [id])).rows;
+    const links = rows.map((x) => [x.token_hash === "h-old" || x.token_hash === "h-page" ? x.token_hash : "new", x.status]);
+    const fresh = rows.find((x) => x.token_hash !== "h-old" && x.token_hash !== "h-page");
+    // the new link cannot be paid while the old page is still in progress (payable(): checkoutInProgress of another link)
+    const newBlocked = fresh ? await progress.checkoutInProgress(t.pool, o, id, Date.now(), Number(fresh.id)) : null;
+    return { payUrl: r.payUrl as string | null, links, read, expired: expired.filter((x) => x.length), notices, newBlocked };
+  };
+  const NOTICE_EL = "πληρωμή σε εξέλιξη στη σελίδα πληρωμής — δεν δημιουργήθηκε νέος σύνδεσμος· ελέγξτε μετά την ολοκλήρωση";
+  const NOTICE_EN = "payment in progress on the payment page — no new link made; check once it completes";
+  const change = (n: { titleEl: string }[]) => n.find((x) => x.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))! as { titleEl: string; titleEn: string };
+
+  // open at Stripe (the guest has not completed it): expired at Stripe after commit, then revoked; a new link for the new amount
+  const open = await run("open");
+  assert.deepEqual(open.read, [["cs_r21c_page"]]);
+  assert.deepEqual(open.expired, [["cs_r21c_page"]]);
+  assert.deepEqual(open.links, [["h-old", "revoked"], ["h-page", "revoked"], ["new", "active"]]);
+  assert.match(String(open.payUrl), /^\/pay-balance\?token=/);
+  assert.equal(open.newBlocked, false, "the new link can be paid");
+  assert.ok(!change(open.notices).titleEl.includes(NOTICE_EL), change(open.notices).titleEl);
+
+  // already expired at Stripe: revoked in the transaction, nothing to close
+  const gone = await run("expired");
+  assert.deepEqual(gone.expired, []);
+  assert.deepEqual(gone.links, [["h-old", "revoked"], ["h-page", "revoked"], ["new", "active"]]);
+
+  // complete / processing (money in flight), or Stripe not read: kept, no new link; staff told why (el / en)
+  for (const state of ["complete", "unread"] as const) {
+    const kept = await run(state);
+    assert.deepEqual([kept.payUrl, kept.links, kept.expired], [null, [["h-old", "revoked"], ["h-page", "checkout_pending"]], []], state);
+    const n = change(kept.notices);
+    assert.ok(n.titleEl.includes(` · ${NOTICE_EL}`), n.titleEl);
+    assert.ok(n.titleEn.includes(` · ${NOTICE_EN}`), n.titleEn);
+  }
+
+  // open, but Stripe refuses the expire: the link stays checkout_pending (the stale-page path takes it), staff told;
+  // the new link cannot be paid until the old page is settled
+  const refused = await run("open", { expireOk: false });
+  assert.deepEqual(refused.expired, [["cs_r21c_page"]]);
+  assert.deepEqual(refused.links, [["h-old", "revoked"], ["h-page", "checkout_pending"], ["new", "active"]]);
+  assert.equal(refused.newBlocked, true, "payable() refuses the new link while the old page is in progress");
+  const after = refused.notices.find((x) => x.titleEl.includes("δεν έκλεισε στο Stripe"));
+  assert.ok(after, JSON.stringify(refused.notices));
+  assert.match(after!.titleEl, /σελίδα πληρωμής για το παλιό ποσό δεν έκλεισε στο Stripe/);
+  assert.match(after!.titleEn, /payment page for the old amount could not be closed at Stripe/);
+
+  // re-checked under the lock: the page changed between the Stripe read and the transaction → kept, never closed
+  const moved = await run("open", { changeMeanwhile: true });
+  assert.deepEqual([moved.payUrl, moved.expired, moved.links], [null, [], [["h-old", "revoked"], ["h-page", "checkout_pending"]]]);
+  assert.ok(change(moved.notices).titleEl.includes(NOTICE_EL));
+});
+
+test("R21C-2: stripe-expire — checkoutPageStates returns only open / expired pages (complete, unreadable or no key: left out, kept); expireCheckoutSessions returns the pages Stripe closed", async () => {
+  const calls: string[] = [];
+  const sessions = {
+    retrieve: async (id: string) => { calls.push(`get:${id}`); if (id === "cs_err") throw Error("down"); return { id, status: id.slice(3) }; },
+    expire: async (id: string) => { calls.push(`expire:${id}`); if (id !== "cs_open") throw Error("not open"); return { id, status: "expired" }; },
+  };
+  class FakeStripe { checkout = { sessions }; }
+  const load = (key: string | null) => moduleFromSource("lib/stripe-expire.ts", { stripe: { __esModule: true, default: FakeStripe }, "@/lib/provider-connections": { stripeCredentials: async () => (key ? { secretKey: key } : null) } });
+  const m = load("sk_test_x");
+  assert.deepEqual(plain([...(await m.checkoutPageStates(o, ["cs_open", "cs_expired", "cs_complete", "cs_err"])).entries()]), [["cs_open", "open"], ["cs_expired", "expired"]]);
+  assert.deepEqual(plain(await m.expireCheckoutSessions(o, ["cs_open", "cs_complete"])), ["cs_open"]);
+  assert.deepEqual(plain(await m.expireCheckoutSessions(o, [])), []);
+  const none = load(null);
+  assert.equal((await none.checkoutPageStates(o, ["cs_open"])).size, 0, "no Stripe key: nothing read → every page kept");
+  assert.deepEqual(plain(await none.expireCheckoutSessions(o, ["cs_open"])), []);
 });

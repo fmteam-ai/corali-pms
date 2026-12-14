@@ -5,7 +5,7 @@ export type Reliability = { at: number; status: "ok" | "warn" | "fail"; areas: R
 export declare const AREAS: { key: string; el: string; en: string }[];
 export declare const RECON_UNCHECKED_TEXT: { el: string; en: string };
 export declare const MONEY_RECONCILE_HOUR: number;
-export declare function moneyReconcileDue(now: number, lastFolioRunAt: number | string | null | undefined): boolean;
+export declare function moneyReconcileDue(now: number, lastOkAt: number | string | null | undefined, lastAttemptAt?: number | string | null | undefined): boolean;
 export declare function checkReliability(x: { pool: Pool; owner: string; now?: number; version?: string | null; documentKey?: string }): Promise<Reliability>;
 export declare function recoverReliability(x: { pool: Pool; owner: string; type: string; id?: number | null; now?: number }): Promise<number>;
 export declare function runReliabilityAlerts(x: { pool: Pool; owner: string; now?: number; emails?: string[] | null; documentKey?: string }): Promise<{ status: string; told: number; resolved: number; escalated: number; failing: number; alerts: number; incidents: { key: string; priority: string; count: number }[] }>;

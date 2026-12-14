@@ -455,7 +455,8 @@ test("R21B HIGH-1: the cron gates the money checks on moneyReconcileDue and the 
   const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
   const start = worker.indexOf("async function runReconciliations(){");
   const body = worker.slice(start, worker.indexOf("return out}", start));
-  assert.match(body, /process\.env\.RECONCILE_NOW==="1"\|\|moneyReconcileDue\(Date\.now\(\),\(await pool\.query\(`SELECT max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'`,\[owner\]\)\)\.rows\[0\]\?\.at\)/);
+  // (R21C: the last successful run and the last attempt — an ERROR run is retried hourly that day)
+  assert.match(body, /process\.env\.RECONCILE_NOW==="1"\|\|\(f=>moneyReconcileDue\(Date\.now\(\),f\.ok_at,f\.at\)\)\(\(await pool\.query\(`SELECT max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'`,\[owner\]\)\)\.rows\[0\]\?\?\{\}\)/);
   assert.doesNotMatch(body, /t\.minute===12/);
   assert.match(worker, /import \{moneyReconcileDue,runReliabilityAlerts\} from "\.\/reliability-core\.mjs";/);
 });
@@ -469,7 +470,7 @@ test("R21B HIGH-1: runReconciliations runs the money checks when due, skips them
     const deps = {
       athens: () => ({ hour: 10, minute: 33 }), moneyReconcileDue,
       otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
-      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ at: lastAt == null ? null : String(lastAt) }] }; } }, owner: o,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ ok_at: lastAt == null ? null : String(lastAt), at: lastAt == null ? null : String(lastAt) }] }; } }, owner: o,
       saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
       reconcile: async () => ({ issues: [], totals: {} }),
       credentials: async () => null, stripeKeyAllowed: () => true, testEnvironmentAt: async () => true, stripeReconcile: async () => ({ issues: [], totals: {} }),
@@ -499,7 +500,7 @@ test("R21B MED-3: a `reviewed` row («Δεν έγινε χρέωση») whose Pa
     const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
     const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
     assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_21b_kept:fail", "amount_differs:pi_21b_disputed:warn"]);
-    assert.match(r.issues[0].detail, /χρεώθηκε αλλά σημειώθηκε «Δεν έγινε χρέωση» — κίνδυνος διπλής χρέωσης, ελέγξτε/);
+    assert.match(r.issues[0].detail, /χρεώθηκε στο Stripe αλλά έκλεισε στο PMS χωρίς πληρωμή \(«Δεν έγινε χρέωση» \/ «Κλείσιμο ελέγχου»\) — κίνδυνος διπλής χρέωσης, ελέγξτε/);
     assert.match(r.issues[1].detail, /αμφισβήτηση/);
     // the run is a failure
     const saved: unknown[][] = [];
@@ -521,5 +522,75 @@ test("R21B MED-4: an unknown row created 60 days ago, resolved today with a foli
     assert.deepEqual([r.totals.providerCents, r.totals.folioOnlineCents], [12000, 12000]);
     // the cheap bound reads the window's folio lines (idx_folio_owner_created), not every old payment row
     assert.match(readFileSync("scripts/reconcile-core.mjs", "utf8"), /t\.created_at>=\$2::bigint-\$\{RECORDED_AT_LOOKBACK_MS\} OR t\.provider_reference IN \(SELECT split_part\(w\.receipt_reference,'#',1\) FROM folio_entries w WHERE w\.owner_id=\$1 AND w\.created_at>=\$2 AND w\.created_at<\$3 AND w\.entry_type='payment'/);
+  } finally { await db.close(); }
+});
+
+// ───────────── review 21C ─────────────
+
+test("R21C-1: a saved ERROR folio run does not count as done — retried at most once an hour that day; a successful run ends the day", () => {
+  // 2026-07-15: Athens = UTC+3. Error at 04:13 Athens (01:13Z).
+  const at = (iso: string) => Date.parse(iso), err = at("2026-07-15T01:13:00Z");
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:23:00Z"), null, err), false, "04:23: an attempt 10′ ago — not yet");
+  assert.equal(moneyReconcileDue(at("2026-07-15T02:12:59Z"), null, err), false, "05:12:59: still under an hour");
+  assert.equal(moneyReconcileDue(at("2026-07-15T02:13:00Z"), null, err), true, "05:13: retried an hour after the error");
+  assert.equal(moneyReconcileDue(at("2026-07-15T02:23:00Z"), at("2026-07-14T01:03:00Z"), String(err)), true, "last success yesterday, error today 70′ ago (string BIGINT)");
+  // a second error at 05:13 → next retry from 06:13
+  assert.equal(moneyReconcileDue(at("2026-07-15T03:03:00Z"), null, at("2026-07-15T02:13:00Z")), false);
+  assert.equal(moneyReconcileDue(at("2026-07-15T03:13:00Z"), null, at("2026-07-15T02:13:00Z")), true);
+  // a successful run (after an earlier error) → nothing more that day, however long after
+  const ok = at("2026-07-15T02:13:30Z");
+  assert.equal(moneyReconcileDue(at("2026-07-15T03:23:00Z"), ok, ok), false, "succeeded at 05:13 → done for the day");
+  assert.equal(moneyReconcileDue(at("2026-07-15T20:53:00Z"), ok, ok), false, "23:53 still done");
+  assert.equal(moneyReconcileDue(at("2026-07-16T01:03:00Z"), ok, ok), true, "next day");
+  // an error before 04:00 (RECONCILE_NOW at 03:50) never delays the 04:00 run; an error yesterday neither
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:03:00Z"), null, at("2026-07-15T00:50:00Z")), true);
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:03:00Z"), null, at("2026-07-14T23:00:00Z")), true);
+});
+
+test("R21C-1: the cron reads the last successful folio run and the last attempt from reconciliation_runs; an error at 04:13 → not at 04:23, again at 05:13", async () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = worker.indexOf("async function runReconciliations(){");
+  const end = worker.indexOf("return out}", start) + "return out}".length;
+  const body = worker.slice(start, end);
+  assert.match(body, /max\(ran_at\) FILTER \(WHERE status<>'error'\) AS ok_at,max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'/);
+  assert.match(body, /moneyReconcileDue\(Date\.now\(\),f\.ok_at,f\.at\)/);
+  const RealDate = Date;
+  const runAt = async (nowIso: string, row: { ok_at: string | null; at: string | null }) => {
+    const now = Date.parse(nowIso), kinds: string[] = [];
+    const deps = {
+      moneyReconcileDue,
+      otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [row] }; } }, owner: o,
+      saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
+      reconcile: async () => ({ issues: [], totals: {} }),
+      credentials: async () => null, stripeKeyAllowed: () => true, testEnvironmentAt: async () => true, stripeReconcile: async () => ({ issues: [], totals: {} }),
+      process: { env: {} },
+    };
+    (globalThis as { Date: DateConstructor }).Date = class extends RealDate { constructor(...a: []) { super(...(a.length ? a : [now] as unknown as [])); } static now() { return now; } } as DateConstructor;
+    try { await new Function(...Object.keys(deps), `${body}; return runReconciliations;`)(...Object.values(deps))(); } finally { (globalThis as { Date: DateConstructor }).Date = RealDate; }
+    return kinds;
+  };
+  const err = String(Date.parse("2026-07-15T01:13:00Z")); // ERROR run saved at 04:13 Athens
+  assert.deepEqual(await runAt("2026-07-15T01:23:00Z", { ok_at: null, at: err }), [], "04:23: not retried 10′ after the error");
+  assert.deepEqual(await runAt("2026-07-15T02:13:00Z", { ok_at: null, at: err }), ["folio"], "05:13: retried the same day");
+  const ok = String(Date.parse("2026-07-15T02:13:30Z"));
+  assert.deepEqual(await runAt("2026-07-15T03:23:00Z", { ok_at: ok, at: ok }), [], "a successful run → no more runs that day");
+  assert.deepEqual(await runAt("2026-07-15T20:53:00Z", { ok_at: ok, at: ok }), []);
+});
+
+test("R21C-3: a `reviewed` PaymentIntent row (pi_ — «Δεν έγινε χρέωση» on an unknown charge, or «Κλείσιμο ελέγχου» on a card hold) with money kept is the same FAIL; the wording names both PMS actions and the pi_ once", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pi_21c_kept','payment','reviewed',5000,$2),($1,1,'stripe','pmsop_21c','payment','reviewed',5000,$2),($1,99,'stripe','pi_21c_nobooking','payment','reviewed',5000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, meta: Record<string, string> = {}) => ({ id, status: "succeeded", amount_received: 5000, created: sec - 3600, metadata: meta, latest_charge: { amount_refunded: 0 } });
+    const page = { data: [pi("pi_21c_kept"), pi("pi_21c_op", { pms_operation: "pmsop_21c" }), pi("pi_21c_nobooking")], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_21c_kept:fail", "amount_differs:pi_21c_op:fail", "amount_differs:pi_21c_nobooking:fail"]);
+    for (const i of r.issues) assert.match(i.detail, /χρεώθηκε στο Stripe αλλά έκλεισε στο PMS χωρίς πληρωμή \(«Δεν έγινε χρέωση» \/ «Κλείσιμο ελέγχου»\) — κίνδυνος διπλής χρέωσης, ελέγξτε \(το Stripe κρατά €50\.00/, i.detail);
+    assert.equal(r.issues[0].detail, "CR-1: χρεώθηκε στο Stripe αλλά έκλεισε στο PMS χωρίς πληρωμή («Δεν έγινε χρέωση» / «Κλείσιμο ελέγχου») — κίνδυνος διπλής χρέωσης, ελέγξτε (το Stripe κρατά €50.00 · pi_21c_kept).");
+    assert.equal((r.issues[2].detail.match(/pi_21c_nobooking/g) ?? []).length, 1, `the pi_ named once without a booking reference: ${r.issues[2].detail}`);
   } finally { await db.close(); }
 });

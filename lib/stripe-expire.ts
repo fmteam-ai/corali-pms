@@ -1,11 +1,41 @@
 import Stripe from "stripe";
 import { stripeCredentials } from "@/lib/provider-connections";
+import type { CheckoutPageState } from "@/lib/balance-payment";
 
-/** After commit, best effort: Stripe checkout pages of revoked balance links can no longer be paid. Never throws. */
-export async function expireCheckoutSessions(ownerId: string, ids: string[]) {
-  if (!ids.length) return;
+async function stripeClient(ownerId: string) {
   const credentials = await stripeCredentials(ownerId).catch(() => null);
-  if (!credentials?.secretKey) return;
-  const stripe = new Stripe(credentials.secretKey);
-  for (const id of ids) await stripe.checkout.sessions.expire(id).catch(() => undefined);
+  return credentials?.secretKey ? new Stripe(credentials.secretKey) : null;
+}
+
+/**
+ * After commit, best effort: Stripe checkout pages of revoked balance links can no longer be paid. Never throws.
+ * Returns the pages Stripe closed (a page already complete, a Stripe error or no Stripe key: not returned).
+ */
+export async function expireCheckoutSessions(ownerId: string, ids: string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const stripe = await stripeClient(ownerId);
+  if (!stripe) return [];
+  const closed: string[] = [];
+  for (const id of ids) if (await stripe.checkout.sessions.expire(id).then(() => true, () => false)) closed.push(id);
+  return closed;
+}
+
+/**
+ * R21C: before a guest date change (outside any transaction), the state at Stripe of the booking's balance pages in
+ * progress: `open` (the guest has not completed it — it may be closed) or `expired` (can no longer be paid). A page
+ * complete (paid or a bank debit still processing), or one Stripe could not be asked about, is left out: it is kept.
+ * Never throws.
+ */
+export async function checkoutPageStates(ownerId: string, ids: string[]): Promise<Map<string, CheckoutPageState>> {
+  const states = new Map<string, CheckoutPageState>();
+  if (!ids.length) return states;
+  const stripe = await stripeClient(ownerId);
+  if (!stripe) return states;
+  for (const id of ids) {
+    const page = await stripe.checkout.sessions.retrieve(id).catch(() => null);
+    const status = page?.status;
+    if (status === "open") states.set(id, "open");
+    else if (status === "expired") states.set(id, "expired");
+  }
+  return states;
 }

@@ -12,17 +12,40 @@ export async function revokeOpenBalanceLinks(client: Q, ownerId: string, booking
   return r.rows.map((x) => x.checkout_session_id).filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
+/** A balance page's state at Stripe read before a guest date change (lib/stripe-expire checkoutPageStates): only these two may be closed. */
+export type CheckoutPageState = "open" | "expired";
+
 /**
  * A guest date change (lib/guest-self-service): the open links were for the old amount and are revoked — except a link
  * whose Stripe page is in progress (open, awaiting the bank, or stale: payment-progress-core checkoutInProgress), which is
  * kept: revoking it would let a new link be paid beside a page that may still be paid. `inProgress`: such a page is kept,
  * so no new link may be made. Returns the Stripe pages to close after commit.
+ * R21C: `pages` — the pages' state read at Stripe BEFORE the transaction (never inside it), re-checked here under the
+ * lock against the link (still checkout_pending, same page): a page Stripe showed `expired` is revoked now (it can no
+ * longer be paid); one Stripe showed `open` (the guest has not completed it) is no longer «in progress» for the new link,
+ * but stays checkout_pending until the caller has closed it at Stripe after commit (`close`), then is revoked
+ * (revokeClosedPages). A page complete / processing, or not read, is kept as before.
  */
-export async function revokeLinksForNewAmount(client: Q, ownerId: string, bookingId: number, now = Date.now()): Promise<{ expire: string[]; inProgress: boolean }> {
-  const inProgress = await checkoutInProgress(client, ownerId, bookingId, now);
-  if (!inProgress) return { expire: await revokeOpenBalanceLinks(client, ownerId, bookingId), inProgress };
+export async function revokeLinksForNewAmount(client: Q, ownerId: string, bookingId: number, now = Date.now(), pages: ReadonlyMap<string, CheckoutPageState> = new Map()): Promise<{ expire: string[]; inProgress: boolean; close: { linkId: number; sessionId: string }[] }> {
+  const pending = pages.size
+    ? (await client.query(`SELECT id,checkout_session_id FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_session_id IS NOT NULL ORDER BY id FOR UPDATE`, [ownerId, bookingId])).rows.map((r) => ({ linkId: Number(r.id), sessionId: String(r.checkout_session_id), state: pages.get(String(r.checkout_session_id)) }))
+    : [];
+  const gone = pending.filter((p) => p.state === "expired").map((p) => p.linkId);
+  if (gone.length) await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND status='checkout_pending'`, [ownerId, gone]);
+  const close = pending.filter((p) => p.state === "open").map(({ linkId, sessionId }) => ({ linkId, sessionId }));
+  const keep = close.map((p) => p.linkId);
+  const inProgress = await checkoutInProgress(client, ownerId, bookingId, now, keep.length ? keep : 0);
+  if (!inProgress) {
+    const r = await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status IN ('active','checkout_pending') AND id<>ALL($3::bigint[]) RETURNING checkout_session_id`, [ownerId, bookingId, keep]);
+    return { expire: r.rows.map((x) => x.checkout_session_id).filter((id): id is string => typeof id === "string" && id.length > 0), inProgress, close };
+  }
   await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`, [ownerId, bookingId]);
-  return { expire: [], inProgress };
+  return { expire: [], inProgress, close };
+}
+
+/** After commit: the pages Stripe closed (revokeLinksForNewAmount `close`) are revoked — only if the link still shows that page. */
+export async function revokeClosedPages(client: Q, ownerId: string, closed: { linkId: number; sessionId: string }[]) {
+  for (const p of closed) await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND id=$2 AND status='checkout_pending' AND checkout_session_id=$3`, [ownerId, p.linkId, p.sessionId]);
 }
 
 export type BalanceProblem = "cancelled" | "already_paid" | "stale_session" | "amount" | "unknown_link";

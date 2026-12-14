@@ -11,8 +11,8 @@ import { evenNights } from "@/lib/folio";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { guestChangePolicy, validNewStay } from "@/lib/guest-changes";
 import { pushNotification } from "@/lib/pms-notifications";
-import { revokeLinksForNewAmount, revokeOpenBalanceLinks } from "@/lib/balance-payment";
-import { expireCheckoutSessions } from "@/lib/stripe-expire";
+import { revokeClosedPages, revokeLinksForNewAmount, revokeOpenBalanceLinks } from "@/lib/balance-payment";
+import { checkoutPageStates, expireCheckoutSessions } from "@/lib/stripe-expire";
 import { publicAvailability } from "@/lib/public-rate";
 import { chargeMode, isClimateFee } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
@@ -20,6 +20,7 @@ import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
 import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
 import type { BookingLanguage } from "@/lib/booking-i18n";
+import type { CheckoutPageState } from "@/lib/balance-payment";
 
 type Q = Pick<PoolClient, "query">;
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
@@ -31,6 +32,8 @@ const openHoldNotice = (hold: { amountCents: number } | null, mode: "refund" | "
 const DISPUTE_BEFORE_REFUND = { el: "Αμφισβήτηση πληρωμής — μην επιστρέψετε χρήματα για πληρωμή υπό αμφισβήτηση", en: "Payment dispute — do not refund a payment under dispute" };
 /** Staff notice: a balance is due but no payment link was made (a card charge with an unknown result). */
 const UNKNOWN_NO_LINK = { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" };
+/** Staff notice: a balance is due but a balance page is in progress (complete / processing, or not read at Stripe): kept, no new link beside it. */
+const CHECKOUT_IN_PROGRESS_NO_LINK = { el: " · πληρωμή σε εξέλιξη στη σελίδα πληρωμής — δεν δημιουργήθηκε νέος σύνδεσμος· ελέγξτε μετά την ολοκλήρωση", en: " · payment in progress on the payment page — no new link made; check once it completes" };
 /**
  * Staff notice for money held on the stay (paymentReview), naming every hold there is — a card charge with an unknown
  * result, a dispute / closed-check hold (its own holdNotice wording; before a refund a dispute says not to refund a
@@ -369,7 +372,10 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
 
 /** Apply a quoted date change; the price must still match what the guest confirmed. Returns a payment link if a balance is due. */
 export async function applyChange(token: string, checkIn: string, checkOut: string, expectedTotalCents: number, lang: BookingLanguage) {
-  const { expire, ...result } = await withTransaction(async (c) => {
+  // R21C: the state at Stripe of a balance page in progress (for the OLD amount) is read BEFORE the transaction — never
+  // inside it — and re-checked under the lock (revokeLinksForNewAmount): an open page is closed after commit, then revoked
+  const pages = await balancePageStates(token);
+  const { expire, close, reference, bookingId, ...result } = await withTransaction(async (c) => {
     const b = await bookingForToken(c, token, true);
     if (!b) throw Error("INVALID_TOKEN");
     const quote = await quoteChange(c, b, checkIn, checkOut, lang);
@@ -400,23 +406,50 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // but no payment link is made until staff resolve it; the guest sees a neutral message, staff are told here
     // an open card hold of the stay too: the guest is told reception completes the payment from it (paymentReviewReason)
     // a refund due with money held (as cancelBooking): staff check Stripe / release the hold before refunding
+    // every open link was for the old amount — except one whose Stripe page is in progress: kept, and no new link beside
+    // it (R21C: a page Stripe showed open is closed after commit instead — `close` — and no longer blocks a new link)
+    const { expire, inProgress, close } = await revokeLinksForNewAmount(c, owner, Number(b.id), now, pages);
     const held = Number(after.balance_cents) > 0 || quote.refundDueCents > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
     const paymentReviewReason = Number(after.balance_cents) > 0 ? held : null;
     const paymentUnderReview = Boolean(paymentReviewReason);
-    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? await heldMoneyNotice(c, owner, Number(b.id), "balance") : quote.refundDueCents > 0 && held ? await heldMoneyNotice(c, owner, Number(b.id), "refund") : { el: "", en: "" };
+    const reviewed = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? await heldMoneyNotice(c, owner, Number(b.id), "balance") : quote.refundDueCents > 0 && held ? await heldMoneyNotice(c, owner, Number(b.id), "refund") : { el: "", en: "" };
+    // R21C: a balance due beside a page in progress: staff told why no new link was made
+    const busy = Number(after.balance_cents) > 0 && !paymentUnderReview && inProgress ? CHECKOUT_IN_PROGRESS_NO_LINK : { el: "", en: "" };
+    const review = { el: `${reviewed.el}${busy.el}`, en: `${reviewed.en}${busy.en}` };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
-    // every open link was for the old amount — except one whose Stripe page is in progress: kept, and no new link beside it
-    const { expire, inProgress } = await revokeLinksForNewAmount(c, owner, Number(b.id), now);
     if (Number(after.balance_cents) > 0 && !paymentUnderReview && !inProgress) {
       const payToken = newOpaqueToken();
       await c.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,$3,'active',$4,$5)`, [owner, b.id, hashToken(payToken), Date.parse(`${checkOut}T00:00:00Z`) + 3 * 86_400_000, now]);
       payUrl = `/pay-balance?token=${payToken}&lang=${lang}`;
     }
-    return { booking: after, quote, payUrl, paymentUnderReview, paymentReviewReason, expire };
+    return { booking: after, quote, payUrl, paymentUnderReview, paymentReviewReason, expire, close, reference: String(b.reference), bookingId: Number(b.id) };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
+  if (close.length) await closeOldPages(close, reference, bookingId);
   return result;
+}
+
+/** R21C: before applyChange's transaction — the Stripe state of the booking's balance pages in progress (none read: an empty map). */
+async function balancePageStates(token: string): Promise<Map<string, CheckoutPageState>> {
+  const b = await bookingForToken(db(), token);
+  if (!b) return new Map();
+  const ids = (await db().query(`SELECT checkout_session_id FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_session_id IS NOT NULL`, [env().PMS_OWNER_ID, b.id])).rows.map((r) => String(r.checkout_session_id));
+  return ids.length ? checkoutPageStates(env().PMS_OWNER_ID, ids) : new Map();
+}
+
+/**
+ * R21C: after applyChange commits — the open pages for the old amount are closed at Stripe, then their links revoked. One
+ * Stripe would not close (just completed, Stripe not answering): its link stays checkout_pending — the new link cannot be
+ * paid beside it (checkoutInProgress) and the stale-page path settles it — and staff are told.
+ */
+async function closeOldPages(close: { linkId: number; sessionId: string }[], reference: string, bookingId: number) {
+  const owner = env().PMS_OWNER_ID;
+  const closed = new Set((await expireCheckoutSessions(owner, close.map((p) => p.sessionId))) ?? []);
+  await revokeClosedPages(db(), owner, close.filter((p) => closed.has(p.sessionId)));
+  if (close.some((p) => !closed.has(p.sessionId))) {
+    await pushNotification(db(), owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${reference} · η σελίδα πληρωμής για το παλιό ποσό δεν έκλεισε στο Stripe — παραμένει σε εξέλιξη έως την ολοκλήρωση ή τη λήξη της· ο νέος σύνδεσμος πληρώνεται μετά· ελέγξτε μετά την ολοκλήρωση`.slice(0, 300), titleEn: `Guest changed dates: ${reference} · the payment page for the old amount could not be closed at Stripe — it stays in progress until it completes or expires; the new link can be paid after; check once it completes`.slice(0, 300), link: `/pms/reservations/${bookingId}` });
+  }
 }
 
 /** Cancel per the policy: free cancellation flags a refund of what was paid to reception; otherwise nothing is refunded. */

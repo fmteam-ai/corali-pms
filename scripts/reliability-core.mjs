@@ -27,16 +27,18 @@ const athensDayHour = (t) => { const x = Object.fromEntries(new Intl.DateTimeFor
 export const MONEY_RECONCILE_HOUR = 4;
 /**
  * R21B: is the daily money reconciliation due? Once per Athens day, at the first cron pass from 04:00 Athens on, unless
- * a folio reconciliation run was already saved that day from 04:00 on (`lastFolioRunAt`: newest reconciliation_runs
- * kind='folio' ran_at, or null). Read from the saved runs, so a missed minute or a restart still runs it later that day,
- * and it never runs twice the same day. Pure.
+ * a successful folio reconciliation run was already saved that day from 04:00 on (`lastOkAt`: newest reconciliation_runs
+ * kind='folio' ran_at whose status is not 'error', or null). Read from the saved runs, so a missed minute or a restart
+ * still runs it later that day, and it never runs twice the same day once it succeeded. R21C: a saved ERROR run is not
+ * «done» — it is retried that day, at most once an hour (`lastAttemptAt`: newest folio ran_at of any status; defaults
+ * to `lastOkAt`). Pure.
  */
-export function moneyReconcileDue(now, lastFolioRunAt) {
+export function moneyReconcileDue(now, lastOkAt, lastAttemptAt = lastOkAt) {
   const n = athensDayHour(now);
   if (n.hour < MONEY_RECONCILE_HOUR) return false;
-  if (lastFolioRunAt == null || lastFolioRunAt === "") return true;
-  const l = athensDayHour(lastFolioRunAt);
-  return !(l.day === n.day && l.hour >= MONEY_RECONCILE_HOUR);
+  const todayFrom4 = (t) => { if (t == null || t === "") return false; const l = athensDayHour(t); return l.day === n.day && l.hour >= MONEY_RECONCILE_HOUR; };
+  if (todayFrom4(lastOkAt)) return false;
+  return !(todayFrom4(lastAttemptAt) && Number(now) - Number(lastAttemptAt) < HOUR);
 }
 
 export const AREAS = [

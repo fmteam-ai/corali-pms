@@ -97,8 +97,11 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     if (row && row.status === "reviewed") {
       recordedCount++;
       const problem = intentMoneyProblem(pi), disputed = problem?.reason === "disputed" || Boolean(problem?.disputeLost);
-      if (net > 0 && !disputed) issues.push({ kind: "amount_differs", level: "fail", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: χρεώθηκε αλλά σημειώθηκε «Δεν έγινε χρέωση» — κίνδυνος διπλής χρέωσης, ελέγξτε (το Stripe κρατά ${eur(net)} · ${pi.id}).` });
-      else if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: σημειώθηκε «Δεν έγινε χρέωση» στο PMS, αλλά το Stripe κρατά ${eur(net)} (${pi.id})${disputed ? " με αμφισβήτηση" : ""} — ελέγξτε (π.χ. αμφισβήτηση).` });
+      // R21C: a `reviewed` row is closed without a payment by «Δεν έγινε χρέωση» (an unknown charge: pi_ or operation row)
+      // or by «Κλείσιμο ελέγχου» (a card hold, pi_ row) — the wording names both; the pi_ only once without a reference
+      const head = row.reference ?? pi.id, tail = row.reference ? ` · ${pi.id}` : "";
+      if (net > 0 && !disputed) issues.push({ kind: "amount_differs", level: "fail", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${head}: χρεώθηκε στο Stripe αλλά έκλεισε στο PMS χωρίς πληρωμή («Δεν έγινε χρέωση» / «Κλείσιμο ελέγχου») — κίνδυνος διπλής χρέωσης, ελέγξτε (το Stripe κρατά ${eur(net)}${tail}).` });
+      else if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${head}: έκλεισε στο PMS χωρίς πληρωμή («Δεν έγινε χρέωση» / «Κλείσιμο ελέγχου»), αλλά το Stripe κρατά ${eur(net)}${row.reference ? ` (${pi.id})` : ""}${disputed ? " με αμφισβήτηση" : ""} — ελέγξτε (π.χ. αμφισβήτηση).` });
       continue;
     }
     // a capture sent from the PMS whose answer is not in yet (`capturing`): re-read by the hourly run — «Σε έλεγχο»
