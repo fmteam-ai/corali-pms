@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { routeForRole, type ApplicationRole } from "@/lib/app-role";
 import { edgeState, markEdgeSeen, notifyEdgeOpen, recordSecurityEvent } from "@/lib/security-center";
 import { CORRELATION_HEADER } from "./scripts/telemetry-core.mjs";
-import { CLIENT_IP_HEADER, EDGE_HEADER, SMOKE_HEADER, edgeDecision, edgeExempt, edgeKeyMatches, pickClientIp, smokeBypass } from "./scripts/security-core.mjs";
+import { CLIENT_IP_HEADER, CLIENT_IP_SOURCE_HEADER, EDGE_HEADER, SMOKE_HEADER, edgeDecision, edgeExempt, edgeKeyMatches, explainClientIp, smokeBypass } from "./scripts/security-core.mjs";
 
 function configuredRole(): ApplicationRole {
   return process.env.APP_ROLE === "booking" ? "booking" : "pms";
@@ -20,7 +20,9 @@ export async function proxy(request: NextRequest) {
   // finding 5). Exempt paths read the key too when it is sent, so their address is decided the same way.
   const edge = locked || edgeKey ? await edgeState() : null;
   const keyOk = edge ? edgeKeyMatches(edgeKey, edge.hash) : false;
-  const ip = pickClientIp((name) => request.headers.get(name), { viaCloudflare: keyOk });
+  // Under Passenger (cPanel), Passenger's own client-address header decides when there is no origin key (review 2,
+  // finding 3 — see explainClientIp).
+  const { ip, source: ipSource } = explainClientIp((name) => request.headers.get(name), { viaCloudflare: keyOk });
 
   // v180: Cloudflare origin lock (PMS → Security center).
   // v184: the installer's checks of a staged release (one-time token, only in that process) are not locked out.
@@ -39,6 +41,7 @@ export async function proxy(request: NextRequest) {
   // origin key is not passed on.
   const headers = new Headers(request.headers);
   headers.set(CLIENT_IP_HEADER, ip);
+  headers.set(CLIENT_IP_SOURCE_HEADER, ipSource);
   // v201 telemetry: one correlation id per request (kept when a trusted caller already sent a well-formed one), passed
   // to the routes and returned to the client, so a log line, an incident and a support report can be matched.
   const incoming = request.headers.get(CORRELATION_HEADER) ?? "";

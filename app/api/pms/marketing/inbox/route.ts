@@ -78,7 +78,11 @@ async function handlePOST(request: Request) {
     else if (x.action === "assign") await tx((q) => assignLead(q, u.ownerId, x.leadId, { role: x.role, userId: x.userId }, actor));
     else if (x.action === "status") await tx((q) => setLeadStatus(q, u.ownerId, x.leadId, x.to, actor, x.note));
     else if (x.action === "activation") {
-      const stepUpVerified = x.step === 3 ? (await verifyStepUp(u.ownerId, u.id, "marketing.inbox.production", x.stepUp, { requireSecondFactor: false })) === null : false;
+      const why = x.step === 3 ? await verifyStepUp(u.ownerId, u.id, "marketing.inbox.production", x.stepUp, { requireSecondFactor: false }) : "STEP_UP_REQUIRED";
+      // Review 2, finding 4: a specific verification answer (wrong password / 2FA, code already used, locked) is passed
+      // on, so the page can say «wait for the next code» instead of a bare «verification needed».
+      if (x.step === 3 && why && why !== "STEP_UP_REQUIRED") return Response.json({ ok: false, error: why }, { status: why === "STEP_UP_LOCKED" ? 429 : 403 });
+      const stepUpVerified = why === null;
       await setActivation(inboxQuery, u.ownerId, { to: x.step, actor: { id: u.id, role: u.role, mayApprove: may("marketing.approve"), mayStop: may("marketing.killswitch") }, stepUpVerified, confirmationText: x.confirmationText }, await testEnvironment(u.ownerId));
     } else if (x.action === "review_analyze") extra = { review: await analyzeReview(inboxQuery, u.ownerId, { source: "manual", ref: x.ref, rating: x.rating, text: x.text, lang: x.lang }, actor, deps) };
     else if (x.action === "review_import") extra = { imported: await importFeedbackReviews(inboxQuery, u.ownerId, actor, deps) };

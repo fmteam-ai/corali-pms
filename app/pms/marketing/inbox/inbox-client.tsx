@@ -25,6 +25,9 @@ const ERR: Record<string, [string, string]> = {
   MANUAL_PLATFORM: ["Σε αυτή την πλατφόρμα η απάντηση στέλνεται από την εφαρμογή της.", "On this platform reply from its own app."],
   SEND_UNCERTAIN: ["Αβέβαιη αποστολή — ελέγξτε στην πλατφόρμα πριν ξαναστείλετε.", "Delivery uncertain — check on the platform before sending again."],
   OWNER_ONLY: ["Μόνο ο ιδιοκτήτης.", "Owner only."], STEP_UP_REQUIRED: ["Χρειάζεται επιβεβαίωση κωδικού (και 2FA).", "Password (and 2FA) verification needed."],
+  STEP_UP_FAILED: ["Λάθος κωδικός ή κωδικός 2FA.", "Wrong password or 2FA code."], SECOND_FACTOR_REQUIRED: ["Χρειάζεται και ο κωδικός 2FA.", "The 2FA code is needed too."],
+  TOTP_REPLAYED: ["Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό (έως 30 δευτερόλεπτα).", "That 2FA code was already used — wait for the next one (up to 30 seconds)."],
+  STEP_UP_LOCKED: ["Πολλές λάθος προσπάθειες — δοκιμάστε ξανά σε 15 λεπτά.", "Too many failed attempts — try again in 15 minutes."], SECOND_FACTOR_NOT_ENABLED: ["Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", "Turn on 2FA for your account first."],
   CONFIRMATION_TEXT_REQUIRED: ["Γράψτε ακριβώς τη φράση έγκρισης.", "Type the approval sentence exactly."], STEP2_TEST_ONLY: ["Το βήμα 2 ενεργοποιείται μόνο στο pms-test.", "Step 2 can only be enabled in pms-test."],
   PII_IN_DRAFT: ["Η απάντηση περιέχει προσωπικά στοιχεία.", "The reply contains personal data."], EVIDENCE_REQUIRED: ["Γράψτε πού/πότε δόθηκε η άδεια.", "Write where/when permission was given."],
   // Route contract audit: every code the inbox route can answer has a text.

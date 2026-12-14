@@ -39,6 +39,42 @@ PMS → **Ρυθμίσεις → Κέντρο ασφαλείας** (`/pms/securi
 που προσθέτει ο δικός μας server), αλλιώς `X-Real-IP`, αλλιώς «unknown». Άρα: για σωστές διευθύνσεις επισκεπτών, ο
 κανόνας του Cloudflare (βήμα 2 παραπάνω) πρέπει να υπάρχει, έστω κι αν το κλείδωμα (βήμα 4) μείνει κλειστό.
 
+### Χωρίς κλειδί: ποια διεύθυνση; (review 2, 14/12/2026)
+Στο cPanel το PMS τρέχει μέσω **Phusion Passenger** (Apache → Passenger → Node). Από τον κώδικα του Passenger 6
+(`src/agent/Core/Controller/SendRequest.cpp`): σε κάθε αίτημα προς την εφαρμογή Node προσθέτει, **μετά** από όλες τις
+κεφαλίδες του επισκέπτη, `X-Forwarded-For: <REMOTE_ADDR>` και `!~Passenger-Client-Address: <REMOTE_ADDR>`, όπου
+`REMOTE_ADDR` είναι η διεύθυνση της σύνδεσης όπως τη βλέπει ο Apache. Το Node ενώνει τα δύο `X-Forwarded-For`, οπότε η
+**τελευταία** τιμή είναι πάντα του Passenger. Μια κεφαλίδα `!~…` δεν μπορεί να τη στείλει ο επισκέπτης: ο Passenger
+απορρίπτει όποιο αίτημα την περιέχει έξω από το «ασφαλές» μπλοκ του Apache (`ServerKit/HttpHeaderParser.h`).
+
+Γι' αυτό, όταν η διεργασία ξεκίνησε από τον Passenger (`IN_PASSENGER=1`), το PMS διαβάζει πρώτα τη
+`!~Passenger-Client-Address` και μετά την τελευταία τιμή του `X-Forwarded-For` (`scripts/security-core.mjs`,
+`explainClientIp`). Εκτός Passenger (π.χ. `node app.js` με το χέρι) αυτή η κεφαλίδα αγνοείται. Βεβαιότητα: **υψηλή**
+για τη συμπεριφορά του Passenger 6, **μέτρια** για το ότι η έκδοση του cPanel (EasyApache `ea-passenger`) είναι ίδια —
+γι' αυτό ο έλεγχος παρακάτω.
+
+**Τι σημαίνει `REMOTE_ADDR` πίσω από το Cloudflare:** χωρίς `mod_remoteip` είναι η διεύθυνση του Cloudflare (όλοι οι
+επισκέπτες που περνούν από τον ίδιο κόμβο μοιράζονται το ίδιο όριο προσπαθειών — όχι κενό ασφαλείας, αλλά πιο αυστηρό
+όριο)· με `mod_remoteip` ρυθμισμένο για τις διευθύνσεις του Cloudflare είναι ο πραγματικός επισκέπτης. Σε κάθε
+περίπτωση, ψεύτικα `X-Forwarded-For` / `CF-Connecting-IP` / `X-Real-IP` **δεν** αλλάζουν τη διεύθυνση. Με τον κανόνα
+`x-corali-edge` στο Cloudflare (βήμα 2) χρησιμοποιείται το `CF-Connecting-IP` και το θέμα λύνεται εντελώς.
+
+**Έλεγχος (μόνο ανάγνωση, τίποτα δεν αποθηκεύεται)** — από τον υπολογιστή σας ή το τερματικό του cPanel:
+
+```
+curl -s -H 'X-Forwarded-For: 203.0.113.66' -H 'CF-Connecting-IP: 203.0.113.77' -H 'X-Real-IP: 203.0.113.88' https://pms-test.hotelcorali.gr/api/health/client-ip
+```
+
+Απάντηση π.χ. `{"ok":true,"ip":"…","source":"passenger","forwardedFor":"203.0.113.66, …"}`:
+- `ip` **δεν** πρέπει να είναι ποτέ `203.0.113.66/77/88`. Είναι η δική σας διεύθυνση (με `mod_remoteip`) ή διεύθυνση
+  του Cloudflare (χωρίς). Αν δείξει `203.0.113.x`, ειδοποιήστε την ομάδα — μέχρι τότε ενεργοποιήστε τον κανόνα
+  `x-corali-edge` (βήμα 2).
+- `source`: `passenger` = ο Passenger έστειλε τη δική του κεφαλίδα (αναμενόμενο)· `x-forwarded-for` = όχι (τότε
+  αποφασίζει η τελευταία τιμή του `X-Forwarded-For`, που στον Passenger είναι επίσης του server)· `cloudflare` = ο
+  κανόνας του κλειδιού λειτουργεί.
+- Για τον ίδιο έλεγχο **παρακάμπτοντας** το Cloudflare (όπως ένας επιτιθέμενος που ξέρει τη διεύθυνση του server),
+  προσθέστε `--resolve pms-test.hotelcorali.gr:443:<IP του server>`: το `ip` πρέπει να είναι η δική σας διεύθυνση.
+
 ## Ρυθμίσεις που έγιναν στο Cloudflare / cPanel (20/11/2026)
 - SSL/TLS **Full (strict)**, **Always Use HTTPS**, Minimum TLS **1.2**.
 - Managed ruleset ενεργό, **Bot Fight Mode κλειστό**: στο δωρεάν πακέτο δεν δέχεται εξαιρέσεις και θα έκοβε τις
