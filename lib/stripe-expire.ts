@@ -16,7 +16,8 @@ export async function expireCheckoutSessions(ownerId: string, ids: string[]): Pr
   const stripe = await stripeClient(ownerId);
   if (!stripe) return [];
   const closed: string[] = [];
-  for (const id of ids) if (await stripe.checkout.sessions.expire(id).then(() => true, () => false)) closed.push(id);
+  // R22A: an expire Stripe refuses on a page already expired (by Stripe, or by an earlier call) is closed all the same
+  for (const id of ids) if (await stripe.checkout.sessions.expire(id).then(() => true, () => stripe.checkout.sessions.retrieve(id).then((page) => page?.status === "expired", () => false))) closed.push(id);
   return closed;
 }
 

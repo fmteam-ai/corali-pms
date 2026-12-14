@@ -437,18 +437,21 @@ export async function staffReleaseStaleLink(tx, sessions, o) {
   for (const row of rows) asked.push({ row, verdict: await stalePageAtStripe(sessions, row.checkout_session_id ?? null, now) });
   // Stripe shows the money: a money hold (or released when that payment is already recorded) — never released unpaid
   // (the link changed meanwhile — the webhook, a new page or another press: LINK_CHANGED, staff refresh the page)
-  let paid = false;
+  let paid = false, released = 0, revoked = 0;
   const info = { changed: false };
   for (const x of asked.filter((a) => a.verdict.kind === "complete")) {
     const step = {};
-    if (!(await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now, step)))) { if (step.changed) info.changed = true; else paid = true; }
+    // 1: that payment is already recorded, the link released (pays what is left)
+    const settled = await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now, step));
+    if (settled) released += settled;
+    else if (step.changed) info.changed = true;
+    else paid = true;
   }
   if (paid) throw Error("BALANCE_PAGE_PAID");
   if (info.changed) throw Error("LINK_CHANGED");
   if (asked.some((a) => a.verdict.kind === "async")) throw Error("BALANCE_PAGE_PROCESSING");
   const unclear = asked.filter((a) => a.verdict.kind === "keep");
   if (unclear.length && !RELEASE_LINK_CONFIRMATIONS.includes(String(o.confirmText ?? "").trim().toLocaleUpperCase("el"))) throw Error(`CONFIRM_RELEASE_LINK:${unclear[0].verdict.reason ?? "error"}`);
-  let released = 0, revoked = 0;
   for (const x of asked.filter((a) => a.verdict.kind === "release")) released += await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now, info));
   for (const { row, verdict } of unclear) {
     revoked += await tx(async (client) => {

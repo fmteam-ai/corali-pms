@@ -43,9 +43,13 @@ export async function revokeLinksForNewAmount(client: Q, ownerId: string, bookin
   return { expire: [], inProgress, close };
 }
 
-/** After commit: the pages Stripe closed (revokeLinksForNewAmount `close`) are revoked — only if the link still shows that page. */
+/**
+ * After commit: the pages Stripe closed (revokeLinksForNewAmount `close`) are revoked — only if the link still shows that
+ * page. R22A: also when the `checkout.session.expired` webhook of that same page came first and set the link back to
+ * `active` (releaseBalanceCheckout keeps the page id): it was for the old amount and must not stay payable.
+ */
 export async function revokeClosedPages(client: Q, ownerId: string, closed: { linkId: number; sessionId: string }[]) {
-  for (const p of closed) await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND id=$2 AND status='checkout_pending' AND checkout_session_id=$3`, [ownerId, p.linkId, p.sessionId]);
+  for (const p of closed) await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND id=$2 AND status IN ('checkout_pending','active') AND checkout_session_id=$3`, [ownerId, p.linkId, p.sessionId]);
 }
 
 export type BalanceProblem = "cancelled" | "already_paid" | "stale_session" | "amount" | "unknown_link";

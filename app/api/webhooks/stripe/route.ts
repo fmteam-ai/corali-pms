@@ -20,7 +20,18 @@ export async function POST(request:Request){const c=env(),credentials=await stri
   if(releasing){try{return Response.json(await withTransaction(client=>releaseBalanceCheckout(client,c.PMS_OWNER_ID,session)))}catch(e){console.error("balance release failed",e);return Response.json({ok:false,error:"BALANCE_RELEASE_FAILED"},{status:409})}}
   // Not paid yet (bank debit on its way): the link stays «payment in progress» until Stripe's final event. A paid page in
   // another currency is not ours to record: recordBalanceCheckout refuses it and alerts reception.
-  if(session.payment_status!=="paid"){if(event.type==="checkout.session.completed")await withTransaction(client=>holdBalanceCheckout(client,c.PMS_OWNER_ID,session)).catch(e=>console.error("balance hold failed",e));return Response.json({ok:true,pending:true})}
+  // R22A: its PaymentIntent read first, as for a booking page (Stripe failing → 503 before any write, Stripe retries):
+  // requires_payment_method / canceled (the bank debit failed, no money comes) → the link is released, the guest may pay
+  // again; succeeded → Stripe's paid event records it; anything else (or unreadable for good) → kept in progress.
+  if(session.payment_status!=="paid"){
+   if(event.type!=="checkout.session.completed")return Response.json({ok:true,pending:true});
+   const pendingRead=typeof session.payment_intent==="string"&&session.payment_intent?await readIntent(stripe,session.payment_intent):null;
+   if(pendingRead&&"retry" in pendingRead)return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
+   const pendingStatus=pendingRead&&!pendingRead.intent.unverified?pendingRead.intent.status:null;
+   if(pendingStatus==="requires_payment_method"||pendingStatus==="canceled"){try{return Response.json(await withTransaction(client=>releaseBalanceCheckout(client,c.PMS_OWNER_ID,session)))}catch(e){console.error("balance release failed",e);return Response.json({ok:false,error:"BALANCE_RELEASE_FAILED"},{status:409})}}
+   if(pendingStatus!=="succeeded")await withTransaction(client=>holdBalanceCheckout(client,c.PMS_OWNER_ID,session)).catch(e=>console.error("balance hold failed",e));
+   return Response.json({ok:true,pending:true});
+  }
   let r;
   // the PaymentIntent with its charge (outside the transaction): one refunded / disputed by now is a money hold, not
   // recorded; never recorded unchecked — when Stripe cannot be asked, a non-2xx answer makes Stripe send the event again

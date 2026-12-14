@@ -631,7 +631,8 @@ test("R5: one rule for «payment in progress»: open page until expiry + grace, 
   assert.equal((await cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), { ...chargeInput(b.id), checkoutSessions: expiredAtStripe })).status, "succeeded");
   assert.equal((await t.row(`SELECT status FROM balance_payment_links WHERE id=$1`, [l])).status, "active");
   const hook = readFileSync("app/api/webhooks/stripe/route.ts", "utf8");
-  assert.match(hook, /if\(session\.payment_status!=="paid"\)\{if\(event\.type==="checkout\.session\.completed"\)await withTransaction\(client=>holdBalanceCheckout\(/);
+  // (R22A: the PaymentIntent is read first — a failed one releases the link, a succeeded one waits for the paid event)
+  assert.match(hook, /if\(session\.payment_status!=="paid"\)\{\s*if\(event\.type!=="checkout\.session\.completed"\)return Response\.json\(\{ok:true,pending:true\}\);[\s\S]*?if\(pendingStatus!=="succeeded"\)await withTransaction\(client=>holdBalanceCheckout\(/);
   for (const f of ["lib/pms-card-charge.ts", "scripts/balance-collection-db.mjs", "lib/balance-payment.ts"]) assert.match(readFileSync(f, "utf8"), /paymentInProgress\(/, f);
   assert.match(readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8"), /paymentsInProgress\(/);
   assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\)[^\n]*;\n\s*const candidates/);
@@ -4416,4 +4417,71 @@ test("R21A NIT-4: the notice of a bank debit still pending says it repeats at ea
   // the next notice only once the extended expiry has passed (not the next day)
   assert.equal(Number((await t.row(`SELECT checkout_expires_at FROM balance_payment_links WHERE id=$1`, [l])).checkout_expires_at), now + progress.ASYNC_CHECKOUT_MS);
   assert.equal((await progress.staleCheckouts(t.pool, o, b.id, now + 86_400_000)).length, 0);
+});
+
+// ---------------- Review 22A ----------------
+
+test("R22A LOW-1: the `expired` webhook releasing the old-amount page BEFORE revokeClosedPages runs → the link still ends revoked (never left active for the old amount); another page on the link is left alone", async () => {
+  const t = await setup();
+  const b = await t.booking();
+  const l = await t.link(b.id, { session: "cs_r22a_old" });
+  // Stripe closed the page (after the date change committed); its `checkout.session.expired` webhook arrives first
+  assert.equal((await t.tx((c) => webhook.releaseBalanceCheckout(c, o, session(b, l, { id: "cs_r22a_old" })))).released, 1);
+  assert.equal(await linkStatus(t, l), "active");
+  await t.tx((c) => balancePayment.revokeClosedPages(c, o, [{ linkId: l, sessionId: "cs_r22a_old" }]));
+  assert.equal(await linkStatus(t, l), "revoked");
+  // the usual order (still checkout_pending) as before
+  const l2 = await t.link(b.id, { session: "cs_r22a_pending" });
+  await t.tx((c) => balancePayment.revokeClosedPages(c, o, [{ linkId: l2, sessionId: "cs_r22a_pending" }]));
+  assert.equal(await linkStatus(t, l2), "revoked");
+  // a link showing another page (a new one made on it meanwhile): untouched
+  const l3 = await t.link(b.id, { status: "active", session: "cs_r22a_other" });
+  await t.tx((c) => balancePayment.revokeClosedPages(c, o, [{ linkId: l3, sessionId: "cs_r22a_closed" }]));
+  assert.equal(await linkStatus(t, l3), "active");
+});
+
+test("R22A NIT-2: staff release of a stale page Stripe shows paid whose payment is already recorded counts it as released", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r22a_rec" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r22a_rec','payment','succeeded',20000,$3)`, [o, b.id, now]);
+  assert.deepEqual(await progress.staffReleaseStaleLink(t.tx, staleSessions(t.state, { status: "complete", pi: "pi_r22a_rec" }), { ownerId: o, actor: "7", bookingId: b.id, now }), { released: 1, revoked: 0 });
+  assert.equal(await linkStatus(t, l), "active", "the link pays what is left");
+});
+
+test("R22A NIT-3: a completed-unpaid balance page — its PaymentIntent failed (requires_payment_method / canceled) → the link is released; still on its way → extended; succeeded → waits for the paid event; Stripe failing → 503, nothing written", async () => {
+  const t = await setup();
+  const run = async (answer: () => Promise<any>, type = "checkout.session.completed") => {
+    const b = await t.booking();
+    const l = await t.link(b.id, { session: `cs_r22a_${b.id}` });
+    const before = Number((await t.row(`SELECT checkout_expires_at FROM balance_payment_links WHERE id=$1`, [l])).checkout_expires_at);
+    const event = { type, data: { object: { ...session(b, l, { id: `cs_r22a_${b.id}`, pi: `pi_r22a_${b.id}` }), mode: "payment", status: "complete", payment_status: "unpaid" } } };
+    const hook = webhookRoute(t, event, answer);
+    const res = await hook.post();
+    const after = await t.row(`SELECT status,checkout_expires_at FROM balance_payment_links WHERE id=$1`, [l]);
+    return { status: res.status, body: await res.json(), link: String(after.status), extended: Number(after.checkout_expires_at) > before, calls: hook.calls };
+  };
+  for (const piStatus of ["requires_payment_method", "canceled"]) {
+    const r = await run(async () => ({ id: "pi", status: piStatus }));
+    assert.equal(r.status, 200, piStatus);
+    assert.equal(r.link, "active", `${piStatus}: the guest can pay again`);
+    assert.equal(r.body.released, 1, piStatus);
+  }
+  for (const piStatus of ["processing", "requires_action"]) {
+    const r = await run(async () => ({ id: "pi", status: piStatus }));
+    assert.deepEqual([r.status, r.link, r.extended], [200, "checkout_pending", true], piStatus);
+  }
+  const paid = await run(async () => ({ id: "pi", status: "succeeded", latest_charge: okCharge }));
+  assert.deepEqual([paid.status, paid.link, paid.extended, paid.body.pending], [200, "checkout_pending", false, true], "succeeded: the paid event records it");
+  const down = await run(async () => { throw Error("Stripe down"); });
+  assert.deepEqual([down.status, down.body.error, down.calls.tx, down.link, down.extended], [503, "STRIPE_UNREACHABLE", 0, "checkout_pending", false]);
+  assert.deepEqual(JSON.parse(JSON.stringify(down.calls.retrieved[0])).slice(1), [{ expand: ["latest_charge"] }]);
+  // Stripe refusing for good (unverified): kept in progress as before (extended)
+  const refused = await run(async () => { throw Object.assign(Error("No such payment_intent"), { statusCode: 404, type: "StripeInvalidRequestError" }); });
+  assert.deepEqual([refused.status, refused.link, refused.extended], [200, "checkout_pending", true]);
+  // async_payment_succeeded with an unpaid page: nothing read, nothing written (as before)
+  const late = await run(async () => { throw Error("not asked"); }, "checkout.session.async_payment_succeeded");
+  assert.deepEqual([late.status, late.calls.retrieved.length, late.calls.tx], [200, 0, 0]);
 });

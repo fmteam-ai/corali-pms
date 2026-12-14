@@ -1157,3 +1157,15 @@ test("R21C-2: stripe-expire — checkoutPageStates returns only open / expired p
   assert.equal((await none.checkoutPageStates(o, ["cs_open"])).size, 0, "no Stripe key: nothing read → every page kept");
   assert.deepEqual(plain(await none.expireCheckoutSessions(o, ["cs_open"])), []);
 });
+
+// ───────────── review 22A ─────────────
+
+test("R22A NIT-4: expireCheckoutSessions — an expire Stripe refuses on a page already `expired` counts as closed (no spurious «could not be closed»); complete / unreadable: not closed", async () => {
+  const sessions = {
+    retrieve: async (id: string) => { if (id === "cs_err") throw Error("down"); return { id, status: id.slice(3) }; },
+    expire: async (id: string) => { if (id !== "cs_open") throw Error("not open"); return { id, status: "expired" }; },
+  };
+  class FakeStripe { checkout = { sessions }; }
+  const m = moduleFromSource("lib/stripe-expire.ts", { stripe: { __esModule: true, default: FakeStripe }, "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x" }) } });
+  assert.deepEqual(plain(await m.expireCheckoutSessions(o, ["cs_open", "cs_expired", "cs_complete", "cs_err"])), ["cs_open", "cs_expired"]);
+});
