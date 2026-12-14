@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { ensureFolio, recalcBooking } from "@/lib/folio-db";
+import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
 import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts } from "../scripts/payment-progress-core.mjs";
 
@@ -34,7 +34,7 @@ async function recordPayment(c: Q, ownerId: string, bookingId: number, reference
   if (!b) throw Error("NOT_FOUND");
   await ensureFolio(c, ownerId, b);
   const f = await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [ownerId, bookingId, description, -amount, actor, Date.now(), reference]);
-  await recalcBooking(c, ownerId, bookingId);
+  await recalcAfterPayment(c, ownerId, bookingId, amount, Boolean(f.rowCount));
   // more than was owed just before (e.g. the guest also paid by link or in cash): reception checks for a refund
   const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
   if (over) await pushNotification(c, ownerId, { kind: "payment", ...over, link: `/pms/reservations/${bookingId}` });
@@ -129,7 +129,10 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     if (open && now - Number(open.created_at) > STALE_OPERATION_MS) return { kind: "stale" as const, op: open, card: b };
     // an automatic balance charge (scripts/balance-collection-db) whose Stripe answer is not in yet: never replayed here
     if (open && String(open.provider_reference).startsWith("autoop_")) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
-    if (open && (Number(open.amount_cents) !== o.amountCents || o.amountCents > Number(b.balance_cents))) return { kind: "lookup" as const, op: open, card: b, sameAmount: Number(open.amount_cents) === o.amountCents };
+    // a same-amount operation is replayed blindly (same Stripe key) only while recent: an older one is looked up first,
+    // so a replay never meets an operation the hourly run already closed (Stripe's answer would be recorded over it
+    // while the run, seeing no payment in progress, charged the card too)
+    if (open && (Number(open.amount_cents) !== o.amountCents || o.amountCents > Number(b.balance_cents) || now - Number(open.created_at) >= LOOKUP_TRUSTED_AFTER_MS)) return { kind: "lookup" as const, op: open, card: b, sameAmount: Number(open.amount_cents) === o.amountCents };
     if (open) return { kind: "charge" as const, op: open, card: b };
     await releaseStaleCheckouts(c, o.ownerId, o.bookingId, now);
     // a card charge on its way (no person in the loop to notice a double charge): always refused

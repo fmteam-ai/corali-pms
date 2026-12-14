@@ -91,6 +91,9 @@ test("guest date change of one split room: quoted for that room's own party (ava
   const selfService = moduleFromSource("lib/guest-self-service.ts", { "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env, "@/lib/folio": moduleFromSource("lib/folio.ts"), "@/lib/folio-db": { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async () => 1 }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": { revokeOpenBalanceLinks: async () => [] }, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
   const b = (await t.pool.query(`SELECT ${selfService.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [first.id])).rows[0];
   assert.equal(Number(b.adults), 2);
+  // the room's per-person charge as the online folio posts it (postOnlineFolio is stubbed here): a date change re-prices
+  // mandatory charges only when the folio holds them (review 5)
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','fee','Cleaning',1000,'guest','online',1)`, [o, first.id]);
   // One night shorter, inside the booked stay (no new inventory, so no booking gate): same room, 3 nights × €100.
   const quote = await selfService.quoteChange(t.pool, b, IN, "2027-07-13", "en");
   assert.equal(quote.ok, true, `expected a quote, got ${JSON.stringify(quote)}`);

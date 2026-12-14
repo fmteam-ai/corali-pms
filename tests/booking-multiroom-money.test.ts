@@ -523,9 +523,81 @@ test("split by guest email only for an online booking without a session link (di
   assert.equal(q0.chargesByCategory.fee, 1500, "room 1 still recognised as half of a 2-room booking");
   // a later booking of the same guest entered in the PMS (direct channel, no online folio)
   const later = (await t.pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,room_id,check_in,check_out,channel,status,total_cents,balance_cents,adults,children,rate_policy,created_at) VALUES($1,'PHONE','Anna','anna@example.com',3,$2,$3,'direct','confirmed',40000,40000,2,0,'flexible',1) RETURNING id`, [o, IN, OUT])).rows[0].id;
+  // staff entered the cleaning under its configured name, so the date change re-prices it (review 5: only then)
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','fee','Cleaning',3000,'guest','7',1)`, [o, later]);
   const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, later), IN, "2027-07-13", "en");
   assert.equal(q.ok, true, JSON.stringify(q));
   assert.equal(q.chargesByCategory.fee, 3000, "a booking of its own: the whole per-booking charge, not «room 2 of 2»");
+});
+
+// ───────────── review 5 ─────────────
+
+/** A phone booking (direct channel, opened in the folio): its nights and the tax / fee lines staff typed by hand. */
+async function phoneBooking(pool: Q, nights: number, lines: [string, string, number][]) {
+  const out = `2027-07-${String(10 + nights).padStart(2, "0")}`, room = nights * 10000, extra = lines.reduce((a, l) => a + l[2], 0);
+  const id = (await pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,room_id,check_in,check_out,channel,status,total_cents,balance_cents,adults,children,rate_policy,created_at,folio_initialized_at) VALUES($1,'PH'||floor(random()*1e6)::text,'Nikos','nikos@example.com',1,$2,$3,'direct','confirmed',$4,$4,2,0,'flexible',1,1) RETURNING id`, [o, IN, out, room + extra])).rows[0].id;
+  for (let i = 0; i < nights; i++) await pool.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,10000,10000,'guest','7',1)`, [o, id, `2027-07-${10 + i}`]);
+  for (const [category, description, amount] of lines) await pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest','7',1)`, [o, id, category, description, amount]);
+  return id;
+}
+
+test("guest date change of a phone booking whose climate fee staff typed under their own words: only the extra night, the fee is never charged twice", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Τέλος ανθεκτικότητας 3 νύχτες", 1500]]);
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" });
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  assert.equal(q.ok, true, JSON.stringify(q));
+  assert.equal(q.differenceCents, 10000, "one more night; no 4-night climate fee on top of the €15 already in the folio");
+  assert.equal(q.chargesCents, 0);
+  assert.deepEqual(plain(q.chargesByCategory), { tax: 0, fee: 0 });
+  assert.equal(q.mandatoryChargesRepriced, false);
+  assert.equal(q.newTotalCents, 31500 + 10000);
+  await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+  const f = await folioOf(t.pool, id);
+  assert.equal(f.nights, 40000);
+  assert.deepEqual(f.lines, [["charge", "tax", 1500]], "no date-change line: the staff line stays as it is");
+});
+
+test("guest date change after a mandatory charge was renamed in settings: the line under the old name is not re-priced as if missing", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" });
+  const named = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  assert.equal(named.mandatoryChargesRepriced, true, "a line under the configured name is the mandatory charge");
+  assert.equal(named.differenceCents, 10000 + 500, "one night + one night's climate fee");
+  await t.pool.query(`UPDATE mandatory_charges SET name='Climate fee' WHERE owner_id=$1`, [o]);
+  const renamed = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  assert.equal(renamed.mandatoryChargesRepriced, false);
+  assert.equal(renamed.differenceCents, 10000, "never the full 4-night fee (+€20) again");
+});
+
+test("an online booking still re-prices its mandatory charges on a date change", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const { availability, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 1, roomIds: [1] }, full);
+  const self = selfServiceModule(t.pool, availability);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, bookings[0].id), IN, "2027-07-13", "en");
+  assert.equal(q.mandatoryChargesRepriced, true);
+  assert.equal(q.differenceCents, -10000 - 500);
+  assert.deepEqual(plain(q.chargesByCategory), { tax: 1500, fee: 0 });
+});
+
+test("split by guest email: a later phone booking partly paid by a balance link is not a room of a linked 2-room session", async () => {
+  const t = await setup(3, `($1,'Cleaning','fee',3000,'per_booking',1,1)`);
+  const { availability, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 2, roomIds: [1, 2] }, full);
+  assert.ok(bookings.every((b) => b.booking_session_id !== null), "the session links its rooms");
+  // a later phone booking of the same guest, partly paid by a balance link (stripe-webhook payment line), with the
+  // cleaning entered under its configured name
+  const later = (await t.pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,room_id,check_in,check_out,channel,status,total_cents,balance_cents,adults,children,rate_policy,created_at,folio_initialized_at) VALUES($1,'PHONE','Anna','anna@example.com',3,$2,$3,'direct','confirmed',43000,23000,2,0,'flexible',1,1) RETURNING id`, [o, IN, OUT])).rows[0].id;
+  for (let i = 0; i < 4; i++) await t.pool.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,10000,10000,'guest','7',1)`, [o, later, `2027-07-${10 + i}`]);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'charge','fee','Cleaning',3000,'guest','7',1,NULL,NULL),($1,$2,'payment','other','Stripe balance payment',-20000,'guest','stripe-webhook',2,'stripe','pi_balance_1')`, [o, later]);
+  const self = selfServiceModule(t.pool, availability);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, later), IN, "2027-07-13", "en");
+  assert.equal(q.ok, true, JSON.stringify(q));
+  assert.equal(q.chargesByCategory.fee, 3000, "a booking of its own: the whole per-booking charge, not «room 1 of 2»");
+  // even an online-looking booking without a session link is not matched to a session whose rooms are linked
+  await t.pool.query(`UPDATE booking_nightly_rates SET updated_by='online' WHERE owner_id=$1 AND booking_id=$2`, [o, later]);
+  const q2 = await self.quoteChange(t.pool, await bookingRow(t.pool, self, later), IN, "2027-07-13", "en");
+  assert.equal(q2.chargesByCategory.fee, 3000);
 });
 
 test("folio: a stored total above the posted lines is a «Pricing adjustment» charge (other), exactly as at 45c2002, for one room and each room of several", async (tt) => {

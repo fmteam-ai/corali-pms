@@ -104,7 +104,8 @@ export function allocateOnlineRooms(source: AllocationSource, roomIds: number[],
   // Checkout stores total = room subtotal + extras + charges + card fee, where a card fee set up as a discount for paying
   // by card (negative) is not in the breakdown: that real discount is the only gap. It is spread in proportion to the
   // rooms' amounts (it is a percentage of the total) and postOnlineFolio posts it as the «Booking discount» line, exactly
-  // as for one room. A positive gap (a hand-edited row) keeps the stored total and becomes an accommodation adjustment.
+  // as for one room. A positive gap (a hand-edited row) keeps the stored total and becomes a «Pricing adjustment» charge (category
+  // other) in postOnlineFolio, as before multi-room pricing.
   const difference = cents(source.total_cents) - parts.reduce((a, b) => a + b, 0);
   const gap = splitProportional(Math.abs(difference), parts).map((x) => Math.sign(difference) * x);
   const totals = parts.map((p, index) => Math.max(0, p + gap[index]));

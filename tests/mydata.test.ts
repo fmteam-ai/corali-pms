@@ -76,3 +76,57 @@ test("documents cover only what is not yet documented for the payer", async () =
   assert.deepEqual(remainingPayments(entries, "guest", []), [{ method: "stripe", amountCents: 5000 }, { method: "cash", amountCents: 2000 }]);
   assert.deepEqual(remainingPayments(entries, "guest", [[{ type: 7, amount: 5000 }, { type: 5, amount: 999 }]]), [{ method: "cash", amountCents: 2000 }], "declared payments are not declared twice; on-credit parts are ignored");
 });
+
+test("transmit: an accepted document tags each untagged payment line of the payer with its own unique reference (2 lines); a failure is reported, not swallowed", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const { createRequire } = await import("node:module");
+  const ts = (await import("typescript")).default;
+  const { PGlite } = await import("@electric-sql/pglite");
+  const require = createRequire(import.meta.url);
+  const database = new PGlite();
+  await database.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await database.query(sql, params); return { rows: r.rows as Record<string, unknown>[], rowCount: r.affectedRows || r.rows.length }; } };
+  const notices: string[] = [], logged: unknown[] = [];
+  const compiled = ts.transpileModule(readFileSync("lib/fiscal.ts", "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports: Record<string, unknown> = {};
+  let fail = false;
+  const deps: Record<string, unknown> = {
+    "@/lib/db": { db: () => ({ query: (sql: string, params: unknown[]) => { if (fail && /UPDATE folio_entries/.test(sql)) return Promise.reject(Error("DB_DOWN")); return pool.query(sql, params); } }), withTransaction: async (fn: (c: unknown) => unknown) => fn(pool) },
+    "@/lib/provider-connections": { providerCredentials: async () => ({ active: true, secrets: { username: "u", subscriptionKey: "k" }, settings: { issuerVat: "123456789" } }) },
+    "@/lib/folio-db": { ensureFolio: async () => undefined, loadFolio: async () => ({}) },
+    "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: string, n: { titleEn: string }) => { notices.push(n.titleEn); } },
+    "@/lib/tape-chart": { hotelToday: () => "2027-07-10" },
+    "../scripts/mydata-core.mjs": { invoiceXml: () => "<x/>", sendInvoice: async () => ({ statusCode: "Success", mark: "4000", uid: "U", qrUrl: null, errors: [] }), nextAttemptAt: () => 0, buildDocument: () => ({}), cancelInvoice: async () => ({}) },
+    "@/lib/fiscal-core": {},
+  };
+  vm.runInNewContext(compiled, { exports, require: (name: string) => (name in deps ? deps[name] : require(name)), console: { ...console, error: (...a: unknown[]) => logged.push(a) }, Date, JSON, String, Number, Error, Promise, Object, Array }, { filename: "lib/fiscal.ts" });
+  const fiscal = exports as { transmit: (o: string, id: number) => Promise<Record<string, unknown>> };
+  const o = "hotel-corali";
+  const booking = async () => Number((await pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES($1,'F-'||floor(random()*1e6)::text,'x','2027-07-10','2027-07-12','confirmed',20000,0,1) RETURNING id`, [o])).rows[0].id);
+  const doc = async (b: number, aa: number) => Number((await pool.query(`INSERT INTO fiscal_documents(owner_id,booking_id,payer,invoice_type,series,aa,issue_date,buckets_json,document_json,total_cents,status,created_by,created_at,updated_at) VALUES($1,$2,'guest','11.2','A',$3,'2027-07-10','{}','{}',20000,'pending','7',1,1) RETURNING id`, [o, b, aa])).rows[0].id);
+  const pay = (b: number, cents: number, ref: string | null, payer = "guest") => pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','p',$3,$4,'7',1,'cash',$5) RETURNING id`, [o, b, -cents, payer, ref]);
+  const refs = async (b: number) => (await pool.query(`SELECT id,payer,receipt_reference FROM folio_entries WHERE booking_id=$1 ORDER BY id`, [b])).rows.map((r) => [Number(r.id), r.payer, r.receipt_reference]);
+
+  const b = await booking();
+  const l1 = Number((await pay(b, 12000, null)).rows[0].id), l2 = Number((await pay(b, 8000, null)).rows[0].id);
+  await pay(b, 500, "pi_x");
+  await pay(b, 700, null, "company");
+  assert.equal((await fiscal.transmit(o, await doc(b, 17))).status, "sent");
+  const after = await refs(b);
+  assert.deepEqual(after.map((r) => r[2]), [`A-17#${l1}`, `A-17#${l2}`, "pi_x", null], "each guest line tagged, unique and deterministic; others untouched");
+  assert.equal(notices.length, 0);
+  // one line: the plain number
+  const one = await booking();
+  await pay(one, 20000, null);
+  await fiscal.transmit(o, await doc(one, 18));
+  assert.deepEqual((await refs(one)).map((r) => r[2]), ["A-18"]);
+  // tagging fails: the document stays sent, staff are told and the error is logged
+  const f = await booking();
+  await pay(f, 20000, null);
+  fail = true;
+  assert.equal((await fiscal.transmit(o, await doc(f, 19))).status, "sent");
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /A-19 was sent, but the folio payments could not be tagged/);
+  assert.equal(logged.length, 1);
+});

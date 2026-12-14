@@ -59,6 +59,27 @@ export async function issueDocument(ownerId: string, bookingId: number, payer: "
   return docId;
 }
 
+/**
+ * The payments of the payer not yet on a receipt get the number of the document just accepted («A-17»). The reference is
+ * unique per booking for payment lines (idx_folio_payment_reference), so with several lines each one gets its own,
+ * deterministic reference «A-17#<line id>»; a single line keeps the plain number. One statement: all tagged or none. A
+ * failure never undoes the accepted document, but is logged and reported to staff instead of being swallowed.
+ */
+async function tagPayments(ownerId: string, row: Record<string, unknown>) {
+  const number = `${row.series}-${row.aa}`;
+  try {
+    await db().query(
+      `UPDATE folio_entries f SET receipt_reference=CASE WHEN n.lines=1 THEN $1 ELSE $1||'#'||f.id::text END
+         FROM (SELECT count(*)::int AS lines FROM folio_entries WHERE owner_id=$2 AND booking_id=$3 AND payer=$4 AND entry_type='payment' AND receipt_reference IS NULL) n
+        WHERE f.owner_id=$2 AND f.booking_id=$3 AND f.payer=$4 AND f.entry_type='payment' AND f.receipt_reference IS NULL`,
+      [number, ownerId, row.booking_id, row.payer],
+    );
+  } catch (error) {
+    console.error(`myDATA ${number}: tagging the payment lines failed`, error);
+    await pushNotification(db(), ownerId, { kind: "system", titleEl: `myDATA: η απόδειξη ${number} στάλθηκε, αλλά οι πληρωμές του folio δεν σημειώθηκαν με τον αριθμό της`, titleEn: `myDATA: ${number} was sent, but the folio payments could not be tagged with its number`, link: `/pms/reservations/${row.booking_id}` }).catch(() => undefined);
+  }
+}
+
 /** Send one pending/failed document; on failure schedule a retry with back-off. Safe to call repeatedly. */
 export async function transmit(ownerId: string, docId: number) {
   const mydata = await settings(ownerId);
@@ -75,7 +96,7 @@ export async function transmit(ownerId: string, docId: number) {
   const attempts = Number(row.attempts) + 1;
   if (result.statusCode === "Success" && result.mark) {
     await db().query(`UPDATE fiscal_documents SET status='sent',mark=$1,uid=$2,qr_url=$3,attempts=$4,last_error=NULL,next_attempt_at=NULL,updated_at=$5 WHERE id=$6`, [result.mark, result.uid, result.qrUrl, attempts, now, docId]);
-    await db().query(`UPDATE folio_entries SET receipt_reference=COALESCE(receipt_reference,$1) WHERE owner_id=$2 AND booking_id=$3 AND payer=$4 AND entry_type='payment' AND receipt_reference IS NULL`, [`${row.series}-${row.aa}`, ownerId, row.booking_id, row.payer]).catch(() => undefined);
+    await tagPayments(ownerId, row);
   } else {
     const error = `${result.statusCode ?? "ERROR"}: ${result.errors.join("; ")}`.slice(0, 1000);
     await db().query(`UPDATE fiscal_documents SET status='failed',attempts=$1,last_error=$2,next_attempt_at=$3,updated_at=$4 WHERE id=$5`, [attempts, error, nextAttemptAt(attempts, now), now, docId]);

@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { balanceCheckoutProblems, revokeOpenBalanceLinks, type BalanceProblem } from "@/lib/balance-payment";
-import { ensureFolio, recalcBooking } from "@/lib/folio-db";
+import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
 import { ASYNC_CHECKOUT_MS } from "../scripts/payment-progress-core.mjs";
 
@@ -67,11 +67,11 @@ export async function recordBalanceCheckout(client: Q, ownerId: string, session:
     ? balanceCheckoutProblems({ amount, balance: before, linkStatus: String(link.status), linkSessionId: link.checkout_session_id ?? null, sessionId: session.id, bookingStatus: String(booking.status) })
     : (["unknown_link", ...balanceCheckoutProblems({ amount, balance: before, linkStatus: "checkout_pending", linkSessionId: session.id, sessionId: session.id, bookingStatus: String(booking.status) })] as BalanceProblem[]);
   await ensureFolio(client, ownerId, booking);
-  await client.query(
-    `INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','Stripe balance payment',$3,'guest','stripe-webhook',$4,'stripe',$5) ON CONFLICT DO NOTHING`,
+  const line = await client.query(
+    `INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','Stripe balance payment',$3,'guest','stripe-webhook',$4,'stripe',$5) ON CONFLICT DO NOTHING RETURNING id`,
     [ownerId, bookingId, -amount, now, ref],
   );
-  await recalcBooking(client, ownerId, bookingId);
+  await recalcAfterPayment(client, ownerId, bookingId, amount, Boolean(line.rowCount));
   const after = (await client.query(`SELECT balance_cents,balance_deadline_at,status FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
   const remaining = Number(after?.balance_cents);
   // The payment deadline ends only when nothing is owed any more; a partial payment keeps it, and the same link stays

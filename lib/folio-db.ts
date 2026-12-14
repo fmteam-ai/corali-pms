@@ -53,6 +53,18 @@ export async function recalcBooking(client: Queryable, ownerId: string, bookingI
   return folio.summary;
 }
 
+/**
+ * recalcBooking after a payment line was posted (`posted`: the line is new). A stay without nights has no ledger to
+ * recompute, so the stored balance goes down by the payment (a balance at zero ends any payment deadline) — exactly as
+ * scripts/balance-collection-db postLedgerPayment does, so a payment always lowers the balance by every path.
+ */
+export async function recalcAfterPayment(client: Queryable, ownerId: string, bookingId: number, amountCents: number, posted: boolean) {
+  const nights = await client.query(`SELECT 1 FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 LIMIT 1`, [ownerId, bookingId]);
+  if (nights.rowCount) return recalcBooking(client, ownerId, bookingId);
+  if (posted) await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amountCents, ownerId, bookingId]);
+  return null;
+}
+
 /** Keep nightly rates aligned with the stay after a move or date change. */
 export async function moveNights(client: Queryable, ownerId: string, bookingId: number, checkIn: string, checkOut: string, actor: string) {
   const current = await client.query(`SELECT stay_date,amount_cents,original_cents,payer FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 ORDER BY stay_date`, [ownerId, bookingId]);
