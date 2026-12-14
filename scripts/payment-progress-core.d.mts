@@ -15,9 +15,14 @@ export declare function closeUnknownAttempt(client: Q, owner: string, bookingId:
 type UnknownOp = { id: number; reference: string; amountCents: number; createdAt: number };
 export type MoneyProblem = { reason: "disputed" | "currency" } | { reason: "refunded"; refundedCents: number } | { reason: "partial_refund"; keptCents: number; refundedCents: number };
 type FoundIntent = { id: string; status?: string; currency?: string | null; amount?: number | null; amount_received?: number | null; latest_charge?: unknown; metadata?: Record<string, string> | null };
-export declare const HELD_REFERENCE: string;
 export declare function intentMoneyProblem(intent: { currency?: string | null; amount_received?: number | null; latest_charge?: unknown } | null | undefined): MoneyProblem | null;
 export declare function moneyProblemText(problem: MoneyProblem | null, intent: { currency?: string | null } | null | undefined): { el: string; en: string };
 export declare function holdProblemOperation(client: Q, owner: string, row: { id: number; booking_id: number; amount_cents: number; provider_reference: string; reference: string }, intent: FoundIntent, now?: number): Promise<{ kind: "settled" | "refunded" }>;
 export declare function unknownChargeNotice(client: Q, owner: string, bookingId: number, reference: string, op: UnknownOp, now?: number): Promise<boolean>;
-export declare function unknownChargeHold(client: Q, owner: string, bookingId: number, now?: number): Promise<UnknownOp | null>;
+export declare function unknownChargeHold(client: Q, owner: string, bookingId: number, now?: number): Promise<(UnknownOp & { dispute?: boolean }) | null>;
+export declare function disputeHold(client: Q, owner: string, bookingId: number): Promise<{ id: number; amountCents: number; reference: string; createdAt: number } | null>;
+export declare function moneyHeld(client: Q, owner: string, bookingId: number): Promise<boolean>;
+export declare const DISPUTE_HOLD_NOTICE: { el: string; en: string };
+export declare function isIntentReference(ref: unknown): boolean;
+export declare function isOperationReference(ref: unknown): boolean;
+export declare function holdIntent(client: Q, owner: string, x: { bookingId: number; bookingReference: string; intent: FoundIntent; amountCents?: number; now?: number; what?: { el: string; en: string } }): Promise<{ kind: "settled"; inserted: false } | { kind: "held"; inserted: boolean; id: number }>;

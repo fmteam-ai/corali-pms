@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { paymentInProgress, unknownCardCharges, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
+import { moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -43,9 +43,10 @@ async function payable(client: Q, ownerId: string, row: LinkRow | null, now: num
   if (!row || Number(row.expires_at) <= now || !["active", "checkout_pending"].includes(row.status) || ["cancelled", "no_show"].includes(row.booking_status)) throw Error("INVALID_LINK");
   const amount = Number(row.balance_cents);
   if (!Number.isSafeInteger(amount) || amount <= 0) throw Error("NOTHING_DUE");
-  // a card charge whose result is `unknown` (the card may already have paid): no way to pay until staff or the hourly
-  // run resolve it; the guest sees a neutral «being checked by reception» message (payment-progress-core unknownChargeHold)
-  if ((await unknownCardCharges(client, ownerId, Number(row.booking_id))).length) throw Error("PAYMENT_UNDER_REVIEW");
+  // a money hold (card charge with an unknown result, a refunded / disputed payment) or a dispute hold: no way to pay
+  // until staff or the hourly run resolve it; the guest sees a neutral «being checked by reception» message
+  // (payment-progress-core moneyHeld / unknownChargeHold)
+  if (await moneyHeld(client, ownerId, Number(row.booking_id))) throw Error("PAYMENT_UNDER_REVIEW");
   // a staff or automatic card charge still processing or awaiting Stripe's answer: paying now could pay twice
   if (await paymentInProgress(client, ownerId, Number(row.booking_id), now, { checkout: false })) throw Error("PAYMENT_IN_PROGRESS");
   return amount;

@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, holdProblemOperation, intentMoneyProblem, moneyProblemText, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, holdIntent, holdProblemOperation, intentMoneyProblem, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -190,6 +190,8 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     // the charge expanded: one that succeeded at the bank but was refunded / disputed meanwhile is held, never recorded
     const intent = (await intents.retrieve(String(step.op.provider_reference), { expand: ["latest_charge"] })) as Intent;
     if (intent.status === "processing") throw Error("PAYMENT_PROCESSING");
+    // never recorded unchecked: a succeeded answer without its charge is asked again later
+    if (intent.status === "succeeded" && !(intent.latest_charge && typeof intent.latest_charge === "object")) throw Error("STRIPE_UNREACHABLE");
     if (intent.status === "succeeded" && intentMoneyProblem(intent)) {
       await tx((c) => holdProblemOperation(c, o.ownerId, { id: opId, booking_id: o.bookingId, amount_cents: opAmount, provider_reference: String(step.op.provider_reference), reference: String(step.card.reference) }, intent, Date.now()));
       throw Error("PAYMENT_UNKNOWN");
@@ -223,22 +225,37 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     if (definitiveDecline(e)) await tx((c) => c.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [opId]));
     throw e;
   }
-  // a replay of a charge made earlier with this key may come back refunded / disputed: held, never recorded (checked
-  // only when Stripe sent the charge itself — a create answers with its id)
-  if (intent.status === "succeeded" && typeof intent.latest_charge === "object" && intent.latest_charge && intentMoneyProblem(intent)) {
-    await tx((c) => holdProblemOperation(c, o.ownerId, { id: opId, booking_id: o.bookingId, amount_cents: opAmount, provider_reference: String(step.op.provider_reference), reference: String(b.reference) }, intent, Date.now()));
-    throw Error("PAYMENT_UNKNOWN");
+  // a succeeded answer (also an idempotent replay of a charge made earlier with this key) is re-read with its charge
+  // first: one refunded / disputed since is a money hold (unknown row under its PaymentIntent id), never recorded
+  if (intent.status === "succeeded") {
+    const checked = await expandedIntent(intents, intent.id);
+    // Stripe took the charge but cannot be asked now: the operation stays pending (a retry replays the same key and
+    // checks again; the hourly run looks it up, charge expanded)
+    if (!checked) throw Error("STRIPE_UNREACHABLE");
+    if (checked.status === "succeeded" && intentMoneyProblem(checked)) {
+      await tx((c) => holdProblemOperation(c, o.ownerId, { id: opId, booking_id: o.bookingId, amount_cents: opAmount, provider_reference: String(step.op.provider_reference), reference: String(b.reference) }, checked, Date.now()));
+      throw Error("PAYMENT_UNKNOWN");
+    }
+    if (checked.status === "succeeded") intent = checked;
   }
   return settle(tx, o, opId, intent);
 }
 
+/** The PaymentIntent with its latest charge expanded (refunds, dispute), or null when Stripe cannot be asked. */
+async function expandedIntent(intents: PaymentIntentsApi, id: string): Promise<Intent | null> {
+  const intent = (await intents.retrieve(id, { expand: ["latest_charge"] }).catch(() => null)) as Intent | null;
+  return intent && intent.id === id && intent.latest_charge && typeof intent.latest_charge === "object" ? intent : null;
+}
+
 /**
- * Capture (part of) a held amount; a capture already done at Stripe (a retry after a failed save) is recorded — unless
- * its charge was refunded (in part or whole) or disputed meanwhile: then nothing is recorded, staff are told
- * (`CAPTURE_MONEY_PROBLEM`) and record by hand what the hotel kept.
+ * Capture (part of) a held amount; a capture already done at Stripe (a retry after a failed save) is recorded. Any
+ * succeeded answer (also an idempotent replay) is re-read with its charge first: one refunded (in part or whole) or
+ * disputed meanwhile is never recorded — it becomes a money hold (its row `unknown`, staff told once, resolved with
+ * «Η χρέωση έγινε» / «Δεν έγινε χρέωση» like any unknown card charge), the hold is no longer offered for capture
+ * (`PAYMENT_UNKNOWN`).
  */
 export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o: { ownerId: string; actor: string; bookingId: number; amountCents?: number }) {
-  const b = (await tx((c) => c.query(`SELECT stripe_authorization_ref,stripe_authorized_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId]))).rows[0];
+  const b = (await tx((c) => c.query(`SELECT reference,stripe_authorization_ref,stripe_authorized_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId]))).rows[0];
   if (!b) throw Error("NOT_FOUND");
   if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
   const ref = String(b.stripe_authorization_ref), held = Number(b.stripe_authorized_cents), amount = o.amountCents ?? held;
@@ -250,20 +267,19 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if ((e as { code?: string })?.code !== "payment_intent_unexpected_state") throw e;
     intent = (await intents.retrieve(ref, { expand: ["latest_charge"] })) as Intent;
     if (intent.status !== "succeeded") throw e;
-    const problem = intentMoneyProblem(intent);
-    if (problem) {
-      const why = moneyProblemText(problem, intent);
-      await tx(async (c) => {
-        const bk = (await c.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId])).rows[0];
-        const link = `/pms/reservations/${o.bookingId}#capture-problem-${ref}-${problem.reason}`;
-        if ((await c.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [o.ownerId, link])).rowCount) return;
-        await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `ΕΛΕΓΞΤΕ στο Stripe: η δέσμευση ${euro(Number(intent.amount_received ?? amount))} · ${bk?.reference ?? ""} (${ref}) εισπράχθηκε αλλά ${why.el} — δεν καταχωρήθηκε· καταχωρήστε χειροκίνητα στο folio ό,τι κρατήθηκε`.slice(0, 300), titleEn: `CHECK in Stripe: the hold ${euro(Number(intent.amount_received ?? amount))} · ${bk?.reference ?? ""} (${ref}) was captured but ${why.en} — not recorded; record by hand in the folio what was kept`.slice(0, 300), link });
-      });
-      throw Error("CAPTURE_MONEY_PROBLEM");
-    }
   }
   if (intent.status !== "succeeded") throw Error("CAPTURE_FAILED");
-  const captured = Number(intent.amount_received ?? amount);
+  const checked = await expandedIntent(intents, ref);
+  // captured at Stripe but it cannot be asked now: nothing recorded yet, the hold stays offered (a retry replays it)
+  if (!checked || checked.status !== "succeeded") throw Error("STRIPE_UNREACHABLE");
+  if (intentMoneyProblem(checked)) {
+    await tx(async (c) => {
+      await holdIntent(c, o.ownerId, { bookingId: o.bookingId, bookingReference: String(b.reference), intent: checked, amountCents: Number(checked.amount_received ?? amount), now: Date.now(), what: { el: "η είσπραξη της δέσμευσης", en: "the captured hold" } });
+      await c.query(`UPDATE bookings SET stripe_authorization_ref=NULL,stripe_authorized_cents=NULL,stripe_authorized_at=NULL WHERE owner_id=$1 AND id=$2 AND stripe_authorization_ref=$3`, [o.ownerId, o.bookingId, ref]);
+    });
+    throw Error("PAYMENT_UNKNOWN");
+  }
+  const captured = Number(checked.amount_received ?? amount);
   await tx(async (c) => {
     const locked = (await c.query(`SELECT stripe_authorization_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId])).rows[0];
     if (!locked) throw Error("NOT_FOUND");

@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { balanceCheckoutProblems, revokeOpenBalanceLinks, type BalanceProblem } from "@/lib/balance-payment";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
-import { ASYNC_CHECKOUT_MS, intentMoneyProblem } from "../scripts/payment-progress-core.mjs";
+import { ASYNC_CHECKOUT_MS, holdIntent, intentMoneyProblem } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 export type BalanceSession = { id: string; amount_total?: number | null; currency?: string | null; payment_intent?: unknown; metadata?: Record<string, string> | null };
@@ -45,10 +45,12 @@ async function unmatched(client: Q, ownerId: string, session: BalanceSession, er
  * Stripe reference), folio payment for the amount Stripe collected, balance recalculated. Anything unusual (balance
  * changed, an old page paid, a cancelled booking, an overpayment, an unknown link) is recorded too and flagged to
  * reception. Only a page that cannot be put on one of our bookings is refused, and reported to reception.
- * `intent`: the page's PaymentIntent with `latest_charge` expanded, when Stripe could be asked (the webhook route). One
- * refunded (in part or whole) or disputed by then is not recorded: a `held` transaction (Stripe's retries change
- * nothing), the link usable again, staff told to record by hand what the hotel kept; a dispute also stops automatic
- * charging of the booking's card (`dispute_hold` attempt).
+ * `intent`: the page's PaymentIntent with `latest_charge` expanded (the webhook route never records unchecked: it asks
+ * Stripe again later when it cannot be asked now). One refunded (in part or whole) or disputed by then is not recorded:
+ * it is a money hold (payment-progress-core holdIntent: its transaction `unknown`, Stripe's retries change nothing),
+ * blocking every automatic charge, payment link, guest checkout and automatic cancellation until staff resolve it
+ * («Η χρέωση έγινε» records what the hotel kept); the paid link is closed (`revoked`, never payable again) with the other
+ * open links of the booking; a dispute also stops automatic charging of the booking's card (`dispute_hold` attempt).
  */
 export async function recordBalanceCheckout(client: Q, ownerId: string, session: BalanceSession, intent?: unknown): Promise<BalanceResult> {
   const m = session.metadata ?? {};
@@ -62,7 +64,7 @@ export async function recordBalanceCheckout(client: Q, ownerId: string, session:
   if (link && Number(link.booking_id) !== bookingId) return unmatched(client, ownerId, session, "BALANCE_LINK_MISMATCH", bookingId);
   const ref = reference(session), now = Date.now();
   const problem = intent && typeof intent === "object" ? intentMoneyProblem(intent) : null;
-  if (problem) return holdProblemCheckout(client, ownerId, session, { bookingId, bookingReference: String(booking.reference), linkId: link ? linkId : 0, ref, amount, problem, now });
+  if (problem) return holdProblemCheckout(client, ownerId, session, { bookingId, bookingReference: String(booking.reference), linkId: link ? linkId : 0, ref, amount, problem, intent, now });
   const inserted = await client.query(
     `INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','succeeded',$4,'EUR',$5) ON CONFLICT(provider,provider_reference) DO NOTHING RETURNING id`,
     [ownerId, bookingId, ref, amount, now],
@@ -111,23 +113,14 @@ export async function recordBalanceCheckout(client: Q, ownerId: string, session:
 
 type MoneyProblem = { reason: string; keptCents?: number; refundedCents?: number };
 /** A paid balance page whose PaymentIntent was refunded / disputed by the time the webhook came (recordBalanceCheckout). */
-async function holdProblemCheckout(client: Q, ownerId: string, session: BalanceSession, x: { bookingId: number; bookingReference: string; linkId: number; ref: string; amount: number; problem: MoneyProblem; now: number }): Promise<BalanceResult> {
-  const held = await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','held',$4,'EUR',$5) ON CONFLICT(provider,provider_reference) DO NOTHING RETURNING id`, [ownerId, x.bookingId, x.ref, x.amount, x.now]);
-  if (!held.rowCount) return { status: 200, body: { ok: true, duplicate: true }, expire: [] };
-  if (x.linkId) await client.query(`UPDATE balance_payment_links SET status='active',checkout_url=NULL,checkout_expires_at=NULL WHERE id=$1 AND owner_id=$2 AND status='checkout_pending' AND checkout_session_id=$3`, [x.linkId, ownerId, session.id]);
+async function holdProblemCheckout(client: Q, ownerId: string, session: BalanceSession, x: { bookingId: number; bookingReference: string; linkId: number; ref: string; amount: number; problem: MoneyProblem; intent: unknown; now: number }): Promise<BalanceResult> {
+  const held = await holdIntent(client, ownerId, { bookingId: x.bookingId, bookingReference: x.bookingReference, intent: { ...(x.intent as object), id: x.ref } as { id: string }, amountCents: x.amount, now: x.now, what: { el: "η πληρωμή υπολοίπου (σύνδεσμος)", en: "the balance payment (link)" } });
+  if (!held.inserted) return { status: 200, body: { ok: true, duplicate: true }, expire: [] };
+  // the paid link is never payable again (nor any other open link of the booking): the money hold decides what is owed
+  if (x.linkId) await client.query(`UPDATE balance_payment_links SET status='revoked',checkout_url=NULL,checkout_expires_at=NULL WHERE id=$1 AND owner_id=$2 AND status IN ('active','checkout_pending')`, [x.linkId, ownerId]);
+  const expire = (await revokeOpenBalanceLinks(client, ownerId, x.bookingId, x.linkId)).filter((id) => id !== session.id);
   if (x.problem.reason === "disputed") await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'dispute_hold',$4,$5)`, [ownerId, x.bookingId, x.amount, x.ref, x.now]);
-  const why: [string, string] = x.problem.reason === "partial_refund"
-    ? [`έχει μερική επιστροφή χρημάτων (κρατήθηκε ${euro(Number(x.problem.keptCents))}, επιστροφή ${euro(Number(x.problem.refundedCents))})`, `was partly refunded (kept ${euro(Number(x.problem.keptCents))}, refunded ${euro(Number(x.problem.refundedCents))})`]
-    : x.problem.reason === "refunded" ? ["έχει πλήρη επιστροφή χρημάτων", "was fully refunded"]
-    : x.problem.reason === "disputed" ? ["είναι σε αμφισβήτηση (dispute) · η αυτόματη χρέωση της κάρτας σταματά για την κράτηση", "is disputed · automatic charging of the card stops for this booking"]
-    : ["είναι σε άλλο νόμισμα", "is in another currency"];
-  await pushNotification(client, ownerId, {
-    kind: "payment",
-    titleEl: `ΕΛΕΓΞΤΕ στο Stripe: η πληρωμή υπολοίπου ${euro(x.amount)} · ${x.bookingReference} (${x.ref}) ${why[0]} — δεν καταχωρήθηκε· καταχωρήστε χειροκίνητα στο folio ό,τι κρατήθηκε`.slice(0, 300),
-    titleEn: `CHECK in Stripe: the balance payment ${euro(x.amount)} · ${x.bookingReference} (${x.ref}) ${why[1]} — not recorded; record by hand in the folio what was kept`.slice(0, 300),
-    link: `/pms/reservations/${x.bookingId}`,
-  });
-  return { status: 200, body: { ok: true, held: true, problem: x.problem.reason }, expire: [] };
+  return { status: 200, body: { ok: true, held: true, problem: x.problem.reason }, expire };
 }
 
 /**

@@ -223,3 +223,29 @@ test("guest-facing states and checkout limits", async () => {
   assert.match(hook, /checkout\.session\.expired/);
   assert.match(hook, /checkout\.session\.async_payment_failed/);
 });
+
+test("R11 LOW-2 (E): a deposit found refunded / disputed by the time Stripe tells us confirms the booking with nothing paid; the deposit is a money hold (unknown row, unknown attempt, staff told once)", async () => {
+  const t = await setup();
+  const h = await t.hold([1]);
+  const intent = { id: "pi_dep_r11", status: "succeeded", amount_received: 40000, currency: "eur", latest_charge: { id: "ch_dep", amount_refunded: 5000, disputed: false } };
+  const ev = { ...t.paid(h, 40000, "pi_dep_r11"), moneyProblem: { reason: "partial_refund", keptCents: 35000, refundedCents: 5000 }, intent };
+  assert.equal((await t.webhook.applyBookingCheckoutEvent(t.tx, o, ev)).status, 200);
+  const [b] = await t.bookings();
+  const booking = (await t.pool.query(`SELECT status,total_cents,balance_cents FROM bookings WHERE id=$1`, [b.id])).rows[0];
+  assert.deepEqual([booking.status, Number(booking.total_cents) - Number(booking.balance_cents)], ["confirmed", 0], "confirmed, nothing counted as paid");
+  const rows = (await t.pool.query(`SELECT status,amount_cents FROM payment_transactions WHERE provider_reference='pi_dep_r11'`)).rows;
+  assert.deepEqual(rows.map((r) => [r.status, Number(r.amount_cents)]), [["unknown", 40000]]);
+  const attempts = (await t.pool.query(`SELECT status,provider_reference FROM balance_collection_attempts WHERE booking_id=$1`, [b.id])).rows;
+  assert.deepEqual(attempts.map((a) => [a.status, a.provider_reference]), [["unknown", "pi_dep_r11"]]);
+  const notices = async () => (await t.pool.query(`SELECT title_el FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%pi_dep_r11%'`, [o])).rows.map((r) => String(r.title_el));
+  assert.equal((await notices()).length, 1);
+  assert.match((await notices())[0], /προκαταβολή/);
+  // Stripe's retry changes nothing
+  assert.equal((await t.webhook.applyBookingCheckoutEvent(t.tx, o, ev)).body.duplicate, true);
+  assert.equal((await notices()).length, 1);
+  assert.equal((await t.pool.query(`SELECT 1 FROM payment_transactions WHERE provider_reference='pi_dep_r11'`)).rows.length, 1);
+  // a clean deposit is still paid as before
+  const c = await t.hold([2]);
+  assert.equal((await t.webhook.applyBookingCheckoutEvent(t.tx, o, { ...t.paid(c, 40000, "pi_dep_ok"), moneyProblem: null })).status, 200);
+  assert.equal((await t.pool.query(`SELECT status FROM payment_transactions WHERE provider_reference='pi_dep_ok'`)).rows[0].status, "succeeded");
+});

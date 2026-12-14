@@ -3,6 +3,8 @@
 // all record the PaymentIntent id). A payment Stripe took that the PMS never recorded is the case of a webhook that
 // never arrived or failed; an amount that differs is a wrong recording. Read only: nothing is changed in Stripe.
 const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
+/** Payment transaction statuses that count as the PMS having recorded the payment. */
+const RECORDED = ["succeeded", "paid", "authorized"];
 
 /** Lists succeeded PaymentIntents created in [fromMs, toMs) (at most `pages` × 100). */
 export async function listStripePayments({ secretKey, fromMs, toMs, fetchImpl = fetch, pages = 10 }) {
@@ -36,12 +38,22 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     : [];
   const byRef = new Map(recorded.map((r) => [String(r.ref), r]));
   const issues = [];
-  let stripeCents = 0;
+  let stripeCents = 0, recordedCount = 0, underReview = 0;
   for (const pi of ours) {
     const amount = Number(pi.amount_received ?? pi.amount ?? 0);
     stripeCents += amount;
-    const r = byRef.get(String(pi.id));
+    const row = byRef.get(String(pi.id));
     const who = pi.metadata?.booking_reference || pi.metadata?.reference || pi.description || "";
+    // a money hold (payment-progress-core: refunded / disputed or unknown result, staff resolve it in the PMS) is neither
+    // recorded nor missing: «Σε έλεγχο»
+    if (row && row.status === "unknown") {
+      underReview++;
+      issues.push({ kind: "under_review", level: "warn", reference: row.reference ?? "—", amountCents: amount, providerRef: pi.id, detail: `Σε έλεγχο: η πληρωμή ${pi.id} (${eur(amount)}${row.reference ? ` · ${row.reference}` : ""}) περιμένει απόφαση στο PMS («Η χρέωση έγινε» / «Δεν έγινε χρέωση») — δεν μετράει ως καταχωρημένη.` });
+      continue;
+    }
+    // only a payment the PMS counts as paid is «recorded» (an authorized hold keeps its own amount rule below)
+    const r = row && RECORDED.includes(String(row.status)) ? row : null;
+    if (r) recordedCount++;
     if (!r) issues.push({ kind: "stripe_not_recorded", level: "fail", reference: String(who || "—"), amountCents: amount, providerRef: pi.id, detail: `Το Stripe χρέωσε ${eur(amount)} (${pi.id}${who ? ` · ${who}` : ""}, ${new Date(Number(pi.created) * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC) αλλά το PMS δεν το κατέγραψε — πιθανό webhook που δεν έφτασε. Ελέγξτε το Stripe → Webhooks και ξαναστείλτε το συμβάν.` });
     else if (Number(r.amount_cents) !== amount && r.status !== "authorized") issues.push({ kind: "amount_differs", level: "fail", reference: r.reference ?? "—", amountCents: amount - Number(r.amount_cents), providerRef: pi.id, detail: `${r.reference ?? pi.id}: Stripe ${eur(amount)}, PMS ${eur(r.amount_cents)}.` });
   }
@@ -50,7 +62,7 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     const pmsOnly = (await pool.query(`SELECT t.provider_reference AS ref,t.amount_cents,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.kind='payment' AND t.status IN ('succeeded','paid') AND t.provider_reference LIKE 'pi\\_%' AND t.created_at>=$2 AND t.created_at<$3 AND NOT (t.provider_reference=ANY($4::text[]))`, [owner, fromMs + 5 * 60_000, toMs - 5 * 60_000, ids])).rows;
     for (const r of pmsOnly) issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
   }
-  return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recorded.length }, issues };
+  return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview }, issues };
 }
 
 /** Stores a reconciliation run (kind stripe / folio / ota). */

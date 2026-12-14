@@ -143,6 +143,12 @@ function autoStripe(key) {
       const response = await fetch(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
       return response.ok ? response.json() : null;
     },
+    // a money hold that is a PaymentIntent (resolveCardOperation): retrieved by id with its charge; null = no answer
+    async retrieveIntent(id) {
+      if (!key) return null;
+      const response = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`, { headers: auth, signal: AbortSignal.timeout(20_000) });
+      return response.ok ? response.json() : null;
+    },
   };
 }
 
@@ -172,8 +178,10 @@ try {
   // Card charges whose Stripe answer never arrived (pending autoop_… of earlier runs, pmsop_… PMS charges nobody
   // finished): looked up at Stripe and recorded, abandoned when provably never made, or after 23 hours marked unknown
   // for staff; while pending they block every other charge, the guest's link and automatic cancellation.
-  // Charges with an `unknown` result are looked up again on every run (recorded when found, closed when provably never
-  // made); until then they block automatic charges, payment links and cancellation of their booking.
+  // Money holds (an `unknown` result, or a payment found refunded / disputed) are looked up again on every run: an
+  // operation by list (recorded when found, closed when provably never made), a PaymentIntent by retrieve (recorded when
+  // clean, closed when canceled / failed, kept for staff while refunded / disputed); until then they block automatic
+  // charges, payment links and cancellation of their booking.
   const stripe = autoStripe(key);
   const open = [...(await pendingCardOperations(pool, owner)), ...(await unknownCardOperations(pool, owner))];
   for (const row of open) {

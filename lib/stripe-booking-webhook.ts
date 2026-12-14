@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { fulfillBookingSession, type BookingSessionRow, type ConfirmedPayment } from "@/lib/booking-fulfillment";
 import { assertStripeCheckoutMatches, type PaidCheckout } from "@/lib/stripe-fulfillment";
 import { extendHoldForAsyncPayment, recordPaidWithoutRoom, releaseHold, roomsStillFree } from "@/lib/booking-session-lifecycle";
+import { holdIntent } from "../scripts/payment-progress-core.mjs";
 
 type Queryable = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (client: Queryable) => Promise<T>) => Promise<T>;
@@ -10,7 +11,9 @@ type Tx = <T>(fn: (client: Queryable) => Promise<T>) => Promise<T>;
 export type BookingCheckoutEvent =
   | { kind: "expired" | "failed"; sessionId: number }
   | { kind: "processing"; sessionId: number }
-  | { kind: "secured"; sessionId: number; session: PaidCheckout; secured: "paid" | "authorized" | "card_saved"; payment: ConfirmedPayment; authorization?: { ref: string; cents: number } | null };
+  // moneyProblem: the paid PaymentIntent (`intent`, latest charge expanded) was refunded / disputed by now
+  // (payment-progress-core intentMoneyProblem): the booking is confirmed, the deposit is a money hold, never paid
+  | { kind: "secured"; sessionId: number; session: PaidCheckout; secured: "paid" | "authorized" | "card_saved"; payment: ConfirmedPayment; authorization?: { ref: string; cents: number } | null; moneyProblem?: { reason: string } | null; intent?: unknown };
 
 export type WebhookResult = { status: number; body: Record<string, unknown> };
 
@@ -45,7 +48,12 @@ export async function applyBookingCheckoutEvent(tx: Tx, ownerId: string, event: 
         source.status = "payment_pending";
       }
       assertStripeCheckoutMatches(ev.session, { ...source, id: Number(source.id), payable_cents: source.payable_cents === null ? null : Number(source.payable_cents) }, ev.secured);
-      const first = await fulfillBookingSession(client, ownerId, source, ev.payment);
+      const held = ev.secured === "paid" && Boolean(ev.moneyProblem);
+      const first = await fulfillBookingSession(client, ownerId, source, held ? { ...ev.payment, status: "unknown" } : ev.payment);
+      if (held) {
+        const reference = String((await client.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, first])).rows[0]?.reference ?? "");
+        await holdIntent(client, ownerId, { bookingId: first, bookingReference: reference, intent: { ...(ev.intent as object), id: ev.payment.reference } as { id: string }, amountCents: ev.payment.amountCents, now, what: { el: "η προκαταβολή της κράτησης", en: "the booking deposit" } });
+      }
       if (ev.authorization) await client.query(`UPDATE bookings SET stripe_authorization_ref=$1,stripe_authorized_cents=$2,stripe_authorized_at=$3 WHERE owner_id=$4 AND id=$5`, [ev.authorization.ref, ev.authorization.cents, now, ownerId, first]);
       return "booked" as const;
     });

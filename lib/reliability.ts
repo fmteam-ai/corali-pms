@@ -22,7 +22,7 @@ export async function reliabilityState(ownerId: string) {
 async function reconcileNow(ownerId: string): Promise<number> {
   const toMs = Date.now(), fromMs = toMs - 3 * 86_400_000;
   const f = await reconcile({ pool: db(), owner: ownerId, fromMs, toMs });
-  await saveReconciliation(db(), ownerId, "folio", { fromMs, toMs, issues: f.issues.map((i: object) => ({ ...i, level: "fail" })), totals: f.totals });
+  await saveReconciliation(db(), ownerId, "folio", { fromMs, toMs, issues: f.issues.map((i) => ({ ...i, level: i.level ?? "fail" })), totals: f.totals });
   const stripe = await stripeCredentials(ownerId).catch(() => null);
   if (!stripe?.secretKey) return 1;
   try {

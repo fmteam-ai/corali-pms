@@ -10,6 +10,7 @@ import { sendOutcome, failedStatus } from "../scripts/delivery-policy-core.mjs";
 import { planOutbox } from "../scripts/channel-core.mjs";
 import { spawnSync } from "node:child_process";
 import { saveReconciliation, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
+import { reconcile } from "../scripts/reconcile-core.mjs";
 import { REHEARSAL_MARKER, backupTime, evaluateRehearsal, newestBackup, sameDatabase, tablesWithData, targetDecision } from "../scripts/restore-rehearsal-core.mjs";
 import { contentHash, fileManifest, verifyManifest } from "../scripts/release-evidence-core.mjs";
 
@@ -206,4 +207,26 @@ test("v192 post-install check: a package whose providers were not certified is r
     evidence({ status: "ACCEPTED", reasons: [] });
     assert.match(run().stdout, /OK {3}Αποδοχή έκδοσης/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("R11 LOW-3 (F): a money hold (unknown row) is «Σε έλεγχο» — neither recorded nor missing; only succeeded / paid count as recorded", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pi_hold','payment','unknown',20000,$2),($1,1,'stripe','pi_failed_row','payment','failed',5000,$2),($1,1,'stripe','pi_rec','payment','succeeded',10000,$2)`, [o, t - 3_600_000]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,1,'payment','Stripe',-10000,'system','stripe','pi_rec',$2)`, [o, t - 3_600_000]);
+    const page = { data: [{ id: "pi_hold", status: "succeeded", amount_received: 20000, created: sec - 3600 }, { id: "pi_failed_row", status: "succeeded", amount_received: 5000, created: sec - 3600 }, { id: "pi_rec", status: "succeeded", amount_received: 10000, created: sec - 3600 }], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["under_review:pi_hold:warn", "stripe_not_recorded:pi_failed_row:fail"]);
+    assert.match(r.issues[0].detail, /^Σε έλεγχο/);
+    assert.deepEqual([r.totals.recorded, r.totals.underReview], [1, 1]);
+    assert.equal(await saveReconciliation(pool, o, "stripe", { issues: r.issues.slice(0, 1), totals: r.totals }), "warn", "a hold alone is a warning, not a failure");
+    // the folio reconciliation: the hold is reported «Σε έλεγχο», never as a provider payment missing from the folio
+    const f = await reconcile({ pool, owner: o, fromMs: t - 86_400_000, toMs: t + 60_000 });
+    assert.deepEqual(f.issues.map((i: { kind: string; level?: string }) => `${i.kind}:${i.level ?? "fail"}`), ["under_review:warn"]);
+    assert.match(f.issues[0].detail, /Σε έλεγχο: πληρωμή stripe pi_hold/);
+    assert.equal(f.totals.providerCents, 10000);
+  } finally { await db.close(); }
 });

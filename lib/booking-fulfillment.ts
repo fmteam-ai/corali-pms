@@ -24,7 +24,10 @@ export type ConfirmedPayment = {
   amountCents: number;
   customerRef?: string | null;
   paymentMethodRef?: string | null;
-  status?: "succeeded" | "authorized" | "card_saved"; // authorized = held on the card (captured later), card_saved = guarantee only
+  // authorized = held on the card (captured later), card_saved = guarantee only, unknown = paid but refunded / disputed by
+  // the time Stripe told us (lib/stripe-booking-webhook): the booking is confirmed with nothing paid, the payment is a
+  // money hold for staff (scripts/payment-progress-core holdIntent)
+  status?: "succeeded" | "authorized" | "card_saved" | "unknown";
   authorizedCents?: number;
 };
 
@@ -123,7 +126,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   await lockRooms(client, roomIds);
   const party = splitGuests(Number(source.guests), Number(source.children ?? 0), roomIds.length);
   // Per room and per charge type, the real amount of that charge for that room; the rooms sum to what the guest paid for.
-  const money = allocateOnlineRooms(source, roomIds, party, payment.amountCents);
+  const money = allocateOnlineRooms(source, roomIds, party, payment.status === "unknown" ? 0 : payment.amountCents);
   const charges = money.map((m) => m.totalCents), payments = money.map((m) => m.paidCents);
   let firstBooking: number | undefined;
   for (const [index, roomId] of roomIds.entries()) {

@@ -2,7 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { moneyHeld, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { db, withTransaction } from "@/lib/db";
@@ -338,9 +338,9 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     await enqueueAvailability(c, owner, checkIn, checkOut, "guest_change");
     const refund = quote.refundDueCents > 0 ? ` · επιστροφή ${euro(quote.refundDueCents)}` : "";
     const check = quote.chargesNotAdjusted ? { el: ` · ${NOT_ADJUSTED_EL}`, en: ` · ${NOT_ADJUSTED_EN}` } : { el: "", en: "" };
-    // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the dates and price
-    // change, but no payment link is made until staff resolve it; the guest sees a neutral message, staff are told here
-    const paymentUnderReview = Number(after.balance_cents) > 0 && (await unknownCardCharges(c, owner, Number(b.id))).length > 0;
+    // a money hold or a dispute hold (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the dates and price change,
+    // but no payment link is made until staff resolve it; the guest sees a neutral message, staff are told here
+    const paymentUnderReview = Number(after.balance_cents) > 0 && (await moneyHeld(c, owner, Number(b.id)));
     const review = paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : { el: "", en: "" };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;

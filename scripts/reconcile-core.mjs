@@ -5,7 +5,7 @@ const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
 
 export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
   const q = (sql, extra = []) => pool.query(sql, [owner, fromMs, toMs, ...extra]).then((r) => r.rows);
-  const [orphanProvider, orphanFolio, dupFolio, posMissing, posVoid, orderMissing, orderCancel, totals] = await Promise.all([
+  const [orphanProvider, orphanFolio, dupFolio, posMissing, posVoid, orderMissing, orderCancel, totals, underReview] = await Promise.all([
     // A payment the provider confirmed, with no payment line on that booking's folio.
     q(`SELECT t.provider,t.provider_reference AS ref,t.amount_cents,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
         WHERE t.owner_id=$1 AND t.created_at>=$2 AND t.created_at<$3 AND t.status IN ('succeeded','paid') AND t.kind='payment' AND t.provider_reference IS NOT NULL
@@ -39,6 +39,9 @@ export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
          (SELECT COALESCE(sum(-amount_cents),0)::bigint FROM folio_entries WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND entry_type='payment' AND payment_method IN ('stripe','viva')) folio_online,
          (SELECT COALESCE(sum(total_cents),0)::bigint FROM pos_sales WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND payment='room' AND status='paid') pos_room,
          (SELECT COALESCE(sum(amount_cents),0)::bigint FROM department_orders WHERE owner_id=$1 AND created_at>=$2 AND created_at<$3 AND status<>'cancelled') app_orders`),
+    // A money hold (payment-progress-core: unknown result, or refunded / disputed): neither recorded nor missing.
+    q(`SELECT t.provider,t.provider_reference AS ref,t.amount_cents,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
+        WHERE t.owner_id=$1 AND t.created_at>=$2 AND t.created_at<$3 AND t.status='unknown' AND t.kind='payment'`),
   ]);
   const issues = [
     ...orphanProvider.map((r) => ({ kind: "provider_without_folio", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), detail: `Πληρωμή ${r.provider} ${r.ref} (${eur(r.amount_cents)}) χωρίς εγγραφή πληρωμής στο folio.` })),
@@ -48,6 +51,7 @@ export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
     ...posVoid.map((r) => ({ kind: "void_not_reversed", reference: r.reference ?? "—", amountCents: Number(r.total_cents), detail: `Ακυρωμένη απόδειξη POS ${r.receipt_id} (${eur(r.total_cents)}) δεν αφαιρέθηκε από το folio.` })),
     ...orderMissing.map((r) => ({ kind: "order_without_folio", reference: r.reference, amountCents: Number(r.amount_cents), detail: `Παραγγελία «${r.title_el}» (${eur(r.amount_cents)}) χωρίς χρέωση στο folio.` })),
     ...orderCancel.map((r) => ({ kind: "cancel_not_reversed", reference: r.reference, amountCents: Number(r.amount_cents), detail: `Ακυρωμένη παραγγελία «${r.title_el}» (${eur(r.amount_cents)}) δεν αφαιρέθηκε από το folio.` })),
+    ...underReview.map((r) => ({ kind: "under_review", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), detail: `Σε έλεγχο: πληρωμή ${r.provider} ${r.ref} (${eur(r.amount_cents)}) περιμένει απόφαση στο PMS («Η χρέωση έγινε» / «Δεν έγινε χρέωση») — δεν μετράει ως καταχωρημένη.` })),
   ];
   const t = totals[0] ?? {};
   const out = { fromMs, toMs, totals: { providerCents: Number(t.provider ?? 0), folioOnlineCents: Number(t.folio_online ?? 0), posRoomCents: Number(t.pos_room ?? 0), appOrdersCents: Number(t.app_orders ?? 0) }, issues };
