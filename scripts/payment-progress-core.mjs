@@ -229,6 +229,27 @@ export async function paymentInProgress(client, owner, bookingId, now = Date.now
   return Boolean(r.rows[0]?.busy);
 }
 
+/**
+ * Whether another balance link of the booking (id <> `exceptLinkId`; 0 = any link) has a Stripe page in progress — the
+ * same definition as paymentInProgressSql's `checkout` (open, completed awaiting the bank, or stale and not yet confirmed
+ * expired at Stripe). A second page beside it could be paid twice.
+ */
+export async function checkoutInProgress(client, owner, bookingId, now = Date.now(), exceptLinkId = 0) {
+  const r = await client.query(`SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")} AND pl.id<>$4 LIMIT 1`, [owner, bookingId, now, exceptLinkId]);
+  return (r.rowCount ?? r.rows.length) > 0;
+}
+
+/**
+ * Why the automatic balance message may not send a link now (scripts/run-message-automations secureLink, checked before
+ * any link is reused or made), or null: `STALE_PAYMENT_LINK` — a page past its expiry that Stripe has not confirmed
+ * expired (staff: «Αποδέσμευση συνδέσμου πληρωμής»); `PAYMENT_IN_PROGRESS` — a page open or completed and awaiting the
+ * bank (checkoutInProgress). The message waits (deferred, retried hourly).
+ */
+export async function balanceLinkDeferral(client, owner, bookingId, now = Date.now()) {
+  if ((await staleCheckouts(client, owner, bookingId, now)).length) return "STALE_PAYMENT_LINK";
+  return (await checkoutInProgress(client, owner, bookingId, now)) ? "PAYMENT_IN_PROGRESS" : null;
+}
+
 /** A stale balance page Stripe could not be asked about is reported to staff once a day after this long past its expiry. */
 export const STALE_CHECKOUT_NOTICE_AFTER_MS = 24 * 3600_000;
 /** The balance-link payment named in a money hold's notice (lib/balance-webhook holdProblemCheckout uses the same words). */
@@ -280,7 +301,7 @@ const stripeNotFound = (e) => Number(e?.statusCode) === 404 || e?.code === "reso
  * only once Stripe confirms; or completed with its bank debit failed), `complete` (paid: a money hold), `async`
  * (completed, the bank debit still on its way; `pastFirstWindow` once it has outlived its first ASYNC_CHECKOUT_MS), or
  * `keep` (no key, Stripe failing or not answering, not finding the page, anything unclear: the link stays «in
- * progress»; `reason`: "no_key" | "not_found" | "error" | "unclear"). `sessions`: { retrieve(id, params), expire(id) }
+ * progress»; `reason`: "no_key" | "not_found" | "forbidden" (401 / 403: the key may not read it) | "error" | "unclear"). `sessions`: { retrieve(id, params), expire(id) }
  * (Stripe Checkout Sessions) or null.
  */
 async function stalePageAtStripe(sessions, id, now = Date.now()) {
@@ -288,7 +309,7 @@ async function stalePageAtStripe(sessions, id, now = Date.now()) {
   if (!sessions) return { kind: "keep", reason: "no_key" };
   let failure = null;
   const page = await Promise.resolve().then(() => sessions.retrieve(id, { expand: ["payment_intent"] })).catch((e) => ((failure = e), null));
-  if (!page || typeof page !== "object") return { kind: "keep", reason: failure && stripeNotFound(failure) ? "not_found" : "error" };
+  if (!page || typeof page !== "object") return { kind: "keep", reason: failure && stripeNotFound(failure) ? "not_found" : failure && stripeReadForbidden(failure) ? "forbidden" : "error" };
   if (page.status === "expired") return { kind: "release" };
   if (page.status === "open") {
     const closed = await Promise.resolve().then(() => sessions.expire(id)).catch(() => null);
@@ -313,7 +334,7 @@ async function stalePageAtStripe(sessions, id, now = Date.now()) {
 /**
  * A stale page kept «in progress» (Stripe could not be asked, or did not find it): staff told once a day once it is 24 h
  * past its expiry. `async`: a completed page whose bank debit is still pending past its first ASYNC_CHECKOUT_MS — told
- * once a day at once (it was extended again).
+ * each time the run extends it again (by ASYNC_CHECKOUT_MS: roughly every 15 days while the debit is pending).
  */
 async function staleCheckoutNotice(client, owner, row, now, why = "error") {
   if (why !== "async" && now - Number(row.checkout_expires_at ?? 0) <= STALE_CHECKOUT_NOTICE_AFTER_MS) return;
@@ -325,7 +346,9 @@ async function staleCheckoutNotice(client, owner, row, now, why = "error") {
     en: "it counts as «payment in progress» (no automatic charge or automatic cancellation, the guest cannot pay) until checked",
   };
   const what = why === "async"
-    ? { el: `η σελίδα πληρωμής υπολοίπου ${page} ολοκληρώθηκε αλλά η τραπεζική πληρωμή εκκρεμεί πάνω από 15 ημέρες`, en: `balance payment page ${page} was completed but the bank payment has been pending for over 15 days` }
+    ? { el: `η σελίδα πληρωμής υπολοίπου ${page} ολοκληρώθηκε, η τραπεζική πληρωμή εκκρεμεί >15 ημέρες (παρατείνεται ανά 15 ημέρες· η ειδοποίηση επαναλαμβάνεται σε κάθε παράταση)`, en: `balance payment page ${page} was completed, the bank payment pending >15 days (extended by 15 days at a time; this notice repeats at each extension)` }
+    : why === "forbidden"
+      ? { el: `η σελίδα πληρωμής υπολοίπου ${page} έληξε αλλά το κλειδί Stripe δεν έχει δικαίωμα ανάγνωσης πληρωμών — ελέγξτε τις ρυθμίσεις`, en: `balance payment page ${page} expired but the Stripe key may not read payments — check the settings` }
     : why === "not_found"
       ? { el: `η σελίδα πληρωμής υπολοίπου ${page} έληξε αλλά το Stripe δεν βρίσκει τη σελίδα με το τρέχον κλειδί`, en: `balance payment page ${page} expired but Stripe does not find the page with the current key` }
       : { el: `η σελίδα πληρωμής υπολοίπου ${page} έληξε αλλά το Stripe δεν απάντησε`, en: `balance payment page ${page} expired but Stripe did not answer` };
@@ -336,11 +359,11 @@ async function staleCheckoutNotice(client, owner, row, now, why = "error") {
 }
 
 /** Applies Stripe's verdict to a stale page, under the booking then link lock, only when the link still shows that page. */
-async function settleStaleCheckout(client, owner, row, verdict, now) {
+async function settleStaleCheckout(client, owner, row, verdict, now, info = {}) {
   await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
   const link = (await client.query(`SELECT status,checkout_session_id FROM balance_payment_links WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [row.id, owner])).rows[0];
   // the webhook, a new page or staff changed it meanwhile
-  if (!link || link.status !== "checkout_pending" || (link.checkout_session_id ?? null) !== (row.checkout_session_id ?? null)) return 0;
+  if (!link || link.status !== "checkout_pending" || (link.checkout_session_id ?? null) !== (row.checkout_session_id ?? null)) return ((info.changed = true), 0);
   if (verdict.kind === "complete") {
     const held = await holdCompletedCheckout(client, owner, { linkId: Number(row.id), bookingId: Number(row.booking_id), amountCents: Number(row.amount_cents) }, verdict.session, now);
     // already on the ledger (or held): the link pays what is left, as after a recorded partial payment
@@ -351,7 +374,7 @@ async function settleStaleCheckout(client, owner, row, verdict, now) {
     if (verdict.pastFirstWindow) await staleCheckoutNotice(client, owner, row, now, "async");
     return 0;
   } else if (verdict.kind !== "release") {
-    await staleCheckoutNotice(client, owner, row, now, verdict.reason === "not_found" ? "not_found" : "error");
+    await staleCheckoutNotice(client, owner, row, now, ["not_found", "forbidden"].includes(verdict.reason) ? verdict.reason : "error");
     return 0;
   }
   await client.query(`UPDATE balance_payment_links SET status='active',checkout_url=NULL,checkout_expires_at=NULL WHERE id=$1`, [row.id]);
@@ -400,7 +423,7 @@ export const RELEASE_LINK_CONFIRMATIONS = ["ΑΠΟΔΕΣΜΕΥΣΗ", "RELEASE"];
  * + grace) that keep it «payment in progress» — no automatic charge, no automatic cancellation, no guest payment. Each
  * page is asked at Stripe first (outside any transaction): expired there (or its bank debit failed) → released as the
  * hourly run would; paid → never released, the money-hold path (holdCompletedCheckout), BALANCE_PAGE_PAID; bank debit
- * still processing → BALANCE_PAGE_PROCESSING; Stripe cannot tell (no key, 404 — a page of another account or a rotated
+ * still processing → BALANCE_PAGE_PROCESSING; the link changed meanwhile (webhook, new page, another press) → LINK_CHANGED; Stripe cannot tell (no key, 404 — a page of another account or a rotated
  * key —, failing) → only with a typed confirmation (RELEASE_LINK_CONFIRMATIONS, else `CONFIRM_RELEASE_LINK:<reason>`),
  * then the link is revoked (never made payable again: that page may have been paid elsewhere) and staff are told.
  * `sessions`: Stripe Checkout Sessions or null. Returns { released, revoked }.
@@ -412,20 +435,26 @@ export async function staffReleaseStaleLink(tx, sessions, o) {
   const asked = [];
   for (const row of rows) asked.push({ row, verdict: await stalePageAtStripe(sessions, row.checkout_session_id ?? null, now) });
   // Stripe shows the money: a money hold (or released when that payment is already recorded) — never released unpaid
+  // (the link changed meanwhile — the webhook, a new page or another press: LINK_CHANGED, staff refresh the page)
   let paid = false;
-  for (const x of asked.filter((a) => a.verdict.kind === "complete")) if (!(await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now)))) paid = true;
+  const info = { changed: false };
+  for (const x of asked.filter((a) => a.verdict.kind === "complete")) {
+    const step = {};
+    if (!(await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now, step)))) { if (step.changed) info.changed = true; else paid = true; }
+  }
   if (paid) throw Error("BALANCE_PAGE_PAID");
+  if (info.changed) throw Error("LINK_CHANGED");
   if (asked.some((a) => a.verdict.kind === "async")) throw Error("BALANCE_PAGE_PROCESSING");
   const unclear = asked.filter((a) => a.verdict.kind === "keep");
   if (unclear.length && !RELEASE_LINK_CONFIRMATIONS.includes(String(o.confirmText ?? "").trim().toLocaleUpperCase("el"))) throw Error(`CONFIRM_RELEASE_LINK:${unclear[0].verdict.reason ?? "error"}`);
   let released = 0, revoked = 0;
-  for (const x of asked.filter((a) => a.verdict.kind === "release")) released += await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now));
+  for (const x of asked.filter((a) => a.verdict.kind === "release")) released += await tx((client) => settleStaleCheckout(client, o.ownerId, x.row, x.verdict, now, info));
   for (const { row, verdict } of unclear) {
     revoked += await tx(async (client) => {
       await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, row.booking_id]);
       const r = await client.query(`UPDATE balance_payment_links SET status='revoked',checkout_url=NULL,checkout_expires_at=NULL WHERE id=$1 AND owner_id=$2 AND status='checkout_pending' AND checkout_session_id IS NOT DISTINCT FROM $3`, [row.id, o.ownerId, row.checkout_session_id ?? null]);
-      if (!r.rowCount) return 0;
-      const why = { not_found: { el: "το Stripe δεν βρίσκει τη σελίδα με το τρέχον κλειδί", en: "Stripe does not find the page with the current key" }, no_key: { el: "δεν υπάρχει κλειδί Stripe", en: "no Stripe key" } }[verdict.reason] ?? { el: "το Stripe δεν απάντησε", en: "Stripe did not answer" };
+      if (!r.rowCount) return ((info.changed = true), 0);
+      const why = { forbidden: { el: "το κλειδί Stripe δεν έχει δικαίωμα ανάγνωσης πληρωμών", en: "the Stripe key may not read payments" }, not_found: { el: "το Stripe δεν βρίσκει τη σελίδα με το τρέχον κλειδί", en: "Stripe does not find the page with the current key" }, no_key: { el: "δεν υπάρχει κλειδί Stripe", en: "no Stripe key" } }[verdict.reason] ?? { el: "το Stripe δεν απάντησε", en: "Stripe did not answer" };
       await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [o.ownerId,
         `Ο σύνδεσμος πληρωμής υπολοίπου (σελίδα ${row.checkout_session_id} · ${row.reference}) αποδεσμεύτηκε από το προσωπικό (${o.actor}) χωρίς επιβεβαίωση από το Stripe (${why.el}) — η αυτόματη χρέωση και ακύρωση συνεχίζουν· ελέγξτε ότι η σελίδα δεν πληρώθηκε`.slice(0, 300),
         `The balance payment link (page ${row.checkout_session_id} · ${row.reference}) was released by staff (${o.actor}) without Stripe confirming (${why.en}) — automatic charge and cancellation resume; check the page was not paid`.slice(0, 300),
@@ -433,6 +462,7 @@ export async function staffReleaseStaleLink(tx, sessions, o) {
       return 1;
     });
   }
+  if (!released && !revoked && info.changed) throw Error("LINK_CHANGED");
   return { released, revoked };
 }
 

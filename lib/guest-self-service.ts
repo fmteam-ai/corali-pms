@@ -11,7 +11,7 @@ import { evenNights } from "@/lib/folio";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { guestChangePolicy, validNewStay } from "@/lib/guest-changes";
 import { pushNotification } from "@/lib/pms-notifications";
-import { revokeOpenBalanceLinks } from "@/lib/balance-payment";
+import { revokeLinksForNewAmount, revokeOpenBalanceLinks } from "@/lib/balance-payment";
 import { expireCheckoutSessions } from "@/lib/stripe-expire";
 import { publicAvailability } from "@/lib/public-rate";
 import { chargeMode, isClimateFee } from "@/lib/climate-fee";
@@ -392,9 +392,9 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? await heldMoneyNotice(c, owner, Number(b.id), "balance") : quote.refundDueCents > 0 && held ? await heldMoneyNotice(c, owner, Number(b.id), "refund") : { el: "", en: "" };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
-    // every open link (also one with a Stripe page open) was for the old amount
-    const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
-    if (Number(after.balance_cents) > 0 && !paymentUnderReview) {
+    // every open link was for the old amount — except one whose Stripe page is in progress: kept, and no new link beside it
+    const { expire, inProgress } = await revokeLinksForNewAmount(c, owner, Number(b.id), now);
+    if (Number(after.balance_cents) > 0 && !paymentUnderReview && !inProgress) {
       const payToken = newOpaqueToken();
       await c.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,$3,'active',$4,$5)`, [owner, b.id, hashToken(payToken), Date.parse(`${checkOut}T00:00:00Z`) + 3 * 86_400_000, now]);
       payUrl = `/pay-balance?token=${payToken}&lang=${lang}`;

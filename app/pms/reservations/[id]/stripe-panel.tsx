@@ -96,14 +96,15 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         return;
       }
       // CONFIRM_RELEASE_LINK:<reason>: Stripe cannot confirm the guest's page expired — staff type ΑΠΟΔΕΣΜΕΥΣΗ / RELEASE
+      // (`forbidden`: the Stripe key may not read payments — the prompt says so); a wrong word answers it again: shown below
       if (code === "CONFIRM_RELEASE_LINK" && !("confirmText" in body)) {
-        const typed = prompt(t("stp.releaseLink.typeConfirm"));
+        const typed = prompt(t(detail === "forbidden" ? "stp.releaseLink.typeConfirm.forbidden" : "stp.releaseLink.typeConfirm"));
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
         return;
       }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "NO_STALE_LINK", "BALANCE_PAGE_PAID", "BALANCE_PAGE_PROCESSING", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
-      if (d.ok || ["BALANCE_PAGE_PAID", "NO_STALE_LINK", "PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "NO_STALE_LINK", "BALANCE_PAGE_PAID", "BALANCE_PAGE_PROCESSING", "CONFIRM_RELEASE_LINK", "LINK_CHANGED", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
+      if (d.ok || ["BALANCE_PAGE_PAID", "NO_STALE_LINK", "LINK_CHANGED", "PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
   /**

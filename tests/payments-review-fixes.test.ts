@@ -4,7 +4,7 @@
 // outside database transactions with a stable key, and `processing` is neither a failure nor a payment.
 /* eslint-disable @typescript-eslint/no-explicit-any -- dynamic modules loaded from source for PGlite tests */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
@@ -321,7 +321,8 @@ test("F2 guest self-service: cancel revokes active AND checkout_pending links an
   for (const id of [active, pending]) assert.equal((await t.row(`SELECT status FROM balance_payment_links WHERE id=$1`, [id])).status, "revoked");
   assert.deepEqual(expired, [["cs_guest"]]);
   const src = readFileSync("lib/guest-self-service.ts", "utf8");
-  assert.equal((src.match(/revokeOpenBalanceLinks\(c, owner/g) ?? []).length, 2, "date change and cancel");
+  assert.equal((src.match(/revokeOpenBalanceLinks\(c, owner/g) ?? []).length, 1, "cancel");
+  assert.equal((src.match(/revokeLinksForNewAmount\(c, owner/g) ?? []).length, 1, "date change (R21A: keeps a page in progress)");
   assert.doesNotMatch(src, /status='revoked' WHERE owner_id=\$1 AND booking_id=\$2 AND status='active'/);
 });
 
@@ -1619,9 +1620,9 @@ test("R8 MED-1: the automatic «balance» reminder never creates or sends a link
   assert.equal(collection.unknownChargeNotice, progress.unknownChargeNotice, "one notice helper for every path (same dedup key)");
   const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
   // secureLink: under the booking lock, before reusing or creating any balance link
-  assert.match(worker, /if\(await unknownChargeHold\(client,owner,booking\.id\)\)\{await client\.query\("COMMIT"\);return null\}\s*const row=await client\.query\(`SELECT id,token_encrypted,expires_at,status FROM balance_payment_links/);
+  assert.match(worker, /if\(await unknownChargeHold\(client,owner,booking\.id\)\)\{await client\.query\("COMMIT"\);return null\}\s*(?:\/\/[^\n]*\n\s*)*\{const deferral=await balanceLinkDeferral\(client,owner,booking\.id\);[^\n]*\n\s*const row=await client\.query\(`SELECT id,token_encrypted,expires_at,status FROM balance_payment_links/); // (R21A: then the balance-page deferral)
   assert.match(worker, /if\(link===null\)throw Error\("UNKNOWN_CARD_CHARGE"\)/);
-  assert.match(worker, /e\.message==="UNKNOWN_CARD_CHARGE"/);
+  assert.match(worker, /\["UNKNOWN_CARD_CHARGE",(?:"\w+",?)*\]\.includes\(e\.message\)/); // (R21A: deferred alongside the balance-page reasons)
   assert.match(worker, /import \{(?:\w+,)*unknownChargeHold(?:,\w+)*\} from "\.\/payment-progress-core\.mjs"/);
   assert.doesNotMatch(readFileSync("scripts/payment-progress-core.mjs", "utf8"), /export function unknownCardChargeSql/, "unused export removed (NIT-4)");
 });
@@ -3816,7 +3817,7 @@ function staleSessions(state: { inTx: boolean }, script: { status?: string; paym
     retrieve: async (id: string, params?: { expand?: string[] }) => {
       assert.equal(state.inTx, false, "Stripe is never called inside a database transaction");
       calls.retrieved.push(id);
-      if (script.fail) throw Object.assign(Error(script.fail === 404 ? "No such checkout.session" : "Stripe down"), { statusCode: script.fail === 404 ? 404 : 500, type: script.fail === 404 ? "StripeInvalidRequestError" : "StripeAPIError", code: script.fail === 404 ? "resource_missing" : undefined });
+      if (script.fail) throw Object.assign(Error(script.fail === 404 ? "No such checkout.session" : "Stripe down"), { statusCode: typeof script.fail === "number" ? script.fail : 500, type: script.fail === 404 ? "StripeInvalidRequestError" : script.fail === 403 ? "StripePermissionError" : "StripeAPIError", code: script.fail === 404 ? "resource_missing" : undefined });
       // the PaymentIntent comes as an object only when the caller expands it
       const pi = script.pi && script.piStatus && params?.expand?.includes("payment_intent") ? { id: script.pi, status: script.piStatus } : script.pi ?? null;
       return { id, status: script.status, payment_status: script.payment_status ?? (script.status === "complete" ? "paid" : "unpaid"), payment_intent: pi, amount_total: 20000, currency: "eur", expires_at: script.expiresAt ?? Math.floor(Date.now() / 1000) - 3 * 3600 };
@@ -3964,7 +3965,9 @@ test("R19A NIT-5: a completed manual-capture booking page whose PaymentIntent wa
   assert.deepEqual(await kinds("pi_r19_proc", "processing"), ["processing"]);
   // R20A MED-1: every other status of a completed page keeps the rooms (voucher / bank transfer: requires_action);
   // succeeded with an unpaid page waits for the paid event (the normal flow)
-  for (const status of ["requires_payment_method", "requires_action", "requires_confirmation"]) assert.deepEqual(await kinds(`pi_r20_${status}`, status), ["processing"], status);
+  // R21A LOW-1: requires_payment_method (the bank debit failed) releases like canceled (asyncPageIntent `failed`)
+  assert.deepEqual(await kinds("pi_r21_rpm", "requires_payment_method"), ["failed"]);
+  for (const status of ["requires_action", "requires_confirmation"]) assert.deepEqual(await kinds(`pi_r20_${status}`, status), ["processing"], status);
   assert.deepEqual(await kinds("pi_r20_succ", "succeeded"), [], "succeeded + unpaid waits for the paid event");
 });
 
@@ -4265,5 +4268,152 @@ test("R20B MED: the stale-page notice says why — «δεν βρίσκει τη 
     assert.match(n.title_el, /αυτόματη ακύρωση/);
     assert.match(n.title_en, /automatic cancellation/);
   }
-  assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /status==="checkout_pending"&&\(await staleCheckouts\(client,owner,booking\.id\)\)\.length\)\{await client\.query\("COMMIT"\);return null\}/);
+  // (R21A: any stale or in-progress page of the booking defers the message — balanceLinkDeferral, tested below)
+  assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /const deferral=await balanceLinkDeferral\(client,owner,booking\.id\);if\(deferral\)\{await client\.query\("COMMIT"\);return \{deferred:deferral\}\}/);
+});
+
+// ---------------- Review 21A ----------------
+
+/** The automatic message's secureLink, run from the script's own source against PGlite (seal / unseal stubbed). */
+function automationSecureLink(t: Awaited<ReturnType<typeof setup>>) {
+  const src = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = src.indexOf("async function secureLink(");
+  const end = src.indexOf("finally{client.release()}}", start) + "finally{client.release()}}".length;
+  const ctx: Record<string, any> = { pool: { connect: async () => ({ query: t.pool.query, release: () => undefined }) }, owner: o, process: { env: { BOOKING_ORIGIN: "https://booking.test" } }, seal: (x: string) => `sealed:${x}`, unseal: (x: string) => x.replace(/^sealed:/, ""), randomBytes, createHash, Date, Number, Math, encodeURIComponent, ...progress };
+  vm.runInNewContext(`${src.slice(start, end)}\nthis.secureLink = secureLink;`, ctx);
+  return async (b: { id: number }) => { const r = await ctx.secureLink({ id: b.id, guest_language: "en", check_in: "2027-07-10", check_out: "2027-07-14" }, "balance"); return r && typeof r === "object" ? { ...r } : r; };
+}
+
+test("R21A MED (a) + R21B LOW-5: the balance message never reuses or makes a link while any balance page of the booking is in progress — SEPA debit pending (expiry extended), newest link without a token or expired; stale → STALE_PAYMENT_LINK", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const secureLink = automationSecureLink(t);
+  const links = async (bookingId: number) => (await t.pool.query(`SELECT id,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [bookingId])).rows.map((r) => String(r.status));
+  // link A: its page completed, the bank debit still pending — checkout_expires_at extended by ASYNC_CHECKOUT_MS (so no stale page)
+  const sepa = async () => {
+    const b = await t.booking({ card: true });
+    const a = await t.link(b.id, { session: `cs_r21_sepa${b.id}` });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now + progress.ASYNC_CHECKOUT_MS, a]);
+    return { b, a };
+  };
+  // A alone (R21B LOW-5): the reminder is deferred, no link
+  const only = await sepa();
+  assert.equal((await progress.staleCheckouts(t.pool, o, only.b.id, now)).length, 0, "not stale: extended");
+  assert.deepEqual(await secureLink(only.b), { deferred: "PAYMENT_IN_PROGRESS" });
+  assert.deepEqual(await links(only.b.id), ["checkout_pending"], "no new link");
+  // a newer link B: with a token, without one, expired — never sent, never replaced beside A
+  for (const variant of ["token", "no_token", "expired"] as const) {
+    const { b } = await sepa();
+    await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,$3,$4,'active',$5,$6)`, [o, b.id, `h-r21-${variant}-${b.id}`, variant === "no_token" ? null : "sealed:tokB", variant === "expired" ? now - 1 : now + 86_400_000, now]);
+    assert.deepEqual(await secureLink(b), { deferred: "PAYMENT_IN_PROGRESS" }, variant);
+    assert.deepEqual(await links(b.id), ["checkout_pending", "active"], `${variant}: nothing revoked or added`);
+  }
+  // a stale page (past expiry + grace, not confirmed expired at Stripe) behind a newer usable link → STALE_PAYMENT_LINK
+  const st = await t.booking({ card: true });
+  const sl = await t.link(st.id, { session: "cs_r21_stale" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, sl]);
+  await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,'h-r21-st','sealed:tokS','active',$3,$4)`, [o, st.id, now + 86_400_000, now]);
+  assert.deepEqual(await secureLink(st), { deferred: "STALE_PAYMENT_LINK" });
+  // nothing in progress: the open link is sent as before; none → a new one
+  const free = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,token_encrypted,status,expires_at,created_at) VALUES($1,$2,'h-r21-free','sealed:tokF','active',$3,$4)`, [o, free.id, now + 86_400_000, now]);
+  assert.equal(await secureLink(free), "https://booking.test/pay-balance?token=tokF&lang=en");
+  const fresh = await t.booking({ card: true });
+  assert.match(await secureLink(fresh), /^https:\/\/booking\.test\/pay-balance\?token=/);
+  assert.deepEqual(await links(fresh.id), ["active"]);
+  // the run defers the message (not counted as an attempt, hourly), with its own reason; the history shows it in words
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  assert.match(worker, /if\(typeof link==="object"\)throw Error\(link\.deferred\);/);
+  assert.match(worker, /\["UNKNOWN_CARD_CHARGE","STALE_PAYMENT_LINK","PAYMENT_IN_PROGRESS"\]\.includes\(e\.message\)\)\{await pool\.query\(`UPDATE message_deliveries SET status='pending',attempts=GREATEST\(attempts-1,0\),scheduled_at=\$1,last_error=\$4,/);
+  assert.ok(worker.indexOf("balanceLinkDeferral(client,owner,booking.id)") < worker.indexOf("SELECT id,token_encrypted,expires_at,status FROM balance_payment_links"), "checked before any link is reused or made");
+  const ui = readFileSync("app/pms/automations/automations-manager.tsx", "utf8");
+  assert.match(ui, /STALE_PAYMENT_LINK:"[^"]*«Αποδέσμευση συνδέσμου πληρωμής»[^"]*«Release payment link»/);
+  assert.match(ui, /PAYMENT_IN_PROGRESS:"[^"]*πληρωμή σε εξέλιξη[^"]*payment in progress/);
+  assert.match(ui, /deferredReasons\[x\.last_error\]\?\?x\.last_error/);
+});
+
+test("R21A MED (b): the guest's «Pay» on link B is refused (PAYMENT_IN_PROGRESS, no Stripe page) while another link's page is in progress — SEPA pending or stale", async () => {
+  const t = await setup();
+  const now = Date.now();
+  for (const expires of [now + progress.ASYNC_CHECKOUT_MS, now - progress.CHECKOUT_GRACE_MS - 60_000]) {
+    const b = await t.booking({ card: true });
+    const a = await t.link(b.id, { session: `cs_r21_b${b.id}` });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [expires, a]);
+    const token = `tok-r21-b${b.id}`, hash = createHash("sha256").update(token).digest("hex");
+    await t.link(b.id, { status: "active", session: null, hash });
+    const s = fakeSessions(null);
+    await assert.rejects(balancePayment.startBalanceCheckout(t.tx, s, { ownerId: o, origin: "https://booking.test", token, tokenHash: hash }), /PAYMENT_IN_PROGRESS/);
+    assert.equal(s.calls.created.length, 0);
+  }
+  // the link's own page is not «another» link: an open page of the same link is reused as before
+  const own = await t.booking({ card: true });
+  const hash = createHash("sha256").update("tok-r21-own").digest("hex");
+  await t.link(own.id, { hash, session: "cs_r21_own" });
+  assert.equal(await balancePayment.startBalanceCheckout(t.tx, fakeSessions({ id: "cs_r21_own", status: "open", amount_total: 20000, url: "https://checkout.stripe.test/own" }), { ownerId: o, origin: "https://booking.test", token: "tok-r21-own", tokenHash: hash }), "https://checkout.stripe.test/own");
+});
+
+test("R21A NIT-2: a stale page Stripe refuses with 401 / 403 is `forbidden` — the notice and the staff prompt say the key may not read payments", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r21_403" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - 25 * 3600_000, l]);
+  await progress.releaseStaleCheckouts(t.tx, o, b.id, now, staleSessions(t.state, { fail: 403 }));
+  const [n] = (await t.pool.query(`SELECT title_el,title_en FROM pms_notifications WHERE link LIKE $1`, [`/pms/reservations/${b.id}#stale-checkout-%`])).rows;
+  assert.match(n.title_el, /δεν έχει δικαίωμα ανάγνωσης πληρωμών/);
+  assert.match(n.title_en, /may not read payments/);
+  await assert.rejects(progress.staffReleaseStaleLink(t.tx, staleSessions(t.state, { fail: 403 }), { ownerId: o, actor: "7", bookingId: b.id, now }), /CONFIRM_RELEASE_LINK:forbidden/);
+  assert.deepEqual(await progress.staffReleaseStaleLink(t.tx, staleSessions(t.state, { fail: 403 }), { ownerId: o, actor: "7", bookingId: b.id, now, confirmText: "RELEASE" }), { released: 0, revoked: 1 });
+  assert.equal((await t.notes()).filter((x) => x.includes("cs_r21_403") && x.includes("δικαίωμα")).length, 2, "the staff notice names the permission too");
+  for (const lang of ["el", "en"] as const) assert.match((pmsDictionaries as any)[lang]["stp.releaseLink.typeConfirm.forbidden"], lang === "el" ? /δικαίωμα ανάγνωσης πληρωμών/ : /may not read payments/);
+  assert.match(readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8"), /detail === "forbidden" \? "stp\.releaseLink\.typeConfirm\.forbidden" : "stp\.releaseLink\.typeConfirm"/);
+});
+
+test("R21A NIT-1: a wrong typed word (CONFIRM_RELEASE_LINK / CONFIRM_NO_CHARGE answered again) shows «λάθος λέξη επιβεβαίωσης», not the generic error", () => {
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  const list = panel.match(/text: \[([^\]]*)\]\.includes\(code\) \? t\(`stp\.err\.\$\{code\}`/)?.[1] ?? "";
+  assert.match(list, /"CONFIRM_RELEASE_LINK"/);
+  assert.match(list, /"CONFIRM_CLOSE_CHECK"/);
+  assert.match(panel, /const UNKNOWN_ERRORS = \[[^\]]*"CONFIRM_NO_CHARGE"/);
+  for (const key of ["stp.err.CONFIRM_RELEASE_LINK", "stp.err.CONFIRM_NO_CHARGE"]) {
+    assert.match((pmsDictionaries as any).el[key], /Λάθος λέξη επιβεβαίωσης/, key);
+    assert.match((pmsDictionaries as any).en[key], /Wrong confirmation word/, key);
+  }
+});
+
+test("R21A NIT-3: staff release while the link changed meanwhile (webhook, new page) → LINK_CHANGED, not BALANCE_PAGE_PAID; nothing held", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r21_chg" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+  for (const script of [{ status: "complete", pi: "pi_r21_chg" }, { status: "expired" }]) {
+    await t.pool.query(`UPDATE balance_payment_links SET status='checkout_pending',checkout_session_id='cs_r21_chg' WHERE id=$1`, [l]);
+    const sessions = staleSessions(t.state, script);
+    const retrieve = sessions.retrieve;
+    // the webhook frees the link while staff wait for Stripe
+    sessions.retrieve = async (id: string, params?: any) => { const page = await retrieve(id, params); await t.pool.query(`UPDATE balance_payment_links SET status='active',checkout_session_id=NULL WHERE id=$1`, [l]); return page; };
+    await assert.rejects(progress.staffReleaseStaleLink(t.tx, sessions, { ownerId: o, actor: "7", bookingId: b.id, now }), /^Error: LINK_CHANGED$/, script.status);
+  }
+  assert.equal((await t.pool.query(`SELECT 1 FROM payment_transactions WHERE provider_reference='pi_r21_chg'`)).rows.length, 0, "no money hold");
+  for (const lang of ["el", "en"] as const) assert.ok((pmsDictionaries as any)[lang]["stp.err.LINK_CHANGED"]);
+  assert.match((pmsDictionaries as any).el["stp.err.LINK_CHANGED"], /άλλαξε στο μεταξύ — ανανεώστε τη σελίδα/);
+  assert.match(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8"), /"LINK_CHANGED"\]\.includes\(m\)/);
+});
+
+test("R21A NIT-4: the notice of a bank debit still pending says it repeats at each extension (every 15 days), as the run does", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const b = await t.booking({ card: true });
+  const l = await t.link(b.id, { session: "cs_r21_async" });
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - progress.CHECKOUT_GRACE_MS - 60_000, l]);
+  const oldPage = Math.floor((now - progress.ASYNC_CHECKOUT_MS - 3600_000) / 1000);
+  await progress.releaseStaleCheckouts(t.tx, o, b.id, now, staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi: "pi_r21_async", piStatus: "processing", expiresAt: oldPage }));
+  const [n] = (await t.pool.query(`SELECT title_el,title_en FROM pms_notifications WHERE link LIKE $1`, [`/pms/reservations/${b.id}#stale-checkout-%`])).rows;
+  assert.match(n.title_el, /σε κάθε παράταση/);
+  assert.match(n.title_en, /repeats at each extension/);
+  assert.match(n.title_el, /αυτόματη ακύρωση/, "the blocked part still fits");
+  // the next notice only once the extended expiry has passed (not the next day)
+  assert.equal(Number((await t.row(`SELECT checkout_expires_at FROM balance_payment_links WHERE id=$1`, [l])).checkout_expires_at), now + progress.ASYNC_CHECKOUT_MS);
+  assert.equal((await progress.staleCheckouts(t.pool, o, b.id, now + 86_400_000)).length, 0);
 });

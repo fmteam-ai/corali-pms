@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { asyncPageIntent, holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
+import { asyncPageIntent, checkoutInProgress, holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -10,6 +10,19 @@ export type CheckoutSessionsApi = Pick<Stripe["checkout"]["sessions"], "create" 
 export async function revokeOpenBalanceLinks(client: Q, ownerId: string, bookingId: number, exceptLinkId = 0): Promise<string[]> {
   const r = await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND id<>$3 AND status IN ('active','checkout_pending') RETURNING checkout_session_id`, [ownerId, bookingId, exceptLinkId]);
   return r.rows.map((x) => x.checkout_session_id).filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+/**
+ * A guest date change (lib/guest-self-service): the open links were for the old amount and are revoked — except a link
+ * whose Stripe page is in progress (open, awaiting the bank, or stale: payment-progress-core checkoutInProgress), which is
+ * kept: revoking it would let a new link be paid beside a page that may still be paid. `inProgress`: such a page is kept,
+ * so no new link may be made. Returns the Stripe pages to close after commit.
+ */
+export async function revokeLinksForNewAmount(client: Q, ownerId: string, bookingId: number, now = Date.now()): Promise<{ expire: string[]; inProgress: boolean }> {
+  const inProgress = await checkoutInProgress(client, ownerId, bookingId, now);
+  if (!inProgress) return { expire: await revokeOpenBalanceLinks(client, ownerId, bookingId), inProgress };
+  await client.query(`UPDATE balance_payment_links SET status='revoked' WHERE owner_id=$1 AND booking_id=$2 AND status='active'`, [ownerId, bookingId]);
+  return { expire: [], inProgress };
 }
 
 export type BalanceProblem = "cancelled" | "already_paid" | "stale_session" | "amount" | "unknown_link";
@@ -49,6 +62,9 @@ async function payable(client: Q, ownerId: string, row: LinkRow | null, now: num
   if (await moneyHeld(client, ownerId, Number(row.booking_id))) throw Error("PAYMENT_UNDER_REVIEW");
   // a staff or automatic card charge still processing or awaiting Stripe's answer: paying now could pay twice
   if (await paymentInProgress(client, ownerId, Number(row.booking_id), now, { checkout: false })) throw Error("PAYMENT_IN_PROGRESS");
+  // another link of the booking has a Stripe page in progress (open, awaiting the bank, or stale): a page on this link
+  // as well could be paid twice
+  if (await checkoutInProgress(client, ownerId, Number(row.booking_id), now, Number(row.id))) throw Error("PAYMENT_IN_PROGRESS");
   return amount;
 }
 

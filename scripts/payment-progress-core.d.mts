@@ -6,6 +6,8 @@ export declare const STRIPE_LOOKUP_SKEW_S: number;
 export declare const STRIPE_LOOKUP_MAX_PAGES: number;
 export declare function paymentInProgressSql(x: { owner: string; booking: string; now: string } & Parts): string;
 export declare function paymentInProgress(client: Q, owner: string, bookingId: number, now?: number, options?: Parts): Promise<boolean>;
+export declare function checkoutInProgress(client: Q, owner: string, bookingId: number, now?: number, exceptLinkId?: number): Promise<boolean>;
+export declare function balanceLinkDeferral(client: Q, owner: string, bookingId: number, now?: number): Promise<"STALE_PAYMENT_LINK" | "PAYMENT_IN_PROGRESS" | null>;
 /** Stripe Checkout Sessions as releaseStaleCheckouts asks them (a throw = Stripe could not tell). */
 export type StaleCheckoutApi = { retrieve(id: string, params?: { expand?: string[] }): Promise<unknown>; expire(id: string): Promise<unknown> };
 export declare function asyncPageIntent(page: unknown): "failed" | "succeeded" | "pending" | "unknown";

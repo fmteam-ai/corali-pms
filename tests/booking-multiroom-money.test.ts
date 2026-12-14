@@ -16,6 +16,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { PGlite } from "@electric-sql/pglite";
+import * as progress from "../scripts/payment-progress-core.mjs";
 
 const require = createRequire(import.meta.url);
 function moduleFromSource(path: string, dependencies: Record<string, unknown> = {}) {
@@ -147,9 +148,9 @@ async function checkoutAndFulfil(t: Awaited<ReturnType<typeof setup>>, body: Rec
   return { availability, session: s, quotedTotal: Number(j.totalCents), bookings };
 }
 
-function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}, notices: { titleEl: string; titleEn: string }[] = [], ledger: Record<string, any> = { ensureFolio: async () => undefined, recalcBooking: async () => undefined }) {
+function selfServiceModule(pool: Q, availability: Record<string, any>, extraEnv: Record<string, unknown> = {}, notices: { titleEl: string; titleEn: string }[] = [], ledger: Record<string, any> = { ensureFolio: async () => undefined, recalcBooking: async () => undefined }, balancePayment: Record<string, any> = { revokeOpenBalanceLinks: async () => [], revokeLinksForNewAmount: async () => ({ expire: [], inProgress: false }) }) {
   const db = { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) };
-  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/climate-fee": moduleFromSource("lib/climate-fee.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": ledger, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: unknown, n: { titleEl: string; titleEn: string }) => { notices.push(n); return 1; } }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": { revokeOpenBalanceLinks: async () => [] }, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
+  return moduleFromSource("lib/guest-self-service.ts", { "@/lib/climate-fee": moduleFromSource("lib/climate-fee.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined }, "@/lib/db": db, "@/lib/env": env(extraEnv), "@/lib/folio": folio, "@/lib/folio-db": ledger, "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: unknown, n: { titleEl: string; titleEn: string }) => { notices.push(n); return 1; } }, "@/lib/public-rate": availability, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": tapeChart, "@/lib/booking-gate-core": moduleFromSource("lib/booking-gate-core.ts"), "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined } });
 }
 
 /** What quoteChange would charge for the same stay of this room (one-room quote for its own party) minus what its folio holds. */
@@ -982,4 +983,25 @@ test("R20B2-3: a balance due while a dispute / close hold is open names that hol
   const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
   await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
   assert.ok(notices[0].titleEl.includes(" · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe"), notices[0].titleEl);
+});
+
+test("R21A MED: a guest date change while a balance page is in progress (bank debit pending) keeps that page and makes no new link beside it; otherwise a new link as before", async () => {
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const run = async (page: "sepa" | "stale" | "none") => {
+    const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+    const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+    const now = Date.now();
+    await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at) VALUES($1,$2,'h-old','active',$3,$4)`, [o, id, now + 86_400_000, now]);
+    if (page !== "none") await t.pool.query(`INSERT INTO balance_payment_links(owner_id,booking_id,token_hash,status,expires_at,created_at,checkout_session_id,checkout_expires_at,amount_cents) VALUES($1,$2,'h-page','checkout_pending',$3,$4,'cs_r21_page',$5,31500)`, [o, id, now + 86_400_000, now, page === "sepa" ? now + progress.ASYNC_CHECKOUT_MS : now - progress.CHECKOUT_GRACE_MS - 60_000]);
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, [], undefined, balancePayment);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+    assert.equal(q.ok, true, JSON.stringify(q));
+    const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+    const links = (await t.pool.query(`SELECT token_hash,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [id])).rows.map((x) => [x.token_hash === "h-old" || x.token_hash === "h-page" ? x.token_hash : "new", x.status]);
+    return { payUrl: r.payUrl, links };
+  };
+  for (const page of ["sepa", "stale"] as const) assert.deepEqual(await run(page), { payUrl: null, links: [["h-old", "revoked"], ["h-page", "checkout_pending"]] }, page);
+  const none = await run("none");
+  assert.match(String(none.payUrl), /^\/pay-balance\?token=/);
+  assert.deepEqual(none.links, [["h-old", "revoked"], ["new", "active"]]);
 });
