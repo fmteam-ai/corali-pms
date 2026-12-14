@@ -34,7 +34,7 @@ async function lockedBooking(client: Parameters<Parameters<typeof withTransactio
 function failure(e: unknown) {
   const m = e instanceof Error ? e.message : "";
   if (m === "PAYMENT_IN_PROGRESS_CONFIRM") return Response.json({ ok: false, error: m, inProgress: (e as Error & { inProgress?: unknown }).inProgress ?? [] }, { status: 409 });
-  const status = m === "NOT_FOUND" ? 404 : ["REFUND_EXCEEDS_PAYMENTS", "STRIPE_PAYMENT_IN_PROGRESS", "DATES_MISMATCH"].includes(m) ? 409 : e instanceof z.ZodError ? 400 : 500;
+  const status = m === "NOT_FOUND" ? 404 : ["REFUND_EXCEEDS_PAYMENTS", "DATES_MISMATCH"].includes(m) ? 409 : e instanceof z.ZodError ? 400 : 500;
   return Response.json({ ok: false, error: status === 500 ? "SAVE_FAILED" : e instanceof z.ZodError ? "INVALID_INPUT" : m }, { status });
 }
 
