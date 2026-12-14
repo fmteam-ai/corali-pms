@@ -390,7 +390,7 @@ test("F6: an unfinished charge of another amount, a guest paying by link, or a d
   await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(b.id)), /PAYMENT_PENDING:15000/);
   const old = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_old','payment','pending',20000,$3)`, [o, old.id, Date.now() - 24 * 3600_000]);
-  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(old.id)), /PAYMENT_UNKNOWN/, "older than Stripe's key window: never replayed blindly");
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({ list: () => null }, t.state), chargeInput(old.id)), /PAYMENT_UNKNOWN/, "older than Stripe's key window and Stripe cannot tell: never replayed blindly");
   assert.ok((await t.notes()).some((n) => n.startsWith("ΕΛΕΓΞΤΕ στο Stripe τη χρέωση €200.00")));
   const paying = await t.booking({ card: true });
   await t.link(paying.id);
@@ -462,14 +462,19 @@ test("F6 automatic collection: `processing` is not a failure (no link, no deadli
 
 // ---------------- Review 2 follow-ups (R1–R8) ----------------
 
-test("R1: automatic collection skips a booking whose PMS card charge has an unknown result (pending operation < 24 h)", async () => {
+test("R1/R4: automatic collection skips a booking whose PMS card charge has an unknown result (pending operation, until resolved — not for a fixed 24 h)", async () => {
   const t = await setup();
   const now = Date.now();
   const fresh = await t.booking({ card: true }), old = await t.booking({ card: true }), free = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_fresh','payment','pending',20000,$3),($1,$4,'stripe','pmsop_old','payment','pending',20000,$5)`, [o, fresh.id, now - 3_600_000, old.id, now - 25 * 3_600_000]);
   // the same condition as the run's candidate query
-  const ids = (await t.pool.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id IN ($2,$3,$4) AND NOT ${progress.paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$5" })} ORDER BY id`, [o, fresh.id, old.id, free.id, now])).rows.map((r) => Number(r.id));
-  assert.deepEqual(ids, [old.id, free.id]);
+  const due = async () => (await t.pool.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id IN ($2,$3,$4) AND NOT ${progress.paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$5" })} ORDER BY id`, [o, fresh.id, old.id, free.id, now])).rows.map((r) => Number(r.id));
+  assert.deepEqual(await due(), [free.id], "a PMS charge with no answer is still «in progress» after 24 h");
+  // resolved by the run (unknown after 23 h): no longer in progress, but its `unknown` attempt stops automatic retries
+  const [row] = (await collection.pendingCardOperations(t.pool, o)).filter((r: any) => r.provider_reference === "pmsop_old");
+  assert.equal((await collection.resolveCardOperation(t.tx, fakeAutoStripe(t.state, { list: () => null }), o, row, now)).kind, "unknown");
+  assert.deepEqual(await due(), [old.id, free.id]);
+  assert.equal(await t.tx((c) => collection.beginAutoCharge(c, o, old.id, { now })).then((r: any) => r.reason), "attempts", "no automatic charge of a charge that may have gone through");
   const run = readFileSync("scripts/run-balance-collection.mjs", "utf8");
   assert.match(run, /AND NOT \$\{paymentInProgressSql\(/);
   assert.match(run, /\[owner, today, policy\.days, Date\.now\(\)\]/);
@@ -765,10 +770,10 @@ test("MED2-B: while the run's Stripe call is in flight, a PMS charge and the gue
   assert.equal(pms2.calls.keys.length, 0, "Stripe not called");
   assert.equal(await progress.paymentInProgress(t.pool, o, p.id), true);
   assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, p.id)), "skip");
-  // older than Stripe's key window: unknown, and automatic collection stops for it too
+  // older than Stripe's key window and Stripe cannot tell: unknown, and automatic collection stops for it too
   const q = await t.booking({ card: true });
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','autoop_old','payment','pending',20000,$3)`, [o, q.id, Date.now() - 24 * 3_600_000]);
-  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(q.id)), /PAYMENT_UNKNOWN/);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({ list: () => null }, t.state), chargeInput(q.id)), /PAYMENT_UNKNOWN/);
   assert.deepEqual((await t.pool.query(`SELECT status FROM balance_collection_attempts WHERE booking_id=$1`, [q.id])).rows.map((r) => r.status), ["unknown"]);
 });
 
@@ -783,22 +788,22 @@ test("MED2: no answer from Stripe → the operation stays pending and blocks; th
   assert.equal(await progress.paymentInProgress(t.pool, o, b.id), true, "blocks other charges, the link and cancellation");
   assert.equal((await collection.collectBooking(t.tx, s, o, b.id)).kind, "skip", "not charged again in the meantime");
   // next run (11 min later): found by list on the booking's customer, recorded
-  const [row] = await collection.pendingAutoOperations(t.pool, o);
+  const [row] = await collection.pendingCardOperations(t.pool, o);
   const later = Number(row.created_at) + 11 * 60_000;
-  assert.equal((await collection.resolveAutoOperation(t.tx, s, o, row, later)).kind, "succeeded");
+  assert.equal((await collection.resolveCardOperation(t.tx, s, o, row, later)).kind, "succeeded");
   assert.equal(s.calls.listed[0].customer, "cus_1");
-  assert.equal(s.calls.listed[0].createdGte, Math.floor(Number(row.created_at) / 1000) - 60);
+  assert.equal(s.calls.listed[0].createdGte, Math.floor(Number(row.created_at) / 1000) - 3600, "an hour of clock skew allowed");
   assert.equal(s.calls.created, 1);
   assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0);
   assert.deepEqual((await autoOps(t, b.id)).map((r) => [r.provider_reference, r.status]), [["pi_auto_1", "succeeded"]]);
-  assert.deepEqual(await collection.pendingAutoOperations(t.pool, o), []);
+  assert.deepEqual(await collection.pendingCardOperations(t.pool, o), []);
   // never reached Stripe: provably absent after 10 min → abandoned; the booking is due again and charged once
   const d = await t.booking({ card: true });
   const down = fakeAutoStripe(t.state, { create: () => "down" });
   assert.equal((await collection.collectBooking(t.tx, down, o, d.id)).kind, "pending");
-  const [drow] = await collection.pendingAutoOperations(t.pool, o);
-  assert.equal((await collection.resolveAutoOperation(t.tx, down, o, drow, Number(drow.created_at) + 60_000)).kind, "pending", "too recent to trust «not found»");
-  assert.equal((await collection.resolveAutoOperation(t.tx, down, o, drow, Number(drow.created_at) + 11 * 60_000)).kind, "abandoned");
+  const [drow] = await collection.pendingCardOperations(t.pool, o);
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, drow, Number(drow.created_at) + 60_000)).kind, "pending", "too recent to trust «not found»");
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, drow, Number(drow.created_at) + 11 * 60_000)).kind, "abandoned");
   const ok = fakeAutoStripe(t.state);
   assert.equal((await collection.collectBooking(t.tx, ok, o, d.id)).kind, "succeeded");
   // a declined card: failed attempt, the run sends the payment link
@@ -823,14 +828,14 @@ test("MED2/LOW4: an operation that cannot be looked up (customer unknown, Stripe
   await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','autoop_nocus','payment','pending',20000,$3)`, [o, b.id, Date.now() - 3_600_000]);
   await t.pool.query(`UPDATE bookings SET payment_customer_ref=NULL WHERE id=$1`, [b.id]);
   const s = fakeAutoStripe(t.state);
-  let [row] = await collection.pendingAutoOperations(t.pool, o);
-  assert.equal((await collection.resolveAutoOperation(t.tx, s, o, row)).kind, "pending");
+  let [row] = await collection.pendingCardOperations(t.pool, o);
+  assert.equal((await collection.resolveCardOperation(t.tx, s, o, row)).kind, "pending");
   assert.equal(s.calls.listed.length, 0, "no customer: cannot be looked up");
   const down = fakeAutoStripe(t.state, { list: () => null });
   await t.pool.query(`UPDATE bookings SET payment_customer_ref='cus_1' WHERE id=$1`, [b.id]);
-  [row] = await collection.pendingAutoOperations(t.pool, o);
-  assert.equal((await collection.resolveAutoOperation(t.tx, down, o, row)).kind, "pending", "Stripe unreachable");
-  assert.equal((await collection.resolveAutoOperation(t.tx, down, o, row, Number(row.created_at) + 23.5 * 3_600_000)).kind, "unknown");
+  [row] = await collection.pendingCardOperations(t.pool, o);
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, row)).kind, "pending", "Stripe unreachable");
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, row, Number(row.created_at) + 23.5 * 3_600_000)).kind, "unknown");
   assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='autoop_nocus'`, [])).status, "unknown");
   assert.ok((await t.notes()).some((n) => n.startsWith(`ΕΛΕΓΞΤΕ στο Stripe την αυτόματη χρέωση υπολοίπου €200.00 · ${b.reference}`)));
   const attempts = (await t.pool.query(`SELECT status,created_at FROM balance_collection_attempts WHERE booking_id=$1`, [b.id])).rows as any[];
@@ -941,4 +946,181 @@ test("MED3c: the balance page offers the same methods as the booking checkout (c
   await balancePayment.startBalanceCheckout(t.tx, s2, { ownerId: o, origin: "https://booking.test", token: "tok-c2", tokenHash: hash2 });
   assert.equal(s2.calls.created[0].params.payment_method_types, undefined, "automatic methods: Stripe's dashboard choice");
   assert.match(readFileSync("app/api/public/pay-balance/route.ts", "utf8"), /cardOnly:!credentials\.options\.automaticMethods/);
+});
+
+// ---------------- Review 4 ----------------
+
+/** A PMS charge that Stripe made while its answer never reached the PMS (timeout after the charge, or the save failed). */
+async function lostPmsCharge(t: Awaited<ReturnType<typeof setup>>, bookingId: number, amountCents = 20000) {
+  const intents = fakeIntents({}, t.state);
+  let calls = 0;
+  const flaky = async (fn: (c: Q) => Promise<any>) => { if (++calls === 2) throw Error("DB_DOWN"); return t.tx(fn); };
+  await assert.rejects(cardCharge.chargeSavedCard(flaky, intents, chargeInput(bookingId, amountCents)), /DB_DOWN/);
+  const op = await t.row(`SELECT id,provider_reference,status,created_at FROM payment_transactions WHERE booking_id=$1 ORDER BY id DESC LIMIT 1`, [bookingId]);
+  assert.equal(op.status, "pending");
+  assert.equal(intents.calls.created, 1, "Stripe took the charge");
+  return { intents, op, made: { id: "pi_1", status: "succeeded", amount_received: amountCents, created: Math.floor(Number(op.created_at) / 1000), metadata: { kind: "pms_charge", pms_operation: String(op.provider_reference) } } };
+}
+
+test("R4-MED: a PMS charge Stripe took but never recorded (no staff retry) stays «in progress» past 24 h; the run finds it and records it like the PMS; never charged again", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const { op, made } = await lostPmsCharge(t, b.id);
+  const later = Number(op.created_at) + 25 * 3_600_000;
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id, later), true, "not released after 24 h");
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, b.id, later)), "skip");
+  const auto = fakeAutoStripe(t.state, { list: () => [made] });
+  assert.equal((await t.tx((c) => collection.beginAutoCharge(c, o, b.id, { now: later }))).kind, "skip", "the run does not charge again");
+  // the run looks the pending PMS operation up (list by customer, metadata.pms_operation) and records it
+  const rows = await collection.pendingCardOperations(t.pool, o);
+  assert.deepEqual(rows.map((r: any) => r.provider_reference), [op.provider_reference]);
+  assert.equal((await collection.resolveCardOperation(t.tx, auto, o, rows[0], later)).kind, "succeeded");
+  assert.equal(auto.calls.created, 0);
+  assert.equal((await t.row(`SELECT status,provider_reference FROM payment_transactions WHERE id=$1`, [op.id])).status, "succeeded");
+  const after = await t.bookingRow(b.id);
+  assert.equal(Number(after.balance_cents), 0);
+  assert.notEqual(after.folio_initialized_at, null, "folio set up as the PMS does (ensureFolio)");
+  assert.deepEqual(await t.folioPayments(b.id), [[-20000, null], [-20000, "pi_1"]], "payment at booking (ensureFolio) + the card charge");
+  assert.ok((await t.notes()).some((n) => n.startsWith("Καταγράφηκε η χρέωση κάρτας από το PMS €200.00")));
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id, later), false);
+  assert.deepEqual(await collection.pendingCardOperations(t.pool, o), []);
+  // the same booking recorded by the PMS itself (staff pressed again) ends identical: nights, lines, total, balance
+  const p = await t.booking({ card: true });
+  await cardCharge.chargeSavedCard(t.tx, fakeIntents({ create: (x) => ({ id: "pi_p", status: "succeeded", amount_received: x.amount }) }, t.state), chargeInput(p.id));
+  const shape = async (id: number) => ({
+    nights: (await t.pool.query(`SELECT stay_date,amount_cents,original_cents,payer FROM booking_nightly_rates WHERE booking_id=$1 ORDER BY stay_date`, [id])).rows,
+    lines: (await t.pool.query(`SELECT entry_type,category,description,amount_cents,payer,payment_method FROM folio_entries WHERE booking_id=$1 ORDER BY id`, [id])).rows,
+    totals: (await t.pool.query(`SELECT total_cents,balance_cents,balance_deadline_at FROM bookings WHERE id=$1`, [id])).rows,
+  });
+  assert.deepEqual(await shape(b.id), await shape(p.id));
+});
+
+test("R4-MED: the run's PMS recording flags an overpayment (paid in cash meanwhile) and closes a declined one without a payment link", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const { op, made } = await lostPmsCharge(t, b.id);
+  await cashPayment(t, b.id, 20000); // staff took cash after the warning
+  const [row] = await collection.pendingCardOperations(t.pool, o);
+  assert.equal((await collection.resolveCardOperation(t.tx, fakeAutoStripe(t.state, { list: () => [made] }), o, row, Number(op.created_at) + 3_600_000)).kind, "succeeded");
+  assert.ok((await t.notes()).some((n) => n.startsWith("ΕΛΕΓΞΤΕ: χρέωση κάρτας €200.00") && n.includes("υπερπληρωμή €200.00")));
+  // Stripe declined it: closed (failed), staff told, no payment link / deadline (staff were charging by hand)
+  const d = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_decl','payment','pending',20000,$3)`, [o, d.id, Date.now() - 3_600_000]);
+  const [drow] = await collection.pendingCardOperations(t.pool, o);
+  const r = await collection.resolveCardOperation(t.tx, fakeAutoStripe(t.state, { list: () => [{ id: "pi_d", status: "requires_payment_method", last_payment_error: { decline_code: "insufficient_funds" }, metadata: { pms_operation: "pmsop_decl" } }] }), o, drow);
+  assert.equal(r.kind, "closed");
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pmsop_decl'`, [])).status, "failed");
+  assert.equal(Number((await t.row(`SELECT count(*)::int n FROM balance_payment_links WHERE booking_id=$1`, [d.id])).n), 0);
+  assert.ok((await t.notes()).some((n) => n.startsWith("Η χρέωση κάρτας από το PMS €200.00") && n.includes("insufficient_funds")));
+  const run = readFileSync("scripts/run-balance-collection.mjs", "utf8");
+  assert.match(run, /for \(const row of await pendingCardOperations\(pool, owner\)\)/);
+  assert.match(run, /if \(r\.kind === "failed"\) await requestPayment/, "only a failed automatic charge sends the link");
+});
+
+test("R4-MED: nothing blocks forever — a pending PMS charge Stripe never saw is abandoned after 10 min; one that cannot be looked up becomes unknown at 23 h (notice + blocking attempt)", async () => {
+  const t = await setup();
+  const a = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_never','payment','pending',20000,$3)`, [o, a.id, Date.now()]);
+  let [row] = await collection.pendingCardOperations(t.pool, o);
+  const empty = fakeAutoStripe(t.state, { list: () => [] });
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 60_000)).kind, "pending", "too recent to trust «not found»");
+  assert.equal((await collection.resolveCardOperation(t.tx, empty, o, row, Number(row.created_at) + 11 * 60_000)).kind, "abandoned");
+  assert.equal(await progress.paymentInProgress(t.pool, o, a.id), false);
+  const u = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_dark','payment','pending',20000,$3)`, [o, u.id, Date.now()]);
+  [row] = await collection.pendingCardOperations(t.pool, o);
+  const down = fakeAutoStripe(t.state, { list: () => null });
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, row, Number(row.created_at) + 22 * 3_600_000)).kind, "pending");
+  assert.equal(await progress.paymentInProgress(t.pool, o, u.id), true);
+  assert.equal((await collection.resolveCardOperation(t.tx, down, o, row, Number(row.created_at) + 23.5 * 3_600_000)).kind, "unknown");
+  assert.equal(await progress.paymentInProgress(t.pool, o, u.id), false, "resolved: no longer in progress");
+  assert.ok((await t.notes()).some((n) => n.startsWith(`ΕΛΕΓΞΤΕ στο Stripe τη χρέωση κάρτας από το PMS €200.00 · ${u.reference}`)));
+  assert.deepEqual((await t.pool.query(`SELECT status FROM balance_collection_attempts WHERE booking_id=$1`, [u.id])).rows.map((x) => x.status), ["unknown"]);
+  // staff can still act: the PMS charges (a new operation)
+  const pms = fakeIntents({}, t.state);
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, pms, chargeInput(u.id))).status, "succeeded");
+  assert.equal(pms.calls.created, 1);
+});
+
+test("R4-MED: the PMS looks a stale (> 23 h) operation up before calling it unknown: found → recorded, never made → closed and charged anew", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const { op, made } = await lostPmsCharge(t, b.id);
+  const later = { ...chargeInput(b.id), now: Number(op.created_at) + 24 * 3_600_000 };
+  const found = fakeIntents({ list: () => [made] }, t.state);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, found, later), /PREVIOUS_PAYMENT_SETTLED/);
+  assert.equal(found.calls.created, 0, "not charged again");
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0);
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE id=$1`, [op.id])).status, "succeeded");
+  // provably never made at Stripe: closed as abandoned, and the press charges with a new operation (new key)
+  const n = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_gone','payment','pending',20000,$3)`, [o, n.id, Date.now() - 24 * 3_600_000]);
+  const fresh = fakeIntents({ list: () => [], create: (x) => ({ id: "pi_new", status: "succeeded", amount_received: x.amount }) }, t.state);
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, fresh, chargeInput(n.id))).status, "succeeded");
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pmsop_gone'`, [])).status, "abandoned");
+  assert.notEqual(fresh.calls.keys[0], "corali-pmsop_gone");
+  assert.equal(Number((await t.bookingRow(n.id)).balance_cents), 0);
+});
+
+test("R4-MED: the run abandoning a PMS operation while staff's replay is on its way to Stripe never loses the charge", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_race','payment','pending',20000,$3)`, [o, b.id, Date.now() - 3_600_000]);
+  let calls = 0;
+  const racy = async (fn: (c: Q) => Promise<any>) => {
+    const r = await t.tx(fn);
+    if (++calls === 1) await t.pool.query(`UPDATE payment_transactions SET status='abandoned' WHERE provider_reference='pmsop_race'`); // the run, meanwhile
+    return r;
+  };
+  const intents = fakeIntents({}, t.state);
+  assert.equal((await cardCharge.chargeSavedCard(racy, intents, chargeInput(b.id))).status, "succeeded");
+  assert.deepEqual(intents.calls.keys, ["corali-pmsop_race"], "the replay of the same operation");
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0, "Stripe's charge is recorded");
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_1'`, [])).status, "succeeded");
+});
+
+/** Stripe's list by customer: `created` ≥ gte, newest first, pages of `per` (starting_after = last id of the previous page). */
+function pagedList(all: any[], per = 2) {
+  return (gte: number, after?: string) => {
+    const rows = all.filter((x) => x.created >= gte).sort((x, y) => y.created - x.created);
+    const start = after ? rows.findIndex((x) => x.id === after) + 1 : 0;
+    const data = rows.slice(start, start + per);
+    return { data, has_more: start + per < rows.length };
+  };
+}
+
+test("R4-LOW: lookup window allows an hour of clock skew and pages through the list; «never made» only after every page", async () => {
+  const t = await setup();
+  const createdAt = Date.now();
+  // our clock 5 minutes ahead of Stripe's: the PaymentIntent is «older» than the operation row
+  const target = { id: "pi_skew", status: "succeeded", amount_received: 20000, created: Math.floor(createdAt / 1000) - 300, metadata: { pms_operation: "autoop_skew" } };
+  const others = Array.from({ length: 7 }, (_, i) => ({ id: `pi_o${i}`, status: "succeeded", created: Math.floor(createdAt / 1000) + i, metadata: { pms_operation: `other_${i}` } }));
+  const list = pagedList([target, ...others]);
+  const seen: any[] = [];
+  const stripe = { createIntent: async () => null, listIntents: async (p: { createdGte: number; startingAfter?: string }) => { seen.push(p); return list(p.createdGte, p.startingAfter); } } as any;
+  assert.deepEqual((await collection.findOperationByList(stripe, "cus_1", "autoop_skew", createdAt))?.intent?.id, "pi_skew");
+  assert.equal(seen[0].createdGte, Math.floor(createdAt / 1000) - 3600);
+  assert.deepEqual(seen.map((p) => p.startingAfter ?? null), [null, "pi_o5", "pi_o3", "pi_o1"], "followed has_more to the 4th page");
+  // absent after reading every page → provably absent; more pages than the cap → cannot tell (never abandoned)
+  assert.deepEqual(await collection.findOperationByList(stripe, "cus_1", "autoop_none", createdAt), { intent: null });
+  const many = pagedList(Array.from({ length: 30 }, (_, i) => ({ id: `pi_m${i}`, status: "succeeded", created: Math.floor(createdAt / 1000) + i, metadata: {} })));
+  const big = { createIntent: async () => null, listIntents: async (p: any) => many(p.createdGte, p.startingAfter) } as any;
+  assert.equal(await collection.findOperationByList(big, "cus_1", "autoop_none", createdAt), null);
+  // the PMS lookup: same window and paging (Stripe SDK `created.gte` / `starting_after`)
+  const b = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_skew','payment','pending',15000,$3)`, [o, b.id, createdAt - 3_600_000]);
+  const pmsTarget = { ...target, id: "pi_pms_skew", amount_received: 15000, created: Math.floor((createdAt - 3_600_000) / 1000) - 300, metadata: { pms_operation: "pmsop_skew" } };
+  const pmsList = pagedList([pmsTarget, ...others.map((x) => ({ ...x, created: x.created - 3600 }))]);
+  const params: any[] = [];
+  const intents = { ...fakeIntents({}, t.state), list: async (p: any) => { assert.equal(t.state.inTx, false); params.push(p); return pmsList(p.created.gte, p.starting_after); } };
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, intents as any, chargeInput(b.id)), /PREVIOUS_PAYMENT_SETTLED/, "found despite the skew: recorded, not abandoned");
+  assert.equal(params[0].created.gte, Math.floor((createdAt - 3_600_000) / 1000) - 3600);
+  assert.ok(params.length > 1 && params[1].starting_after, "paged");
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_pms_skew'`, [])).status, "succeeded");
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /q\.set\("starting_after", startingAfter\)/);
+});
+
+test("R4-NIT: the folio route no longer maps STRIPE_PAYMENT_IN_PROGRESS (nothing on its path throws it)", () => {
+  const route = readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8");
+  assert.doesNotMatch(route, /STRIPE_PAYMENT_IN_PROGRESS/);
 });

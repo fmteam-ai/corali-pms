@@ -13,7 +13,7 @@ import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingAutoOperations, processingPayments, queueGuest as queueGuestIn, reasonEl, resolveAutoOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -134,9 +134,10 @@ function autoStripe(key) {
       const response = await fetch("https://api.stripe.com/v1/payment_intents", { method: "POST", headers: { ...auth, "Content-Type": "application/x-www-form-urlencoded", "Idempotency-Key": idempotencyKey }, body: form, signal: AbortSignal.timeout(20_000) });
       return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
     },
-    async listIntents({ customer, createdGte }) {
+    async listIntents({ customer, createdGte, startingAfter }) {
       if (!key) return null;
       const q = new URLSearchParams({ customer, "created[gte]": String(createdGte), limit: "100" });
+      if (startingAfter) q.set("starting_after", startingAfter);
       const response = await fetch(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
       return response.ok ? response.json() : null;
     },
@@ -174,14 +175,15 @@ try {
       await closeDueRequest(pool, owner, row.attempt_id);
     } catch (error) { console.error(`Could not send the payment request for booking ${row.id}`, error); }
   }
-  // Automatic charges whose Stripe answer never arrived (pending autoop_…): looked up at Stripe and recorded, or after
-  // 23 hours marked unknown for staff; while pending they block every other charge and the guest's link.
+  // Card charges whose Stripe answer never arrived (pending autoop_… of earlier runs, pmsop_… PMS charges nobody
+  // finished): looked up at Stripe and recorded, abandoned when provably never made, or after 23 hours marked unknown
+  // for staff; while pending they block every other charge, the guest's link and automatic cancellation.
   const stripe = autoStripe(key);
-  for (const row of await pendingAutoOperations(pool, owner)) {
+  for (const row of await pendingCardOperations(pool, owner)) {
     try {
-      const r = await resolveAutoOperation(tx, stripe, owner, row);
+      const r = await resolveCardOperation(tx, stripe, owner, row);
       if (r.kind === "failed") await requestPayment(r.booking, r.amount, r.reason);
-    } catch (error) { console.error(`Could not resolve the automatic charge ${row.provider_reference}`, error); }
+    } catch (error) { console.error(`Could not resolve the card charge ${row.provider_reference}`, error); }
   }
   // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
   await releaseStaleCheckouts(pool, owner, null, Date.now());
