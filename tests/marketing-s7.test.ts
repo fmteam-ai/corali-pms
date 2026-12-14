@@ -571,7 +571,8 @@ test("wiring: analytics API permissions, kill-switch engage pauses ads, dashboar
   assert.equal(can("readonly", "marketing.approve" as never), false);
 
   const sql = readFileSync("server/postgres-schema.sql", "utf8");
-  const block = sql.slice(sql.indexOf("-- S7 analytics"));
+  const s7 = sql.indexOf("-- S7 analytics"), s7End = sql.indexOf("-- Social Manager · Video & Reels", s7);
+  const block = sql.slice(s7, s7End > s7 ? s7End : undefined); // only the S7 block (later additive blocks follow it)
   assert.ok(sql.indexOf("-- S7 analytics") > sql.indexOf("-- S3 attribution"), "the S7 block is appended after S3");
   for (const t of ["marketing_analytics_settings", "marketing_ab_tests", "marketing_proposals", "marketing_weekly_reports"]) assert.ok(block.includes(`CREATE TABLE IF NOT EXISTS ${t}`), t);
   assert.doesNotMatch(block, /ALTER TABLE (bookings|ad_campaigns|ads_settings|content_items)/, "S7 changes no existing table");

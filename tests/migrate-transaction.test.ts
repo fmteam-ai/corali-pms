@@ -88,7 +88,8 @@ for (const failAt of ["early", "middle", "final"] as const) {
   });
 }
 
-const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at"];
+const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
+  "booking_session_id"]; // (+ review 13/12: the online checkout session of a multi-room reservation — new, nullable)
 const S6_INBOX = ["kind", "lead_id", "thread_ref"];
 test("RT-02: v204 → v206 keeps every reservation, payment, room and the settings the owner edited; a second run changes nothing", async () => {
   const x = await v204WithData();
