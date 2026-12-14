@@ -63,8 +63,12 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   const { intents, complete } = await listStripePayments({ secretKey, fromMs, toMs, fetchImpl });
   const ours = intents.filter((pi) => pi.status === "succeeded" && (!pi.metadata?.owner_id || pi.metadata.owner_id === owner));
   const ids = ours.map((pi) => String(pi.id));
-  const recorded = ids.length
-    ? (await pool.query(`SELECT t.provider_reference AS ref,t.amount_cents,t.status,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.provider_reference=ANY($2::text[])`, [owner, ids])).rows
+  // a PMS card charge / automatic collection is recorded under its operation (metadata.pms_operation: pmsop_ / autoop_)
+  // until Stripe's answer is in — a row still `pending` / `unknown` under it is that payment, «Σε έλεγχο»
+  const operation = (pi) => (typeof pi.metadata?.pms_operation === "string" && pi.metadata.pms_operation ? pi.metadata.pms_operation : null);
+  const refs = [...ids, ...ours.map(operation).filter(Boolean)];
+  const recorded = refs.length
+    ? (await pool.query(`SELECT t.provider_reference AS ref,t.amount_cents,t.status,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.provider_reference=ANY($2::text[])`, [owner, refs])).rows
     : [];
   const byRef = new Map(recorded.map((r) => [String(r.ref), r]));
   const issues = [];
@@ -72,7 +76,8 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   for (const pi of ours) {
     const amount = Number(pi.amount_received ?? pi.amount ?? 0);
     stripeCents += amount;
-    const row = byRef.get(String(pi.id));
+    const opRow = operation(pi) ? byRef.get(operation(pi)) : undefined;
+    const row = byRef.get(String(pi.id)) ?? (opRow && ["pending", "unknown"].includes(String(opRow.status)) ? { ...opRow, status: "unknown" } : undefined);
     const who = pi.metadata?.booking_reference || pi.metadata?.reference || pi.description || "";
     // a money hold (payment-progress-core: refunded / disputed or unknown result, staff resolve it in the PMS) is neither
     // recorded nor missing: «Σε έλεγχο»

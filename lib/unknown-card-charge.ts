@@ -352,7 +352,8 @@ export const closeCheckConfirmed = (typed: string | undefined) => CLOSE_CHECK_CO
  *    hotel holds (`CLOSE_CHECK_MONEY:<pi>` otherwise), none disputed or in another currency, and none of its own
  *    PaymentIntents still payable (`CLOSE_CHECK_OPEN`); the key may not list payments (401 / 403) → `STRIPE_PERMISSION`;
  *  - any other reference cannot be read definitively (`CLOSE_CHECK_NOT_DEFINITIVE`: «Δεν έγινε χρέωση» is its path).
- * A `missing` capture — a `capturing` row, or a money hold made from a card hold (its capture sent, or its attempt marked
+ * A `missing` capture — a `capturing` row, an `authorized` one restored after a capture whose answer was lost
+ * (`capture_sent_at` kept), or a money hold made from a card hold (its capture sent, or its attempt marked
  * HOLD_FROM_AUTHORIZATION) — may have gone through under a previous Stripe account: it needs a second acknowledgement
  * (`confirmCapture`, else `CONFIRM_CLOSE_CAPTURE`), and once closed the stay's deadline is removed and its automatic
  * collection paused (`close_hold` attempt, lifted by staff with «Άρση»).
@@ -373,12 +374,12 @@ export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o
     if (!b) throw Error("NOT_FOUND");
     if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
     const ref = String(b.stripe_authorization_ref);
-    const row = (await c.query(`SELECT status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
+    const row = (await c.query(`SELECT status,amount_cents,capture_sent_at FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
     // a money hold is closed from its own row (opId)
     if (row?.status === "unknown") throw Error("PAYMENT_UNKNOWN");
     // any other row the hold has left for good only leaves a stale reference: cleared, nothing to close
     if (row && !["authorized", "capturing"].includes(String(row.status))) return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: 0, capture: false, settled: String(row.status) };
-    return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0), capture: row?.status === "capturing", settled: null };
+    return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0), capture: row?.status === "capturing" || row?.capture_sent_at != null, settled: null };
   });
   if (target.settled !== null) {
     await tx((c) => clearAuthorizationRef(c, o.ownerId, target.ref));
