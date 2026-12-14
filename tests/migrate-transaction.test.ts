@@ -161,7 +161,7 @@ test("R24 review: the climate rename lists the Greek capitals (PGlite folds Gree
   const src = readFileSync("scripts/migrate-core.mjs", "utf8");
   const i = src.indexOf('key("init:charge-brand-names")');
   const sql = src.slice(i, src.indexOf("[o.ownerId]", i));
-  for (const pat of ["'%ΚΛΙΜΑΤΙΚ%'", "'%ΑΝΘΕΚΤΙΚΟΤΗΤ%'", "'%Ανθεκτικότητ%'", "'%κλιματικ%'", "'%Κλιματικ%'"]) assert.ok(sql.includes(pat), `lists ${pat}`);
+  for (const pat of ["'%ΚΛΙΜΑΤΙΚ%'", "'%ΑΝΘΕΚΤΙΚΟΤΗΤ%'", "'%ΑΝΘΕΚΤΙΚΌΤΗΤ%'", "'%Ανθεκτικοτητ%'", "'%Ανθεκτικότητ%'", "'%κλιματικ%'", "'%Κλιματικ%'"]) assert.ok(sql.includes(pat), `lists ${pat}`);
   assert.ok(!/'%(κλιματ|Κλιματ|ΚΛΙΜΑΤ)%'/.test(sql), "no bare «κλιματ» stem: it would catch Κλιματιστικό / ΚΛΙΜΑΤΙΣΤΙΚΟ");
   assert.ok(ONE_TIME_INIT.includes("init:charge-brand-names"), "an install with data records it as a baseline and never rewrites its records");
 });

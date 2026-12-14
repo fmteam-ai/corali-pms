@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { sealSecrets } from "../scripts/integration-state-core.mjs";
-import { RECON_UNCHECKED_TEXT, checkReliability, recoverReliability, runReliabilityAlerts } from "../scripts/reliability-core.mjs";
+import { RECON_UNCHECKED_TEXT, checkReliability, recoverReliability, runReliabilityAlerts, stripeReconcileKeyAt } from "../scripts/reliability-core.mjs";
 
 process.env.PMS_DOCUMENT_KEY = "test-document-key-0123456789abcdef0123456789abcdef";
 
@@ -342,12 +342,27 @@ test("R24 review: while Stripe is not usable, an old Stripe run's «not checked�
     // the money difference stays (a fact of a real run, not fixed by switching Stripe off); «not checked» goes
     assert.ok(p.items.some((i: { key: string; level: string }) => i.key.startsWith("recon:stripe:amount_mismatch:pi_fail") && i.level === "fail"), JSON.stringify(p.items));
     assert.ok(!p.info.some((l: string) => /pi_info/.test(l)), JSON.stringify(p.info));
+    assert.match(p.items.find((i: { key: string }) => i.key.startsWith("recon:stripe:amount_mismatch"))!.text, /δεν είναι πλέον σε χρήση εδώ: ελέγξτε το στο Stripe/);
     assert.ok(p.info.some((l: string) => /δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ/.test(l)), JSON.stringify(p.info));
     await db.query(`INSERT INTO provider_connections(owner_id,provider_key,active,secrets_encrypted,updated_by,updated_at) VALUES($1,'stripe',1,$2,'qa',$3)`, [o, sealSecrets({ secretKey: "sk_test_x" }, documentKey), now]);
     p = await area();
     assert.ok(p.items.some((i: { key: string; level: string }) => i.key.startsWith("recon:stripe:amount_mismatch:pi_fail") && i.level === "fail"), JSON.stringify(p.items));
     assert.ok(p.info.some((l: string) => /pi_info: δεν ελέγχθηκε/.test(l)), JSON.stringify(p.info));
   } finally { if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved; await db.close(); }
+});
+
+test("R24 review: «Έλεγχος τώρα» uses the same Stripe key rule as the board and the daily run (a secret key alone is enough; blank = unset)", async () => {
+  const src = readFileSync("lib/reliability.ts", "utf8");
+  const body = src.slice(src.indexOf("async function reconcileNow"), src.indexOf("let lastSync"));
+  assert.match(body, /stripeReconcileKeyAt\(/);
+  assert.doesNotMatch(src, /stripeCredentials/, "not the webhook-secret rule of the payment pages");
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    assert.equal(await stripeReconcileKeyAt({ pool, owner: "hotel-corali", envKey: "sk_test_env" }), "sk_test_env", "no connection: the environment key alone");
+    assert.equal(await stripeReconcileKeyAt({ pool, owner: "hotel-corali", envKey: "   " }), null, "a blank key is no key");
+  } finally { await db.close(); }
 });
 
 test("R24 NIT: the availability diagnostics probe uses the engine's validity rule (valid_from < check-out)", () => {

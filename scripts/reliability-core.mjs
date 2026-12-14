@@ -55,8 +55,8 @@ export function moneyReconcileGate(now, runs = {}, stripeUsable = false) {
 
 /**
  * R22B: is Stripe usable for the money reconciliation, worked out as the cron does (run-message-automations
- * runReconciliations): the saved connection when there is one (inactive or its key unreadable: none; otherwise its
- * secretKey), else STRIPE_SECRET_KEY — and only a key this environment allows (stripe-mode-core). Never throws.
+ * runReconciliations): the saved connection when there is one (inactive: none; otherwise its secretKey — an unreadable
+ * saved key falls back to STRIPE_SECRET_KEY, as the cron does), else STRIPE_SECRET_KEY (blank counts as unset) — and only a key this environment allows (stripe-mode-core). Never throws.
  */
 export async function stripeUsableAt(args) { return Boolean(await stripeReconcileKeyAt(args)); }
 
@@ -67,7 +67,7 @@ export async function stripeReconcileKeyAt({ pool, owner, documentKey = process.
     const row = (await pool.query(`SELECT active,secrets_encrypted FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe'`, [owner]).catch(() => ({ rows: [] }))).rows[0];
     let c = null;
     if (row) { if (!Number(row.active)) c = { disabled: true }; else try { c = { secrets: unsealSecrets(row.secrets_encrypted, documentKey) }; } catch { c = null; } }
-    const rawKey = c ? (!c.disabled ? c.secrets?.secretKey : null) : envKey;
+    const rawKey = String((c ? (!c.disabled ? c.secrets?.secretKey : null) : envKey) ?? "").trim();
     return rawKey && stripeKeyAllowed(rawKey, await testEnvironmentAt((sql, params) => pool.query(sql, params), owner)) ? String(rawKey) : null;
   } catch { return null; }
 }
@@ -265,7 +265,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     // R24 review: while Stripe is not usable here, an old run's «not checked» items are not current information; its money
     // differences stay — they are facts of a real run, not fixed by switching Stripe off (their alerts must not «recover»)
     for (const i of issues.slice(0, 15)) if (i.level === "info") { if (actionable) info("payments", `${label}: ${i.detail}`); }
-    else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
+    else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}${actionable ? "" : " (από τον τελευταίο έλεγχο — το Stripe δεν είναι πλέον σε χρήση εδώ: ελέγξτε το στο Stripe και επιβεβαιώστε την ειδοποίηση)"}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
     // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
     if (!actionable) info("payments", `${label}: δεν ελέγχεται — το Stripe δεν είναι σε χρήση εδώ (τελευταίος έλεγχος ${hhmm(run.ran_at)})`);
     else if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: ${issues.some((i) => i.level === "info") ? RECON_UNCHECKED_TEXT.el : "χωρίς διαφορές"}`);

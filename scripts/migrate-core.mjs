@@ -118,7 +118,7 @@ async function migrateLocked(client, o, now, inject) {
     await once(client, key("init:charge-brand-names"), `UPDATE mandatory_charges SET
         name_en='Climate Crisis Resilience Fee', name_el='Τέλος ανθεκτικότητας στην κλιματική κρίση'
       WHERE owner_id=$1 AND (category IN ('climate_resilience','climate_tax')
-        OR name ILIKE ANY (ARRAY['%κλιματικ%','%Κλιματικ%','%ΚΛΙΜΑΤΙΚ%','%ανθεκτικότητ%','%ανθεκτικοτητ%','%Ανθεκτικότητ%','%Ανθεκτικοτητ%','%ΑΝΘΕΚΤΙΚΟΤΗΤ%','%climate crisis%','%climate resilien%']))`, [o.ownerId], now);
+        OR name ILIKE ANY (ARRAY['%κλιματικ%','%Κλιματικ%','%ΚΛΙΜΑΤΙΚ%','%ανθεκτικότητ%','%ανθεκτικοτητ%','%Ανθεκτικότητ%','%Ανθεκτικοτητ%','%ΑΝΘΕΚΤΙΚΟΤΗΤ%','%ΑΝΘΕΚΤΙΚΌΤΗΤ%','%climate crisis%','%climate resilien%']))`, [o.ownerId], now);
     // Birthday offers are personal single-use codes issued by scripts/run-birthday-automation.mjs; the former shared code is retired.
     await once(client, key("init:birthday10-retired"), `UPDATE coupons SET active=0 WHERE owner_id=$1 AND code='BIRTHDAY10' AND purpose='birthday'`, [o.ownerId], now);
     inject("final");
