@@ -218,3 +218,51 @@ test("3rd review 6: the start-up log only in a PMS window, the installation id p
   assert.match(guard, /case UNCONFIGURED: return a != Action\.RESTORE && a != Action\.SAVE_BASELINE && a != Action\.INFO_DIAG;/);
   assert.match(guard, /case PMS_MAINTENANCE: return a != Action\.SAVE_BASELINE;/);
 });
+
+// ───────────── 4th independent review of 1.30 (14/12/2026) ─────────────
+
+test("4th review MED 1a: a finishing set-up screen that is destroyed ends the window (MainActivity singleTask cleared it during a Settings detour)", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const onDestroy = s.slice(s.indexOf("protected void onDestroy()"), s.indexOf("protected void onResume()"));
+  assert.match(onDestroy, /if \(TvGuard\.destroyEndsWindow\(isFinishing\(\), isChangingConfigurations\(\)\)\) leaveWindow\("set-up screen closed"\);/);
+  assert.ok(onDestroy.indexOf("destroyEndsWindow") < onDestroy.indexOf("super.onDestroy()"), "before super.onDestroy()");
+});
+
+test("4th review MED 1b: the set-up screen marks «entered» for the open window; MainActivity in front ends that window", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const gate = s.slice(s.indexOf("private void applyGate()"), s.indexOf("private void closeGate()"));
+  assert.match(gate, /if \(TvGuard\.pmsWindow\(m\)\) prefs\.markSetupEntered\(\);/, "every gate check inside a PMS window ties the marker to it");
+  const main = src(`${APP}/MainActivity.java`);
+  const onResume = main.slice(main.indexOf("protected void onResume()"), main.indexOf("protected void onPause()"));
+  assert.match(onResume, /if \(prefs\.endWindowAfterSetup\(\)\) BootLog\.add\(this, "set-up window ended: welcome screen in front"\);/);
+  assert.ok(onResume.indexOf("endWindowAfterSetup") < onResume.indexOf("if (prefs.boundElsewhere())"), "first, before any early return");
+  const prefs = src(`${APP}/Prefs.java`);
+  assert.match(prefs, /void markSetupEntered\(\) \{[\s\S]{0,300}putLong\("setup_entered_end", setupElapsedEnd\(\)\)\.putInt\("setup_entered_boot", setupBoot\(\)\)/);
+  assert.match(prefs, /boolean endWindowAfterSetup\(\) \{[\s\S]{0,300}TvGuard\.enteredThisWindow\(p\.getLong\("setup_entered_end", 0\), p\.getInt\("setup_entered_boot", -1\), setupElapsedEnd\(\), setupBoot\(\)\)/);
+  assert.match(prefs, /void openSetupWindow\(long elapsedEnd, int boot, boolean maintenance\) \{[\s\S]{0,300}\.putLong\("setup_entered_end", keepEnteredMark\(\) \? elapsedEnd : 0\)\.putInt\("setup_entered_boot", keepEnteredMark\(\) \? boot : -1\)\.commit\(\);/, "a re-opened window keeps the marker only if it extends an open, entered one");
+  assert.match(prefs, /private boolean keepEnteredMark\(\) \{\s*return TvGuard\.keepEnteredMark\(p\.getLong\("setup_entered_end", 0\), p\.getInt\("setup_entered_boot", -1\),\s*setupElapsedEnd\(\), setupBoot\(\), android\.os\.SystemClock\.elapsedRealtime\(\), bootCount\(\)\);/);
+  // every way a window ends drops the markers too
+  assert.match(prefs, /void endSetupWindow\(\) \{ p\.edit\(\)[^\n]*\.remove\("setup_entered_end"\)\.remove\("setup_entered_boot"\)\.remove\("setup_detour_at"\)\.remove\("setup_detour_boot"\)/);
+  const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
+  assert.match(clear, /\.remove\("setup_entered_end"\)\.remove\("setup_entered_boot"\)\.remove\("setup_detour_at"\)\.remove\("setup_detour_boot"\)/);
+});
+
+test("4th review MED 1c: the Settings detour is capped at 5 minutes — checked on every guard evaluation", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  assert.match(s, /private void startOwn\(Intent i\) \{\s*ownScreenInFront = true;\s*prefs\.markSetupDetour\(\);/);
+  assert.match(s, /protected void onResume\(\) \{\s*super\.onResume\(\);\s*applyGate\(\);[^\n]*\n\s*ownScreenInFront = false;[^\n]*\n\s*if \(prefs != null\) prefs\.endSetupDetour\(\);/, "back in time: the detour ends (after the gate saw an expired one)");
+  const prefs = src(`${APP}/Prefs.java`);
+  const open = prefs.slice(prefs.indexOf("boolean setupWindowOpen()"), prefs.indexOf("long setupWindowLeftMs()"));
+  assert.match(open, /TvGuard\.detourExpired\(p\.getLong\("setup_detour_at", 0\), p\.getInt\("setup_detour_boot", -1\), now, cur\)/);
+  assert.match(prefs, /void markSetupDetour\(\) \{[\s\S]{0,300}putLong\("setup_detour_at", android\.os\.SystemClock\.elapsedRealtime\(\)\)\.putInt\("setup_detour_boot", bootCount\(\)\)/);
+  assert.match(src(`${APP}/TvGuard.java`), /static final long DETOUR_MAX_MS = 5 \* 60_000L;/);
+});
+
+test("4th review LOW 1: the offline recovery's note follows Outage.SERVICE.rejected() (a refused link is not «the server does not answer»)", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const gate = s.slice(s.indexOf("private void applyGate()"), s.indexOf("private void closeGate()"));
+  assert.match(gate, /if \(m == TvGuard\.Mode\.OFFLINE_RECOVERY\) \{\s*(?:\/\/[^\n]*\s*)*String\[\] n = TvGuard\.offlineRecoveryNote\(Outage\.SERVICE\.rejected\(\)\);\s*modeNote\.setText\(Prefs\.t\(n\[0\], n\[1\]\)\);/);
+  assert.doesNotMatch(gate, /Ο server του ξενοδοχείου δεν απαντά/, "the text lives in TvGuard (JVM-tested), not hard-coded here");
+  const o = src(`${APP}/Outage.java`);
+  assert.match(o, /refused\.clear\(\);\s*unreachable\.add\(elapsed\);\s*rejected = false;/, "an unreachable check clears «rejected»");
+});

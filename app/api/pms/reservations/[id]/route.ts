@@ -117,7 +117,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncAc(user.ownerId,[Number(updated.room_id)]).catch((e)=>console.error("A/C power sync failed",e));
     // Corali TV 1.30 (3rd independent review, finding 1b): a guest checks in — a set-up window opened for the room in the
     // last 20′ is closed on the TV (SETUP_WINDOW 0). Never delays or fails the check-in (the function catches + logs).
-    if(input.action==="check_in"&&updated?.room_id)void closeSetupWindowAtCheckIn(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV set-up window close failed",e));
+    // 4th independent review (LOW 2): the same when a CHECKED-IN guest is moved to another room (its window closes).
+    if((input.action==="check_in"||(input.action==="move"&&updated?.status==="checked_in"))&&updated?.room_id)void closeSetupWindowAtCheckIn(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV set-up window close failed",e));
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void irAutoOnStay(user.ownerId,Number(updated.room_id),input.action==="check_in").catch((e)=>console.error("IR A/C failed",e));
     // Housekeeping phones: the room is free to clean.
     if(input.action==="check_out"&&updated?.room_id)void alertCheckout(user.ownerId,Number(updated.room_id));

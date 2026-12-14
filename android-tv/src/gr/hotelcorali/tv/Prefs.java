@@ -58,7 +58,17 @@ final class Prefs {
     int setupBoot() { return p.getInt("setup_boot", -1); }
     /** 3rd independent review (finding 1c): maintenance = a window for an OCCUPIED room (everything but the baseline). */
     void openSetupWindow(long elapsedEnd, int boot, boolean maintenance) {
-        p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).putBoolean("setup_maintenance", maintenance).remove("setup_until").commit();
+        p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).putBoolean("setup_maintenance", maintenance).remove("setup_until")
+                .putLong("setup_entered_end", keepEnteredMark() ? elapsedEnd : 0).putInt("setup_entered_boot", keepEnteredMark() ? boot : -1).commit();
+        if (p.getLong("setup_entered_end", 0) == 0) endSetupDetour(); // a new window starts without a Settings detour
+    }
+    /**
+     * 4th independent review (MED 1b): read before the new window is committed — the «set-up entered» marker follows
+     * only an extension of the open window staff are in (TvGuard.keepEnteredMark); a new window starts without one.
+     */
+    private boolean keepEnteredMark() {
+        return TvGuard.keepEnteredMark(p.getLong("setup_entered_end", 0), p.getInt("setup_entered_boot", -1),
+                setupElapsedEnd(), setupBoot(), android.os.SystemClock.elapsedRealtime(), bootCount());
     }
     /** The stored window is a maintenance one (no «Save baseline»). */
     boolean setupMaintenance() { return p.getBoolean("setup_maintenance", false); }
@@ -66,11 +76,43 @@ final class Prefs {
      * Ends any set-up window (a new connection, a revocation, it has passed, staff left the set-up screen, the PMS closed
      * it, a reboot). "setup_until": an earlier 1.30 build's wall-clock value.
      */
-    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until").commit(); }
+    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until").remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot").commit(); }
+    /**
+     * 4th independent review (MED 1b): the set-up screen is in use during the open window — ties the «entered» marker
+     * to it (its end + boot). When the welcome screen comes to the front later, the window ends (endWindowAfterSetup).
+     */
+    void markSetupEntered() {
+        if (p.getLong("setup_entered_end", 0) == setupElapsedEnd() && p.getInt("setup_entered_boot", -1) == setupBoot()) return;
+        p.edit().putLong("setup_entered_end", setupElapsedEnd()).putInt("setup_entered_boot", setupBoot()).commit();
+    }
+    /**
+     * 4th independent review (MED 1b): MainActivity is in front after the set-up screen was entered during the stored
+     * window — staff have left it (e.g. Home / the welcome screen from an Android Settings screen): the window ends.
+     * True when an open window was ended.
+     */
+    boolean endWindowAfterSetup() {
+        if (!TvGuard.enteredThisWindow(p.getLong("setup_entered_end", 0), p.getInt("setup_entered_boot", -1), setupElapsedEnd(), setupBoot())) return false;
+        boolean open = setupWindowOpen();
+        endSetupWindow();
+        return open;
+    }
+    /** 4th independent review (MED 1c): staff leave the set-up screen for an Android Settings screen it opened (startOwn). */
+    void markSetupDetour() {
+        p.edit().putLong("setup_detour_at", android.os.SystemClock.elapsedRealtime()).putInt("setup_detour_boot", bootCount()).commit();
+    }
+    /** 4th independent review (MED 1c): the set-up screen is back in front — the detour is over. */
+    void endSetupDetour() {
+        if (p.contains("setup_detour_at") || p.contains("setup_detour_boot")) p.edit().remove("setup_detour_at").remove("setup_detour_boot").commit();
+    }
     /** Is the PMS's set-up window open now (TvGuard.windowOpen: monotonic clock, this boot)? A window that has passed is cleared. */
     boolean setupWindowOpen() {
         long end = setupElapsedEnd(), now = android.os.SystemClock.elapsedRealtime();
         int boot = setupBoot(), cur = bootCount();
+        // 4th independent review (MED 1c): a Settings detour of the set-up screen longer than 5 minutes ends the window
+        if (TvGuard.detourExpired(p.getLong("setup_detour_at", 0), p.getInt("setup_detour_boot", -1), now, cur)) {
+            endSetupWindow();
+            return false;
+        }
         if (TvGuard.windowStale(end, now, boot, cur) || p.contains("setup_until")) endSetupWindow();
         return TvGuard.windowOpen(end, now, boot, cur);
     }
@@ -269,7 +311,8 @@ final class Prefs {
         LinkHistory.revoke(m);
         SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
                 .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putLong("binding_version", -1).putString("identity_state", "")
-                .remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until");
+                .remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until")
+                .remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot");
         putLinks(e, m);
         e.commit();
     }

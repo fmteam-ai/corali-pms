@@ -11,6 +11,7 @@ import { pushNotification } from "@/lib/pms-notifications";
 import { publicAvailability, translatedText } from "@/lib/public-rate";
 import { hotelToday } from "@/lib/tape-chart";
 import { reservationUpsell } from "@/lib/upsell-db";
+import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import type { BookingLanguage } from "@/lib/booking-i18n";
 
 type Q = Pick<PoolClient, "query">;
@@ -119,6 +120,8 @@ async function tellGuest(c: Q, ownerId: string, b: Booking, text: string) {
 
 /** Reception confirms: charged to the folio; an upgrade moves the booking to a free room of the new category. */
 export async function confirmOrder(ownerId: string, orderId: number, actor: number): Promise<void> {
+  // 4th independent review of Corali TV 1.30 (LOW 2): the room a CHECKED-IN guest was moved into by an upgrade
+  let movedInto = 0;
   await withTransaction(async (c) => {
     const o = (await c.query(`SELECT * FROM guest_orders WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, orderId])).rows[0];
     if (!o) throw Error("NOT_FOUND");
@@ -144,6 +147,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       }
       if (!free) throw Error("NO_ROOM");
       await c.query(`UPDATE bookings SET room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id]);
+      if (String(b.status) === "checked_in") movedInto = Number(free.id);
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");
     }
     if (o.kind === "late_checkout") await assertLateCheckoutFree(c, ownerId, b);
@@ -157,6 +161,9 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
     const t = orderTexts[(String(o.lang || "en") as keyof typeof orderTexts)] ?? orderTexts.en;
     await tellGuest(c, ownerId, b, t.confirmedMsg.replace("{item}", String(o.title_guest)).replace("{amount}", euro(Number(o.amount_cents))));
   });
+  // a guest in the room now: a set-up window opened for the new room's TV closes, as at check-in (after the
+  // transaction; never awaited into the answer, never throws — closeSetupWindowAtCheckIn catches and logs)
+  if (movedInto) void closeSetupWindowAtCheckIn(ownerId, movedInto).catch((e) => console.error("TV set-up window close failed", e));
 }
 
 export async function declineOrder(ownerId: string, orderId: number, actor: number, reason: string): Promise<void> {

@@ -240,6 +240,9 @@ public class MainActivity extends Activity {
         visibleSince = System.currentTimeMillis();
         hideSystemBars();
         Prefs prefs = new Prefs(this);
+        // 4th independent review (MED 1b): the welcome screen is in front after staff entered the set-up screen during
+        // this PMS window (e.g. Home / back here from an Android Settings screen): the window ends
+        if (prefs.endWindowAfterSetup()) BootLog.add(this, "set-up window ended: welcome screen in front");
         if (prefs.boundElsewhere()) {
             // 1.30 (security review): a room link on a server that is not the hotel's (set up with an older app) — no
             // page, no commands from it (Prefs.configured() is false); the set-up screen asks staff to connect again.

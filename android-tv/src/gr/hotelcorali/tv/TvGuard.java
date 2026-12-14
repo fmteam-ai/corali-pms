@@ -172,6 +172,61 @@ final class TvGuard {
     }
 
     /**
+     * 4th independent review (14/12, MED 1a): a set-up screen that is destroyed while FINISHING ends the PMS window —
+     * e.g. staff left for an Android Settings screen it opened (onStop kept the window) and then MainActivity
+     * (singleTask) came to the front, which clears the set-up screen without another onStop. Not on a configuration
+     * change. A screen the system destroys without finishing is caught by the «entered» marker ({@link #enteredThisWindow}).
+     */
+    static boolean destroyEndsWindow(boolean finishing, boolean changingConfigurations) {
+        return finishing && !changingConfigurations;
+    }
+
+    /**
+     * 4th independent review (MED 1b): the set-up screen was entered during the window that is stored now — the marker
+     * holds that window's end (monotonic) and boot. When the welcome screen (MainActivity) comes to the front after that,
+     * staff have left the set-up screen: the window ends. A marker of another boot or of an earlier window never matches.
+     */
+    static boolean enteredThisWindow(long markEnd, int markBoot, long windowEnd, int windowBoot) {
+        return markBoot >= 0 && markEnd > 0 && markEnd == windowEnd && markBoot == windowBoot;
+    }
+
+    /**
+     * 4th independent review (MED 1b): when the PMS opens a window again, the «entered» marker moves to the new window
+     * only if it was tied to the window that is still open now (the PMS extended it while staff were in the set-up
+     * screen); else the new window starts without one.
+     */
+    static boolean keepEnteredMark(long markEnd, int markBoot, long oldEnd, int oldBoot, long elapsedNow, int currentBoot) {
+        return enteredThisWindow(markEnd, markBoot, oldEnd, oldBoot) && windowOpen(oldEnd, elapsedNow, oldBoot, currentBoot);
+    }
+
+    /** 4th independent review (MED 1c): the longest detour to an Android Settings screen the set-up screen opened. */
+    static final long DETOUR_MAX_MS = 5 * 60_000L;
+
+    /**
+     * 4th independent review (MED 1c): staff left for an Android Settings screen (startOwn, at leftAt on the monotonic
+     * clock of boot leftBoot) and the set-up screen has not come back since: after {@link #DETOUR_MAX_MS}, on another /
+     * unknown boot, or with the clock going backwards, the window ends (checked on every guard evaluation —
+     * Prefs.setupWindowOpen). leftAt 0 = no detour.
+     */
+    static boolean detourExpired(long leftAt, int leftBoot, long elapsedNow, int currentBoot) {
+        if (leftAt <= 0) return false;
+        if (leftBoot < 0 || leftBoot != currentBoot || elapsedNow < leftAt) return true;
+        return elapsedNow - leftAt >= DETOUR_MAX_MS;
+    }
+
+    /**
+     * 4th independent review (LOW 1): the set-up screen's note in OFFLINE_RECOVERY — {Greek, English}. rejected =
+     * Outage.SERVICE.rejected() (the run that opened the recovery is the server refusing this TV's link, not silence).
+     */
+    static String[] offlineRecoveryNote(boolean rejected) {
+        return rejected
+                ? new String[]{"Ο server απάντησε ότι ο σύνδεσμος της TV δεν ισχύει πια — χρειάζεται νέος κωδικός από το PMS.",
+                        "The server answered that this TV's link is no longer valid — a new code from the PMS is needed."}
+                : new String[]{"Ο server του ξενοδοχείου δεν απαντά: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
+                        "The hotel server does not answer: only a new code from the PMS can be entered. Other settings open from the PMS."};
+    }
+
+    /**
      * What the TV's private storage holds that proves a past room binding (Prefs.everBound fills it). 2nd independent
      * review (14/12, finding 5): a TV revoked under 1.29 has an empty screen_url (1.29's clearTv2 blanked it) but keeps
      * other traces of the binding — those count too. Not evidence: install_id / device_key (created before any code is

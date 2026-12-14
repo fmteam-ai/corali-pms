@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { freshDb, harness, loadRoute, loadModule, owner, admin, post, OWNER, type DB, type TestUser } from "./helpers/route-harness.ts";
 import { room, cmds, drifted } from "./helpers/tv-fixtures.ts";
-import { ALL_COMMANDS, parseSetupWindowValue, reportStatus, setupWindowMinutes, setupWindowValue, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAINTENANCE_OFFSET, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
+import { ALL_COMMANDS, parseSetupWindowValue, setupWindowOffered, reportStatus, setupWindowMinutes, setupWindowValue, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAINTENANCE_OFFSET, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
 import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
 const src = (p: string) => readFileSync(p, "utf8");
@@ -215,7 +215,7 @@ test("S12. page shim: accepts the port only from the app (source null, origin \"
 test("S13. PMS card: the button, owner only (like the emergency unlock), for apps 1.30+", () => {
   const ui = src("app/pms/tv/room-tv-cards.tsx");
   assert.match(ui, /Άνοιγμα ρύθμισης TV \(10′\)/);
-  assert.match(ui, /isOwner && d && \(d\.app \?\? 0\) >= 31/);
+  assert.match(ui, /isOwner && setupWindowOffered\(s\.app_version\)/, "4th review MED 2: gated on tv_screens.app_version (what the route checks)");
   assert.doesNotMatch(ui, /canLock && d && \(d\.app \?\? 0\) >= 31/, "not for admins any more");
   assert.match(ui, /action: "setup_window"/);
   assert.match(ui, /ROOM_OCCUPIED_CONFIRM/);
@@ -425,7 +425,7 @@ test("3rd review 1b: check-in closes a window opened in the last 20′ (SETUP_WI
   assert.equal(errs.length, 1, "logged");
   // the reservation route calls it after the check-in transaction, never awaited into the response, failures caught
   const route = src("app/api/pms/reservations/[id]/route.ts");
-  assert.match(route, /if\(input\.action==="check_in"&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/);
+  assert.match(route, /if\(\(input\.action==="check_in"\|\|[^\n]*\)&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/);
 });
 
 test("3rd review 7: the set-up window's rate limit runs BEFORE the step-up — a 429 never burns a valid 2FA code", async () => {
@@ -479,4 +479,85 @@ test("3rd review 1b / 2 / 7: the card — close button, NO_BOOT_COUNT explained,
   const simple = src("app/pms/tv/room-tv-simple.tsx");
   const panel = simple.slice(simple.indexOf("function EmergencyPanel("));
   assert.match(panel, /Ακυρώθηκε — η TV δεν άλλαξε/, "the emergency panel says so too");
+});
+
+// ───────────── 4th independent review of 1.30 (14/12/2026) ─────────────
+
+test("4th review MED 2: the card offers open / close exactly when the route accepts them — the screen's app_version, also for a TV without a v207 identity", async () => {
+  const db = await setup();
+  for (const [code, version] of [["401", null], ["402", 30], ["403", 31], ["404", 32]] as const) {
+    const r = await appRoom(db, code, version); // a legacy-paired TV: tv_screens only, no tv2 device
+    const accepted = (await open(r.id)).body.ok === true;
+    const closed = (await close(r.id)).body.ok === true;
+    assert.equal(setupWindowOffered(version), accepted, `app ${version}: card ${setupWindowOffered(version)} = route ${accepted}`);
+    assert.equal(closed, accepted, `app ${version}: close follows the same gate`);
+  }
+  assert.equal(setupWindowOffered(undefined), false);
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  assert.doesNotMatch(ui, /isOwner && d && \(d\.app/, "no gate on the tv2 device (null for a legacy-paired TV)");
+  const block = ui.slice(ui.indexOf("isOwner && setupWindowOffered(s.app_version)"), ui.indexOf("Αναφορές εντολών και επιβεβαιώσεις"));
+  assert.match(block, /setupClose\(s\.room_id\)/, "the close button is inside the same gate");
+  assert.doesNotMatch(block, /\bd\.|\bd\?\./, "nothing in the block needs the tv2 device");
+});
+
+test("4th review NIT 1: TOO_MANY_ATTEMPTS on «Κλείσιμο» has its own message (30 per 15′), not «ξανά σε 1 ώρα»", () => {
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  assert.match(ui, /const CLOSE_TOO_MANY = "Πολλές προσπάθειες — δοκιμάστε ξανά σε λίγα λεπτά\.";/);
+  const fn = ui.slice(ui.indexOf("async function setupClose("), ui.indexOf("async function cleanupTrial("));
+  assert.match(fn, /r\.error === "TOO_MANY_ATTEMPTS" \? CLOSE_TOO_MANY : TRIAL_ERR\[String\(r\.error\)\]/);
+  // the route's close limit is the one the message describes (minutes, not an hour)
+  const route = src("app/api/pms/tv/sound/route.ts");
+  assert.match(route, /allowAttempt\(`tv-setup-window-close:\$\{u\.ownerId\}:\$\{u\.id\}`, 30, 15 \* 60_000, 15 \* 60_000\)/);
+});
+
+/** A booking in a room (checked in by default). */
+const stay = async (db: DB, roomId: number, status = "checked_in") => Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,version,adults) VALUES($1,$2,'G',$3,$4,$5,$6,1,0,$7,$8,1,1) RETURNING id`, [OWNER, `MV-${roomId}-${Math.random()}`, today(), dayOff(2), status, roomId, Date.now(), status === "checked_in" ? Date.now() : null])).rows[0].id);
+/** A set-up window the TV opened 5′ ago (EXECUTED). */
+const openedWindow = (db: DB, roomId: number) => db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,value) VALUES($1,$2,'SETUP_WINDOW','manual','EXECUTED',$3,$4,10)`, [OWNER, roomId, Date.now() - 5 * 60_000, Date.now() + 60_000]);
+const closes = async (db: DB, roomId: number) => (await db.query(`SELECT source,status FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' AND value=0`, [roomId])).rows.map((x) => `${x.source}:${x.status}`);
+/** The route does not await the close into its answer: wait for it a little. */
+const settle = async (f: () => Promise<unknown[]>, want: number) => { for (let i = 0; i < 50; i++) { if ((await f()).length >= want) return; await new Promise((r) => setTimeout(r, 20)); } };
+const reservation = () => loadRoute("app/api/pms/reservations/[id]/route.ts") as unknown as { PATCH: (req: Request, ctx: unknown) => Promise<Response> };
+const patch = async (id: number, body: unknown) => {
+  const req = new Request(`https://pms.example/api/pms/reservations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "https://pms.example", "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify(body) });
+  const res = await reservation().PATCH(req, { params: Promise.resolve({ id: String(id) }) });
+  return { status: res.status, body: await res.json() as Record<string, unknown> };
+};
+
+test("4th review LOW 2: moving a CHECKED-IN guest to another room closes a set-up window opened there (as a check-in does); a confirmed booking's move does not", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "410"), b = await appRoom(db, "411"), c = await appRoom(db, "412"), d = await appRoom(db, "413");
+  await openedWindow(db, b.id);
+  await openedWindow(db, d.id);
+  const guest = await stay(db, a.id);
+  const res = await patch(guest, { version: 1, action: "move", roomId: b.id });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  await settle(() => closes(db, b.id), 1);
+  assert.deepEqual(await closes(db, b.id), ["auto:PENDING"], "the new room's window is closed (SETUP_WINDOW 0, auto)");
+  assert.deepEqual(await closes(db, a.id), [], "nothing for the room left behind");
+  // a confirmed (not yet arrived) booking moved into a room with a window: no close — nobody is in the room yet
+  const future = await stay(db, c.id, "confirmed");
+  assert.equal((await patch(future, { version: 1, action: "move", roomId: d.id })).status, 200);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(await closes(db, d.id), []);
+  const route = src("app/api/pms/reservations/[id]/route.ts");
+  assert.match(route, /if\(\(input\.action==="check_in"\|\|\(input\.action==="move"&&updated\?\.status==="checked_in"\)\)&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/, "after the transaction, never awaited, failures caught");
+});
+
+test("4th review LOW 2: an upgrade confirmed for a guest already CHECKED IN moves them — the new room's set-up window is closed too", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const a = await appRoom(db, "420");
+  const b = await room(db.query, "421");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  await db.query(`UPDATE tv_screens SET app_version=31, screen_seen_at=$2 WHERE id=$1`, [b.screen, Date.now()]);
+  await openedWindow(db, b.id);
+  const guest = await stay(db, a.id);
+  const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
+  await orders.confirmOrder(OWNER, order, 1);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "moved to the suite");
+  await settle(() => closes(db, b.id), 1);
+  assert.deepEqual(await closes(db, b.id), ["auto:PENDING"]);
+  const lib = src("lib/guest-orders.ts");
+  assert.match(lib, /if \(movedInto\) void closeSetupWindowAtCheckIn\(ownerId, movedInto\)\.catch\(/, "after the transaction, never awaited");
 });

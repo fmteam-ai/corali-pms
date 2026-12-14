@@ -105,6 +105,14 @@ export const SETUP_COMMANDS = ["SETUP_WINDOW"];
 export const SETUP_WINDOW_APP = 31;
 export const SETUP_WINDOW_MINUTES = 10;
 export const SETUP_WINDOW_MAX_MINUTES = 15;
+/**
+ * 4th independent review of 1.30 (14/12/2026, MED 2): the PMS card offers «Άνοιγμα / Κλείσιμο ρύθμισης TV» exactly when
+ * the route accepts them — the screen's tv_screens.app_version ≥ SETUP_WINDOW_APP — also for a TV paired the legacy way
+ * (no v207 identity, so no tv2 device row).
+ */
+export function setupWindowOffered(appVersion) {
+  return appVersion !== null && appVersion !== undefined && Number(appVersion) >= SETUP_WINDOW_APP;
+}
 /** Minutes for a set-up window: an integer 1–15 (default 10); anything else → null. */
 export function setupWindowMinutes(raw = SETUP_WINDOW_MINUTES) {
   const n = Number(raw);

@@ -12,6 +12,7 @@ import { TvDevicesManager } from "./tv-devices-manager";
 import { PrivacyManager } from "./privacy-manager";
 import { StandbyManager } from "./standby-manager";
 import { TvIr } from "./tv-ir";
+import { setupWindowOffered } from "../../../scripts/tv-command-core.mjs";
 
 /** What the page gives so that each room's own TV screen holds every per-room Corali TV system (owner 2/12/2026). */
 export type RoomEmbed = {
@@ -149,6 +150,9 @@ const TRIAL_ERR: Record<string, string> = {
   ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη.", NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία.", UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο.",
 };
 
+/** 4th independent review (NIT 1): «Κλείσιμο ρύθμισης TV» is limited to 30 tries per 15 minutes. */
+const CLOSE_TOO_MANY = "Πολλές προσπάθειες — δοκιμάστε ξανά σε λίγα λεπτά.";
+
 export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, embed = null }: { canSound: boolean; canScreen: boolean; canLock: boolean; isOwner?: boolean; embed?: RoomEmbed | null }) {
   const [screens, setScreens] = useState<Screen[]>([]);
   const [commands, setCommands] = useState<Record<number, Command>>({});
@@ -219,7 +223,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     setWhere((w) => ({ ...w, [roomId]: "setup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     try {
       const r = await (await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setup_window_close", roomId }) })).json().catch(() => ({}));
-      setMsg((m) => ({ ...m, [roomId]: r.ok ? "Στάλθηκε: η ρύθμιση της TV κλείνει μόλις η TV πάρει την εντολή." : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      // 4th independent review (NIT 1): the close allows 30 tries per 15′ — not the opening's «ξανά σε 1 ώρα»
+      setMsg((m) => ({ ...m, [roomId]: r.ok ? "Στάλθηκε: η ρύθμιση της TV κλείνει μόλις η TV πάρει την εντολή." : `✗ ${r.error === "TOO_MANY_ATTEMPTS" ? CLOSE_TOO_MANY : TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
     } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); }
   }
@@ -430,7 +435,9 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                   </section>
                 )}
                 {/* 1.30 (security review): open the TV's setup screen for 10′ — owner only (like the emergency unlock), password + 2FA, reason; only apps 1.30+ */}
-                {isOwner && d && (d.app ?? 0) >= 31 && (() => {
+                {/* 4th independent review (MED 2): gated on the screen's app_version — what the route checks — so a TV paired
+                    the legacy way (no v207 identity, d === null) on 1.30 gets the open and close buttons too */}
+                {isOwner && setupWindowOffered(s.app_version) && (() => {
                   const key = `${s.room_id}:setup`;
                   return (
                     <section className="rtvSection wide">

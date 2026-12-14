@@ -270,6 +270,7 @@ public final class GuardTest {
         check(!TvGuard.boundElsewhere(prod) && !TvGuard.boundElsewhere("HTTPS://BOOKING.hotelcorali.gr/tv/x") && !TvGuard.boundElsewhere("") && !TvGuard.boundElsewhere(null), "boundElsewhere: a hotel link (any case) or none is not «elsewhere»");
 
         thirdReview(now, min);
+        fourthReview(min);
 
         if (failed > 0) { System.out.println(failed + " FAILED"); System.exit(1); }
         System.out.println("GuardTest: ALL OK");
@@ -343,5 +344,66 @@ public final class GuardTest {
         Map<String, String> sv = new HashMap<String, String>();
         check(!LinkHistory.saveAllowed(sv, test, "113", PS) && sv.isEmpty(), "5: saveScreen refuses a link whose host is not the server's (bound_host can only be the redeem host)");
         check(LinkHistory.saveAllowed(sv, test, "113", TS) && TS.equals(sv.get(LinkHistory.SERVER)), "5: same host: saved");
+    }
+
+    /** 4th independent review of 1.30 (14/12/2026). */
+    private static void fourthReview(long min) {
+        long t0 = 5_000_000L; // elapsedRealtime when the PMS window opened
+        int boot = 7;
+        long end = t0 + 15 * min;
+
+        // ---- MED 1a: a FINISHING set-up screen that is destroyed ends the window (MainActivity singleTask came to the
+        // front and cleared it, or it finished while a Settings screen it opened was in front); a rotation does not
+        check(TvGuard.destroyEndsWindow(true, false), "M1a: destroyed while finishing ends the window");
+        check(!TvGuard.destroyEndsWindow(true, true), "M1a: destroyed for a configuration change keeps it (recreated at once)");
+        check(!TvGuard.destroyEndsWindow(false, false), "M1a: destroyed by the system without finishing — the «entered» marker (M1b) ends it later");
+
+        // ---- MED 1b: the «set-up entered» marker is tied to the window (its end + boot)
+        check(TvGuard.enteredThisWindow(end, boot, end, boot), "M1b: marker of this window → MainActivity in front ends it");
+        check(!TvGuard.enteredThisWindow(0, -1, end, boot), "M1b: no marker (staff never opened the set-up screen) → the window stays");
+        check(!TvGuard.enteredThisWindow(end, boot, end, boot + 1), "M1b: a marker of another boot never matches");
+        check(!TvGuard.enteredThisWindow(end, boot, end + 5 * min, boot), "M1b: a marker of an earlier window never ends a new one");
+        check(!TvGuard.enteredThisWindow(end, -1, end, -1) && !TvGuard.enteredThisWindow(0, boot, 0, boot), "M1b: an unknown boot / no window never matches");
+        // a window the PMS re-opens (extends) while the screen was entered keeps the marker; a new window after the old
+        // one passed does not
+        check(TvGuard.keepEnteredMark(end, boot, end, boot, t0 + 10 * min, boot), "M1b: extending an open, entered window keeps the marker");
+        check(!TvGuard.keepEnteredMark(end, boot, end, boot, end + 1, boot), "M1b: a new window after the entered one passed: no marker");
+        check(!TvGuard.keepEnteredMark(0, -1, end, boot, t0 + 10 * min, boot), "M1b: a window that was never entered: no marker");
+        check(!TvGuard.keepEnteredMark(end, boot, end, boot, t0 + 10 * min, boot + 1), "M1b: another boot: no marker");
+
+        // ---- MED 1c: the Settings detour is capped at 5 minutes
+        check(TvGuard.DETOUR_MAX_MS == 5 * min, "M1c: the Settings detour lasts at most 5 minutes");
+        long left = t0 + 2 * min;
+        check(!TvGuard.detourExpired(0, -1, left + 60 * min, boot), "M1c: no detour stored: nothing expires");
+        check(!TvGuard.detourExpired(left, boot, left + 4 * min, boot), "M1c: 4 min in Android Settings: the window stays");
+        check(TvGuard.detourExpired(left, boot, left + 5 * min, boot), "M1c: 5 min in Android Settings without coming back: the window ends");
+        check(TvGuard.detourExpired(left, boot, left - 1, boot), "M1c: the clock going backwards: ends");
+        check(TvGuard.detourExpired(left, boot, left + min, boot + 1) && TvGuard.detourExpired(left, -1, left + min, -1), "M1c: another / unknown boot: ends");
+
+        // ---- NIT 2: the Settings detour, step by step (what SetupActivity / MainActivity / Prefs run)
+        // staff open «Display over other apps» via startOwn: onStop keeps the window
+        check(!TvGuard.leaveEndsWindow(false, false, true), "N2: leaving for an own Settings screen: onStop keeps the window");
+        // … then press Home: the stopped set-up screen gets no onStop again; the next guard evaluation after 5 min ends it
+        check(TvGuard.detourExpired(left, boot, left + 6 * min, boot), "N2: Home from Android Settings, Back held 6 min later: the window has ended");
+        // … or MainActivity (singleTask) comes to the front: it clears the set-up screen (destroyed while finishing) …
+        check(TvGuard.destroyEndsWindow(true, false), "N2: MainActivity in front destroys the set-up screen (finishing): the window ends");
+        // … and its own onResume sees the marker of this window
+        check(TvGuard.enteredThisWindow(end, boot, end, boot), "N2: MainActivity resumes after the set-up screen was entered: the window ends");
+        // back from Settings in time: onResume clears the detour; the window goes on
+        check(!TvGuard.detourExpired(0, -1, left + 6 * min, boot), "N2: back in the set-up screen within 5 min (detour cleared): the window goes on");
+
+        // ---- LOW 1: the offline recovery's note says what really happened
+        Outage rej = new Outage();
+        long s = 1_000_000L, step = 25_000L;
+        for (long t = 0; t <= 31 * min; t += step) rej.observe(Outage.Result.REJECTED, true, s + t);
+        check(rej.recovery(s + 31 * min) && rej.rejected(), "L1: a run of refused checks: recovery, rejected()");
+        String[] rn = TvGuard.offlineRecoveryNote(rej.rejected());
+        check("Ο server απάντησε ότι ο σύνδεσμος της TV δεν ισχύει πια — χρειάζεται νέος κωδικός από το PMS.".equals(rn[0]), "L1: refused link → «Ο server απάντησε ότι ο σύνδεσμος της TV δεν ισχύει πια …»");
+        check(!rn[0].contains("δεν απαντά") && !rn[1].contains("does not answer"), "L1: a refused link never says the server does not answer");
+        Outage unr = new Outage();
+        for (long t = 0; t <= 36 * min; t += step) unr.observe(t < 5 * min ? Outage.Result.REJECTED : Outage.Result.UNREACHABLE, true, s + t);
+        check(unr.recovery(s + 36 * min) && !unr.rejected(), "L1: refused, then 31 min unreachable: recovery, rejected() is false (the last check got no answer)");
+        String[] un = TvGuard.offlineRecoveryNote(unr.rejected());
+        check(un[0].startsWith("Ο server του ξενοδοχείου δεν απαντά") && un[1].startsWith("The hotel server does not answer"), "L1: unreachable → «Ο server του ξενοδοχείου δεν απαντά …»");
     }
 }

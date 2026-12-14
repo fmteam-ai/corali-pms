@@ -100,6 +100,7 @@ final class Outage {
         } else {
             refused.clear();
             unreachable.add(elapsed);
+            rejected = false; // 4th review (LOW 1): this check got no answer — the last answer is no longer a refusal
         }
     }
 
@@ -108,6 +109,10 @@ final class Outage {
         return unreachable.ready(elapsedNow) || refused.ready(elapsedNow);
     }
 
-    /** The last answer of the server refused this TV's link (4xx / {ok:false}) — shown as information. */
+    /**
+     * The last check (network up) got an answer refusing this TV's link (4xx / {ok:false}); an OK or an unreachable
+     * check clears it. 4th independent review (LOW 1): SetupActivity's note in OFFLINE_RECOVERY reads it
+     * (TvGuard.offlineRecoveryNote) — a refused link is not «the server does not answer».
+     */
     synchronized boolean rejected() { return rejected; }
 }

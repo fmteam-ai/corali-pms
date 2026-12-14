@@ -10,6 +10,7 @@ export declare const SETUP_COMMANDS: SetupCommand[];
 export declare const SETUP_WINDOW_APP: number;
 export declare const SETUP_WINDOW_MINUTES: number;
 export declare const SETUP_WINDOW_MAX_MINUTES: number;
+export declare function setupWindowOffered(appVersion: number | null | undefined): boolean;
 export declare function setupWindowMinutes(raw?: unknown): number | null;
 export declare const SETUP_WINDOW_CLOSE: number;
 export declare const SETUP_WINDOW_MAINTENANCE_OFFSET: number;

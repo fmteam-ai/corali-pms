@@ -381,9 +381,12 @@ public class SetupActivity extends Activity {
             server.setEnabled(false);
             server.setFocusable(false);
         }
+        // 4th independent review (MED 1b): the set-up screen is in use during this PMS window (MainActivity ends it later)
+        if (TvGuard.pmsWindow(m)) prefs.markSetupEntered();
         if (m == TvGuard.Mode.OFFLINE_RECOVERY) {
-            modeNote.setText(Prefs.t("Ο server του ξενοδοχείου δεν απαντά: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
-                    "The hotel server does not answer: only a new code from the PMS can be entered. Other settings open from the PMS."));
+            // 4th independent review (LOW 1): a run of refused checks is not «the server does not answer»
+            String[] n = TvGuard.offlineRecoveryNote(Outage.SERVICE.rejected());
+            modeNote.setText(Prefs.t(n[0], n[1]));
         } else if (m == TvGuard.Mode.REVOKED) {
             modeNote.setText(Prefs.t("Η σύνδεση της TV ακυρώθηκε από το PMS: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
                     "The PMS revoked this TV's link: only a new code from the PMS can be entered. Other settings open from the PMS."));
@@ -411,6 +414,10 @@ public class SetupActivity extends Activity {
     @Override
     protected void onDestroy() {
         main.removeCallbacks(recheck);
+        // 4th independent review (MED 1a): destroyed while finishing — e.g. MainActivity (singleTask) came to the front
+        // while staff were in an Android Settings screen this screen opened (onStop kept the window then)
+        // (leaveWindow does nothing before onCreate set prefs up)
+        if (TvGuard.destroyEndsWindow(isFinishing(), isChangingConfigurations())) leaveWindow("set-up screen closed");
         super.onDestroy();
     }
 
@@ -419,6 +426,7 @@ public class SetupActivity extends Activity {
         super.onResume();
         applyGate(); // 1.30 (finding 5): the window may have ended while another screen was in front
         ownScreenInFront = false; // back from a Settings screen this activity opened (3rd review finding 1a)
+        if (prefs != null) prefs.endSetupDetour(); // 4th review (MED 1c): back in time (applyGate above ended an expired detour)
         autoStart.setText(Prefs.canAutoStart(this)
                 ? Prefs.t("✓ Αυτόματη εκκίνηση: επιτρέπεται", "✓ Auto-start: allowed")
                 : Prefs.t("✗ Αυτόματη εκκίνηση: δεν επιτρέπεται ακόμα — ενεργοποιήστε «Εμφάνιση πάνω από άλλες εφαρμογές».",
@@ -460,10 +468,12 @@ public class SetupActivity extends Activity {
     /** Opens a screen of Android (Settings) for staff — leaving for it keeps the PMS window (see onStop). */
     private void startOwn(Intent i) {
         ownScreenInFront = true;
+        prefs.markSetupDetour(); // 4th review (MED 1c): not back within 5 minutes → the window ends (Prefs.setupWindowOpen)
         try {
             startActivity(i);
         } catch (RuntimeException e) {
             ownScreenInFront = false;
+            prefs.endSetupDetour();
             throw e;
         }
     }
