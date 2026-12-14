@@ -11,14 +11,18 @@ TV starts or wakes from standby.
 - **Set-up screen again:** hold Back for 3 seconds. A short Back goes to the TV's home screen. Since 1.30 (versionCode 31,
   security review 14/12/2026 + independent review) a TV that already has a room opens it only (a) for 10′ after PMS →
   Corali TV → room card → «Άνοιγμα ρύθμισης TV (10′)» (owner only, password + 2FA, reason; command `SETUP_WINDOW`,
-  max 15′), or (b) in the offline recovery: the running app saw, in this boot, ≥ 30′ of failed checks of its server
-  while the TV's network was up (`Outage`: monotonic clock; standby, reboot, screen-on, a successful check, network
-  down or a 4xx revoked/unknown link start it again). Otherwise a toast says «Η ρύθμιση ανοίγει από το PMS». The screen
+  max 15′), or (b) in the offline recovery: the running app saw, in this boot, ≥ 30′ (≥ 10 checks, gaps ≤ 3′) of
+  checks of its server that failed while the TV's network was up — either all unreachable (timeout, 3xx, 5xx) or all
+  refused (4xx / `{ok:false}`, e.g. a legacy TV whose link was renewed), counted separately, never added together
+  (`Outage`: monotonic clock; standby, reboot, screen-on, a successful check or network down start it again). Otherwise a toast says «Η ρύθμιση ανοίγει από το PMS». The screen
   re-checks the gate (on resume, at the end of the window, every 15″) and closes when it is closed; a connect ends the
   window. What each mode allows (`TvGuard.allowed`): (a) everything; (b) only a new PMS code (hotel servers only) and
-  the information — no restore, baseline, wake setting, Android Settings screens or ADB check; a TV without a room (new,
-  or revoked by the PMS — its previous link is forgotten too) opens freely for a new code and the installation
-  permissions, but never «Restore previous link» or «Save baseline».
+  the information — no restore, baseline, wake setting, Android Settings screens or ADB check. A TV that was bound to
+  a room before (`ever_bound`: set on every bind, never cleared; a TV updated from 1.29 with a link is migrated at its
+  first start) and has lost its link (revoked / replaced by the PMS — its previous link is forgotten too) is REVOKED:
+  it opens without a PMS window but allows only the same as the recovery (a new code + information). Only a TV that
+  was NEVER bound (fresh install) opens freely for a new code and the installation permissions (overlay, device admin,
+  battery, ADB check, wake setting) — still never «Restore previous link» or «Save baseline».
 - **Hotel servers only (1.30):** links, set-up codes, commands, updates and reports go only to `https://` without a port
   on `booking.hotelcorali.gr` or `booking-test.hotelcorali.gr` (`TvGuard.ALLOWED_HOSTS`). A TV bound to any other host
   stops taking its commands and shows the set-up screen. Restoring the previous link refuses a foreign one.

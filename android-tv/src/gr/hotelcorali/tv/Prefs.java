@@ -47,7 +47,19 @@ final class Prefs {
      * PMS window, or an outage the running service observed in this boot (Outage.SERVICE, monotonic clock).
      */
     TvGuard.Mode setupMode(long now) {
-        return TvGuard.setupMode(configured(), setupUntil(), now, Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
+        return TvGuard.setupMode(configured(), everBound(), setupUntil(), now, Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
+    }
+    /**
+     * Follow-up decision 2 (14/12): this TV has been bound to a room at least once («ever_bound»: set on every bind,
+     * NEVER cleared — not by clearTv2 / revoke). A TV updated from 1.29 with a link gets it here on first use (migration;
+     * WakeService.onCreate asks at every start), so a later revocation lands in REVOKED (a new code only), not in the
+     * fresh-install mode.
+     */
+    boolean everBound() {
+        boolean stored = p.getBoolean("ever_bound", false);
+        boolean bound = TvGuard.everBound(stored, screenUrl());
+        if (bound && !stored) p.edit().putBoolean("ever_bound", true).commit();
+        return bound;
     }
     /** May the set-up screen open now? */
     boolean setupAllowed(long now) { return setupMode(now) != TvGuard.Mode.CLOSED; }
@@ -188,6 +200,7 @@ final class Prefs {
     void clearTv2() {
         // 1.30 (security review 14/12, finding 1): the previous link is forgotten too (LinkHistory.revoke) — else a
         // revoked TV, now «not set up», could be rebound by «Restore» without the PMS — and any set-up window ends.
+        everBound(); // the flag is kept (migrated first if this TV was bound by 1.29): a revoked TV is not a fresh install
         java.util.Map<String, String> m = links();
         LinkHistory.revoke(m);
         SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
@@ -217,6 +230,7 @@ final class Prefs {
         java.util.Map<String, String> m = links();
         if (!LinkHistory.saveAllowed(m, url, room, server)) return false;
         storeLinks(m);
+        p.edit().putBoolean("ever_bound", true).commit(); // follow-up decision 2: bound once (redeem / tv2 bind) — never cleared
         return true;
     }
 

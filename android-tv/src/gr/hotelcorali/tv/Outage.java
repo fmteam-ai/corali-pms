@@ -4,19 +4,24 @@ package gr.hotelcorali.tv;
  * Corali TV 1.30 (security review 14/12/2026, finding 2): the set-up screen's offline recovery, pure (no Android
  * classes, JVM-tested in GuardTest; times are injected).
  *
- * Recovery opens only for an outage the RUNNING SERVICE OBSERVED IN THIS BOOT: consecutive failed checks of the hotel
- * server (unreachable, timeout, 3xx, 5xx, an answer that is not the server's JSON) spanning at least
- * {@link #MIN_SPAN_MS}, each made while the device reported an active network connection — i.e. the network is up but
- * the hotel server cannot be reached. Times are SystemClock.elapsedRealtime() (monotonic, never moved by NTP or a
- * changed date). The run starts again
- * • on boot (the tracker lives in memory only — {@link #SERVICE} is per process) and on screen-on / wake ({@link #reset});
- * • on any successful check;
- * • when a check fails while the network is down (a TV without network is not «the server is down»);
- * • when two counted failures are more than {@link #MAX_GAP_MS} apart (standby / power-off / a paused service is not
- *   observed time);
- * • on a 4xx (401 / 403 / 404 …: the server answered and refused this TV's link — the token was revoked or replaced).
- *   That is NOT an outage: it is kept as its own state ({@link #rejected}) and opens nothing. A revoked TV is handled
- *   by the PMS identity (Prefs.clearTv2 → a TV without a room: a new PMS code, never Restore).
+ * Recovery opens only for a run of failed checks the RUNNING SERVICE OBSERVED IN THIS BOOT, spanning at least
+ * {@link #MIN_SPAN_MS} with at least {@link #MIN_FAILURES} checks, each made while the device reported an active network
+ * connection. Two kinds of run are tracked SEPARATELY, and either one reaching the threshold opens the recovery:
+ * • UNREACHABLE: the hotel server cannot be reached (connection / timeout / DNS error, 3xx, 5xx, not its JSON);
+ * • REJECTED (follow-up decision 1, 14/12): the server answers and refuses this TV's link (4xx / {ok:false}) — e.g. a
+ *   legacy TV whose link was renewed in the PMS, which can never receive a set-up window again. Before, a permanent 4xx
+ *   opened the recovery through the wall clock; now only an observed 30-minute run of them does.
+ * The recovery mode only allows a new PMS code (for a hotel server on the list) and the information
+ * (TvGuard.allowed), never Restore / baseline / settings / ADB.
+ * Times are SystemClock.elapsedRealtime() (monotonic, never moved by NTP or a changed date). Rules:
+ * • boot (the tracker lives in memory only — {@link #SERVICE} is per process) and screen-on / wake ({@link #reset}):
+ *   both runs start again;
+ * • a successful check: both runs start again;
+ * • a check of one kind restarts the OTHER kind's run (the kinds are never added together: 15 min unreachable then
+ *   16 min refused is neither 30 minutes of an unreachable server nor 30 minutes of a refused link);
+ * • a check while the network is down: both runs start again (a TV without network is neither);
+ * • two checks of a run more than {@link #MAX_GAP_MS} apart: that run starts again (standby / power-off / a paused
+ *   service is not observed time); time going backwards likewise.
  */
 final class Outage {
     /** The observed outage needed before the recovery opens. */
@@ -39,8 +44,22 @@ final class Outage {
     /** The tracker of the running service (this process — a reboot or a restarted process starts with nothing). */
     static final Outage SERVICE = new Outage();
 
-    private long firstFail = -1, lastFail = -1;
-    private int failures;
+    /** One observed run of failed checks of one kind. */
+    private static final class Run {
+        long first = -1, last = -1;
+        int count;
+        void clear() { first = -1; last = -1; count = 0; }
+        void add(long t) {
+            if (last < 0 || t < last || t - last > MAX_GAP_MS) { first = t; count = 0; }
+            last = t;
+            count++;
+        }
+        boolean ready(long now) {
+            return count >= MIN_FAILURES && first >= 0 && last - first >= MIN_SPAN_MS && now >= last && now - last <= MAX_GAP_MS;
+        }
+    }
+
+    private final Run unreachable = new Run(), refused = new Run();
     private boolean rejected;
 
     /** A check that got an HTTP status other than 200: 4xx → REJECTED; anything else (3xx, 5xx, 1xx, other 2xx) → UNREACHABLE. */
@@ -48,34 +67,31 @@ final class Outage {
         return httpCode >= 400 && httpCode < 500 ? Result.REJECTED : Result.UNREACHABLE;
     }
 
-    /** Boot, screen-on / wake: the outage must be observed again from now. */
+    /** Boot, screen-on / wake: an outage must be observed again from now. */
     synchronized void reset() {
-        firstFail = -1;
-        lastFail = -1;
-        failures = 0;
+        unreachable.clear();
+        refused.clear();
     }
 
     /** One check: its result, whether the device reported an active network at the time, and elapsedRealtime(). */
     synchronized void observe(Result r, boolean networkUp, long elapsed) {
         if (r == Result.OK) { reset(); rejected = false; return; }
-        if (r == Result.REJECTED) { reset(); rejected = true; return; }
         if (!networkUp) { reset(); return; }
-        if (lastFail < 0 || elapsed < lastFail || elapsed - lastFail > MAX_GAP_MS) {
-            firstFail = elapsed;
-            failures = 0;
+        if (r == Result.REJECTED) {
+            rejected = true;
+            unreachable.clear();
+            refused.add(elapsed);
+        } else {
+            refused.clear();
+            unreachable.add(elapsed);
         }
-        lastFail = elapsed;
-        failures++;
     }
 
-    /** True while an outage observed in this boot (≥ 30 min of failed checks, network up, still going on) lasts. */
+    /** True while a run observed in this boot (≥ 30 min, ≥ 10 checks, network up, still going on) lasts — either kind. */
     synchronized boolean recovery(long elapsedNow) {
-        if (failures < MIN_FAILURES || firstFail < 0) return false;
-        if (lastFail - firstFail < MIN_SPAN_MS) return false;
-        // still going on: the last counted failure is recent (no standby / reboot / pause since)
-        return elapsedNow >= lastFail && elapsedNow - lastFail <= MAX_GAP_MS;
+        return unreachable.ready(elapsedNow) || refused.ready(elapsedNow);
     }
 
-    /** The last answer of the server refused this TV's link (4xx / {ok:false}) — not an outage, shown as information. */
+    /** The last answer of the server refused this TV's link (4xx / {ok:false}) — shown as information. */
     synchronized boolean rejected() { return rejected; }
 }

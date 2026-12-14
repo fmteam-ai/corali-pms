@@ -84,3 +84,26 @@ test("User-Agent: CoraliTV2/<installed versionName> (nothing on the server parse
   assert.match(m, /" CoraliTV\/1\.15 CoraliTV2\/" \+ appVersion\(\)/);
   assert.doesNotMatch(m, /CoraliTV2\/1\.28/);
 });
+
+test("follow-up decision 2: «ever bound» — set on every bind, migrated from a 1.29 link, never cleared; a revoked TV is REVOKED (a new code only)", () => {
+  const prefs = src(`${APP}/Prefs.java`);
+  const save = prefs.slice(prefs.indexOf("boolean saveScreen("), prefs.indexOf("boolean hasPreviousScreen()"));
+  assert.match(save, /storeLinks\(m\);\s*p\.edit\(\)\.putBoolean\("ever_bound", true\)\.commit\(\);/, "every bind (redeem, tv2 bind, restore) sets it");
+  assert.match(prefs, /boolean stored = p\.getBoolean\("ever_bound", false\);\s*boolean bound = TvGuard\.everBound\(stored, screenUrl\(\)\);\s*if \(bound && !stored\) p\.edit\(\)\.putBoolean\("ever_bound", true\)\.commit\(\);/, "migration: a link present → stored");
+  const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
+  assert.match(clear, /everBound\(\);[^\n]*\n\s*java\.util\.Map<String, String> m = links\(\);\s*LinkHistory\.revoke\(m\);/, "migrated BEFORE the link is dropped");
+  assert.doesNotMatch(clear, /ever_bound/, "clearTv2 never clears it");
+  assert.equal((prefs.match(/remove\("ever_bound"\)|putBoolean\("ever_bound", false\)/g) ?? []).length, 0, "nothing clears it");
+  assert.match(prefs, /TvGuard\.setupMode\(configured\(\), everBound\(\), setupUntil\(\), now, /);
+  assert.match(src(`${APP}/WakeService.java`), /new Prefs\(this\)\.everBound\(\);/, "migrated at every service start (1.29 → 1.30)");
+  const guard = src(`${APP}/TvGuard.java`);
+  assert.match(guard, /enum Mode \{ CLOSED, UNCONFIGURED, REVOKED, PMS_WINDOW, OFFLINE_RECOVERY \}/);
+  assert.match(guard, /case OFFLINE_RECOVERY:\s*case REVOKED: return a == Action\.CONNECT_CODE \|\| a == Action\.INFO;/);
+  assert.match(src(`${APP}/SetupActivity.java`), /m == TvGuard\.Mode\.REVOKED/, "the screen says why only a code is possible");
+});
+
+test("follow-up decision 1: an observed run of rejected checks (4xx) opens the recovery too — tracked separately from unreachable", () => {
+  const o = src(`${APP}/Outage.java`);
+  assert.match(o, /private final Run unreachable = new Run\(\), refused = new Run\(\);/);
+  assert.match(o, /return unreachable\.ready\(elapsedNow\) \|\| refused\.ready\(elapsedNow\);/);
+});

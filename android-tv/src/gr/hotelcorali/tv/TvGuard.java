@@ -45,12 +45,17 @@ final class TvGuard {
 
     /**
      * 1.30 (security review 14/12, findings 1 and 2): why the set-up screen is open — or CLOSED.
-     * • UNCONFIGURED: no room link on the hotel's servers (a new TV, or one the PMS revoked / replaced — Prefs.clearTv2);
+     * • UNCONFIGURED: a TV that has NEVER been bound to a room (fresh install) — the installation needs everything but
+     *   Restore / baseline;
+     * • REVOKED (follow-up decision 2, 14/12): a TV that was bound before (Prefs ever_bound, never cleared) and now has no
+     *   room link on the hotel's servers (the PMS revoked / replaced it — Prefs.clearTv2 — or an older app bound it to
+     *   another host): it opens without a PMS window (it has no PMS channel any more) but allows only a new PMS code;
      * • PMS_WINDOW: a TV with a room inside a set-up window the PMS opened for it (staff in the room with the PMS's go-ahead);
      * • OFFLINE_RECOVERY: a TV with a room whose running service observed, in this boot, the hotel server unreachable
-     *   for {@link Outage#MIN_SPAN_MS} while the network was up ({@link Outage#recovery}).
+     *   for {@link Outage#MIN_SPAN_MS} while the network was up, or refusing this TV's link that long
+     *   ({@link Outage#recovery}).
      */
-    enum Mode { CLOSED, UNCONFIGURED, PMS_WINDOW, OFFLINE_RECOVERY }
+    enum Mode { CLOSED, UNCONFIGURED, REVOKED, PMS_WINDOW, OFFLINE_RECOVERY }
 
     /** Everything the set-up screen can do (SetupActivity gates each button / action on {@link #allowed}). */
     enum Action {
@@ -75,19 +80,24 @@ final class TvGuard {
         return setupUntil > now && setupUntil - now <= SETUP_WINDOW_MAX_MIN * 60_000L;
     }
 
-    /** The set-up screen's mode now; outageObserved = {@link Outage#recovery} of the running service (this boot). */
-    static Mode setupMode(boolean configured, long setupUntil, long now, boolean outageObserved) {
-        if (!configured) return Mode.UNCONFIGURED;
+    /**
+     * The set-up screen's mode now. everBound = {@link #everBound} (bound to a room at least once); outageObserved =
+     * {@link Outage#recovery} of the running service (this boot). A PMS window allows everything, also on a revoked TV.
+     */
+    static Mode setupMode(boolean configured, boolean everBound, long setupUntil, long now, boolean outageObserved) {
+        if (!configured && !everBound) return Mode.UNCONFIGURED;
         if (windowOpen(setupUntil, now)) return Mode.PMS_WINDOW;
+        if (!configured) return Mode.REVOKED;
         return outageObserved ? Mode.OFFLINE_RECOVERY : Mode.CLOSED;
     }
 
     /**
      * Which action each mode allows.
      * • PMS_WINDOW: everything.
-     * • OFFLINE_RECOVERY: ONLY a new PMS code (for a hotel server on the list) and the information — anyone may be in
-     *   front of the TV then: no restore, no baseline, no setting, no Android Settings screen, no ADB prompt.
-     * • UNCONFIGURED (installation, or a revoked TV): a new PMS code, the information and what an installation needs
+     * • OFFLINE_RECOVERY and REVOKED: ONLY a new PMS code (for a hotel server on the list) and the information — anyone
+     *   may be in front of the TV then (a guest room): no restore, no baseline, no setting, no Android Settings screen, no
+     *   ADB prompt.
+     * • UNCONFIGURED (a fresh install, never bound): a new PMS code, the information and what an installation needs
      *   (permissions, ADB check, wake setting) — never Restore (it would rebind a revoked TV without the PMS) and never
      *   a baseline (that needs a verified room binding the PMS gave, i.e. a PMS window after connecting).
      * • CLOSED: nothing (the screen closes).
@@ -96,10 +106,19 @@ final class TvGuard {
         if (mode == null || a == null) return false;
         switch (mode) {
             case PMS_WINDOW: return true;
-            case OFFLINE_RECOVERY: return a == Action.CONNECT_CODE || a == Action.INFO;
+            case OFFLINE_RECOVERY:
+            case REVOKED: return a == Action.CONNECT_CODE || a == Action.INFO;
             case UNCONFIGURED: return a != Action.RESTORE && a != Action.SAVE_BASELINE;
             default: return false;
         }
+    }
+
+    /**
+     * Follow-up decision 2 (14/12): has this TV ever been bound to a room? The stored flag (set on every bind, never
+     * cleared), or — the migration of a TV updated from 1.29 — any room link present now.
+     */
+    static boolean everBound(boolean storedFlag, String screenUrl) {
+        return storedFlag || (screenUrl != null && !screenUrl.isEmpty());
     }
 
     /** 1.30: a room link on https whose host is NOT on the hotel's list (set up by an older app) — any letter case. */

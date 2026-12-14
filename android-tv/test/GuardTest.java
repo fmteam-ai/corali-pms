@@ -37,15 +37,23 @@ public final class GuardTest {
 
         // ---- the set-up gate (pure): which mode — configured, setupUntil, now, outage observed by the service
         long now = 1_800_000_000_000L, min = 60_000L;
-        check(TvGuard.setupMode(false, 0, now, false) == TvGuard.Mode.UNCONFIGURED, "a TV without a room: the set-up screen opens (UNCONFIGURED)");
-        check(TvGuard.setupMode(true, 0, now, false) == TvGuard.Mode.CLOSED, "a TV with a room, no PMS window, no observed outage: closed");
-        check(TvGuard.setupMode(true, now + 10 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "inside the PMS window (10 min left): PMS_WINDOW");
-        check(TvGuard.setupMode(true, now + 15 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "a 15-minute window: PMS_WINDOW");
-        check(TvGuard.setupMode(true, now + 16 * min, now, false) == TvGuard.Mode.CLOSED, "a window more than 15 min ahead (clock moved back / bad value): closed");
-        check(TvGuard.setupMode(true, now - 1, now, false) == TvGuard.Mode.CLOSED, "the window has ended: closed");
-        check(TvGuard.setupMode(true, 0, now, true) == TvGuard.Mode.OFFLINE_RECOVERY, "an outage observed by the service: OFFLINE_RECOVERY");
-        check(TvGuard.setupMode(true, now + 5 * min, now, true) == TvGuard.Mode.PMS_WINDOW, "PMS window and outage: the PMS window wins (staff)");
-        check(TvGuard.setupMode(false, now + 5 * min, now, true) == TvGuard.Mode.UNCONFIGURED, "no room (revoked) with a stale window: UNCONFIGURED, not the staff window");
+        check(TvGuard.setupMode(false, false, 0, now, false) == TvGuard.Mode.UNCONFIGURED, "a TV never bound (fresh install): the set-up screen opens (UNCONFIGURED)");
+        check(TvGuard.setupMode(false, true, 0, now, false) == TvGuard.Mode.REVOKED, "a TV bound before, now without a room (revoked / replaced): REVOKED");
+        check(TvGuard.setupMode(false, true, 0, now, true) == TvGuard.Mode.REVOKED, "revoked + outage: still REVOKED (the same: a new code only)");
+        check(TvGuard.setupMode(false, true, now + 5 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "revoked but inside a PMS window: PMS_WINDOW (everything)");
+        check(TvGuard.setupMode(true, true, 0, now, false) == TvGuard.Mode.CLOSED, "a TV with a room, no PMS window, no observed outage: closed");
+        check(TvGuard.setupMode(true, true, now + 10 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "inside the PMS window (10 min left): PMS_WINDOW");
+        check(TvGuard.setupMode(true, true, now + 15 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "a 15-minute window: PMS_WINDOW");
+        check(TvGuard.setupMode(true, true, now + 16 * min, now, false) == TvGuard.Mode.CLOSED, "a window more than 15 min ahead (clock moved back / bad value): closed");
+        check(TvGuard.setupMode(true, true, now - 1, now, false) == TvGuard.Mode.CLOSED, "the window has ended: closed");
+        check(TvGuard.setupMode(true, true, 0, now, true) == TvGuard.Mode.OFFLINE_RECOVERY, "an outage observed by the service: OFFLINE_RECOVERY");
+        check(TvGuard.setupMode(true, true, now + 5 * min, now, true) == TvGuard.Mode.PMS_WINDOW, "PMS window and outage: the PMS window wins (staff)");
+        check(TvGuard.setupMode(false, false, now + 5 * min, now, true) == TvGuard.Mode.UNCONFIGURED, "never bound with a stray window value: UNCONFIGURED (no PMS channel exists for it)");
+
+        // ---- ever bound (follow-up decision 2): set on the first bind, never cleared; a 1.29 TV with a link migrates
+        check(!TvGuard.everBound(false, "") && !TvGuard.everBound(false, null), "fresh install (no flag, no link): never bound");
+        check(TvGuard.everBound(false, "https://booking.hotelcorali.gr/tv/X") && TvGuard.everBound(false, "https://evil.example/tv/X"), "a TV updated from 1.29 with a link (any link): ever bound (migration)");
+        check(TvGuard.everBound(true, ""), "the flag stays after a revocation (link gone)");
 
         // ---- which set-up actions each mode allows (finding 1 + 2)
         for (TvGuard.Action x : TvGuard.Action.values()) {
@@ -53,10 +61,11 @@ public final class GuardTest {
             check(!TvGuard.allowed(TvGuard.Mode.CLOSED, x), "closed allows nothing: " + x);
             boolean rec = x == TvGuard.Action.CONNECT_CODE || x == TvGuard.Action.INFO;
             check(TvGuard.allowed(TvGuard.Mode.OFFLINE_RECOVERY, x) == rec, "offline recovery " + (rec ? "allows " : "refuses ") + x);
+            check(TvGuard.allowed(TvGuard.Mode.REVOKED, x) == rec, "revoked TV " + (rec ? "allows " : "refuses ") + x);
         }
-        check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.RESTORE), "a TV without a room (new / revoked) never restores the previous link");
+        check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.RESTORE), "a fresh TV never restores the previous link");
         check(!TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SAVE_BASELINE), "a TV without a room never saves a baseline");
-        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.CONNECT_CODE) && TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.INFO), "a TV without a room (new / revoked) can be connected with a new PMS code");
+        check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.CONNECT_CODE) && TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.INFO), "a fresh TV can be connected with a new PMS code");
         check(TvGuard.allowed(TvGuard.Mode.UNCONFIGURED, TvGuard.Action.SETTINGS_INTENTS), "installation (no room yet): the permission screens are offered");
         check(!TvGuard.allowed(null, TvGuard.Action.INFO) && !TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, null), "null mode / action: refused");
 
@@ -86,12 +95,38 @@ public final class GuardTest {
         boot.reset();
         check(!boot.recovery(s + 31 * min), "screen-on / wake resets the observed outage");
         // a 4xx (token revoked / unknown) is NOT an outage, however long it lasts
+        // follow-up decision 1: an OBSERVED run of rejected checks (4xx / {ok:false}: a legacy TV whose link was renewed)
+        // opens the recovery too — same rules as the unreachable run, tracked separately (never mixed)
         Outage rev = new Outage();
-        for (long t = 0; t <= 120 * min; t += step) rev.observe(Outage.classify(t % 2 == 0 ? 401 : 404), true, s + t);
-        check(!rev.recovery(s + 120 * min) && rev.rejected(), "2 h of 401 / 404 (revoked token): no recovery, kept as «rejected»");
+        for (long t = 0; t <= 30 * min; t += step) rev.observe(Outage.classify(t % 2 == 0 ? 401 : 404), true, s + t);
+        check(rev.recovery(s + 30 * min) && rev.rejected(), "30 min of observed 401 / 404: recovery (a new PMS code only), kept as «rejected»");
+        check(!rev.recovery(s + 30 * min + 4 * min), "...not once the rejections stopped being observed (4 min)");
+        Outage rev29 = new Outage();
+        for (long t = 0; t <= 29 * min; t += step) rev29.observe(Outage.Result.REJECTED, true, s + t);
+        check(!rev29.recovery(s + 29 * min), "29 min of 4xx: no recovery yet");
+        Outage revSb = new Outage();
+        revSb.observe(Outage.Result.REJECTED, true, s);
+        for (long t = 8 * 60 * min; t <= 8 * 60 * min + 10 * min; t += step) revSb.observe(Outage.Result.REJECTED, true, s + t);
+        check(!revSb.recovery(s + 8 * 60 * min + 10 * min), "4xx before and after 8 h of standby: not an observed run");
+        Outage revSparse = new Outage();
+        for (long t = 0; t <= 40 * min; t += 4 * min) revSparse.observe(Outage.Result.REJECTED, true, s + t);
+        check(!revSparse.recovery(s + 40 * min), "4xx checks 4 min apart: no recovery");
+        Outage revBoot = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) revBoot.observe(Outage.Result.REJECTED, true, s + t);
+        revBoot.reset();
+        check(!revBoot.recovery(s + 31 * min) && !new Outage().recovery(s), "4xx run: screen-on / reboot (a new tracker) starts it again");
+        Outage revOk = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) revOk.observe(t == 20 * min ? Outage.Result.OK : Outage.Result.REJECTED, true, s + t);
+        check(!revOk.recovery(s + 31 * min), "a successful check in a 4xx run restarts it");
+        Outage revDown = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) revDown.observe(t == 16 * min ? Outage.Result.UNREACHABLE : Outage.Result.REJECTED, t != 16 * min, s + t);
+        check(!revDown.recovery(s + 31 * min), "network down in the middle of a 4xx run restarts it");
         Outage mix = new Outage();
         for (long t = 0; t <= 31 * min; t += step) mix.observe(t == 15 * min ? Outage.Result.REJECTED : Outage.Result.UNREACHABLE, true, s + t);
-        check(!mix.recovery(s + 31 * min), "a 4xx in the middle restarts the run");
+        check(!mix.recovery(s + 31 * min), "a 4xx in the middle restarts the unreachable run (the kinds are never mixed)");
+        Outage mix2 = new Outage();
+        for (long t = 0; t <= 31 * min; t += step) mix2.observe(t < 15 * min ? Outage.Result.UNREACHABLE : Outage.Result.REJECTED, true, s + t);
+        check(!mix2.recovery(s + 31 * min), "15 min unreachable then 16 min 4xx: neither run reaches 30 min");
         check(Outage.classify(403) == Outage.Result.REJECTED && Outage.classify(404) == Outage.Result.REJECTED && Outage.classify(429) == Outage.Result.REJECTED, "classify: 4xx → REJECTED");
         check(Outage.classify(500) == Outage.Result.UNREACHABLE && Outage.classify(503) == Outage.Result.UNREACHABLE && Outage.classify(302) == Outage.Result.UNREACHABLE && Outage.classify(301) == Outage.Result.UNREACHABLE, "classify: 5xx / 3xx (redirects not followed) → UNREACHABLE");
         // a successful check resets
@@ -112,7 +147,7 @@ public final class GuardTest {
         Outage ntp = new Outage();
         ntp.observe(Outage.Result.UNREACHABLE, true, s);
         check(!ntp.recovery(s + step), "a wall-clock jump (NTP correcting a wrong boot clock) opens nothing: one failure, 20 s observed");
-        check(TvGuard.setupMode(true, now + 365L * 24 * 60 * min, now, false) == TvGuard.Mode.CLOSED, "a set-up window «a year ahead» after the clock was corrected: closed");
+        check(TvGuard.setupMode(true, true, now + 365L * 24 * 60 * min, now, false) == TvGuard.Mode.CLOSED, "a set-up window «a year ahead» after the clock was corrected: closed");
         Outage back = new Outage();
         back.observe(Outage.Result.UNREACHABLE, true, s + 40 * min);
         back.observe(Outage.Result.UNREACHABLE, true, s);

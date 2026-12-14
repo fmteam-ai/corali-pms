@@ -358,6 +358,9 @@ public class SetupActivity extends Activity {
         if (m == TvGuard.Mode.OFFLINE_RECOVERY) {
             modeNote.setText(Prefs.t("Ο server του ξενοδοχείου δεν απαντά: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
                     "The hotel server does not answer: only a new code from the PMS can be entered. Other settings open from the PMS."));
+        } else if (m == TvGuard.Mode.REVOKED) {
+            modeNote.setText(Prefs.t("Η σύνδεση της TV ακυρώθηκε από το PMS: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
+                    "The PMS revoked this TV's link: only a new code from the PMS can be entered. Other settings open from the PMS."));
         } else if (m == TvGuard.Mode.UNCONFIGURED) {
             modeNote.setText(Prefs.t("Η αποθήκευση αρχικής κατάστασης γίνεται μετά τη σύνδεση, όταν ανοίξει η ρύθμιση από το PMS.",
                     "The baseline is saved after connecting, when setup is opened from the PMS."));

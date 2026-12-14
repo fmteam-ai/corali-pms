@@ -1104,6 +1104,7 @@ public class WakeService extends Service {
     public void onCreate() {
         super.onCreate();
         Outage.SERVICE.reset(); // 1.30 (finding 2): a (re)started service has observed nothing yet
+        new Prefs(this).everBound(); // follow-up decision 2: a TV updated from 1.29 with a link is marked «ever bound»
         try { SelfAdbProbe.ownApk = getPackageManager().getApplicationInfo(getPackageName(), 0).sourceDir; } catch (Exception ignored) { }
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
