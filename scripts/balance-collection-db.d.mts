@@ -12,3 +12,6 @@ export declare function recordAutoCharge(client: Q, owner: string, booking: Book
 export declare function recordProcessing(client: Q, owner: string, booking: Booking, intentId: string, amount: number, now?: number): Promise<void>;
 export declare function processingPayments(client: Q, owner: string): Promise<ProcessingRow[]>;
 export declare function recordProcessingFailed(client: Q, owner: string, row: ProcessingRow, reason: string, now?: number): Promise<boolean>;
+type DueRequest = Booking & { attempt_id: number; error: string };
+export declare function dueRequests(client: Q, owner: string): Promise<DueRequest[]>;
+export declare function closeDueRequest(client: Q, owner: string, attemptId: number): Promise<void>;

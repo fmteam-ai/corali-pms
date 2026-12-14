@@ -79,3 +79,18 @@ test("the edit form re-sends the unchanged role: not a role change, so renaming 
   await setup(recManager);
   assert.equal((await patch({ id: 2, displayName: "Admin Two", role: "admin" })).status, 200);
 });
+
+test("re-review: a delegated manager cannot strip a superior's permissions, change their email or sign them out either", async () => {
+  await setup(recManager);
+  for (const body of [{ id: 2, permissions: { "reports.financial": false } }, { id: 2, email: "attacker@example.com" }, { id: 2, revokeSessions: true }]) {
+    const r = await patch(body);
+    assert.equal(r.status, 403, JSON.stringify(body));
+    assert.equal(r.body.error, "FORBIDDEN_TARGET");
+  }
+  const a = (await harness.db!.query(`SELECT email,permissions_json FROM pms_staff_users WHERE id=2`)).rows[0] as Any;
+  assert.equal(a.email, "admin2@example.com");
+  assert.equal(a.permissions_json, "{}");
+  // the same edits on a subordinate still work
+  assert.equal((await patch({ id: 3, email: "rec3b@example.com" })).status, 200);
+  assert.equal((await patch({ id: 3, revokeSessions: true })).status, 200);
+});

@@ -95,7 +95,8 @@ test("editing a user who already holds something the actor lacks is not a grant 
   await setup(owner());
   assert.equal((await call("PATCH", { id: 3, permissions: { "reports.financial": true } })).status, 200);
   harness.user = { id: 4, ownerId: OWNER, username: "rec4", role: "reception", permissions: { "users.manage": true } };
-  assert.equal((await call("PATCH", { id: 3, permissions: { "reports.financial": true, "reservations.delete": false } })).status, 200);
+  // (since review 2: a target holding something the actor lacks cannot have its permissions edited by that actor at all)
+  assert.equal((await call("PATCH", { id: 3, permissions: { "reports.financial": true, "reservations.delete": false } })).body.error, "FORBIDDEN_TARGET");
   assert.equal((await call("PATCH", { id: 3, displayName: "Renamed" })).status, 200);
 });
 
