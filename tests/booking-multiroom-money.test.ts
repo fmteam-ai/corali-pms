@@ -7,7 +7,10 @@
 // real folio → quoteChange of each split room.
 /* eslint-disable @typescript-eslint/no-explicit-any -- dynamic modules loaded from source for PGlite tests */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import vm from "node:vm";
 import { createRequire } from "node:module";
@@ -36,18 +39,18 @@ const fulfillment = moduleFromSource("lib/booking-fulfillment.ts", { "@/lib/foli
 const paymentPolicy = moduleFromSource("lib/payment-policy.ts", { "./tape-chart.ts": tapeChart });
 const noCall = (name: string) => () => { throw new Error(`${name} must not be called`); };
 const env = (extra: Record<string, unknown> = {}) => ({ env: () => ({ PMS_OWNER_ID: o, PUBLIC_BOOKING_MODE: "live", BOOKING_ORIGIN: "https://booking.example", ...extra }) });
-const stripeOptions = { paymentType: "capture", submitType: "auto", automaticMethods: true, futureUsage: false, extendedAuth: false, companyName: "Corali", imageUrl: null, metadata: {}, checkoutNote: {}, fee: { mode: "none", value: 0, type: "percent" } };
+const stripeOptions = (fee: Record<string, unknown> = { mode: "none", value: 0, type: "percent" }) => ({ paymentType: "capture", submitType: "auto", automaticMethods: true, futureUsage: false, extendedAuth: false, companyName: "Corali", imageUrl: null, metadata: {}, checkoutNote: {}, fee });
 class FakeStripe { checkout = { sessions: { create: async () => ({ id: `cs_${crypto.randomUUID()}`, url: "https://checkout.stripe.example/pay" }) } }; customers = { create: async () => ({ id: "cus_1" }) }; }
 
 function availabilityModule(pool: Q) {
   const db = { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) };
   return moduleFromSource("lib/public-rate.ts", { "@/lib/db": db, "@/lib/booking-i18n": moduleFromSource("lib/booking-i18n.ts"), "@/lib/room-pricing": moduleFromSource("lib/room-pricing.ts"), "@/lib/direct-pricing": moduleFromSource("lib/direct-pricing.ts"), "@/lib/amenity-icons": moduleFromSource("lib/amenity-icons.ts"), "@/lib/tape-chart": tapeChart, "@/lib/season-rates": moduleFromSource("lib/season-rates.ts"), "@/lib/min-stay": moduleFromSource("lib/min-stay.ts"), "@/lib/climate-fee": moduleFromSource("lib/climate-fee.ts"), "@/lib/room-card": moduleFromSource("lib/room-card.ts"), "@/lib/offers": moduleFromSource("lib/offers.ts") });
 }
-function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Record<string, unknown>, holds?: unknown) {
+function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Record<string, unknown>, holds?: unknown, fee?: Record<string, unknown>) {
   return moduleFromSource("app/api/public/checkout/route.ts", {
     stripe: { default: FakeStripe }, "@/lib/env": env(), "@/lib/db": { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) }, "@/lib/public-rate": availability,
     "@/lib/payment-policy-db": { getPaymentPolicy: async () => policy }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-i18n": moduleFromSource("lib/booking-i18n.ts"),
-    "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions }) }, "@/lib/stripe-options": moduleFromSource("lib/stripe-options.ts"),
+    "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": moduleFromSource("lib/stripe-options.ts"),
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
     "../../../../scripts/room-hold-core.mjs": holds ?? require("../scripts/room-hold-core.mjs"), "@/lib/booking-gate-core": { gateForStay: () => ({ open: true }), loadBookingGate: async () => ({}) }, "@/lib/tape-chart": tapeChart,
     "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party,
@@ -56,14 +59,15 @@ function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Recor
 const checkoutBody = (x: Record<string, unknown>) => ({ checkIn: IN, checkOut: OUT, adults: 2, children: 0, rooms: 1, roomType: "double", roomIds: [1], ratePlanKey: "flexible", selectedExtraIds: [], language: "el", guestFirstName: "Anna", guestLastName: "G", guestEmail: "anna@example.com", guestPhone: "+300000000", country: "GR", specialRequests: "", accessAcknowledged: true, policyAccepted: true, ...x });
 const post = (route: Record<string, any>, body: unknown) => route.POST(new Request("https://booking.example/api/public/checkout", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })) as Promise<Response>;
 
-async function setup(rooms: number) {
+const DEFAULT_CHARGES = `($1,'Cleaning','fee',2500,'per_person',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`;
+async function setup(rooms: number, charges = DEFAULT_CHARGES) {
   const database = new PGlite();
   await database.exec(readFileSync("server/postgres-schema.sql", "utf8"));
   const pool = adapter(database);
   for (let i = 1; i <= rooms; i++) await database.query(`INSERT INTO rooms(id,owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,$3,'double',2,1,10000,'available')`, [i, o, `10${i}`]);
   await database.query(`INSERT INTO rate_plans(owner_id,plan_key,name,adjustment_percent,payment_policy) VALUES($1,'flexible','Flexible',0,'flexible')`, [o]);
   // Per-person pricing: a charge per guest (the case of the review), plus a per-room-night climate fee.
-  await database.query(`INSERT INTO mandatory_charges(owner_id,name,category,amount_cents,calculation_mode,active,created_at) VALUES($1,'Cleaning','fee',2500,'per_person',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`, [o]);
+  if (charges) await database.query(`INSERT INTO mandatory_charges(owner_id,name,category,amount_cents,calculation_mode,active,created_at) VALUES${charges}`, [o]);
   return { database, pool };
 }
 
@@ -132,9 +136,9 @@ test("splitProportional: exact sum, deterministic remainder (earlier room on tie
   }
 });
 
-async function checkoutAndFulfil(t: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>, policy: Record<string, unknown>) {
+async function checkoutAndFulfil(t: Awaited<ReturnType<typeof setup>>, body: Record<string, unknown>, policy: Record<string, unknown>, fee?: Record<string, unknown>) {
   const availability = availabilityModule(t.pool);
-  const r = await post(checkoutRoute(t.pool, availability, policy), checkoutBody(body));
+  const r = await post(checkoutRoute(t.pool, availability, policy, undefined, fee), checkoutBody(body));
   const j = await r.json() as Record<string, any>;
   assert.equal(r.status, 200, JSON.stringify(j));
   const s = (await t.pool.query(`SELECT * FROM booking_sessions WHERE owner_id=$1 ORDER BY id DESC LIMIT 1`, [o])).rows[0];
@@ -188,7 +192,7 @@ test("3 rooms / 4 adults, per-person charges: each room's total = its own one-ro
   }
 });
 
-test("promo code + deposit: rooms keep the proportional share, totals and payments sum exactly to the session, date change still neutral", async () => {
+test("promo code + deposit: the code is in the room nights (as for one room, no discount line), per type the rooms sum to the quote, payments sum exactly", async () => {
   const t = await setup(3);
   await t.database.query(`INSERT INTO coupons(owner_id,code,discount_type,discount_value,valid_from,valid_to,active,created_at,combinable) VALUES($1,'SUMMER','fixed',10001,'2026-01-01','2027-12-31',1,1,1)`, [o]);
   const deposit = { fullPayment: false, depositPercent: 33, balanceDueDays: 0, fullPaymentWindowActive: false, fullPaymentDaysBeforeArrival: 0 };
@@ -196,29 +200,174 @@ test("promo code + deposit: rooms keep the proportional share, totals and paymen
   assert.equal(session.coupon_code, "SUMMER");
   // 120000 − 10001 = 109999 room + 5 × 2500 + 1800 = 124299; paid now 33 %.
   assert.equal(quotedTotal, 124299);
+  assert.equal(Number(session.room_subtotal_cents), 109999);
   const paidNow = Number(session.payable_cents);
   assert.equal(paidNow, Math.round(124299 * 0.33));
   assert.deepEqual(bookings.map((b) => Number(b.room_id)), [3, 1, 2], "room_allocations order");
   assert.deepEqual(bookings.map((b) => [Number(b.adults), Number(b.children)]), [[2, 0], [1, 1], [1, 0]]);
+  const f = await Promise.all(bookings.map((b) => folioOf(t.pool, b.id)));
+  // Nights: the discounted room subtotal in proportion to the own prices (40000 each), the rounding cent on the nights.
+  assert.deepEqual(f.map((x) => x.nights), [36667, 36666, 36666]);
+  assert.deepEqual(f.map((x) => x.lines), [[["charge", "fee", 5000], ["charge", "tax", 600]], [["charge", "fee", 5000], ["charge", "tax", 600]], [["charge", "fee", 2500], ["charge", "tax", 600]]]);
+  for (const x of f) assert.equal(x.discounts, 0, "the code is in the room price, as for one room: no discount line");
   const totals = bookings.map((b) => Number(b.total_cents)), balances = bookings.map((b) => Number(b.balance_cents));
+  assert.deepEqual(totals, [42267, 42266, 39766]);
   assert.equal(totals.reduce((a, b) => a + b, 0), quotedTotal, "the total charged never changes");
   assert.equal(totals.reduce((a, b) => a + b, 0) - balances.reduce((a, b) => a + b, 0), paidNow, "the payment is fully allocated");
-  // Own one-room prices (no code): 45600 (2 guests) / 45600 (2 guests) / 43100 (1 guest) → the code spreads proportionally.
-  assert.deepEqual(totals, plain(fulfillment.splitProportional(124299, [45600, 45600, 43100])));
-  assert.ok(totals[0] > totals[2]);
+  // myDATA per booking: accommodation = the discounted nights; per type the bookings sum to the quote.
+  const buckets = f.map((x) => plain(fiscal.payerBuckets(x.nightRows, x.entryRows, "guest")));
+  assert.deepEqual(buckets.map((b: any) => b.accommodation), [36667, 36666, 36666]);
+  assert.equal(buckets.reduce((a: number, b: any) => a + b.accommodation, 0), 109999);
+  assert.equal(buckets.reduce((a: number, b: any) => a + b.fees, 0), 12500);
+  assert.equal(buckets.reduce((a: number, b: any) => a + b.climate, 0), 1800);
   for (const [i, b] of bookings.entries()) {
+    // A date change re-prices the room without the code, exactly as for a one-room booking with a code.
     const u = await unchangedStayDifference(t, availability, b);
-    assert.equal(u.difference, 0, `room ${b.room_id}: unchanged stay → no difference`);
+    assert.equal(u.difference, 40000 - f[i].nights, `room ${b.room_id}`);
     const paid = Number((await t.pool.query(`SELECT COALESCE(sum(-amount_cents),0)::bigint AS p FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='payment'`, [o, b.id])).rows[0].p);
     assert.equal(paid, totals[i] - balances[i]);
     assert.ok(paid <= totals[i]);
   }
 });
 
-test("older sessions without stored room prices: room price split evenly, charges still per room, sum unchanged", () => {
+test("older sessions without stored room prices: room price split evenly, charges per type, sum unchanged", () => {
   const source = { total_cents: 131800, room_subtotal_cents: 120000, extras_cents: 0, charge_breakdown: JSON.stringify([{ name: "Cleaning", category: "fee", calculation_mode: "per_person", amount_cents: 2500, total_cents: 10000 }, { name: "Climate", category: "climate_resilience", calculation_mode: "per_room_night", amount_cents: 150, total_cents: 1800 }, { name: "Card fee", category: "card_fee", total_cents: 0 }]), room_prices_json: null, check_in: IN, check_out: OUT };
   const a = plain(fulfillment.allocateOnlineRooms(source, [1, 2, 3], [{ adults: 2, children: 0 }, { adults: 1, children: 0 }, { adults: 1, children: 0 }], 131800)) as any[];
   assert.deepEqual(a.map((x) => x.totalCents), [45600, 43100, 43100]);
   assert.deepEqual(a.map((x) => x.paidCents), [45600, 43100, 43100]);
-  assert.deepEqual(a[0].charges.map((c: any) => [c.category, c.amountCents]), [["fee", 5000], ["tax", 600], ["other", 0]]);
+  assert.deepEqual(a.map((x) => x.roomCents), [40000, 40000, 40000]);
+  assert.deepEqual(a[0].charges.map((c: any) => [c.category, c.amountCents]), [["fee", 5000], ["tax", 600], ["fee", 0]]);
+});
+
+// ───────────── review 3: every folio line is the real amount of its charge type for that room ─────────────
+
+const fiscal = moduleFromSource("lib/fiscal-core.ts");
+const economics = moduleFromSource("lib/booking-economics-core.ts");
+const full = { fullPayment: true, depositPercent: 30, balanceDueDays: 0, fullPaymentWindowActive: false, fullPaymentDaysBeforeArrival: 0 };
+
+/** One booking's folio: room nights, charge / discount / adjustment lines (type, category, amount), raw rows for fiscal-core. */
+async function folioOf(pool: Q, bookingId: unknown) {
+  const nightRows = (await pool.query(`SELECT amount_cents,payer FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 ORDER BY stay_date`, [o, bookingId])).rows.map((r) => ({ amount_cents: Number(r.amount_cents), payer: String(r.payer) }));
+  const entryRows = (await pool.query(`SELECT entry_type,category,description,amount_cents,payer FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, bookingId])).rows.map((r) => ({ entry_type: String(r.entry_type), category: r.category === null || r.category === undefined ? null : String(r.category), description: String(r.description), amount_cents: Number(r.amount_cents), payer: String(r.payer) }));
+  const lines = entryRows.filter((e) => e.entry_type !== "payment").map((e) => [e.entry_type, e.category, e.amount_cents]);
+  return { nightRows, entryRows, nights: nightRows.reduce((a, n) => a + n.amount_cents, 0), lines, discounts: entryRows.filter((e) => e.entry_type === "discount" || e.entry_type === "adjustment").length };
+}
+async function economicsOf(pool: Q) {
+  return (await pool.query(economics.ECONOMICS_SQL, [o, "2027-01-01", "2028-01-01"])).rows.map((r) => ({ id: Number(r.id), room: Number(r.room_cents), extras: Number(r.extras_cents), pass: Number(r.pass_cents), discounts: Number(r.discounts_cents), adjustments: Number(r.adjustments_cents) }));
+}
+
+test("review case: 2 rooms × €100 + €30 per-booking cleaning → each folio nights 100 / fee 15, no discount line; myDATA 100 / 15; economics not inflated", async () => {
+  const t = await setup(2, `($1,'Cleaning','fee',3000,'per_booking',1,1)`);
+  const { session, quotedTotal, bookings } = await checkoutAndFulfil(t, { checkOut: "2027-07-11", adults: 2, rooms: 2, roomIds: [1, 2] }, full);
+  assert.equal(quotedTotal, 23000);
+  assert.equal(Number(session.total_cents), 23000);
+  for (const b of bookings) {
+    const f = await folioOf(t.pool, b.id);
+    assert.equal(f.nights, 10000);
+    assert.deepEqual(f.lines, [["charge", "fee", 1500]], "only the room's half of the cleaning, no discount / adjustment line");
+    assert.deepEqual(plain(fiscal.payerBuckets(f.nightRows, f.entryRows, "guest")), { accommodation: 10000, extras: 0, fees: 1500, climate: 0 });
+    assert.equal(Number(b.total_cents), 11500);
+    assert.equal(Number(b.balance_cents), 0);
+  }
+  const e = await economicsOf(t.pool);
+  assert.deepEqual(e.map((x) => [x.room, x.pass, x.discounts, x.adjustments]), [[10000, 1500, 0, 0], [10000, 1500, 0, 0]]);
+  assert.equal(e.reduce((a, x) => a + x.pass, 0), 3000, "the group reports the cleaning once");
+});
+
+test("per-night charge + climate fee, 3 rooms / 4 adults: shared per-night split evenly, climate per room-night, per-person per own guests; sums exact", async () => {
+  const t = await setup(3, `($1,'Cleaning','fee',2500,'per_person',1,1),($1,'Service','fee',1000,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+  const { session, quotedTotal, bookings } = await checkoutAndFulfil(t, { adults: 4, rooms: 3, roomIds: [1, 2, 3] }, full);
+  // 1200 rooms + 4 × 25 + 4 nights × 10 + 3 × 4 × 1.50 = 1200 + 100 + 40 + 18.
+  assert.equal(quotedTotal, 135800);
+  assert.equal(Number(session.total_cents), 135800);
+  const f = await Promise.all(bookings.map((b) => folioOf(t.pool, b.id)));
+  assert.deepEqual(f.map((x) => x.nights), [40000, 40000, 40000]);
+  assert.deepEqual(f.map((x) => x.lines), [
+    [["charge", "fee", 5000], ["charge", "fee", 1334], ["charge", "tax", 600]],
+    [["charge", "fee", 2500], ["charge", "fee", 1333], ["charge", "tax", 600]],
+    [["charge", "fee", 2500], ["charge", "fee", 1333], ["charge", "tax", 600]],
+  ]);
+  const buckets = f.map((x) => plain(fiscal.payerBuckets(x.nightRows, x.entryRows, "guest")) as any);
+  assert.deepEqual(buckets.map((b) => [b.accommodation, b.fees, b.climate]), [[40000, 6334, 600], [40000, 3833, 600], [40000, 3833, 600]]);
+  assert.equal(buckets.reduce((a, b) => a + b.accommodation + b.fees + b.climate, 0), quotedTotal);
+  assert.deepEqual(bookings.map((b) => Number(b.total_cents)), [46934, 44433, 44433]);
+});
+
+test("quoteChange on a split room: one night less = exactly one night + its climate fee + the room's per-night share; per-booking share not charged again", async () => {
+  const t = await setup(3, `($1,'Cleaning','fee',3000,'per_booking',1,1),($1,'Service','fee',1000,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+  const { availability, bookings } = await checkoutAndFulfil(t, { adults: 4, rooms: 3, roomIds: [1, 2, 3] }, full);
+  const f = await Promise.all(bookings.map((b) => folioOf(t.pool, b.id)));
+  // per booking 3000 → 1000 each; per night 4 × 1000 → 1334 / 1333 / 1333; climate 4 × 150 each.
+  assert.deepEqual(f.map((x) => x.lines), [0, 1, 2].map((i) => [["charge", "fee", 1000], ["charge", "fee", i === 0 ? 1334 : 1333], ["charge", "tax", 600]]));
+  const self = selfServiceModule(t.pool, availability);
+  const row = async (id: unknown) => (await t.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [id])).rows[0];
+  // Same split found without the Stripe payment line (e.g. a card-guarantee booking): from the session's guest email.
+  await t.pool.query(`DELETE FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='payment'`, [o, bookings[2].id]);
+  for (const [i, b] of bookings.entries()) {
+    const q = await self.quoteChange(t.pool, await row(b.id), IN, "2027-07-13", "en");
+    assert.equal(q.ok, true, JSON.stringify(q));
+    // New per-night share: 3 × 1000 split over 3 rooms = 1000 each.
+    const perNight = 1000 - (i === 0 ? 1334 : 1333);
+    assert.equal(q.differenceCents, -10000 - 150 + perNight, `room ${b.room_id}: got ${q.differenceCents}`);
+    assert.equal(q.chargesCents, 1000 + 1000 + 450, "per-booking share unchanged, per-night share for 3 nights, climate 3 nights");
+  }
+  // A booking of its own (one room) still compares with the full one-room charges.
+  const t1 = await setup(1, `($1,'Cleaning','fee',3000,'per_booking',1,1),($1,'Service','fee',1000,'per_night',1,1)`);
+  const one = await checkoutAndFulfil(t1, { adults: 2, rooms: 1, roomIds: [1] }, full);
+  const q1 = await selfServiceModule(t1.pool, one.availability).quoteChange(t1.pool, (await t1.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [one.bookings[0].id])).rows[0], IN, "2027-07-13", "en");
+  assert.equal(q1.differenceCents, -10000 - 1000);
+  assert.equal(q1.chargesCents, 3000 + 3000);
+});
+
+test("card processing fee: category fee (pass-through), split evenly; a date change neither re-prices nor credits it", async () => {
+  const t = await setup(2, `($1,'Cleaning','fee',3000,'per_booking',1,1)`);
+  const { availability, quotedTotal, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 2, roomIds: [1, 2] }, full, { mode: "charge", value: 2, type: "percent" });
+  // 80000 + 3000 = 83000; 2 % card fee = 1660.
+  assert.equal(quotedTotal, 84660);
+  const f = await Promise.all(bookings.map((b) => folioOf(t.pool, b.id)));
+  for (const x of f) {
+    assert.equal(x.nights, 40000);
+    assert.deepEqual(x.lines, [["charge", "fee", 1500], ["charge", "fee", 830]]);
+    assert.ok(x.entryRows.some((e) => e.description === "Χρέωση επεξεργασίας κάρτας / Card processing fee" && e.category === "fee"));
+    assert.deepEqual(plain(fiscal.payerBuckets(x.nightRows, x.entryRows, "guest")), { accommodation: 40000, extras: 0, fees: 2330, climate: 0 });
+  }
+  const e = await economicsOf(t.pool);
+  assert.deepEqual(e.map((x) => [x.room, x.extras, x.pass]), [[40000, 0, 2330], [40000, 0, 2330]], "card fee is pass-through, not extras revenue");
+  const self = selfServiceModule(t.pool, availability);
+  const row = (await t.pool.query(`SELECT ${self.BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [bookings[0].id])).rows[0];
+  const q = await self.quoteChange(t.pool, row, IN, "2027-07-13", "en");
+  assert.equal(q.differenceCents, -10000, "one night only: the card fee and the cleaning share stay as they are");
+});
+
+test("card-payment discount: a real «Booking discount» line per room (accommodation bucket), as for one room; totals sum", async () => {
+  const t = await setup(2, `($1,'Cleaning','fee',3000,'per_booking',1,1)`);
+  const { quotedTotal, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 2, roomIds: [1, 2] }, full, { mode: "discount", value: 5, type: "percent" });
+  // 83000 − 5 % (4150) = 78850.
+  assert.equal(quotedTotal, 78850);
+  const f = await Promise.all(bookings.map((b) => folioOf(t.pool, b.id)));
+  assert.deepEqual(f.map((x) => x.lines), [[["charge", "fee", 1500], ["discount", "other", -2075]], [["charge", "fee", 1500], ["discount", "other", -2075]]]);
+  const buckets = f.map((x) => plain(fiscal.payerBuckets(x.nightRows, x.entryRows, "guest")) as any);
+  assert.deepEqual(buckets.map((b) => [b.accommodation, b.fees]), [[37925, 1500], [37925, 1500]]);
+  assert.equal(bookings.reduce((a, b) => a + Number(b.total_cents), 0), quotedTotal);
+});
+
+test("one room posts exactly what the folio posted before multi-room pricing (45c2002): nights, charges, card fee / discount, payment", async (tt) => {
+  let oldSource: string;
+  try { oldSource = execFileSync("git", ["show", "45c2002:lib/folio-db.ts"], { encoding: "utf8" }); } catch { tt.skip("git history not available"); return; }
+  const dir = mkdtempSync(join(tmpdir(), "folio-45c2002-"));
+  writeFileSync(join(dir, "folio-db.ts"), oldSource);
+  const oldFolioDb = moduleFromSource(join(dir, "folio-db.ts"), { "@/lib/folio": folio });
+  rmSync(dir, { recursive: true, force: true });
+  for (const fee of [undefined, { mode: "charge", value: 2, type: "percent" }, { mode: "discount", value: 5, type: "percent" }]) {
+    const t = await setup(1, `($1,'Cleaning','fee',3000,'per_booking',1,1),($1,'Towels','fee',500,'per_person',1,1),($1,'Service','fee',100,'per_night',1,1),($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+    const { session, bookings } = await checkoutAndFulfil(t, { adults: 2, rooms: 1, roomIds: [1] }, { ...full, fullPayment: false, depositPercent: 30 }, fee);
+    const b = bookings[0];
+    // The same session through the old folio code, on a copy of the booking.
+    const copy = (await t.pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,room_id,check_in,check_out,channel,status,total_cents,balance_cents,created_at) VALUES($1,'OLD','x',1,$2,$3,'direct','cancelled',$4,$4,1) RETURNING id`, [o, IN, OUT, Number(session.total_cents)])).rows[0].id;
+    await oldFolioDb.postOnlineFolio(t.pool, o, copy, session, 0, 1, Number(session.total_cents), Number(session.payable_cents), "old-ref");
+    const now = await folioOf(t.pool, b.id), before = await folioOf(t.pool, copy);
+    assert.deepEqual(now.nightRows, before.nightRows, JSON.stringify(fee));
+    assert.deepEqual(now.entryRows, before.entryRows, JSON.stringify(fee));
+    assert.equal(Number(b.total_cents), Number(session.total_cents));
+  }
 });

@@ -61,52 +61,55 @@ export function splitProportional(total: number, weights: number[]): number[] {
 }
 
 export type RoomCharge = { name: string; category: string; amountCents: number };
-/** One room's share of an online multi-room booking: its own price, charges and extras, and its part of the total / payment. */
+/** One room's share of an online booking: its folio amounts per charge type, and its part of the total / payment. */
 export type RoomAllocation = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: RoomCharge[] };
 type AllocationSource = Pick<BookingSessionRow, "total_cents" | "room_subtotal_cents" | "extras_cents" | "charge_breakdown" | "room_prices_json" | "check_in" | "check_out">;
 
 /**
- * Money of a multi-room online booking per room (review: the total used to be split evenly while per-person charges
- * depend on each room's guests). Each room is priced like a one-room quote for its own party, which is what a later
- * guest date change of that room (quoteChange) compares against: its own room price (stored at checkout), the
- * mandatory charges for its own guests (per person × its party, per room / per room-night once, per booking / per
- * night as a one-room booking has them), and an even share of the extras. The session total (what the guest was
- * quoted and pays) is then split in proportion to those per-room prices, so promo codes, discounts and rounding are
- * spread proportionally and the sum never changes; the payment follows the same split. Sessions without stored room
- * prices (created before) split the room price evenly.
+ * Money of an online booking per room (one reservation per room). The folio is the fiscal record, so every line of a
+ * room is the real amount of that charge type for that room, and per type the rooms sum to what the guest was quoted:
+ * - room nights: the quoted room subtotal (promo codes, offers and rate-plan discounts already in it, exactly as for one
+ *   room) in proportion to each room's own one-room price (booking_sessions.room_prices_json; older sessions: evenly);
+ *   rounding cents land on the nights (largest remainder, earlier room on ties), never on a discount line;
+ * - per-person charges: each room its own guests; per room / per room-night (climate fee): one room's worth each;
+ *   per booking / per night charges and the card processing fee: split evenly (review 3: they used to be put in full on
+ *   every room and cancelled by a «Booking discount» that myDATA counted as accommodation);
+ * - extras: evenly.
+ * The parts add up to the session total but for a card-payment discount (see below). The payment is split in proportion
+ * to the room totals. One room: everything in full, as before multi-room pricing (45c2002).
  */
 export function allocateOnlineRooms(source: AllocationSource, roomIds: number[], party: { adults: number; children: number }[], paidCents: number): RoomAllocation[] {
   const n = roomIds.length;
   if (n < 1 || party.length !== n) throw new Error("INVALID_ALLOCATION");
   const cents = (v: unknown) => Math.max(0, Math.trunc(Number(v) || 0));
-  const nights = Math.max(1, Math.round((Date.parse(`${source.check_out}T00:00:00Z`) - Date.parse(`${source.check_in}T00:00:00Z`)) / 86_400_000) || 1);
   let stored: { roomId?: unknown; cents?: unknown }[] = [];
   try { const parsed = JSON.parse(source.room_prices_json || "[]"); if (Array.isArray(parsed)) stored = parsed; } catch { stored = []; }
   const own = roomIds.map((id) => stored.find((r) => Number(r?.roomId) === id)?.cents);
   const usable = own.every((c) => Number.isSafeInteger(Number(c)) && Number(c) >= 0) && own.some((c) => Number(c) > 0);
-  const rooms = usable ? own.map((c) => Number(c)) : splitCents(cents(source.room_subtotal_cents), n);
+  const roomSubtotal = cents(source.room_subtotal_cents);
+  const rooms = usable ? splitProportional(roomSubtotal, own.map((c) => Number(c))) : splitCents(roomSubtotal, n);
   const extras = splitCents(cents(source.extras_cents), n);
-  let breakdown: { name?: unknown; category?: unknown; calculation_mode?: unknown; amount_cents?: unknown; total_cents?: unknown }[] = [];
+  let breakdown: { name?: unknown; category?: unknown; calculation_mode?: unknown; total_cents?: unknown }[] = [];
   try { const parsed = JSON.parse(source.charge_breakdown || "[]"); if (Array.isArray(parsed)) breakdown = parsed; } catch { breakdown = []; }
-  const perRoom = (item: (typeof breakdown)[number]) => {
-    const unit = Number(item.amount_cents), mode = String(item.calculation_mode ?? "");
-    const times = (people: number) => ({ per_person: people, per_room: 1, per_room_night: nights, per_night: nights, per_booking: 1 } as Record<string, number>)[mode];
-    if (!Number.isSafeInteger(unit) || unit < 0 || times(0) === undefined) return splitCents(cents(item.total_cents), n); // card fee, unknown mode: even share
-    return party.map((p) => unit * times(cents(p.adults) + cents(p.children)));
-  };
-  const charges = breakdown.map((item) => ({ item, amounts: perRoom(item) }));
-  const allocation = roomIds.map((_, index) => {
-    const list = charges.map(({ item, amounts }) => ({
-      name: String(item.name ?? "Χρέωση / Charge"),
-      // Climate fee = tax; a card processing fee is not a mandatory charge a date change re-prices (kept as "other").
-      category: String(item.category ?? "") === "card_fee" ? "other" : /climate/.test(String(item.category ?? "")) ? "tax" : "fee",
-      amountCents: amounts[index],
-    }));
-    return { roomCents: rooms[index], extrasCents: extras[index], charges: list, ownCents: rooms[index] + extras[index] + list.reduce((a, c) => a + c.amountCents, 0) };
+  const people = party.map((p) => cents(p.adults) + cents(p.children));
+  const charges = breakdown.map((item) => {
+    const total = cents(item.total_cents);
+    // per_person: unit × the room's own guests (the quote's total is unit × all guests); per_room / per_room_night are
+    // the same for every room, per_booking / per_night / card fee / unknown modes are shared: an even split is exact.
+    const amounts = String(item.calculation_mode ?? "") === "per_person" ? splitProportional(total, people) : splitCents(total, n);
+    // Climate resilience fee = tax; every other mandatory charge and the card processing fee = fee (pass-through).
+    return { name: String(item.name ?? "Χρέωση / Charge"), category: /climate/.test(String(item.category ?? "")) ? "tax" : "fee", amounts };
   });
-  const totals = splitProportional(cents(source.total_cents), allocation.map((a) => a.ownCents));
+  const parts = roomIds.map((_, index) => rooms[index] + extras[index] + charges.reduce((a, c) => a + c.amounts[index], 0));
+  // Checkout stores total = room subtotal + extras + charges + card fee, where a card fee set up as a discount for paying
+  // by card (negative) is not in the breakdown: that real discount is the only gap. It is spread in proportion to the
+  // rooms' amounts (it is a percentage of the total) and postOnlineFolio posts it as the «Booking discount» line, exactly
+  // as for one room. A positive gap (a hand-edited row) keeps the stored total and becomes an accommodation adjustment.
+  const difference = cents(source.total_cents) - parts.reduce((a, b) => a + b, 0);
+  const gap = splitProportional(Math.abs(difference), parts).map((x) => Math.sign(difference) * x);
+  const totals = parts.map((p, index) => Math.max(0, p + gap[index]));
   const paid = splitProportional(cents(paidCents), totals);
-  return allocation.map((a, index) => ({ totalCents: totals[index], paidCents: paid[index], roomCents: a.roomCents, extrasCents: a.extrasCents, charges: a.charges }));
+  return roomIds.map((_, index) => ({ totalCents: totals[index], paidCents: paid[index], roomCents: rooms[index], extrasCents: extras[index], charges: charges.map((c) => ({ name: c.name, category: c.category, amountCents: c.amounts[index] })) }));
 }
 
 /**
@@ -118,7 +121,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   // Directive §3: the shared lock + definition (scripts/room-hold-core.mjs), incl. confirmed late check-outs.
   await lockRooms(client, roomIds);
   const party = splitGuests(Number(source.guests), Number(source.children ?? 0), roomIds.length);
-  // Each room's total = its own one-room price for its own guests, scaled so the rooms sum to what the guest paid for.
+  // Per room and per charge type, the real amount of that charge for that room; the rooms sum to what the guest paid for.
   const money = allocateOnlineRooms(source, roomIds, party, payment.amountCents);
   const charges = money.map((m) => m.totalCents), payments = money.map((m) => m.paidCents);
   let firstBooking: number | undefined;

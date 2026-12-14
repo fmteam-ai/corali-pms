@@ -80,9 +80,10 @@ type OnlineSource = { check_in: string; check_out: string };
 type OnlineRoom = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: { name: string; category: string; amountCents: number }[] };
 
 /**
- * Itemised folio for a paid online booking (one booking per room, money from allocateOnlineRooms): this room's own
- * nightly room rates, extras, mandatory charges for its own guests (climate resilience fee as tax), the Stripe payment,
- * and a discount/adjustment line so the ledger equals the room's charged total (promo codes, rounding, card fee share).
+ * Itemised folio for a paid online booking (one booking per room, amounts per charge type from allocateOnlineRooms):
+ * this room's nightly room rates, extras, mandatory charges (climate resilience fee as tax, others and the card
+ * processing fee as fee), a card-payment discount, and the Stripe payment. Promo codes / offers are already in the room
+ * price, as for one room.
  */
 export async function postOnlineFolio(client: Queryable, ownerId: string, bookingId: number, source: OnlineSource, room: OnlineRoom, paymentReference: string) {
   const now = Date.now();
@@ -99,9 +100,12 @@ export async function postOnlineFolio(client: Queryable, ownerId: string, bookin
   };
   await charge("extra", "Πρόσθετες υπηρεσίες / Extras", Math.trunc(Number(room.extrasCents) || 0));
   for (const item of room.charges) await charge(item.category, item.name, Math.trunc(Number(item.amountCents) || 0));
+  // A real discount not in the room price (paying by card with a card-fee discount set up): the «Booking discount» line,
+  // as always (myDATA: reduces accommodation). Rounding never lands here (allocateOnlineRooms puts it on the nights). A
+  // stored total above the lines (hand-edited row, never written by checkout) is kept as an accommodation adjustment.
   const difference = Math.trunc(bookingTotal) - posted;
   if (difference < 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'discount','other','Έκπτωση κράτησης / Booking discount',$3,'guest','online',$4)`, [ownerId, bookingId, difference, now]);
-  if (difference > 0) await charge("other", "Διαφορά τιμολόγησης / Pricing adjustment", difference);
+  if (difference > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'adjustment','accommodation','Διαφορά τιμολόγησης / Pricing adjustment',$3,'guest','online',$4)`, [ownerId, bookingId, difference, now]);
   if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','Stripe online',$3,'guest','stripe-webhook',$4,'stripe',$5) ON CONFLICT DO NOTHING`, [ownerId, bookingId, -paid, now, paymentReference]);
   await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, ownerId, bookingId]);
   await recalcBooking(client, ownerId, bookingId);

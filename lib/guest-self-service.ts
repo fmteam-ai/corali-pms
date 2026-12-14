@@ -47,6 +47,36 @@ export async function loginWithReference(reference: string, email: string): Prom
   return token;
 }
 
+// The card processing fee line of an online booking (name set at checkout): a fee for the payment, not a charge of
+// the stay, so a date change never re-prices or credits it.
+const CARD_FEE_LINE = "Χρέωση επεξεργασίας κάρτας / Card processing fee";
+// Mandatory charges of one room or its guests; every other mode (per booking, per night) belongs to the whole booking
+// and an online booking of several rooms has it split evenly over its rooms (allocateOnlineRooms).
+const ROOM_CHARGE_MODES = new Set(["per_person", "per_room", "per_room_night"]);
+
+/**
+ * Which room of an online multi-room booking this reservation is ({ rooms, index }), or null for a booking of its own.
+ * From its Stripe payment line («pi_…#k» → that payment → the session it fulfilled), else from the session of the same
+ * guest email whose reservations (created together, in room order) include it.
+ */
+async function onlineSplit(q: Q, b: Record<string, unknown>): Promise<{ rooms: number; index: number } | null> {
+  const owner = env().PMS_OWNER_ID;
+  const paid = (await q.query(`SELECT s.rooms_count,f.receipt_reference FROM folio_entries f
+      JOIN payment_transactions t ON t.owner_id=f.owner_id AND t.provider_reference=split_part(f.receipt_reference,'#',1)
+      JOIN booking_sessions s ON s.owner_id=t.owner_id AND s.fulfilled_booking_id=t.booking_id AND s.status='completed'
+      WHERE f.owner_id=$1 AND f.booking_id=$2 AND f.entry_type='payment' AND f.actor_id='stripe-webhook' AND f.receipt_reference LIKE '%#%' ORDER BY f.id LIMIT 1`, [owner, b.id])).rows[0];
+  if (paid) {
+    const rooms = Number(paid.rooms_count), index = Number(String(paid.receipt_reference).split("#").pop()) - 1;
+    return rooms > 1 && Number.isSafeInteger(index) && index >= 0 && index < rooms ? { rooms, index } : null;
+  }
+  if (!b.guest_email) return null;
+  const s = (await q.query(`SELECT rooms_count,fulfilled_booking_id,guest_email FROM booking_sessions WHERE owner_id=$1 AND status='completed' AND rooms_count>1 AND fulfilled_booking_id<=$2 AND lower(guest_email)=lower($3) ORDER BY fulfilled_booking_id DESC LIMIT 1`, [owner, b.id, b.guest_email])).rows[0];
+  if (!s) return null;
+  const ids = (await q.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id>=$2 AND lower(guest_email)=lower($3) ORDER BY id LIMIT $4`, [owner, s.fulfilled_booking_id, s.guest_email, Number(s.rooms_count)])).rows.map((r) => Number(r.id));
+  const index = ids.indexOf(Number(b.id));
+  return index < 0 ? null : { rooms: Number(s.rooms_count), index };
+}
+
 export type ChangeQuote = { ok: true; roomId: number; nights: number; roomCents: number; chargesCents: number; differenceCents: number; newTotalCents: number; newBalanceCents: number; refundDueCents: number; lastMinute: boolean } | { ok: false; error: "BOOKING_CLOSED" | "NOT_ALLOWED" | "INVALID_DATES" | "UNAVAILABLE" };
 
 /** Price of the same room type and rate plan for new dates (the booking's own room does not block itself). */
@@ -69,9 +99,14 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   // Directive §3: the shared definition (read-only here; applyChange locks and checks again).
   const sameFree = Boolean(b.room_id) && !(await roomBooked(q, env().PMS_OWNER_ID, Number(b.room_id), checkIn, checkOut, Number(b.id))) && !(await roomHeld(q, env().PMS_OWNER_ID, Number(b.room_id), checkIn, checkOut, Date.now()));
   const roomId = sameFree ? Number(b.room_id) : Number(entry.roomIds[0]);
-  const chargesCents = avail.charges.reduce((sum, c) => sum + Number(c.total_cents), 0);
+  // Like with like: the one-room quote prices this room's own guests; a room of an online multi-room booking holds only
+  // its even share of the booking's per-booking / per-night charges, so the new dates are priced with that share too
+  // (an unchanged per-booking charge is not charged again; one night less takes one night's share).
+  const split = await onlineSplit(q, b);
+  const share = (total: number) => (split ? Math.floor(total / split.rooms) + (split.index < total % split.rooms ? 1 : 0) : total);
+  const chargesCents = avail.charges.reduce((sum, c) => sum + (ROOM_CHARGE_MODES.has(String(c.calculation_mode)) ? Number(c.total_cents) : share(Number(c.total_cents))), 0);
   const old = (await q.query(`SELECT COALESCE((SELECT sum(amount_cents) FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2),0)::bigint AS room,
-      COALESCE((SELECT sum(amount_cents) FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee')),0)::bigint AS charges`, [env().PMS_OWNER_ID, b.id])).rows[0];
+      COALESCE((SELECT sum(amount_cents) FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3),0)::bigint AS charges`, [env().PMS_OWNER_ID, b.id, CARD_FEE_LINE])).rows[0];
   // Bookings never opened in the folio have no nightly lines yet: their stored total is the room price.
   const oldRoom = Number(old.room) || Number(b.total_cents), oldCharges = Number(old.room) ? Number(old.charges) : 0;
   const differenceCents = plan.totalCents + chargesCents - oldRoom - oldCharges;
@@ -97,7 +132,7 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const before = { ...b };
     await c.query(`DELETE FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id]);
     for (const n of evenNights(quote.roomCents, checkIn, checkOut)) await c.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','guest-change',$5)`, [owner, b.id, n.stay_date, n.amount_cents, now]);
-    const charges = (await c.query(`SELECT COALESCE(sum(amount_cents),0)::bigint AS total FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee')`, [owner, b.id])).rows[0];
+    const charges = (await c.query(`SELECT COALESCE(sum(amount_cents),0)::bigint AS total FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3`, [owner, b.id, CARD_FEE_LINE])).rows[0];
     const chargeDiff = quote.chargesCents - Number(charges.total);
     if (chargeDiff > 0) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','tax',$3,$4,'guest','guest-change',$5)`, [owner, b.id, "Αλλαγή ημερομηνιών: υποχρεωτικές χρεώσεις / Date change: mandatory charges", chargeDiff, now]);
     if (chargeDiff < 0) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'discount','other',$3,$4,'guest','guest-change',$5)`, [owner, b.id, "Αλλαγή ημερομηνιών: υποχρεωτικές χρεώσεις / Date change: mandatory charges", chargeDiff, now]);
