@@ -142,7 +142,8 @@ test("F1: a successful automatic charge that pays the balance ends the deadline"
   const after = await t.bookingRow(b.id);
   assert.equal(Number(after.balance_cents), 0);
   assert.equal(after.balance_deadline_at, null);
-  assert.deepEqual(await t.folioPayments(b.id), [[-20000, "pi_auto"]]);
+  // on the ledger (R4b): the payment at booking made explicit (ensureFolio) + the automatic charge, once
+  assert.deepEqual(await t.folioPayments(b.id), [[-20000, null], [-20000, "pi_auto"]]);
 });
 
 // ---------------- F2: balance webhook always records ----------------
@@ -1123,4 +1124,80 @@ test("R4-LOW: lookup window allows an hour of clock skew and pages through the l
 test("R4-NIT: the folio route no longer maps STRIPE_PAYMENT_IN_PROGRESS (nothing on its path throws it)", () => {
   const route = readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8");
   assert.doesNotMatch(route, /STRIPE_PAYMENT_IN_PROGRESS/);
+});
+
+// ---------------- Review 4b: every card payment the run records is on the ledger ----------------
+
+/** Nights, folio lines and stored totals of a booking (ids, times, actors and references left out). */
+async function ledgerShape(t: Awaited<ReturnType<typeof setup>>, id: number) {
+  return {
+    nights: (await t.pool.query(`SELECT stay_date,amount_cents,original_cents,payer FROM booking_nightly_rates WHERE booking_id=$1 ORDER BY stay_date`, [id])).rows,
+    lines: (await t.pool.query(`SELECT entry_type,category,description,amount_cents,payer,payment_method FROM folio_entries WHERE booking_id=$1 ORDER BY id`, [id])).rows,
+    totals: (await t.pool.query(`SELECT total_cents,balance_cents,balance_deadline_at FROM bookings WHERE id=$1`, [id])).rows,
+  };
+}
+/** The stored balance is the folio's balance, and each PaymentIntent has exactly one payment line. */
+async function assertLedgerConsistent(t: Awaited<ReturnType<typeof setup>>, id: number) {
+  const b = await t.bookingRow(id);
+  assert.notEqual(b.folio_initialized_at, null, "folio set up");
+  const folio = await folioDb.loadFolio(t.pool, o, id);
+  assert.equal(Number(b.balance_cents), Math.max(0, folio.summary.balance), "stored balance = folio balance");
+  assert.equal(Number(b.total_cents), folio.summary.charges, "stored total = folio charges");
+  const refs = (await t.pool.query(`SELECT receipt_reference,count(*)::int n FROM folio_entries WHERE booking_id=$1 AND entry_type='payment' AND receipt_reference IS NOT NULL GROUP BY receipt_reference`, [id])).rows;
+  for (const r of refs) assert.equal(r.n, 1, `one line for ${r.receipt_reference}`);
+}
+
+test("R4b: a staff charge still processing, completed and recorded by the run: folio line, totals and lines identical to one the PMS records; idempotent", async () => {
+  const t = await setup();
+  const proc = (id: string) => fakeIntents({ create: (p) => ({ id, status: "processing", amount: p.amount }), retrieve: () => ({ id, status: "succeeded", amount_received: 20000 }) }, t.state);
+  // by the run (processing loop: recordCardPayment for a non-automatic PaymentIntent)
+  const b = await t.booking({ card: true });
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, proc("pi_run"), chargeInput(b.id))).status, "processing");
+  const [row] = (await collection.processingPayments(t.pool, o)).filter((r: any) => r.provider_reference === "pi_run");
+  const record = () => t.tx((c) => collection.recordCardPayment(c, o, Number(row.booking_id), "pi_run", 20000, { description: "Stripe card charge (PMS)", actor: "stripe" }));
+  assert.equal(await record(), true);
+  assert.equal(await record(), false, "a second run changes nothing");
+  // the same charge completed and recorded by the PMS (staff pressed again)
+  const p = await t.booking({ card: true });
+  const pms = proc("pi_desk");
+  await cardCharge.chargeSavedCard(t.tx, pms, chargeInput(p.id));
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, pms, chargeInput(p.id)), /PREVIOUS_PAYMENT_SETTLED/);
+  assert.deepEqual(await ledgerShape(t, b.id), await ledgerShape(t, p.id));
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 0);
+  assert.deepEqual(await t.folioPayments(b.id), [[-20000, null], [-20000, "pi_run"]]);
+  await assertLedgerConsistent(t, b.id);
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /: recordCardPayment\(client, owner, row\.booking_id, intent\.id, amount, \{ description: "Stripe card charge \(PMS\)"/);
+});
+
+test("R4b: automatic charges (immediate, found pending, completed after processing) are on the ledger: one folio line, balance = folio balance; idempotent", async () => {
+  const t = await setup();
+  // charged at once
+  const a = await t.booking({ card: true });
+  assert.equal((await collection.collectBooking(t.tx, fakeAutoStripe(t.state), o, a.id)).kind, "succeeded");
+  await assertLedgerConsistent(t, a.id);
+  assert.deepEqual(await t.folioPayments(a.id), [[-20000, null], [-20000, "pi_auto_1"]]);
+  assert.equal(await t.tx((c) => collection.recordAutoCharge(c, o, a, "pi_auto_1", 20000)), false, "re-run: nothing new");
+  assert.equal((await t.folioPayments(a.id)).length, 2);
+  // answer lost, found by the next run (own database: the fake numbers its PaymentIntents from 1)
+  const t2 = await setup();
+  const l = await t2.booking({ card: true });
+  const lost = fakeAutoStripe(t2.state, { create: () => "network" });
+  assert.equal((await collection.collectBooking(t2.tx, lost, o, l.id)).kind, "pending");
+  const [op] = await collection.pendingCardOperations(t2.pool, o);
+  assert.equal((await collection.resolveCardOperation(t2.tx, lost, o, op, Number(op.created_at) + 11 * 60_000)).kind, "succeeded");
+  await assertLedgerConsistent(t2, l.id);
+  assert.deepEqual(await t2.folioPayments(l.id), [[-20000, null], [-20000, "pi_auto_1"]]);
+  // processing at the bank, completed on a later run; a booking whose folio is already in use (cash taken earlier)
+  const pr = await t.booking({ card: true, balance: 30000 });
+  await cashPayment(t, pr.id, 10000);
+  await t.tx((c) => collection.recordProcessing(c, o, pr, "pi_bank_b", 20000));
+  assert.equal(await t.tx((c) => collection.recordAutoCharge(c, o, pr, "pi_bank_b", 20000)), true);
+  assert.equal(await t.tx((c) => collection.recordAutoCharge(c, o, pr, "pi_bank_b", 20000)), false);
+  assert.equal(Number((await t.bookingRow(pr.id)).balance_cents), 0);
+  await assertLedgerConsistent(t, pr.id);
+  // the ledger recompute ends the payment deadline too
+  const d = await t.booking({ card: true, deadline: Date.now() + 3_600_000 });
+  assert.equal(await t.tx((c) => collection.recordAutoCharge(c, o, d, "pi_dl", 20000)), true);
+  assert.equal((await t.bookingRow(d.id)).balance_deadline_at, null);
+  await assertLedgerConsistent(t, d.id);
 });
