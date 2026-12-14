@@ -22,6 +22,16 @@ const tvRoute = () => loadRoute("app/api/pms/tv/route.ts");
 const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const dayOff = (n: number) => today(new Date(Date.now() + n * 86_400_000));
 const nowHHMM = () => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
+// These tests build bookings from «today» (Athens) and the route works out «today» again on its own. If a run crosses
+// midnight in between, the fixtures describe yesterday and a correct route gives a different answer. Only then is the
+// failure discarded (skipped and named); any failure on one calendar day is reported as it is.
+async function sameDay(t: { skip: (m: string) => void }, body: () => Promise<void>) {
+  const day = today();
+  try { await body(); } catch (e) {
+    if (today() !== day) { t.skip(`the run crossed midnight (Athens) ${day} → ${today()}: the fixtures no longer describe today`); return; }
+    throw e;
+  }
+}
 const stay = (db: DB, roomId: number, status: string, checkIn: string, checkOut: string) =>
   db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at) VALUES($1,$2,'G',$3,$4,$5,$6,1,0,$7) RETURNING id`, [OWNER, `R-${roomId}-${Math.random()}`, checkIn, checkOut, status, roomId, Date.now()]);
 const onTime = (db: DB, t: string) => db.query(`INSERT INTO tv_power_settings(owner_id,settings_json) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET settings_json=$2`, [OWNER, JSON.stringify({ onTime: t })]);
@@ -33,7 +43,7 @@ const appRoom = async (db: DB, code: string, method = "android_agent") => {
 };
 
 // ───────────── #2: «in use» = the power automation's rule (desiredPower), for the bulk actions and at delivery ─────────────
-test("#2 screenOffEmpty: a confirmed stay covering today and a confirmed arrival today after the switch-on time are «in use»", async () => {
+test("#2 screenOffEmpty: a confirmed stay covering today and a confirmed arrival today after the switch-on time are «in use»", async (t) => sameDay(t, async () => {
   const db = await setup();
   await onTime(db, "00:00"); // the arrival day counts from 00:00 → an arrival today is already «in use»
   const empty = await appRoom(db, "201"), staying = await appRoom(db, "202"), arriving = await appRoom(db, "203"), tomorrow = await appRoom(db, "204"), inHouse = await appRoom(db, "205");
@@ -47,16 +57,18 @@ test("#2 screenOffEmpty: a confirmed stay covering today and a confirmed arrival
   assert.deepEqual(got, { 201: "queued", 202: "ROOM_OCCUPIED", 203: "ROOM_OCCUPIED", 204: "queued", 205: "ROOM_OCCUPIED" });
   // the queued ones are marked as «for an empty room» (re-checked when the TV collects them)
   assert.deepEqual((await cmds(db, empty.id)).map((c) => [c.command, c.source]), [["SCREEN_OFF", "empty_room"]]);
-});
+}));
 
 test("#2 an arrival today BEFORE the switch-on time is still an empty room", async (t) => {
   if (nowHHMM() >= "23:59") return t.skip("the last minute of the day");
-  const db = await setup();
-  await onTime(db, "23:59");
-  const arriving = await appRoom(db, "211");
-  await stay(db, arriving.id, "confirmed", today(), dayOff(2));
-  const r = await post(tvRoute(), "/api/pms/tv", { action: "screenOffEmpty", roomIds: [arriving.id], confirm: true });
-  assert.equal(r.body.results[arriving.id].queued, true);
+  await sameDay(t, async () => {
+    const db = await setup();
+    await onTime(db, "23:59");
+    const arriving = await appRoom(db, "211");
+    await stay(db, arriving.id, "confirmed", today(), dayOff(2));
+    const r = await post(tvRoute(), "/api/pms/tv", { action: "screenOffEmpty", roomIds: [arriving.id], confirm: true });
+    assert.equal(r.body.results[arriving.id].queued, true);
+  });
 });
 
 test("#2 deliver: a SCREEN_OFF queued for an empty room is not handed out once a guest checked in (FAILED · ROOM_OCCUPIED)", async () => {
