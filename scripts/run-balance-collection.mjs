@@ -12,7 +12,7 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
-import { missingIntent, paymentInProgressSql, releaseStaleCheckouts, stripeReadMissing, withDisputeStatus } from "./payment-progress-core.mjs";
+import { forbiddenIntent, missingIntent, paymentInProgressSql, releaseStaleCheckouts, stripeReadForbidden, stripeReadMissing, withDisputeStatus } from "./payment-progress-core.mjs";
 import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, staleAuthorizationNotice, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
@@ -155,12 +155,18 @@ function autoStripe(key) {
       return page;
     },
     // a money hold that is a PaymentIntent (resolveCardOperation): retrieved by id with its charge; null = no answer.
-    // `reportMissing` (card holds, resolveAuthorization): Stripe saying it is not there for this key (404 / 403) is
-    // answered as such (missingIntent), not as «no answer»
+    // `reportMissing` (card holds, resolveAuthorization): Stripe saying it is not there for this key (404 with the body's
+    // error.code `resource_missing` only) is answered as such (missingIntent), and a key that may not read it (401 / 403)
+    // as forbiddenIntent (the run waits, staff told once a day) — never as «missing»
     async retrieveIntent(id, { reportMissing = false } = {}) {
       if (!key) return null;
       const response = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`, { headers: auth, signal: AbortSignal.timeout(20_000) });
-      if (!response.ok) return reportMissing && stripeReadMissing({ statusCode: response.status }) ? missingIntent(id) : null;
+      if (!response.ok) {
+        if (!reportMissing) return null;
+        const body = await response.json().catch(() => null);
+        const answer = { statusCode: response.status, code: body?.error?.code, type: body?.error?.type };
+        return stripeReadMissing(answer) ? missingIntent(id) : stripeReadForbidden(answer) ? forbiddenIntent(id) : null;
+      }
       return disputed(await response.json());
     },
   };

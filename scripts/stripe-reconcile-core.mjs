@@ -10,6 +10,27 @@ const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
 const RECORDED = ["succeeded", "paid"];
 /** At most this many PMS-only payments are read one by one from Stripe per run (the rest are reported as they are). */
 const PMS_ONLY_READS = 50;
+/** Those reads go at most this many at a time, each worker pausing between reads (Stripe's rate limit is shared). */
+export const PMS_ONLY_CONCURRENCY = 5;
+export const PMS_ONLY_DELAY_MS = 100;
+const pause = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+/**
+ * One PMS-only payment read from Stripe: `earlier` (succeeded and made before the window: no difference), `checked`
+ * (Stripe answered — anything else, or 404: not there), or `unchecked` (no answer: rate limit 429, 5xx, 401 / 403,
+ * network — reported as not checked, never as missing).
+ */
+async function readPmsOnly(fetchImpl, secretKey, ref, fromMs) {
+  try {
+    const x = await fetchImpl(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(ref)}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) });
+    if (!x.ok) return x.status === 404 ? "checked" : "unchecked";
+    const pi = await x.json().catch(() => null);
+    if (!pi) return "unchecked";
+    return pi.id === ref && pi.status === "succeeded" && Number(pi.created) * 1000 < fromMs ? "earlier" : "checked";
+  } catch {
+    return "unchecked";
+  }
+}
 /** The money Stripe still holds for a PaymentIntent: received less refunded (latest charge expanded). */
 const netKept = (pi) => Number(pi.amount_received ?? pi.amount ?? 0) - Number(pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge.amount_refunded ?? 0 : 0);
 
@@ -92,19 +113,30 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     // Stripe's list is windowed on the PaymentIntent's creation, the PMS row on when it was recorded: a payment made
     // before the window and recorded in it (a card hold captured days later, a balance link paid by bank debit) is read
     // on its own — succeeded and made before the window is no difference. Not readable: reported as before.
+    // Read at most PMS_ONLY_CONCURRENCY at a time with a short pause (a burst of 50 parallel reads hits Stripe's rate limit);
+    // a read without an answer is «not checked» (info), never «not in Stripe».
     const readable = pmsOnly.slice(0, PMS_ONLY_READS);
-    const earlier = new Set((await Promise.all(readable.map(async (r) => {
-      const pi = await fetchImpl(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(r.ref)}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
-      return pi && pi.id === r.ref && pi.status === "succeeded" && Number(pi.created) * 1000 < fromMs ? r.ref : null;
-    }))).filter(Boolean));
-    for (const r of pmsOnly.filter((x) => !earlier.has(x.ref))) issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
+    const state = new Map();
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(PMS_ONLY_CONCURRENCY, readable.length) }, async (_, worker) => {
+      for (let first = true; next < readable.length; first = false) {
+        const r = readable[next++];
+        if (!first || worker > 0) await pause(PMS_ONLY_DELAY_MS);
+        state.set(r.ref, await readPmsOnly(fetchImpl, secretKey, r.ref, fromMs));
+      }
+    }));
+    for (const r of pmsOnly.filter((x) => state.get(x.ref) !== "earlier")) {
+      if (state.get(r.ref) === "unchecked") issues.push({ kind: "not_checked", level: "info", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}): δεν ελέγχθηκε στο Stripe (δεν απάντησε ή όριο αιτημάτων) — ελέγχεται ξανά στην επόμενη συμφωνία.` });
+      else issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
+    }
   }
   return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview }, issues };
 }
 
 /** Stores a reconciliation run (kind stripe / folio / ota). */
 export async function saveReconciliation(pool, owner, kind, { ranAt = Date.now(), fromMs = 0, toMs = 0, issues = [], totals = {}, error = "" }) {
-  const status = error ? "error" : issues.some((i) => (i.level ?? "fail") === "fail") ? "fail" : issues.length ? "warn" : "ok";
+  // (an `info` issue — e.g. a payment Stripe did not answer for — is shown but does not make the run a warning)
+  const status = error ? "error" : issues.some((i) => (i.level ?? "fail") === "fail") ? "fail" : issues.some((i) => i.level !== "info") ? "warn" : "ok";
   await pool.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,from_ms,to_ms,status,issues_json,totals_json,error) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [owner, kind, ranAt, fromMs, toMs, status, JSON.stringify(issues.slice(0, 200)), JSON.stringify(totals), String(error).slice(0, 500)]);
   await pool.query(`DELETE FROM reconciliation_runs WHERE owner_id=$1 AND kind=$2 AND ran_at<$3`, [owner, kind, ranAt - 60 * 86_400_000]);
   return status;

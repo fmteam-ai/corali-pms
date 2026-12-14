@@ -4,7 +4,7 @@ import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { sessionDepositShares } from "@/lib/booking-fulfillment";
 import { pushNotification } from "@/lib/pms-notifications";
-import { AUTHORIZATION_WHAT, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, stripeReadMissing, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { AUTHORIZATION_WHAT, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, stripeReadForbidden, stripeReadMissing, forbiddenIntent, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -163,7 +163,7 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     // the guest's balance page is open or awaiting the bank (e.g. SEPA, up to 15 days): staff confirm, a late payment is
     // then flagged as an overpayment («ΕΛΕΓΞΤΕ … πιθανή επιστροφή»)
     if (!o.confirmInProgress) {
-      const link = (await paymentsInProgress(c, o.ownerId, o.bookingId, now)).find((p) => p.kind === "link");
+      const link = (await paymentsInProgress(c, o.ownerId, o.bookingId, now, { stay: true })).find((p) => p.kind === "link");
       if (link) throw Error(`CONFIRM_PAYMENT_IN_PROGRESS:${link.amountCents}`);
     }
     // a card charge with an unknown result (the card may already have been charged): staff confirm, as for the above
@@ -282,18 +282,24 @@ function captureRefused(e: unknown) {
   return (err?.type === "StripeInvalidRequestError" || err?.type === "StripeCardError") && err?.code !== "payment_intent_unexpected_state";
 }
 
-/** A row the hold has left for good: the reservation stops offering it (stay-wide), the press is answered with that. */
-const SETTLED_HOLD = ["succeeded", "released", "reviewed"];
+/** The row statuses of a hold still open (or held for staff): any other status means the hold has left for good. */
+const OPEN_HOLD = ["authorized", "capturing", "unknown"];
+/**
+ * A row the hold has left for good (succeeded, released, reviewed, failed, refunded… — anything not OPEN_HOLD): the
+ * reservation stops offering it (stay-wide), the press is answered with that.
+ */
+export const settledHold = (status: unknown) => !OPEN_HOLD.includes(String(status));
 
 /**
  * The PaymentIntent re-read with its charge expanded: the intent, missingIntent(ref) when Stripe says it is not there for
- * this key (stripeReadMissing: another account, deleted), or null when Stripe did not answer.
+ * this key (stripeReadMissing: 404 resource_missing only), forbiddenIntent(ref) when the key may not read it (401 / 403),
+ * or null when Stripe did not answer.
  */
-async function rereadIntent(intents: PaymentIntentsApi, ref: string): Promise<Intent | ReturnType<typeof missingIntent> | null> {
+async function rereadIntent(intents: PaymentIntentsApi, ref: string): Promise<Intent | ReturnType<typeof missingIntent> | ReturnType<typeof forbiddenIntent> | null> {
   try {
     return (await intents.retrieve(ref, { expand: ["latest_charge"] })) as Intent;
   } catch (e) {
-    return stripeReadMissing(e) ? missingIntent(ref) : null;
+    return stripeReadMissing(e) ? missingIntent(ref) : stripeReadForbidden(e) ? forbiddenIntent(ref) : null;
   }
 }
 
@@ -345,6 +351,8 @@ async function holdCapture(tx: Tx, ownerId: string, hold: Hold, intent: Intent |
 async function rereadCapture(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput, hold: Hold) {
   const intent = await rereadIntent(intents, hold.ref);
   const verdict = authorizationVerdict(intent, hold.ref);
+  // the key may not read it: nothing is known — stays `capturing`, staff told why
+  if (intent && "forbidden" in intent) throw Error("STRIPE_PERMISSION");
   if (verdict === "wait" || !intent) throw Error("CAPTURE_PENDING");
   if ("missing" in intent) return holdCapture(tx, o.ownerId, hold, intent, hold.amount);
   if (verdict === "hold") return holdCapture(tx, o.ownerId, hold, intent, Number(intent.amount_received ?? hold.amount));
@@ -395,7 +403,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     const ref = String(b.stripe_authorization_ref), held = Number(b.stripe_authorized_cents);
     const row = (await c.query(`SELECT id,status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 FOR UPDATE`, [ref])).rows[0];
     const hold = (amount: number): Hold => ({ ref, bookingId: o.bookingId, bookingReference: String(b.reference), amount });
-    if (row && SETTLED_HOLD.includes(String(row.status))) {
+    if (row && settledHold(row.status)) {
       await clearAuthorizationRef(c, o.ownerId, ref);
       return { kind: "settled" as const, status: String(row.status) };
     }
@@ -406,7 +414,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     // money on its way or held for staff: asked first, as for a card charge (chargeSavedCard)
     await releaseStaleCheckouts(c, o.ownerId, o.bookingId, now);
     if (!o.confirmInProgress) {
-      const busy = await paymentsInProgress(c, o.ownerId, o.bookingId, now);
+      const busy = await paymentsInProgress(c, o.ownerId, o.bookingId, now, { stay: true });
       if (busy.length) throw Error(`CONFIRM_PAYMENT_IN_PROGRESS:${busy.reduce((sum, p) => sum + p.amountCents, 0)}`);
     }
     if (!o.confirmUnknown) {
@@ -439,8 +447,14 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     checked = !replayed && charge && !charge.disputed && intent.id === ref ? intent : await expandedIntent(intents, ref);
   } catch (e) {
     if (e instanceof Error && e.message === "CAPTURE_FAILED") throw e;
-    // the PaymentIntent is not at Stripe for this key (account changed?): money may be under the other account — a money hold
+    // the PaymentIntent is not at Stripe for this key (404 resource_missing only — account changed?): money may be under
+    // the other account — a money hold
     if (stripeReadMissing(e)) return holdCapture(tx, o.ownerId, hold, missingIntent(ref), amount);
+    // the key may not capture it (401 / 403): refused before anything was done — offered again, staff told why
+    if (stripeReadForbidden(e)) {
+      await tx((c) => restoreAuthorization(c, o.ownerId, ref));
+      throw Error("STRIPE_PERMISSION");
+    }
     if ((e as { code?: string })?.code !== "payment_intent_unexpected_state") {
       // refused outright: nothing captured, offered again; no answer (network, timeout, 5xx, rate limit, lock, key in
       // use): stays `capturing` — the next press and the hourly run ask Stripe first
@@ -488,7 +502,7 @@ export async function releaseAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
     const ref = String(b.stripe_authorization_ref);
     const row = (await c.query(`SELECT status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
-    if (row && SETTLED_HOLD.includes(String(row.status))) {
+    if (row && settledHold(row.status)) {
       await clearAuthorizationRef(c, o.ownerId, ref);
       return { kind: "settled" as const, status: String(row.status) };
     }
@@ -500,8 +514,11 @@ export async function releaseAuthorization(tx: Tx, intents: PaymentIntentsApi, o
   try {
     await intents.cancel(ref, {}, { idempotencyKey: `corali-release-${ref}` });
   } catch (e) {
+    // the key may not cancel it (401 / 403): nothing was done, nothing is known
+    if (stripeReadForbidden(e)) throw Error("STRIPE_PERMISSION");
     const current = await rereadIntent(intents, ref);
     const verdict = authorizationVerdict(current, ref);
+    if (current && "forbidden" in current) throw Error("STRIPE_PERMISSION");
     if (!current || verdict === "wait" || verdict === "authorized") throw e;
     if ("missing" in current) return holdCapture(tx, o.ownerId, hold, current, hold.amount);
     if (verdict === "hold") return holdCapture(tx, o.ownerId, hold, current, Number(current.amount_received ?? hold.amount));
