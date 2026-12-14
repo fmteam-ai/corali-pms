@@ -6,7 +6,13 @@ export declare const STRIPE_LOOKUP_SKEW_S: number;
 export declare const STRIPE_LOOKUP_MAX_PAGES: number;
 export declare function paymentInProgressSql(x: { owner: string; booking: string; now: string } & Parts): string;
 export declare function paymentInProgress(client: Q, owner: string, bookingId: number, now?: number, options?: Parts): Promise<boolean>;
-export declare function releaseStaleCheckouts(client: Q, owner: string, bookingId?: number | null, now?: number): Promise<number>;
+/** Stripe Checkout Sessions as releaseStaleCheckouts asks them (a throw = Stripe could not tell). */
+export type StaleCheckoutApi = { retrieve(id: string): Promise<unknown>; expire(id: string): Promise<unknown> };
+export type StaleCheckoutRow = Record<string, unknown>;
+export declare const STALE_CHECKOUT_NOTICE_AFTER_MS: number;
+export declare function staleCheckouts(client: Q, owner: string, bookingId?: number | null, now?: number): Promise<StaleCheckoutRow[]>;
+export declare function releaseStaleCheckouts(tx: <T>(fn: (c: Q) => Promise<T>) => Promise<T>, owner: string, bookingId?: number | null, now?: number, sessions?: StaleCheckoutApi | null, rows?: StaleCheckoutRow[] | null): Promise<number>;
+export declare function holdCompletedCheckout(client: Q, owner: string, x: { linkId: number; bookingId: number; amountCents?: number }, session: { id: string; amount_total?: number | null; payment_intent?: unknown }, now?: number): Promise<{ kind: "recorded" | "held" }>;
 export declare function overpaymentNotice(x: { amount: number; balanceBefore: number; reference: string }): { titleEl: string; titleEn: string } | null;
 export declare function paymentsInProgress(client: Q, owner: string, bookingId: number, now?: number, options?: { stay?: boolean }): Promise<{ kind: string; amountCents: number }[]>;
 export declare const UNKNOWN_CHARGE_NOTICE: { el: string; en: string };

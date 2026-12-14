@@ -33,8 +33,9 @@ export function PaymentResult(){
  const lang:BookingLanguage=view&&view!=="none"?view.lang:"en";
  const t=paymentResultText[lang],m=paymentReturnText[lang];
  let body:React.ReactNode;
- if(view===null||(view!=="none"&&view.state==="processing"))body=<>
-  <Icon kind="wait"/><h1>{t.waitTitle}</h1><p className="brLead">{m.processing}</p>
+ // «processing» and «checking» (Stripe could not be asked yet): the guest may have paid — never «try again»
+ if(view===null||(view!=="none"&&(view.state==="processing"||view.state==="checking")))body=<>
+  <Icon kind="wait"/><h1>{t.waitTitle}</h1><p className="brLead">{m[view===null?"processing":view.state]}</p>
  </>;
  else if(view==="none")body=<>
   <Icon kind="info"/><h1>Hotel Corali</h1>
@@ -52,7 +53,11 @@ export function PaymentResult(){
     {s.checkIn&&s.checkOut?<div className="brWide"><dt>{t.stay}</dt><dd>{day(s.checkIn,lang)} → {day(s.checkOut,lang)}{n>0?<small> · {n} {t.nights}</small>:null}</dd></div>:null}
     {guests?<div><dt>{t.guests}</dt><dd>{guests}</dd></div>:null}
     {s.rooms?<div><dt>{t.rooms}</dt><dd>{s.rooms}</dd></div>:null}
-    {typeof s.paidCents==="number"?<div><dt>{t.paid}</dt><dd className="brPaid">{money(s.paidCents,lang)}</dd></div>:null}
+    {/* what fulfilment recorded: paid, held on the card (charged only when captured), a card guarantee, or being checked */}
+    {s.paymentMode==="authorized"?<div><dt>{t.heldOnCard}</dt><dd>{money(s.heldCents,lang)}<small> · {t.heldNote}</small></dd></div>
+     :s.paymentMode==="card_saved"?<div><dt>{t.cardGuarantee}</dt><dd>{t.nothingCharged}</dd></div>
+     :s.paymentMode==="checking"?<div><dt>{t.paid}</dt><dd>{t.paymentChecking}</dd></div>
+     :typeof s.paidCents==="number"?<div><dt>{t.paid}</dt><dd className="brPaid">{money(s.paidCents,lang)}</dd></div>:null}
     {s.balanceCents?<div><dt>{t.balance}</dt><dd>{money(s.balanceCents,lang)}</dd></div>:typeof s.totalCents==="number"?<div><dt>{t.total}</dt><dd>{money(s.totalCents,lang)}</dd></div>:null}
    </dl>
    <p className="brNote">{t.emailNote}</p>

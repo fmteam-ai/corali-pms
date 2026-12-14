@@ -15,7 +15,11 @@ export const checkoutLimits = { perIp: 8, perEmail: 4, windowMs: 15 * 60_000, bl
 export const ASYNC_HOLD_MS = 72 * 60 * 60_000;
 
 /** Guest-facing state of a checkout, derived from the stored hold; never exposes other guests' data. */
-export type GuestCheckoutState = "processing" | "confirmed" | "cancelled" | "expired" | "failed" | "needs_attention" | "unknown";
+/**
+ * `checking`: the hold's time is up but Stripe could not be asked whether the guest paid — shown like `processing`
+ * (never «try again»): the guest is emailed once the payment is confirmed.
+ */
+export type GuestCheckoutState = "processing" | "checking" | "confirmed" | "cancelled" | "expired" | "failed" | "needs_attention" | "unknown";
 
 export function guestCheckoutState(status: string, recoveryDueAt: number, now = Date.now()): GuestCheckoutState {
   if (status === "completed") return "confirmed";
@@ -106,18 +110,54 @@ export async function cancelCheckout(
   return guestCheckoutState(String(after.rows[0].status), Number(after.rows[0].recovery_due_at), now);
 }
 
-/** What the return page may show: state, the booking reference once confirmed, the stay dates. Nothing else. */
-export async function checkoutStatusForGuest(client: Queryable, ownerId: string, token: string, now = Date.now()) {
+/** The provider's checkout as far as the return page needs it (Stripe Checkout Session: status, payment_status). */
+export type ProviderCheckout = { status?: string | null; payment_status?: string | null };
+/** Reads the provider's checkout; null (or a throw) when it cannot be asked (no key, provider failing). */
+export type ProviderCheckoutReader = (providerSessionId: string) => Promise<ProviderCheckout | null>;
+
+/**
+ * A hold whose time is up (or released by the sweep, no booking made) is not «not completed» until the provider says
+ * its checkout expired: the guest may have paid while the webhook is late. Complete (paid, nothing to pay, or still on
+ * its way: bank debit, card hold) or still open → `processing`; provider not reachable → `checking`; expired → as stored.
+ */
+async function storedOrProvider(state: GuestCheckoutState, row: Record<string, unknown>, read?: ProviderCheckoutReader): Promise<GuestCheckoutState> {
+  if (state !== "expired" || !read || !row.provider_session_id || row.reference) return state;
+  const page = await Promise.resolve().then(() => read(String(row.provider_session_id))).catch(() => null);
+  if (!page) return "checking";
+  if (page.status === "expired") return "expired";
+  return page.status === "complete" || page.status === "open" ? "processing" : "checking";
+}
+
+/**
+ * What the paid part of the thank-you page shows, from what fulfilment recorded on the stay's reservations (not the
+ * checkout amount): `paid` (booking totals − balances), `authorized` (held on the card, charged only when captured),
+ * `card_saved` (a guarantee, nothing charged), `checking` (a deposit held for staff: refunded / disputed / not verified).
+ */
+async function recordedPayment(client: Queryable, ownerId: string, firstBookingId: unknown) {
+  const stay = `SELECT x.id FROM bookings me JOIN bookings x ON x.owner_id=me.owner_id AND (x.id=me.id OR (me.booking_session_id IS NOT NULL AND x.booking_session_id=me.booking_session_id)) WHERE me.owner_id=$1 AND me.id=$2`;
+  const totals = (await client.query(`SELECT COALESCE(SUM(total_cents),0)::bigint AS total,COALESCE(SUM(GREATEST(balance_cents,0)),0)::bigint AS balance,COALESCE(SUM(GREATEST(total_cents-balance_cents,0)),0)::bigint AS paid FROM bookings WHERE owner_id=$1 AND id IN (${stay})`, [ownerId, firstBookingId])).rows[0];
+  const rows = (await client.query(`SELECT status,amount_cents FROM payment_transactions WHERE owner_id=$1 AND booking_id IN (${stay}) AND provider='stripe'`, [ownerId, firstBookingId])).rows;
+  const has = (status: string) => rows.some((r) => String(r.status) === status);
+  const heldCents = rows.filter((r) => r.status === "authorized" || r.status === "capturing").reduce((a, r) => a + Number(r.amount_cents), 0);
+  const paymentMode = has("unknown") ? "checking" as const : heldCents > 0 ? "authorized" as const : has("card_saved") ? "card_saved" as const : "paid" as const;
+  return { paymentMode, totalCents: Number(totals?.total ?? 0), paidCents: Number(totals?.paid ?? 0), balanceCents: Number(totals?.balance ?? 0), ...(paymentMode === "authorized" ? { heldCents } : {}) };
+}
+
+/**
+ * What the return page may show: state, the booking reference once confirmed, the stay dates. Nothing else.
+ * `readProvider`: asks the payment provider about a hold whose time is up (storedOrProvider); without it the stored state.
+ */
+export async function checkoutStatusForGuest(client: Queryable, ownerId: string, token: string, now = Date.now(), readProvider?: ProviderCheckoutReader) {
   const r = await client.query(
-    `SELECT s.status,s.recovery_due_at,s.check_in,s.check_out,s.guests,s.children,s.rooms_count,s.guest_first_name,s.total_cents,s.payable_cents,b.reference FROM booking_sessions s LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=s.fulfilled_booking_id WHERE s.owner_id=$1 AND s.token=$2`,
+    `SELECT s.status,s.recovery_due_at,s.check_in,s.check_out,s.guests,s.children,s.rooms_count,s.guest_first_name,s.total_cents,s.payable_cents,s.provider_session_id,s.fulfilled_booking_id,b.reference FROM booking_sessions s LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=s.fulfilled_booking_id WHERE s.owner_id=$1 AND s.token=$2`,
     [ownerId, token],
   );
   const row = r.rows[0];
   if (!row) return { state: "unknown" as GuestCheckoutState };
-  const state = guestCheckoutState(String(row.status), Number(row.recovery_due_at), now);
+  const state = await storedOrProvider(guestCheckoutState(String(row.status), Number(row.recovery_due_at), now), row, readProvider);
   const base = { state, checkIn: String(row.check_in), checkOut: String(row.check_out), adults: Number(row.guests), children: Number(row.children ?? 0), rooms: Number(row.rooms_count ?? 1) };
   if (state !== "confirmed") return { ...base, reference: null };
   // Thank-you page: only the guest's own confirmed stay (the token is the unguessable one from the return URL).
-  const total = Number(row.total_cents), paid = row.payable_cents === null || row.payable_cents === undefined ? total : Number(row.payable_cents);
-  return { ...base, reference: row.reference ? String(row.reference) : null, firstName: String(row.guest_first_name ?? "").slice(0, 60), totalCents: total, paidCents: paid, balanceCents: Math.max(0, total - paid) };
+  const money = row.fulfilled_booking_id ? await recordedPayment(client, ownerId, row.fulfilled_booking_id) : { paymentMode: "checking" as const, totalCents: Number(row.total_cents), paidCents: 0, balanceCents: Number(row.total_cents) };
+  return { ...base, reference: row.reference ? String(row.reference) : null, firstName: String(row.guest_first_name ?? "").slice(0, 60), ...money };
 }

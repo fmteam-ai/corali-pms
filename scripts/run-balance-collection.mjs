@@ -169,6 +169,20 @@ function autoStripe(key) {
       }
       return disputed(await response.json());
     },
+    // a balance page past its expiry (releaseStaleCheckouts): read, and closed when still open; any failure throws (the
+    // page is then kept «in progress»)
+    checkoutSessions: key ? {
+      async retrieve(id) {
+        const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(id)}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) throw Error(`STRIPE_${response.status}`);
+        return response.json();
+      },
+      async expire(id) {
+        const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(id)}/expire`, { method: "POST", headers: auth, signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) throw Error(`STRIPE_${response.status}`);
+        return response.json();
+      },
+    } : null,
   };
 }
 
@@ -218,8 +232,9 @@ try {
     try { await resolveAuthorization(tx, stripe, owner, row); } catch (error) { console.error(`Could not check the card hold ${row.provider_reference}`, error); }
   }
   if (key) await staleAuthorizationNotice(pool, owner).catch((error) => console.error("Could not list the old card holds", error));
-  // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
-  await releaseStaleCheckouts(pool, owner, null, Date.now());
+  // Stripe pages past their expiry (missed expired webhook) are asked at Stripe: expired there → no longer a payment on
+  // its way; paid → a money hold (never charged again); no answer → still «in progress», staff told once a day.
+  await releaseStaleCheckouts(tx, owner, null, Date.now(), stripe.checkoutSessions);
   const candidates = (await pool.query(
     // Each booking carries its rate plan's charge day (-1 = balance paid at the hotel); older bookings use the general policy.
     `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days FROM bookings

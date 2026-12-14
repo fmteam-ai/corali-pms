@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
 import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, forbiddenIntent, holdIntent, intentStillPayable, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice, stripeReadForbidden } from "./payment-progress-core.mjs";
-import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, staleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -312,10 +312,14 @@ const BOOKING_LOCK = `SELECT id,reference,status,check_in,check_out,guest_name,g
  * a payment on its way, attempts used up), `no_card` (attempt written; the caller sends the payment link) or `charge`
  * with the pending operation just written.
  */
-export async function beginAutoCharge(client, owner, bookingId, { hasKey = true, now = Date.now() } = {}) {
+export async function beginAutoCharge(client, owner, bookingId, { hasKey = true, now = Date.now(), staleAsked = false } = {}) {
   const b = (await client.query(BOOKING_LOCK, [owner, bookingId])).rows[0];
   if (!b || b.status !== "confirmed" || !(Number(b.balance_cents) > 0) || b.balance_deadline_at !== null) return { kind: "skip", reason: "not_due" };
-  await releaseStaleCheckouts(client, owner, bookingId, now);
+  // a guest's balance page past its expiry: `stale_checkout` — collectBooking asks Stripe after this transaction
+  if (!staleAsked) {
+    const stale = await staleCheckouts(client, owner, bookingId, now);
+    if (stale.length) return { kind: "stale_checkout", stale };
+  }
   const amount = Number(b.balance_cents);
   // an open card hold of the stay (authorized, or a capture not yet confirmed): capturing it would charge the guest
   // again — never charged automatically; staff are told once per hold (capture or release it)
@@ -471,7 +475,14 @@ export async function settlePmsOperation(client, owner, bookingId, opId, intent,
  * skip.
  */
 export async function collectBooking(tx, stripe, owner, bookingId, { hasKey = true, now = Date.now() } = {}) {
-  const step = await tx((client) => beginAutoCharge(client, owner, bookingId, { hasKey, now }));
+  let step = await tx((client) => beginAutoCharge(client, owner, bookingId, { hasKey, now }));
+  // a guest's balance page past its expiry: asked at Stripe after the lock (still «in progress» unless Stripe says it
+  // expired — payment-progress-core releaseStaleCheckouts), then the booking is checked again
+  if (step.kind === "stale_checkout") {
+    await releaseStaleCheckouts(tx, owner, bookingId, now, stripe?.checkoutSessions ?? null, step.stale);
+    step = await tx((client) => beginAutoCharge(client, owner, bookingId, { hasKey, now, staleAsked: true }));
+    if (step.kind === "stale_checkout") return { kind: "skip", reason: "in_progress" };
+  }
   if (step.kind !== "charge") return step;
   const form = balanceChargeForm(step.booking, step.op.amount);
   form.set("metadata[pms_operation]", step.op.reference);

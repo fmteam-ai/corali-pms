@@ -4,7 +4,7 @@ import {env} from "@/lib/env";
 import {db,withTransaction} from "@/lib/db";
 import {stripeCredentials} from "@/lib/provider-connections";
 import {allowAttempt,clientIp} from "@/lib/request-limit";
-import {cancelCheckout,checkoutStatusForGuest,type ProviderExpireResult} from "@/lib/booking-session-lifecycle";
+import {cancelCheckout,checkoutStatusForGuest,type ProviderCheckoutReader,type ProviderExpireResult} from "@/lib/booking-session-lifecycle";
 
 // Return page of the booking engine: the guest's own checkout, found by the unguessable token in the return URL.
 const token=z.string().uuid();
@@ -13,7 +13,16 @@ export async function GET(request:Request){
   if(!(await allowAttempt(`checkout-status:${clientIp(request)}`,120,15*60_000,15*60_000)))return Response.json({ok:false,error:"TOO_MANY"},{status:429});
   const parsed=token.safeParse(new URL(request.url).searchParams.get("s"));
   if(!parsed.success)return Response.json({ok:false,error:"INVALID_INPUT"},{status:400});
-  return Response.json({ok:true,...(await checkoutStatusForGuest(db(),env().PMS_OWNER_ID,parsed.data))});
+  // a hold whose time is up is asked at Stripe before the guest is told «not completed» (a paid page whose webhook is late
+  // shows «processing»; Stripe not answering: «checking», never «try again»)
+  const c=env();
+  const readCheckout:ProviderCheckoutReader=async(id)=>{
+    const credentials=await stripeCredentials(c.PMS_OWNER_ID);
+    if(!credentials?.secretKey)return null;
+    const s=await new Stripe(credentials.secretKey).checkout.sessions.retrieve(id).catch(()=>null);
+    return s?{status:s.status,payment_status:s.payment_status}:null;
+  };
+  return Response.json({ok:true,...(await checkoutStatusForGuest(db(),c.PMS_OWNER_ID,parsed.data,Date.now(),readCheckout))});
 }
 
 /** Cancel = the guest left the payment page: close the Stripe Checkout, then release the rooms. */

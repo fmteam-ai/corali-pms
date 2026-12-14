@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
-import { moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
+import { holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -71,6 +71,26 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
     return { amount, linkId: Number(r.id), bookingId: Number(r.booking_id), status: r.status, sessionId: r.checkout_session_id ?? null, reference: String(r.reference), email: (r.guest_email as string | null) ?? undefined, language: String(r.guest_language) };
   });
   if (!plan) throw Error("PAYMENT_UNDER_REVIEW");
+  if (plan.status === "active" && plan.sessionId) {
+    // The link's previous page (released, or kept after a recorded partial payment): re-read first — one Stripe shows
+    // paid but no payment row records (webhook late or lost) is never followed by a new page: a money hold, the guest
+    // sees «being checked by reception» (payment-progress-core holdCompletedCheckout).
+    const previous = await sessions.retrieve(plan.sessionId).catch(() => null);
+    if (!previous) throw Error("CHECKOUT_FAILED");
+    if (previous.status === "complete" && previous.payment_status !== "paid") throw Error("PAYMENT_IN_PROGRESS");
+    if (previous.status === "complete") {
+      const held = await tx(async (client) => {
+        const row = await lockLink(client, o.ownerId, o.tokenHash);
+        if (!row || row.status !== "active" || row.checkout_session_id !== plan.sessionId) return "changed";
+        return (await holdCompletedCheckout(client, o.ownerId, { linkId: plan.linkId, bookingId: plan.bookingId, amountCents: plan.amount }, previous, now)).kind;
+      });
+      if (held === "held") throw Error("PAYMENT_UNDER_REVIEW");
+      if (held === "changed") throw Error("PAYMENT_IN_PROGRESS");
+    } else if (previous.status === "open") {
+      const closed = await sessions.expire(previous.id).then(() => true, () => false);
+      if (!closed) throw Error("PAYMENT_IN_PROGRESS");
+    }
+  }
   if (plan.status === "checkout_pending" && plan.sessionId) {
     const current = await sessions.retrieve(plan.sessionId).catch(() => null);
     if (!current) throw Error("CHECKOUT_FAILED");

@@ -39,18 +39,29 @@ const sessionId=Number(session.metadata?.booking_session_id);if(!Number.isSafeIn
  // the PaymentIntent with its charge: a paid deposit refunded / disputed by now confirms the booking but is a money hold
  // (lib/stripe-booking-webhook), never recorded as paid; Stripe not answering → non-2xx, Stripe sends the event again
  // (a PaymentIntent Stripe refuses for good, or a paid one without its charge: a money hold, never «paid» unchecked)
- const read=session.payment_intent?await readIntent(stripe,String(session.payment_intent)):null,setup=session.setup_intent?await stripe.setupIntents.retrieve(String(session.setup_intent)).catch(()=>null):null;
- if((read&&"retry" in read)||(session.setup_intent&&!setup))return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
+ // the SetupIntent of a setup-mode page (card saved): Stripe failing → 503 (Stripe retries); refusing for good (missing,
+ // no permission, bad key) → not confirmed, staff told once, 200 (as a PaymentIntent Stripe refuses: «unverified»)
+ const read=session.payment_intent?await readIntent(stripe,String(session.payment_intent)):null;
+ let setup:Stripe.SetupIntent|null=null,setupUnverified=false;
+ if(session.setup_intent){try{setup=await stripe.setupIntents.retrieve(String(session.setup_intent))}catch(e){if(permanentStripeError(e))setupUnverified=true;else return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503})}}
+ if((read&&"retry" in read)||(session.setup_intent&&!setup&&!setupUnverified))return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
  const intent=read&&"intent" in read?read.intent as unknown as Stripe.PaymentIntent&{unverified?:boolean}:null;
  const secured=checkoutSecured(session,intent?.unverified?null:intent?.status??null,setup?.status??null);
- if(!secured&&intent?.unverified){
-  // Stripe refuses the PaymentIntent of a page that is not paid (e.g. a held payment): staff check it in Stripe
-  await withTransaction(client=>client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,'/pms/reservations',$4)`,[c.PMS_OWNER_ID,`ΕΛΕΓΞΤΕ στο Stripe: η πληρωμή ${intent.id} της σελίδας ${session.id} δεν μπόρεσε να διαβαστεί — η κράτηση δεν επιβεβαιώθηκε αυτόματα`.slice(0,300),`CHECK in Stripe: payment ${intent.id} of page ${session.id} could not be read — the booking was not confirmed automatically`.slice(0,300),Date.now()])).catch(e=>console.error("stripe notice failed",e));
+ const unverifiedRef=!secured?(intent?.unverified?intent.id:setupUnverified?String(session.setup_intent):null):null;
+ if(unverifiedRef){
+  // Stripe refuses the PaymentIntent / SetupIntent of a page that is not secured (e.g. a held payment, a saved card):
+  // staff check it in Stripe — told once per page (Stripe sends the event again)
+  const link=`/pms/reservations#unverified-${session.id}`.slice(0,300);
+  await withTransaction(async client=>{if((await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`,[c.PMS_OWNER_ID,link])).rowCount)return;await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`,[c.PMS_OWNER_ID,`ΕΛΕΓΞΤΕ στο Stripe: η πληρωμή ${unverifiedRef} της σελίδας ${session.id} δεν μπόρεσε να διαβαστεί — η κράτηση δεν επιβεβαιώθηκε αυτόματα`.slice(0,300),`CHECK in Stripe: payment ${unverifiedRef} of page ${session.id} could not be read — the booking was not confirmed automatically`.slice(0,300),link,Date.now()])}).catch(e=>console.error("stripe notice failed",e));
   return Response.json({ok:true,unverified:true});
  }
  if(!secured){
-  // Completed Checkout whose payment is still processing (asynchronous methods): keep the rooms held while it settles.
-  if(session.mode==="payment"&&session.status==="complete"&&session.payment_status==="unpaid"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"processing",sessionId});return Response.json(r.body,{status:r.status})}
+  if(session.mode==="payment"&&session.status==="complete"&&session.payment_status==="unpaid"){
+   // Completed Checkout whose payment is still processing (asynchronous methods): keep the rooms held while it settles.
+   if(intent?.status==="processing"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"processing",sessionId});return Response.json(r.body,{status:r.status})}
+   // its PaymentIntent canceled (a card hold canceled before capture): no money, the rooms are released as for a failed page
+   if(intent?.status==="canceled"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"failed",sessionId});return Response.json(r.body,{status:r.status})}
+  }
   return Response.json({ok:true,pending:true});
  }
  const customerRef=typeof session.customer==="string"?session.customer:intent&&typeof intent.customer==="string"?intent.customer:setup&&typeof setup.customer==="string"?setup.customer:null;

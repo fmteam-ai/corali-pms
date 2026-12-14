@@ -114,10 +114,13 @@ test("F1: deadline passed but a payment is on its way (Stripe page open/complete
   const unpaid = await t.booking({ deadline });
   await t.link(unpaid.id, { status: "active", expires: deadline, session: null });
   assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, unpaid.id)), "cancel");
-  // R5: a Stripe page long expired whose `expired` webhook never arrived does not hold the cancellation forever
+  // R5 / review 19A: a Stripe page long expired whose `expired` webhook never arrived holds the cancellation only until
+  // Stripe confirms it expired (the guest may have paid while the webhook is late)
   const missed = await t.booking({ deadline });
   const ml = await t.link(missed.id, { status: "checkout_pending", expires: deadline });
   await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [Date.now() - progress.CHECKOUT_GRACE_MS - 1, ml]);
+  assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, missed.id)), "skip");
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, missed.id, Date.now(), { retrieve: async (id: string) => ({ id, status: "expired" }), expire: async () => ({}) }), 1);
   assert.equal(await t.tx((c) => collection.cancelVerdict(c, o, missed.id)), "cancel");
   // R1/R5: a PMS card charge with an unknown result (pending operation, < 24 h) also waits
   const pendingOp = await t.booking({ deadline });
@@ -619,16 +622,18 @@ test("R5: one rule for «payment in progress»: open page until expiry + grace, 
   assert.equal((await t.tx((c) => webhook.holdBalanceCheckout(c, o, { id: "cs_async", metadata: { owner_id: o, balance_link_id: String(l) } }, now))).held, 1);
   assert.equal(await progress.paymentInProgress(t.pool, o, b.id, now + 5 * 86_400_000), true);
   assert.equal(await t.tx((c) => webhook.holdBalanceCheckout(c, o, { id: "cs_other", metadata: { owner_id: o, balance_link_id: String(l) } }, now)).then((r: any) => r.held), 0, "only the link's own page");
-  // an expired page whose `expired` webhook was missed: not in progress, released, and the card can be charged
+  // an expired page whose `expired` webhook was missed: still «in progress» until Stripe confirms it expired (review
+  // 19A), then released and the card can be charged
   await at(now - progress.CHECKOUT_GRACE_MS - 1);
-  assert.equal(await progress.paymentInProgress(t.pool, o, b.id, now), false);
-  assert.equal((await cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(b.id))).status, "succeeded");
+  assert.equal(await progress.paymentInProgress(t.pool, o, b.id, now), true);
+  const expiredAtStripe = { retrieve: async (id: string) => ({ id, status: "expired" }), expire: async () => { throw Error("not called"); } };
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), { ...chargeInput(b.id), checkoutSessions: expiredAtStripe })).status, "succeeded");
   assert.equal((await t.row(`SELECT status FROM balance_payment_links WHERE id=$1`, [l])).status, "active");
   const hook = readFileSync("app/api/webhooks/stripe/route.ts", "utf8");
   assert.match(hook, /if\(session\.payment_status!=="paid"\)\{if\(event\.type==="checkout\.session\.completed"\)await withTransaction\(client=>holdBalanceCheckout\(/);
   for (const f of ["lib/pms-card-charge.ts", "scripts/balance-collection-db.mjs", "lib/balance-payment.ts"]) assert.match(readFileSync(f, "utf8"), /paymentInProgress\(/, f);
   assert.match(readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8"), /paymentsInProgress\(/);
-  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(pool, owner, null, Date\.now\(\)\);\n\s*const candidates/);
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\);\n\s*const candidates/);
 });
 
 test("R6: pay-balance calls Stripe outside the lock, re-checks after, and its Stripe key follows the page expiry", async () => {
@@ -2228,12 +2233,12 @@ test("R11 MED-2 (A): a balance-link payment found partly refunded is a money hol
 });
 
 /** The Stripe webhook route, run with Stripe and the database mocked (the PGlite schema for the balance path). */
-function webhookRoute(t: Awaited<ReturnType<typeof setup>>, event: any, retrieve: () => Promise<any>) {
+function webhookRoute(t: Awaited<ReturnType<typeof setup>>, event: any, retrieve: () => Promise<any>, opts: { setupRetrieve?: () => Promise<any> } = {}) {
   const calls = { tx: 0, retrieved: [] as any[] };
   class FakeStripe {
     webhooks = { constructEvent: () => event };
     paymentIntents = { retrieve: async (id: string, p: any) => { calls.retrieved.push([id, p]); return retrieve(); } };
-    setupIntents = { retrieve: async () => null };
+    setupIntents = { retrieve: async () => (opts.setupRetrieve ? opts.setupRetrieve() : null) };
     checkout = { sessions: { expire: async () => ({}) } };
   }
   const route = moduleFromSource("app/api/webhooks/stripe/route.ts", {
@@ -3799,4 +3804,161 @@ test("R18 NIT-3: a capture pressed again after a restore (its first answer lost)
   const other = results.find((r) => !(r.status === "fulfilled" && (r.value as any).action === "capture"))!;
   assert.ok(other.status === "rejected" ? /CAPTURE_PENDING/.test(String(other.reason)) : (other.value as any).action === "authorization_settled", String((other as any).reason ?? JSON.stringify((other as any).value)));
   assert.deepEqual(await piLines(t, d.id), [[-20000, "pi_r18_n3_dup"]]);
+});
+
+// ---------------- Review 19A: stale balance pages are asked at Stripe; setup / canceled booking pages ----------------
+
+/** Stripe Checkout Sessions for a stale balance page: retrieve answers `script`, expire confirms (or not). */
+function staleSessions(state: { inTx: boolean }, script: { status?: string; payment_status?: string; pi?: string | null; fail?: boolean; expireStatus?: string; expireFails?: boolean }) {
+  const calls = { retrieved: [] as string[], expired: [] as string[] };
+  return {
+    calls,
+    retrieve: async (id: string) => {
+      assert.equal(state.inTx, false, "Stripe is never called inside a database transaction");
+      calls.retrieved.push(id);
+      if (script.fail) throw Object.assign(Error("Stripe down"), { statusCode: 500 });
+      return { id, status: script.status, payment_status: script.payment_status ?? (script.status === "complete" ? "paid" : "unpaid"), payment_intent: script.pi ?? null, amount_total: 20000, currency: "eur" };
+    },
+    expire: async (id: string) => {
+      assert.equal(state.inTx, false, "Stripe is never called inside a database transaction");
+      calls.expired.push(id);
+      if (script.expireFails) throw Error("already complete");
+      return { id, status: script.expireStatus ?? "expired" };
+    },
+  };
+}
+
+test("R19A MED-1: a stale balance page is released only when Stripe says it expired; open → expired at Stripe first; complete → money hold, never charged again; Stripe error / no key → kept (staff told once a day after 24 h)", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const stale = async (session: string, ago = progress.CHECKOUT_GRACE_MS + 60_000) => {
+    const b = await t.booking({ card: true });
+    const l = await t.link(b.id, { session });
+    await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - ago, l]);
+    return { b, l };
+  };
+  // complete (the guest paid; the webhook is late): not released, the automatic and the PMS charge are blocked
+  const c = await stale("cs_r19_c");
+  const paid = staleSessions(t.state, { status: "complete", pi: "pi_r19_c" });
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, c.b.id, now, paid), 0);
+  assert.deepEqual(paid.calls.retrieved, ["cs_r19_c"]);
+  assert.notEqual(await linkStatus(t, c.l), "active");
+  const held = await t.row(`SELECT status,amount_cents,booking_id FROM payment_transactions WHERE provider_reference='pi_r19_c'`, []);
+  assert.deepEqual([held.status, Number(held.amount_cents), Number(held.booking_id)], ["unknown", 20000, c.b.id], "a money hold under the PaymentIntent (the hourly run re-reads it)");
+  assert.equal(await progress.moneyHeld(t.pool, o, c.b.id), true);
+  const auto = fakeAutoStripe(t.state);
+  const r = await collection.collectBooking(t.tx, { ...auto, checkoutSessions: paid }, o, c.b.id, { now });
+  assert.equal(r.kind, "skip");
+  assert.equal(auto.calls.created, 0, "never charged automatically");
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), { ...chargeInput(c.b.id), checkoutSessions: paid }), /CONFIRM_UNKNOWN_CHARGE/);
+  await progress.releaseStaleCheckouts(t.tx, o, c.b.id, now, paid);
+  assert.equal((await t.notes()).filter((n) => n.includes("pi_r19_c")).length, 1, "staff told once");
+  // the late webhook changes nothing on the ledger (the hold decides)
+  assert.equal((await t.tx((x) => webhook.recordBalanceCheckout(x, o, session(c.b, c.l, { id: "cs_r19_c", pi: "pi_r19_c" }), { id: "pi_r19_c", status: "succeeded", amount_received: 20000, currency: "eur", latest_charge: okCharge }))).body.duplicate, true);
+  assert.equal(Number((await t.bookingRow(c.b.id)).balance_cents), 20000);
+  // expired at Stripe → released
+  const e = await stale("cs_r19_e");
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, e.b.id, now, staleSessions(t.state, { status: "expired" })), 1);
+  assert.equal(await linkStatus(t, e.l), "active");
+  assert.equal(await progress.paymentInProgress(t.pool, o, e.b.id, now), false);
+  // open at Stripe → expired there first, released once Stripe confirms; not confirmed → kept
+  const op = await stale("cs_r19_o");
+  const refused = staleSessions(t.state, { status: "open", expireFails: true });
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, op.b.id, now, refused), 0);
+  assert.equal(await linkStatus(t, op.l), "checkout_pending");
+  const open = staleSessions(t.state, { status: "open" });
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, op.b.id, now, open), 1);
+  assert.deepEqual(open.calls.expired, ["cs_r19_o"]);
+  assert.equal(await linkStatus(t, op.l), "active");
+  // Stripe error / no key → kept and still «in progress» (no automatic charge); staff told once a day past 24 h
+  const x = await stale("cs_r19_x");
+  const down = staleSessions(t.state, { fail: true });
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now, down), 0);
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now, null), 0);
+  assert.equal(await linkStatus(t, x.l), "checkout_pending");
+  assert.equal(await progress.paymentInProgress(t.pool, o, x.b.id, now), true);
+  const staleNotes = async () => (await t.pool.query(`SELECT 1 FROM pms_notifications WHERE link LIKE $1`, [`/pms/reservations/${x.b.id}#stale-checkout-%`])).rows.length;
+  assert.equal(await staleNotes(), 0, "not within the first 24 h");
+  await t.pool.query(`UPDATE balance_payment_links SET checkout_expires_at=$1 WHERE id=$2`, [now - 25 * 3600_000, x.l]);
+  await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now, down);
+  await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now + 60_000, null);
+  assert.equal(await staleNotes(), 1, "once a day");
+  await progress.releaseStaleCheckouts(t.tx, o, x.b.id, now + 86_400_000, down);
+  assert.equal(await staleNotes(), 2);
+  const autoX = fakeAutoStripe(t.state);
+  assert.equal((await collection.collectBooking(t.tx, { ...autoX, checkoutSessions: down }, o, x.b.id, { now })).kind, "skip");
+  assert.equal(autoX.calls.created, 0);
+  // complete but the bank debit is still on its way: kept «in progress» (awaiting the bank), no hold
+  const a = await stale("cs_r19_a");
+  assert.equal(await progress.releaseStaleCheckouts(t.tx, o, a.b.id, now, staleSessions(t.state, { status: "complete", payment_status: "unpaid", pi: "pi_r19_a" })), 0);
+  assert.equal(await linkStatus(t, a.l), "checkout_pending");
+  assert.equal(await progress.paymentInProgress(t.pool, o, a.b.id, now + 5 * 86_400_000), true);
+  assert.equal((await t.pool.query(`SELECT 1 FROM payment_transactions WHERE provider_reference='pi_r19_a'`)).rows.length, 0);
+  // every caller passes Stripe: the hourly run, the automatic charge, the PMS charge and capture
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /await releaseStaleCheckouts\(tx, owner, null, Date\.now\(\), stripe\.checkoutSessions\);\n\s*const candidates/);
+  assert.match(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8"), /captureAuthorization\(withTransaction, stripe\.paymentIntents, \{[^\n]*checkoutSessions: stripe\.checkout\.sessions/);
+  assert.match(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8"), /chargeSavedCard\(withTransaction, stripe\.paymentIntents, \{[^\n]*checkoutSessions: stripe\.checkout\.sessions/);
+});
+
+test("R19A MED-1: pay-balance with an old page of the link (active, no payment recorded) re-reads it: completed → never a new page (money hold, PAYMENT_UNDER_REVIEW); recorded → a new page as before", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const hash = createHash("sha256").update("tok-r19").digest("hex");
+  const l = await t.link(b.id, { status: "active", session: "cs_r19_old", hash });
+  const start = (s: any) => balancePayment.startBalanceCheckout(t.tx, s, { ownerId: o, origin: "https://booking.test", token: "tok-r19", tokenHash: hash });
+  const old = fakeSessions({ id: "cs_r19_old", status: "complete", payment_status: "paid", payment_intent: "pi_r19_old", amount_total: 20000, currency: "eur" });
+  await assert.rejects(start(old), /PAYMENT_UNDER_REVIEW/);
+  assert.equal(old.calls.created.length, 0, "no new page");
+  assert.equal((await t.row(`SELECT status FROM payment_transactions WHERE provider_reference='pi_r19_old'`, [])).status, "unknown");
+  assert.equal(await linkStatus(t, l), "revoked");
+  await assert.rejects(start(fakeSessions(null)), /INVALID_LINK|PAYMENT_UNDER_REVIEW/);
+  // the old page's payment is recorded (a partial payment, the link kept for the rest): a new page for what is left
+  const p = await t.booking({ card: true });
+  const hash2 = createHash("sha256").update("tok-r19b").digest("hex");
+  await t.link(p.id, { status: "active", session: "cs_r19_paid", hash: hash2 });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r19_paid','payment','succeeded',5000,$3)`, [o, p.id, Date.now()]);
+  const recorded = fakeSessions({ id: "cs_r19_paid", status: "complete", payment_status: "paid", payment_intent: "pi_r19_paid", amount_total: 5000, currency: "eur" });
+  assert.equal(await balancePayment.startBalanceCheckout(t.tx, recorded, { ownerId: o, origin: "https://booking.test", token: "tok-r19b", tokenHash: hash2 }), "https://checkout.stripe.test/new");
+  // Stripe cannot tell: no new page
+  const q = await t.booking({ card: true });
+  const hash3 = createHash("sha256").update("tok-r19c").digest("hex");
+  await t.link(q.id, { status: "active", session: "cs_r19_q", hash: hash3 });
+  const unreachable = fakeSessions(null);
+  await assert.rejects(balancePayment.startBalanceCheckout(t.tx, unreachable, { ownerId: o, origin: "https://booking.test", token: "tok-r19c", tokenHash: hash3 }), /CHECKOUT_FAILED/);
+  assert.equal(unreachable.calls.created.length, 0);
+});
+
+test("R19A LOW-4: a setup-mode booking page whose SetupIntent Stripe refuses for good → 200, not confirmed, staff told once; Stripe failing → 503", async () => {
+  const t = await setup();
+  const event = { type: "checkout.session.completed", data: { object: { id: "cs_r19_setup", mode: "setup", status: "complete", payment_status: "no_payment_required", setup_intent: "seti_r19", metadata: { owner_id: o, booking_session_id: "9" } } } };
+  let setupAnswer: () => Promise<any> = async () => { throw Object.assign(Error("No such setupintent"), { statusCode: 404, code: "resource_missing", type: "StripeInvalidRequestError" }); };
+  const hook = webhookRoute(t, event, async () => null, { setupRetrieve: () => setupAnswer() });
+  const notices = async () => (await t.notes()).filter((n) => n.includes("seti_r19")).length;
+  const first = await hook.post();
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).unverified, true);
+  assert.equal(hook.calls.retrieved.filter((x) => x[0] === "booking").length, 0, "the booking is not confirmed");
+  assert.equal((await hook.post()).status, 200);
+  assert.equal(await notices(), 1, "staff told once");
+  setupAnswer = async () => { throw Object.assign(Error("forbidden"), { statusCode: 403, type: "StripePermissionError" }); };
+  assert.equal((await hook.post()).status, 200);
+  setupAnswer = async () => { throw Object.assign(Error("Stripe down"), { statusCode: 500, type: "StripeAPIError" }); };
+  assert.equal((await hook.post()).status, 503);
+  setupAnswer = async () => { throw Error("socket hang up"); };
+  assert.equal((await hook.post()).status, 503);
+  setupAnswer = async () => { throw Object.assign(Error("slow down"), { statusCode: 429, type: "StripeRateLimitError" }); };
+  assert.equal((await hook.post()).status, 503);
+});
+
+test("R19A NIT-5: a completed manual-capture booking page whose PaymentIntent was canceled releases the hold (as failed); only `processing` keeps the rooms 72 h", async () => {
+  const t = await setup();
+  const page = (pi: string) => ({ type: "checkout.session.completed", data: { object: { id: `cs_${pi}`, mode: "payment", status: "complete", payment_status: "unpaid", amount_total: 40000, currency: "eur", payment_intent: pi, metadata: { owner_id: o, booking_session_id: "11" } } } });
+  const kinds = async (pi: string, status: string) => {
+    const hook = webhookRoute(t, page(pi), async () => ({ id: pi, status, amount: 40000, currency: "eur", capture_method: "manual" }));
+    assert.equal((await hook.post()).status, 200);
+    return hook.calls.retrieved.filter((x) => x[0] === "booking").map((x) => x[1].kind);
+  };
+  assert.deepEqual(await kinds("pi_r19_cancel", "canceled"), ["failed"]);
+  assert.deepEqual(await kinds("pi_r19_proc", "processing"), ["processing"]);
+  assert.deepEqual(await kinds("pi_r19_pay", "requires_payment_method"), [], "anything else waits for a later event");
 });

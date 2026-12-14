@@ -249,3 +249,71 @@ test("R11 LOW-2 (E): a deposit found refunded / disputed by the time Stripe tell
   assert.equal((await t.webhook.applyBookingCheckoutEvent(t.tx, o, { ...t.paid(c, 40000, "pi_dep_ok"), moneyProblem: null })).status, 200);
   assert.equal((await t.pool.query(`SELECT status FROM payment_transactions WHERE provider_reference='pi_dep_ok'`)).rows[0].status, "succeeded");
 });
+
+test("R19A MED-2: a hold past its time (or released, no booking) is asked at Stripe before the guest is told «not completed»: paid / complete / open → processing; error → checking (no retry); expired only when Stripe says so", async () => {
+  const t = await setup();
+  const asked: string[] = [];
+  const reader = (answer: Record<string, unknown> | "error" | null) => async (id: string) => { asked.push(id); if (answer === "error") throw Error("Stripe down"); return answer; };
+  const late = await t.hold([1], { dueIn: -60_000 });
+  const view = (h: { token: string }, answer: Record<string, unknown> | "error" | null) => t.lifecycle.checkoutStatusForGuest(t.pool, o, h.token, Date.now(), reader(answer)).then((v: any) => v.state);
+  assert.equal(await view(late, { status: "complete", payment_status: "paid" }), "processing");
+  assert.deepEqual(asked, [`cs_test_${late.id}`]);
+  assert.equal(await view(late, { status: "complete", payment_status: "no_payment_required" }), "processing");
+  assert.equal(await view(late, { status: "complete", payment_status: "unpaid" }), "processing", "bank debit / card hold still on its way");
+  assert.equal(await view(late, { status: "open", payment_status: "unpaid" }), "processing");
+  assert.equal(await view(late, "error"), "checking");
+  assert.equal(await view(late, null), "checking", "no key: never «try again»");
+  assert.equal(await view(late, { status: "expired", payment_status: "unpaid" }), "expired");
+  // the hold was released by the sweep but no booking exists yet: same question to Stripe
+  const swept = await t.hold([2], { status: "expired" });
+  assert.equal(await view(swept, { status: "complete", payment_status: "paid" }), "processing");
+  assert.equal(await view(swept, { status: "expired" }), "expired");
+  // a hold still in time and Stripe's own final states are not asked
+  asked.length = 0;
+  const live = await t.hold([1]);
+  assert.equal(await view(live, "error"), "processing");
+  const failed = await t.hold([1], { status: "payment_failed" });
+  assert.equal(await view(failed, "error"), "failed");
+  assert.deepEqual(asked, []);
+  // the status route asks Stripe (rate limited as before); the result page shows «checking» like «processing»: no retry
+  const route = readFileSync("app/api/public/checkout/session/route.ts", "utf8");
+  assert.match(route, /allowAttempt\(`checkout-status:\$\{clientIp\(request\)\}`/);
+  assert.match(route, /checkoutStatusForGuest\(db\(\),c\.PMS_OWNER_ID,parsed\.data,Date\.now\(\),readCheckout\)/);
+  const page = readFileSync("app/book/result/result.tsx", "utf8");
+  assert.match(page, /view\.state==="processing"\|\|view\.state==="checking"\)\)\)body=<>\n\s*<Icon kind="wait"\/><h1>\{t\.waitTitle\}<\/h1><p className="brLead">\{m\[view===null\?"processing":view\.state\]\}<\/p>\n\s*<\/>;/);
+  const texts = readFileSync("lib/payment-return-i18n.ts", "utf8");
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) assert.match(texts, new RegExp(`\\n ${lang}:\\{[^\\n]*checking:"[^"]+"`), lang);
+});
+
+test("R19A MED-3: the thank-you page shows what fulfilment recorded — paid (booking totals − balances), held on card, card guarantee, payment being checked; the balance is the bookings' balance", async () => {
+  const t = await setup();
+  const confirm = async (rooms: number[], change: (h: { id: number; token: string }) => any, payable = 40000) => {
+    const h = await t.hold(rooms);
+    await t.pool.query(`UPDATE booking_sessions SET payable_cents=$2 WHERE id=$1`, [h.id, payable]);
+    assert.equal((await t.webhook.applyBookingCheckoutEvent(t.tx, o, change(h))).status, 200);
+    return t.lifecycle.checkoutStatusForGuest(t.pool, o, h.token);
+  };
+  // paid deposit: what the bookings show as paid
+  const paid = await confirm([1], (h) => { const e = t.paid(h, 12000, "pi_r19_dep"); return e; }, 12000);
+  assert.deepEqual([paid.state, paid.paymentMode, paid.paidCents, paid.balanceCents, paid.totalCents], ["confirmed", "paid", 12000, 28000, 40000]);
+  await t.pool.query(`UPDATE bookings SET balance_cents=0 WHERE reference=$1`, [paid.reference]);
+  const later = await t.lifecycle.checkoutStatusForGuest(t.pool, o, (await t.pool.query(`SELECT token FROM booking_sessions WHERE fulfilled_booking_id=(SELECT id FROM bookings WHERE reference=$1)`, [paid.reference])).rows[0].token);
+  assert.deepEqual([later.paidCents, later.balanceCents], [40000, 0], "follows the booking, not the checkout amount");
+  // authorization (manual capture): held on the card, nothing paid
+  const held = await confirm([2], (h) => ({ ...t.paid(h, 40000, "pi_r19_hold"), secured: "authorized", payment: { provider: "stripe", reference: "pi_r19_hold", amountCents: 0, status: "authorized", authorizedCents: 40000 }, authorization: { ref: "pi_r19_hold", cents: 40000 }, session: { ...t.paid(h).session, payment_status: "unpaid" } }));
+  assert.deepEqual([held.paymentMode, held.heldCents, held.paidCents, held.balanceCents], ["authorized", 40000, 0, 40000]);
+  // card saved (setup mode): a guarantee, nothing charged
+  await t.pool.query(`DELETE FROM bookings`);
+  const saved = await confirm([1], (h) => ({ ...t.paid(h, 0, "seti_r19"), secured: "card_saved", payment: { provider: "stripe", reference: "seti_r19", amountCents: 0, status: "card_saved" }, session: { ...t.paid(h).session, mode: "setup", payment_status: "no_payment_required", amount_total: null } }));
+  assert.deepEqual([saved.paymentMode, saved.paidCents, saved.balanceCents], ["card_saved", 0, 40000]);
+  // a deposit held for staff (refunded / disputed by the time Stripe told us): being checked
+  const checking = await confirm([2], (h) => ({ ...t.paid(h, 40000, "pi_r19_unk"), moneyProblem: { reason: "disputed" }, intent: { id: "pi_r19_unk", status: "succeeded", amount_received: 40000, currency: "eur", latest_charge: { disputed: true } } }));
+  assert.deepEqual([checking.paymentMode, checking.paidCents, checking.balanceCents], ["checking", 0, 40000]);
+  // the page words each mode, in every language of the page
+  const page = readFileSync("app/book/result/result.tsx", "utf8");
+  assert.match(page, /s\.paymentMode==="authorized"\?<div><dt>\{t\.heldOnCard\}<\/dt><dd>\{money\(s\.heldCents,lang\)\}<small> · \{t\.heldNote\}<\/small><\/dd><\/div>/);
+  assert.match(page, /s\.paymentMode==="card_saved"\?<div><dt>\{t\.cardGuarantee\}<\/dt><dd>\{t\.nothingCharged\}<\/dd><\/div>/);
+  assert.match(page, /s\.paymentMode==="checking"\?<div><dt>\{t\.paid\}<\/dt><dd>\{t\.paymentChecking\}<\/dd><\/div>/);
+  const texts = readFileSync("lib/payment-result-i18n.ts", "utf8");
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) for (const key of ["heldOnCard", "heldNote", "cardGuarantee", "nothingCharged", "paymentChecking"]) assert.match(texts, new RegExp(`\\n ${lang}:\\{[^\\n]*${key}:"[^"]+"`), `${lang}.${key}`);
+});

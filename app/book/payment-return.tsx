@@ -4,7 +4,7 @@ import {bookingLanguage,type BookingLanguage} from "@/lib/booking-i18n";
 import {paymentReturnText,type PaymentReturnKey} from "@/lib/payment-return-i18n";
 
 export type ReturnState=Exclude<PaymentReturnKey,"reference"|"retry">;
-export type ReturnStay={checkIn?:string;checkOut?:string;adults?:number;children?:number;rooms?:number;firstName?:string;totalCents?:number;paidCents?:number;balanceCents?:number};
+export type ReturnStay={checkIn?:string;checkOut?:string;adults?:number;children?:number;rooms?:number;firstName?:string;totalCents?:number;paidCents?:number;balanceCents?:number;paymentMode?:"paid"|"authorized"|"card_saved"|"checking";heldCents?:number};
 export type ReturnView={state:ReturnState;reference:string|null;lang:BookingLanguage;stay:ReturnStay};
 const final=new Set<ReturnState>(["confirmed","cancelled","expired","failed","needs_attention","unknown"]);
 

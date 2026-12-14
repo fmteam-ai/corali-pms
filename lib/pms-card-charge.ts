@@ -4,7 +4,7 @@ import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { sessionDepositShares } from "@/lib/booking-fulfillment";
 import { pushNotification } from "@/lib/pms-notifications";
-import { AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, stripeReadForbidden, stripeReadMissing, forbiddenIntent, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, staleCheckouts, stripeReadForbidden, stripeReadMissing, forbiddenIntent, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -26,7 +26,12 @@ type Intent = { id: string; status: string; amount?: number | null; amount_recei
  * `confirmAuthorizationOpen`: staff saw the «open card hold» warning (a hold on the card of the stay, not yet captured or
  * released: capturing it later would charge the guest again) and charge anyway.
  */
-type Charge = { ownerId: string; actor: string; bookingId: number; amountCents: number; companyName: string; metadata: Record<string, string>; now?: number; confirmInProgress?: boolean; confirmUnknown?: boolean; confirmDisputeHold?: boolean; confirmAuthorizationOpen?: boolean };
+type Charge = { ownerId: string; actor: string; bookingId: number; amountCents: number; companyName: string; metadata: Record<string, string>; now?: number; confirmInProgress?: boolean; confirmUnknown?: boolean; confirmDisputeHold?: boolean; confirmAuthorizationOpen?: boolean; checkoutSessions?: StaleCheckoutSessions | null };
+/**
+ * Stripe Checkout Sessions, to ask about a guest's balance page past its expiry before it stops counting as a payment on
+ * its way (payment-progress-core releaseStaleCheckouts); missing = such a page stays «in progress».
+ */
+export type StaleCheckoutSessions = Pick<Stripe["checkout"]["sessions"], "retrieve" | "expire">;
 
 /** Stripe keeps an idempotency key for 24 hours: an older unfinished operation is never replayed blindly. */
 export const STALE_OPERATION_MS = 23 * 3600_000;
@@ -143,7 +148,7 @@ async function settleFound(tx: Tx, intents: PaymentIntentsApi, o: Charge, op: { 
  * operation that is not replayed (other amount, or more than the balance now owed) is looked up at Stripe first: found,
  * it is recorded; provably never made, it is closed as abandoned.
  */
-export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Charge, retried = false): Promise<{ status: "succeeded" | "processing"; reference: string }> {
+export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Charge, retried = false, staleAsked = false): Promise<{ status: "succeeded" | "processing"; reference: string }> {
   const now = o.now ?? Date.now();
   const step = await tx(async (c) => {
     const b = (await c.query(BOOKING, [o.ownerId, o.bookingId])).rows[0];
@@ -160,7 +165,12 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     // while the run, seeing no payment in progress, charged the card too)
     if (open && (Number(open.amount_cents) !== o.amountCents || o.amountCents > Number(b.balance_cents) || now - Number(open.created_at) >= LOOKUP_TRUSTED_AFTER_MS)) return { kind: "lookup" as const, op: open, card: b, sameAmount: Number(open.amount_cents) === o.amountCents };
     if (open) return { kind: "charge" as const, op: open, card: b };
-    await releaseStaleCheckouts(c, o.ownerId, o.bookingId, now);
+    // a guest's balance page past its expiry: asked at Stripe after this transaction (still «in progress» unless Stripe
+    // says it expired — payment-progress-core releaseStaleCheckouts), then the press is checked again
+    if (!staleAsked) {
+      const stale = await staleCheckouts(c, o.ownerId, o.bookingId, now);
+      if (stale.length) return { kind: "stale_checkout" as const, stale };
+    }
     // a card charge on its way (no person in the loop to notice a double charge): always refused (an open card hold is
     // asked below instead)
     if (await paymentInProgress(c, o.ownerId, o.bookingId, now, { checkout: false, authorization: false })) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
@@ -189,6 +199,10 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     const op = (await c.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','pending',$4,'EUR',$5) RETURNING id,status,amount_cents,provider_reference,created_at`, [o.ownerId, o.bookingId, `pmsop_${randomUUID()}`, o.amountCents, now])).rows[0];
     return { kind: "charge" as const, op, card: b };
   });
+  if (step.kind === "stale_checkout") {
+    await releaseStaleCheckouts(tx, o.ownerId, o.bookingId, now, o.checkoutSessions ?? null, step.stale);
+    return chargeSavedCard(tx, intents, o, retried, true);
+  }
   const opId = Number(step.op.id), opAmount = Number(step.op.amount_cents);
   if (step.kind === "stale") {
     const found = await findOperationIntent(intents, String(step.op.provider_reference), step.card.payment_customer_ref, Number(step.op.created_at));
@@ -275,7 +289,7 @@ async function expandedIntent(intents: PaymentIntentsApi, id: string): Promise<I
  * «payment in progress» (balance page open, card charge processing or unanswered), «unknown card charge» or «payment
  * dispute» warning and capture anyway.
  */
-type CaptureInput = { ownerId: string; actor: string; bookingId: number; amountCents?: number; confirmExceedsBalance?: boolean; confirmInProgress?: boolean; confirmUnknown?: boolean; confirmDisputeHold?: boolean; now?: number };
+type CaptureInput = { ownerId: string; actor: string; bookingId: number; amountCents?: number; confirmExceedsBalance?: boolean; confirmInProgress?: boolean; confirmUnknown?: boolean; confirmDisputeHold?: boolean; now?: number; checkoutSessions?: StaleCheckoutSessions | null };
 type Hold = { ref: string; bookingId: number; bookingReference: string; amount: number };
 
 /** Stripe answers that mean the request may still be at work there (another request with the key, a lock, a rate limit): never a refusal. */
@@ -403,7 +417,15 @@ async function rereadCapture(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput
  * (Stripe does not answer the re-read): also a money hold (`unverified`, under the PaymentIntent id). Either way the hold
  * is no longer offered for capture (`PAYMENT_UNKNOWN`). A multi-room booking's capture is split per room (recordCapture).
  */
-export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput) {
+export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput, staleAsked = false): Promise<Exclude<Awaited<ReturnType<typeof captureAuthorizationOnce>>, { staleCheckouts: unknown }>> {
+  const r = await captureAuthorizationOnce(tx, intents, o, staleAsked);
+  if (!("staleCheckouts" in r)) return r;
+  // a guest's balance page past its expiry: asked at Stripe after the lock, then the press is checked again
+  await releaseStaleCheckouts(tx, o.ownerId, o.bookingId, o.now ?? Date.now(), o.checkoutSessions ?? null, r.staleCheckouts);
+  return captureAuthorization(tx, intents, o, true);
+}
+
+async function captureAuthorizationOnce(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput, staleAsked: boolean) {
   const now = o.now ?? Date.now();
   const step = await tx(async (c) => {
     const b = (await c.query(`SELECT reference,stripe_authorization_ref,stripe_authorized_cents,stripe_authorized_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId])).rows[0];
@@ -423,8 +445,12 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if (row && row.status !== "authorized") throw Error(row.status === "unknown" ? "PAYMENT_UNKNOWN" : "NO_AUTHORIZATION");
     const amount = o.amountCents ?? held;
     if (amount > held) throw Error("AMOUNT_EXCEEDS_AUTHORIZATION");
-    // money on its way or held for staff: asked first, as for a card charge (chargeSavedCard)
-    await releaseStaleCheckouts(c, o.ownerId, o.bookingId, now);
+    // money on its way or held for staff: asked first, as for a card charge (chargeSavedCard); a guest's balance page
+    // past its expiry is asked at Stripe after this transaction (captureAuthorization)
+    if (!staleAsked) {
+      const stale = await staleCheckouts(c, o.ownerId, o.bookingId, now);
+      if (stale.length) return { kind: "stale_checkout" as const, stale };
+    }
     if (!o.confirmInProgress) {
       const busy = await paymentsInProgress(c, o.ownerId, o.bookingId, now, { stay: true });
       if (busy.length) throw Error(`CONFIRM_PAYMENT_IN_PROGRESS:${busy.reduce((sum, p) => sum + p.amountCents, 0)}`);
@@ -447,6 +473,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     else await c.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at,capture_sent_at) VALUES($1,$2,'stripe',$3,'payment','capturing',$4,'EUR',$5,$6)`, [o.ownerId, o.bookingId, ref, amount, Number(b.stripe_authorized_at) || now, now]);
     return { kind: "capture" as const, hold: hold(amount), key: `corali-capture-${ref}-${amount}${previous === null ? "" : `-${previous}`}` };
   });
+  if (step.kind === "stale_checkout") return { staleCheckouts: step.stale };
   if (step.kind === "settled") return { action: "authorization_settled" as const, status: step.status };
   if (step.kind === "pending") throw Error("CAPTURE_PENDING");
   const hold = step.hold, ref = hold.ref, amount = hold.amount;

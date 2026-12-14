@@ -84,14 +84,16 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
       return Response.json({ ok: true, action: "check_close", ...r });
     }
     // every PaymentIntent read carries its dispute status (open / won / lost) when its charge is disputed
-    const stripe = { paymentIntents: disputeAwareIntents(new Stripe(credentials.secretKey)) };
+    const client = new Stripe(credentials.secretKey);
+    // checkout sessions: a stale balance page is asked at Stripe before it stops counting as a payment on its way
+    const stripe = { paymentIntents: disputeAwareIntents(client), checkout: client.checkout };
     // Stripe is called outside any database transaction (lib/pms-card-charge): a failed save never hides a charge.
     let result: Record<string, unknown>;
     if (x.action === "unknown_charged") result = { action: "unknown_charged", ...(await confirmUnknownCharged(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, paymentIntentId: x.paymentIntentId, confirmPartial: x.confirmPartial })) };
-    else if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmExceedsBalance: x.confirmExceedsBalance === true, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true });
+    else if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmExceedsBalance: x.confirmExceedsBalance === true, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true, checkoutSessions: stripe.checkout.sessions });
     else if (x.action === "release") result = await releaseAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, bookingId: id, actor: String(u.id) });
     else {
-      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true, confirmAuthorizationOpen: x.confirmAuthorizationOpen === true, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
+      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true, confirmAuthorizationOpen: x.confirmAuthorizationOpen === true, checkoutSessions: stripe.checkout.sessions, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
       result = { action: r.status === "processing" ? "charge_processing" : "charge", reference: r.reference };
     }
     return Response.json({ ok: true, ...result });
