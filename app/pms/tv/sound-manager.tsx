@@ -23,7 +23,7 @@ const EL = {
   // review 13/12/2026: the sound route's codes in plain words (tests/tv-route-contract.test.ts checks every one is here)
   AT_MIN: "είναι ήδη στην ελάχιστη ένταση", AT_MAX: "είναι ήδη στη μέγιστη ένταση", INVALID_INPUT: "η αρχική ένταση πρέπει να είναι μεταξύ ελάχιστης και μέγιστης",
   MIN_NEEDS_MAX: "η ελάχιστη ισχύει μόνο μαζί με μέγιστη — συμπληρώστε και τη μέγιστη", VALUE_REQUIRED: "λείπει η τιμή έντασης", NOT_FOUND: "δεν βρέθηκε", OWNER_ONLY: "μόνο ο Owner",
-  FORBIDDEN: "δεν έχετε δικαίωμα", UNAUTHENTICATED: "συνδεθείτε ξανά", TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε λίγο",
+  FORBIDDEN: "δεν έχετε δικαίωμα", UNAUTHENTICATED: "συνδεθείτε ξανά", TOO_MANY_ATTEMPTS: "πολλές προσπάθειες — δοκιμάστε σε λίγο", ROOM_OCCUPIED_CONFIRM: "υπάρχει επισκέπτης — επιβεβαιώστε πρώτα",
   selected: "Επιλεγμένα", all: "Όλα", none: "Κανένα", applyPolicy: "Εφαρμογή πολιτικής στα επιλεγμένα", setSelected: "Ένταση στα επιλεγμένα",
   muteSelected: "Σίγαση επιλεγμένων", unmuteSelected: "Ήχος επιλεγμένων",
   agent_unknown: "δεν έχει αναφέρει", agent_offline: "εκτός σύνδεσης", agent_online: "συνδεδεμένη", agent_screen_on: "οθόνη αναμμένη", agent_screen_off: "οθόνη σβηστή",
@@ -76,7 +76,7 @@ const EN: typeof EL = {
   def: "Power-on volume %", min: "Minimum %", minKeep: "Minimum % (empty: keep each room's)", max: "Maximum %", enforce: "Enforce the limits (minimum / maximum)", noMin: "no minimum", applyAsk: "Apply the policy to {n} rooms: {r}?", limitsOffNote: "No limits: neither a minimum nor a maximum volume applies.", minCleared: "The minimum volume is removed in {n} rooms: {r}.", save: "Save policy",
   AT_MIN: "already at the minimum volume", AT_MAX: "already at the maximum volume", INVALID_INPUT: "the power-on volume must be between the minimum and the maximum",
   MIN_NEEDS_MAX: "a minimum applies only together with a maximum — fill in the maximum too", VALUE_REQUIRED: "the volume value is missing", NOT_FOUND: "not found", OWNER_ONLY: "Owner only",
-  FORBIDDEN: "you do not have permission", UNAUTHENTICATED: "please sign in again", TOO_MANY_ATTEMPTS: "too many attempts — try again shortly",
+  FORBIDDEN: "you do not have permission", UNAUTHENTICATED: "please sign in again", TOO_MANY_ATTEMPTS: "too many attempts — try again shortly", ROOM_OCCUPIED_CONFIRM: "a guest is in the room — confirm first",
   selected: "Selected", all: "All", none: "None", applyPolicy: "Apply policy to selected", setSelected: "Volume for selected",
   muteSelected: "Mute selected", unmuteSelected: "Unmute selected",
   agent_unknown: "never reported", agent_offline: "offline", agent_online: "connected", agent_screen_on: "screen on", agent_screen_off: "screen off",

@@ -5,7 +5,7 @@ import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
 import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
-import { EVENT_KEEP_MS, GAP_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
+import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
@@ -193,6 +193,16 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
        AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_in')`,
     [ownerId, roomId, now],
   );
+  // security review 14/12/2026 (Corali TV 1.30): a set-up window only to an app that knows it (≥ 1.30) — an older app
+  // would answer UNKNOWN_COMMAND — and a plain one (no guest confirmed when it was sent) not once a guest checked in.
+  const setup = (await db().query(`SELECT c.id,c.source,s.app_version FROM tv_screen_commands c LEFT JOIN tv_screens s ON s.owner_id=c.owner_id AND s.room_id=c.room_id WHERE c.owner_id=$1 AND c.room_id=$2 AND c.status='PENDING' AND c.command='SETUP_WINDOW'`, [ownerId, roomId])).rows;
+  if (setup.length) {
+    const occupiedNow = Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [ownerId, roomId])).rowCount);
+    for (const w of setup) {
+      const why = w.app_version === null || w.app_version === undefined || Number(w.app_version) < SETUP_WINDOW_APP ? "APP_TOO_OLD" : occupiedNow && String(w.source) !== "maintenance" ? "ROOM_OCCUPIED" : null;
+      if (why) await db().query(`UPDATE tv_screen_commands SET status='FAILED',error=$3,finished_at=$4 WHERE owner_id=$1 AND id=$2 AND status='PENDING'`, [ownerId, w.id, why, now]);
+    }
+  }
   // review 13/12/2026: a SCREEN_OFF queued for an EMPTY room (bulk «Σβήσιμο οθόνης όλων τα άδεια δωμάτια») is not
   // handed out once the room is in use (a guest checked in, or a confirmed arrival past the switch-on time).
   const emptyOff = (await db().query(`SELECT id FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='SCREEN_OFF' AND source='empty_room'`, [ownerId, roomId])).rows;

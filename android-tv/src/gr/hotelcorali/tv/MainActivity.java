@@ -26,7 +26,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 
-/** The room's welcome screen, full screen. Hold Back for 3 seconds to open the set-up screen. */
+/**
+ * The room's welcome screen, full screen. Hold Back for 3 seconds to open the set-up screen — 1.30: on a TV with a room
+ * only inside a set-up window the PMS opened (SETUP_WINDOW) or after 30 minutes without its server (TvGuard).
+ */
 public class MainActivity extends Activity {
     private static final long SETTINGS_HOLD_MS = 3000;
     private static final long RETRY_MS = 20_000;
@@ -34,6 +37,7 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
     private VoiceBridge voice;
+    private PageBridge bridge;
     private TextView offline;
     private String loadedUrl = "";
     private boolean failed;
@@ -126,11 +130,12 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setUserAgentString(s.getUserAgentString() + " CoraliTV/1.15 CoraliTV2/1.28");
-        // Lets the page open the streaming apps installed on this TV (Apps tab).
-        web.addJavascriptInterface(new AppBridge(this), "CoraliTVApp");
-        // Assistant tab: voice input through the remote's microphone and answers read aloud.
+        // Apps tab (open the streaming apps installed on this TV) and Assistant tab (voice input through the remote's
+        // microphone, answers read aloud). 1.30 (security review): no addJavascriptInterface any more — those objects
+        // were reachable from every frame (the YouTube iframe too). The page gets a private port, main frame only, from
+        // the hotel's own origin (PageBridge, after every page load).
         voice = new VoiceBridge(this);
-        web.addJavascriptInterface(voice, "CoraliTVVoice");
+        bridge = new PageBridge(this, web, new AppBridge(this), voice);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -139,7 +144,14 @@ public class MainActivity extends Activity {
                 if (!request.isForMainFrame()) return false;
                 Uri target = request.getUrl();
                 Uri home = Uri.parse(loadedUrl);
-                return target.getHost() == null || !target.getHost().equals(home.getHost());
+                if (target.getHost() == null || !target.getHost().equals(home.getHost())) return true;
+                // 1.30: the main frame stays on the hotel's own server (TvGuard list)
+                return !TvGuard.allowedUrl(target.toString());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                bridge.close(); // the old page's port dies with it; the new page gets its own when it has loaded
             }
 
             @Override
@@ -155,6 +167,8 @@ public class MainActivity extends Activity {
                 if (failed) return;
                 view.setVisibility(View.VISIBLE);
                 offline.setVisibility(View.GONE);
+                // 1.30: the page's port to the app — only to the main frame, only of the room's own hotel origin
+                bridge.offer(view.getUrl(), loadedUrl);
             }
         });
 
@@ -223,6 +237,14 @@ public class MainActivity extends Activity {
         visibleSince = System.currentTimeMillis();
         hideSystemBars();
         Prefs prefs = new Prefs(this);
+        if (prefs.boundElsewhere()) {
+            // 1.30 (security review): a room link on a server that is not the hotel's (set up with an older app) — no
+            // page, no commands from it (Prefs.configured() is false); the set-up screen asks staff to connect again.
+            BootLog.add(this, "room link not on the hotel's servers → set-up screen");
+            showWaiting();
+            startActivity(new Intent(this, SetupActivity.class));
+            return;
+        }
         if (!prefs.configured()) {
             // 1.22 (zero-touch): no set-up screen and nothing to type — the TV registers itself while staff have an
             // install window open in the PMS and shows only the hotel logo until it is registered to a room.
@@ -295,6 +317,7 @@ public class MainActivity extends Activity {
         if (netCallback != null) {
             try { ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) { }
         }
+        if (bridge != null) bridge.close();
         if (voice != null) voice.shutdown();
         handler.removeCallbacks(retry);
         web.destroy();
@@ -333,7 +356,10 @@ public class MainActivity extends Activity {
             // home screen. Held for 3 s: staff set-up screen.
             if (event.getAction() == KeyEvent.ACTION_UP) {
                 if (event.getEventTime() - event.getDownTime() >= SETTINGS_HOLD_MS) {
-                    startActivity(new Intent(this, SetupActivity.class));
+                    // 1.30 (security review): a guest must not reach the set-up screen of a TV with a room. It opens only
+                    // inside a set-up window the PMS opened for this TV, or after 30 min without its server (recovery).
+                    if (new Prefs(this).setupAllowed(System.currentTimeMillis())) startActivity(new Intent(this, SetupActivity.class));
+                    else android.widget.Toast.makeText(this, Prefs.t("Η ρύθμιση ανοίγει από το PMS", "Setup opens from the PMS"), android.widget.Toast.LENGTH_SHORT).show();
                 } else {
                     web.evaluateJavascript("(function(){try{return !!(window.coraliBack&&window.coraliBack());}catch(e){return false;}})()", new ValueCallback<String>() {
                         @Override

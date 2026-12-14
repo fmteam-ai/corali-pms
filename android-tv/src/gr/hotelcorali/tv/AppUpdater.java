@@ -1,7 +1,6 @@
 package gr.hotelcorali.tv;
 
 import android.content.Context;
-import android.net.Uri;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -31,12 +30,14 @@ final class AppUpdater {
     static boolean validFile(String file) { return file != null && APK.matcher(file).matches(); }
     static boolean validSha(String sha) { return sha != null && SHA256.matcher(sha).matches(); }
 
-    /** The download URL: the screen link's own scheme and host + /downloads/<file>; null if anything is off. */
+    /**
+     * The download URL: the screen link's own server + /downloads/<file>; null if anything is off. 1.30 (security
+     * review): only when that server is one of the hotel's (TvGuard list) — never a download from another host.
+     */
     static String downloadUrl(String screenUrl, String file) {
         if (!validFile(file) || screenUrl == null) return null;
-        Uri u = Uri.parse(screenUrl);
-        if (!"https".equals(u.getScheme()) || u.getAuthority() == null || u.getAuthority().isEmpty()) return null;
-        return "https://" + u.getAuthority() + "/downloads/" + file;
+        String origin = TvGuard.origin(screenUrl);
+        return origin == null ? null : origin + "/downloads/" + file;
     }
 
     /**
@@ -104,6 +105,7 @@ final class AppUpdater {
         // the 1.20–1.23 shared file is no longer used: remove a leftover
         File dir = c.getExternalFilesDir(null);
         if (dir != null) new File(dir, FILE_NAME).delete();
+        if (!TvGuard.allowedUrl(url)) throw new java.io.IOException("HOST_NOT_ALLOWED"); // 1.30: hotel servers only
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
         http.setConnectTimeout(20_000);
         http.setReadTimeout(60_000);

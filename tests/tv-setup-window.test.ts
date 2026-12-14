@@ -1,0 +1,195 @@
+// Security review 14/12/2026 (Corali TV 1.30): a guest must not be able to open the TV's setup screen and bind the TV to
+// their own server. The PMS opens a short set-up window (SETUP_WINDOW, ≤ 15′) for one TV — owner / admin, password +
+// 2FA, a written reason, audit + notification, rate limit, only to an app that knows the command (≥ 1.30). Real route
+// + real schema (PGlite) + the sources of the app / page parts that close the hole.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { freshDb, harness, loadRoute, loadModule, owner, admin, post, OWNER, type DB, type TestUser } from "./helpers/route-harness.ts";
+import { room, cmds } from "./helpers/tv-fixtures.ts";
+import { ALL_COMMANDS, reportStatus, setupWindowMinutes, SETUP_WINDOW_APP, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
+import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
+
+const dbs: DB[] = [];
+after(async () => { for (const d of dbs) await d.pg.close(); });
+async function setup(user: TestUser = owner()) {
+  const db = await freshDb(); dbs.push(db);
+  harness.db = db; harness.user = user; harness.stepUpCalls.length = 0;
+  return db;
+}
+const sound = () => loadRoute("app/api/pms/tv/sound/route.ts");
+const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const dayOff = (n: number) => today(new Date(Date.now() + n * 86_400_000));
+const appRoom = async (db: DB, code: string, version: number | null = 31) => {
+  const r = await room(db.query, code);
+  await db.query(`UPDATE tv_screens SET app_version=$2, screen_seen_at=$3 WHERE id=$1`, [r.screen, version, Date.now()]);
+  return r;
+};
+const checkIn = (db: DB, roomId: number) => db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,$2,'G',$3,$4,'checked_in',$5,1,0,$6,$6)`, [OWNER, `IN-${roomId}-${Math.random()}`, today(), dayOff(2), roomId, Date.now()]);
+const PW = { password: "pw", code: "123456" };
+const open = (roomId: number, extra: Record<string, unknown> = {}) => post(sound(), "/api/pms/tv/sound", { action: "setup_window", roomId, reason: "αλλαγή Wi-Fi δωματίου", stepUp: PW, ...extra });
+
+test("S1. the command: in the list, minutes 1..15 (default 10), app ≥ 1.30 (versionCode 31), no capability needed at the tv2 gate", () => {
+  assert.ok(ALL_COMMANDS.includes("SETUP_WINDOW"));
+  assert.deepEqual([SETUP_WINDOW_APP, SETUP_WINDOW_MINUTES, SETUP_WINDOW_MAX_MINUTES], [31, 10, 15]);
+  assert.deepEqual([setupWindowMinutes(), setupWindowMinutes(1), setupWindowMinutes(15), setupWindowMinutes(16), setupWindowMinutes(0), setupWindowMinutes(2.5), setupWindowMinutes("x" as never)], [10, 1, 15, null, null, null, null]);
+  assert.equal(COMMAND_CAPABILITY.SETUP_WINDOW, null);
+  assert.equal(commandAllowed("SETUP_WINDOW", {}), true, "gated at queue time (owner/admin + 2FA) and by version at delivery");
+});
+
+test("S2. EXECUTED only when the TV reports the window it opened (SETUP_WINDOW:<minutes>)", () => {
+  const d = { status: "DELIVERED", command: "SETUP_WINDOW", value: 10, cap: null };
+  assert.equal(reportStatus(d, { status: "EXECUTED", detail: "SETUP_WINDOW:10" }), "EXECUTED");
+  assert.equal(reportStatus(d, { status: "EXECUTED", detail: "SETUP_WINDOW:15" }), "UNVERIFIED", "another window than the one asked");
+  assert.equal(reportStatus(d, { status: "EXECUTED" }), "UNVERIFIED", "no proof");
+  assert.equal(reportStatus(d, { status: "FAILED", error: "BAD_VALUE" }), "FAILED");
+});
+
+test("S3. only owner / admin; reception (integrations.write but not admin) is refused", async () => {
+  await setup({ id: 9, ownerId: OWNER, username: "mgr", role: "manager", permissions: { "integrations.write": true } });
+  const r = await appRoom(harness.db!, "301");
+  const res = await open(r.id);
+  assert.ok([403].includes(res.status), JSON.stringify(res.body));
+  assert.ok(["OWNER_ADMIN_ONLY", "FORBIDDEN"].includes(res.body.error), res.body.error);
+  assert.equal((await cmds(harness.db!, r.id)).length, 0);
+});
+
+test("S4. password + 2FA (second factor required) and a written reason; nothing queued without them", async () => {
+  const db = await setup(admin());
+  const r = await appRoom(db, "302");
+  const noStep = await post(sound(), "/api/pms/tv/sound", { action: "setup_window", roomId: r.id, reason: "αλλαγή Wi-Fi δωματίου" });
+  assert.equal(noStep.status, 401);
+  assert.equal(noStep.body.error, "STEP_UP_REQUIRED");
+  assert.deepEqual(harness.stepUpCalls.at(-1), { what: "tv.setup_window", requireSecondFactor: true });
+  const short = await open(r.id, { reason: "x" });
+  assert.equal(short.status, 400);
+  const tooLong = await open(r.id, { minutes: 16 });
+  assert.equal(tooLong.status, 400, "never more than 15′");
+  assert.equal((await cmds(db, r.id)).length, 0);
+});
+
+test("S5. app older than 1.30 → APP_TOO_OLD (nothing queued); no TV → NO_SCREEN", async () => {
+  const db = await setup();
+  const old = await appRoom(db, "303", 30);
+  const res = await open(old.id);
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error, "APP_TOO_OLD");
+  assert.equal((await cmds(db, old.id)).length, 0);
+  const res2 = await open(999999);
+  assert.equal(res2.body.error, "NO_SCREEN");
+});
+
+test("S6. app 1.30: queued (10′, manual), audit row with the reason, staff notification", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "304");
+  const res = await open(r.id);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.ok, true);
+  assert.equal(res.body.minutes, 10);
+  const c = (await db.query(`SELECT command,value,source,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows;
+  assert.deepEqual(c.map((x) => [x.command, Number(x.value), x.source, x.status]), [["SETUP_WINDOW", 10, "manual", "PENDING"]]);
+  const a = (await db.query(`SELECT user_id,payload_after FROM audit_logs WHERE action='tv.setup_window'`)).rows;
+  assert.equal(a.length, 1);
+  const after = a[0].payload_after as Record<string, unknown>;
+  assert.equal(after.reason, "αλλαγή Wi-Fi δωματίου");
+  assert.equal(after.minutes, 10);
+  assert.equal(Number(a[0].user_id), 1);
+  const n = (await db.query(`SELECT * FROM pms_notifications`)).rows;
+  assert.ok(n.some((x) => JSON.stringify(x).includes("304")), "a notification names the room");
+  // a 5′ window is allowed too
+  const five = await open(r.id, { minutes: 5 });
+  assert.equal(five.body.minutes, 5);
+});
+
+test("S7. a guest in the room: asks for confirmation first; confirmed → source maintenance (handed out while occupied)", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "305");
+  await checkIn(db, r.id);
+  const ask = await open(r.id);
+  assert.equal(ask.status, 409);
+  assert.equal(ask.body.error, "ROOM_OCCUPIED_CONFIRM");
+  assert.equal((await cmds(db, r.id)).length, 0);
+  const ok = await open(r.id, { confirmOccupied: true });
+  assert.equal(ok.body.ok, true);
+  assert.equal((await db.query(`SELECT source FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows[0].source, "maintenance");
+  const commands = loadModule("lib/tv-commands.ts");
+  const ans = await commands.agentCheck(OWNER, r.id, { interactive: true, version: 31, admin: true });
+  assert.equal(ans.command?.command, "SETUP_WINDOW");
+  assert.equal(Number(ans.command?.value), 10);
+  // the TV reports the window it opened → EXECUTED
+  assert.equal(await commands.agentReport(OWNER, r.id, Number(ans.command.id), { status: "EXECUTED", interactive: true, detail: "SETUP_WINDOW:10" }), "EXECUTED");
+});
+
+test("S8. delivery: an older app never gets it (APP_TOO_OLD); a plain window is not handed out once a guest checked in", async () => {
+  const db = await setup();
+  const commands = loadModule("lib/tv-commands.ts");
+  const a = await appRoom(db, "306"), b = await appRoom(db, "307");
+  await commands.queueCommand(OWNER, a.id, "SETUP_WINDOW", "manual", 1, 10);
+  // the TV went back to 1.29 (or a stale screen row): the server does not hand out a command it doesn't understand
+  assert.equal((await commands.agentCheck(OWNER, a.id, { interactive: true, version: 30, admin: true })).command, null);
+  assert.deepEqual((await db.query(`SELECT status,error FROM tv_screen_commands WHERE room_id=$1`, [a.id])).rows.map((x) => [x.status, x.error]), [["FAILED", "APP_TOO_OLD"]]);
+  await commands.queueCommand(OWNER, b.id, "SETUP_WINDOW", "manual", 1, 10);
+  await checkIn(db, b.id);
+  assert.equal((await commands.agentCheck(OWNER, b.id, { interactive: true, version: 31, admin: true })).command, null);
+  assert.deepEqual((await db.query(`SELECT status,error FROM tv_screen_commands WHERE room_id=$1`, [b.id])).rows.map((x) => [x.status, x.error]), [["FAILED", "ROOM_OCCUPIED"]]);
+});
+
+test("S9. rate limit: at most 10 windows an hour per user", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "308");
+  for (let i = 0; i < 10; i++) assert.equal((await open(r.id)).body.ok, true, `#${i + 1}`);
+  const res = await open(r.id);
+  assert.equal(res.status, 429);
+  assert.equal(res.body.error, "TOO_MANY_ATTEMPTS");
+});
+
+// ───────────── the app and the page (sources) ─────────────
+const src = (p: string) => readFileSync(p, "utf8");
+
+test("S10. app: allow-listed hotel servers only; the setup screen behind the gate; the window command; 1.30", () => {
+  const guard = src("android-tv/src/gr/hotelcorali/tv/TvGuard.java");
+  assert.match(guard, /ALLOWED_HOSTS = \{\s*"booking\.hotelcorali\.gr",\s*"booking-test\.hotelcorali\.gr"\s*\}/);
+  const main = src("android-tv/src/gr/hotelcorali/tv/MainActivity.java");
+  assert.match(main, /setupAllowed\(/, "Back 3 s opens the setup screen only through the gate");
+  const setupAct = src("android-tv/src/gr/hotelcorali/tv/SetupActivity.java");
+  assert.match(setupAct, /if \(!prefs\.setupAllowed\(/, "the setup screen itself refuses to open when the gate is closed");
+  assert.match(setupAct, /Prefs\.allowedUrl\(/, "the returned link must be a hotel link");
+  const prefs = src("android-tv/src/gr/hotelcorali/tv/Prefs.java");
+  assert.match(prefs, /LinkHistory\.restoreAllowed\(/);
+  assert.match(prefs, /LinkHistory\.saveAllowed\(/);
+  const wake = src("android-tv/src/gr/hotelcorali/tv/WakeService.java");
+  assert.match(wake, /"SETUP_WINDOW"\.equals\(type\)/);
+  assert.match(wake, /prefs\.screenOrigin\(\)/, "commands only from an allowed origin");
+  assert.match(src("android-tv/AndroidManifest.xml"), /android:versionCode="31"[\s\S]*android:versionName="1\.30"/);
+});
+
+test("S11. bridges: no global JS interface (iframes can't reach them); the page takes the port only from the app (source null)", () => {
+  const main = src("android-tv/src/gr/hotelcorali/tv/MainActivity.java");
+  assert.doesNotMatch(main, /\.addJavascriptInterface\(/);
+  for (const f of ["AppBridge", "VoiceBridge"]) assert.doesNotMatch(src(`android-tv/src/gr/hotelcorali/tv/${f}.java`), /@JavascriptInterface/, f);
+  const pb = src("android-tv/src/gr/hotelcorali/tv/PageBridge.java");
+  assert.match(pb, /postWebMessage\(/);
+  assert.match(pb, /Uri\.parse\(origin\)/, "the port goes only to a main frame of the hotel's origin");
+});
+
+test("S12. page shim: accepts the port only from the app (source null, the exact hello, one port); old globals as a fallback", async () => {
+  const shim = src("app/tv/[token]/tv-bridge.ts");
+  assert.match(shim, /window\.CoraliTVApp/, "a 1.29 app still works");
+  assert.match(shim, /window\.CoraliTVVoice/);
+  const { acceptBridgeMessage, BRIDGE_HELLO } = loadModule("app/tv/[token]/tv-bridge.ts");
+  const port = { postMessage() {} };
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [port] }), port, "the app (postWebMessage: no source window)");
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: {}, ports: [port] }), null, "an iframe's postMessage always has a source window");
+  assert.equal(acceptBridgeMessage({ data: "other", source: null, ports: [port] }), null);
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [] }), null);
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [port, port] }), null);
+  for (const p of ["app/tv/[token]/tv-screen.tsx", "app/tv/[token]/tv-assistant.tsx"]) assert.doesNotMatch(src(p), /window\.CoraliTV(App|Voice)/, `${p} goes through the shim`);
+});
+
+test("S13. PMS card: the button, owner/admin only, for apps 1.30+", () => {
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  assert.match(ui, /Άνοιγμα ρύθμισης TV \(10′\)/);
+  assert.match(ui, /canLock && d && \(d\.app \?\? 0\) >= 31/);
+  assert.match(ui, /action: "setup_window"/);
+  assert.match(ui, /ROOM_OCCUPIED_CONFIRM/);
+});

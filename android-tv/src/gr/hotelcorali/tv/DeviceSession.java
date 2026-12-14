@@ -32,8 +32,9 @@ final class DeviceSession {
 
     private static boolean hasCookie(Prefs prefs) {
         try {
-            Uri screen = Uri.parse(prefs.screenUrl());
-            String all = CookieManager.getInstance().getCookie(screen.getScheme() + "://" + screen.getAuthority());
+            String origin = prefs.screenOrigin();
+            if (origin == null) return false;
+            String all = CookieManager.getInstance().getCookie(origin);
             return all != null && all.contains(COOKIE + "=");
         } catch (RuntimeException e) {
             return false;
@@ -60,8 +61,8 @@ final class DeviceSession {
         try {
             Uri screen = Uri.parse(prefs.screenUrl());
             String token = screen.getLastPathSegment();
-            if (token == null) return false;
-            String origin = screen.getScheme() + "://" + screen.getAuthority();
+            String origin = prefs.screenOrigin(); // 1.30: only one of the hotel's servers (TvGuard)
+            if (token == null || origin == null) return false;
             http = (HttpURLConnection) new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/device-session").openConnection();
             http.setConnectTimeout(15_000);
             http.setReadTimeout(15_000);

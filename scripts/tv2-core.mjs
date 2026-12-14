@@ -58,6 +58,10 @@ export const COMMAND_CAPABILITY = {
   OPEN_FACTORY_MENU: "factory_menu",
   APP_UPDATE: "app_update",
   SET_LANGUAGE: "language",
+  // security review 14/12/2026 (Corali TV 1.30): opens the TV's own set-up screen for staff for 1–15 minutes. No device
+  // capability (nothing on the TV is changed by it); gated where it is queued — owner / admin, password + 2FA, reason,
+  // audited — and handed only to an app ≥ 1.30 (lib/tv-commands.ts deliver).
+  SETUP_WINDOW: null,
 };
 
 const sha = (b) => createHash("sha256").update(b).digest();

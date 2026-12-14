@@ -7,6 +7,7 @@ import type { TvScreenData } from "@/lib/tv";
 import { messageSound } from "@/lib/tv-messages-core";
 import { tvProblems, tvRequestKinds, tvRequestLabels, type TvRequestKind } from "@/lib/tv-requests-core";
 import { TvAssistant, type AssistantApi } from "./tv-assistant";
+import { installedApps, openApp as openTvApp, useTvBridge } from "./tv-bridge";
 import "./tv.css";
 
 const locales = { el: "el-GR", en: "en-GB", fr: "fr-FR", de: "de-DE", it: "it-IT", es: "es-ES" } as const;
@@ -50,9 +51,8 @@ const Hearts = () => <div className="tvMsgDeco hearts" aria-hidden>{Array.from({
 const reqIcons: Record<TvRequestKind, IconType> = { cleaning: FaBroom, towels: FaBath, toiletries: FaPumpSoap, call_me: FaPhoneAlt, problem: FaTools, pillows: FaBed, blankets: FaLayerGroup, taxi: FaTaxi };
 type ReqState = "sending" | "sent" | "already" | "failed";
 type Transfer = { destination: "port" | "airport" | "other"; day: number; time: string; people: number };
-/** Bridge of the Corali TV Android app (1.4+): which packages are installed, and open one. Absent in a plain browser. */
-type AppBridge = { installed: (json: string) => string; open: (pkg: string) => boolean };
-const appBridge = (): AppBridge | undefined => (typeof window === "undefined" ? undefined : (window as unknown as { CoraliTVApp?: AppBridge }).CoraliTVApp);
+// The Corali TV Android app's bridge (which packages are installed, open one) lives in ./tv-bridge: a private port from
+// the 1.30 app to this page's main frame only, or the older app's global (1.4–1.29). Absent in a plain browser.
 const shiftTime = (t: string, mins: number) => { const v = (Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) + mins + 1440) % 1440; return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")}`; };
 
 const CardHead = ({ icon: I, title }: { icon: IconType; title: string }) => <div className="tvCardHead"><span className="tvIcon"><I aria-hidden /></span><h2>{title}</h2></div>;
@@ -132,6 +132,16 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const beachBtnRef = useRef<HTMLButtonElement | null>(null);
   const instayHidden = useRef(false);
   const [appError, setAppError] = useState("");
+  // Apps tab: the packages installed on this TV, asked from the app (async: the 1.30 app answers over its port)
+  const bridgeOn = useTvBridge();
+  const [installed, setInstalled] = useState<string[]>([]);
+  const appPackages = JSON.stringify(data?.apps.flatMap((a) => a.packages) ?? []);
+  useEffect(() => {
+    let live = true;
+    const pkgs = JSON.parse(appPackages) as string[];
+    void (pkgs.length && bridgeOn ? installedApps(pkgs) : Promise.resolve([] as string[])).then((x) => { if (live) setInstalled(x); });
+    return () => { live = false; };
+  }, [appPackages, bridgeOn]);
   // My requests: the id waiting for a second OK to cancel, and a reload of the screen data after a change.
   const [cancelArm, setCancelArm] = useState<number | null>(null);
   const [sendArm, setSendArm] = useState<string | null>(null);
@@ -365,10 +375,8 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const current = tab !== "home" ? data.info.find((x) => x.key === tab) : undefined;
   const rq = data.requests, dndOn = rq ? (dnd ?? rq.dnd) : false;
   // Apps tab: only inside the Corali TV app, only apps installed on this TV (first installed package of each).
-  const bridge = appBridge();
-  const installed = (() => { if (!bridge || !data.apps.length) return [] as string[]; try { return JSON.parse(bridge.installed(JSON.stringify(data.apps.flatMap((a) => a.packages)))) as string[]; } catch { return []; } })();
   const apps = data.apps.flatMap((a) => { const pkg = a.packages.find((p) => installed.includes(p)); return pkg ? [{ ...a, pkg }] : []; });
-  const openApp = (pkg: string) => { setAppError(""); let ok = false; try { ok = Boolean(bridge?.open(pkg)); } catch { ok = false; } if (!ok) setAppError(data.appTexts.failed); };
+  const openApp = (pkg: string) => { setAppError(""); const failed = data.appTexts.failed; void openTvApp(pkg).then((ok) => { if (!ok) setAppError(failed); }); };
   const reqLabel = (k: TvRequestKind | "dnd", label: string) => { const st = reqState[k]; return st === "sent" ? rq!.texts.sent : st === "already" ? rq!.texts.already : st === "failed" ? rq!.texts.failed : label; };
   return (
     <main className="tvScreen">

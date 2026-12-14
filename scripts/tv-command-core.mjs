@@ -94,7 +94,23 @@ export function autoLanguageDecision(stay, lastOut, done = new Set()) {
   const pick = stay ? { key: `in:${stay.id}`, lang: guestTvLanguage(stay.guestLanguage, stay.guestCountry) } : lastOut ? { key: `out:${lastOut.id}`, lang: HOTEL_TV_LANGUAGE } : null;
   return pick && !done.has(pick.key) ? pick : null;
 }
-export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS, ...LANGUAGE_COMMANDS];
+/**
+ * Corali TV 1.30 (security review 14/12/2026): on a TV with a room the staff set-up screen (Back held 3 s) no longer
+ * opens for anyone — only inside a set-up window the PMS opens for that TV (value = minutes, 1–15), or after 30 minutes
+ * without contact with its server (recovery, on the TV itself). Owner / admin, password + 2FA, a written reason,
+ * audited; a guest in the room must be confirmed. Only a TV app ≥ 1.30 (versionCode 31) gets it (older apps do not
+ * know it). EXECUTED only when the app reports the window it opened («SETUP_WINDOW:<minutes>»).
+ */
+export const SETUP_COMMANDS = ["SETUP_WINDOW"];
+export const SETUP_WINDOW_APP = 31;
+export const SETUP_WINDOW_MINUTES = 10;
+export const SETUP_WINDOW_MAX_MINUTES = 15;
+/** Minutes for a set-up window: an integer 1–15 (default 10); anything else → null. */
+export function setupWindowMinutes(raw = SETUP_WINDOW_MINUTES) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= SETUP_WINDOW_MAX_MINUTES ? n : null;
+}
+export const ALL_COMMANDS = [...SCREEN_COMMANDS, ...VOLUME_COMMANDS, ...FACTORY_COMMANDS, ...DIAG_COMMANDS, ...UPDATE_COMMANDS, ...LANGUAGE_COMMANDS, ...SETUP_COMMANDS];
 /** A volume read back within this many percentage points of the target counts as applied (Android volume steps). */
 export const VOLUME_TOLERANCE = 7;
 export const COMMAND_STATUSES = ["PENDING", "DELIVERED", "EXECUTED", "FAILED", "TIMEOUT", "UNVERIFIED", "CANCELLED"];
@@ -140,6 +156,7 @@ export function reportStatus(cmd, report) {
     const want = languageOfValue(cmd.value);
     return want && typeof report?.locale === "string" && report.locale.toLowerCase().startsWith(want) ? "EXECUTED" : "FAILED";
   }
+  if (cmd.command === "SETUP_WINDOW") return report?.detail === `SETUP_WINDOW:${Number(cmd.value)}` ? "EXECUTED" : "UNVERIFIED";
   if (cmd.command === "APP_UPDATE") return Number.isInteger(report?.version) && report.version >= Number(cmd.value ?? Infinity) ? "EXECUTED" : "FAILED";
   if (interactive === null) return "UNVERIFIED";
   // v167: «off» as a black screen (Corali TV 1.16): the TV stays on, the app reports the black screen in front.

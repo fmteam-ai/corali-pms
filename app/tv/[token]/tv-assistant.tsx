@@ -3,13 +3,13 @@ import QRCode from "qrcode";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from "react";
 import { FaCheck, FaKeyboard, FaMicrophone, FaRedo, FaTimes, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TvScreenData } from "@/lib/tv";
+import { useTvBridge, voiceAvailable, voiceListen, voiceSpeak, voiceStop } from "./tv-bridge";
 
 type Texts = NonNullable<TvScreenData["assistant"]>["texts"];
 type Spot = { name: string; icon: string; lat: number; lon: number; line: string; directions: string; meters: number };
 type Message = { id: number; role: "user" | "assistant"; content: string; action: { id: number; summary: string; status: string } | null };
-/** Voice bridge of the Corali TV Android app (1.5+). Absent in a plain browser or older app versions. */
-type VoiceBridge = { available: () => boolean; listen: (locale: string) => boolean; speak: (text: string, locale: string) => void; stop: () => void };
-const voiceBridge = (): VoiceBridge | undefined => (typeof window === "undefined" ? undefined : (window as unknown as { CoraliTVVoice?: VoiceBridge }).CoraliTVVoice);
+// Voice of the Corali TV Android app (1.5+) through ./tv-bridge (1.30: a private port to the main frame only; older
+// apps: their global). Absent in a plain browser.
 export type AssistantApi = { listen: () => void; back: () => boolean };
 
 /** Assistant tab: ready questions, the remote's microphone (Corali TV app), typing, Confirm for proposals. */
@@ -26,18 +26,23 @@ export function TvAssistant({ token, lang, texts, speech, gridRef, apiRef, onAct
   const [openSpot, setOpenSpot] = useState<Spot | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const bridge = voiceBridge();
-  const canListen = (() => { try { return Boolean(bridge?.available()); } catch { return false; } })();
+  const bridge = useTvBridge();
+  const [canListen, setCanListen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void (bridge ? voiceAvailable() : Promise.resolve(false)).then((v) => { if (live) setCanListen(v); });
+    return () => { live = false; };
+  }, [bridge]);
   const url = `/api/public/tv/${encodeURIComponent(token)}/assistant`;
 
   useEffect(() => {
     queueMicrotask(() => { try { setVoiceOn(localStorage.getItem("corali-tv-voice") !== "off"); } catch { /* storage off: voice on */ } });
     void fetch(`${url}?lang=${encodeURIComponent(lang)}`, { cache: "no-store" }).then((r) => r.json()).then((d) => { if (d?.ok && d.available) setMessages(d.messages); }).catch(() => {});
-    return () => { try { voiceBridge()?.stop(); } catch { /* app gone */ } };
+    return () => { voiceStop(); };
   }, [url, lang]);
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" }); }, [messages, busy]);
 
-  const say = (text: string) => { if (!voiceOn || !bridge) return; try { bridge.speak(text, speech); } catch { /* no voice output */ } };
+  const say = (text: string) => { if (!voiceOn || !bridge) return; voiceSpeak(text, speech); };
   const ask = async (question: string) => {
     const q = question.trim();
     if (!q || busy) return;
@@ -59,9 +64,9 @@ export function TvAssistant({ token, lang, texts, speech, gridRef, apiRef, onAct
   const listen = () => {
     onActivity();
     if (!bridge || !canListen) { setNote(texts.noVoice); return; }
-    try { bridge.stop(); } catch { /* nothing playing */ }
+    voiceStop();
     setNote(""); setListening(true);
-    try { if (!bridge.listen(speech)) { setListening(false); setNote(texts.noVoice); } } catch { setListening(false); setNote(texts.noVoice); }
+    void voiceListen(speech).then((ok) => { if (!ok) { setListening(false); setNote(texts.noVoice); } });
   };
   const decide = async (id: number, confirm: boolean) => {
     if (deciding) return;
@@ -85,7 +90,7 @@ export function TvAssistant({ token, lang, texts, speech, gridRef, apiRef, onAct
   });
   useImperativeHandle(apiRef, () => ({
     listen,
-    back: () => { if (openSpot) { const name = openSpot.name; setOpenSpot(null); requestAnimationFrame(() => gridRef.current?.querySelector<HTMLButtonElement>(`.tvAsSpot[data-name="${CSS.escape(name)}"]`)?.focus()); return true; } if (typing) { setTyping(false); inputRef.current?.blur(); return true; } try { bridge?.stop(); } catch { /* nothing playing */ } return false; },
+    back: () => { if (openSpot) { const name = openSpot.name; setOpenSpot(null); requestAnimationFrame(() => gridRef.current?.querySelector<HTMLButtonElement>(`.tvAsSpot[data-name="${CSS.escape(name)}"]`)?.focus()); return true; } if (typing) { setTyping(false); inputRef.current?.blur(); return true; } voiceStop(); return false; },
   }));
 
   const pending = [...messages].reverse().find((m) => m.action?.status === "pending")?.action ?? null;
@@ -121,7 +126,7 @@ export function TvAssistant({ token, lang, texts, speech, gridRef, apiRef, onAct
                 <button type="submit" disabled={busy || !draft.trim()}>{texts.send}</button>
               </form>
             ) : <button type="button" disabled={busy} onClick={() => { setTyping(true); onActivity(); }}><FaKeyboard aria-hidden /> {texts.type}</button>}
-            <button type="button" aria-pressed={voiceOn} onClick={() => { const v = !voiceOn; setVoiceOn(v); try { localStorage.setItem("corali-tv-voice", v ? "on" : "off"); if (!v) bridge?.stop(); } catch { /* storage off */ } }}>{voiceOn ? <FaVolumeUp aria-hidden /> : <FaVolumeMute aria-hidden />}</button>
+            <button type="button" aria-pressed={voiceOn} onClick={() => { const v = !voiceOn; setVoiceOn(v); try { localStorage.setItem("corali-tv-voice", v ? "on" : "off"); if (!v) voiceStop(); } catch { /* storage off */ } }}>{voiceOn ? <FaVolumeUp aria-hidden /> : <FaVolumeMute aria-hidden />}</button>
             {messages.length > 0 && <button type="button" disabled={busy} onClick={clear}><FaRedo aria-hidden /> {texts.clear}</button>}
           </div>
           <div className="tvAsChips">

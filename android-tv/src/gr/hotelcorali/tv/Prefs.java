@@ -24,12 +24,37 @@ final class Prefs {
      * one (what 1.21 used for every request), else the set-up server (a new, unconfigured TV).
      */
     String tv2Server() {
-        try {
-            android.net.Uri u = android.net.Uri.parse(screenUrl());
-            if ("https".equals(u.getScheme()) && u.getAuthority() != null && !u.getAuthority().isEmpty()) return "https://" + u.getAuthority();
-        } catch (RuntimeException ignored) { /* below */ }
-        return server();
+        // 1.30 (security review): only a hotel server on the fixed list (TvGuard) — never a host typed on the TV or
+        // returned by another server; anything else falls back to the hotel's production server.
+        String o = TvGuard.origin(screenUrl());
+        if (o != null) return o;
+        o = TvGuard.origin(server());
+        return o != null ? o : DEFAULT_SERVER;
     }
+    /** 1.30: the origin of the room link when it is on the hotel's list (every request of the app goes there); else null. */
+    String screenOrigin() { return TvGuard.origin(screenUrl()); }
+    /** 1.30: the TV holds a room link whose host is NOT on the hotel's list (set up by an older app): fail closed. */
+    boolean boundElsewhere() { return screenUrl().startsWith("https://") && !allowedUrl(screenUrl()); }
+
+    /** 1.30 (security review): https, no explicit port, host on the hotel's fixed list (case-insensitive). */
+    static boolean allowedUrl(String url) { return TvGuard.allowedUrl(url); }
+
+    /** 1.30: the end of the set-up window the PMS opened (SETUP_WINDOW), and the last successful check of the server. */
+    long setupUntil() { return p.getLong("setup_until", 0); }
+    void setSetupUntil(long t) { p.edit().putLong("setup_until", t).commit(); }
+    long lastOkAt() { return p.getLong("last_ok_at", 0); }
+    void setLastOkAt(long t) { p.edit().putLong("last_ok_at", t).apply(); }
+    /** The offline-recovery clock starts the first time it is needed (e.g. right after the update from 1.29). */
+    long lastOkAtOrStart(long now) {
+        long t = lastOkAt();
+        if (t > 0 && t <= now) return t;
+        p.edit().putLong("last_ok_at", now).commit();
+        return now;
+    }
+    /** May the set-up screen open now (TvGuard.setupAllowed)? */
+    boolean setupAllowed(long now) { return TvGuard.setupAllowed(configured(), setupUntil(), configured() ? lastOkAtOrStart(now) : 0, now); }
+    /** May the set-up screen save a baseline now (PMS window or a TV without a room — not the offline recovery)? */
+    boolean staffWindow(long now) { return TvGuard.staffWindow(configured(), setupUntil(), now); }
     boolean openOnWake() { return p.getBoolean("open_on_wake", true); }
     long lastUrgent() { return p.getLong("last_urgent", 0); }
     /** The last PMS screen command run (each id once, also after a restart). */
@@ -181,14 +206,16 @@ final class Prefs {
         e.commit();
     }
 
-    void saveScreen(String url, String room, String server) {
+    /** False (nothing saved) when the link or the server is not one of the hotel's servers (TvGuard). */
+    boolean saveScreen(String url, String room, String server) {
         // 1.21: the previous link is kept (LinkHistory) so the original connection can be restored exactly.
         java.util.Map<String, String> m = links();
-        LinkHistory.save(m, url, room, server);
+        if (!LinkHistory.saveAllowed(m, url, room, server)) return false;
         storeLinks(m);
+        return true;
     }
 
-    boolean hasPreviousScreen() { return LinkHistory.hasPrevious(links()); }
+    boolean hasPreviousScreen() { return LinkHistory.hasAllowedPrevious(links()); }
     String previousRoom() { return p.getString(LinkHistory.PREV_ROOM, ""); }
     String previousServer() { return p.getString(LinkHistory.PREV_SERVER, ""); }
     String previousScreenUrl() { return p.getString(LinkHistory.PREV_URL, ""); }
@@ -200,7 +227,8 @@ final class Prefs {
      */
     boolean restorePreviousScreen() {
         java.util.Map<String, String> m = links();
-        if (!LinkHistory.restore(m)) return false;
+        // 1.30: never back to a link / server that is not on the hotel's list (TvGuard)
+        if (!LinkHistory.restoreAllowed(m)) return false;
         storeLinks(m);
         setBinding(-1, 0, "");
         setSessionUntil(0);
@@ -223,7 +251,8 @@ final class Prefs {
     }
     void setOpenOnWake(boolean on) { p.edit().putBoolean("open_on_wake", on).apply(); }
 
-    boolean configured() { return screenUrl().startsWith("https://"); }
+    /** 1.30: a room link on one of the hotel's servers (a link to any other host counts as not set up — fail closed). */
+    boolean configured() { return allowedUrl(screenUrl()); }
 
     /** Android 10+ only lets an app open itself from the background with "Display over other apps". */
     static boolean canAutoStart(Context c) {

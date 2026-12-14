@@ -34,7 +34,7 @@ const at = (ms: number | null) => (ms ? new Date(ms).toLocaleString("el-GR", { d
 
 const CMD: Record<string, string> = {
   SCREEN_ON: "Άναμμα οθόνης", SCREEN_OFF: "Σβήσιμο οθόνης", SHOW_WELCOME: "Καλωσόρισμα", MENU_LOCK: "Κλείδωμα ρυθμίσεων", MENU_UNLOCK: "Ξεκλείδωμα ρυθμίσεων",
-  VOLUME_UP: "Ένταση +", VOLUME_DOWN: "Ένταση −", SET_VOLUME: "Ένταση", MUTE: "Σίγαση", UNMUTE: "Ήχος", OPEN_FACTORY_MENU: "Factory Menu", SET_LANGUAGE: "Γλώσσα TV", APP_UPDATE: "Ενημέρωση εφαρμογής", NETWORK_DIAGNOSTICS: "Διάγνωση δικτύου",
+  VOLUME_UP: "Ένταση +", VOLUME_DOWN: "Ένταση −", SET_VOLUME: "Ένταση", MUTE: "Σίγαση", UNMUTE: "Ήχος", OPEN_FACTORY_MENU: "Factory Menu", SET_LANGUAGE: "Γλώσσα TV", SETUP_WINDOW: "Άνοιγμα ρύθμισης TV", APP_UPDATE: "Ενημέρωση εφαρμογής", NETWORK_DIAGNOSTICS: "Διάγνωση δικτύου",
 };
 const STATUS: Record<string, string> = { PENDING: "περιμένει την TV", DELIVERED: "στάλθηκε — περιμένει απάντηση", EXECUTED: "✓ εκτελέστηκε", FAILED: "✗ δεν έγινε", TIMEOUT: "✗ η TV δεν απάντησε", UNVERIFIED: "? δεν επιβεβαιώθηκε", CANCELLED: "ακυρώθηκε" };
 /** Cause → what to do next (plain Greek). Unknown codes still say what to do. */
@@ -139,6 +139,8 @@ const TRIAL_ERR: Record<string, string> = {
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
   ROOM_OCCUPIED: "Υπάρχει επισκέπτης — η δοκιμή γίνεται μόνο σε άδειο δωμάτιο.", STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης.", STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα τον κωδικό 2FA στο προφίλ σας.", STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.", OWNER_VERIFICATION_REQUIRED: "Μόνο ο κεντρικός διαχειριστής.",
+  OWNER_ADMIN_ONLY: "Μόνο διαχειριστής.", APP_TOO_OLD: "Η εφαρμογή της TV είναι παλιά (χρειάζεται 1.30+). Επόμενο: ενημέρωση εφαρμογής.", NO_SCREEN: "Δεν υπάρχει TV σε αυτό το δωμάτιο.",
+  TOO_MANY_ATTEMPTS: "Πολλές προσπάθειες — ξανά σε 1 ώρα.", INVALID_INPUT: "Γράψτε την αιτία (τουλάχιστον 5 γράμματα).",
   ALREADY_VERIFIED: "Είναι ήδη επαληθευμένη.", NOT_REPORTED: "Η TV δεν δηλώνει αυτή τη λειτουργία.", UNSUPPORTED: "Δεν υποστηρίζεται σε αυτό το μοντέλο.",
 };
 
@@ -157,6 +159,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   const [msg, setMsg] = useState<Record<number, string>>({});
   // v164 standby test, now in the room screen: OFF now, ON from the PMS after the chosen time (10′ – 24 h)
   const [offFor, setOffFor] = useState<Record<number, number>>({});
+  const [setupReason, setSetupReason] = useState<Record<number, string>>({});
   const [now, setNow] = useState(0);
   const load = useCallback(async () => {
     try {
@@ -187,6 +190,19 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     if (reason && reason.trim()) await send(roomId, "/api/pms/tv/sound", { action: "menu_lock", roomIds: [roomId], lock: false, confirm: true, maintenance: true, reason: reason.trim() }, "lock");
   }
 
+  /** 1.30 (security review 14/12/2026): the TV's setup screen opens only inside a window the PMS opens (10′),
+   *  owner/admin with password + 2FA and a written reason; recorded. With a guest in the room it asks once more. */
+  async function setupWindow(roomId: number, code: string, reason: string, confirmOccupied = false): Promise<void> {
+    setWhere((w) => ({ ...w, [roomId]: "setup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
+    let again = false;
+    try {
+      const r = await (await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setup_window", roomId, minutes: 10, reason, confirmOccupied, stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
+      if (r.ok === false && r.error === "ROOM_OCCUPIED_CONFIRM" && !confirmOccupied) again = window.confirm(`Υπάρχει επισκέπτης στο ${code}. Άνοιγμα ρύθμισης της TV παρ' όλα αυτά; (καταγράφεται)`);
+      else setMsg((m) => ({ ...m, [roomId]: r.ok ? `Στάλθηκε: για ${r.minutes ?? 10}′ η ρύθμιση ανοίγει στην TV κρατώντας πατημένο το «Πίσω» 3 δευτερόλεπτα.` : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      void load();
+    } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); if (!again) setStep({ key: "", password: "", code: "" }); }
+    if (again) await setupWindow(roomId, code, reason, true);
+  }
   /** Start / confirm a physical test from the card (central administrator, with password + 2FA; recorded). */
   /** v207 (owner 4/12/2026): the supervised check-out clearing test of this room's latest check-out (30′). */
   async function cleanupTrial(roomId: number) {
@@ -393,6 +409,29 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     })()}
                   </section>
                 )}
+                {/* 1.30 (security review): open the TV's setup screen for 10′ — owner/admin, password + 2FA, reason; only apps 1.30+ */}
+                {canLock && d && (d.app ?? 0) >= 31 && (() => {
+                  const key = `${s.room_id}:setup`;
+                  return (
+                    <section className="rtvSection wide">
+                      <h4><span aria-hidden>⚙</span>Για τεχνικό: ρύθμιση της TV <small>διαχειριστής · κωδικός + 2FA · καταγράφεται</small></h4>
+                      <div className="rtvTrial">
+                        <span className="rtvLabel">Άνοιγμα ρύθμισης TV (10′)</span>
+                        <span className="rtvValue"><small>Η οθόνη ρύθμισης της TV (σύνδεσμος δωματίου) ανοίγει μόνο μετά από αυτό, για 10 λεπτά: στην TV κρατήστε πατημένο το «Πίσω» 3 δευτερόλεπτα.</small></span>
+                        {step.key === key
+                          ? <span className="rtvStep">
+                              <input placeholder="Αιτία (π.χ. αλλαγή Wi-Fi)" value={setupReason[s.room_id] ?? ""} onChange={(e) => { const v = e.target.value; setSetupReason((x) => ({ ...x, [s.room_id]: v })); }} />
+                              <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />
+                              <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />
+                              <button type="button" className="rtvBtn primary" disabled={busy || !step.password || (setupReason[s.room_id] ?? "").trim().length < 5} onClick={() => void setupWindow(s.room_id, s.room_code, (setupReason[s.room_id] ?? "").trim())}>Άνοιγμα</button>
+                              <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
+                            </span>
+                          : <button type="button" className="rtvBtn" disabled={busy || !online} title={!online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => setStep({ key, password: "", code: "" })}>⚙ Άνοιγμα ρύθμισης TV (10′)</button>}
+                        {where[s.room_id] === "setup" && msg[s.room_id] ? <div className={`rtvInline ${msg[s.room_id].startsWith("✗") ? "bad" : "ok"}`} role="status" style={{ gridColumn: "1 / -1" }}>{msg[s.room_id]}</div> : null}
+                      </div>
+                    </section>
+                  );
+                })()}
                 {/* owner 2/12/2026: the report of every command with its confirmation, on the room's own screen —
                     who sent it, when it reached the TV, what the TV measured afterwards, and the cause of a failure */}
                 {(history[s.room_id] ?? []).length > 0 && (

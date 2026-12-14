@@ -31,6 +31,8 @@ final class Tv2Client {
     static final class Answer { int status; JSONObject body; Answer(int s, JSONObject b) { status = s; body = b; } String error() { return body.optString("error"); } boolean ok() { return body.optBoolean("ok"); } }
 
     private static Answer call(String method, String url, String json, String authorizeInstall, String authorizeKey) throws Exception {
+        // 1.30 (security review): the v207 identity talks only to one of the hotel's servers (TvGuard list)
+        if (!TvGuard.allowedUrl(url)) throw new java.io.IOException("HOST_NOT_ALLOWED");
         HttpURLConnection http = (HttpURLConnection) new URL(url).openConnection();
         try {
             http.setConnectTimeout(15_000);

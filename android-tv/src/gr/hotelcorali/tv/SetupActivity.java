@@ -47,6 +47,15 @@ public class SetupActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = new Prefs(this);
+        // 1.30 (security review): on a TV with a room the set-up screen opens only inside a set-up window the PMS opened
+        // for this TV, or after 30 minutes without contact with its server (recovery) — checked here too, not only on
+        // the long Back press (e.g. a restored task).
+        if (!prefs.setupAllowed(System.currentTimeMillis())) {
+            android.widget.Toast.makeText(this, Prefs.t("Η ρύθμιση ανοίγει από το PMS", "Setup opens from the PMS"), android.widget.Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        final boolean staff = prefs.staffWindow(System.currentTimeMillis());
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -62,6 +71,7 @@ public class SetupActivity extends Activity {
         if (prefs.configured()) {
             box.addView(text(Prefs.t("Σύνδεσμος: ", "Link: ") + prefs.server() + Prefs.t(" · αποτύπωμα ", " · fingerprint ") + LinkHistory.fingerprint(prefs.screenUrl()), 16, false));
         }
+        // 1.30: only a previous link on one of the hotel's servers (Prefs.hasPreviousScreen / restorePreviousScreen)
         if (prefs.hasPreviousScreen()) {
             final Button restore = button(Prefs.t("Επαναφορά προηγούμενης σύνδεσης: δωμάτιο ", "Restore previous link: room ") + prefs.previousRoom()
                     + " · " + prefs.previousServer() + Prefs.t(" · αποτύπωμα ", " · fingerprint ") + LinkHistory.fingerprint(prefs.previousScreenUrl()));
@@ -187,6 +197,10 @@ public class SetupActivity extends Activity {
                 ? Prefs.t("Αρχική κατάσταση αποθηκευμένη: ", "Baseline saved: ") + new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.US).format(new java.util.Date(PrivacyAgent.baselineAt(this)))
                 : Prefs.t("Δεν έχει αποθηκευτεί αρχική κατάσταση — ο καθαρισμός στο check-out δεν μπορεί να ολοκληρωθεί.", "No baseline saved — the check-out clearing cannot complete."), 18, false);
         final Button baseline = button(Prefs.t("Αποθήκευση αρχικής κατάστασης (TV χωρίς επισκέπτη)", "Save baseline (TV without a guest)"));
+        // 1.30: the baseline decides what the check-out clearing keeps — only inside the PMS's set-up window (staff in
+        // the room), never in the offline recovery (anyone could be in front of the TV then)
+        baseline.setEnabled(staff);
+        if (!staff) baseResult.append(Prefs.t("\nΗ αποθήκευση γίνεται μόνο όταν ανοίξει η ρύθμιση από το PMS.", "\nSaving is possible only when setup is opened from the PMS."));
         baseline.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -289,7 +303,9 @@ public class SetupActivity extends Activity {
         final String c = code.getText().toString().trim();
         final String base = server.getText().toString().trim().replaceAll("/+$", "");
         if (!c.matches("\\d{6}")) { status.setText(Prefs.t("Πληκτρολογήστε τους 6 αριθμούς.", "Type the 6 digits.")); return; }
-        if (!base.startsWith("https://")) { status.setText(Prefs.t("Ο server πρέπει να ξεκινά με https://", "The server must start with https://")); return; }
+        // 1.30 (security review): only one of the hotel's servers (fixed list in the app) — never any typed address
+        final String origin = TvGuard.origin(base);
+        if (origin == null) { status.setText(Prefs.t("Μη αποδεκτός server. Επιτρέπεται μόνο ο server του ξενοδοχείου (π.χ. https://booking.hotelcorali.gr).", "Server not accepted. Only the hotel's server is allowed (e.g. https://booking.hotelcorali.gr).")); return; }
         connect.setEnabled(false);
         status.setText(Prefs.t("Σύνδεση…", "Connecting…"));
         new Thread(new Runnable() {
@@ -300,9 +316,10 @@ public class SetupActivity extends Activity {
                 try {
                     // 1.21 (v206): the setup code (made by staff for this room) also enrolls this installation.
                     signer = prefs;
-                    JSONObject r = post(base + "/api/public/tv/setup", new JSONObject().put("code", c)
+                    JSONObject r = post(origin + "/api/public/tv/setup", new JSONObject().put("code", c)
                             .put("installId", prefs.installId()).put("version", WakeService.VERSION_CODE).toString());
-                    if (r.optBoolean("ok") && r.optString("url").startsWith("https://")) {
+                    // 1.30: the room link the server returns must be on the hotel's list too (else it is not saved)
+                    if (r.optBoolean("ok") && Prefs.allowedUrl(r.optString("url"))) {
                         url = r.getString("url");
                         room = r.optString("roomCode");
                         screenId = r.optLong("screenId", 0);
@@ -326,7 +343,7 @@ public class SetupActivity extends Activity {
                     public void run() {
                         connect.setEnabled(true);
                         if (fError != null) { status.setText(fError); return; }
-                        prefs.saveScreen(fUrl, fRoom, base);
+                        if (!prefs.saveScreen(fUrl, fRoom, origin)) { status.setText(Prefs.t("Μη αποδεκτός σύνδεσμος από τον server.", "The server returned a link that is not accepted.")); return; }
                         // A new room / binding: the verified binding is the one the PMS just gave (none while pending).
                         prefs.setBinding("VERIFIED".equals(fState) ? fBinding : -1, fScreen, fState);
                         prefs.setSessionUntil(0);
@@ -345,6 +362,7 @@ public class SetupActivity extends Activity {
     private static Prefs signer;
 
     private static JSONObject post(String address, String body) throws Exception {
+        if (!Prefs.allowedUrl(address)) throw new java.io.IOException("HOST_NOT_ALLOWED"); // 1.30: hotel servers only
         HttpURLConnection http = (HttpURLConnection) new URL(address).openConnection();
         if (signer != null) signer.sign(http);
         try {

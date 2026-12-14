@@ -523,10 +523,11 @@ final class PrivacyAgent {
         Prefs prefs = new Prefs(c);
         Uri screen = Uri.parse(prefs.screenUrl());
         String token = screen.getLastPathSegment();
-        if (token == null) return null;
+        String origin = prefs.screenOrigin(); // 1.30: only one of the hotel's servers (TvGuard)
+        if (token == null || origin == null) return null;
         HttpURLConnection http = null;
         try {
-            URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/privacy");
+            URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/privacy");
             http = (HttpURLConnection) url.openConnection();
             prefs.sign(http);
             http.setConnectTimeout(15_000);

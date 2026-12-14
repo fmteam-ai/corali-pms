@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 30;
+    static final int VERSION_CODE = 31;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -130,6 +130,15 @@ public class WakeService extends Service {
         Log.i(TAG, "command " + id + " " + type + " (screen " + (pm.isInteractive() ? "on" : "off") + ")");
         if (type.equals("SET_VOLUME") || type.equals("VOLUME_UP") || type.equals("VOLUME_DOWN") || type.equals("MUTE") || type.equals("UNMUTE")) {
             soundCommand(id, type, c);
+            return;
+        }
+        if ("SETUP_WINDOW".equals(type)) {
+            // 1.30 (security review): staff may open the set-up screen (Back held 3 s) for value minutes (1–15)
+            long end = TvGuard.setupWindowEnd(c.optLong("value", 0), System.currentTimeMillis());
+            if (end < 0) { report(id, false, pm.isInteractive(), "BAD_VALUE"); return; }
+            prefs.setSetupUntil(end);
+            BootLog.add(this, "set-up window from the PMS: " + c.optLong("value", 0) + " min");
+            try { report(id, true, pm.isInteractive(), "", new JSONObject().put("detail", "SETUP_WINDOW:" + c.optLong("value", 0))); } catch (org.json.JSONException ignored) { }
             return;
         }
         if ("SET_LANGUAGE".equals(type)) {
@@ -303,7 +312,9 @@ public class WakeService extends Service {
         Prefs prefs = new Prefs(this);
         Uri screen = Uri.parse(prefs.screenUrl());
         String token = screen.getLastPathSegment();
-        if (token == null) return false;
+        // 1.30 (security review): results go only to the room link's own server when it is on the hotel's list
+        String origin = prefs.screenOrigin();
+        if (token == null || origin == null) return false;
         HttpURLConnection http = null;
         try {
             // 1.21: the PMS accepts a result only from this room's own installation (headers, see Prefs.sign).
@@ -321,7 +332,7 @@ public class WakeService extends Service {
                 if (sound.has("version")) body.put("version", sound.getInt("version"));
                 if (sound.has("locale")) body.put("locale", sound.getString("locale"));
             }
-            URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/command");
+            URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/command");
             http = (HttpURLConnection) url.openConnection();
             prefs.sign(http);
             http.setConnectTimeout(15_000);
@@ -971,10 +982,13 @@ public class WakeService extends Service {
     /** /api/public/tv/<token>/urgent: {urgent, wake, screen:{auto, autoOn, autoOff, cmd:{id,on}}}; null when not set up. */
     private JSONObject check() throws Exception {
         Prefs prefs = new Prefs(this);
+        // 1.30 (security review): commands (unlock, factory menu, language, clearing …) are taken ONLY from one of the
+        // hotel's servers (TvGuard list); a TV linked to any other host asks nothing and runs nothing (fail closed).
         if (!prefs.configured()) return null;
+        String origin = prefs.screenOrigin();
         Uri screen = Uri.parse(prefs.screenUrl());
         String token = screen.getLastPathSegment();
-        if (token == null) return null;
+        if (token == null || origin == null) return null;
         // What the PMS shows comes from here: screen on/off as measured now, app version, screen-off permission.
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         boolean blank = new Prefs(this).blank() && BlackScreenActivity.active;
@@ -1012,7 +1026,7 @@ public class WakeService extends Service {
             state += "&caps=" + Uri.encode(volume.capabilities().toString());
             capsSentAt = System.currentTimeMillis();
         }
-        URL url = new URL(screen.getScheme() + "://" + screen.getAuthority() + "/api/public/tv/" + Uri.encode(token) + "/urgent" + state);
+        URL url = new URL(origin + "/api/public/tv/" + Uri.encode(token) + "/urgent" + state);
         HttpURLConnection http = (HttpURLConnection) url.openConnection();
         try {
             http.setConnectTimeout(15_000);
@@ -1036,6 +1050,8 @@ public class WakeService extends Service {
             for (int n; (n = in.read(chunk)) > 0; ) buf.write(chunk, 0, n);
             JSONObject r = new JSONObject(buf.toString("UTF-8"));
             if (r.optBoolean("ok")) {
+                // 1.30: the server answered — the set-up screen's offline recovery (30 min without contact) starts again
+                prefs.setLastOkAt(System.currentTimeMillis());
                 if (acSent != null) acPending.compareAndSet(acSent, null);
                 if (bhSent != null && r.optBoolean("bhOk")) prefs.setBaselineTagsSent(bl); // review: only when the PMS took them
                 identity(prefs, r.optJSONObject("identity"));

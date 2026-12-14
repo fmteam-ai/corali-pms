@@ -43,6 +43,27 @@ final class LinkHistory {
         return true;
     }
 
+    /**
+     * 1.30 (security review): save only a link AND a server on the hotel's fixed list (TvGuard); the server is stored
+     * as its canonical origin. False: nothing changed.
+     */
+    static boolean saveAllowed(Map<String, String> m, String url, String room, String server) {
+        String origin = TvGuard.origin(server);
+        if (!TvGuard.allowedUrl(url) || origin == null) return false;
+        save(m, url, room == null ? "" : room, origin);
+        return true;
+    }
+
+    /** 1.30: a previous link that may be restored — its link and its server are both on the hotel's list. */
+    static boolean hasAllowedPrevious(Map<String, String> m) {
+        return hasPrevious(m) && TvGuard.allowedUrl(value(m, PREV_URL)) && TvGuard.allowedUrl(value(m, PREV_SERVER));
+    }
+
+    /** 1.30: restore() only to an allowed previous link; false (nothing changed) otherwise. */
+    static boolean restoreAllowed(Map<String, String> m) {
+        return hasAllowedPrevious(m) && restore(m);
+    }
+
     /** A short fingerprint of a link (never the token itself): compare before / after a restore. */
     static String fingerprint(String url) {
         return url == null || url.isEmpty() ? "—" : PrivacyParse.sha("link|" + url).substring(0, 8);
