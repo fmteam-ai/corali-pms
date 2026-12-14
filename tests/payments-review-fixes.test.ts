@@ -1050,9 +1050,10 @@ test("R4-MED/R5/R6: nothing blocks forever — a pending PMS charge Stripe prova
   assert.equal(await progress.paymentInProgress(t.pool, o, u.id), false, "resolved: no longer in progress");
   assert.ok((await t.notes()).some((n) => n.startsWith(`ΕΛΕΓΞΤΕ στο Stripe τη χρέωση κάρτας από το PMS €200.00 · ${u.reference}`)));
   assert.deepEqual((await t.pool.query(`SELECT status FROM balance_collection_attempts WHERE booking_id=$1`, [u.id])).rows.map((x) => x.status), ["unknown"]);
-  // staff can still act: the PMS charges (a new operation)
+  // staff can still act: the PMS charges (a new operation) — after confirming the unknown charge warning (R9 N1)
   const pms = fakeIntents({}, t.state);
-  assert.equal((await cardCharge.chargeSavedCard(t.tx, pms, chargeInput(u.id))).status, "succeeded");
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, pms, chargeInput(u.id)), /CONFIRM_UNKNOWN_CHARGE:20000/);
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, pms, { ...chargeInput(u.id), confirmUnknown: true })).status, "succeeded");
   assert.equal(pms.calls.created, 1);
 });
 
@@ -1616,7 +1617,10 @@ test("R8 MED-2: staff «Η χρέωση έγινε» refuses a refunded / disput
   const seen: any[] = [];
   const intents = { list: async () => ({ data: pis, has_more: false }), retrieve: async (id: string, params?: any) => { seen.push(params); const pi = pis.find((x) => x.id === id); if (!pi) throw Object.assign(Error("missing"), { code: "resource_missing" }); return pi; } };
   const confirm = (pi: string) => unknownCharge.confirmUnknownCharged(t.tx, intents, { ownerId: o, actor: "7", bookingId: b.id, opId: op, paymentIntentId: pi });
-  for (const id of ["pi_part", "pi_full", "pi_disp"]) await assert.rejects(confirm(id), /PI_REFUNDED/, id);
+  // (R9: a partial refund records the net kept after confirmation — see R9 LOW-1; a dispute is PI_DISPUTED)
+  await assert.rejects(confirm("pi_part"), /CONFIRM_PARTIAL_REFUND:15000,5000/);
+  await assert.rejects(confirm("pi_full"), /PI_REFUNDED/);
+  await assert.rejects(confirm("pi_disp"), /PI_DISPUTED/);
   await assert.rejects(confirm("pi_usd"), /PI_CURRENCY_MISMATCH/);
   assert.equal(JSON.stringify(seen[0]), JSON.stringify({ expand: ["latest_charge"] }));
   assert.equal(await opStatus(t, op), "unknown");
@@ -1642,7 +1646,7 @@ test("R8 MED-2: the run never records a refunded / disputed match of a pending o
       assert.equal(await opStatus(t, id), "unknown", `${ref}: left unknown`);
       assert.deepEqual(await piLines(t, b.id), [], "not recorded as a payment");
       assert.ok((await attemptStatuses(t, b.id)).includes("unknown"), "automatic collection stays blocked");
-      assert.equal((await t.notes()).filter((n) => n.includes(b.reference) && n.includes("επιστροφή χρημάτων ή αμφισβήτηση")).length, 1, "staff told once");
+      assert.equal((await t.notes()).filter((n) => n.includes(b.reference) && n.includes("πλήρη επιστροφή χρημάτων")).length, 1, "staff told once");
     }
   }
   const run = readFileSync("scripts/run-balance-collection.mjs", "utf8");
@@ -1671,7 +1675,7 @@ test("R8 LOW-1: more pages than allowed = `too_many` (not «unreachable»); pagi
   assert.equal(pages, 1);
   assert.equal(JSON.stringify(found.candidates.map((c: any) => c.id)), JSON.stringify(["pi_early"]));
   for (const lang of ["el", "en"] as const) assert.ok((pmsDictionaries as any)[lang]["stp.unknown.typeConfirmTooMany"]);
-  assert.match(readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8"), /detail === "too_many" \? "stp\.unknown\.typeConfirmTooMany"/);
+  assert.match(readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8"), /too_many: "stp\.unknown\.typeConfirmTooMany"[\s\S]*prompt\(t\(TYPE_CONFIRM\[detail \?\? ""\] \?\? "stp\.unknown\.typeConfirm"\)\)/);
 });
 
 test("R8 LOW-2: lookup never offers a sibling room's charge (metadata.pms_operation of another op), even of the same amount", async () => {
@@ -1749,4 +1753,184 @@ test("R8 NIT-2/3: panel — «Η χρέωση έγινε» only with Stripe conf
   assert.match(panel, /\{state\.configured && <button type="button" disabled=\{busy\} onClick=\{\(\) => void recordUnknown\(op\)\}>/);
   assert.match(panel, /unknown\.length \? t\("stp\.confirmChargeUnknown"/);
   for (const lang of ["el", "en"] as const) assert.ok((pmsDictionaries as any)[lang]["stp.confirmChargeUnknown"]);
+});
+
+// ───────────── review 9: refunded / disputed matches, no_customer, unknown-op guards ─────────────
+
+test("R9 LOW-1: intentMoneyProblem says why, with the net kept on a partial refund", () => {
+  const pi = (c: any, x: any = {}) => ({ amount_received: 20000, currency: "eur", latest_charge: c, ...x });
+  assert.equal(progress.intentMoneyProblem(pi(okCharge)), null);
+  assert.deepEqual(progress.intentMoneyProblem(pi({ amount_refunded: 5000, refunded: false, disputed: false })), { reason: "partial_refund", keptCents: 15000, refundedCents: 5000 });
+  assert.equal(progress.intentMoneyProblem(pi({ amount_refunded: 20000, refunded: true, disputed: false }))?.reason, "refunded");
+  assert.equal(progress.intentMoneyProblem(pi({ amount_refunded: 0, refunded: false, disputed: true }))?.reason, "disputed");
+  assert.equal(progress.intentMoneyProblem(pi(okCharge, { currency: "usd" }))?.reason, "currency");
+});
+
+test("R9 LOW-1: staff «Η χρέωση έγινε» on a partial refund records the NET kept (after confirming the stated amounts); disputed → PI_DISPUTED; fully refunded → PI_REFUNDED", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const op = await unknownOp(t, b.id, "pmsop_r9_part");
+  const base = { status: "succeeded", amount: 20000, amount_received: 20000, metadata: { pms_operation: "pmsop_r9_part" } };
+  const pis = [
+    staffPi({ id: "pi_r9_part", ...base, latest_charge: { amount_refunded: 5000, refunded: false, disputed: false } }),
+    staffPi({ id: "pi_r9_full", ...base, latest_charge: { amount_refunded: 20000, refunded: true, disputed: false } }),
+    staffPi({ id: "pi_r9_disp", ...base, latest_charge: { amount_refunded: 0, refunded: false, disputed: true } }),
+  ];
+  const intents = staffIntents(t.state, pis);
+  const confirm = (pi: string, confirmPartial?: boolean) => unknownCharge.confirmUnknownCharged(t.tx, intents, { ownerId: o, actor: "7", bookingId: b.id, opId: op, paymentIntentId: pi, confirmPartial });
+  await assert.rejects(confirm("pi_r9_disp"), /PI_DISPUTED/);
+  await assert.rejects(confirm("pi_r9_full"), /PI_REFUNDED/);
+  await assert.rejects(confirm("pi_r9_part"), /CONFIRM_PARTIAL_REFUND:15000,5000/);
+  assert.equal(await opStatus(t, op), "unknown");
+  assert.equal((await confirm("pi_r9_part", true)).already, false);
+  assert.deepEqual(await piLines(t, b.id), [[-15000, "pi_r9_part"]], "the net kept, under the PaymentIntent id");
+  assert.equal(Number((await t.row(`SELECT amount_cents FROM payment_transactions WHERE id=$1`, [op])).amount_cents), 15000);
+  assert.equal(await opStatus(t, op), "succeeded");
+  assert.equal(Number((await t.bookingRow(b.id)).balance_cents), 5000);
+  assert.ok((await t.notes()).some((n) => n.includes("€150.00") && n.includes("επιστροφή €50.00")));
+  await assertLedgerConsistent(t, b.id);
+  assert.equal((await confirm("pi_r9_part", true)).already, true, "idempotent");
+  // lookup: the partly refunded match is live (money kept); «Δεν έγινε» is then refused
+  const b2 = await t.booking({ card: true });
+  const op2 = await unknownOp(t, b2.id, "pmsop_r9_part2");
+  const part2 = staffPi({ id: "pi_r9_part2", ...base, metadata: { pms_operation: "pmsop_r9_part2" }, latest_charge: { amount_refunded: 5000, refunded: false, disputed: false } });
+  const l = await unknownCharge.lookupUnknownCharge(t.tx, staffIntents(t.state, [part2]), { ownerId: o, bookingId: b2.id, opId: op2 });
+  assert.equal(l.candidates[0].live, true);
+  assert.equal(l.candidates[0].problem, "partial_refund");
+  assert.equal(l.candidates[0].keptCents, 15000);
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, [part2]), { ownerId: o, actor: "9", bookingId: b2.id, opId: op2 }), /UNKNOWN_CHARGE_FOUND:pi_r9_part2/);
+  // wiring: route + panel + texts
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.ok(route.includes(`"PI_DISPUTED"`));
+  assert.match(route, /m\.startsWith\("CONFIRM_PARTIAL_REFUND:"\)/);
+  assert.match(route, /confirmPartial: x\.confirmPartial === true/);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /code === "CONFIRM_PARTIAL_REFUND" && !\("confirmPartial" in body\)/);
+  assert.ok(panel.includes(`"PI_DISPUTED"`));
+  assert.ok((pmsDictionaries as any).el["stp.unknown.confirmPartial"].includes("Καταχωρείται το ποσό που κρατήθηκε: {kept} (έγινε επιστροφή {refunded})"));
+  for (const lang of ["el", "en"] as const) for (const k of ["stp.err.PI_DISPUTED", "stp.unknown.confirmPartial"]) assert.ok((pmsDictionaries as any)[lang][k], `${lang} ${k}`);
+  assert.match((pmsDictionaries as any).el["stp.err.PI_DISPUTED"], /αμφισβήτηση/);
+});
+
+test("R9 LOW-1: «Δεν έγινε» with only a fully refunded match needs no typed confirmation (Stripe's refund is the proof), with a notice; disputed needs it", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const op = await unknownOp(t, b.id, "pmsop_r9_fullno");
+  const full = staffPi({ id: "pi_r9_fullno", status: "succeeded", amount_received: 20000, metadata: { pms_operation: "pmsop_r9_fullno" }, latest_charge: { amount_refunded: 20000, refunded: true, disputed: false } });
+  const r = await unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, [full]), { ownerId: o, actor: "9", bookingId: b.id, opId: op });
+  assert.equal(r.reason, "refunded");
+  assert.equal(await opStatus(t, op), "reviewed");
+  assert.ok((await t.notes()).some((n) => n.startsWith("«Δεν έγινε χρέωση»") && n.includes("πλήρη επιστροφή")));
+  const b2 = await t.booking({ card: true });
+  const op2 = await unknownOp(t, b2.id, "pmsop_r9_dispno");
+  const disp = staffPi({ id: "pi_r9_dispno", status: "succeeded", amount_received: 20000, metadata: { pms_operation: "pmsop_r9_dispno" }, latest_charge: { amount_refunded: 0, refunded: false, disputed: true } });
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, [disp]), { ownerId: o, actor: "9", bookingId: b2.id, opId: op2 }), /CONFIRM_NO_CHARGE:disputed/);
+});
+
+test("R9 LOW-1: the run holds a partly refunded / disputed match as unknown, the notice states the amount kept (staff record it with one click)", async () => {
+  const t = await setup();
+  const cases = [
+    { ref: "pmsop_r9run_part", charge: { amount_refunded: 5000, refunded: false, disputed: false }, text: "κρατήθηκε €150.00" },
+    { ref: "autoop_r9run_disp", charge: { amount_refunded: 0, refunded: false, disputed: true }, text: "αμφισβήτηση" },
+    { ref: "pmsop_r9run_full", charge: { amount_refunded: 20000, refunded: true, disputed: false }, text: "πλήρη επιστροφή" },
+  ];
+  for (const x of cases) {
+    const b = await t.booking({ card: true });
+    const id = Number((await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','pending',20000,$4) RETURNING id`, [o, b.id, x.ref, Date.now() - 24 * 3_600_000])).rows[0].id);
+    const pi = { id: `pi_${x.ref}`, status: "succeeded", amount: 20000, amount_received: 20000, currency: "eur", latest_charge: x.charge, metadata: { pms_operation: x.ref } };
+    const [row] = (await collection.pendingCardOperations(t.pool, o)).filter((r: any) => r.provider_reference === x.ref);
+    assert.equal((await collection.resolveCardOperation(t.tx, fakeAutoStripe(t.state, { list: () => [pi] }), o, row)).kind, "refunded");
+    assert.equal(await opStatus(t, id), "unknown");
+    assert.deepEqual(await piLines(t, b.id), []);
+    assert.equal((await t.notes()).filter((n) => n.includes(b.reference) && n.includes(x.text)).length, 1, x.ref);
+  }
+});
+
+test("R9 LOW-2: a staff press that finds an earlier operation's PaymentIntent refunded holds it (unknown + one notice) instead of recording it; the list expands latest_charge", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const ref = "pmsop_r9_stale";
+  const id = Number((await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe',$3,'payment','pending',20000,$4) RETURNING id`, [o, b.id, ref, Date.now() - 24 * 3_600_000])).rows[0].id);
+  const intents = fakeIntents({ list: () => [{ id: "pi_r9_stale", status: "succeeded", amount: 20000, amount_received: 20000, currency: "eur", latest_charge: { amount_refunded: 20000, refunded: true, disputed: false }, metadata: { pms_operation: ref } }] }, t.state);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, intents, chargeInput(b.id)), /PAYMENT_UNKNOWN/);
+  assert.equal(JSON.stringify(intents.calls.listed[0].expand), JSON.stringify(["data.latest_charge"]));
+  assert.equal(await opStatus(t, id), "unknown");
+  assert.deepEqual(await piLines(t, b.id), [], "not recorded");
+  assert.equal(intents.calls.created, 0, "no new charge");
+  assert.ok((await attemptStatuses(t, b.id)).includes("unknown"));
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, intents, { ...chargeInput(b.id), confirmUnknown: false }), /CONFIRM_UNKNOWN_CHARGE:20000/);
+  assert.equal((await t.notes()).filter((n) => n.includes(b.reference) && n.includes("pi_r9_stale")).length, 1, "staff told once");
+});
+
+test("R9 LOW-3/N3: lookup — a match in another currency is not live (typed `currency` confirmation); no Stripe customer → `no_customer`; distinct typed texts", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const op = await unknownOp(t, b.id, "pmsop_r9_usd");
+  const usd = staffPi({ id: "pi_r9_usd", status: "succeeded", amount_received: 20000, currency: "usd", metadata: { pms_operation: "pmsop_r9_usd" } });
+  const l = await unknownCharge.lookupUnknownCharge(t.tx, staffIntents(t.state, [usd]), { ownerId: o, bookingId: b.id, opId: op });
+  assert.equal(l.candidates[0].live, false);
+  assert.equal(l.candidates[0].problem, "currency");
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, [usd]), { ownerId: o, actor: "9", bookingId: b.id, opId: op }), /CONFIRM_NO_CHARGE:currency/);
+  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, [usd]), { ownerId: o, actor: "9", bookingId: b.id, opId: op, confirmText: "NO CHARGE" })).reason, "currency");
+  assert.ok((await t.notes()).some((n) => n.startsWith("«Δεν έγινε χρέωση»") && n.includes("άλλο νόμισμα")));
+  // no saved Stripe customer
+  const nc = await t.booking({ card: false });
+  const op2 = await unknownOp(t, nc.id, "pmsop_r9_nocus");
+  const l2 = await unknownCharge.lookupUnknownCharge(t.tx, staffIntents(t.state, []), { ownerId: o, bookingId: nc.id, opId: op2 });
+  assert.equal(l2.reason, "no_customer");
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, staffIntents(t.state, []), { ownerId: o, actor: "9", bookingId: nc.id, opId: op2 }), /CONFIRM_NO_CHARGE:no_customer/);
+  const keys = ["stp.unknown.typeConfirm", "stp.unknown.typeConfirmNoCustomer", "stp.unknown.typeConfirmTooMany", "stp.unknown.typeConfirmCurrency", "stp.unknown.typeConfirmDisputed"];
+  for (const lang of ["el", "en"] as const) {
+    const texts = keys.map((k) => (pmsDictionaries as any)[lang][k]);
+    assert.ok(texts.every(Boolean), lang);
+    assert.equal(new Set(texts).size, keys.length, `${lang}: distinct`);
+  }
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  for (const r of ["no_customer", "too_many", "currency", "disputed"]) assert.ok(panel.includes(`${r}: "stp.unknown.typeConfirm`), r);
+});
+
+test("R9 N1: a staff «Χρέωση» while a card charge is unknown is refused server-side unless confirmed (CONFIRM_UNKNOWN_CHARGE:<amounts>)", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true, balance: 30000 });
+  await unknownOp(t, b.id, "pmsop_r9_n1a", { amount: 7000 });
+  await unknownOp(t, b.id, "autoop_r9_n1b", { amount: 5000 });
+  const intents = fakeIntents({}, t.state);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, intents, chargeInput(b.id, 10000)), /CONFIRM_UNKNOWN_CHARGE:5000,7000/);
+  assert.equal(intents.calls.created, 0);
+  assert.equal((await cardCharge.chargeSavedCard(t.tx, intents, { ...chargeInput(b.id, 10000), confirmUnknown: true })).status, "succeeded");
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /m\.startsWith\("CONFIRM_UNKNOWN_CHARGE:"\)/);
+  assert.match(route, /confirmUnknown: x\.confirmUnknown === true/);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /code === "CONFIRM_UNKNOWN_CHARGE" && !\("confirmUnknown" in body\)/);
+  assert.match(panel, /confirmUnknown: true/);
+});
+
+test("R9 N4: a guest cancellation while a card charge is unknown tells staff to check Stripe before any refund", async () => {
+  const t = await setup();
+  const guest = moduleFromSource("lib/guest-self-service.ts", {
+    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) },
+    "@/lib/folio": {}, "@/lib/folio-db": folioDb, "@/lib/guest-changes": { guestChangePolicy: () => ({ canCancel: true, refundCents: 0 }), validNewStay: () => true },
+    "@/lib/pms-notifications": notifications, "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined },
+    "@/lib/public-rate": {}, "@/lib/security/tokens": { hashToken: (x: string) => createHash("sha256").update(x).digest("hex"), newOpaqueToken: () => "n" },
+    "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": { hotelToday: () => "2027-01-01" }, "@/lib/booking-gate-core": {},
+    ...progressDep,
+  });
+  const text = "Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων";
+  for (const withUnknown of [true, false]) {
+    const b = await t.booking({ card: true });
+    if (withUnknown) await unknownOp(t, b.id, `pmsop_r9_n4_${b.id}`);
+    const tok = `manage-r9-${b.id}`;
+    await t.pool.query(`INSERT INTO booking_manage_tokens(owner_id,booking_id,token_hash,status,expires_at,created_by,created_at) VALUES($1,$2,$3,'active',$4,'guest',$5)`, [o, b.id, createHash("sha256").update(tok).digest("hex"), Date.now() + 3_600_000, Date.now()]);
+    await guest.cancelBooking(tok);
+    const note = (await t.notes()).find((n) => n.startsWith("Ακύρωση από τον επισκέπτη") && n.includes(b.reference))!;
+    assert.equal(note.includes(text), withUnknown, String(withUnknown));
+  }
+});
+
+test("R9 N2: a deferred payment_failed message is skipped once its deadline has passed (never sent with a past deadline)", () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  // checked before any balance link is reused or made (secureLink)
+  assert.match(worker, /if\(event==="payment_failed"&&payload\.deadline&&Number\(payload\.deadline\)<=Date\.now\(\)\)throw Error\("SKIPPED_NOT_ELIGIBLE"\);[\s\S]*?await secureLink\(b,"balance"\)/);
 });

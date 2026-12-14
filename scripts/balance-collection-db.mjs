@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, unknownCardCharges, unknownChargeNotice } from "./payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, unknownCardCharges, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -398,28 +398,6 @@ export async function settlePmsOperation(client, owner, bookingId, opId, intent,
   return { kind: "closed", booking: b, reason };
 }
 
-/** A found PaymentIntent the run must not record (refunded / disputed / other currency): op `unknown`, staff told once. */
-async function holdProblemOperation(client, owner, row, intent, now) {
-  await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
-  const op = (await client.query(`SELECT status FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [row.id, owner])).rows[0];
-  if (!op || !OPEN_OPERATION.includes(op.status)) return { kind: "settled" };
-  if (op.status === "pending") {
-    await client.query(`UPDATE payment_transactions SET status='unknown' WHERE id=$1 AND status='pending'`, [row.id]);
-    await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, row.booking_id, Number(row.amount_cents), row.provider_reference, now]);
-  }
-  const link = `/pms/reservations/${row.booking_id}#refunded-charge-${row.id}`;
-  const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
-  if (!seen.rowCount) {
-    const refunded = intentMoneyProblem(intent) === "refunded";
-    const whyEl = refunded ? "βρέθηκε με επιστροφή χρημάτων ή αμφισβήτηση" : `βρέθηκε σε άλλο νόμισμα (${String(intent.currency).toUpperCase()})`;
-    const whyEn = refunded ? "was found refunded or disputed" : `was found in another currency (${String(intent.currency).toUpperCase()})`;
-    await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
-      `ΕΛΕΓΞΤΕ στο Stripe: η χρέωση κάρτας ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${whyEl} — δεν καταχωρήθηκε ως πληρωμή · ${UNKNOWN_CHARGE_NOTICE.el}`.slice(0, 300),
-      `CHECK in Stripe: the card charge ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${whyEn} — not recorded as a payment · ${UNKNOWN_CHARGE_NOTICE.en}`.slice(0, 300), link, now]);
-  }
-  return { kind: "refunded" };
-}
-
 /**
  * One booking due for collection, end to end (step 1 → Stripe → step 3). `stripe` is { createIntent(form, key),
  * listIntents({ customer, createdGte, startingAfter? }) }; createIntent resolves to { ok, status, body } and throws on a network error.
@@ -450,9 +428,11 @@ export async function collectBooking(tx, stripe, owner, bookingId, { hasKey = tr
  * operation's time has no age limit, unlike Stripe's search): found → recorded as above and its `unknown` attempt
  * closed; provably absent and older than PMS_ABANDON_AFTER_MS → `abandoned`, attempt closed, staff told; Stripe still
  * cannot tell (unreachable, no saved customer, too many pages) → stays `unknown` (staff resolve it in the PMS).
- * A match whose charge was refunded or disputed, or in another currency (payment-progress-core intentMoneyProblem; the
- * list carries `latest_charge` expanded), is never recorded as a payment: the operation stays — or becomes — `unknown`
- * (blocking automatic charges, links and cancellation) and staff are told once (holdProblemOperation).
+ * A match whose charge was refunded (in part or whole) or disputed, or in another currency (payment-progress-core
+ * intentMoneyProblem; the list carries `latest_charge` expanded), is never recorded by the run: the operation stays — or
+ * becomes — `unknown` (blocking automatic charges, links and cancellation) and staff are told once, with the amount kept
+ * on a partial refund (holdProblemOperation). Staff then record the net kept with «Η χρέωση έγινε» (one confirmed
+ * click, lib/unknown-card-charge) — the single place that records a partly refunded charge, never automatically.
  */
 export async function resolveCardOperation(tx, stripe, owner, row, now = Date.now()) {
   const age = now - Number(row.created_at);

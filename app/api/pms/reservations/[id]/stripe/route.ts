@@ -13,11 +13,11 @@ import { confirmUnknownCharged, confirmUnknownNotCharged, keepBooking, lookupUnk
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("capture"), amountCents: z.number().int().positive().max(100_000_00).optional() }),
   z.object({ action: z.literal("release") }),
-  z.object({ action: z.literal("charge"), amountCents: z.number().int().positive().max(100_000_00), confirmInProgress: z.boolean().optional() }),
+  z.object({ action: z.literal("charge"), amountCents: z.number().int().positive().max(100_000_00), confirmInProgress: z.boolean().optional(), confirmUnknown: z.boolean().optional() }),
   z.object({ action: z.literal("clear_deadline") }),
   // a card charge with an unknown result (lib/unknown-card-charge): look it up, record it, or mark it not made
   z.object({ action: z.literal("unknown_lookup"), opId: z.number().int().positive() }),
-  z.object({ action: z.literal("unknown_charged"), opId: z.number().int().positive(), paymentIntentId: z.string().trim().regex(/^pi_[A-Za-z0-9_]{1,200}$/) }),
+  z.object({ action: z.literal("unknown_charged"), opId: z.number().int().positive(), paymentIntentId: z.string().trim().regex(/^pi_[A-Za-z0-9_]{1,200}$/), confirmPartial: z.boolean().optional() }),
   z.object({ action: z.literal("unknown_not_charged"), opId: z.number().int().positive(), confirmText: z.string().max(40).optional() }),
 ]);
 
@@ -66,18 +66,18 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
     const stripe = new Stripe(credentials.secretKey);
     // Stripe is called outside any database transaction (lib/pms-card-charge): a failed save never hides a charge.
     let result: Record<string, unknown>;
-    if (x.action === "unknown_charged") result = { action: "unknown_charged", ...(await confirmUnknownCharged(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, paymentIntentId: x.paymentIntentId })) };
+    if (x.action === "unknown_charged") result = { action: "unknown_charged", ...(await confirmUnknownCharged(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, paymentIntentId: x.paymentIntentId, confirmPartial: x.confirmPartial === true })) };
     else if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents });
     else if (x.action === "release") result = await releaseAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, bookingId: id });
     else {
-      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
+      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
       result = { action: r.status === "processing" ? "charge_processing" : "charge", reference: r.reference };
     }
     return Response.json({ ok: true, ...result });
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";
-    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE"].includes(m) || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") ? m : stripeError(e);
+    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE"].includes(m) || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") || m.startsWith("CONFIRM_UNKNOWN_CHARGE:") || m.startsWith("CONFIRM_PARTIAL_REFUND:") ? m : stripeError(e);
     // A declined card or Stripe refusal is a 409 answer, not a 5xx (hosting proxies replace 5xx bodies with their own page).
     return Response.json({ ok: false, error: known ?? "STRIPE_FAILED" }, { status: known === "NOT_FOUND" ? 404 : 409 });
   }

@@ -373,7 +373,12 @@ export async function cancelBooking(token: string) {
     await queueGuestMessage(c, owner, b, "cancellation", cancellationPayload(b, "guest_request", null, hotelToday()));
     const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση)` : " · χωρίς επιστροφή";
     const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation)` : " · no refund";
-    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}`, link: `/pms/reservations/${b.id}` });
+    // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the guest may have
+    // paid more (or less) than the folio shows — staff check Stripe before any refund
+    const unknown = (await unknownCardCharges(c, owner, Number(b.id))).length > 0;
+    const unknownEl = unknown ? " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων" : "";
+    const unknownEn = unknown ? " · There is a card charge with an unknown result — check Stripe before any refund" : "";
+    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${unknownEl}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${unknownEn}`, link: `/pms/reservations/${b.id}` });
     return { booking: after, refundCents: policy.refundCents, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);

@@ -11,7 +11,9 @@ function pendingAmount(cents: number, lang: PmsLang) {
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean };
 type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[] };
-const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
+/** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
+const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
+const UNKNOWN_ERRORS = ["INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
 
 // Stripe virtual terminal: capture / release a held amount, or charge the card saved at booking.
 export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; bookingId: number; canWrite: boolean }) {
@@ -46,10 +48,22 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmInProgress", { amount: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmInProgress: true }, null); }
         return;
       }
-      // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / too many payments) or shows only a refunded charge:
-      // staff type the confirmation
+      // CONFIRM_UNKNOWN_CHARGE:<cents,…>: a card charge has an unknown result (the card may already have been charged);
+      // staff may charge anyway (the panel normally asks first, this covers a charge that became unknown meanwhile)
+      if (code === "CONFIRM_UNKNOWN_CHARGE" && !("confirmUnknown" in body)) {
+        if (confirm(t("stp.confirmChargeUnknown", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), unknown: String(detail ?? "").split(",").map((c) => euro(Number(c) || 0)).join(", ") }))) { setBusy(false); return act({ ...body, confirmUnknown: true }, null); }
+        return;
+      }
+      // CONFIRM_PARTIAL_REFUND:<kept>,<refunded>: «Η χρέωση έγινε» on a partly refunded payment records the amount kept
+      if (code === "CONFIRM_PARTIAL_REFUND" && !("confirmPartial" in body)) {
+        const [kept, refunded] = String(detail ?? "").split(",").map((c) => Number(c) || 0);
+        if (confirm(t("stp.unknown.confirmPartial", { kept: euro(kept), refunded: euro(refunded) }))) { setBusy(false); return act({ ...body, confirmPartial: true }, null); }
+        return;
+      }
+      // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / no Stripe customer / too many payments) or shows only
+      // a disputed or other-currency charge: staff type the confirmation
       if (code === "CONFIRM_NO_CHARGE" && !("confirmText" in body)) {
-        const typed = prompt(t(detail === "too_many" ? "stp.unknown.typeConfirmTooMany" : detail === "refunded" ? "stp.unknown.typeConfirmRefunded" : "stp.unknown.typeConfirm"));
+        const typed = prompt(t(TYPE_CONFIRM[detail ?? ""] ?? "stp.unknown.typeConfirm"));
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
         return;
       }
@@ -65,8 +79,9 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     try {
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unknown_lookup", opId: op.id }) }).catch(() => null);
       const d = r && r.ok ? await r.json().catch(() => null) : null;
-      // (a refunded / disputed match is never suggested: it is refused as PI_REFUNDED)
-      suggested = (d?.candidates as { id: string; refunded?: boolean }[] | undefined)?.find((c) => !c.refunded)?.id ?? "";
+      // only a match whose money the hotel holds is suggested (a partly refunded one records the amount kept, after
+      // CONFIRM_PARTIAL_REFUND); a disputed / fully refunded / other-currency match is refused
+      suggested = (d?.candidates as { id: string; live?: boolean }[] | undefined)?.find((c) => c.live)?.id ?? "";
     } finally { setBusy(false); }
     const pi = prompt(t("stp.unknown.askPi", { amount: euro(op.amountCents) }), suggested)?.trim();
     if (pi) await act({ action: "unknown_charged", opId: op.id, paymentIntentId: pi }, null);
@@ -112,7 +127,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           <p><b>{t("stp.savedCard")}</b><small>{t("stp.balance", { amount: euro(state.balanceCents) })}</small></p>
           {canWrite && state.balanceCents > 0 && <div className="stripeRow">
             <label>{t("stp.amount")}<input type="number" min="0.01" step="0.01" max={state.balanceCents / 100} value={charge} onChange={(e) => setCharge(e.target.value)} /></label>
-            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act({ action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
+            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act(unknown.length ? { action: "charge", amountCents: cents(charge), confirmUnknown: true } : { action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
           </div>}
         </section>
       )}

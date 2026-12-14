@@ -84,12 +84,14 @@ export function overpaymentNotice({ amount, balanceBefore, reference }) {
  * request (openPaymentRequest), no balance link and no guest checkout (unknownChargeHold / unknownCardCharges: the
  * guest's «Pay» on pay-balance, the automatic «balance» reminder, a guest date change — the guest sees a neutral «being
  * checked by reception» message, staff one notice), and is never cancelled automatically (cancelVerdict). A staff
- * «Χρέωση» from the PMS asks for confirmation first (stripe-panel). It ends only:
+ * «Χρέωση» from the PMS asks for confirmation first (stripe-panel; enforced by the server: lib/pms-card-charge
+ * `CONFIRM_UNKNOWN_CHARGE`). It ends only:
  *  - by the hourly run, which looks it up at Stripe again (scripts/balance-collection-db resolveCardOperation): found →
  *    recorded; provably absent (every page read) and older than PMS_ABANDON_AFTER_MS → closed;
  *  - by staff in the PMS (lib/unknown-card-charge): «Η χρέωση έγινε — καταχώρηση» with the Stripe payment id (verified at
- *    Stripe: succeeded, EUR, not refunded or disputed — recorded), or «Δεν έγινε χρέωση» (only when a fresh lookup finds
- *    no matching charge, or with a typed confirmation when Stripe cannot tell or shows only a refunded charge).
+ *    Stripe: succeeded, EUR, not disputed or fully refunded — recorded; partly refunded — the net kept recorded after
+ *    staff confirm it), or «Δεν έγινε χρέωση» (when a fresh lookup finds no matching charge, or only a fully refunded
+ *    one; with a typed confirmation when Stripe cannot tell or shows only a disputed / other-currency charge).
  */
 export const UNKNOWN_CHARGE_NOTICE = {
   el: "Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe και επιλέξτε «Η χρέωση έγινε» ή «Δεν έγινε χρέωση»",
@@ -104,15 +106,61 @@ export async function unknownCardCharges(client, owner, bookingId) {
 }
 
 /**
- * A PaymentIntent found for a card charge that must NOT be recorded as a payment: "refunded" (its charge refunded in part
- * or in full, or disputed — needs `latest_charge` expanded), "currency" (not the hotel's EUR); null when it can be.
- * Used by staff confirmation (lib/unknown-card-charge) and by the run (balance-collection-db resolveCardOperation).
+ * A PaymentIntent found for a card charge that must NOT be recorded as it stands, and why (`latest_charge` must be
+ * expanded): `{ reason: "disputed" }`; `{ reason: "currency" }` (not the hotel's EUR); `{ reason: "refunded",
+ * refundedCents }` (refunded in full); `{ reason: "partial_refund", keptCents, refundedCents }` (refunded in part — the
+ * hotel kept `keptCents` = amount_received − amount_refunded); null when it can be recorded as it is.
+ * Staff (lib/unknown-card-charge) record a partial refund's net kept after confirming it, and refuse a disputed or fully
+ * refunded one; the run (balance-collection-db resolveCardOperation) and a staff press that meets an earlier operation
+ * (lib/pms-card-charge) never record any of them: the operation is held as `unknown` (holdProblemOperation).
  */
 export function intentMoneyProblem(intent) {
-  const charge = intent?.latest_charge;
-  if (charge && typeof charge === "object" && (charge.refunded || Number(charge.amount_refunded ?? 0) > 0 || charge.disputed)) return "refunded";
-  if (intent?.currency && String(intent.currency).toLowerCase() !== "eur") return "currency";
+  const charge = intent?.latest_charge && typeof intent.latest_charge === "object" ? intent.latest_charge : null;
+  if (charge?.disputed) return { reason: "disputed" };
+  if (intent?.currency && String(intent.currency).toLowerCase() !== "eur") return { reason: "currency" };
+  const refundedCents = Number(charge?.amount_refunded ?? 0);
+  if (charge && (charge.refunded || refundedCents > 0)) {
+    const keptCents = Number(intent.amount_received ?? 0) - refundedCents;
+    return charge.refunded || keptCents <= 0 ? { reason: "refunded", refundedCents } : { reason: "partial_refund", keptCents, refundedCents };
+  }
   return null;
+}
+
+/** Why a found PaymentIntent is not recorded (intentMoneyProblem), for a notice to staff. */
+export function moneyProblemText(problem, intent) {
+  const cur = String(intent?.currency ?? "").toUpperCase();
+  switch (problem?.reason) {
+    case "partial_refund": return { el: `βρέθηκε με μερική επιστροφή χρημάτων (κρατήθηκε ${euro(problem.keptCents)}, επιστροφή ${euro(problem.refundedCents)}) — με «Η χρέωση έγινε» καταχωρείται το ποσό που κρατήθηκε`, en: `was found partly refunded (kept ${euro(problem.keptCents)}, refunded ${euro(problem.refundedCents)}) — «Charge made» records the amount kept` };
+    case "refunded": return { el: `βρέθηκε με πλήρη επιστροφή χρημάτων (${euro(problem.refundedCents)}) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found fully refunded (${euro(problem.refundedCents)}) — «No charge» without typing` };
+    case "disputed": return { el: "βρέθηκε σε αμφισβήτηση (dispute) — καταχωρήστε το χειροκίνητα όταν κλείσει η αμφισβήτηση", en: "was found disputed — record it by hand once the dispute ends" };
+    default: return { el: `βρέθηκε σε άλλο νόμισμα (${cur})`, en: `was found in another currency (${cur})` };
+  }
+}
+
+const OPEN_OPERATION = ["pending", "unknown"];
+/**
+ * A found PaymentIntent that must not be recorded (intentMoneyProblem): the operation (`row`: id, booking_id,
+ * amount_cents, provider_reference, reference = the booking's) becomes — or stays — `unknown` with an `unknown`
+ * collection attempt (blocking automatic charges, links and cancellation until staff resolve it), staff told once.
+ * Shared by the run (balance-collection-db resolveCardOperation) and a staff press (lib/pms-card-charge).
+ */
+export async function holdProblemOperation(client, owner, row, intent, now = Date.now()) {
+  await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
+  const op = (await client.query(`SELECT status FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [row.id, owner])).rows[0];
+  if (!op || !OPEN_OPERATION.includes(op.status)) return { kind: "settled" };
+  if (op.status === "pending") {
+    await client.query(`UPDATE payment_transactions SET status='unknown' WHERE id=$1 AND status='pending'`, [row.id]);
+    await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, row.booking_id, Number(row.amount_cents), row.provider_reference, now]);
+  }
+  const link = `/pms/reservations/${row.booking_id}#refunded-charge-${row.id}`;
+  const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
+  if (!seen.rowCount) {
+    const why = moneyProblemText(intentMoneyProblem(intent), intent);
+    await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
+      `ΕΛΕΓΞΤΕ στο Stripe: η χρέωση κάρτας ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${why.el} — δεν καταχωρήθηκε αυτόματα · ${UNKNOWN_CHARGE_NOTICE.el}`.slice(0, 300),
+      `CHECK in Stripe: the card charge ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${why.en} — not recorded automatically · ${UNKNOWN_CHARGE_NOTICE.en}`.slice(0, 300), link, now]);
+  }
+  return { kind: "refunded" };
 }
 
 /** «Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe…»: once per unknown charge, whichever path asks (stable key in the link's fragment). */
