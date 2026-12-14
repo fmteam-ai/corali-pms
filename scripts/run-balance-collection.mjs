@@ -12,7 +12,8 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, attemptAllowed, balanceChargeForm, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, openPaymentRequest, processingPayments, queueGuest as queueGuestIn, reasonEl, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessing, recordProcessingFailed } from "./balance-collection-db.mjs";
+import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, dueRequests, openPaymentRequest, processingPayments, queueGuest as queueGuestIn, reasonEl, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessing, recordProcessingFailed } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -152,14 +153,23 @@ try {
       }
     } catch (error) { console.error(`Could not settle processing payment ${row.provider_reference}`, error); }
   }
+  // Automatic charges that the PMS found failed when staff charged the card: payment link and deadline, as below.
+  for (const row of await dueRequests(pool, owner)) {
+    try {
+      await requestPayment(row, Number(row.balance_cents), String(row.error ?? "charge_failed"));
+      await closeDueRequest(pool, owner, row.attempt_id);
+    } catch (error) { console.error(`Could not send the payment request for booking ${row.id}`, error); }
+  }
+  // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
+  await releaseStaleCheckouts(pool, owner, null, Date.now());
   const candidates = (await pool.query(
     // Each booking carries its rate plan's charge day (-1 = balance paid at the hotel); older bookings use the general policy.
     `SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days FROM bookings
       WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NULL AND check_in>=$2 AND COALESCE(balance_charge_days,0)>=0
         AND check_in<=($2::date+COALESCE(balance_charge_days,$3)::int)::text
-        AND NOT EXISTS (SELECT 1 FROM balance_payment_links l WHERE l.owner_id=bookings.owner_id AND l.booking_id=bookings.id AND l.status='checkout_pending')
-        AND NOT EXISTS (SELECT 1 FROM payment_transactions t WHERE t.owner_id=bookings.owner_id AND t.booking_id=bookings.id AND t.provider='stripe' AND t.status='processing')`,
-    [owner, today, policy.days],
+        -- not while a payment is on its way (Stripe page, card payment processing, PMS charge with an unknown result)
+        AND NOT ${paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$4" })}`,
+    [owner, today, policy.days, Date.now()],
   )).rows.filter((b) => collectionDue(b, b.balance_charge_days === null || b.balance_charge_days === undefined ? policy : { active: true, days: Number(b.balance_charge_days) }, today));
   let charged = 0, failed = 0, noCard = 0, processing = 0;
   for (const booking of candidates) {

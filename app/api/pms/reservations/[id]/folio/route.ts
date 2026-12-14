@@ -6,6 +6,7 @@ import { refundAllowed, signedFolioAmount, stayDates } from "@/lib/folio";
 import { ensureFolio, folioView, recalcBooking } from "@/lib/folio-db";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { paymentInProgress } from "../../../../../../scripts/payment-progress-core.mjs";
 
 const payer = z.enum(["guest", "company", "agency"]);
 const entryInput = z.object({
@@ -53,8 +54,8 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
       const booking = await lockedBooking(c, u.ownerId, id);
       await ensureFolio(c, u.ownerId, booking);
       if (x.entryType === "payment") {
-        const pending = await c.query(`SELECT 1 FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_expires_at>$3 LIMIT 1`, [u.ownerId, id, Date.now()]);
-        if (pending.rowCount) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
+        // the guest is paying by link (page open, or completed and awaiting the bank): same rule as card charges
+        if (await paymentInProgress(c, u.ownerId, id, Date.now(), { card: false })) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
       }
       if (x.entryType === "refund") {
         const paid = await c.query(`SELECT COALESCE(sum(CASE WHEN entry_type IN ('payment','refund') THEN -amount_cents ELSE 0 END),0) AS net_paid FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND payer=$3`, [u.ownerId, id, x.payer]);
