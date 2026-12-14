@@ -197,7 +197,9 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     let issues = [];
     try { issues = JSON.parse(String(run.issues_json)); } catch { issues = []; }
     const label = run.kind === "stripe" ? "Συμφωνία με Stripe" : "Συμφωνία folio";
-    if (run.status === "error") add("payments", { key: `recon:${run.kind}:error`, level: "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
+    // a folio check that did not complete is a fail: it is our own database, so nothing was checked; a Stripe one stays a
+    // warning (usually Stripe or the key not answering, retried by the next run)
+    if (run.status === "error") add("payments", { key: `recon:${run.kind}:error`, level: run.kind === "folio" ? "fail" : "warn", text: `${label} ${hhmm(run.ran_at)}: δεν ολοκληρώθηκε · ${String(run.error).slice(0, 140)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
     // (an `info` issue — e.g. not_checked: Stripe did not answer, checked again next time — is information, not a problem)
     for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });

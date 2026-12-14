@@ -14,7 +14,7 @@ import { pushNotification } from "@/lib/pms-notifications";
 import { revokeOpenBalanceLinks } from "@/lib/balance-payment";
 import { expireCheckoutSessions } from "@/lib/stripe-expire";
 import { publicAvailability } from "@/lib/public-rate";
-import { chargeMode } from "@/lib/climate-fee";
+import { chargeMode, isClimateFee } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
@@ -27,14 +27,23 @@ const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 const UNKNOWN_BEFORE_REFUND = { el: " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων", en: " · There is a card charge with an unknown result — check Stripe before any refund" };
 /** Staff notice: the stay's card hold is still open (never released automatically). */
 const openHoldNotice = (hold: { amountCents: number } | null) => (hold ? { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — release it` } : { el: "", en: "" });
+/** Staff notice: a balance is due but no payment link was made (a card charge with an unknown result). */
+const UNKNOWN_NO_LINK = { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" };
 /**
- * Staff notice for a refund due while money is held (paymentReview): every hold there is — a card charge with an unknown
- * result (UNKNOWN_BEFORE_REFUND), a dispute / closed-check hold (its own holdNotice wording) and an open card hold.
+ * Staff notice for money held on the stay (paymentReview), naming every hold there is — a card charge with an unknown
+ * result, a dispute / closed-check hold (its own holdNotice wording) and, before a refund, an open card hold. `refund`:
+ * before a refund or on a cancellation (check / release before refunding); `balance`: a balance is due and no payment
+ * link was made.
  */
-async function refundHoldNotice(c: Q, owner: string, bookingId: number) {
+async function heldMoneyNotice(c: Q, owner: string, bookingId: number, mode: "refund" | "balance") {
   const unknown = (await unknownCardCharges(c, owner, bookingId)).length > 0;
   const hold = await disputeHold(c, owner, bookingId);
-  const parts = [unknown ? UNKNOWN_BEFORE_REFUND : null, hold ? { el: ` · ${holdNotice(hold).el}`, en: ` · ${holdNotice(hold).en}` } : null, openHoldNotice(await openAuthorization(c, owner, bookingId))];
+  const noLink = mode === "balance" ? { el: " · δεν δημιουργήθηκε σύνδεσμος πληρωμής", en: " · no payment link made" } : { el: "", en: "" };
+  const parts = [
+    unknown ? (mode === "balance" ? UNKNOWN_NO_LINK : UNKNOWN_BEFORE_REFUND) : null,
+    hold ? { el: ` · ${holdNotice(hold).el}${noLink.el}`, en: ` · ${holdNotice(hold).en}${noLink.en}` } : null,
+    mode === "refund" ? openHoldNotice(await openAuthorization(c, owner, bookingId)) : null,
+  ];
   return { el: parts.map((p) => p?.el ?? "").join(""), en: parts.map((p) => p?.en ?? "").join("") };
 }
 
@@ -94,7 +103,7 @@ const NOT_ADJUSTED_EN = "Climate fee / mandatory charges not adjusted — check"
 const isClimate = (category: unknown) => /climate/.test(String(category ?? ""));
 type Payer = "guest" | "company" | "agency";
 type ChargeLine = { category: "tax" | "fee"; description: string; amountCents: number; payer: Payer };
-type FolioLine = { category: string; description: string; amount_cents: unknown; payer: unknown };
+type FolioLine = { category: string; description: string; amount_cents: unknown; payer: unknown; actor_id?: unknown };
 const payerOf = (v: unknown): Payer => (v === "company" || v === "agency" ? v : "guest");
 
 /**
@@ -226,7 +235,7 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const share = (total: number) => (split ? Math.floor(total / split.rooms) + (split.index < total % split.rooms ? 1 : 0) : total);
   const owner = env().PMS_OWNER_ID;
   const oldRoomPosted = Number((await q.query(`SELECT COALESCE(sum(amount_cents),0)::bigint AS room FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id])).rows[0]?.room ?? 0);
-  const lines = (await q.query(`SELECT category,description,amount_cents,payer FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3 ORDER BY id`, [owner, b.id, CARD_FEE_LINE])).rows as FolioLine[];
+  const lines = (await q.query(`SELECT category,description,amount_cents,payer,actor_id FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category IN ('tax','fee') AND description<>$3 ORDER BY id`, [owner, b.id, CARD_FEE_LINE])).rows as FolioLine[];
   // Every configured charge, active or not and whatever its validity: a charge that no longer applies to the new stay
   // still has its lines in the folio, and those are reversed (below).
   const configured = (await q.query(`SELECT id,name,name_el,name_en,name_translations_json,category,amount_cents,calculation_mode,active,valid_from,valid_to FROM mandatory_charges WHERE owner_id=$1 ORDER BY id`, [owner])).rows;
@@ -235,16 +244,20 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const chargeLines: ChargeLine[] = [];
   const chargesByCategory = { tax: 0, fee: 0 };
   let oldCharges = 0, notAdjusted = false;
-  // Climate fee: the difference only, when the folio has the fee at all. The nights the stay keeps are not touched. The
-  // nights it loses are credited at what the folio charged for them — its tax lines × removed / old nights — and never
-  // more than the rate valid that night now (a tax line staff added by hand is not credited away; a night no active rate
-  // covers any more, e.g. a deactivated rate, is credited at the folio's share alone): a rate raised since the booking
-  // neither over-refunds nor drives the bucket negative, a deactivated one never leaves the old nights charged. The
-  // nights it gains are charged at the rate(s) valid that night (a seasonal rate, valid_from / valid_to; a per-room-night
-  // rate is this room's, a per-night one shared by the rooms of an online multi-room booking is this room's share); a
-  // gained night no active rate covers at the folio's own share per night (staff told when the length changes). The
-  // credit is never more than was charged, so the climate bucket never goes below zero.
-  const taxLines = lines.filter((l) => l.category === "tax");
+  // Climate fee: the difference only, when the folio has the fee at all. Its lines are told apart from other tax lines
+  // staff added by hand (a city tax…): a tax line posted by online checkout (actor `online`) or by an earlier date change
+  // (`guest-change`), or one whose words name the climate fee (lib/climate-fee stems, or a configured climate charge's
+  // name — a phone booking's fee typed by staff); any other tax line is never credited or re-priced here. The nights the
+  // stay keeps are not touched. The nights it loses are credited at what those climate lines charged for them (× removed
+  // / old nights, whatever the rate is today: a rate raised or lowered since the booking neither over- nor under-refunds,
+  // a deactivated one never leaves the old nights charged). The nights it gains are charged at the rate(s) valid that
+  // night (a seasonal rate, valid_from / valid_to; a per-room-night rate is this room's, a per-night one shared by the
+  // rooms of an online multi-room booking is this room's share); a gained night no active rate covers at the folio's own
+  // share per night (staff told when the length changes). The credit is never more than was charged, so the climate
+  // bucket never goes below zero.
+  const climateNames = new Set(configured.filter((r) => isClimate(r.category)).flatMap((r) => [...(names.get(Number(r.id)) ?? [])]));
+  const isClimateLine = (l: FolioLine) => ["online", "guest-change"].includes(String(l.actor_id ?? "")) || climateNames.has(String(l.description).trim()) || isClimateFee({ name: l.description });
+  const taxLines = lines.filter((l) => l.category === "tax" && isClimateLine(l));
   const climateRates = configured.filter((r) => Number(r.active) === 1 && isClimate(r.category));
   const validOn = (r: Record<string, unknown>, night: string) => (!r.valid_from || String(r.valid_from) <= night) && (!r.valid_to || String(r.valid_to) >= night);
   const climateFor = (nights: string[]) => {
@@ -265,8 +278,8 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     const covered = (n: string) => climateRates.some((r) => validOn(r, n));
     const perFolio = (nights: number) => (oldNights.length ? Math.round((charged * nights) / oldNights.length) : 0);
     const removed = oldNights.filter((n) => !kept.has(n)), added = newNights.filter((n) => !had.has(n));
-    const removedRated = removed.filter(covered), addedRated = added.filter(covered);
-    const credit = Math.max(0, Math.min(charged, perFolio(removed.length), climateFor(removedRated) + perFolio(removed.length - removedRated.length)));
+    const addedRated = added.filter(covered);
+    const credit = Math.max(0, Math.min(charged, perFolio(removed.length)));
     const unrated = added.length - addedRated.length;
     const extra = climateFor(addedRated) + perFolio(unrated);
     const delta = extra - credit;
@@ -275,6 +288,10 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     chargesByCategory.tax = oldTax + delta;
     chargeLines.push(...linesByPayer("tax", CLIMATE_CHANGE_LABEL, delta, taxLines));
   } else if (climateNew.length) notAdjusted = true;
+  // tax lines that are not the climate fee stay as they are: on both sides of the difference
+  const manualTax = lines.filter((l) => l.category === "tax" && !isClimateLine(l)).reduce((a, l) => a + Number(l.amount_cents), 0);
+  oldCharges += manualTax;
+  chargesByCategory.tax += manualTax;
   // Other mandatory charges: one by one, only those already in the folio. Each line counts for one charge at most.
   const used = new Set<number>();
   let matched = 0;
@@ -372,7 +389,7 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const held = Number(after.balance_cents) > 0 || quote.refundDueCents > 0 ? await paymentReview(c, owner, Number(b.id)) : null;
     const paymentReviewReason = Number(after.balance_cents) > 0 ? held : null;
     const paymentUnderReview = Boolean(paymentReviewReason);
-    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" } : quote.refundDueCents > 0 && held ? await refundHoldNotice(c, owner, Number(b.id)) : { el: "", en: "" };
+    const review = paymentReviewReason === "authorization" ? { el: " · ανοιχτή εγγύηση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — εισπράξτε ή αποδεσμεύστε την", en: " · open card hold: no payment link made — capture or release it" } : paymentUnderReview ? await heldMoneyNotice(c, owner, Number(b.id), "balance") : quote.refundDueCents > 0 && held ? await heldMoneyNotice(c, owner, Number(b.id), "refund") : { el: "", en: "" };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
     let payUrl: string | null = null;
     // every open link (also one with a Stripe page open) was for the old amount
@@ -404,14 +421,11 @@ export async function cancelBooking(token: string) {
     await queueGuestMessage(c, owner, b, "cancellation", cancellationPayload(b, "guest_request", null, hotelToday()));
     const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση)` : " · χωρίς επιστροφή";
     const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation)` : " · no refund";
-    // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE): the guest may have
-    // paid more (or less) than the folio shows — staff check Stripe before any refund
-    const unknown = (await unknownCardCharges(c, owner, Number(b.id))).length > 0;
-    const unknownEl = unknown ? UNKNOWN_BEFORE_REFUND.el : "";
-    const unknownEn = unknown ? UNKNOWN_BEFORE_REFUND.en : "";
-    // an open card hold of the stay: staff release it (never automatically here)
-    const hold = openHoldNotice(await openAuthorization(c, owner, Number(b.id)));
-    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${unknownEl}${hold.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${unknownEn}${hold.en}`, link: `/pms/reservations/${b.id}` });
+    // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE: the guest may have paid
+    // more or less than the folio shows — check Stripe before any refund), a dispute / closed-check hold, and an open card
+    // hold of the stay (staff release it, never automatically here)
+    const held = await heldMoneyNotice(c, owner, Number(b.id), "refund");
+    await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${held.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${held.en}`, link: `/pms/reservations/${b.id}` });
     return { booking: after, refundCents: policy.refundCents, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
