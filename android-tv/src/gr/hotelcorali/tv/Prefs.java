@@ -56,11 +56,13 @@ final class Prefs {
      */
     long setupElapsedEnd() { return p.getLong("setup_elapsed_end", 0); }
     int setupBoot() { return p.getInt("setup_boot", -1); }
-    /** 3rd independent review (finding 1c): maintenance = a window for an OCCUPIED room (everything but the baseline). */
+    /** 3rd independent review (finding 1c): maintenance = a window for an OCCUPIED room (5th review LOW 2: only a new code on the bound host, basic info, ADB check, wake setting — TvGuard.allowed). */
     void openSetupWindow(long elapsedEnd, int boot, boolean maintenance) {
         p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).putBoolean("setup_maintenance", maintenance).remove("setup_until")
                 .putLong("setup_entered_end", keepEnteredMark() ? elapsedEnd : 0).putInt("setup_entered_boot", keepEnteredMark() ? boot : -1).commit();
         if (p.getLong("setup_entered_end", 0) == 0) endSetupDetour(); // a new window starts without a Settings detour
+        // 5th review (LOW 3): a new opening from the PMS is a new authorisation — it starts without an earlier detour's cap
+        p.edit().remove("setup_cap_end").remove("setup_cap_boot").commit();
     }
     /**
      * 4th independent review (MED 1b): read before the new window is committed — the «set-up entered» marker follows
@@ -72,11 +74,15 @@ final class Prefs {
     }
     /** The stored window is a maintenance one (no «Save baseline»). */
     boolean setupMaintenance() { return p.getBoolean("setup_maintenance", false); }
+    /** 5th independent review (LOW 3): the stored window's end with a Settings detour's cap applied (TvGuard.cappedWindowEnd). */
+    long setupEffectiveEnd() {
+        return TvGuard.cappedWindowEnd(setupElapsedEnd(), setupBoot(), p.getLong("setup_cap_end", 0), p.getInt("setup_cap_boot", -1));
+    }
     /**
      * Ends any set-up window (a new connection, a revocation, it has passed, staff left the set-up screen, the PMS closed
      * it, a reboot). "setup_until": an earlier 1.30 build's wall-clock value.
      */
-    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until").remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot").commit(); }
+    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until").remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot").remove("setup_cap_end").remove("setup_cap_boot").commit(); }
     /**
      * 4th independent review (MED 1b): the set-up screen is in use during the open window — ties the «entered» marker
      * to it (its end + boot). When the welcome screen comes to the front later, the window ends (endWindowAfterSetup).
@@ -96,9 +102,16 @@ final class Prefs {
         endSetupWindow();
         return open;
     }
-    /** 4th independent review (MED 1c): staff leave the set-up screen for an Android Settings screen it opened (startOwn). */
+    /**
+     * 4th independent review (MED 1c): staff leave the set-up screen for an Android Settings screen it opened (startOwn).
+     * 5th independent review (LOW 3): the window may not outlive this detour's start + 5′, even if staff come back in time
+     * (endSetupDetour clears the detour, never the cap). An earlier cap of this boot is kept when it is sooner.
+     */
     void markSetupDetour() {
-        p.edit().putLong("setup_detour_at", android.os.SystemClock.elapsedRealtime()).putInt("setup_detour_boot", bootCount()).commit();
+        long now = android.os.SystemClock.elapsedRealtime();
+        int boot = bootCount();
+        long cap = TvGuard.detourCap(p.getInt("setup_cap_boot", -1) == boot ? p.getLong("setup_cap_end", 0) : 0, now);
+        p.edit().putLong("setup_detour_at", android.os.SystemClock.elapsedRealtime()).putInt("setup_detour_boot", bootCount()).putLong("setup_cap_end", cap).putInt("setup_cap_boot", boot).commit();
     }
     /** 4th independent review (MED 1c): the set-up screen is back in front — the detour is over. */
     void endSetupDetour() {
@@ -106,7 +119,7 @@ final class Prefs {
     }
     /** Is the PMS's set-up window open now (TvGuard.windowOpen: monotonic clock, this boot)? A window that has passed is cleared. */
     boolean setupWindowOpen() {
-        long end = setupElapsedEnd(), now = android.os.SystemClock.elapsedRealtime();
+        long end = setupEffectiveEnd(), now = android.os.SystemClock.elapsedRealtime();
         int boot = setupBoot(), cur = bootCount();
         // 4th independent review (MED 1c): a Settings detour of the set-up screen longer than 5 minutes ends the window
         if (TvGuard.detourExpired(p.getLong("setup_detour_at", 0), p.getInt("setup_detour_boot", -1), now, cur)) {
@@ -118,7 +131,7 @@ final class Prefs {
     }
     /** Milliseconds left in the open set-up window (0: none). */
     long setupWindowLeftMs() {
-        return setupWindowOpen() ? Math.max(0, setupElapsedEnd() - android.os.SystemClock.elapsedRealtime()) : 0;
+        return setupWindowOpen() ? Math.max(0, setupEffectiveEnd() - android.os.SystemClock.elapsedRealtime()) : 0;
     }
     /**
      * 1.30 (security review 14/12, findings 1, 2, 5): the set-up screen's mode now (TvGuard.setupMode) — no room, the
@@ -312,7 +325,7 @@ final class Prefs {
         SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
                 .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putLong("binding_version", -1).putString("identity_state", "")
                 .remove("setup_elapsed_end").remove("setup_boot").remove("setup_maintenance").remove("setup_until")
-                .remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot");
+                .remove("setup_entered_end").remove("setup_entered_boot").remove("setup_detour_at").remove("setup_detour_boot").remove("setup_cap_end").remove("setup_cap_boot");
         putLinks(e, m);
         e.commit();
     }

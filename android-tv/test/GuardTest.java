@@ -271,6 +271,7 @@ public final class GuardTest {
 
         thirdReview(now, min);
         fourthReview(min);
+        fifthReview(min);
 
         if (failed > 0) { System.out.println(failed + " FAILED"); System.exit(1); }
         System.out.println("GuardTest: ALL OK");
@@ -308,11 +309,8 @@ public final class GuardTest {
         check(TvGuard.setupMode(true, true, false, true, false) == TvGuard.Mode.CLOSED, "1c: a maintenance flag without an open window opens nothing");
         check(TvGuard.setupMode(false, true, true, true, true) == TvGuard.Mode.PMS_MAINTENANCE, "1c: revoked TV inside a maintenance window: PMS_MAINTENANCE");
         check(TvGuard.setupMode(false, false, true, true, false) == TvGuard.Mode.UNCONFIGURED, "1c: never bound: UNCONFIGURED whatever is stored");
-        for (TvGuard.Action x : TvGuard.Action.values()) {
-            check(TvGuard.allowed(TvGuard.Mode.PMS_MAINTENANCE, x) == (x != TvGuard.Action.SAVE_BASELINE), "1c: maintenance window " + (x != TvGuard.Action.SAVE_BASELINE ? "allows " : "refuses ") + x);
-            check(TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, x), "plain PMS window allows " + x);
-        }
-        check(TvGuard.connectAllowed(TvGuard.Mode.PMS_MAINTENANCE, "booking.hotelcorali.gr", TS) && TvGuard.lockedServer(TvGuard.Mode.PMS_MAINTENANCE, "booking.hotelcorali.gr") == null, "1c: a maintenance window may switch host (like a PMS window)");
+        // 5th independent review (LOW 2): a maintenance window is no longer «everything but the baseline» — see fifthReview
+        for (TvGuard.Action x : TvGuard.Action.values()) check(TvGuard.allowed(TvGuard.Mode.PMS_WINDOW, x), "plain PMS window allows " + x);
         check(TvGuard.pmsWindow(TvGuard.Mode.PMS_WINDOW) && TvGuard.pmsWindow(TvGuard.Mode.PMS_MAINTENANCE) && !TvGuard.pmsWindow(TvGuard.Mode.OFFLINE_RECOVERY) && !TvGuard.pmsWindow(null), "pmsWindow(): both window modes");
 
         // ---- finding 6: information split — the start-up log only in a PMS window; the installation id prefix only on a
@@ -320,7 +318,8 @@ public final class GuardTest {
         for (TvGuard.Mode md : TvGuard.Mode.values()) {
             boolean open = md != TvGuard.Mode.CLOSED;
             check(TvGuard.allowed(md, TvGuard.Action.INFO_BASIC) == open, "6: " + md + (open ? " shows" : " hides") + " the basic information");
-            boolean diag = md == TvGuard.Mode.PMS_WINDOW || md == TvGuard.Mode.PMS_MAINTENANCE;
+            // 5th review (LOW 2): the start-up log and the installation id only in a PLAIN PMS window (empty room)
+            boolean diag = md == TvGuard.Mode.PMS_WINDOW;
             check(TvGuard.allowed(md, TvGuard.Action.INFO_DIAG) == diag, "6: " + md + (diag ? " shows" : " hides") + " the start-up log");
             boolean inst = diag || md == TvGuard.Mode.UNCONFIGURED;
             check(TvGuard.allowed(md, TvGuard.Action.INFO_INSTALL) == inst, "6: " + md + (inst ? " shows" : " hides") + " the installation id prefix");
@@ -405,5 +404,62 @@ public final class GuardTest {
         check(unr.recovery(s + 36 * min) && !unr.rejected(), "L1: refused, then 31 min unreachable: recovery, rejected() is false (the last check got no answer)");
         String[] un = TvGuard.offlineRecoveryNote(unr.rejected());
         check(un[0].startsWith("Ο server του ξενοδοχείου δεν απαντά") && un[1].startsWith("The hotel server does not answer"), "L1: unreachable → «Ο server του ξενοδοχείου δεν απαντά …»");
+    }
+
+    /** 5th independent review of 1.30 (14/12/2026). */
+    private static void fifthReview(long min) {
+        String PS = "https://booking.hotelcorali.gr", TS = "https://booking-test.hotelcorali.gr";
+        String P = "booking.hotelcorali.gr", T = "booking-test.hotelcorali.gr";
+
+        // ---- LOW 2: a maintenance window (a guest is in the room) — only what a technician needs there
+        TvGuard.Mode mt = TvGuard.Mode.PMS_MAINTENANCE;
+        java.util.EnumSet<TvGuard.Action> need = java.util.EnumSet.of(TvGuard.Action.CONNECT_CODE, TvGuard.Action.INFO_BASIC, TvGuard.Action.ADB_CHECK, TvGuard.Action.OPEN_ON_WAKE);
+        for (TvGuard.Action x : TvGuard.Action.values()) check(TvGuard.allowed(mt, x) == need.contains(x), "L2: maintenance window " + (need.contains(x) ? "allows " : "refuses ") + x);
+        check(!TvGuard.allowed(mt, TvGuard.Action.RESTORE), "L2: maintenance: no «Restore previous link» (a guest could rebind the TV)");
+        check(!TvGuard.allowed(mt, TvGuard.Action.SETTINGS_INTENTS), "L2: maintenance: no Android Settings screens");
+        check(!TvGuard.allowed(mt, TvGuard.Action.INFO_DIAG) && !TvGuard.allowed(mt, TvGuard.Action.INFO_INSTALL), "L2: maintenance: no start-up log, no installation id");
+        check(TvGuard.connectAllowed(mt, P, PS) && !TvGuard.connectAllowed(mt, P, TS), "L2: maintenance, bound to production: a production code only (no host switch)");
+        check(TvGuard.connectAllowed(mt, T, TS) && !TvGuard.connectAllowed(mt, T, PS), "L2: maintenance, bound to test: the test server only");
+        check(TvGuard.connectAllowed(mt, "", PS) && !TvGuard.connectAllowed(mt, "", TS), "L2: maintenance, bound host unknown: production only");
+        check((PS).equals(TvGuard.lockedServer(mt, P)) && (TS).equals(TvGuard.lockedServer(mt, T)), "L2: maintenance: the server field is locked to the bound host");
+        check(TvGuard.lockedServer(TvGuard.Mode.PMS_WINDOW, P) == null && TvGuard.connectAllowed(TvGuard.Mode.PMS_WINDOW, P, TS), "L2: a plain PMS window (empty room) may still switch host");
+
+        // ---- LOW 3: a Settings detour caps the window at detour start + 5 minutes, also when staff come back in time
+        long t0 = 9_000_000L; int boot = 11;
+        long end = TvGuard.setupWindowEnd(15, t0);
+        long left = t0 + 2 * min;
+        long cap = TvGuard.detourCap(0, left);
+        check(cap == left + TvGuard.DETOUR_MAX_MS, "L3: a detour at t+2′ caps the window at t+7′");
+        long eff = TvGuard.cappedWindowEnd(end, boot, cap, boot);
+        check(eff == left + 5 * min, "L3: the window now ends at the cap (not at t+15′)");
+        // back in the set-up screen at t+3′ (detour cleared): the window still ends at t+7′
+        check(TvGuard.windowOpen(eff, t0 + 3 * min, boot, boot) && TvGuard.windowOpen(eff, t0 + 6 * min, boot, boot), "L3: back within 5′: the window goes on until the cap");
+        check(!TvGuard.windowOpen(eff, t0 + 7 * min, boot, boot) && !TvGuard.windowOpen(eff, t0 + 14 * min, boot, boot), "L3: back within 5′: the rest of the 15′ window is NOT restored");
+        check(TvGuard.windowStale(eff, t0 + 7 * min, boot, boot), "L3: past the cap: the stored window is cleared");
+        // a second detour never moves the cap later
+        check(TvGuard.detourCap(cap, t0 + 6 * min) == cap, "L3: a second detour keeps the earlier cap");
+        check(TvGuard.detourCap(cap, left - min) == left - min + TvGuard.DETOUR_MAX_MS, "L3: an earlier detour start gives the earlier cap");
+        check(TvGuard.detourCap(cap, 0) == cap && TvGuard.detourCap(0, 0) == 0, "L3: no detour: no new cap");
+        // a cap later than the window's own end changes nothing; no cap = the window's end
+        check(TvGuard.cappedWindowEnd(t0 + 4 * min, boot, cap, boot) == t0 + 4 * min, "L3: a window ending before the cap ends at its own end");
+        check(TvGuard.cappedWindowEnd(end, boot, 0, -1) == end, "L3: no detour: the window's own end");
+        // a cap of another / unknown boot closes the window (fail closed)
+        check(TvGuard.cappedWindowEnd(end, boot, cap, boot + 1) == 0 && TvGuard.cappedWindowEnd(end, boot, cap, -1) == 0, "L3: a cap of another / unknown boot: closed");
+        check(!TvGuard.windowOpen(TvGuard.cappedWindowEnd(end, boot, cap, boot + 1), t0 + 3 * min, boot, boot), "L3: …and windowOpen is false then");
+
+        // ---- NIT 5: the REVOKED note says why
+        String[] rv = TvGuard.revokedNote(false);
+        check(rv[0].startsWith("Η σύνδεση της TV ακυρώθηκε από το PMS"), "N5: revoked by the PMS → «Η σύνδεση της TV ακυρώθηκε από το PMS …»");
+        String[] el = TvGuard.revokedNote(true);
+        check("Η TV είχε συνδεθεί σε άγνωστο server — χρειάζεται νέος κωδικός από το PMS του ξενοδοχείου.".equals(el[0]), "N5: bound elsewhere → «Η TV είχε συνδεθεί σε άγνωστο server …»");
+        check(!el[0].contains("ακυρώθηκε") && !el[1].contains("revoked"), "N5: a TV bound to an unknown server never says the PMS revoked it");
+
+        // ---- NIT 7: in a PMS window the note says that leaving the screen closes it
+        String leave = "Αν βγείτε από εδώ, η ρύθμιση κλείνει· για να ξανανοίξει χρειάζεται νέο άνοιγμα από το PMS.";
+        String[] pw = TvGuard.pmsWindowNote(false), pm = TvGuard.pmsWindowNote(true);
+        check(pw[0].startsWith("Η ρύθμιση άνοιξε από το PMS.") && pw[0].endsWith(leave), "N7: PMS window note: opened from the PMS + leaving closes it");
+        check(pm[0].startsWith("Η ρύθμιση άνοιξε από το PMS για συντήρηση") && pm[0].endsWith(leave), "N7: maintenance note: opened for maintenance + leaving closes it");
+        check(pw[1].contains("leave this screen") && pm[1].contains("leave this screen"), "N7: the English text says it too");
+        check(!pm[0].contains("αποθήκευση αρχικής"), "N7: the maintenance note says what is allowed, plainly");
     }
 }

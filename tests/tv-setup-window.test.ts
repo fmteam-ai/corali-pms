@@ -517,6 +517,18 @@ const openedWindow = (db: DB, roomId: number) => db.query(`INSERT INTO tv_screen
 const closes = async (db: DB, roomId: number) => (await db.query(`SELECT source,status FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' AND value=0`, [roomId])).rows.map((x) => `${x.source}:${x.status}`);
 /** The route does not await the close into its answer: wait for it a little. */
 const settle = async (f: () => Promise<unknown[]>, want: number) => { for (let i = 0; i < 50; i++) { if ((await f()).length >= want) return; await new Promise((r) => setTimeout(r, 20)); } };
+/**
+ * 5th independent review (NIT 4): records every closeSetupWindowAtCheckIn call the route / confirmOrder makes (the real
+ * function still runs). The route and confirmOrder call it synchronously before they answer, so once the request has
+ * been awaited the list is final and awaiting its promises is deterministic — no sleeping.
+ */
+async function spyCloses(run: (calls: { roomId: number; done: Promise<unknown> }[]) => Promise<void>): Promise<void> {
+  const mod = loadModule("lib/tv-commands.ts") as { closeSetupWindowAtCheckIn: (ownerId: string, roomId: number, now?: number) => Promise<boolean> };
+  const real = mod.closeSetupWindowAtCheckIn;
+  const calls: { roomId: number; done: Promise<unknown> }[] = [];
+  mod.closeSetupWindowAtCheckIn = (ownerId, roomId, now) => { const done = real(ownerId, roomId, now); calls.push({ roomId, done }); return done; };
+  try { await run(calls); } finally { mod.closeSetupWindowAtCheckIn = real; }
+}
 const reservation = () => loadRoute("app/api/pms/reservations/[id]/route.ts") as unknown as { PATCH: (req: Request, ctx: unknown) => Promise<Response> };
 const patch = async (id: number, body: unknown) => {
   const req = new Request(`https://pms.example/api/pms/reservations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "https://pms.example", "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify(body) });
@@ -536,12 +548,17 @@ test("4th review LOW 2: moving a CHECKED-IN guest to another room closes a set-u
   assert.deepEqual(await closes(db, b.id), ["auto:PENDING"], "the new room's window is closed (SETUP_WINDOW 0, auto)");
   assert.deepEqual(await closes(db, a.id), [], "nothing for the room left behind");
   // a confirmed (not yet arrived) booking moved into a room with a window: no close — nobody is in the room yet
+  // (5th review NIT 4: deterministic — the route would call the hook before answering; no call was made at all)
   const future = await stay(db, c.id, "confirmed");
-  assert.equal((await patch(future, { version: 1, action: "move", roomId: d.id })).status, 200);
-  await new Promise((r) => setTimeout(r, 200));
+  await spyCloses(async (calls) => {
+    assert.equal((await patch(future, { version: 1, action: "move", roomId: d.id })).status, 200);
+    await Promise.all(calls.map((x) => x.done));
+    assert.deepEqual(calls.map((x) => x.roomId), [], "the hook was never called");
+  });
   assert.deepEqual(await closes(db, d.id), []);
   const route = src("app/api/pms/reservations/[id]/route.ts");
-  assert.match(route, /if\(\(input\.action==="check_in"\|\|\(input\.action==="move"&&updated\?\.status==="checked_in"\)\)&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/, "after the transaction, never awaited, failures caught");
+  // (5th review LOW 1: and only when the room changed — see the 5th-review test below)
+  assert.match(route, /if\(\(input\.action==="check_in"\|\|\(input\.action==="move"&&updated\?\.status==="checked_in"&&Number\(updated\.room_id\)!==Number\(prevRoomId\)\)\)&&updated\?\.room_id\)void closeSetupWindowAtCheckIn\(user\.ownerId,Number\(updated\.room_id\)\)\.catch\(/, "after the transaction, never awaited, failures caught");
 });
 
 test("4th review LOW 2: an upgrade confirmed for a guest already CHECKED IN moves them — the new room's set-up window is closed too", async () => {
@@ -561,3 +578,71 @@ test("4th review LOW 2: an upgrade confirmed for a guest already CHECKED IN move
   const lib = src("lib/guest-orders.ts");
   assert.match(lib, /if \(movedInto\) void closeSetupWindowAtCheckIn\(ownerId, movedInto\)\.catch\(/, "after the transaction, never awaited");
 });
+
+// ───────────── 5th independent review of 1.30 (14/12/2026) ─────────────
+
+test("5th review LOW 1: a CHECKED-IN guest's date change in the same room does not close the room's set-up window; a room change does", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "510"), b = await appRoom(db, "511");
+  await openedWindow(db, a.id);
+  await openedWindow(db, b.id);
+  const guest = await stay(db, a.id);
+  // date-only change (same room, roomId given or left out): the technician's window stays open
+  await spyCloses(async (calls) => {
+    const res = await patch(guest, { version: 1, action: "move", roomId: a.id, checkOut: dayOff(3) });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    await Promise.all(calls.map((x) => x.done));
+    assert.deepEqual(calls.map((x) => x.roomId), [], "no close for a same-room date change");
+    const res2 = await patch(guest, { version: Number((res.body.booking as { version: number }).version), action: "move", checkOut: dayOff(4) });
+    assert.equal(res2.status, 200, JSON.stringify(res2.body));
+    await Promise.all(calls.map((x) => x.done));
+    assert.deepEqual(calls.map((x) => x.roomId), [], "nor when the room is left out");
+  });
+  assert.deepEqual(await closes(db, a.id), [], "the window of the guest's own room is not closed");
+  // the same guest moved to room b: b's window closes
+  const v = Number((await db.query(`SELECT version FROM bookings WHERE id=$1`, [guest])).rows[0].version);
+  await spyCloses(async (calls) => {
+    const res = await patch(guest, { version: v, action: "move", roomId: b.id });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    await Promise.all(calls.map((x) => x.done));
+    assert.deepEqual(calls.map((x) => x.roomId), [b.id], "one close, for the new room");
+  });
+  assert.deepEqual(await closes(db, b.id), ["auto:PENDING"]);
+  assert.deepEqual(await closes(db, a.id), []);
+  const route = src("app/api/pms/reservations/[id]/route.ts");
+  assert.match(route, /input\.action==="move"&&updated\?\.status==="checked_in"&&Number\(updated\.room_id\)!==Number\(prevRoomId\)/, "only when the room changed");
+});
+
+test("5th review LOW 1: an upgrade that leaves a CHECKED-IN guest in the same room does not close its set-up window", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const b = await room(db.query, "521");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  await db.query(`UPDATE tv_screens SET app_version=31, screen_seen_at=$2 WHERE id=$1`, [b.screen, Date.now()]);
+  await openedWindow(db, b.id);
+  const guest = await stay(db, b.id); // already in the only suite
+  const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
+  await spyCloses(async (calls) => {
+    await orders.confirmOrder(OWNER, order, 1);
+    await Promise.all(calls.map((x) => x.done));
+    assert.deepEqual(calls.map((x) => x.roomId), [], "no close: the guest did not change room");
+  });
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "still in the suite");
+  assert.deepEqual(await closes(db, b.id), []);
+  assert.match(src("lib/guest-orders.ts"), /if \(String\(b\.status\) === "checked_in" && Number\(free\.id\) !== Number\(b\.room_id\)\) movedInto = Number\(free\.id\);/);
+});
+
+test("5th review LOW 2: the «guest in the room» confirmation says plainly that the guest could open the TV setup too", () => {
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  const fn = ui.slice(ui.indexOf("async function setupWindow("), ui.indexOf("async function setupClose("));
+  assert.match(fn, /window\.confirm\(`[^`]*Όσο είναι ανοιχτή, και ο επισκέπτης μπορεί να ανοίξει τη ρύθμιση της TV \(χωρίς επαναφορά ή ρυθμίσεις Android\)\.[^`]*`\)/);
+});
+
+test("5th review NIT 6: BAD_VALUE explains an old test build — no «παλιότερη έκδοση 1.30» against «1.30+ required»", () => {
+  const ui = src("app/pms/tv/room-tv-cards.tsx");
+  const m = ui.match(/\n\s*BAD_VALUE: "([^"]+)"/);
+  assert.ok(m, "BAD_VALUE has a text");
+  assert.match(m![1], /παλιά δοκιμαστική έκδοση της εφαρμογής — χρειάζεται ενημέρωση/);
+  assert.doesNotMatch(m![1], /1\.30/);
+});
+

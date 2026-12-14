@@ -133,7 +133,7 @@ async function handlePOST(request: Request) {
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     const minutes = x.minutes ?? SETUP_WINDOW_MINUTES;
     // 3rd independent review (finding 1c): a window for an OCCUPIED room is a MAINTENANCE window on the wire (100 +
-    // minutes) — the TV allows everything but «Save baseline» in it (a guest's apps / accounts never become the hotel's)
+    // minutes) — the TV allows only a new code on its own server, basic info, the ADB check and the wake setting (5th review LOW 2)
     const value = setupWindowValue(minutes, { maintenance: occupied }) as number;
     // «maintenance»: sent with a guest in the room on purpose (confirmed); a plain one is not handed out once a guest checks in
     // a literal source per call (never from the request): «maintenance» = sent knowingly to an occupied room

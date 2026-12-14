@@ -74,7 +74,8 @@ const WHY: Record<string, string> = {
   DEVICE_UNBOUND: "Η TV αποσυνδέθηκε από το δωμάτιο.",
   // 3rd independent review of Corali TV 1.30 (finding 2): the TV has no boot counter — a set-up window could never open
   NO_BOOT_COUNT: "Η TV δεν δίνει μετρητή εκκινήσεων (BOOT_COUNT), οπότε η ρύθμιση ΔΕΝ άνοιξε — με ασφάλεια ανοίγει μόνο σε TV που τον δίνει. Επόμενο: τεχνικός (π.χ. ενημέρωση firmware).",
-  BAD_VALUE: "Η TV δεν δέχτηκε την τιμή της εντολής (π.χ. παλιότερη έκδοση 1.30). Επόμενο: ενημέρωση εφαρμογής.",
+  // 5th independent review (NIT 6): only an early TEST build of the app refuses a value — not «an older 1.30»
+  BAD_VALUE: "Η TV δεν δέχτηκε την τιμή της εντολής (παλιά δοκιμαστική έκδοση της εφαρμογής — χρειάζεται ενημέρωση).",
 };
 /** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
 const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
@@ -210,10 +211,11 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
     try {
       const r = await (await fetch("/api/pms/tv/sound", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setup_window", roomId, minutes: 10, reason, confirmOccupied, stepUp: { password: step.password, code: step.code } }) })).json().catch(() => ({}));
       if (r.ok === false && r.error === "ROOM_OCCUPIED_CONFIRM" && !confirmOccupied) {
-        again = window.confirm(`Υπάρχει επισκέπτης στο ${code}. Άνοιγμα ρύθμισης της TV για συντήρηση παρ' όλα αυτά; (καταγράφεται· χωρίς «αποθήκευση αρχικής κατάστασης»)`);
+        // 5th independent review (LOW 2): say plainly that the guest could open the set-up screen too while it is open
+        again = window.confirm(`Υπάρχει επισκέπτης στο ${code}. Άνοιγμα ρύθμισης της TV για συντήρηση παρ' όλα αυτά; (καταγράφεται) Όσο είναι ανοιχτή, και ο επισκέπτης μπορεί να ανοίξει τη ρύθμιση της TV (χωρίς επαναφορά ή ρυθμίσεις Android).`);
         declined = !again;
         if (declined) setMsg((m) => ({ ...m, [roomId]: CANCELLED_NO_CHANGE }));
-      } else setMsg((m) => ({ ...m, [roomId]: r.ok ? `Στάλθηκε: για ${r.minutes ?? 10}′ η ρύθμιση ανοίγει στην TV κρατώντας πατημένο το «Πίσω» 3 δευτερόλεπτα${r.maintenance ? " (συντήρηση: χωρίς αποθήκευση αρχικής κατάστασης)" : ""}. Κλείνει μόλις ο τεχνικός βγει από την οθόνη ρύθμισης ή με «Κλείσιμο ρύθμισης TV».` : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
+      } else setMsg((m) => ({ ...m, [roomId]: r.ok ? `Στάλθηκε: για ${r.minutes ?? 10}′ η ρύθμιση ανοίγει στην TV κρατώντας πατημένο το «Πίσω» 3 δευτερόλεπτα${r.maintenance ? " (συντήρηση: μόνο νέος κωδικός και έλεγχοι)" : ""}. Κλείνει μόλις ο τεχνικός βγει από την οθόνη ρύθμισης ή με «Κλείσιμο ρύθμισης TV».` : `✗ ${TRIAL_ERR[String(r.error)] ?? String(r.error ?? "αποτυχία")}` }));
       void load();
     } catch { setMsg((m) => ({ ...m, [roomId]: "✗ Δεν στάλθηκε (δίκτυο)." })); } finally { setBusyRoom(null); if (!again && !declined) setStep({ key: "", password: "", code: "" }); }
     if (again) await setupWindow(roomId, code, reason, true);

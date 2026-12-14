@@ -115,7 +115,9 @@ test("2nd review finding 1: the PMS window is kept on the monotonic clock + boot
   assert.doesNotMatch(prefs, /getLong\("setup_until"/, "no wall-clock window is read any more");
   assert.match(prefs, /void openSetupWindow\(long elapsedEnd, int boot, boolean maintenance\) \{\s*p\.edit\(\)\.putLong\("setup_elapsed_end", elapsedEnd\)\.putInt\("setup_boot", boot\)/);
   assert.match(prefs, /if \(TvGuard\.windowStale\(end, now, boot, cur\)[^\n]*\) endSetupWindow\(\);\s*return TvGuard\.windowOpen\(end, now, boot, cur\);/, "a passed / other-boot window is cleared");
-  assert.match(prefs, /long end = setupElapsedEnd\(\), now = android\.os\.SystemClock\.elapsedRealtime\(\);/);
+  // 5th review (LOW 3): the monotonic end, with a Settings detour's cap applied (setupEffectiveEnd → setupElapsedEnd)
+  assert.match(prefs, /long end = setupEffectiveEnd\(\), now = android\.os\.SystemClock\.elapsedRealtime\(\);/);
+  assert.match(prefs, /long setupEffectiveEnd\(\) \{\s*return TvGuard\.cappedWindowEnd\(setupElapsedEnd\(\), setupBoot\(\), /);
   assert.match(prefs, /Settings\.Global\.BOOT_COUNT/);
   const wake = src(`${APP}/WakeService.java`);
   assert.match(wake, /prefs\.openSetupWindow\(TvGuard\.setupWindowEnd\(TvGuard\.setupWindowMinutes\(value\), mono\(\)\), bootCount\(\), /);
@@ -216,7 +218,8 @@ test("3rd review 6: the start-up log only in a PMS window, the installation id p
   const guard = src(`${APP}/TvGuard.java`);
   assert.match(guard, /case OFFLINE_RECOVERY:\s*case REVOKED: return a == Action\.CONNECT_CODE \|\| a == Action\.INFO_BASIC;/);
   assert.match(guard, /case UNCONFIGURED: return a != Action\.RESTORE && a != Action\.SAVE_BASELINE && a != Action\.INFO_DIAG;/);
-  assert.match(guard, /case PMS_MAINTENANCE: return a != Action\.SAVE_BASELINE;/);
+  // 5th review (LOW 2): a maintenance window allows only what a technician needs in an occupied room
+  assert.match(guard, /case PMS_MAINTENANCE: return a == Action\.CONNECT_CODE \|\| a == Action\.INFO_BASIC \|\| a == Action\.ADB_CHECK \|\| a == Action\.OPEN_ON_WAKE;/);
 });
 
 // ───────────── 4th independent review of 1.30 (14/12/2026) ─────────────
@@ -265,4 +268,56 @@ test("4th review LOW 1: the offline recovery's note follows Outage.SERVICE.rejec
   assert.doesNotMatch(gate, /Ο server του ξενοδοχείου δεν απαντά/, "the text lives in TvGuard (JVM-tested), not hard-coded here");
   const o = src(`${APP}/Outage.java`);
   assert.match(o, /refused\.clear\(\);\s*unreachable\.add\(elapsed\);\s*rejected = false;/, "an unreachable check clears «rejected»");
+});
+
+// ───────────── 5th independent review of 1.30 (14/12/2026) ─────────────
+
+test("5th review LOW 2: a maintenance window (guest in the room) — no restore, no Android Settings, no host switch, no diagnostics", () => {
+  const guard = src(`${APP}/TvGuard.java`);
+  assert.match(guard, /case PMS_MAINTENANCE: return a == Action\.CONNECT_CODE \|\| a == Action\.INFO_BASIC \|\| a == Action\.ADB_CHECK \|\| a == Action\.OPEN_ON_WAKE;/);
+  assert.doesNotMatch(guard, /case PMS_MAINTENANCE: return a != Action\.SAVE_BASELINE;/);
+  // the code only for the host of the last binding, and the server field locked to it (like the offline recovery)
+  const connect = guard.slice(guard.indexOf("static boolean connectAllowed("), guard.indexOf("static String lockedServer("));
+  assert.match(connect, /case PMS_WINDOW: return true;/);
+  assert.match(connect, /case PMS_MAINTENANCE:\s*case OFFLINE_RECOVERY:\s*case REVOKED: return h\.equals\(lockedHost\(boundHost\)\);/);
+  assert.match(guard, /static String lockedServer\(Mode mode, String boundHost\) \{\s*return mode == Mode\.PMS_MAINTENANCE \|\| mode == Mode\.OFFLINE_RECOVERY \|\| mode == Mode\.REVOKED \? "https:\/\/" \+ lockedHost\(boundHost\) : null;/);
+  // the restore runs only if the mode allows it (re-checked in Prefs, not only by the disabled button)
+  assert.match(src(`${APP}/Prefs.java`), /if \(!setupAction\(TvGuard\.Action\.RESTORE\)\) return false;/);
+});
+
+test("5th review LOW 3: a Settings detour caps the window at its start + 5′ (persisted with the boot) — coming back in time does not restore the rest", () => {
+  const prefs = src(`${APP}/Prefs.java`);
+  const mark = prefs.slice(prefs.indexOf("void markSetupDetour()"), prefs.indexOf("void endSetupDetour()"));
+  assert.match(mark, /TvGuard\.detourCap\(/, "the cap is set when the detour starts");
+  assert.match(mark, /putLong\("setup_cap_end", /);
+  assert.match(mark, /putInt\("setup_cap_boot", /);
+  const end = prefs.slice(prefs.indexOf("void endSetupDetour()"), prefs.indexOf("boolean setupWindowOpen()"));
+  assert.doesNotMatch(end, /setup_cap_/, "coming back clears the detour, never the cap");
+  assert.match(prefs, /long setupEffectiveEnd\(\) \{\s*return TvGuard\.cappedWindowEnd\(setupElapsedEnd\(\), setupBoot\(\), p\.getLong\("setup_cap_end", 0\), p\.getInt\("setup_cap_boot", -1\)\);/);
+  const open = prefs.slice(prefs.indexOf("boolean setupWindowOpen()"), prefs.indexOf("long setupWindowLeftMs()"));
+  assert.match(open, /long end = setupEffectiveEnd\(\)/, "every guard evaluation uses the capped end");
+  assert.match(prefs, /long setupWindowLeftMs\(\) \{\s*return setupWindowOpen\(\) \? Math\.max\(0, setupEffectiveEnd\(\) - /);
+  // every way a window ends drops the cap too
+  assert.match(prefs, /void endSetupWindow\(\) \{ p\.edit\(\)[^\n]*\.remove\("setup_cap_end"\)\.remove\("setup_cap_boot"\)/);
+  const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
+  assert.match(clear, /\.remove\("setup_cap_end"\)\.remove\("setup_cap_boot"\)/);
+  const openWin = prefs.slice(prefs.indexOf("void openSetupWindow("), prefs.indexOf("private boolean keepEnteredMark()"));
+  assert.match(openWin, /p\.edit\(\)\.remove\("setup_cap_end"\)\.remove\("setup_cap_boot"\)\.commit\(\);/, "a new window from the PMS starts without the old cap");
+});
+
+test("5th review NIT 5: the REVOKED note follows boundElsewhere() (an unknown server is not «revoked by the PMS»)", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const gate = s.slice(s.indexOf("private void applyGate()"), s.indexOf("private void closeGate()"));
+  assert.match(gate, /\} else if \(m == TvGuard\.Mode\.REVOKED\) \{\s*(?:\/\/[^\n]*\s*)*String\[\] n = TvGuard\.revokedNote\(prefs\.boundElsewhere\(\)\);\s*modeNote\.setText\(Prefs\.t\(n\[0\], n\[1\]\)\);/);
+  assert.doesNotMatch(gate, /ακυρώθηκε από το PMS/, "the text lives in TvGuard (JVM-tested)");
+  assert.match(src(`${APP}/TvGuard.java`), /Η TV είχε συνδεθεί σε άγνωστο server — χρειάζεται νέος κωδικός από το PMS του ξενοδοχείου\./);
+});
+
+test("5th review NIT 7: in a PMS window the note says that leaving the screen closes it (a new opening from the PMS is needed)", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const gate = s.slice(s.indexOf("private void applyGate()"), s.indexOf("private void closeGate()"));
+  assert.match(gate, /String\[\] n = TvGuard\.pmsWindowNote\(m == TvGuard\.Mode\.PMS_MAINTENANCE\);\s*modeNote\.setText\(Prefs\.t\(n\[0\], n\[1\]\)\);/);
+  assert.doesNotMatch(gate, /"Η ρύθμιση άνοιξε από το PMS\."/, "no bare note without the leave line");
+  const guard = src(`${APP}/TvGuard.java`);
+  assert.match(guard, /Αν βγείτε από εδώ, η ρύθμιση κλείνει· για να ξανανοίξει χρειάζεται νέο άνοιγμα από το PMS\./);
 });

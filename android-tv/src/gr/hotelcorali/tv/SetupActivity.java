@@ -388,16 +388,16 @@ public class SetupActivity extends Activity {
             String[] n = TvGuard.offlineRecoveryNote(Outage.SERVICE.rejected());
             modeNote.setText(Prefs.t(n[0], n[1]));
         } else if (m == TvGuard.Mode.REVOKED) {
-            modeNote.setText(Prefs.t("Η σύνδεση της TV ακυρώθηκε από το PMS: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
-                    "The PMS revoked this TV's link: only a new code from the PMS can be entered. Other settings open from the PMS."));
-        } else if (m == TvGuard.Mode.PMS_MAINTENANCE) {
-            modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS για συντήρηση (επισκέπτης στο δωμάτιο): δεν επιτρέπεται αποθήκευση αρχικής κατάστασης.",
-                    "Setup was opened from the PMS for maintenance (guest in the room): the baseline cannot be saved."));
+            // 5th independent review (NIT 5): a link to a server that is not the hotel's (older app) is not «revoked by the PMS»
+            String[] n = TvGuard.revokedNote(prefs.boundElsewhere());
+            modeNote.setText(Prefs.t(n[0], n[1]));
         } else if (m == TvGuard.Mode.UNCONFIGURED) {
             modeNote.setText(Prefs.t("Η αποθήκευση αρχικής κατάστασης γίνεται μετά τη σύνδεση, όταν ανοίξει η ρύθμιση από το PMS.",
                     "The baseline is saved after connecting, when setup is opened from the PMS."));
         } else {
-            modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS.", "Setup was opened from the PMS."));
+            // PMS_WINDOW / PMS_MAINTENANCE — 5th independent review (NIT 7): leaving this screen closes the window
+            String[] n = TvGuard.pmsWindowNote(m == TvGuard.Mode.PMS_MAINTENANCE);
+            modeNote.setText(Prefs.t(n[0], n[1]));
         }
         long next = RECHECK_MS, left = prefs.setupWindowLeftMs();
         if (TvGuard.pmsWindow(m) && left > 0) next = Math.min(next, left + 100);
@@ -426,7 +426,7 @@ public class SetupActivity extends Activity {
         super.onResume();
         applyGate(); // 1.30 (finding 5): the window may have ended while another screen was in front
         ownScreenInFront = false; // back from a Settings screen this activity opened (3rd review finding 1a)
-        if (prefs != null) prefs.endSetupDetour(); // 4th review (MED 1c): back in time (applyGate above ended an expired detour)
+        if (prefs != null) prefs.endSetupDetour(); // 4th review (MED 1c): back in time (applyGate above ended an expired detour); 5th review (LOW 3): the detour's cap stays (window ends ≤ detour start + 5′)
         autoStart.setText(Prefs.canAutoStart(this)
                 ? Prefs.t("✓ Αυτόματη εκκίνηση: επιτρέπεται", "✓ Auto-start: allowed")
                 : Prefs.t("✗ Αυτόματη εκκίνηση: δεν επιτρέπεται ακόμα — ενεργοποιήστε «Εμφάνιση πάνω από άλλες εφαρμογές».",

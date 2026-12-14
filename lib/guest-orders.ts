@@ -147,7 +147,8 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       }
       if (!free) throw Error("NO_ROOM");
       await c.query(`UPDATE bookings SET room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id]);
-      if (String(b.status) === "checked_in") movedInto = Number(free.id);
+      // 5th independent review (LOW 1): only a real room change — the upgrade may land in the room the guest is in already
+      if (String(b.status) === "checked_in" && Number(free.id) !== Number(b.room_id)) movedInto = Number(free.id);
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");
     }
     if (o.kind === "late_checkout") await assertLateCheckoutFree(c, ownerId, b);

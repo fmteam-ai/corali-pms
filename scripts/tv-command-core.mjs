@@ -123,8 +123,8 @@ export function setupWindowMinutes(raw = SETUP_WINDOW_MINUTES) {
  * a long — only Corali TV 1.30 parses it, see TvGuard.setupWindowMinutes / setupWindowError):
  * • 0 = close the window now (finding 1b: «Κλείσιμο ρύθμισης TV», and automatically at check-in);
  * • 1–15 = a set-up window of that many minutes;
- * • 101–115 = a MAINTENANCE window (100 + minutes) sent knowingly to an OCCUPIED room — everything but «Save baseline»
- *   on the TV (finding 1c). Backward-safe: an earlier 1.30 build refuses any value above 15 (BAD_VALUE) instead of
+ * • 101–115 = a MAINTENANCE window (100 + minutes) sent knowingly to an OCCUPIED room — on the TV only a new code (bound host), basic info, ADB check, wake setting (5th review LOW 2)
+ *   (finding 1c). Backward-safe: an earlier 1.30 build refuses any value above 15 (BAD_VALUE) instead of
  *   opening a full window.
  */
 export const SETUP_WINDOW_CLOSE = 0;

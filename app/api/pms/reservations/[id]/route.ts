@@ -46,7 +46,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     const id = Number((await context.params).id); const input = updateSchema.parse(await request.json()); const now=Date.now();
     if ((input.action==="cancel"||input.action==="no_show") && !can(user.role,"reservations.delete",user.permissions)) return forbidden(user,"reservations.delete");
     let tvWarning: { kind: string; code: string; detail: string } | null = null;
-    const updated = await withTransaction(async (client) => {
+    // 5th independent review (LOW 1): the transaction also returns the room the booking was in before the change
+    const { saved: updated, prevRoomId } = await withTransaction(async (client) => {
       const locked=await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",[user.ownerId,id]); const before=locked.rows[0];
       if(!before) throw new Error("NOT_FOUND"); if(Number(before.version)!==input.version) throw new Error("VERSION_CONFLICT");
       if (!validReservationTransition(String(before.status), input.action)) throw new Error("INVALID_TRANSITION");
@@ -109,7 +110,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         // v186: the room is no longer ready — tonight's OTA availability is sent again (it returns once approved).
         const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
       }
-      return saved;
+      return { saved, prevRoomId: before.room_id as number | null };
     });
     // Corali TV power (Shelly plug): on at check-in, off at check-out. Never delays or fails the reservation change.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
@@ -118,7 +119,9 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     // Corali TV 1.30 (3rd independent review, finding 1b): a guest checks in — a set-up window opened for the room in the
     // last 20′ is closed on the TV (SETUP_WINDOW 0). Never delays or fails the check-in (the function catches + logs).
     // 4th independent review (LOW 2): the same when a CHECKED-IN guest is moved to another room (its window closes).
-    if((input.action==="check_in"||(input.action==="move"&&updated?.status==="checked_in"))&&updated?.room_id)void closeSetupWindowAtCheckIn(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV set-up window close failed",e));
+    // 5th independent review (LOW 1): only when the room really changed — a date-only change keeps a window opened for
+    // maintenance in the guest's own room.
+    if((input.action==="check_in"||(input.action==="move"&&updated?.status==="checked_in"&&Number(updated.room_id)!==Number(prevRoomId)))&&updated?.room_id)void closeSetupWindowAtCheckIn(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV set-up window close failed",e));
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void irAutoOnStay(user.ownerId,Number(updated.room_id),input.action==="check_in").catch((e)=>console.error("IR A/C failed",e));
     // Housekeeping phones: the room is free to clean.
     if(input.action==="check_out"&&updated?.room_id)void alertCheckout(user.ownerId,Number(updated.room_id));
