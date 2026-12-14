@@ -625,6 +625,8 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
   // release on its reservation), the money hold closed. The reservation already offers another hold: it stays a money
   // hold (an `authorized` row the reservation does not offer would block the stay with no action), staff told once to
   // release it at Stripe and then use «Κλείσιμο ελέγχου» (the run also closes it once Stripe shows it canceled)
+  // (capture_sent_at kept: a staff capture whose answer was lost may still land — as rereadCapture / resolveAuthorization
+  // restore with keepCaptureSent; a hold never captured has none)
   if (intent.status === "requires_capture") {
     return tx(async (client) => {
       const b = (await client.query(`SELECT id,reference,stripe_authorization_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id])).rows[0];
@@ -639,7 +641,7 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
         }
         return { kind: "unknown" };
       }
-      const u = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=$2,capture_sent_at=NULL WHERE id=$1 AND status='unknown' RETURNING id`, [row.id, held]);
+      const u = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=$2 WHERE id=$1 AND status='unknown' RETURNING id`, [row.id, held]);
       if (!u.rowCount) return { kind: "settled" };
       await closeUnknownAttempt(client, owner, b.id, ref);
       if (!b.stripe_authorization_ref) await client.query(`UPDATE bookings SET stripe_authorization_ref=$3,stripe_authorized_cents=$4,stripe_authorized_at=$5 WHERE owner_id=$1 AND id=$2`, [owner, b.id, ref, held, Number(intent.created) > 0 ? Number(intent.created) * 1000 : Number(row.created_at)]);

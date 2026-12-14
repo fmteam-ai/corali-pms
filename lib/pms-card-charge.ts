@@ -478,12 +478,16 @@ async function captureAuthorizationOnce(tx: Tx, intents: PaymentIntentsApi, o: C
   if (step.kind === "pending") throw Error("CAPTURE_PENDING");
   const hold = step.hold, ref = hold.ref, amount = hold.amount;
   if (step.kind === "reread") return rereadCapture(tx, intents, o, hold);
+  // every restore below (nothing captured by this press): after a restore whose earlier capture's answer was lost, that
+  // capture may still land — its capture time is kept (this press's, so the next press gets a new key); cleared only
+  // when this was the first capture
+  const keep = { keepCaptureSent: step.previous !== null };
   let checked: Intent | null;
   try {
     const intent = (await intents.capture(ref, { amount_to_capture: amount, expand: ["latest_charge"] }, { idempotencyKey: step.key })) as Intent & { lastResponse?: { headers?: Record<string, string> } };
     if (intent.status !== "succeeded") {
       // Stripe answered without capturing: whatever it says is what the row becomes
-      if (intent.status === "requires_capture") await tx((c) => restoreAuthorization(c, o.ownerId, ref));
+      if (intent.status === "requires_capture") await tx((c) => restoreAuthorization(c, o.ownerId, ref, keep));
       throw Error("CAPTURE_FAILED");
     }
     const replayed = intent.lastResponse?.headers?.["idempotent-replayed"] === "true";
@@ -496,16 +500,14 @@ async function captureAuthorizationOnce(tx: Tx, intents: PaymentIntentsApi, o: C
     if (stripeReadMissing(e)) return holdCapture(tx, o.ownerId, hold, missingIntent(ref), amount);
     // the key may not capture it (401 / 403): refused before anything was done — offered again, staff told why
     if (stripeReadForbidden(e)) {
-      await tx((c) => restoreAuthorization(c, o.ownerId, ref));
+      await tx((c) => restoreAuthorization(c, o.ownerId, ref, keep));
       throw Error("STRIPE_PERMISSION");
     }
     if ((e as { code?: string })?.code !== "payment_intent_unexpected_state") {
       // refused outright: nothing captured, offered again; no answer (network, timeout, 5xx, rate limit, lock, key in
       // use): stays `capturing` — the next press and the hourly run ask Stripe first
-      // (after a restore whose earlier capture's answer was lost, that capture may still land: its capture time is kept
-      // — this press's, so the next press gets a new key; cleared only when this was the first capture)
       if (captureRefused(e)) {
-        await tx((c) => restoreAuthorization(c, o.ownerId, ref, { keepCaptureSent: step.previous !== null }));
+        await tx((c) => restoreAuthorization(c, o.ownerId, ref, keep));
         throw e;
       }
       throw Error("CAPTURE_PENDING");
@@ -517,7 +519,7 @@ async function captureAuthorizationOnce(tx: Tx, intents: PaymentIntentsApi, o: C
       throw e;
     }
     if (current && current.id === ref && current.status === "requires_capture") {
-      await tx((c) => restoreAuthorization(c, o.ownerId, ref));
+      await tx((c) => restoreAuthorization(c, o.ownerId, ref, keep));
       throw e;
     }
     if (current && current.status !== "succeeded") throw e;

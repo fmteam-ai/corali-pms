@@ -4023,3 +4023,51 @@ test("R19B LOW-5: a capture refused outright after a restore (an earlier capture
   assert.equal((await cardCharge.captureAuthorization(t.tx, next, { ownerId: o, actor: "7", bookingId: b.id, now: t2 + 60_000 })).action, "capture");
   assert.notEqual(next.keys[0], refused.keys[0], "a fresh key after the refusal");
 });
+
+/** A card hold whose first capture answer was lost, then restored by a requires_capture re-read (capture_sent_at T1 kept). */
+async function restoredAfterLostCapture(t: Awaited<ReturnType<typeof setup>>, pi: string) {
+  const b = await heldBooking(t, pi);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("timeout"); }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(() => { throw Error("never"); }, (id) => ({ id, status: "requires_capture", amount: 20000 })), { ownerId: o, actor: "7", bookingId: b.id, now: later() }), /CAPTURE_NOT_DONE/);
+  assert.notEqual((await r14Row(t, pi)).capture_sent_at, null);
+  return b;
+}
+const unexpectedState = () => Object.assign(Error("unexpected state"), { type: "StripeInvalidRequestError", code: "payment_intent_unexpected_state", statusCode: 400 });
+// each restore branch of captureAuthorization: [name, capture answer, retrieve, expected rejection]
+const restoreBranches: [string, () => any, ((id: string) => any) | undefined, RegExp][] = [
+  ["requires_capture answer", () => ({ id: "x", status: "requires_capture" }), undefined, /CAPTURE_FAILED/],
+  ["403", () => { throw forbidden(); }, undefined, /STRIPE_PERMISSION/],
+  ["unexpected_state, still held", () => { throw unexpectedState(); }, (id) => ({ id, status: "requires_capture", amount: 20000 }), /unexpected state/],
+];
+for (const [name, answer, retrieve, error] of restoreBranches) {
+  test(`R19B2: capture restored by «${name}» keeps capture_sent_at after a restore (an earlier capture's answer was lost), clears it on a first capture; the next key differs`, async () => {
+    const t = await setup();
+    const tag = name.replace(/\W+/g, "_");
+    const b = await restoredAfterLostCapture(t, `pi_r19b2_${tag}`);
+    const t2 = later() + 60_000;
+    const second = keyedCapture(answer, retrieve);
+    await assert.rejects(cardCharge.captureAuthorization(t.tx, second, { ownerId: o, actor: "7", bookingId: b.id, now: t2 }), error);
+    const row = await r14Row(t, `pi_r19b2_${tag}`);
+    assert.deepEqual([row.status, Number(row.capture_sent_at)], ["authorized", t2], "the lost capture may still land");
+    assert.equal(await t.tx((c) => unknownCharge.holdFromCardHold(c, o, { id: Number(row.id), bookingId: b.id, reference: `pi_r19b2_${tag}` })), true);
+    const next = keyedCapture(() => capturedClean(`pi_r19b2_${tag}`));
+    assert.equal((await cardCharge.captureAuthorization(t.tx, next, { ownerId: o, actor: "7", bookingId: b.id, now: t2 + 60_000 })).action, "capture");
+    assert.notEqual(next.keys[0], second.keys[0]);
+    // a first capture restored the same way: no capture outstanding — cleared
+    const f = await heldBooking(t, `pi_r19b2_first_${tag}`);
+    await assert.rejects(cardCharge.captureAuthorization(t.tx, keyedCapture(answer, retrieve), { ownerId: o, actor: "7", bookingId: f.id }), error);
+    assert.deepEqual([(await r14Row(t, `pi_r19b2_first_${tag}`)).status, (await r14Row(t, `pi_r19b2_first_${tag}`)).capture_sent_at], ["authorized", null]);
+  });
+}
+
+test("R19B2: the run handing a money hold back as an open hold (Stripe: requires_capture) keeps capture_sent_at of a staff capture whose answer was lost — «Κλείσιμο ελέγχου» still asks CONFIRM_CLOSE_CAPTURE", async () => {
+  const t = await setup();
+  const b = await heldBooking(t, "pi_r19b2_run");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("timeout"); } }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  const t1 = Number((await r14Row(t, "pi_r19b2_run")).capture_sent_at);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r19b2_run"), later())).kind, "unknown");
+  const held = fakeAutoStripe(t.state, { retrieve: (id) => ({ id, status: "requires_capture", amount: 20000, amount_capturable: 20000, capture_method: "manual", created: Math.floor(Date.now() / 1000) }) });
+  assert.equal((await collection.resolveCardOperation(t.tx, held, o, await unknownRow(t, "pi_r19b2_run"))).kind, "authorized");
+  assert.deepEqual([await authStatus(t, "pi_r19b2_run"), Number((await r14Row(t, "pi_r19b2_run")).capture_sent_at)], ["authorized", t1]);
+  await assert.rejects(unknownCharge.closeCheck(t.tx, captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw notFound(); } }), { ownerId: o, actor: "7", bookingId: b.id, confirmText: "CLOSE" }), /CONFIRM_CLOSE_CAPTURE/);
+});
