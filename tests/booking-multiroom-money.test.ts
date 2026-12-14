@@ -503,13 +503,16 @@ test("guest date change never reverses a tax / fee line staff added by hand; onl
     ["tax", "City tax (manual)", 300],
     ["tax", "Αλλαγή ημερομηνιών: τέλος ανθεκτικότητας / Date change: climate resilience fee", -150],
   ], "only the climate fee moves, by one night; no line cancels the manual ones");
-  // review 6: every tax line is the climate fee (its fiscal meaning); the change moves it by the nights only, so one
-  // more tax line in the folio changes nothing in the difference
+  // the manual city tax is not the climate fee (R20B2: told apart by actor / words): the change moves only the climate
+  // lines, by the nights; the city tax stays on both sides
   const mandatory = await self.quoteChange(t.pool, await bookingRow(t.pool, self, b.id), IN, "2027-07-12", "en");
   assert.equal(mandatory.chargesByCategory.tax, 600 + 300 - 150 - 150);
+  // a climate line staff add by hand is climate fee charged: a removed night is credited at its share of all of it
+  // (€6 charged for 3 nights → €2), never at today's rate
   await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','tax','Climate resilience fee',150,'guest','7',1)`, [o, b.id]);
   const named = await self.quoteChange(t.pool, await bookingRow(t.pool, self, b.id), IN, "2027-07-12", "en");
-  assert.equal(named.differenceCents, mandatory.differenceCents);
+  assert.equal(named.differenceCents, mandatory.differenceCents - 50);
+  assert.equal(named.chargesByCategory.tax, 600 + 300 - 150 + 150 - 200);
 });
 
 test("split by guest email only for an online booking without a session link (direct, folio posted by checkout), never a later booking of the same guest", async () => {
@@ -924,4 +927,59 @@ test("R20B NIT-7: a refund due with a dispute / close hold names that hold (not 
   });
   assert.ok(both.titleEl.includes("άγνωστο αποτέλεσμα") && both.titleEl.includes("Δέσμευση κάρτας €120.00 παραμένει ανοιχτή"), both.titleEl);
   assert.ok(both.titleEn.includes("unknown result") && both.titleEn.includes("Card hold €120.00 is still open"), both.titleEn);
+});
+
+test("R20B2-1: climate fee — rate lowered after booking: removed nights credited at what the climate lines charged (no current-rate cap); a manual tax line is never credited", async () => {
+  // booked at €5 a night (3 × €5), the rate is €1.50 now; reception also added a city tax by hand
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',150,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Τέλος ανθεκτικότητας 3 νύχτες", 1500], ["tax", "City tax (manual)", 300]]);
+  const r = await changeDates(t, id, "2027-07-12");
+  assert.equal(r.q.differenceCents, -10000 - 500, "one night + a third of the €15 climate fee charged; the €3 city tax untouched");
+  assert.deepEqual(r.after, { accommodation: 20000, extras: 0, fees: 0, climate: 1000 + 300 });
+  // an online booking (fulfilment's climate line) shortened after a rate cut: the same
+  const t2 = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const { availability, bookings } = await checkoutAndFulfil(t2, { adults: 2, rooms: 1, roomIds: [1] }, full);
+  await t2.pool.query(`UPDATE mandatory_charges SET amount_cents=150`);
+  await t2.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge','tax','City tax (manual)',300,'guest','7',1)`, [o, bookings[0].id]);
+  const r2 = await changeDates(t2, bookings[0].id, "2027-07-13", availability);
+  assert.equal(r2.after.climate, 2000 - 500 + 300);
+  assert.equal(r2.q.differenceCents, -10000 - 500);
+});
+
+test("R20B2-1: a folio whose only tax line is a manual one (not the climate fee) is never credited by a date change; staff are told", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "City tax (manual)", 300]]);
+  const r = await changeDates(t, id, "2027-07-12");
+  assert.equal(r.q.differenceCents, -10000);
+  assert.deepEqual(r.lines, [["tax", 300]]);
+  assert.ok(r.notice.titleEl.includes(NOT_ADJUSTED_EL), r.notice.titleEl);
+});
+
+test("R20B2-3: a balance due while a dispute / close hold is open names that hold (no payment link), never «άγνωστη χρέωση κάρτας»; a guest cancellation names it too", async () => {
+  for (const [status, el] of [["dispute_hold", "Αμφισβήτηση πληρωμής"], ["close_hold", "Κλειστός έλεγχος είσπραξης εγγύησης"]] as const) {
+    const t = await setup(1, CLIMATE_AND_CLEANING);
+    const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+    await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,$3,'pi_h',1)`, [o, id, status]);
+    const notices: { titleEl: string; titleEn: string }[] = [];
+    const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+    const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+    const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+    assert.deepEqual([r.payUrl, r.paymentUnderReview], [null, true]);
+    const n = notices.find((x) => x.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
+    assert.ok(n.titleEl.includes(el) && n.titleEl.includes("δεν δημιουργήθηκε σύνδεσμος πληρωμής"), n.titleEl);
+    assert.ok(!n.titleEl.includes("άγνωστη χρέωση κάρτας"), n.titleEl);
+    assert.ok(n.titleEn.includes("no payment link made"), n.titleEn);
+    await self.cancelBooking(await manageToken(t.pool, id));
+    const c = notices.find((x) => x.titleEl.startsWith("Ακύρωση από τον επισκέπτη"))!;
+    assert.ok(c.titleEl.includes(el), c.titleEl);
+  }
+  // an unknown charge keeps its wording
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_20b2','payment','unknown',20000,1)`, [o, id]);
+  const notices: { titleEl: string; titleEn: string }[] = [];
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+  assert.ok(notices[0].titleEl.includes(" · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe"), notices[0].titleEl);
 });

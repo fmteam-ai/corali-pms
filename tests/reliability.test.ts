@@ -201,3 +201,19 @@ test("R17 NIT-2: a reconciliation run with only information items says «χωρ�
     assert.match((await info())[0], /\d: χωρίς διαφορές$/);
   } finally { await db.close(); }
 });
+
+test("R20B-2: a folio reconciliation that did not complete (error run) is a fail on the board — the check did not run; a Stripe error stays a warning", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json,error) VALUES($1,'folio',$2,'error','[]','statement timeout'),($1,'stripe',$2,'error','[]','STRIPE_HTTP_503')`, [o, now - 3_600_000]);
+    const payments = (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!;
+    const folio = payments.items.find((i) => i.text.startsWith("Συμφωνία folio"))!;
+    assert.equal(folio.level, "fail", JSON.stringify(folio));
+    assert.match(folio.text, /δεν ολοκληρώθηκε · statement timeout/);
+    assert.equal(payments.items.find((i) => i.text.startsWith("Συμφωνία με Stripe"))?.level, "warn");
+    assert.equal(payments.status, "fail");
+  } finally { await db.close(); }
+});
