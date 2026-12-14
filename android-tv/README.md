@@ -28,9 +28,13 @@ TV starts or wakes from standby.
   Home / another app — not a rotation, not the Android Settings screens the set-up screen opens itself), when the PMS
   sends «✕ Κλείσιμο ρύθμισης TV» (`SETUP_WINDOW` value 0, owner only, no 2FA — closing only reduces rights; audited),
   automatically at check-in if a window was opened in the last 20′, and at every boot. A window sent to an OCCUPIED room
-  (confirmed) is a maintenance window (value 100 + minutes): everything but «Save baseline». A TV without
+  (confirmed) is a maintenance window (value 100 + minutes): only a new code on the bound host, basic information, the
+  ADB check and the wake setting — never «Restore previous link», Android Settings screens, «Save baseline», the
+  start-up log or the installation id (the guest may be in front of the TV). A TV without
   `Settings.Global.BOOT_COUNT` reports `NO_BOOT_COUNT` (FAILED) instead of a window it can never open. The start-up log
-  shows only in a PMS window, the installation-id prefix only on a fresh install and in a PMS window. «Network up» for
+  and the installation-id prefix show only in a plain PMS window (the id prefix also on a fresh install). Opening an
+  Android Settings screen from a plain window starts a 5-minute cap: the window ends at most 5 minutes later, even if
+  staff come back sooner (a later detour never extends it); the cap is written only once that screen really opened. «Network up» for
   the recovery needs a VALIDATED network; a 429 or a 403 without the server's JSON counts as unreachable. A redeem keeps
   only a link on the host the code was redeemed at.
 - **Hotel servers only (1.30):** links, set-up codes, commands, updates and reports go only to `https://` without a port

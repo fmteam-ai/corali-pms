@@ -252,7 +252,8 @@ test("4th review MED 1b: the set-up screen marks «entered» for the open window
 
 test("4th review MED 1c: the Settings detour is capped at 5 minutes — checked on every guard evaluation", () => {
   const s = src(`${APP}/SetupActivity.java`);
-  assert.match(s, /private void startOwn\(Intent i\) \{\s*ownScreenInFront = true;\s*prefs\.markSetupDetour\(\);/);
+  // 6th review (LOW): the cap is written only once the Settings screen really opened (startActivity returned)
+  assert.match(s, /private void startOwn\(Intent i\) \{\s*ownScreenInFront = true;\s*try \{\s*startActivity\(i\);\s*\} catch \(RuntimeException e\) \{\s*ownScreenInFront = false;\s*throw e;\s*\}\s*(?:\/\/[^\n]*\n\s*)*prefs\.markSetupDetour\(\);\s*\}/);
   assert.match(s, /protected void onResume\(\) \{\s*super\.onResume\(\);\s*applyGate\(\);[^\n]*\n\s*ownScreenInFront = false;[^\n]*\n\s*if \(prefs != null\) prefs\.endSetupDetour\(\);/, "back in time: the detour ends (after the gate saw an expired one)");
   const prefs = src(`${APP}/Prefs.java`);
   const open = prefs.slice(prefs.indexOf("boolean setupWindowOpen()"), prefs.indexOf("long setupWindowLeftMs()"));
@@ -320,4 +321,16 @@ test("5th review NIT 7: in a PMS window the note says that leaving the screen cl
   assert.doesNotMatch(gate, /"Η ρύθμιση άνοιξε από το PMS\."/, "no bare note without the leave line");
   const guard = src(`${APP}/TvGuard.java`);
   assert.match(guard, /Αν βγείτε από εδώ, η ρύθμιση κλείνει· για να ξανανοίξει χρειάζεται νέο άνοιγμα από το PMS\./);
+});
+
+test("6th review: a Settings button whose screen does not exist never caps the window; the README and the TV note match the rules", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const own = s.slice(s.indexOf("private void startOwn(Intent i)"), s.indexOf("private void redeem()"));
+  assert.ok(own.indexOf("startActivity(i)") < own.indexOf("prefs.markSetupDetour()"), "markSetupDetour after a successful startActivity");
+  assert.doesNotMatch(own.slice(0, own.indexOf("startActivity(i)")), /markSetupDetour/, "nothing is written before the screen opened");
+  const readme = src("android-tv/README.md");
+  assert.doesNotMatch(readme, /everything but «Save baseline»/, "the README no longer describes the old maintenance rules");
+  assert.match(readme, /maintenance window[^.]*only a new code on the bound host/i);
+  assert.match(readme, /5′ cap|5-minute cap|5 minutes/);
+  assert.match(src(`${APP}/TvGuard.java`), /Μετά από ρύθμιση Android η ρύθμιση μένει ανοιχτή έως 5′\./);
 });

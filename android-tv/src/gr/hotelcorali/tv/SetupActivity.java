@@ -468,14 +468,16 @@ public class SetupActivity extends Activity {
     /** Opens a screen of Android (Settings) for staff — leaving for it keeps the PMS window (see onStop). */
     private void startOwn(Intent i) {
         ownScreenInFront = true;
-        prefs.markSetupDetour(); // 4th review (MED 1c): not back within 5 minutes → the window ends (Prefs.setupWindowOpen)
         try {
             startActivity(i);
         } catch (RuntimeException e) {
             ownScreenInFront = false;
-            prefs.endSetupDetour();
             throw e;
         }
+        // 4th review (MED 1c): not back within 5 minutes → the window ends (Prefs.setupWindowOpen). 6th review: written only
+        // once the Settings screen really opened — a TV without that screen (ActivityNotFoundException) never caps the window.
+        // Still before onStop: both run on the main thread, so the lifecycle callback cannot come in between.
+        prefs.markSetupDetour();
     }
 
     private void redeem() {

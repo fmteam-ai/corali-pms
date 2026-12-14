@@ -271,7 +271,9 @@ final class TvGuard {
         return maintenance
                 ? new String[]{"Η ρύθμιση άνοιξε από το PMS για συντήρηση (επισκέπτης στο δωμάτιο): μόνο νέος κωδικός και έλεγχοι." + leaveEl,
                         "Setup was opened from the PMS for maintenance (guest in the room): only a new code and checks." + leaveEn}
-                : new String[]{"Η ρύθμιση άνοιξε από το PMS." + leaveEl, "Setup was opened from the PMS." + leaveEn};
+                // 6th review: only the plain window can open Android Settings screens — after one, the rest is capped at 5′
+                : new String[]{"Η ρύθμιση άνοιξε από το PMS." + leaveEl + "\nΜετά από ρύθμιση Android η ρύθμιση μένει ανοιχτή έως 5′.",
+                        "Setup was opened from the PMS." + leaveEn + "\nAfter an Android settings screen, setup stays open for up to 5′ more."};
     }
 
     /**
