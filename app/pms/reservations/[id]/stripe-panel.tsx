@@ -3,6 +3,12 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 
+/** «€150,00» in Greek, «€150.00» otherwise: the amount to type again, in the same form as the input field. */
+function pendingAmount(cents: number, lang: PmsLang) {
+  const n = (cents / 100).toFixed(2);
+  return `€${lang === "el" ? n.replace(".", ",") : n}`;
+}
+
 type State = { configured: boolean; authorization: { cents: number; at: number } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null };
 
 // Stripe virtual terminal: capture / release a held amount, or charge the card saved at booking.
@@ -30,8 +36,11 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     try {
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({ ok: false, error: `HTTP_${r.status}` }));
-      const code = String(d.error ?? "").split(":")[0];
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey) : t("stp.err.other", { code: d.error ?? r.status }) });
+      const [code, detail] = String(d.error ?? "").split(":");
+      // PAYMENT_PENDING:<cents>: the unfinished charge can only be repeated with its own amount
+      const pendingCents = code === "PAYMENT_PENDING" && /^\d+$/.test(detail ?? "") ? Number(detail) : null;
+      if (pendingCents !== null) setCharge(String(pendingCents / 100));
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }

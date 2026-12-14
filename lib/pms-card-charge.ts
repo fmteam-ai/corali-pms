@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
+import { overpaymentNotice, paymentInProgress, releaseStaleCheckouts } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -10,12 +11,14 @@ import { pushNotification } from "@/lib/pms-notifications";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
-export type PaymentIntentsApi = Pick<Stripe["paymentIntents"], "create" | "retrieve" | "capture" | "cancel">;
-type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null };
+export type PaymentIntentsApi = Pick<Stripe["paymentIntents"], "create" | "retrieve" | "capture" | "cancel" | "search">;
+type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; metadata?: Record<string, string> | null; last_payment_error?: { code?: string | null; decline_code?: string | null } | null };
 type Charge = { ownerId: string; actor: string; bookingId: number; amountCents: number; companyName: string; metadata: Record<string, string>; now?: number };
 
 /** Stripe keeps an idempotency key for 24 hours: an older unfinished operation is never replayed blindly. */
 export const STALE_OPERATION_MS = 23 * 3600_000;
+/** Stripe's search index can lag behind a new charge: "not found" proves an operation never reached Stripe only after this. */
+export const LOOKUP_TRUSTED_AFTER_MS = 10 * 60_000;
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 const BOOKING = `SELECT id,reference,total_cents,balance_cents,check_in,check_out,folio_initialized_at,created_at,status,stripe_authorization_ref,stripe_authorized_cents,payment_customer_ref,payment_method_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`;
 
@@ -29,18 +32,27 @@ async function recordPayment(c: Q, ownerId: string, bookingId: number, reference
   const b = (await c.query(BOOKING, [ownerId, bookingId])).rows[0];
   if (!b) throw Error("NOT_FOUND");
   await ensureFolio(c, ownerId, b);
-  await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING`, [ownerId, bookingId, description, -amount, actor, Date.now(), reference]);
+  const f = await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [ownerId, bookingId, description, -amount, actor, Date.now(), reference]);
   await recalcBooking(c, ownerId, bookingId);
+  // more than was owed just before (e.g. the guest also paid by link or in cash): reception checks for a refund
+  const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
+  if (over) await pushNotification(c, ownerId, { kind: "payment", ...over, link: `/pms/reservations/${bookingId}` });
 }
 
-/** Stripe answered for an operation: record it as paid, processing or failed. */
+/**
+ * Stripe answered for an operation: record it as paid, processing or failed. The same row may be an automatic balance
+ * charge (scripts/run-balance-collection): its collection attempt is closed too, and a failed one leaves a
+ * `request_due` attempt so the next run sends the guest the payment link with the 48-hour deadline.
+ */
 async function settle(tx: Tx, o: Charge, opId: number, intent: Intent) {
   if (intent.status === "succeeded") {
     const amount = Number(intent.amount_received ?? intent.amount ?? o.amountCents);
     await tx(async (c) => {
       await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId]);
       const u = await c.query(`UPDATE payment_transactions SET provider_reference=$1,status='succeeded',amount_cents=$2 WHERE id=$3 AND status IN ('pending','processing') RETURNING id`, [intent.id, amount, opId]);
-      if (u.rowCount) await recordPayment(c, o.ownerId, o.bookingId, intent.id, amount, "Stripe card charge (PMS)", o.actor);
+      if (!u.rowCount) return;
+      await recordPayment(c, o.ownerId, o.bookingId, intent.id, amount, "Stripe card charge (PMS)", o.actor);
+      await c.query(`UPDATE balance_collection_attempts SET status='succeeded' WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [o.ownerId, o.bookingId, intent.id]);
     });
     return { status: "succeeded" as const, reference: intent.id };
   }
@@ -48,13 +60,32 @@ async function settle(tx: Tx, o: Charge, opId: number, intent: Intent) {
     await tx((c) => c.query(`UPDATE payment_transactions SET provider_reference=$1,status='processing' WHERE id=$2 AND status='pending'`, [intent.id, opId]));
     return { status: "processing" as const, reference: intent.id };
   }
-  await tx((c) => c.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status IN ('pending','processing')`, [opId]));
+  const reason = String(intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? intent.status).slice(0, 120);
+  await tx(async (c) => {
+    await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId]);
+    const u = await c.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status IN ('pending','processing') RETURNING id`, [opId]);
+    const a = await c.query(`UPDATE balance_collection_attempts SET status='failed',error=$4 WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing' RETURNING amount_cents`, [o.ownerId, o.bookingId, intent.id, reason]);
+    if (u.rowCount && a.rowCount && intent.metadata?.kind === "balance_auto") {
+      await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,'request_due',$4,$5,$6)`, [o.ownerId, o.bookingId, Number(a.rows[0].amount_cents), intent.id, reason, Date.now()]);
+      await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `Η αυτόματη χρέωση υπολοίπου ${euro(Number(a.rows[0].amount_cents))} δεν ολοκληρώθηκε (${reason}) · ο σύνδεσμος πληρωμής στέλνεται στην επόμενη εκτέλεση`, titleEn: `The automatic balance charge ${euro(Number(a.rows[0].amount_cents))} did not complete (${reason}) · the payment link is sent on the next run`, link: `/pms/reservations/${o.bookingId}` });
+    }
+  });
   throw Error(intent.status === "requires_action" ? "AUTHENTICATION_REQUIRED" : "CHARGE_FAILED");
 }
 
+const closedByStripe = (e: unknown) => e instanceof Error && ["CHARGE_FAILED", "AUTHENTICATION_REQUIRED"].includes(e.message);
+
+/** The PaymentIntent Stripe made for an operation, if any (search by the operation id in its metadata; never creates). */
+async function findOperationIntent(intents: PaymentIntentsApi, operation: string): Promise<Intent | null> {
+  const r = await intents.search({ query: `metadata['pms_operation']:'${operation}'`, limit: 1 });
+  return (r.data[0] as Intent | undefined) ?? null;
+}
+
 /**
- * Charge the card saved at booking. A retry of an unfinished charge (same amount) reuses its operation and Stripe key;
- * a charge still processing at the bank blocks new ones until Stripe gives its final result.
+ * Charge the card saved at booking. A retry of an unfinished charge (same amount, still owed) reuses its operation and
+ * Stripe key; a charge still processing at the bank blocks new ones until Stripe gives its final result. An unfinished
+ * operation that is not replayed (other amount, or more than the balance now owed) is looked up at Stripe first: found,
+ * it is recorded; provably never made, it is closed as abandoned.
  */
 export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Charge, retried = false): Promise<{ status: "succeeded" | "processing"; reference: string }> {
   const now = o.now ?? Date.now();
@@ -69,33 +100,48 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
       await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `ΕΛΕΓΞΤΕ στο Stripe τη χρέωση ${euro(Number(open.amount_cents))} · ${b.reference}: άγνωστο αποτέλεσμα`, titleEn: `CHECK in Stripe the charge ${euro(Number(open.amount_cents))} · ${b.reference}: result unknown`, link: `/pms/reservations/${o.bookingId}` });
       return { kind: "unknown" as const };
     }
-    if (open && Number(open.amount_cents) !== o.amountCents) return { kind: "pending" as const, amount: Number(open.amount_cents) };
+    if (open && (Number(open.amount_cents) !== o.amountCents || o.amountCents > Number(b.balance_cents))) return { kind: "lookup" as const, op: open, card: b, sameAmount: Number(open.amount_cents) === o.amountCents };
     if (open) return { kind: "charge" as const, op: open, card: b };
-    const checkout = await c.query(`SELECT 1 FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending' AND checkout_expires_at>$3 LIMIT 1`, [o.ownerId, o.bookingId, now]);
-    if (checkout.rowCount) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
+    await releaseStaleCheckouts(c, o.ownerId, o.bookingId, now);
+    if (await paymentInProgress(c, o.ownerId, o.bookingId, now)) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
     if (o.amountCents > Number(b.balance_cents)) throw Error("AMOUNT_EXCEEDS_BALANCE");
     const op = (await c.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','pending',$4,'EUR',$5) RETURNING id,status,amount_cents,provider_reference,created_at`, [o.ownerId, o.bookingId, `pmsop_${randomUUID()}`, o.amountCents, now])).rows[0];
     return { kind: "charge" as const, op, card: b };
   });
   if (step.kind === "unknown") throw Error("PAYMENT_UNKNOWN");
-  if (step.kind === "pending") throw Error(`PAYMENT_PENDING:${step.amount}`);
-  const opId = Number(step.op.id);
+  const opId = Number(step.op.id), opAmount = Number(step.op.amount_cents);
   if (step.kind === "resolve") {
     const intent = await intents.retrieve(String(step.op.provider_reference));
     if (intent.status === "processing") throw Error("PAYMENT_PROCESSING");
-    const done = await settle(tx, { ...o, amountCents: Number(step.op.amount_cents) }, opId, intent).catch((e) => {
-      if (e instanceof Error && ["CHARGE_FAILED", "AUTHENTICATION_REQUIRED"].includes(e.message)) return null;
+    const done = await settle(tx, { ...o, amountCents: opAmount }, opId, intent).catch((e) => {
+      if (closedByStripe(e)) return null;
       throw e;
     });
     // the earlier charge went through: staff look at the new balance before charging again
     if (done || retried) throw Error("PREVIOUS_PAYMENT_SETTLED");
     return chargeSavedCard(tx, intents, o, true);
   }
+  if (step.kind === "lookup") {
+    const found = await findOperationIntent(intents, String(step.op.provider_reference));
+    if (found) {
+      const done = await settle(tx, { ...o, amountCents: opAmount }, opId, found).catch((e) => {
+        if (closedByStripe(e)) return null;
+        throw e;
+      });
+      if (done?.status === "processing") throw Error("PAYMENT_PROCESSING");
+      if (done || retried) throw Error("PREVIOUS_PAYMENT_SETTLED");
+      return chargeSavedCard(tx, intents, o, true);
+    }
+    // not (yet) visible at Stripe: a recent operation may still be on its way, so it is neither replayed nor dropped
+    if (now - Number(step.op.created_at) < LOOKUP_TRUSTED_AFTER_MS || retried) throw Error(step.sameAmount ? "PAYMENT_PROCESSING" : `PAYMENT_PENDING:${opAmount}`);
+    await tx((c) => c.query(`UPDATE payment_transactions SET status='abandoned' WHERE id=$1 AND status='pending'`, [opId]));
+    return chargeSavedCard(tx, intents, o, true);
+  }
   const b = step.card;
   let intent: Intent;
   try {
     intent = await intents.create(
-      { amount: Number(step.op.amount_cents), currency: "eur", customer: String(b.payment_customer_ref), payment_method: String(b.payment_method_ref), off_session: true, confirm: true, description: `${o.companyName} · ${b.reference}`, metadata: { ...o.metadata, pms_operation: String(step.op.provider_reference) } },
+      { amount: opAmount, currency: "eur", customer: String(b.payment_customer_ref), payment_method: String(b.payment_method_ref), off_session: true, confirm: true, description: `${o.companyName} · ${b.reference}`, metadata: { ...o.metadata, pms_operation: String(step.op.provider_reference) } },
       { idempotencyKey: `corali-${step.op.provider_reference}` },
     );
   } catch (e) {

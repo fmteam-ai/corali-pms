@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
+import { paymentInProgress } from "../scripts/payment-progress-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -11,7 +12,7 @@ export async function revokeOpenBalanceLinks(client: Q, ownerId: string, booking
   return r.rows.map((x) => x.checkout_session_id).filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
-export type BalanceProblem = "cancelled" | "already_paid" | "stale_session" | "amount";
+export type BalanceProblem = "cancelled" | "already_paid" | "stale_session" | "amount" | "unknown_link";
 
 /**
  * A verified Stripe balance payment is always recorded; these are the reasons reception must check it (possible refund).
@@ -26,45 +27,84 @@ export function balanceCheckoutProblems(x: { amount: number; balance: number; li
   return problems;
 }
 
+type LinkRow = Record<string, unknown> & { id: unknown; booking_id: unknown; status: string; expires_at: unknown; checkout_session_id: string | null; checkout_url: string | null; amount_cents: unknown; balance_cents: unknown; booking_status: string };
+
+/** Booking first, then link (the same order as the webhook, so the two never deadlock). */
+async function lockLink(client: Q, ownerId: string, tokenHash: string): Promise<LinkRow | null> {
+  const found = (await client.query(`SELECT booking_id FROM balance_payment_links WHERE owner_id=$1 AND token_hash=$2`, [ownerId, tokenHash])).rows[0];
+  if (!found) return null;
+  const booking = (await client.query(`SELECT reference,balance_cents,guest_email,guest_language,status AS booking_status FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, found.booking_id])).rows[0];
+  const link = (await client.query(`SELECT * FROM balance_payment_links WHERE owner_id=$1 AND token_hash=$2 FOR UPDATE`, [ownerId, tokenHash])).rows[0];
+  return booking && link && String(link.booking_id) === String(found.booking_id) ? ({ ...link, ...booking } as LinkRow) : null;
+}
+
+/** The link can be paid now (valid, booking open, something owed, no card payment on its way); returns the amount. */
+async function payable(client: Q, ownerId: string, row: LinkRow | null, now: number) {
+  if (!row || Number(row.expires_at) <= now || !["active", "checkout_pending"].includes(row.status) || ["cancelled", "no_show"].includes(row.booking_status)) throw Error("INVALID_LINK");
+  const amount = Number(row.balance_cents);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw Error("NOTHING_DUE");
+  // a staff or automatic card charge still processing, or with an unknown result: paying now could pay twice
+  if (await paymentInProgress(client, ownerId, Number(row.booking_id), now, { checkout: false })) throw Error("PAYMENT_IN_PROGRESS");
+  return amount;
+}
+
 /**
  * Guest presses «Pay» on a balance link: reuse the Stripe page still open for the same amount, never replace one that
- * is complete (paid or still processing), and make a new page only once the previous one is expired.
+ * is complete (paid or still processing), and make a new page only once the previous one is expired. Decided under the
+ * booking lock, Stripe called outside it, then finished under the lock after checking nothing changed meanwhile.
  */
 export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi, o: { ownerId: string; origin: string; token: string; tokenHash: string; now?: number }): Promise<string> {
-  return tx(async (client) => {
-    const result = await client.query(
-      `SELECT l.*,b.reference,b.balance_cents,b.guest_email,b.guest_language,b.status AS booking_status FROM balance_payment_links l JOIN bookings b ON b.id=l.booking_id AND b.owner_id=l.owner_id WHERE l.owner_id=$1 AND l.token_hash=$2 FOR UPDATE OF l,b`,
-      [o.ownerId, o.tokenHash],
-    );
-    const row = result.rows[0], now = o.now ?? Date.now();
-    if (!row || row.expires_at <= now || !["active", "checkout_pending"].includes(row.status) || ["cancelled", "no_show"].includes(row.booking_status)) throw Error("INVALID_LINK");
-    const amount = Number(row.balance_cents);
-    if (!Number.isSafeInteger(amount) || amount <= 0) throw Error("NOTHING_DUE");
-    if (row.status === "checkout_pending" && row.checkout_session_id) {
-      const current = await sessions.retrieve(String(row.checkout_session_id)).catch(() => null);
-      if (!current) throw Error("CHECKOUT_FAILED");
-      if (current.status === "complete") throw Error("PAYMENT_IN_PROGRESS");
-      if (current.status === "open") {
-        if (Number(current.amount_total) === amount && current.url) return current.url;
-        // The balance changed while the old page was open: close it first, so only the new amount can be paid.
-        const closed = await sessions.expire(current.id).then(() => true, () => false);
-        if (!closed) throw Error("PAYMENT_IN_PROGRESS");
-      }
-    }
-    const session = await sessions.create(
-      {
-        mode: "payment",
-        customer_email: row.guest_email ?? undefined,
-        line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: amount, product_data: { name: `Hotel Corali · ${row.reference} · balance` } } }],
-        expires_at: Math.floor((now + 31 * 60_000) / 1000),
-        success_url: `${o.origin}/pay-balance?status=success&lang=${row.guest_language}`,
-        cancel_url: `${o.origin}/pay-balance?token=${encodeURIComponent(o.token)}&status=cancelled&lang=${row.guest_language}`,
-        metadata: { kind: "balance", owner_id: o.ownerId, booking_id: String(row.booking_id), balance_link_id: String(row.id), amount_cents: String(amount) },
-      },
-      { idempotencyKey: `corali-balance-${row.id}-${amount}-${row.checkout_session_id ?? "first"}-${Math.floor(now / 1860000)}` },
-    );
-    if (!session.url) throw Error("CHECKOUT_FAILED");
-    await client.query(`UPDATE balance_payment_links SET status='checkout_pending',checkout_session_id=$1,checkout_url=$2,checkout_expires_at=$3,amount_cents=$4 WHERE id=$5`, [session.id, session.url, now + 31 * 60_000, amount, row.id]);
-    return session.url;
+  const now = o.now ?? Date.now();
+  const plan = await tx(async (client) => {
+    const row = await lockLink(client, o.ownerId, o.tokenHash);
+    const amount = await payable(client, o.ownerId, row, now);
+    const r = row as LinkRow;
+    return { amount, linkId: Number(r.id), bookingId: Number(r.booking_id), status: r.status, sessionId: r.checkout_session_id ?? null, reference: String(r.reference), email: (r.guest_email as string | null) ?? undefined, language: String(r.guest_language) };
   });
+  if (plan.status === "checkout_pending" && plan.sessionId) {
+    const current = await sessions.retrieve(plan.sessionId).catch(() => null);
+    if (!current) throw Error("CHECKOUT_FAILED");
+    if (current.status === "complete") throw Error("PAYMENT_IN_PROGRESS");
+    if (current.status === "open") {
+      if (Number(current.amount_total) === plan.amount && current.url) return current.url;
+      // The balance changed while the old page was open: close it first, so only the new amount can be paid.
+      const closed = await sessions.expire(current.id).then(() => true, () => false);
+      if (!closed) throw Error("PAYMENT_IN_PROGRESS");
+    }
+  }
+  // The page's expiry is part of the Stripe key: a retry within the same minute gets the same page, a later one a new page.
+  const expiresAt = Math.floor(now / 60_000) * 60_000 + 31 * 60_000;
+  const session = await sessions.create(
+    {
+      mode: "payment",
+      customer_email: plan.email,
+      line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: plan.amount, product_data: { name: `Hotel Corali · ${plan.reference} · balance` } } }],
+      expires_at: expiresAt / 1000,
+      success_url: `${o.origin}/pay-balance?status=success&lang=${plan.language}`,
+      cancel_url: `${o.origin}/pay-balance?token=${encodeURIComponent(o.token)}&status=cancelled&lang=${plan.language}`,
+      metadata: { kind: "balance", owner_id: o.ownerId, booking_id: String(plan.bookingId), balance_link_id: String(plan.linkId), amount_cents: String(plan.amount) },
+    },
+    { idempotencyKey: `corali-balance-${plan.linkId}-${plan.amount}-${plan.sessionId ?? "first"}-${expiresAt}` },
+  );
+  if (!session.url) throw Error("CHECKOUT_FAILED");
+  const done = await tx(async (client) => {
+    const row = await lockLink(client, o.ownerId, o.tokenHash);
+    try {
+      if (await payable(client, o.ownerId, row, now) !== plan.amount) throw Error("PAYMENT_IN_PROGRESS");
+    } catch (e) {
+      return { error: e as Error };
+    }
+    const r = row as LinkRow;
+    if (r.status === "checkout_pending" && r.checkout_session_id === session.id) return { url: String(r.checkout_url ?? session.url) };
+    if (r.status !== plan.status || (r.checkout_session_id ?? null) !== plan.sessionId) {
+      // another «Pay» finished first: send the guest to that page (ours is closed below)
+      if (r.status === "checkout_pending" && r.checkout_url && Number(r.amount_cents) === plan.amount) return { url: String(r.checkout_url), close: true };
+      return { error: Error("PAYMENT_IN_PROGRESS") };
+    }
+    await client.query(`UPDATE balance_payment_links SET status='checkout_pending',checkout_session_id=$1,checkout_url=$2,checkout_expires_at=$3,amount_cents=$4 WHERE id=$5`, [session.id, session.url, expiresAt, plan.amount, plan.linkId]);
+    return { url: session.url as string };
+  });
+  if ("error" in done || done.close) await sessions.expire(session.id).catch(() => undefined);
+  if ("error" in done) throw done.error;
+  return done.url;
 }

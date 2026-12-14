@@ -1,6 +1,7 @@
 // Database steps of automatic balance collection (run-balance-collection.mjs); each runs inside the caller's transaction.
 import { deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
+import { overpaymentNotice, paymentInProgress } from "./payment-progress-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
 export const reasonEl = (code) => (reasonsEl[code] ? `${reasonsEl[code]} (${code})` : code);
@@ -45,24 +46,19 @@ export async function openPaymentRequest(client, owner, booking, amount, reason,
 
 /**
  * Whether a booking past its payment deadline is cancelled now (call with the transaction open):
- * "cancel"; "cleared" when the link of that request was paid or nothing is owed (deadline removed, booking kept);
- * "skip" when not due, or a payment is on its way (Stripe page open or completed, card payment processing).
+ * "cancel"; "cleared" when nothing is owed any more (deadline removed, booking kept); "skip" when not due, or a payment
+ * is on its way (payment-progress-core: Stripe page open or completed and awaiting the bank, card payment processing,
+ * PMS card charge with an unknown result). A link paid for less than the balance keeps the deadline (lib/balance-webhook).
  */
 export async function cancelVerdict(client, owner, bookingId, now = Date.now()) {
   const locked = (await client.query(`SELECT status,balance_cents,balance_deadline_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId])).rows[0];
   if (!locked || locked.balance_deadline_at === null) return "skip";
-  const paid = await client.query(`SELECT 1 FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='paid' AND expires_at=$3 LIMIT 1`, [owner, bookingId, locked.balance_deadline_at]);
-  if (paid.rowCount || !(Number(locked.balance_cents) > 0)) {
+  if (!(Number(locked.balance_cents) > 0)) {
     await client.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id=$2`, [owner, bookingId]);
     return "cleared";
   }
   if (!deadlineExpired(locked, now)) return "skip";
-  const coming = await client.query(
-    `SELECT 1 FROM balance_payment_links WHERE owner_id=$1 AND booking_id=$2 AND status='checkout_pending'
-     UNION ALL SELECT 1 FROM payment_transactions WHERE owner_id=$1 AND booking_id=$2 AND provider='stripe' AND (status='processing' OR (status='pending' AND created_at>$3::bigint-86400000)) LIMIT 1`,
-    [owner, bookingId, now],
-  );
-  return coming.rowCount ? "skip" : "cancel";
+  return (await paymentInProgress(client, owner, bookingId, now)) ? "skip" : "cancel";
 }
 
 /** Deadlines of bookings that owe nothing any more (paid by any path) are removed; returns how many. */
@@ -75,7 +71,7 @@ export async function clearSettledDeadlines(client, owner) {
  * folio line, balance; a balance at zero ends any payment deadline. Idempotent on the PaymentIntent id.
  */
 export async function recordCardPayment(client, owner, bookingId, intentId, amount, { description, actor, now = Date.now() }) {
-  await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId]);
+  const before = (await client.query(`SELECT reference,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId])).rows[0];
   const t = await client.query(
     `INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','succeeded',$4,'EUR',$5)
      ON CONFLICT(provider,provider_reference) DO UPDATE SET status='succeeded',amount_cents=EXCLUDED.amount_cents WHERE payment_transactions.status<>'succeeded' RETURNING id`,
@@ -83,7 +79,12 @@ export async function recordCardPayment(client, owner, bookingId, intentId, amou
   );
   if (!t.rowCount) return false;
   const f = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [owner, bookingId, description, -amount, actor, now, intentId]);
-  if (f.rowCount) await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, bookingId]);
+  if (f.rowCount) {
+    await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, bookingId]);
+    // more than was owed just before (also paid by link or in cash meanwhile): reception checks for a refund
+    const over = before ? overpaymentNotice({ amount, balanceBefore: Number(before.balance_cents), reference: String(before.reference) }) : null;
+    if (over) await notify(client, owner, bookingId, over.titleEl, over.titleEn, now);
+  }
   return true;
 }
 
@@ -119,4 +120,17 @@ export async function recordProcessingFailed(client, owner, row, reason, now = D
   await client.query(`UPDATE balance_collection_attempts SET status='failed',error=$4 WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [owner, row.booking_id, row.provider_reference, String(reason).slice(0, 120)]);
   await notify(client, owner, row.booking_id, `Η χρέωση ${euro(row.amount_cents)} · ${row.reference} δεν ολοκληρώθηκε (${reasonEl(reason)})`, `The charge ${euro(row.amount_cents)} · ${row.reference} did not complete (${reason})`, now);
   return true;
+}
+
+/**
+ * Automatic charges that failed when the PMS looked them up (lib/pms-card-charge, attempt `request_due`): the run sends
+ * the payment link with the deadline, as for a failure it saw itself.
+ */
+export async function dueRequests(client, owner) {
+  return (await client.query(`SELECT a.id AS attempt_id,a.error,b.id,b.reference,b.status,b.check_in,b.check_out,b.guest_name,b.guest_email,b.guest_phone,b.whatsapp_opt_in,b.channel,b.guest_language,b.balance_cents FROM balance_collection_attempts a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id WHERE a.owner_id=$1 AND a.status='request_due' ORDER BY a.id`, [owner])).rows;
+}
+
+/** A `request_due` attempt was handled (payment link sent, or nothing owed / deadline already set). */
+export async function closeDueRequest(client, owner, attemptId) {
+  await client.query(`UPDATE balance_collection_attempts SET status='request_sent' WHERE owner_id=$1 AND id=$2 AND status='request_due'`, [owner, attemptId]);
 }
