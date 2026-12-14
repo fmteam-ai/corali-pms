@@ -13,8 +13,18 @@ final class Prefs {
     static final String DEFAULT_SERVER = "https://booking.hotelcorali.gr";
 
     private final SharedPreferences p;
+    private final Context app;
 
-    Prefs(Context c) { p = c.getSharedPreferences("corali_tv", Context.MODE_PRIVATE); }
+    Prefs(Context c) {
+        p = c.getSharedPreferences("corali_tv", Context.MODE_PRIVATE);
+        Context a = c.getApplicationContext();
+        app = a != null ? a : c;
+    }
+
+    /** This boot's identity (Settings.Global.BOOT_COUNT, API 24+; -1 unknown) — as WakeService's unlock window uses. */
+    int bootCount() {
+        try { return Settings.Global.getInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, -1); } catch (RuntimeException e) { return -1; }
+    }
 
     String screenUrl() { return p.getString("screen_url", ""); }
     String room() { return p.getString("room", ""); }
@@ -39,32 +49,78 @@ final class Prefs {
     /** 1.30 (security review): https, no explicit port, host on the hotel's fixed list (case-insensitive). */
     static boolean allowedUrl(String url) { return TvGuard.allowedUrl(url); }
 
-    /** 1.30: the end of the set-up window the PMS opened (SETUP_WINDOW); 0 = none. */
-    long setupUntil() { return p.getLong("setup_until", 0); }
-    void setSetupUntil(long t) { p.edit().putLong("setup_until", t).commit(); }
+    /**
+     * 1.30: the set-up window the PMS opened (SETUP_WINDOW). 2nd independent review (14/12, finding 1): kept as its end
+     * on the MONOTONIC clock + the boot it was opened in (as unlock_elapsed_end / unlock_boot) — never on the wall clock,
+     * so setting the date back cannot reopen it; a reboot ends it; once passed it is cleared (setupWindowOpen).
+     */
+    long setupElapsedEnd() { return p.getLong("setup_elapsed_end", 0); }
+    int setupBoot() { return p.getInt("setup_boot", -1); }
+    void openSetupWindow(long elapsedEnd, int boot) {
+        p.edit().putLong("setup_elapsed_end", elapsedEnd).putInt("setup_boot", boot).remove("setup_until").commit();
+    }
+    /** Ends any set-up window (a new connection, a revocation, or it has passed). "setup_until": an earlier 1.30 build's wall-clock value. */
+    void endSetupWindow() { p.edit().remove("setup_elapsed_end").remove("setup_boot").remove("setup_until").commit(); }
+    /** Is the PMS's set-up window open now (TvGuard.windowOpen: monotonic clock, this boot)? A window that has passed is cleared. */
+    boolean setupWindowOpen() {
+        long end = setupElapsedEnd(), now = android.os.SystemClock.elapsedRealtime();
+        int boot = setupBoot(), cur = bootCount();
+        if (TvGuard.windowStale(end, now, boot, cur) || p.contains("setup_until")) endSetupWindow();
+        return TvGuard.windowOpen(end, now, boot, cur);
+    }
+    /** Milliseconds left in the open set-up window (0: none). */
+    long setupWindowLeftMs() {
+        return setupWindowOpen() ? Math.max(0, setupElapsedEnd() - android.os.SystemClock.elapsedRealtime()) : 0;
+    }
     /**
      * 1.30 (security review 14/12, findings 1, 2, 5): the set-up screen's mode now (TvGuard.setupMode) — no room, the
-     * PMS window, or an outage the running service observed in this boot (Outage.SERVICE, monotonic clock).
+     * PMS window (monotonic, this boot), or an outage the running service observed in this boot (Outage.SERVICE).
      */
-    TvGuard.Mode setupMode(long now) {
-        return TvGuard.setupMode(configured(), everBound(), setupUntil(), now, Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
+    TvGuard.Mode setupMode() {
+        return TvGuard.setupMode(configured(), everBound(), setupWindowOpen(), Outage.SERVICE.recovery(android.os.SystemClock.elapsedRealtime()));
     }
     /**
      * Follow-up decision 2 (14/12): this TV has been bound to a room at least once («ever_bound»: set on every bind,
-     * NEVER cleared — not by clearTv2 / revoke). A TV updated from 1.29 with a link gets it here on first use (migration;
-     * WakeService.onCreate asks at every start), so a later revocation lands in REVOKED (a new code only), not in the
-     * fresh-install mode.
+     * NEVER cleared — not by clearTv2 / revoke). Migration (WakeService.onCreate asks at every start): a TV updated from
+     * 1.29 counts every trace of a past binding (TvGuard.BindEvidence — 2nd review finding 5: a TV revoked under 1.29
+     * has no screen_url any more), so a later revocation lands in REVOKED (a new code only), not in the fresh-install mode.
      */
     boolean everBound() {
         boolean stored = p.getBoolean("ever_bound", false);
-        boolean bound = TvGuard.everBound(stored, screenUrl());
+        TvGuard.BindEvidence e = new TvGuard.BindEvidence();
+        e.flag = stored;
+        e.screenUrl = screenUrl();
+        e.prevScreenUrl = p.getString(LinkHistory.PREV_URL, "");
+        e.storedServer = p.getString(LinkHistory.SERVER, null);
+        e.room = p.getString(LinkHistory.ROOM, "");
+        e.screenId = screenId();
+        e.bindingVersion = bindingVersion();
+        e.baseline = !privacyBaseline().isEmpty() || baselineTagsSent() > 0;
+        e.tv2Session = !tv2Session().isEmpty() || tv2ReportedAt() > 0;
+        e.homeAt = homeAt();
+        boolean bound = TvGuard.everBound(e);
         if (bound && !stored) p.edit().putBoolean("ever_bound", true).commit();
         return bound;
     }
+    /**
+     * 2nd independent review (14/12, finding 4): the host of the last successful binding («bound_host»: set on every
+     * bind, never cleared by a revocation). Migrated on first use (WakeService.onCreate) from the link / server /
+     * previous link (TvGuard.migrateBoundHost). "" = no hotel host known (TvGuard.lockedHost then means production).
+     */
+    String boundHost() {
+        String stored = p.getString("bound_host", "");
+        String h = TvGuard.migrateBoundHost(stored, screenUrl(), p.getString(LinkHistory.SERVER, null), p.getString(LinkHistory.PREV_URL, ""));
+        if (!h.equals(stored) && !h.isEmpty()) p.edit().putString("bound_host", h).commit();
+        return h;
+    }
+    /** May a new PMS code be redeemed against this server now (TvGuard.connectAllowed for the current mode and bound_host)? */
+    boolean connectAllowed(String server) { return TvGuard.connectAllowed(setupMode(), boundHost(), server); }
+    /** The server the set-up field is locked to now ("https://<host>"), or null when any hotel server may be chosen. */
+    String lockedServer() { return TvGuard.lockedServer(setupMode(), boundHost()); }
     /** May the set-up screen open now? */
-    boolean setupAllowed(long now) { return setupMode(now) != TvGuard.Mode.CLOSED; }
+    boolean setupAllowed() { return setupMode() != TvGuard.Mode.CLOSED; }
     /** May the set-up screen do this now (TvGuard.allowed for the current mode)? */
-    boolean setupAction(TvGuard.Action a, long now) { return TvGuard.allowed(setupMode(now), a); }
+    boolean setupAction(TvGuard.Action a) { return TvGuard.allowed(setupMode(), a); }
     boolean openOnWake() { return p.getBoolean("open_on_wake", true); }
     long lastUrgent() { return p.getLong("last_urgent", 0); }
     /** The last PMS screen command run (each id once, also after a restart). */
@@ -201,11 +257,12 @@ final class Prefs {
         // 1.30 (security review 14/12, finding 1): the previous link is forgotten too (LinkHistory.revoke) — else a
         // revoked TV, now «not set up», could be rebound by «Restore» without the PMS — and any set-up window ends.
         everBound(); // the flag is kept (migrated first if this TV was bound by 1.29): a revoked TV is not a fresh install
+        boundHost(); // and the host of its last binding (2nd review finding 4): a revoked TV reconnects only there without a PMS window
         java.util.Map<String, String> m = links();
         LinkHistory.revoke(m);
         SharedPreferences.Editor e = p.edit().remove("tv2_device").remove("tv2_owner").remove("tv2_session").remove("tv2_session_until").remove("tv2_reported_hash")
                 .remove("tv2_pending").remove("tv2_pending_owner").remove("tv2_reg_pending").putLong("binding_version", -1).putString("identity_state", "")
-                .remove("setup_until");
+                .remove("setup_elapsed_end").remove("setup_boot").remove("setup_until");
         putLinks(e, m);
         e.commit();
     }
@@ -230,7 +287,8 @@ final class Prefs {
         java.util.Map<String, String> m = links();
         if (!LinkHistory.saveAllowed(m, url, room, server)) return false;
         storeLinks(m);
-        p.edit().putBoolean("ever_bound", true).commit(); // follow-up decision 2: bound once (redeem / tv2 bind) — never cleared
+        // follow-up decision 2: bound once (redeem / tv2 bind) — never cleared; 2nd review finding 4: and on which host
+        p.edit().putBoolean("ever_bound", true).putString("bound_host", TvGuard.host(url)).commit();
         return true;
     }
 
@@ -244,17 +302,18 @@ final class Prefs {
      * installation on the other server (binding, device session) is not carried over: the PMS of the restored link
      * answers it again on the next check.
      */
-    boolean restorePreviousScreen(long now) {
+    boolean restorePreviousScreen() {
         // 1.30 (security review 14/12, finding 1): only inside the PMS's set-up window — never in the offline recovery
         // and never merely because the TV has no room (a revoked TV must not rebind itself without the PMS)
-        if (!setupAction(TvGuard.Action.RESTORE, now)) return false;
+        if (!setupAction(TvGuard.Action.RESTORE)) return false;
         java.util.Map<String, String> m = links();
         // 1.30: never back to a link / server that is not on the hotel's list (TvGuard)
         if (!LinkHistory.restoreAllowed(m)) return false;
         storeLinks(m);
+        p.edit().putString("bound_host", TvGuard.host(m.get(LinkHistory.URL))).commit(); // 2nd review finding 4: the restored link's host
         setBinding(-1, 0, "");
         setSessionUntil(0);
-        setSetupUntil(0); // finding 5: the window ends with the new connection
+        endSetupWindow(); // finding 5: the window ends with the new connection
         return true;
     }
 

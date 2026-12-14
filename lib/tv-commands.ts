@@ -110,7 +110,13 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
   // 1.29: nor the automatic language of a check-in / check-out (sent once per stay event, never re-queued)
   // 2/12: nor a command scheduled for later (the wake of «Σβήσιμο → άναμμα») — a volume press must not leave the TV off
   // 13/12: nor the steps of an automatic self-check (each runs once, in order, and ends with the lock)
-  if (opts.supersede !== false) await q.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency'`, [ownerId, roomId, now]);
+  // 2nd independent review 14/12/2026 (finding 6): a SET-UP WINDOW stands apart — it is not cancelled by a later manual
+  // command (a volume press within its TTL), and it cancels nothing else (a waiting maintenance MENU_UNLOCK / APP_UPDATE);
+  // only a newer SETUP_WINDOW replaces it (one window waits per room).
+  if (opts.supersede !== false) {
+    if (command === "SETUP_WINDOW") await q.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND command='SETUP_WINDOW'`, [ownerId, roomId, now]);
+    else await q.query(`UPDATE tv_screen_commands SET status='CANCELLED',error='SUPERSEDED',finished_at=$3 WHERE owner_id=$1 AND room_id=$2 AND status='PENDING' AND source<>'relock' AND command<>'MENU_LOCK' AND COALESCE(not_before,0)<=$3 AND NOT (command='SET_LANGUAGE' AND source='auto') AND source<>'selfcheck' AND source<>'emergency' AND command<>'SETUP_WINDOW'`, [ownerId, roomId, now]);
+  }
   const cap = policy?.enforceMax ? policy.maxVolume : null;
   const r = await q.query(
     `INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_by,created_at,expires_at,value,cap,not_before) VALUES($1,$2,$3,$4,'PENDING',$5,$6,$7,$8,$9,$10) RETURNING *`,

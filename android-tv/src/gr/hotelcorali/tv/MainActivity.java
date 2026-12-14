@@ -146,7 +146,8 @@ public class MainActivity extends Activity {
                 if (!request.isForMainFrame()) return false;
                 Uri target = request.getUrl();
                 Uri home = Uri.parse(loadedUrl);
-                if (target.getHost() == null || !target.getHost().equals(home.getHost())) return true;
+                // 2nd review (NIT): host names compare case-insensitively (TvGuard.origin lower-cases them too)
+                if (target.getHost() == null || !target.getHost().equalsIgnoreCase(home.getHost())) return true;
                 // 1.30: the main frame stays on the hotel's own server (TvGuard list)
                 return !TvGuard.allowedUrl(target.toString());
             }
@@ -360,7 +361,7 @@ public class MainActivity extends Activity {
                 if (event.getEventTime() - event.getDownTime() >= SETTINGS_HOLD_MS) {
                     // 1.30 (security review): a guest must not reach the set-up screen of a TV with a room. It opens only
                     // inside a set-up window the PMS opened for this TV, or after 30 min without its server (recovery).
-                    if (new Prefs(this).setupAllowed(System.currentTimeMillis())) startActivity(new Intent(this, SetupActivity.class));
+                    if (new Prefs(this).setupAllowed()) startActivity(new Intent(this, SetupActivity.class));
                     else android.widget.Toast.makeText(this, Prefs.t("Η ρύθμιση ανοίγει από το PMS", "Setup opens from the PMS"), android.widget.Toast.LENGTH_SHORT).show();
                 } else {
                     web.evaluateJavascript("(function(){try{return !!(window.coraliBack&&window.coraliBack());}catch(e){return false;}})()", new ValueCallback<String>() {

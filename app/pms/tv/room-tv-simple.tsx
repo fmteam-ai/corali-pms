@@ -358,7 +358,7 @@ function EmergencyPanel({ roomCode, busy, onGo, onCancel }: { roomCode: string; 
     <div className="tvsPanel tvsEmergency">
       <p><b>🔓 Έκτακτο ξεκλείδωμα · {roomCode}</b><br />Μόνο σε ανάγκη. Η τηλεόραση ξεκλειδώνει και κλειδώνει ξανά μόνη της σε 15 λεπτά. Καταγράφεται και ειδοποιείται ο ιδιοκτήτης.</p>
       <textarea rows={2} maxLength={300} placeholder="Αιτία (υποχρεωτική)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      {occupied && <p className="tvsBad">⚠ Υπάρχει επισκέπτης στο δωμάτιο. Αν συνεχίσετε, η τηλεόραση του επισκέπτη θα ξεκλειδωθεί για 15 λεπτά. Γράψτε ξανά τον κωδικό για να επιβεβαιώσετε.</p>}
+      {occupied && <p className="tvsBad">⚠ Υπάρχει επισκέπτης στο δωμάτιο. Αν συνεχίσετε, η τηλεόραση του επισκέπτη θα ξεκλειδωθεί για 15 λεπτά. Γράψτε ξανά τους κωδικούς για να επιβεβαιώσετε (ο ίδιος κωδικός 2FA ισχύει: δεν έχει χρησιμοποιηθεί ακόμα).</p>}
       <StepUp busy={busy || reason.trim().length < 5} label={occupied ? "Ναι, ξεκλείδωμα με επισκέπτη" : "🔓 Έκτακτο ξεκλείδωμα"} onCancel={onCancel} onGo={async (stepUp) => {
         setErr("");
         const e = await onGo({ reason: reason.trim(), confirmOccupied: occupied, stepUp });

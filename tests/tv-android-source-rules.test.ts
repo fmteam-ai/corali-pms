@@ -43,9 +43,9 @@ test("finding 1: a revoked / replaced TV forgets its previous link; Restore only
   const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
   assert.match(clear, /LinkHistory\.revoke\(m\)/, "clearTv2 drops prev_* (LinkHistory.revoke)");
   assert.match(clear, /putLinks\(e, m\)/, "and writes the link keys exactly (removed keys are removed)");
-  assert.match(clear, /\.remove\("setup_until"\)/, "and ends any set-up window");
+  assert.match(clear, /\.remove\("setup_elapsed_end"\)\.remove\("setup_boot"\)/, "and ends any set-up window");
   const restore = prefs.slice(prefs.indexOf("boolean restorePreviousScreen("), prefs.indexOf("private java.util.Map<String, String> links()"));
-  assert.match(restore, /^boolean restorePreviousScreen\(long now\) \{(?:\s*\/\/[^\n]*)*\s*if \(!setupAction\(TvGuard\.Action\.RESTORE, now\)\) return false;/, "the mode is checked first");
+  assert.match(restore, /^boolean restorePreviousScreen\(\) \{(?:\s*\/\/[^\n]*)*\s*if \(!setupAction\(TvGuard\.Action\.RESTORE\)\) return false;/, "the mode is checked first");
   assert.doesNotMatch(prefs, /last_ok_at|lastOkAt/, "no wall-clock «last contact» any more (finding 2)");
 });
 
@@ -64,10 +64,10 @@ test("findings 2 + 5: SetupActivity gates every button / field on the mode and r
   // finding 5: re-check on resume, at the window's end, and close when the gate closes; a connect ends the window
   assert.match(s, /protected void onResume\(\) \{\s*super\.onResume\(\);\s*applyGate\(\);/);
   assert.match(s, /main\.postDelayed\(recheck, /);
-  assert.match(s, /until - now \+ 100/, "next re-check at the end of the PMS window");
+  assert.match(s, /next = Math\.min\(next, left \+ 100\)/, "next re-check at the end of the PMS window");
   assert.match(s, /if \(m == TvGuard\.Mode\.CLOSED\) \{ closeGate\(\); return; \}/);
-  assert.match(s, /prefs\.setSetupUntil\(0\); \/\/ 1\.30 \(finding 5\)/, "the window ends after a successful connect");
-  assert.match(src(`${APP}/Tv2Client.java`), /if \(!before\.equals\(prefs\.screenUrl\(\)\)\) prefs\.setSetupUntil\(0\);/, "and after a tv2 bind to another link");
+  assert.match(s, /prefs\.endSetupWindow\(\); \/\/ 1\.30 \(finding 5\)/, "the window ends after a successful connect");
+  assert.match(src(`${APP}/Tv2Client.java`), /if \(!before\.equals\(prefs\.screenUrl\(\)\)\) prefs\.endSetupWindow\(\);/, "and after a tv2 bind to another link");
 });
 
 test("finding 2: the offline recovery is fed by the running service only (monotonic clock, network state, reset on wake / boot)", () => {
@@ -88,14 +88,14 @@ test("User-Agent: CoraliTV2/<installed versionName> (nothing on the server parse
 test("follow-up decision 2: «ever bound» — set on every bind, migrated from a 1.29 link, never cleared; a revoked TV is REVOKED (a new code only)", () => {
   const prefs = src(`${APP}/Prefs.java`);
   const save = prefs.slice(prefs.indexOf("boolean saveScreen("), prefs.indexOf("boolean hasPreviousScreen()"));
-  assert.match(save, /storeLinks\(m\);\s*p\.edit\(\)\.putBoolean\("ever_bound", true\)\.commit\(\);/, "every bind (redeem, tv2 bind, restore) sets it");
-  assert.match(prefs, /boolean stored = p\.getBoolean\("ever_bound", false\);\s*boolean bound = TvGuard\.everBound\(stored, screenUrl\(\)\);\s*if \(bound && !stored\) p\.edit\(\)\.putBoolean\("ever_bound", true\)\.commit\(\);/, "migration: a link present → stored");
+  assert.match(save, /storeLinks\(m\);(?:\s*\/\/[^\n]*)*\s*p\.edit\(\)\.putBoolean\("ever_bound", true\)\.putString\("bound_host", TvGuard\.host\(url\)\)\.commit\(\);/, "every bind (redeem, tv2 bind) sets it — and the bound host");
+  assert.match(prefs, /boolean stored = p\.getBoolean\("ever_bound", false\);[\s\S]{0,900}boolean bound = TvGuard\.everBound\(e\);\s*if \(bound && !stored\) p\.edit\(\)\.putBoolean\("ever_bound", true\)\.commit\(\);/, "migration: any trace of a binding → stored");
   const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
-  assert.match(clear, /everBound\(\);[^\n]*\n\s*java\.util\.Map<String, String> m = links\(\);\s*LinkHistory\.revoke\(m\);/, "migrated BEFORE the link is dropped");
+  assert.match(clear, /everBound\(\);[^\n]*\n\s*boundHost\(\);[^\n]*\n\s*java\.util\.Map<String, String> m = links\(\);\s*LinkHistory\.revoke\(m\);/, "migrated BEFORE the link is dropped");
   assert.doesNotMatch(clear, /ever_bound/, "clearTv2 never clears it");
   assert.equal((prefs.match(/remove\("ever_bound"\)|putBoolean\("ever_bound", false\)/g) ?? []).length, 0, "nothing clears it");
-  assert.match(prefs, /TvGuard\.setupMode\(configured\(\), everBound\(\), setupUntil\(\), now, /);
-  assert.match(src(`${APP}/WakeService.java`), /new Prefs\(this\)\.everBound\(\);/, "migrated at every service start (1.29 → 1.30)");
+  assert.match(prefs, /TvGuard\.setupMode\(configured\(\), everBound\(\), setupWindowOpen\(\), /);
+  assert.match(src(`${APP}/WakeService.java`), /started\.everBound\(\);[^\n]*\n\s*started\.boundHost\(\);/, "migrated at every service start (1.29 → 1.30), with the bound host");
   const guard = src(`${APP}/TvGuard.java`);
   assert.match(guard, /enum Mode \{ CLOSED, UNCONFIGURED, REVOKED, PMS_WINDOW, OFFLINE_RECOVERY \}/);
   assert.match(guard, /case OFFLINE_RECOVERY:\s*case REVOKED: return a == Action\.CONNECT_CODE \|\| a == Action\.INFO;/);
@@ -106,4 +106,48 @@ test("follow-up decision 1: an observed run of rejected checks (4xx) opens the r
   const o = src(`${APP}/Outage.java`);
   assert.match(o, /private final Run unreachable = new Run\(\), refused = new Run\(\);/);
   assert.match(o, /return unreachable\.ready\(elapsedNow\) \|\| refused\.ready\(elapsedNow\);/);
+});
+
+// ───────────── 2nd independent review of 1.30 (14/12/2026) ─────────────
+
+test("2nd review finding 1: the PMS window is kept on the monotonic clock + boot identity (never the wall clock), cleared once passed", () => {
+  const prefs = src(`${APP}/Prefs.java`);
+  assert.doesNotMatch(prefs, /getLong\("setup_until"/, "no wall-clock window is read any more");
+  assert.match(prefs, /void openSetupWindow\(long elapsedEnd, int boot\) \{\s*p\.edit\(\)\.putLong\("setup_elapsed_end", elapsedEnd\)\.putInt\("setup_boot", boot\)/);
+  assert.match(prefs, /if \(TvGuard\.windowStale\(end, now, boot, cur\)[^\n]*\) endSetupWindow\(\);\s*return TvGuard\.windowOpen\(end, now, boot, cur\);/, "a passed / other-boot window is cleared");
+  assert.match(prefs, /long end = setupElapsedEnd\(\), now = android\.os\.SystemClock\.elapsedRealtime\(\);/);
+  assert.match(prefs, /Settings\.Global\.BOOT_COUNT/);
+  const wake = src(`${APP}/WakeService.java`);
+  assert.match(wake, /long end = TvGuard\.setupWindowEnd\(c\.optLong\("value", 0\), mono\(\)\);[\s\S]{0,200}prefs\.openSetupWindow\(end, bootCount\(\)\);/);
+  for (const f of javaFiles("android-tv/src")) assert.doesNotMatch(src(f), /setSetupUntil|setupUntil\(\)/, `${f}: no wall-clock window API left`);
+  const guard = src(`${APP}/TvGuard.java`);
+  assert.match(guard, /static boolean windowOpen\(long elapsedEnd, long elapsedNow, int windowBoot, int currentBoot\)/);
+});
+
+test("2nd review finding 3: the set-up POST is signed only for the TV's own server", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  assert.match(s, /final Prefs sign = origin\.equals\(prefs\.tv2Server\(\)\) \? prefs : null;/);
+  assert.match(s, /post\(origin \+ "\/api\/public\/tv\/setup", sign, /);
+  assert.match(s, /private static JSONObject post\(String address, Prefs signer, String body\)/);
+  assert.doesNotMatch(s, /private static Prefs signer|signer = prefs/, "no static signer left over from another request");
+});
+
+test("2nd review finding 4: a TV bound before switches host only with a PMS window — checked before the request AND before saveScreen", () => {
+  const s = src(`${APP}/SetupActivity.java`);
+  const redeem = s.slice(s.indexOf("private void redeem()"), s.indexOf("private static String hostLocked()"));
+  const before = redeem.indexOf("if (!prefs.connectAllowed(origin))"), request = redeem.indexOf("new Thread("), save = redeem.indexOf("prefs.saveScreen(");
+  assert.ok(before > 0 && before < request, "checked before the request");
+  const again = redeem.lastIndexOf("if (!prefs.connectAllowed(origin))");
+  const mode = redeem.indexOf("if (!allowed(TvGuard.Action.CONNECT_CODE)) return;", request);
+  assert.ok(again > request && again < save && mode > request && mode < save, "the mode and the host are checked again before the answer is saved (independent review NIT)");
+  assert.match(s, /String locked = TvGuard\.lockedServer\(m, prefs\.boundHost\(\)\);[\s\S]{0,200}server\.setEnabled\(false\);/, "the server field is locked to the bound host");
+  const prefs = src(`${APP}/Prefs.java`);
+  assert.match(prefs, /boolean connectAllowed\(String server\) \{ return TvGuard\.connectAllowed\(setupMode\(\), boundHost\(\), server\); \}/);
+  assert.equal((prefs.match(/remove\("bound_host"\)/g) ?? []).length, 0, "nothing clears bound_host (a revocation keeps it)");
+  const clear = prefs.slice(prefs.indexOf("void clearTv2()"), prefs.indexOf("long tv2ReportedAt()"));
+  assert.match(clear, /boundHost\(\);[^\n]*\n\s*java\.util\.Map<String, String> m = links\(\);\s*LinkHistory\.revoke\(m\);/, "migrated BEFORE the link is dropped");
+});
+
+test("2nd review NIT: the WebView compares host names case-insensitively", () => {
+  assert.match(src(`${APP}/MainActivity.java`), /!target\.getHost\(\)\.equalsIgnoreCase\(home\.getHost\(\)\)/);
 });

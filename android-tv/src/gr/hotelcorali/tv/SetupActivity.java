@@ -65,7 +65,7 @@ public class SetupActivity extends Activity {
         // 1.30 (security review): on a TV with a room the set-up screen opens only inside a set-up window the PMS opened
         // for this TV, or during an outage of its server observed by the running service (recovery: a new code only) —
         // checked here too, not only on the long Back press (e.g. a restored task).
-        if (!prefs.setupAllowed(System.currentTimeMillis())) {
+        if (!prefs.setupAllowed()) {
             closeGate();
             return;
         }
@@ -103,7 +103,7 @@ public class SetupActivity extends Activity {
                                 @Override
                                 public void onClick(android.content.DialogInterface d, int w) {
                                     // only inside the PMS window (Prefs.restorePreviousScreen checks the mode again)
-                                    if (!prefs.restorePreviousScreen(System.currentTimeMillis())) { applyGate(); return; }
+                                    if (!prefs.restorePreviousScreen()) { applyGate(); return; }
                                     BootLog.add(SetupActivity.this, "link restored: room " + prefs.room() + " · " + prefs.server() + " · " + LinkHistory.fingerprint(prefs.screenUrl()));
                                     WakeService.start(SetupActivity.this);
                                     startActivity(new Intent(SetupActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
@@ -200,7 +200,7 @@ public class SetupActivity extends Activity {
                             @Override
                             public void run() {
                                 busy.remove(adb);
-                                adb.setEnabled(prefs.setupAction(TvGuard.Action.ADB_CHECK, System.currentTimeMillis()));
+                                adb.setEnabled(prefs.setupAction(TvGuard.Action.ADB_CHECK));
                                 StringBuilder sb = new StringBuilder();
                                 sb.append(r.status == SelfAdbProbe.Status.PASS ? "✓ PASS" : "✗ " + r.status.name()).append(" — ").append(r.detail);
                                 if (r.status == SelfAdbProbe.Status.PASS) {
@@ -249,7 +249,7 @@ public class SetupActivity extends Activity {
                                         final String r = PrivacyAgent.saveBaseline(SetupActivity.this);
                                         runOnUiThread(new Runnable() { @Override public void run() {
                                             busy.remove(baseline);
-                                            baseline.setEnabled(prefs.setupAction(TvGuard.Action.SAVE_BASELINE, System.currentTimeMillis()));
+                                            baseline.setEnabled(prefs.setupAction(TvGuard.Action.SAVE_BASELINE));
                                             baseResult.setText(r);
                                         } });
                                     }
@@ -333,7 +333,7 @@ public class SetupActivity extends Activity {
 
     /** At the moment of use: may this action run now? (A closed gate closes the screen.) */
     private boolean allowed(TvGuard.Action a) {
-        TvGuard.Mode m = prefs.setupMode(System.currentTimeMillis());
+        TvGuard.Mode m = prefs.setupMode();
         if (m == TvGuard.Mode.CLOSED) { closeGate(); return false; }
         return TvGuard.allowed(m, a);
     }
@@ -345,8 +345,7 @@ public class SetupActivity extends Activity {
     private void applyGate() {
         main.removeCallbacks(recheck);
         if (isFinishing()) return;
-        long now = System.currentTimeMillis();
-        TvGuard.Mode m = prefs.setupMode(now);
+        TvGuard.Mode m = prefs.setupMode();
         if (m == TvGuard.Mode.CLOSED) { closeGate(); return; }
         for (java.util.Map.Entry<TvGuard.Action, java.util.List<View>> e : gated.entrySet()) {
             boolean ok = TvGuard.allowed(m, e.getKey());
@@ -354,6 +353,14 @@ public class SetupActivity extends Activity {
                 v.setEnabled(ok && !busy.contains(v));
                 v.setFocusable(ok);
             }
+        }
+        // 2nd independent review (finding 4): in the offline recovery / on a revoked TV the server field is locked to the
+        // host of the TV's last binding (switching host needs a PMS window — TvGuard.connectAllowed)
+        String locked = TvGuard.lockedServer(m, prefs.boundHost());
+        if (locked != null) {
+            if (!locked.equals(server.getText().toString().trim().replaceAll("/+$", ""))) server.setText(locked);
+            server.setEnabled(false);
+            server.setFocusable(false);
         }
         if (m == TvGuard.Mode.OFFLINE_RECOVERY) {
             modeNote.setText(Prefs.t("Ο server του ξενοδοχείου δεν απαντά: επιτρέπεται μόνο νέος κωδικός από το PMS. Οι υπόλοιπες ρυθμίσεις ανοίγουν από το PMS.",
@@ -367,8 +374,8 @@ public class SetupActivity extends Activity {
         } else {
             modeNote.setText(Prefs.t("Η ρύθμιση άνοιξε από το PMS.", "Setup was opened from the PMS."));
         }
-        long next = RECHECK_MS, until = prefs.setupUntil();
-        if (m == TvGuard.Mode.PMS_WINDOW && until > now) next = Math.min(next, until - now + 100);
+        long next = RECHECK_MS, left = prefs.setupWindowLeftMs();
+        if (m == TvGuard.Mode.PMS_WINDOW && left > 0) next = Math.min(next, left + 100);
         main.postDelayed(recheck, Math.max(250, next));
     }
 
@@ -412,6 +419,12 @@ public class SetupActivity extends Activity {
         // 1.30 (security review): only one of the hotel's servers (fixed list in the app) — never any typed address
         final String origin = TvGuard.origin(base);
         if (origin == null) { status.setText(Prefs.t("Μη αποδεκτός server. Επιτρέπεται μόνο ο server του ξενοδοχείου (π.χ. https://booking.hotelcorali.gr).", "Server not accepted. Only the hotel's server is allowed (e.g. https://booking.hotelcorali.gr).")); return; }
+        // 2nd independent review (finding 4): a TV bound before switches host only inside a PMS window — checked here,
+        // at the moment of use (before the request), and again before the answer is saved
+        if (!prefs.connectAllowed(origin)) { status.setText(hostLocked()); applyGate(); return; }
+        // 2nd independent review (finding 3): the device session / key go only to the TV's own server — a code redeemed
+        // against the other hotel host is sent unsigned (a production session never reaches the test server)
+        final Prefs sign = origin.equals(prefs.tv2Server()) ? prefs : null;
         connect.setEnabled(false);
         status.setText(Prefs.t("Σύνδεση…", "Connecting…"));
         new Thread(new Runnable() {
@@ -421,8 +434,7 @@ public class SetupActivity extends Activity {
                 long binding = -1, screenId = 0;
                 try {
                     // 1.21 (v206): the setup code (made by staff for this room) also enrolls this installation.
-                    signer = prefs;
-                    JSONObject r = post(origin + "/api/public/tv/setup", new JSONObject().put("code", c)
+                    JSONObject r = post(origin + "/api/public/tv/setup", sign, new JSONObject().put("code", c)
                             .put("installId", prefs.installId()).put("version", WakeService.VERSION_CODE).toString());
                     // 1.30: the room link the server returns must be on the hotel's list too (else it is not saved)
                     if (r.optBoolean("ok") && Prefs.allowedUrl(r.optString("url"))) {
@@ -449,11 +461,14 @@ public class SetupActivity extends Activity {
                     public void run() {
                         connect.setEnabled(true);
                         if (fError != null) { status.setText(fError); return; }
+                        // the mode may have changed while the request ran (window ended, outage over): checked again
+                        if (!allowed(TvGuard.Action.CONNECT_CODE)) return;
+                        if (!prefs.connectAllowed(origin)) { status.setText(hostLocked()); applyGate(); return; }
                         if (!prefs.saveScreen(fUrl, fRoom, origin)) { status.setText(Prefs.t("Μη αποδεκτός σύνδεσμος από τον server.", "The server returned a link that is not accepted.")); return; }
                         // A new room / binding: the verified binding is the one the PMS just gave (none while pending).
                         prefs.setBinding("VERIFIED".equals(fState) ? fBinding : -1, fScreen, fState);
                         prefs.setSessionUntil(0);
-                        prefs.setSetupUntil(0); // 1.30 (finding 5): connected — the set-up window does not linger
+                        prefs.endSetupWindow(); // 1.30 (finding 5): connected — the set-up window does not linger
                         WakeService.start(SetupActivity.this);
                         status.setText(Prefs.t("Συνδέθηκε με το δωμάτιο ", "Connected to room ") + fRoom
                                 + ("PENDING".equals(fState) ? Prefs.t(" — αναμένει έγκριση στο PMS (Corali TV → Ταυτότητα TV)", " — waiting for approval in PMS (Corali TV → TV identity)") : ""));
@@ -465,10 +480,16 @@ public class SetupActivity extends Activity {
         }).start();
     }
 
-    /** 1.21: the identity headers for the set-up request (the device key proves the installation id). */
-    private static Prefs signer;
+    private static String hostLocked() {
+        return Prefs.t("Αλλαγή server μόνο όταν ανοίξει η ρύθμιση από το PMS. Χρησιμοποιήστε κωδικό από τον server αυτής της TV.",
+                "Changing the server needs setup opened from the PMS. Use a code from this TV's own server.");
+    }
 
-    private static JSONObject post(String address, String body) throws Exception {
+    /**
+     * POST to a hotel server. signer: the identity headers (1.21 device key / 1.22 device session) — only for the TV's
+     * own server (2nd review finding 3), null = unsigned.
+     */
+    private static JSONObject post(String address, Prefs signer, String body) throws Exception {
         if (!Prefs.allowedUrl(address)) throw new java.io.IOException("HOST_NOT_ALLOWED"); // 1.30: hotel servers only
         HttpURLConnection http = (HttpURLConnection) new URL(address).openConnection();
         http.setInstanceFollowRedirects(false); // 1.30: never follow a redirect away from the hotel server (3xx = failure)

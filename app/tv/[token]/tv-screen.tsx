@@ -8,7 +8,7 @@ import type { TvScreenData } from "@/lib/tv";
 import { messageSound } from "@/lib/tv-messages-core";
 import { tvProblems, tvRequestKinds, tvRequestLabels, type TvRequestKind } from "@/lib/tv-requests-core";
 import { TvAssistant, type AssistantApi } from "./tv-assistant";
-import { installedApps, openApp as openTvApp, useTvBridge } from "./tv-bridge";
+import { installedApps, openApp as openTvApp, useTvBridgeGeneration } from "./tv-bridge";
 import "./tv.css";
 
 const locales = { el: "el-GR", en: "en-GB", fr: "fr-FR", de: "de-DE", it: "it-IT", es: "es-ES" } as const;
@@ -139,15 +139,17 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const instayHidden = useRef(false);
   const [appError, setAppError] = useState("");
   // Apps tab: the packages installed on this TV, asked from the app (async: the 1.30 app answers over its port)
-  const bridgeOn = useTvBridge();
+  // 2nd review (finding 8): keyed on the bridge's GENERATION, so a port the app replaces (page reload, app restart)
+  // asks again — not only the first time a bridge appears
+  const bridgeGen = useTvBridgeGeneration();
   const [installed, setInstalled] = useState<string[]>([]);
   const appPackages = JSON.stringify(data?.apps.flatMap((a) => a.packages) ?? []);
   useEffect(() => {
     let live = true;
     const pkgs = JSON.parse(appPackages) as string[];
-    void (pkgs.length && bridgeOn ? installedApps(pkgs) : Promise.resolve([] as string[])).then((x) => { if (live) setInstalled(x); });
+    void (pkgs.length && bridgeGen !== 0 ? installedApps(pkgs) : Promise.resolve([] as string[])).then((x) => { if (live) setInstalled(x); });
     return () => { live = false; };
-  }, [appPackages, bridgeOn]);
+  }, [appPackages, bridgeGen]);
   // My requests: the id waiting for a second OK to cancel, and a reload of the screen data after a change.
   const [cancelArm, setCancelArm] = useState<number | null>(null);
   const [sendArm, setSendArm] = useState<string | null>(null);

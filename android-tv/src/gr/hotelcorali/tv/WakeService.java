@@ -135,10 +135,11 @@ public class WakeService extends Service {
             return;
         }
         if ("SETUP_WINDOW".equals(type)) {
-            // 1.30 (security review): staff may open the set-up screen (Back held 3 s) for value minutes (1–15)
-            long end = TvGuard.setupWindowEnd(c.optLong("value", 0), System.currentTimeMillis());
+            // 1.30 (security review): staff may open the set-up screen (Back held 3 s) for value minutes (1–15).
+            // 2nd independent review (finding 1): the end on the monotonic clock of this boot — never the wall clock
+            long end = TvGuard.setupWindowEnd(c.optLong("value", 0), mono());
             if (end < 0) { report(id, false, pm.isInteractive(), "BAD_VALUE"); return; }
-            prefs.setSetupUntil(end);
+            prefs.openSetupWindow(end, bootCount());
             BootLog.add(this, "set-up window from the PMS: " + c.optLong("value", 0) + " min");
             try { report(id, true, pm.isInteractive(), "", new JSONObject().put("detail", "SETUP_WINDOW:" + c.optLong("value", 0))); } catch (org.json.JSONException ignored) { }
             return;
@@ -1104,7 +1105,10 @@ public class WakeService extends Service {
     public void onCreate() {
         super.onCreate();
         Outage.SERVICE.reset(); // 1.30 (finding 2): a (re)started service has observed nothing yet
-        new Prefs(this).everBound(); // follow-up decision 2: a TV updated from 1.29 with a link is marked «ever bound»
+        Prefs started = new Prefs(this);
+        started.everBound(); // follow-up decision 2: a TV updated from 1.29 (any trace of a binding) is marked «ever bound»
+        started.boundHost(); // 2nd review finding 4: and the host of its last binding is kept (migrated from the link / prev_*)
+        started.setupWindowOpen(); // 2nd review finding 1: a window from before a reboot / that has passed is cleared
         try { SelfAdbProbe.ownApk = getPackageManager().getApplicationInfo(getPackageName(), 0).sourceDir; } catch (Exception ignored) { }
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -47,6 +47,13 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("preset"), preset: soundPresetInput }),
 ]);
 
+/** A guest checked in to the room (the emergency unlock / set-up window ask for a confirmation first). */
+async function roomOccupied(ownerId: string, roomId: number): Promise<boolean> {
+  return Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [ownerId, roomId])).rowCount);
+}
+/** «A guest is in the room — confirm first»: answered BEFORE the step-up, so the 2FA code stays unused for the confirmed send. */
+const occupiedConfirm = () => Response.json({ ok: false, error: "ROOM_OCCUPIED_CONFIRM", occupied: true }, { status: 409, headers: { "Cache-Control": "no-store" } });
+
 /** PMS → Corali TV → Ήχος: per room the reported sound state, capabilities, policy and last command. */
 export async function GET() {
   const u = await requireApiUser("reservations.read");
@@ -68,6 +75,9 @@ async function handlePOST(request: Request) {
   try { assertTrustedOrigin(request); } catch { return Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }); }
   if (x.action === "emergency_unlock") {
     if (u.role !== "owner") return Response.json({ ok: false, error: "OWNER_ONLY" }, { status: 403 });
+    // 2nd independent review 14/12/2026 (finding 2): the guest question BEFORE the password + 2FA — verifying first
+    // consumed the one-time code, and the confirmed resend of the same code then failed with TOTP_REPLAYED
+    if (x.confirmOccupied !== true && (await roomOccupied(u.ownerId, x.roomId))) return occupiedConfirm();
     const why = await verifyStepUp(u.ownerId, u.id, "tv.emergency_unlock", x.stepUp, { requireSecondFactor: true });
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     const res = await withTransaction(async (c) => {
@@ -97,15 +107,19 @@ async function handlePOST(request: Request) {
     // link and save the baseline of the check-out clearing: the same rules as the emergency unlock (independent review
     // 14/12, finding 4) — owner only, password + 2FA (step-up), a written reason, rate-limited, audited, notified.
     if (u.role !== "owner") return Response.json({ ok: false, error: "OWNER_ONLY" }, { status: 403 });
-    const why = await verifyStepUp(u.ownerId, u.id, "tv.setup_window", x.stepUp, { requireSecondFactor: true });
-    if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
-    if (!(await allowAttempt(`tv-setup-window:${u.ownerId}:${u.id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
+    // 2nd independent review 14/12/2026 (finding 2): everything that can refuse WITHOUT the step-up is checked before it
+    // — above all the guest question: verifyStepUp consumes the one-time 2FA code, so asking «a guest is in the room —
+    // confirm?» after it made the confirmed resend of the same code fail (TOTP_REPLAYED). Now the card's first send gets
+    // ROOM_OCCUPIED_CONFIRM with the code untouched, and the one confirmed send is verified once.
     const app = (await db().query(`SELECT s.app_version,r.code FROM tv_screens s JOIN rooms r ON r.owner_id=s.owner_id AND r.id=s.room_id WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1`, [u.ownerId, x.roomId])).rows[0];
     if (!app) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
     // an older app (< 1.30) does not know the command — never queued for it
     if (app.app_version === null || Number(app.app_version) < SETUP_WINDOW_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
-    const occupied = Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' LIMIT 1`, [u.ownerId, x.roomId])).rowCount);
-    if (occupied && x.confirmOccupied !== true) return Response.json({ ok: false, error: "ROOM_OCCUPIED_CONFIRM", occupied: true }, { status: 409, headers: { "Cache-Control": "no-store" } });
+    const occupied = await roomOccupied(u.ownerId, x.roomId);
+    if (occupied && x.confirmOccupied !== true) return occupiedConfirm();
+    const why = await verifyStepUp(u.ownerId, u.id, "tv.setup_window", x.stepUp, { requireSecondFactor: true });
+    if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    if (!(await allowAttempt(`tv-setup-window:${u.ownerId}:${u.id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
     const minutes = x.minutes ?? SETUP_WINDOW_MINUTES;
     // «maintenance»: sent with a guest in the room on purpose (confirmed); a plain one is not handed out once a guest checks in
     // a literal source per call (never from the request): «maintenance» = sent knowingly to an occupied room

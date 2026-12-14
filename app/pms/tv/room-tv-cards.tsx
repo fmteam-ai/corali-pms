@@ -191,7 +191,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
   }
 
   /** 1.30 (security review 14/12/2026): the TV's setup screen opens only inside a window the PMS opens (10′),
-   *  owner/admin with password + 2FA and a written reason; recorded. With a guest in the room it asks once more. */
+   *  owner only (like the emergency unlock) with password + 2FA and a written reason; recorded. With a guest in the room
+   *  the server asks first (before the 2FA code is used — 2nd review finding 2) and the card sends once more, confirmed. */
   async function setupWindow(roomId: number, code: string, reason: string, confirmOccupied = false): Promise<void> {
     setWhere((w) => ({ ...w, [roomId]: "setup" })); setBusyRoom(roomId); setMsg((m) => ({ ...m, [roomId]: "" }));
     let again = false;

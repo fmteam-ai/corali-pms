@@ -26,11 +26,6 @@ export function keepPlaying(channels: readonly ChannelLike[], key: string | null
   return playingIndex(channels, key) === null ? null : key;
 }
 
-/** The channel still playing after a list refresh (by index): the same index if it is still in the list, else null. */
-export function validPlaying(playing: number | null, count: number): number | null {
-  return playing !== null && Number.isInteger(playing) && playing >= 0 && playing < count ? playing : null;
-}
-
 /** The channel after a zap key (up / down, wrapping), or the same one for any other key. Only called with a valid index. */
 export function zap(playing: number, count: number, key: string): number {
   if (count <= 0) return playing;

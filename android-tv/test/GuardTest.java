@@ -8,8 +8,10 @@ import java.util.Map;
  *   javac --release 8 -d /tmp/cls android-tv/src/gr/hotelcorali/tv/{TvGuard,Outage,LinkHistory,PrivacyParse}.java android-tv/test/GuardTest.java
  *   java -cp /tmp/cls gr.hotelcorali.tv.GuardTest
  * • TvGuard.allowedUrl: only the hotel's servers (https, no explicit port, host on the fixed list, any letter case);
- * • TvGuard.setupMode / allowed: when the set-up screen opens and what it may do (no room; a PMS window ≤ 15 min;
- *   an outage observed by the running service — Outage — only a new code then);
+ * • TvGuard.setupMode / allowed: when the set-up screen opens and what it may do (no room; a PMS window ≤ 15 min on the
+ *   monotonic clock of this boot — windowOpen; an outage observed by the running service — Outage — only a new code then);
+ * • TvGuard.everBound / migrateBoundHost / connectAllowed: a revoked / offline TV reconnects only to the host of its last
+ *   binding (switching host needs a PMS window); a TV revoked under 1.29 is still «ever bound»;
  * • Outage: the offline recovery counts only failed checks observed in this boot with the network up (standby, reboot,
  *   4xx, network down and wall-clock jumps open nothing);
  * • LinkHistory.saveAllowed / restoreAllowed (what Prefs.saveScreen / restorePreviousScreen run): never a foreign host.
@@ -17,6 +19,8 @@ import java.util.Map;
 public final class GuardTest {
     private static int failed = 0;
     private static void check(boolean ok, String what) { System.out.println((ok ? "ok   " : "FAIL ") + what); if (!ok) failed++; }
+    /** No trace of a binding (a fresh install's storage). */
+    private static TvGuard.BindEvidence ev() { return new TvGuard.BindEvidence(); }
 
     public static void main(String[] a) {
         // ---- allow-list
@@ -35,25 +39,89 @@ public final class GuardTest {
         };
         for (String u : refused) check(!TvGuard.allowedUrl(u), "refused: " + u);
 
-        // ---- the set-up gate (pure): which mode — configured, setupUntil, now, outage observed by the service
+        // ---- the set-up gate (pure): which mode — configured, ever bound, PMS window open (monotonic), outage observed
         long now = 1_800_000_000_000L, min = 60_000L;
-        check(TvGuard.setupMode(false, false, 0, now, false) == TvGuard.Mode.UNCONFIGURED, "a TV never bound (fresh install): the set-up screen opens (UNCONFIGURED)");
-        check(TvGuard.setupMode(false, true, 0, now, false) == TvGuard.Mode.REVOKED, "a TV bound before, now without a room (revoked / replaced): REVOKED");
-        check(TvGuard.setupMode(false, true, 0, now, true) == TvGuard.Mode.REVOKED, "revoked + outage: still REVOKED (the same: a new code only)");
-        check(TvGuard.setupMode(false, true, now + 5 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "revoked but inside a PMS window: PMS_WINDOW (everything)");
-        check(TvGuard.setupMode(true, true, 0, now, false) == TvGuard.Mode.CLOSED, "a TV with a room, no PMS window, no observed outage: closed");
-        check(TvGuard.setupMode(true, true, now + 10 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "inside the PMS window (10 min left): PMS_WINDOW");
-        check(TvGuard.setupMode(true, true, now + 15 * min, now, false) == TvGuard.Mode.PMS_WINDOW, "a 15-minute window: PMS_WINDOW");
-        check(TvGuard.setupMode(true, true, now + 16 * min, now, false) == TvGuard.Mode.CLOSED, "a window more than 15 min ahead (clock moved back / bad value): closed");
-        check(TvGuard.setupMode(true, true, now - 1, now, false) == TvGuard.Mode.CLOSED, "the window has ended: closed");
-        check(TvGuard.setupMode(true, true, 0, now, true) == TvGuard.Mode.OFFLINE_RECOVERY, "an outage observed by the service: OFFLINE_RECOVERY");
-        check(TvGuard.setupMode(true, true, now + 5 * min, now, true) == TvGuard.Mode.PMS_WINDOW, "PMS window and outage: the PMS window wins (staff)");
-        check(TvGuard.setupMode(false, false, now + 5 * min, now, true) == TvGuard.Mode.UNCONFIGURED, "never bound with a stray window value: UNCONFIGURED (no PMS channel exists for it)");
+        check(TvGuard.setupMode(false, false, false, false) == TvGuard.Mode.UNCONFIGURED, "a TV never bound (fresh install): the set-up screen opens (UNCONFIGURED)");
+        check(TvGuard.setupMode(false, true, false, false) == TvGuard.Mode.REVOKED, "a TV bound before, now without a room (revoked / replaced): REVOKED");
+        check(TvGuard.setupMode(false, true, false, true) == TvGuard.Mode.REVOKED, "revoked + outage: still REVOKED (the same: a new code only)");
+        check(TvGuard.setupMode(false, true, true, false) == TvGuard.Mode.PMS_WINDOW, "revoked but inside a PMS window: PMS_WINDOW (everything)");
+        check(TvGuard.setupMode(true, true, false, false) == TvGuard.Mode.CLOSED, "a TV with a room, no PMS window, no observed outage: closed");
+        check(TvGuard.setupMode(true, true, true, false) == TvGuard.Mode.PMS_WINDOW, "inside the PMS window: PMS_WINDOW");
+        check(TvGuard.setupMode(true, true, false, true) == TvGuard.Mode.OFFLINE_RECOVERY, "an outage observed by the service: OFFLINE_RECOVERY");
+        check(TvGuard.setupMode(true, true, true, true) == TvGuard.Mode.PMS_WINDOW, "PMS window and outage: the PMS window wins (staff)");
+        check(TvGuard.setupMode(false, false, true, true) == TvGuard.Mode.UNCONFIGURED, "never bound with a stray window value: UNCONFIGURED (no PMS channel exists for it)");
 
-        // ---- ever bound (follow-up decision 2): set on the first bind, never cleared; a 1.29 TV with a link migrates
-        check(!TvGuard.everBound(false, "") && !TvGuard.everBound(false, null), "fresh install (no flag, no link): never bound");
-        check(TvGuard.everBound(false, "https://booking.hotelcorali.gr/tv/X") && TvGuard.everBound(false, "https://evil.example/tv/X"), "a TV updated from 1.29 with a link (any link): ever bound (migration)");
-        check(TvGuard.everBound(true, ""), "the flag stays after a revocation (link gone)");
+        // ---- 2nd independent review, finding 1: the PMS window on the MONOTONIC clock of the boot it was opened in
+        long up = 3 * 60 * min; int bc = 17; // elapsedRealtime 3 h after boot #17
+        long wEnd = TvGuard.setupWindowEnd(10, up);
+        check(TvGuard.windowOpen(wEnd, up, bc, bc), "window opened (10 min, this boot): open");
+        check(TvGuard.windowOpen(wEnd, up + 9 * min, bc, bc), "...9 min later: still open");
+        check(!TvGuard.windowOpen(wEnd, up + 10 * min, bc, bc) && !TvGuard.windowOpen(wEnd, up + 11 * min, bc, bc), "...10 / 11 min later: closed");
+        // the wall clock is not an input at all: setting the date back after the window ended cannot reopen it — the
+        // monotonic clock only moves forward (1.30's first build compared wall-clock values: now + 5 min < end reopened it)
+        check(!TvGuard.windowOpen(wEnd, up + 11 * min, bc, bc), "wall clock moved back 6 min after the end: still closed (elapsedRealtime does not move back)");
+        check(TvGuard.windowStale(wEnd, up + 11 * min, bc, bc), "...and the passed window is stale (Prefs clears it)");
+        check(!TvGuard.windowStale(wEnd, up + 5 * min, bc, bc), "an open window is not stale");
+        check(!TvGuard.windowStale(0, up, -1, bc), "no window stored: nothing to clear");
+        // a reboot closes it: another boot count, and elapsedRealtime restarts near 0
+        check(!TvGuard.windowOpen(wEnd, up + min, bc, bc + 1), "reboot (another BOOT_COUNT): closed");
+        check(!TvGuard.windowOpen(TvGuard.setupWindowEnd(10, 2 * min), 5 * min, bc, bc + 1), "reboot soon after the window opened (elapsed would still be inside): closed by the boot identity");
+        check(TvGuard.windowStale(wEnd, min, bc, bc + 1), "a window of another boot is stale (cleared)");
+        check(!TvGuard.windowOpen(TvGuard.setupWindowEnd(10, up), up, -1, -1), "unknown boot count (-1): never opens");
+        check(!TvGuard.windowOpen(up + 16 * min, up, bc, bc), "a window more than 15 min ahead (bad value): closed");
+        check(TvGuard.windowOpen(TvGuard.setupWindowEnd(15, up), up, bc, bc), "a 15-minute window: open");
+        check(!TvGuard.windowOpen(0, up, bc, bc), "end 0 (none): closed");
+        check(!TvGuard.windowOpen(up + 365L * 24 * 60 * min, up, bc, bc), "a window «a year ahead»: closed");
+
+        // ---- ever bound (follow-up decision 2): set on the first bind, never cleared; a 1.29 TV migrates from ANY trace
+        // of a past binding (2nd independent review, finding 5: 1.29's clearTv2 blanked screen_url)
+        check(!TvGuard.everBound(ev()) && !TvGuard.everBound(null), "fresh install (no flag, no trace): never bound");
+        TvGuard.BindEvidence fresh = ev(); fresh.storedServer = null; fresh.screenUrl = ""; fresh.prevScreenUrl = ""; fresh.bindingVersion = -1;
+        check(!TvGuard.everBound(fresh), "fresh install with the 1.21 defaults (binding_version -1, no server key): never bound");
+        TvGuard.BindEvidence e1 = ev(); e1.screenUrl = "https://booking.hotelcorali.gr/tv/X";
+        TvGuard.BindEvidence e2 = ev(); e2.screenUrl = "https://evil.example/tv/X";
+        check(TvGuard.everBound(e1) && TvGuard.everBound(e2), "a TV updated from 1.29 with a link (any link): ever bound (migration)");
+        TvGuard.BindEvidence e3 = ev(); e3.flag = true;
+        check(TvGuard.everBound(e3), "the flag stays after a revocation (link gone)");
+        TvGuard.BindEvidence r29 = ev(); r29.prevScreenUrl = "https://booking-test.hotelcorali.gr/tv/OLD";
+        check(TvGuard.everBound(r29), "revoked under 1.29 (screen_url blank) with prev_screen_url left: ever bound → REVOKED, not UNCONFIGURED");
+        check(TvGuard.setupMode(false, TvGuard.everBound(r29), false, false) == TvGuard.Mode.REVOKED, "...so its mode is REVOKED (a new code only)");
+        TvGuard.BindEvidence[] traces = new TvGuard.BindEvidence[7];
+        for (int i = 0; i < traces.length; i++) traces[i] = ev();
+        traces[0].storedServer = "https://booking.hotelcorali.gr"; traces[1].room = "113"; traces[2].screenId = 42; traces[3].bindingVersion = 3;
+        traces[4].baseline = true; traces[5].tv2Session = true; traces[6].homeAt = now;
+        String[] names = {"stored server key", "room", "screen_id > 0", "binding_version > 0", "privacy baseline", "tv2 session / report", "home_at"};
+        for (int i = 0; i < traces.length; i++) check(TvGuard.everBound(traces[i]), "revoked under 1.29, only trace = " + names[i] + ": ever bound");
+        TvGuard.BindEvidence bv0 = ev(); bv0.bindingVersion = 0; bv0.screenId = 0; bv0.prevScreenUrl = "garbage";
+        check(!TvGuard.everBound(bv0), "binding_version 0, screen_id 0, a non-https prev value: no evidence");
+
+        // ---- 2nd independent review, finding 4: switching host needs a PMS window («bound_host»)
+        String P = "booking.hotelcorali.gr", T = "booking-test.hotelcorali.gr", PS = "https://booking.hotelcorali.gr", TS = "https://booking-test.hotelcorali.gr";
+        check(P.equals(TvGuard.host(prod)) && T.equals(TvGuard.host("HTTPS://BOOKING-TEST.hotelcorali.gr/x")) && TvGuard.host("https://evil.example") == null, "host(): the lower-case hotel host, null for others");
+        check(P.equals(TvGuard.migrateBoundHost("", prod, PS, test)), "migration: from the current link");
+        check(T.equals(TvGuard.migrateBoundHost("", "", TS, prod)), "migration (revoked under 1.29/1.30, link blank): from the stored server of the last binding");
+        check(T.equals(TvGuard.migrateBoundHost("", "", null, test)), "migration: from prev_screen_url when nothing newer is left");
+        check(T.equals(TvGuard.migrateBoundHost(null, "https://evil.example/tv/x", "https://evil.example", test)), "migration: a foreign link / server is skipped (prev_* used)");
+        check("".equals(TvGuard.migrateBoundHost("", "", null, "")), "migration: nothing → unknown");
+        check(P.equals(TvGuard.migrateBoundHost(P, "", TS, test)), "a stored bound_host wins (never overwritten by older traces)");
+        check(T.equals(TvGuard.migrateBoundHost("evil.example", test, null, "")), "an invalid stored value is replaced");
+        check(P.equals(TvGuard.lockedHost("")) && P.equals(TvGuard.lockedHost("evil.example")) && T.equals(TvGuard.lockedHost(T)), "lockedHost: bound_host, else production");
+        // OFFLINE_RECOVERY / REVOKED: only bound_host
+        for (TvGuard.Mode md : new TvGuard.Mode[]{TvGuard.Mode.OFFLINE_RECOVERY, TvGuard.Mode.REVOKED}) {
+            check(TvGuard.connectAllowed(md, P, PS) && TvGuard.connectAllowed(md, P, "https://BOOKING.hotelcorali.gr/"), md + " bound to production: a production code");
+            check(!TvGuard.connectAllowed(md, P, TS), md + " bound to production: a TEST-PMS code cannot move it");
+            check(TvGuard.connectAllowed(md, T, TS) && !TvGuard.connectAllowed(md, T, PS), md + " bound to test: only the test server");
+            check(TvGuard.connectAllowed(md, "", PS) && !TvGuard.connectAllowed(md, "", TS), md + " bound host unknown: production only");
+            check(TS.equals(TvGuard.lockedServer(md, T)) && PS.equals(TvGuard.lockedServer(md, "")), md + ": the server field is locked to the bound host");
+            check(!TvGuard.connectAllowed(md, P, "https://evil.example"), md + ": never a foreign server");
+        }
+        // UNCONFIGURED (never bound) and PMS_WINDOW: any hotel host
+        for (TvGuard.Mode md : new TvGuard.Mode[]{TvGuard.Mode.UNCONFIGURED, TvGuard.Mode.PMS_WINDOW}) {
+            check(TvGuard.connectAllowed(md, P, TS) && TvGuard.connectAllowed(md, T, PS) && TvGuard.connectAllowed(md, "", TS), md + ": any hotel host may be chosen");
+            check(!TvGuard.connectAllowed(md, P, "https://evil.example/") && !TvGuard.connectAllowed(md, P, "http://booking.hotelcorali.gr"), md + ": still never a foreign server");
+            check(TvGuard.lockedServer(md, P) == null, md + ": the server field is free");
+        }
+        check(!TvGuard.connectAllowed(TvGuard.Mode.CLOSED, P, PS) && !TvGuard.connectAllowed(null, P, PS), "CLOSED / null: no code at all");
 
         // ---- which set-up actions each mode allows (finding 1 + 2)
         for (TvGuard.Action x : TvGuard.Action.values()) {
@@ -147,7 +215,6 @@ public final class GuardTest {
         Outage ntp = new Outage();
         ntp.observe(Outage.Result.UNREACHABLE, true, s);
         check(!ntp.recovery(s + step), "a wall-clock jump (NTP correcting a wrong boot clock) opens nothing: one failure, 20 s observed");
-        check(TvGuard.setupMode(true, true, now + 365L * 24 * 60 * min, now, false) == TvGuard.Mode.CLOSED, "a set-up window «a year ahead» after the clock was corrected: closed");
         Outage back = new Outage();
         back.observe(Outage.Result.UNREACHABLE, true, s + 40 * min);
         back.observe(Outage.Result.UNREACHABLE, true, s);

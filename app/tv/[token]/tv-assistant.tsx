@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from "react";
 import { FaCheck, FaKeyboard, FaMicrophone, FaRedo, FaTimes, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TvScreenData } from "@/lib/tv";
-import { useTvBridge, voiceAvailable, voiceListen, voiceSpeak, voiceStop } from "./tv-bridge";
+import { useTvBridgeGeneration, voiceAvailable, voiceListen, voiceSpeak, voiceStop } from "./tv-bridge";
 
 type Texts = NonNullable<TvScreenData["assistant"]>["texts"];
 type Spot = { name: string; icon: string; lat: number; lon: number; line: string; directions: string; meters: number };
@@ -26,13 +26,15 @@ export function TvAssistant({ token, lang, texts, speech, gridRef, apiRef, onAct
   const [openSpot, setOpenSpot] = useState<Spot | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const bridge = useTvBridge();
+  // 2nd review (finding 8): asked again whenever the app hands over a new port (generation), not only once
+  const bridgeGen = useTvBridgeGeneration();
+  const bridge = bridgeGen !== 0;
   const [canListen, setCanListen] = useState(false);
   useEffect(() => {
     let live = true;
-    void (bridge ? voiceAvailable() : Promise.resolve(false)).then((v) => { if (live) setCanListen(v); });
+    void (bridgeGen !== 0 ? voiceAvailable() : Promise.resolve(false)).then((v) => { if (live) setCanListen(v); });
     return () => { live = false; };
-  }, [bridge]);
+  }, [bridgeGen]);
   const url = `/api/public/tv/${encodeURIComponent(token)}/assistant`;
 
   useEffect(() => {

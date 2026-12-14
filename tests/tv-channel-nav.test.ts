@@ -1,18 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { channelKey, keepPlaying, playingIndex, validPlaying, zap, zapKey } from "../app/tv/[token]/channel-nav.ts";
+import { channelKey, keepPlaying, playingIndex, zap, zapKey } from "../app/tv/[token]/channel-nav.ts";
 
 const ch = (name: string, id: string) => ({ name, logo: "", category: "news", source: { kind: "youtube" as const, embedUrl: `https://www.youtube.com/embed/${id}` } });
 const A = ch("ERT", "aaaaaaaaaaa"), B = ch("Mega", "bbbbbbbbbbb"), C = ch("Skai", "ccccccccccc"), H = { name: "Port cam", logo: "", category: "local", source: { kind: "hls" as const, url: "https://cam.example/live.m3u8" } };
 
 test("review 14/12: a channel removed while it plays (or an emptied list) leaves the player — keys are never captured by a missing channel", () => {
-  assert.equal(validPlaying(2, 3), 2);
-  assert.equal(validPlaying(3, 3), null, "index past the refreshed list");
-  assert.equal(validPlaying(0, 0), null, "list emptied");
-  assert.equal(validPlaying(Number.NaN, 3), null, "never NaN");
-  assert.equal(validPlaying(null, 3), null);
-  assert.equal(validPlaying(-1, 3), null);
+  // (2nd review NIT: the unused index helper validPlaying is gone — the screen tracks the channel by key, playingIndex)
+  assert.equal(playingIndex([A, B, C], channelKey(C)), 2);
+  assert.equal(playingIndex([A, B], channelKey(C)), null, "the playing channel removed from the refreshed list");
+  assert.equal(playingIndex([], channelKey(A)), null, "list emptied");
+  assert.equal(playingIndex([A, B, C], null), null, "nothing playing");
 });
 
 test("review 14/12: zapping wraps and never produces NaN, even on an empty list", () => {

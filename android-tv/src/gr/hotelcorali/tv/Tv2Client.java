@@ -190,7 +190,7 @@ final class Tv2Client {
         String before = prefs.screenUrl();
         prefs.saveScreen(server + "/tv/" + Uri.encode(a.body.getString("screenToken")), a.body.optString("room"), server);
         // 1.30 (security review 14/12, finding 5): a new connection (another room / link) ends any set-up window
-        if (!before.equals(prefs.screenUrl())) prefs.setSetupUntil(0);
+        if (!before.equals(prefs.screenUrl())) prefs.endSetupWindow();
         prefs.setBinding(a.body.optLong("bindingVersion", -1), a.body.optLong("screenId", 0), "VERIFIED");
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);

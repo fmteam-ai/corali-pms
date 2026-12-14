@@ -6,7 +6,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { freshDb, harness, loadRoute, loadModule, owner, admin, post, OWNER, type DB, type TestUser } from "./helpers/route-harness.ts";
-import { room, cmds } from "./helpers/tv-fixtures.ts";
+import { room, cmds, drifted } from "./helpers/tv-fixtures.ts";
 import { ALL_COMMANDS, reportStatus, setupWindowMinutes, SETUP_WINDOW_APP, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES } from "../scripts/tv-command-core.mjs";
 import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
@@ -197,17 +197,17 @@ test("S11. bridges: no global JS interface (iframes can't reach them); the page 
   assert.match(pb, /Uri\.parse\(origin\)/, "the port goes only to a main frame of the hotel's origin");
 });
 
-test("S12. page shim: accepts the port only from the app (source null, the exact hello, one port); old globals as a fallback", async () => {
+test("S12. page shim: accepts the port only from the app (source null, origin \"\", the exact hello, one port); old globals as a fallback", async () => {
   const shim = src("app/tv/[token]/tv-bridge.ts");
   assert.match(shim, /window\.CoraliTVApp/, "a 1.29 app still works");
   assert.match(shim, /window\.CoraliTVVoice/);
   const { acceptBridgeMessage, BRIDGE_HELLO } = loadModule("app/tv/[token]/tv-bridge.ts");
   const port = { postMessage() {} };
-  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [port] }), port, "the app (postWebMessage: no source window)");
-  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: {}, ports: [port] }), null, "an iframe's postMessage always has a source window");
-  assert.equal(acceptBridgeMessage({ data: "other", source: null, ports: [port] }), null);
-  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [] }), null);
-  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, ports: [port, port] }), null);
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, origin: "", ports: [port] }), port, "the app (postWebMessage: no source window)");
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: {}, origin: "", ports: [port] }), null, "an iframe's postMessage always has a source window");
+  assert.equal(acceptBridgeMessage({ data: "other", source: null, origin: "", ports: [port] }), null);
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, origin: "", ports: [] }), null);
+  assert.equal(acceptBridgeMessage({ data: BRIDGE_HELLO, source: null, origin: "", ports: [port, port] }), null);
   for (const p of ["app/tv/[token]/tv-screen.tsx", "app/tv/[token]/tv-assistant.tsx"]) assert.doesNotMatch(src(p), /window\.CoraliTV(App|Voice)/, `${p} goes through the shim`);
 });
 
@@ -218,4 +218,106 @@ test("S13. PMS card: the button, owner only (like the emergency unlock), for app
   assert.doesNotMatch(ui, /canLock && d && \(d\.app \?\? 0\) >= 31/, "not for admins any more");
   assert.match(ui, /action: "setup_window"/);
   assert.match(ui, /ROOM_OCCUPIED_CONFIRM/);
+});
+
+// ───────────── 2nd independent review of 1.30 (14/12/2026) ─────────────
+
+/** verifyStepUp as the real one behaves for the TOTP: each code verifies ONCE (a second use → TOTP_REPLAYED). */
+function consumingStepUp() {
+  const used = new Set<string>();
+  const prev = harness.stepUp;
+  harness.stepUp = (_what, s) => {
+    const x = s as { password?: string; code?: string } | undefined;
+    if (!x?.password) return "STEP_UP_REQUIRED";
+    if (!x.code) return "SECOND_FACTOR_REQUIRED";
+    if (used.has(x.code)) return "TOTP_REPLAYED";
+    used.add(x.code);
+    return null;
+  };
+  return { used, restore: () => { harness.stepUp = prev; } };
+}
+
+test("2nd review finding 2: occupied room — the occupancy question comes BEFORE the password + 2FA (the code is not consumed), then ONE send with confirmOccupied queues it", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "311");
+  await checkIn(db, r.id);
+  const totp = consumingStepUp();
+  try {
+    const ask = await open(r.id);
+    assert.equal(ask.status, 409, JSON.stringify(ask.body));
+    assert.equal(ask.body.error, "ROOM_OCCUPIED_CONFIRM");
+    assert.equal(harness.stepUpCalls.length, 0, "no step-up verification yet");
+    assert.equal(totp.used.size, 0, "the 2FA code was NOT consumed");
+    assert.equal((await cmds(db, r.id)).length, 0);
+    // the card shows the confirm and sends once more with the SAME code (as room-tv-cards.tsx does)
+    const ok = await open(r.id, { confirmOccupied: true });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.ok, true);
+    assert.equal(harness.stepUpCalls.length, 1, "verified exactly once");
+    assert.deepEqual((await db.query(`SELECT command,source,status FROM tv_screen_commands WHERE room_id=$1`, [r.id])).rows.map((x) => [x.command, x.source, x.status]), [["SETUP_WINDOW", "maintenance", "PENDING"]]);
+    // an empty room is not asked at all
+    const r2 = await appRoom(db, "312");
+    const plain = await open(r2.id, { stepUp: { password: "pw", code: "654321" } });
+    assert.equal(plain.body.ok, true, JSON.stringify(plain.body));
+  } finally { totp.restore(); }
+});
+
+test("2nd review finding 2: the occupancy check does not bypass the role / step-up — wrong password with confirmOccupied queues nothing", async () => {
+  const db = await setup();
+  const r = await appRoom(db, "313");
+  await checkIn(db, r.id);
+  const bad = await open(r.id, { confirmOccupied: true, stepUp: { password: "" } });
+  assert.equal(bad.status, 401);
+  assert.equal((await cmds(db, r.id)).length, 0);
+  // a non-owner is refused before anything is revealed or asked
+  const db2 = await setup(admin());
+  const r2 = await appRoom(db2, "314");
+  await checkIn(db2, r2.id);
+  const res = await open(r2.id);
+  assert.equal(res.body.error, "OWNER_ONLY");
+});
+
+test("2nd review finding 2: the emergency unlock had the same bug — occupancy asked before the step-up, the code survives for the confirmed send", async () => {
+  const db = await setup();
+  const x = await drifted(db, "315", false);
+  await checkIn(db, x.r.id);
+  const totp = consumingStepUp();
+  try {
+    const body = { action: "emergency_unlock", roomId: x.r.id, reason: "guest locked out of HDMI", stepUp: PW };
+    const warn = await post(sound(), "/api/pms/tv/sound", body);
+    assert.equal(warn.body.error, "ROOM_OCCUPIED_CONFIRM", JSON.stringify(warn.body));
+    assert.equal(harness.stepUpCalls.length, 0, "no step-up yet");
+    assert.equal(totp.used.size, 0, "the 2FA code was NOT consumed");
+    const em = await post(sound(), "/api/pms/tv/sound", { ...body, confirmOccupied: true });
+    assert.equal(em.body.ok, true, JSON.stringify(em.body));
+    assert.equal(harness.stepUpCalls.length, 1);
+    assert.ok((await cmds(db, x.r.id)).some((c) => c.command === "MENU_UNLOCK"));
+  } finally { totp.restore(); }
+});
+
+test("2nd review finding 6: SETUP_WINDOW neither supersedes nor is superseded by other commands — only another SETUP_WINDOW replaces it", async () => {
+  const db = await setup();
+  const commands = loadModule("lib/tv-commands.ts");
+  const r = await appRoom(db, "316");
+  const state = async () => (await db.query(`SELECT id,command,source,status,error FROM tv_screen_commands WHERE room_id=$1 ORDER BY id`, [r.id])).rows.map((x) => `${x.command}/${x.source}:${x.status}${x.error ? `(${x.error})` : ""}`);
+  // a pending maintenance unlock and an app update are not cancelled by a set-up window
+  await commands.queueCommand(OWNER, r.id, "MENU_UNLOCK", "maintenance", 1, 60);
+  await commands.queueCommand(OWNER, r.id, "APP_UPDATE", "manual", 1, 31, { supersede: false });
+  await commands.queueCommand(OWNER, r.id, "SETUP_WINDOW", "manual", 1, 10, { ttlMs: 5 * 60_000 });
+  assert.deepEqual(await state(), ["MENU_UNLOCK/maintenance:PENDING", "APP_UPDATE/manual:PENDING", "SETUP_WINDOW/manual:PENDING"]);
+  // a later manual command (volume) within the window's TTL does not cancel it (it cancels only what it always did)
+  await commands.queueCommand(OWNER, r.id, "VOLUME_UP", "manual", 1, null);
+  const s1 = await state();
+  assert.ok(s1.includes("SETUP_WINDOW/manual:PENDING"), s1.join(" | "));
+  assert.ok(s1.includes("VOLUME_UP/manual:PENDING"));
+  // another SETUP_WINDOW replaces it (one window waits per room)
+  await commands.queueCommand(OWNER, r.id, "SETUP_WINDOW", "manual", 1, 5, { ttlMs: 5 * 60_000 });
+  const s2 = await state();
+  assert.equal(s2.filter((x) => x === "SETUP_WINDOW/manual:PENDING").length, 1, s2.join(" | "));
+  assert.ok(s2.includes("SETUP_WINDOW/manual:CANCELLED(SUPERSEDED)"));
+  assert.ok(s2.includes("VOLUME_UP/manual:PENDING"), "the window did not cancel the volume press either");
+  assert.ok(s2.includes("MENU_UNLOCK/maintenance:PENDING") || s2.some((x) => x.startsWith("MENU_UNLOCK/maintenance:CANCELLED")), "unchanged by the window");
+  assert.equal(s2.filter((x) => x.startsWith("SETUP_WINDOW/") && x.endsWith(":PENDING"))[0], "SETUP_WINDOW/manual:PENDING");
+  const pendingWindow = (await db.query(`SELECT value FROM tv_screen_commands WHERE room_id=$1 AND command='SETUP_WINDOW' AND status='PENDING'`, [r.id])).rows;
+  assert.deepEqual(pendingWindow.map((x) => Number(x.value)), [5], "the newest window wins");
 });

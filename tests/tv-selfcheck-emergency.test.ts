@@ -329,7 +329,9 @@ test("emergency unlock: owner + verification only, any capability state (unverif
   assert.deepEqual([(await cmds(db, r.id)).find((c) => c.id === lk.id)!.command], ["MENU_LOCK"]);
   // the route: owner only, password + 2FA (required), audit «emergency», a notification
   const snd = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
-  assert.match(snd, /if \(x\.action === "emergency_unlock"\) \{\s*if \(u\.role !== "owner"\) return[^\n]*OWNER_ONLY[\s\S]{0,200}verifyStepUp\(u\.ownerId, u\.id, "tv\.emergency_unlock", x\.stepUp, \{ requireSecondFactor: true \}\);\s*if \(why\) return/);
+  // 2nd independent review (finding 2): the only thing between the role check and the step-up is the guest question
+  // (answered without consuming the 2FA code)
+  assert.match(snd, /if \(x\.action === "emergency_unlock"\) \{\s*if \(u\.role !== "owner"\) return[^\n]*OWNER_ONLY[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(x\.confirmOccupied !== true && \(await roomOccupied\(u\.ownerId, x\.roomId\)\)\) return occupiedConfirm\(\);\s*const why = await verifyStepUp\(u\.ownerId, u\.id, "tv\.emergency_unlock", x\.stepUp, \{ requireSecondFactor: true \}\);\s*if \(why\) return/);
   assert.match(snd, /action: "tv\.emergency_unlock"[\s\S]{0,200}emergency: true, actor: u\.id, reason: x\.reason/);
   assert.match(snd, /pushNotification\(c, u\.ownerId, \{ kind: "system", titleEl: `🔓 Έκτακτο ξεκλείδωμα/);
   assert.match(snd, /reason: z\.string\(\)\.trim\(\)\.min\(5\)/);
