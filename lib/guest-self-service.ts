@@ -25,24 +25,27 @@ type Q = Pick<PoolClient, "query">;
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 /** Staff notice: money may be held at Stripe (a card charge with an unknown result) — before any refund. */
 const UNKNOWN_BEFORE_REFUND = { el: " · Υπάρχει χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε το Stripe πριν την επιστροφή χρημάτων", en: " · There is a card charge with an unknown result — check Stripe before any refund" };
-/** Staff notice: the stay's card hold is still open (never released automatically). */
-const openHoldNotice = (hold: { amountCents: number } | null) => (hold ? { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — release it` } : { el: "", en: "" });
+/** Staff notice: the stay's card hold is still open (never released automatically): before a refund release it; with a balance due capture or release it. */
+const openHoldNotice = (hold: { amountCents: number } | null, mode: "refund" | "balance" = "refund") => (hold ? mode === "balance" ? { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — εισπράξτε ή αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — capture or release it` } : { el: ` · Δέσμευση κάρτας ${euro(hold.amountCents)} παραμένει ανοιχτή — αποδεσμεύστε την`, en: ` · Card hold ${euro(hold.amountCents)} is still open — release it` } : { el: "", en: "" });
+/** Staff notice before a refund / on a cancellation with a dispute hold: never refund a disputed payment (the dispute settles it). */
+const DISPUTE_BEFORE_REFUND = { el: "Αμφισβήτηση πληρωμής — μην επιστρέψετε χρήματα για πληρωμή υπό αμφισβήτηση", en: "Payment dispute — do not refund a payment under dispute" };
 /** Staff notice: a balance is due but no payment link was made (a card charge with an unknown result). */
 const UNKNOWN_NO_LINK = { el: " · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe", en: " · unknown card charge: no payment link made — check Stripe" };
 /**
  * Staff notice for money held on the stay (paymentReview), naming every hold there is — a card charge with an unknown
- * result, a dispute / closed-check hold (its own holdNotice wording) and, before a refund, an open card hold. `refund`:
- * before a refund or on a cancellation (check / release before refunding); `balance`: a balance is due and no payment
- * link was made.
+ * result, a dispute / closed-check hold (its own holdNotice wording; before a refund a dispute says not to refund a
+ * disputed payment) and an open card hold. `refund`: before a refund or on a cancellation (check / release before
+ * refunding); `balance`: a balance is due and no payment link was made (an open card hold: capture or release it).
  */
 async function heldMoneyNotice(c: Q, owner: string, bookingId: number, mode: "refund" | "balance") {
   const unknown = (await unknownCardCharges(c, owner, bookingId)).length > 0;
   const hold = await disputeHold(c, owner, bookingId);
   const noLink = mode === "balance" ? { el: " · δεν δημιουργήθηκε σύνδεσμος πληρωμής", en: " · no payment link made" } : { el: "", en: "" };
+  const holdText = hold && mode === "refund" && hold.kind === "dispute_hold" ? DISPUTE_BEFORE_REFUND : hold ? holdNotice(hold) : null;
   const parts = [
     unknown ? (mode === "balance" ? UNKNOWN_NO_LINK : UNKNOWN_BEFORE_REFUND) : null,
-    hold ? { el: ` · ${holdNotice(hold).el}${noLink.el}`, en: ` · ${holdNotice(hold).en}${noLink.en}` } : null,
-    mode === "refund" ? openHoldNotice(await openAuthorization(c, owner, bookingId)) : null,
+    holdText ? { el: ` · ${holdText.el}${noLink.el}`, en: ` · ${holdText.en}${noLink.en}` } : null,
+    openHoldNotice(await openAuthorization(c, owner, bookingId), mode),
   ];
   return { el: parts.map((p) => p?.el ?? "").join(""), en: parts.map((p) => p?.en ?? "").join("") };
 }
@@ -248,13 +251,16 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   // staff added by hand (a city tax…): a tax line posted by online checkout (actor `online`) or by an earlier date change
   // (`guest-change`), or one whose words name the climate fee (lib/climate-fee stems, or a configured climate charge's
   // name — a phone booking's fee typed by staff); any other tax line is never credited or re-priced here. The nights the
-  // stay keeps are not touched. The nights it loses are credited at what those climate lines charged for them (× removed
-  // / old nights, whatever the rate is today: a rate raised or lowered since the booking neither over- nor under-refunds,
-  // a deactivated one never leaves the old nights charged). The nights it gains are charged at the rate(s) valid that
-  // night (a seasonal rate, valid_from / valid_to; a per-room-night rate is this room's, a per-night one shared by the
-  // rooms of an online multi-room booking is this room's share); a gained night no active rate covers at the folio's own
-  // share per night (staff told when the length changes). The credit is never more than was charged, so the climate
-  // bucket never goes below zero.
+  // stay keeps are not touched. The nights it loses are credited at their share of what those climate lines charged,
+  // weighted by the configured rates of the old nights (R21B: charged × climateFor(removed) / climateFor(old) — a stay
+  // across a season boundary gets back the dropped night's own rate's share, not the average), else, with no configured
+  // rate covering the old nights, × removed / old nights. Either way whatever the rate is today: a rate raised or lowered
+  // since the booking neither over- nor under-refunds, a deactivated one never leaves the old nights charged. The nights it
+  // gains are charged at the rate(s) valid that night (a seasonal rate, valid_from / valid_to; a per-room-night rate is
+  // this room's, a per-night one shared by the rooms of an online multi-room booking is this room's share); a gained
+  // night no active rate covers at the folio's own share per night (staff told when the length changes). The credit is
+  // never more than was charged, nor (R21B LOW-6) more than the net of all the tax lines of each payer it is taken from
+  // (a negative manual tax line counts): the payer's tax / climate bucket (fiscal-core payerBuckets) never goes below zero.
   const climateNames = new Set(configured.filter((r) => isClimate(r.category)).flatMap((r) => [...(names.get(Number(r.id)) ?? [])]));
   const isClimateLine = (l: FolioLine) => ["online", "guest-change"].includes(String(l.actor_id ?? "")) || climateNames.has(String(l.description).trim()) || isClimateFee({ name: l.description });
   const taxLines = lines.filter((l) => l.category === "tax" && isClimateLine(l));
@@ -279,7 +285,15 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
     const perFolio = (nights: number) => (oldNights.length ? Math.round((charged * nights) / oldNights.length) : 0);
     const removed = oldNights.filter((n) => !kept.has(n)), added = newNights.filter((n) => !had.has(n));
     const addedRated = added.filter(covered);
-    const credit = Math.max(0, Math.min(charged, perFolio(removed.length)));
+    // weighted by the configured rates of the old nights (a season-crossing stay); none configured: the per-night average
+    const ratedOld = climateFor(oldNights);
+    const weighted = ratedOld > 0 ? Math.round((charged * climateFor(removed)) / ratedOld) : perFolio(removed.length);
+    // each payer's share of the credit (linesByPayer: in proportion to its climate lines) stays within its net tax
+    const taxBy = (pick: (l: FolioLine) => boolean) => { const m = new Map<Payer, number>(); for (const l of lines) if (l.category === "tax" && pick(l)) m.set(payerOf(l.payer), (m.get(payerOf(l.payer)) ?? 0) + Number(l.amount_cents)); return m; };
+    const allTaxBy = taxBy(() => true);
+    let cap = charged;
+    for (const [payer, climateCents] of taxBy(isClimateLine)) if (climateCents > 0 && charged > 0) cap = Math.min(cap, Math.floor((Math.max(0, allTaxBy.get(payer) ?? 0) * charged) / climateCents));
+    const credit = Math.max(0, Math.min(cap, weighted));
     const unrated = added.length - addedRated.length;
     const extra = climateFor(addedRated) + perFolio(unrated);
     const delta = extra - credit;

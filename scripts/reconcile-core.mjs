@@ -12,12 +12,20 @@ const RECORDED_AT = `COALESCE((SELECT min(f.created_at) FROM folio_entries f WHE
   AND (f.receipt_reference=t.provider_reference OR f.receipt_reference LIKE t.provider_reference || '#%')),t.capture_sent_at,t.created_at)`;
 /**
  * RECORDED_AT is never earlier than the row's created_at, and a payment is recorded at most this long after it was made
- * (Stripe keeps a card hold capturable for at most ~30 days): rows made before `from − this` are never read, so the
- * correlated subquery above runs on a bounded set, not on every payment the hotel ever had.
+ * (Stripe keeps a card hold capturable for at most ~30 days): rows made before `from − this` are read only when a folio
+ * payment line of the window names them (RECORDED_IN_WINDOW), so the correlated subquery above runs on a bounded set,
+ * not on every payment the hotel ever had.
  */
 export const RECORDED_AT_LOOKBACK_MS = 35 * 86_400_000;
-/** The provider payments whose RECORDED_AT can fall in [$2, $3) (cheap bounds, applied before RECORDED_AT itself). */
-const RECORDED_IN_WINDOW = `t.created_at<$3 AND t.created_at>=$2::bigint-${RECORDED_AT_LOOKBACK_MS} AND ${RECORDED_AT}>=$2 AND ${RECORDED_AT}<$3`;
+/**
+ * The provider payments whose RECORDED_AT can fall in [$2, $3) (cheap bounds, applied before RECORDED_AT itself): made
+ * within the look-back, or (R21B) older but with a folio payment line in the window under its reference — a charge
+ * whose result was unknown for weeks and resolved today («Η χρέωση έγινε») is recorded today, and its folio line is
+ * counted on the folio side, so it must be counted here too (no false totals_differ). The window's folio lines come from
+ * idx_folio_owner_created (owner, created_at, entry_type): a small set, read once; RECORDED_AT then checks the line is
+ * on the payment's own stay.
+ */
+const RECORDED_IN_WINDOW = `t.created_at<$3 AND (t.created_at>=$2::bigint-${RECORDED_AT_LOOKBACK_MS} OR t.provider_reference IN (SELECT split_part(w.receipt_reference,'#',1) FROM folio_entries w WHERE w.owner_id=$1 AND w.created_at>=$2 AND w.created_at<$3 AND w.entry_type='payment' AND w.receipt_reference IS NOT NULL)) AND ${RECORDED_AT}>=$2 AND ${RECORDED_AT}<$3`;
 
 export async function reconcile({ pool, owner, fromMs, toMs = Date.now() }) {
   const q = (sql, extra = []) => pool.query(sql, [owner, fromMs, toMs, ...extra]).then((r) => r.rows);

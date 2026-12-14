@@ -983,3 +983,59 @@ test("R20B2-3: a balance due while a dispute / close hold is open names that hol
   await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
   assert.ok(notices[0].titleEl.includes(" · άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής — ελέγξτε το Stripe"), notices[0].titleEl);
 });
+
+// ───────────── review 21B ─────────────
+
+test("R21B MED-2: a season-crossing stay — a removed night's climate credit is weighted by the configured rates (drop the €1.50 night → €1.50; drop a €5 night → €5); quote = apply", async () => {
+  const seasons: [string, string, number, string, number, string | null, string | null][] = [["Climate resilience fee", "climate_resilience", 500, "per_room_night", 1, "2027-04-01", "2027-10-31"], ["Climate resilience fee", "climate_resilience", 150, "per_room_night", 1, "2027-11-01", "2028-03-31"]];
+  // 30 Oct – 2 Nov: 500 + 500 + 150 = 1150 charged
+  const t = await setup(1, "");
+  await chargesTable(t, seasons);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1150]], "2027-10-30");
+  const low = await changeDates(t, id, "2027-11-01", availabilityModule(t.pool), "2027-10-30");
+  assert.deepEqual(plain(low.q.chargeLines).map((l: { category: string; amountCents: number }) => [l.category, l.amountCents]), [["tax", -150]], "Nov 1 (€1.50) dropped: credit €1.50, not a third of €11.50");
+  assert.equal(low.after.climate, 1000);
+  // drop a high-season night (Oct 30)
+  const t2 = await setup(1, "");
+  await chargesTable(t2, seasons);
+  const id2 = await phoneBooking(t2.pool, 3, [["tax", "Climate resilience fee", 1150]], "2027-10-30");
+  const high = await changeDates(t2, id2, "2027-11-02", availabilityModule(t2.pool), "2027-10-31");
+  assert.deepEqual(plain(high.q.chargeLines).map((l: { category: string; amountCents: number }) => [l.category, l.amountCents]), [["tax", -500]]);
+  assert.equal(high.after.climate, 650);
+});
+
+test("R21B LOW-6: the climate credit is capped at the net of ALL the payer's tax lines — a negative manual tax line never drives the climate bucket below zero", async () => {
+  const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500], ["tax", "Correction (manual)", -1200]]);
+  const r = await changeDates(t, id, "2027-07-12");
+  assert.equal(r.before.climate, 300);
+  assert.deepEqual(r.lines.at(-1), ["tax", -300], "credit capped at the €3 net tax, not one night's €5");
+  assert.equal(r.after.climate, 0);
+  assert.ok(r.q.chargesByCategory.tax >= 0, JSON.stringify(r.q.chargesByCategory));
+});
+
+test("R21B NIT: a balance due with an unknown charge AND an open card hold names both; a guest cancellation with a dispute hold says not to refund a disputed payment", async () => {
+  const t = await setup(1, CLIMATE_AND_CLEANING);
+  const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_21b_n','payment','unknown',20000,1)`, [o, id]);
+  await t.pool.query(`UPDATE bookings SET stripe_authorization_ref='pi_21b_n',stripe_authorized_cents=12000,stripe_authorized_at=1 WHERE id=$1`, [id]);
+  const notices: { titleEl: string; titleEn: string }[] = [];
+  const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, notices);
+  const q = await self.quoteChange(t.pool, await bookingRow(t.pool, self, id), IN, OUT, "en");
+  const r = await self.applyChange(await manageToken(t.pool, id), IN, OUT, q.newTotalCents, "en");
+  assert.equal(r.payUrl, null);
+  const n = notices.find((x) => x.titleEl.startsWith("Αλλαγή ημερομηνιών από τον επισκέπτη"))!;
+  assert.ok(n.titleEl.includes("άγνωστη χρέωση κάρτας: δεν δημιουργήθηκε σύνδεσμος πληρωμής") && n.titleEl.includes("Δέσμευση κάρτας €120.00 παραμένει ανοιχτή — εισπράξτε ή αποδεσμεύστε την"), n.titleEl);
+  assert.ok(n.titleEn.includes("Card hold €120.00 is still open — capture or release it"), n.titleEn);
+  // cancellation with a dispute hold
+  const t2 = await setup(1, CLIMATE_AND_CLEANING);
+  const id2 = await phoneBooking(t2.pool, 3, [["tax", "Climate resilience fee", 1500]]);
+  await t2.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,20000,'dispute_hold','pi_21b_d',1)`, [o, id2]);
+  const notices2: { titleEl: string; titleEn: string }[] = [];
+  const self2 = selfServiceModule(t2.pool, availabilityModule(t2.pool), { PUBLIC_BOOKING_MODE: "open" }, notices2);
+  await self2.cancelBooking(await manageToken(t2.pool, id2));
+  const c = notices2.find((x) => x.titleEl.startsWith("Ακύρωση από τον επισκέπτη"))!;
+  assert.ok(c.titleEl.includes("Αμφισβήτηση πληρωμής — μην επιστρέψετε χρήματα για πληρωμή υπό αμφισβήτηση"), c.titleEl);
+  assert.ok(c.titleEn.includes("Payment dispute — do not refund a payment under dispute"), c.titleEn);
+  assert.ok(!/αυτόματη είσπραξη/.test(c.titleEl) && !/automatic collection/.test(c.titleEn), c.titleEl);
+});

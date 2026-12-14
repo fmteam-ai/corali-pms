@@ -2,13 +2,15 @@
 // Names are compared with JavaScript case folding, which (unlike a C-locale database) handles Greek capitals.
 
 type ChargeLike = { category?: unknown; name?: unknown; name_el?: unknown; name_en?: unknown; name_translations_json?: unknown };
-const stems = ["κλιματ", "ανθεκτικ", "climate", "resilience", "résilience", "klima", "climatic"];
+// Matched on the folded text (no accents, lower case). «κλιματ» / «klima» never as air-conditioning: «κλιματισμός»
+// (κλιματισμ…), «Klimaanlage».
+const stems = [/κλιματ(?!ισμ)/, /ανθεκτικ/, /climate/, /climatic/, /resilience/, /klima(?!anlag)/];
 const fold = (v: unknown) => String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 export function isClimateFee(c: ChargeLike): boolean {
   if (["climate_resilience", "climate_tax"].includes(String(c.category ?? ""))) return true;
   const text = [c.name, c.name_el, c.name_en, c.name_translations_json].map(fold).join(" ");
-  return stems.some((s) => text.includes(fold(s)));
+  return stems.some((s) => s.test(text));
 }
 
 /** Calculation mode actually used: the climate fee is always per room per night. */

@@ -11,6 +11,7 @@ import { planOutbox } from "../scripts/channel-core.mjs";
 import { spawnSync } from "node:child_process";
 import { saveReconciliation, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
+import { moneyReconcileDue } from "../scripts/reliability-core.mjs";
 import { REHEARSAL_MARKER, backupTime, evaluateRehearsal, newestBackup, sameDatabase, tablesWithData, targetDecision } from "../scripts/restore-rehearsal-core.mjs";
 import { contentHash, fileManifest, verifyManifest } from "../scripts/release-evidence-core.mjs";
 
@@ -246,7 +247,7 @@ test("R12 LOW-2 / MED-1: Stripe reconciliation — `reviewed` is resolved, amoun
     const fetchImpl = (async (url: string) => { urls.push(url); return new Response(JSON.stringify(page), { status: 200 }); }) as unknown as typeof fetch;
     const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
     assert.match(decodeURIComponent(urls[0]), /expand\[\]=data\.latest_charge/);
-    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_rev_kept:warn", "amount_differs:pi_part_bad:fail", "stripe_not_recorded:pi_auth:fail"]);
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_rev_kept:fail", "amount_differs:pi_part_bad:fail", "stripe_not_recorded:pi_auth:fail"]);
     assert.ok(!r.issues.some((i) => i.providerRef === "pi_rev"), "reviewed + fully refunded: resolved, not «not recorded»");
     assert.ok(!r.issues.some((i) => i.providerRef === "pi_part"), "recorded at the amount kept: matches");
     assert.match(r.issues.find((i) => i.providerRef === "pi_auth")!.detail, /δεσμευμένη/);
@@ -359,7 +360,7 @@ test("R19B LOW-3: a succeeded PaymentIntent of a PMS card charge / automatic col
   } finally { await db.close(); }
 });
 
-test("R20B MED-3: an operation row (pmsop_ / autoop_) resolved as «Δεν έγινε χρέωση» (`reviewed`) whose PaymentIntent is still succeeded goes through the reviewed branch — refunded: resolved; money kept: a warning, never stripe_not_recorded", async () => {
+test("R20B MED-3: an operation row (pmsop_ / autoop_) resolved as «Δεν έγινε χρέωση» (`reviewed`) whose PaymentIntent is still succeeded goes through the reviewed branch — refunded: resolved; money kept: a failure since R21B (a warning only with a dispute), never stripe_not_recorded", async () => {
   const { db, pool } = await fresh();
   try {
     const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
@@ -369,7 +370,7 @@ test("R20B MED-3: an operation row (pmsop_ / autoop_) resolved as «Δεν έγ�
     const page = { data: [pi("pi_op20_refunded", 20000, 20000, "pmsop_20b"), pi("pi_op20_kept", 5000, 0, "autoop_20b")], has_more: false };
     const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
     const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
-    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_op20_kept:warn"]);
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_op20_kept:fail"]);
     assert.equal(r.issues[0].reference, "CR-1");
     assert.match(r.issues[0].detail, /Δεν έγινε χρέωση/);
     assert.deepEqual([r.totals.recorded, r.totals.underReview], [2, 0]);
@@ -395,10 +396,11 @@ test("R20B MED-4: the folio reconciliation reads a provider payment's recorded t
     await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,4,'payment','Typed',-1,'staff','cash','pi_other20',$2)`, [o, d4]);
     const other = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
     assert.equal(other.totals.providerCents, 20000, "pi_other20 is dated by its own row (day 0), not by another stay's line");
-    // a payment made long before the look-back (+ window) is not read, even with a stray folio line in the window
+    // a payment made long before the look-back (+ window) whose folio line is not in the window is not read
+    // (R21B: one whose folio line falls in the window is — see the test below)
     const old = d4 - 40 * day;
     await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,4,'stripe','pi_old20','payment','succeeded',9000,$2)`, [o, old]);
-    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,4,'payment','Stripe',-9000,'system','stripe','pi_old20',$2)`, [o, d4]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,4,'payment','Stripe',-9000,'system','stripe','pi_old20',$2)`, [o, old]);
     const bounded = await reconcile({ pool, owner: o, fromMs: d4 - day, toMs: d4 + day });
     assert.equal(bounded.totals.providerCents, 20000, "pi_old20 is outside the look-back");
   } finally { await db.close(); }
@@ -413,9 +415,10 @@ test("R20B MED-4: a failed folio reconciliation is saved as a failed run and the
   let stripeRan = false;
   const deps = {
     athens: () => ({ hour: 4, minute: 12 }),
+    moneyReconcileDue: () => true,
     otaReconcile: async () => ({ active: false, mismatches: [] }),
     queueOtaResync: async () => undefined,
-    pool: {}, owner: o,
+    pool: { query: async () => ({ rows: [{ at: null }] }) }, owner: o,
     saveReconciliation: async (_p: unknown, _o: unknown, kind: string, run: Record<string, unknown>) => { saved.push([kind, run]); return run.error ? "error" : "ok"; },
     reconcile: async () => { throw Error("statement timeout"); },
     credentials: async () => ({ disabled: false, secrets: { secretKey: "sk_test_x" } }),
@@ -429,4 +432,94 @@ test("R20B MED-4: a failed folio reconciliation is saved as a failed run and the
   await assert.rejects(run(), /statement timeout/, "the cron step still reports the failure");
   assert.ok(stripeRan, "the Stripe reconciliation ran after the folio one failed");
   assert.deepEqual(saved.map(([k, r]) => `${k}:${r.error ?? ""}`), ["folio:statement timeout", "stripe:"]);
+});
+
+test("R21B HIGH-1: the daily money reconciliation is due once per Athens day after 04:00 — a missed minute or a restart still runs it, never twice", () => {
+  // 2026-07-15: Athens = UTC+3 → 04:00 Athens = 01:00Z
+  const at = (iso: string) => Date.parse(iso);
+  assert.equal(moneyReconcileDue(at("2026-07-15T00:30:00Z"), null), false, "03:30 Athens: before 04:00");
+  assert.equal(moneyReconcileDue(at("2026-07-15T00:59:00Z"), at("2026-07-14T01:03:00Z")), false, "03:59 Athens, ran yesterday: not yet");
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:03:00Z"), null), true, "04:03 Athens, never ran");
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:03:00Z"), at("2026-07-14T01:03:00Z")), true, "04:03 Athens, ran yesterday");
+  assert.equal(moneyReconcileDue(at("2026-07-15T09:13:00Z"), at("2026-07-14T23:00:00Z")), true, "a restart at 12:13 Athens: last run was 02:00 today (before 04:00) → runs");
+  assert.equal(moneyReconcileDue(at("2026-07-15T01:13:00Z"), at("2026-07-15T01:03:30Z")), false, "already ran today after 04:00");
+  assert.equal(moneyReconcileDue(at("2026-07-15T20:53:00Z"), at("2026-07-15T01:03:30Z")), false, "23:53 Athens: still the same day");
+  assert.equal(moneyReconcileDue(at("2026-07-16T01:03:00Z"), at("2026-07-15T01:03:30Z")), true, "next day after 04:00");
+  // winter time (UTC+2): 04:00 Athens = 02:00Z
+  assert.equal(moneyReconcileDue(at("2026-12-14T01:59:00Z"), null), false);
+  assert.equal(moneyReconcileDue(at("2026-12-14T02:03:00Z"), null), true);
+  assert.equal(moneyReconcileDue(at("2026-12-14T02:03:00Z"), String(at("2026-12-14T02:01:00Z"))), false, "ran_at read as a string (BIGINT)");
+});
+
+test("R21B HIGH-1: the cron gates the money checks on moneyReconcileDue and the last saved folio run (never on an exact minute); RECONCILE_NOW=1 kept", () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = worker.indexOf("async function runReconciliations(){");
+  const body = worker.slice(start, worker.indexOf("return out}", start));
+  assert.match(body, /process\.env\.RECONCILE_NOW==="1"\|\|moneyReconcileDue\(Date\.now\(\),\(await pool\.query\(`SELECT max\(ran_at\) AS at FROM reconciliation_runs WHERE owner_id=\$1 AND kind='folio'`,\[owner\]\)\)\.rows\[0\]\?\.at\)/);
+  assert.doesNotMatch(body, /t\.minute===12/);
+  assert.match(worker, /import \{moneyReconcileDue,runReliabilityAlerts\} from "\.\/reliability-core\.mjs";/);
+});
+
+test("R21B HIGH-1: runReconciliations runs the money checks when due, skips them when a folio run was saved today after 04:00", async () => {
+  const worker = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const start = worker.indexOf("async function runReconciliations(){");
+  const end = worker.indexOf("return out}", start) + "return out}".length;
+  const make = (lastAt: number | null, env: Record<string, string> = {}) => {
+    const kinds: string[] = [];
+    const deps = {
+      athens: () => ({ hour: 10, minute: 33 }), moneyReconcileDue,
+      otaReconcile: async () => ({ active: false, mismatches: [] }), queueOtaResync: async () => undefined,
+      pool: { query: async (sql: string) => { assert.match(sql, /reconciliation_runs/); return { rows: [{ at: lastAt == null ? null : String(lastAt) }] }; } }, owner: o,
+      saveReconciliation: async (_p: unknown, _o: unknown, kind: string) => { kinds.push(kind); },
+      reconcile: async () => ({ issues: [], totals: {} }),
+      credentials: async () => null, stripeKeyAllowed: () => true, testEnvironmentAt: async () => true, stripeReconcile: async () => ({ issues: [], totals: {} }),
+      process: { env },
+    };
+    const run = new Function(...Object.keys(deps), `${worker.slice(start, end)}; return runReconciliations;`)(...Object.values(deps));
+    return { run, kinds };
+  };
+  const RealDate = Date;
+  const now = Date.parse("2026-07-15T07:33:00Z"); // 10:33 Athens
+  (globalThis as { Date: DateConstructor }).Date = class extends RealDate { constructor(...a: []) { super(...(a.length ? a : [now] as unknown as [])); } static now() { return now; } } as DateConstructor;
+  try {
+    const never = make(null); await never.run(); assert.deepEqual(never.kinds, ["folio"], "never ran → runs at 10:33 (the 04:12 minute was missed)");
+    const today = make(Date.parse("2026-07-15T01:03:00Z")); await today.run(); assert.deepEqual(today.kinds, [], "already ran today");
+    const forced = make(Date.parse("2026-07-15T01:03:00Z"), { RECONCILE_NOW: "1" }); await forced.run(); assert.deepEqual(forced.kinds, ["folio"], "RECONCILE_NOW=1");
+  } finally { (globalThis as { Date: DateConstructor }).Date = RealDate; }
+});
+
+test("R21B MED-3: a `reviewed` row («Δεν έγινε χρέωση») whose PaymentIntent succeeded with money kept and no dispute is a FAIL (double-charge risk); with a dispute it stays a warning", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pmsop_21b','payment','reviewed',5000,$2),($1,1,'stripe','autoop_21b','payment','reviewed',5000,$2),($1,1,'stripe','pmsop_21b_ref','payment','reviewed',5000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, op: string, charge: Record<string, unknown>) => ({ id, status: "succeeded", amount_received: 5000, created: sec - 3600, metadata: { pms_operation: op }, latest_charge: { amount_refunded: 0, ...charge } });
+    const page = { data: [pi("pi_21b_kept", "pmsop_21b", {}), pi("pi_21b_disputed", "autoop_21b", { disputed: true }), pi("pi_21b_refunded", "pmsop_21b_ref", { amount_refunded: 5000, refunded: true })], has_more: false };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200 })) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_21b_kept:fail", "amount_differs:pi_21b_disputed:warn"]);
+    assert.match(r.issues[0].detail, /χρεώθηκε αλλά σημειώθηκε «Δεν έγινε χρέωση» — κίνδυνος διπλής χρέωσης, ελέγξτε/);
+    assert.match(r.issues[1].detail, /αμφισβήτηση/);
+    // the run is a failure
+    const saved: unknown[][] = [];
+    await saveReconciliation({ query: async (_s: string, p: unknown[] = []) => { saved.push(p); return { rows: [] }; } }, o, "stripe", { issues: r.issues });
+    assert.equal(saved[0][5], "fail");
+  } finally { await db.close(); }
+});
+
+test("R21B MED-4: an unknown row created 60 days ago, resolved today with a folio line today, is counted on both sides — no totals_differ", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const day = 86_400_000, now = Date.parse("2026-07-15T10:00:00Z"), made = now - 60 * day;
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-05-10','2026-05-13','checked_out',30000,0,1)`, [o]);
+    // a card charge whose answer was unknown 60 days ago; staff resolve it today as «Η χρέωση έγινε»: succeeded + a folio line now
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,1,'stripe','pi_late60','payment','succeeded',12000,$2)`, [o, made]);
+    await db.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,description,amount_cents,actor_id,payment_method,receipt_reference,created_at) VALUES($1,1,'payment','Stripe',-12000,'7','stripe','pi_late60',$2)`, [o, now - 3_600_000]);
+    const r = await reconcile({ pool, owner: o, fromMs: now - 3 * day, toMs: now });
+    assert.deepEqual(r.issues, [], JSON.stringify(r.issues));
+    assert.deepEqual([r.totals.providerCents, r.totals.folioOnlineCents], [12000, 12000]);
+    // the cheap bound reads the window's folio lines (idx_folio_owner_created), not every old payment row
+    assert.match(readFileSync("scripts/reconcile-core.mjs", "utf8"), /t\.created_at>=\$2::bigint-\$\{RECORDED_AT_LOOKBACK_MS\} OR t\.provider_reference IN \(SELECT split_part\(w\.receipt_reference,'#',1\) FROM folio_entries w WHERE w\.owner_id=\$1 AND w\.created_at>=\$2 AND w\.created_at<\$3 AND w\.entry_type='payment'/);
+  } finally { await db.close(); }
 });
