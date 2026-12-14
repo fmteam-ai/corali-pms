@@ -6,7 +6,7 @@ import { refundAllowed, signedFolioAmount, stayDates } from "@/lib/folio";
 import { ensureFolio, folioView, recalcBooking } from "@/lib/folio-db";
 import { can } from "@/lib/security/permissions";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { paymentInProgress } from "../../../../../../scripts/payment-progress-core.mjs";
+import { paymentsInProgress } from "../../../../../../scripts/payment-progress-core.mjs";
 
 const payer = z.enum(["guest", "company", "agency"]);
 const entryInput = z.object({
@@ -17,6 +17,8 @@ const entryInput = z.object({
   payer: payer.default("guest"),
   paymentMethod: z.string().max(50).optional(),
   receiptReference: z.string().max(100).optional(),
+  // staff saw the «payment in progress» warning and record the payment anyway
+  confirmInProgress: z.boolean().optional(),
 });
 const patchInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("nightly"), nights: z.array(z.object({ date: z.iso.date(), amountCents: z.number().int().min(0).max(100_000_00), payer })).min(1).max(400) }),
@@ -31,6 +33,7 @@ async function lockedBooking(client: Parameters<Parameters<typeof withTransactio
 
 function failure(e: unknown) {
   const m = e instanceof Error ? e.message : "";
+  if (m === "PAYMENT_IN_PROGRESS_CONFIRM") return Response.json({ ok: false, error: m, inProgress: (e as Error & { inProgress?: unknown }).inProgress ?? [] }, { status: 409 });
   const status = m === "NOT_FOUND" ? 404 : ["REFUND_EXCEEDS_PAYMENTS", "STRIPE_PAYMENT_IN_PROGRESS", "DATES_MISMATCH"].includes(m) ? 409 : e instanceof z.ZodError ? 400 : 500;
   return Response.json({ ok: false, error: status === 500 ? "SAVE_FAILED" : e instanceof z.ZodError ? "INVALID_INPUT" : m }, { status });
 }
@@ -53,9 +56,12 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
     const result = await withTransaction(async (c) => {
       const booking = await lockedBooking(c, u.ownerId, id);
       await ensureFolio(c, u.ownerId, booking);
-      if (x.entryType === "payment") {
-        // the guest is paying by link (page open, or completed and awaiting the bank): same rule as card charges
-        if (await paymentInProgress(c, u.ownerId, id, Date.now(), { card: false })) throw Error("STRIPE_PAYMENT_IN_PROGRESS");
+      if (x.entryType === "payment" && !x.confirmInProgress) {
+        // A payment is on its way online (guest's balance page open or awaiting the bank, card charge processing or
+        // unknown): never a hard block for cash/terminal at the desk, but staff confirm first. If both arrive, the
+        // late online payment is flagged as an overpayment («ΕΛΕΓΞΤΕ … πιθανή επιστροφή») for a refund.
+        const inProgress = await paymentsInProgress(c, u.ownerId, id, Date.now());
+        if (inProgress.length) throw Object.assign(Error("PAYMENT_IN_PROGRESS_CONFIRM"), { inProgress });
       }
       if (x.entryType === "refund") {
         const paid = await c.query(`SELECT COALESCE(sum(CASE WHEN entry_type IN ('payment','refund') THEN -amount_cents ELSE 0 END),0) AS net_paid FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND payer=$3`, [u.ownerId, id, x.payer]);

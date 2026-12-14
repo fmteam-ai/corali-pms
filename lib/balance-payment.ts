@@ -53,7 +53,7 @@ async function payable(client: Q, ownerId: string, row: LinkRow | null, now: num
  * is complete (paid or still processing), and make a new page only once the previous one is expired. Decided under the
  * booking lock, Stripe called outside it, then finished under the lock after checking nothing changed meanwhile.
  */
-export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi, o: { ownerId: string; origin: string; token: string; tokenHash: string; now?: number }): Promise<string> {
+export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi, o: { ownerId: string; origin: string; token: string; tokenHash: string; now?: number; cardOnly?: boolean }): Promise<string> {
   const now = o.now ?? Date.now();
   const plan = await tx(async (client) => {
     const row = await lockLink(client, o.ownerId, o.tokenHash);
@@ -77,6 +77,9 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
   const session = await sessions.create(
     {
       mode: "payment",
+      // same methods as the booking checkout (PMS → Integrations → Stripe «automatic payment methods»): cards only when
+      // the hotel chose cards only, so no bank debit holds the balance as «in progress» for days
+      ...(o.cardOnly ? { payment_method_types: ["card" as const] } : {}),
       customer_email: plan.email,
       line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: plan.amount, product_data: { name: `Hotel Corali · ${plan.reference} · balance` } } }],
       expires_at: expiresAt / 1000,

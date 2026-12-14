@@ -10,10 +10,10 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import nodemailer from "nodemailer";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
-import { PAYMENT_DEADLINE_MS, attemptAllowed, balanceChargeForm, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
+import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, dueRequests, openPaymentRequest, processingPayments, queueGuest as queueGuestIn, reasonEl, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessing, recordProcessingFailed } from "./balance-collection-db.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingAutoOperations, processingPayments, queueGuest as queueGuestIn, reasonEl, resolveAutoOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -125,8 +125,22 @@ async function stripeKey() {
 async function notify(titleEl, titleEn, bookingId) {
   await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, titleEl, titleEn, `/pms/reservations/${bookingId}`, Date.now()]);
 }
-async function attempt(bookingId, amount, status, reference, error) {
-  await pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, [owner, bookingId, amount, status, reference, error, Date.now()]);
+/** Stripe calls of an automatic charge (balance-collection-db collectBooking); a network error throws, no key = no answer. */
+function autoStripe(key) {
+  const auth = { Authorization: `Bearer ${key}` };
+  return {
+    async createIntent(form, idempotencyKey) {
+      if (!key) return null;
+      const response = await fetch("https://api.stripe.com/v1/payment_intents", { method: "POST", headers: { ...auth, "Content-Type": "application/x-www-form-urlencoded", "Idempotency-Key": idempotencyKey }, body: form, signal: AbortSignal.timeout(20_000) });
+      return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) };
+    },
+    async listIntents({ customer, createdGte }) {
+      if (!key) return null;
+      const q = new URLSearchParams({ customer, "created[gte]": String(createdGte), limit: "100" });
+      const response = await fetch(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
+      return response.ok ? response.json() : null;
+    },
+  };
 }
 
 try {
@@ -160,6 +174,15 @@ try {
       await closeDueRequest(pool, owner, row.attempt_id);
     } catch (error) { console.error(`Could not send the payment request for booking ${row.id}`, error); }
   }
+  // Automatic charges whose Stripe answer never arrived (pending autoop_…): looked up at Stripe and recorded, or after
+  // 23 hours marked unknown for staff; while pending they block every other charge and the guest's link.
+  const stripe = autoStripe(key);
+  for (const row of await pendingAutoOperations(pool, owner)) {
+    try {
+      const r = await resolveAutoOperation(tx, stripe, owner, row);
+      if (r.kind === "failed") await requestPayment(r.booking, r.amount, r.reason);
+    } catch (error) { console.error(`Could not resolve the automatic charge ${row.provider_reference}`, error); }
+  }
   // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
   await releaseStaleCheckouts(pool, owner, null, Date.now());
   const candidates = (await pool.query(
@@ -171,42 +194,23 @@ try {
         AND NOT ${paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$4" })}`,
     [owner, today, policy.days, Date.now()],
   )).rows.filter((b) => collectionDue(b, b.balance_charge_days === null || b.balance_charge_days === undefined ? policy : { active: true, days: Number(b.balance_charge_days) }, today));
-  let charged = 0, failed = 0, noCard = 0, processing = 0;
-  for (const booking of candidates) {
-    const attempts = (await pool.query(`SELECT status,created_at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 ORDER BY created_at DESC`, [owner, booking.id])).rows;
-    const amount = Number(booking.balance_cents);
-    if (!(booking.payment_provider === "stripe" && booking.payment_customer_ref && booking.payment_method_ref && key)) {
-      await attempt(booking.id, amount, "no_card", null, null);
-      if (await requestPayment(booking, amount, "no_card")) noCard++;
-      continue;
-    }
-    if (!attemptAllowed(attempts, Date.now())) continue;
-    const response = await fetch("https://api.stripe.com/v1/payment_intents", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded", "Idempotency-Key": `balance-${owner}-${booking.id}-${amount}-${attempts.length}` },
-      body: balanceChargeForm(booking, amount),
-      signal: AbortSignal.timeout(20_000),
-    });
-    const intent = await response.json().catch(() => ({}));
-    if (response.ok && intent.status === "succeeded") {
-      try {
-        if (await tx((client) => recordAutoCharge(client, owner, booking, intent.id, amount))) charged++;
-      } catch (error) {
-        console.error(`Charged ${intent.id} but could not record it for booking ${booking.id}; record it manually in the folio.`, error);
-      }
-    } else if (response.ok && intent.status === "processing") {
-      // money on its way (e.g. bank delay): no payment link, no deadline; a later run records the final result
-      await tx((client) => recordProcessing(client, owner, booking, intent.id, amount));
-      processing++;
-    } else {
-      const reason = String(intent.error?.decline_code ?? intent.error?.code ?? intent.status ?? response.status).slice(0, 120);
-      await attempt(booking.id, amount, "failed", intent.error?.payment_intent?.id ?? intent.id ?? null, reason);
-      await requestPayment(booking, amount, reason);
-      failed++;
+  let charged = 0, failed = 0, noCard = 0, processing = 0, pending = 0;
+  // Each booking is re-read under its lock and marked with a pending operation before Stripe is called
+  // (balance-collection-db collectBooking): a payment made meanwhile, or a staff charge during the call, is never doubled.
+  for (const candidate of candidates) {
+    try {
+      const r = await collectBooking(tx, stripe, owner, candidate.id, { hasKey: Boolean(key) });
+      if (r.kind === "no_card") { if (await requestPayment(r.booking, r.amount, "no_card")) noCard++; }
+      else if (r.kind === "succeeded") charged++;
+      else if (r.kind === "processing") processing++; // money on its way: no payment link, no deadline; a later run records it
+      else if (r.kind === "failed") { await requestPayment(r.booking, r.amount, r.reason); failed++; }
+      else if (r.kind === "pending") { pending++; console.error(`No answer from Stripe for booking ${candidate.id}: the charge stays pending and is looked up on the next run.`); }
+    } catch (error) {
+      console.error(`Could not collect the balance of booking ${candidate.id}; a charge made at Stripe is recorded on the next run.`, error);
     }
   }
   const cancelled = await cancelExpired();
-  console.log(`Balance collection ${today}: ${candidates.length} due, ${charged} charged, ${processing} processing, ${failed} failed (payment link sent), ${noCard} without card (payment link sent), ${cancelled} cancelled after the 48-hour deadline.`);
+  console.log(`Balance collection ${today}: ${candidates.length} due, ${charged} charged, ${processing} processing, ${pending} awaiting Stripe, ${failed} failed (payment link sent), ${noCard} without card (payment link sent), ${cancelled} cancelled after the 48-hour deadline.`);
 } finally {
   await pool.end();
 }

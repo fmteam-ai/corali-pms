@@ -15,3 +15,18 @@ export declare function recordProcessingFailed(client: Q, owner: string, row: Pr
 type DueRequest = Booking & { attempt_id: number; error: string };
 export declare function dueRequests(client: Q, owner: string): Promise<DueRequest[]>;
 export declare function closeDueRequest(client: Q, owner: string, attemptId: number): Promise<void>;
+type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
+type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; metadata?: Record<string, string> | null; last_payment_error?: { code?: string | null; decline_code?: string | null } | null };
+export type AutoStripe = { createIntent(form: URLSearchParams, idempotencyKey: string): Promise<{ ok: boolean; status: number; body: unknown }>; listIntents(x: { customer: string; createdGte: number }): Promise<{ data: Intent[]; has_more?: boolean } | null> };
+type Outcome = { kind: "skip"; reason: string } | { kind: "no_card" | "pending" | "failed"; booking: Booking; amount: number; reason?: string } | { kind: "succeeded" | "processing"; booking: Booking } | { kind: "settled" | "unknown" | "abandoned" };
+export declare const AUTO_OPERATION_STALE_MS: number;
+export declare const AUTO_LOOKUP_TRUSTED_AFTER_MS: number;
+export declare function findOperationByList(stripe: AutoStripe, customer: string | null | undefined, operation: string, createdAt: number): Promise<{ intent: Intent | null } | null>;
+export declare function beginAutoCharge(client: Q, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome | { kind: "charge"; booking: Booking; amount: number; op: { id: number; reference: string; amount: number; createdAt: number } }>;
+export declare function classifyCreate(response: { ok: boolean; status: number; body: unknown } | null): { kind: "intent"; intent: Intent } | { kind: "failed"; reason: string; reference: string | null } | { kind: "unknown" };
+export declare function settleAutoOperation(client: Q, owner: string, bookingId: number, opId: number, intent: Intent, now?: number): Promise<Outcome>;
+export declare function failAutoOperation(client: Q, owner: string, booking: Booking, opId: number, amount: number, reason: string, reference: string | null, now?: number): Promise<Outcome>;
+export declare function pendingAutoOperations(client: Q, owner: string): Promise<Record<string, unknown>[]>;
+export declare function markAutoOperationUnknown(client: Q, owner: string, row: Record<string, unknown>, now?: number): Promise<boolean>;
+export declare function collectBooking(tx: Tx, stripe: AutoStripe, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome>;
+export declare function resolveAutoOperation(tx: Tx, stripe: AutoStripe, owner: string, row: Record<string, unknown>, now?: number): Promise<Outcome>;

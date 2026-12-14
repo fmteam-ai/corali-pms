@@ -30,8 +30,8 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     setCharge(d.balanceCents > 0 ? String(d.balanceCents / 100) : "");
   }
   useEffect(() => { queueMicrotask(() => void load()); }, [bookingId]); // eslint-disable-line react-hooks/exhaustive-deps
-  async function act(body: object, confirmText: string) {
-    if (!confirm(confirmText)) return;
+  async function act(body: object, confirmText: string | null) {
+    if (confirmText !== null && !confirm(confirmText)) return;
     setBusy(true); setMsg(null);
     try {
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -39,6 +39,11 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       const [code, detail] = String(d.error ?? "").split(":");
       // PAYMENT_PENDING:<cents>: the unfinished charge can only be repeated with its own amount
       const pendingCents = code === "PAYMENT_PENDING" && /^\d+$/.test(detail ?? "") ? Number(detail) : null;
+      // CONFIRM_PAYMENT_IN_PROGRESS:<cents>: the guest's balance page is open or awaiting the bank; staff may charge anyway
+      if (code === "CONFIRM_PAYMENT_IN_PROGRESS" && !("confirmInProgress" in body)) {
+        if (confirm(t("stp.confirmInProgress", { amount: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmInProgress: true }, null); }
+        return;
+      }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
       setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }

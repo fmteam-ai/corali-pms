@@ -7,3 +7,4 @@ export declare function paymentInProgressSql(x: { owner: string; booking: string
 export declare function paymentInProgress(client: Q, owner: string, bookingId: number, now?: number, options?: Parts): Promise<boolean>;
 export declare function releaseStaleCheckouts(client: Q, owner: string, bookingId?: number | null, now?: number): Promise<number>;
 export declare function overpaymentNotice(x: { amount: number; balanceBefore: number; reference: string }): { titleEl: string; titleEn: string } | null;
+export declare function paymentsInProgress(client: Q, owner: string, bookingId: number, now?: number): Promise<{ kind: string; amountCents: number }[]>;
