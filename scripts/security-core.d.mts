@@ -1,7 +1,12 @@
 export declare const EDGE_HEADER: string;
 export declare const CLIENT_IP_HEADER: string;
 export declare const EDGE_STALE_MS: number;
-export declare function pickClientIp(get: (name: string) => string | null | undefined, opts?: { viaCloudflare?: boolean }): string;
+export declare const CLIENT_IP_SOURCE_HEADER: string;
+export declare const PASSENGER_CLIENT_HEADER: string;
+export type ClientIpSource = "cloudflare" | "passenger" | "x-forwarded-for" | "x-real-ip" | "none";
+export declare function normalizeIp(value: unknown): string | null;
+export declare function explainClientIp(get: (name: string) => string | null | undefined, opts?: { viaCloudflare?: boolean; passenger?: boolean }): { ip: string; source: ClientIpSource };
+export declare function pickClientIp(get: (name: string) => string | null | undefined, opts?: { viaCloudflare?: boolean; passenger?: boolean }): string;
 export declare function newEdgeSecret(rand?: (n: number) => Buffer): string;
 export declare function edgeSecretHash(secret: string): string;
 export declare function edgeKeyMatches(headerValue: string | null | undefined, storedHash: string | null | undefined): boolean;

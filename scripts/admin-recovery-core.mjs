@@ -12,6 +12,38 @@ export function validateRecoveryInput(input) {
   return { username, displayName, email, password, resetTwoFactor };
 }
 
+/**
+ * Clear totp_last_step (the TOTP replay guard, review finding 7) with the rest of a 2FA reset (review 2, finding 5).
+ * The column comes with a later migration, and these scripts can run on a database that has not had it yet
+ * (42703 undefined_column → skipped). Inside a transaction the attempt runs under a savepoint, so the failed
+ * statement does not abort the recovery around it. Returns whether the column was cleared.
+ */
+export async function clearTotpLastStep(client, ownerId, staffId, { inTransaction = false } = {}) {
+  if (inTransaction) await client.query("SAVEPOINT totp_last_step");
+  try {
+    await client.query("UPDATE pms_staff_users SET totp_last_step=NULL WHERE owner_id=$1 AND id=$2", [ownerId, staffId]);
+    if (inTransaction) await client.query("RELEASE SAVEPOINT totp_last_step");
+    return true;
+  } catch (error) {
+    if (error?.code !== "42703") throw error;
+    if (inTransaction) await client.query("ROLLBACK TO SAVEPOINT totp_last_step");
+    return false;
+  }
+}
+
+/** scripts/reset-admin-2fa.mjs: 2FA off (secret, recovery codes, replay guard) and every session of the user ended. */
+export async function resetTwoFactorByUsername(client, { ownerId, username, now }) {
+  const r = await client.query(
+    "UPDATE pms_staff_users SET totp_secret='',totp_confirmed_at=NULL,recovery_codes_json='[]',updated_at=$1 WHERE owner_id=$2 AND lower(username)=$3 RETURNING id",
+    [now, ownerId, String(username).trim().toLowerCase()],
+  );
+  if (r.rowCount !== 1) throw new Error("Owner account not found");
+  const id = r.rows[0].id;
+  await clearTotpLastStep(client, ownerId, id);
+  await client.query("UPDATE pms_sessions SET revoked_at=$1 WHERE owner_id=$2 AND staff_user_id=$3 AND revoked_at IS NULL", [now, ownerId, id]);
+  return id;
+}
+
 export async function applyAdministratorRecovery(client, { ownerId, input, passwordHash, now }) {
   await client.query("BEGIN");
   try {
@@ -41,6 +73,7 @@ export async function applyAdministratorRecovery(client, { ownerId, input, passw
       );
       staffId = inserted.rows[0].id;
     }
+    if (input.resetTwoFactor && existing.rowCount) await clearTotpLastStep(client, ownerId, staffId, { inTransaction: true });
     await client.query("UPDATE pms_staff_users SET active=0,updated_at=$1 WHERE owner_id=$2 AND role='owner' AND id<>$3", [now, ownerId, staffId]);
     await client.query("UPDATE pms_sessions SET revoked_at=$1 WHERE owner_id=$2 AND revoked_at IS NULL", [now, ownerId]);
     await client.query("DELETE FROM pms_login_attempts");

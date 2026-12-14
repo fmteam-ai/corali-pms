@@ -8,36 +8,81 @@
 //    once); when the lock is on, the PMS refuses requests without it — someone who found the server's own address
 //    (it is public through the mail record) can no longer bypass Cloudflare's protection.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
 export const EDGE_HEADER = "x-corali-edge";
 /** Set by proxy.ts for the routes: the address it decided to trust (any value sent by the visitor is replaced). */
 export const CLIENT_IP_HEADER = "x-corali-client-ip";
+/** Set by proxy.ts next to it: which header decided (cloudflare / passenger / x-forwarded-for / x-real-ip / none). */
+export const CLIENT_IP_SOURCE_HEADER = "x-corali-client-ip-source";
 /** Locked but no request with the key for this long (the TVs ask every minute): the Cloudflare rule is gone → open. */
 export const EDGE_STALE_MS = 30 * 60_000;
 
-const ipLike = (v) => /^[0-9A-Fa-f:.]{2,45}$/.test(String(v ?? "").trim());
+/**
+ * One canonical form per address, or null (review 2, finding 2): the old shape check accepted «1.2.3.4:5678», so the
+ * port — a new one per connection — became part of every per-address limit key. Strips «:port» from IPv4, unwraps
+ * «[v6]» / «[v6]:port», trims, lowercases IPv6; anything that is not a valid IPv4/IPv6 address is rejected.
+ */
+export function normalizeIp(value) {
+  let v = String(value ?? "").trim();
+  if (!v || v.length > 60) return null;
+  const bracket = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(v);
+  if (bracket) {
+    if (bracket[2] !== undefined && Number(bracket[2]) > 65535) return null;
+    v = bracket[1];
+  } else {
+    const v4port = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(v);
+    if (v4port) {
+      if (Number(v4port[2]) > 65535) return null;
+      v = v4port[1];
+    }
+  }
+  const kind = isIP(v);
+  if (kind === 4) return v;
+  if (kind === 6) return v.toLowerCase();
+  return null;
+}
 
 /**
- * The address to trust. `get` reads a request header.
+ * Phusion Passenger (how the hotel's cPanel runs the PMS) adds to every request it hands to a Node app, AFTER all the
+ * visitor's headers, «X-Forwarded-For: <REMOTE_ADDR>» and «!~Passenger-Client-Address: <REMOTE_ADDR>», REMOTE_ADDR being
+ * the TCP peer as Apache sees it (src/agent/Core/Controller/SendRequest.cpp, Passenger 6). A visitor cannot send a
+ * «!~…» header through Passenger: its core rejects any «!~» header outside the web server's password-marked block
+ * (ServerKit/HttpHeaderParser.h, ERROR_SECURE_HEADER_NOT_ALLOWED). Outside Passenger anyone could send it, so it is
+ * read only when Passenger started the process (it sets IN_PASSENGER=1).
+ */
+export const PASSENGER_CLIENT_HEADER = "!~passenger-client-address";
+const underPassenger = () => typeof process !== "undefined" && process.env?.IN_PASSENGER === "1";
+
+/**
+ * The address to trust and where it came from. `get` reads a request header.
  *
  * CF-Connecting-IP is trusted ONLY with `{ viaCloudflare: true }`, i.e. when the request carried the origin key
  * (EDGE_HEADER matched — proxy.ts decides): the server's own address is public and the lock is off by default, so a
  * request sent straight to it can carry any CF-Connecting-IP it likes (review finding 5 — that dodged every per-address
- * limit and wrote fake addresses into the Security center). Otherwise: the LAST X-Forwarded-For entry (the one the
- * last hop in front of the application — Cloudflare, Apache/Passenger — appends; a visitor can only write the entries
- * before it), else X-Real-IP, else "unknown".
+ * limit and wrote fake addresses into the Security center). Then, under Passenger, Passenger's own client-address
+ * header (above); otherwise the LAST X-Forwarded-For entry (the one the last hop in front of the application —
+ * Passenger — appends; a visitor can only write the entries before it), else X-Real-IP, else "unknown".
+ * Every value is normalised (normalizeIp): no ports, lowercase IPv6, garbage → not used.
  */
-export function pickClientIp(get, { viaCloudflare = false } = {}) {
+export function explainClientIp(get, { viaCloudflare = false, passenger = underPassenger() } = {}) {
   if (viaCloudflare) {
-    const cf = String(get("cf-connecting-ip") ?? "").trim();
-    if (ipLike(cf)) return cf;
+    const cf = normalizeIp(get("cf-connecting-ip"));
+    if (cf) return { ip: cf, source: "cloudflare" };
   }
+  if (passenger) {
+    const peer = normalizeIp(get(PASSENGER_CLIENT_HEADER));
+    if (peer) return { ip: peer, source: "passenger" };
+  }
+  // Empty entries («a, , b ,») are dropped; the right-most real entry decides — a bad one is NOT skipped to an earlier
+  // (forgeable) entry.
   const chain = String(get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  const last = chain[chain.length - 1];
-  if (ipLike(last)) return last;
-  const real = String(get("x-real-ip") ?? "").trim();
-  return ipLike(real) ? real : "unknown";
+  const last = normalizeIp(chain[chain.length - 1]);
+  if (last) return { ip: last, source: "x-forwarded-for" };
+  const real = normalizeIp(get("x-real-ip"));
+  return real ? { ip: real, source: "x-real-ip" } : { ip: "unknown", source: "none" };
 }
+export const pickClientIp = (get, options) => explainClientIp(get, options).ip;
 
 /** A new origin-lock key (shown once to the owner, pasted into Cloudflare). */
 export const newEdgeSecret = (rand = randomBytes) => `ce_${rand(24).toString("base64url")}`;

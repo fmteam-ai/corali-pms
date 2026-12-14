@@ -66,3 +66,65 @@ test("request-limit clientIp(): without the proxy header, CF-Connecting-IP is no
   assert.equal(clientIp(req({ "cf-connecting-ip": "1.2.3.4" })), "unknown");
   assert.equal(clientIp(req({ [CLIENT_IP_HEADER]: "84.1.2.3", "cf-connecting-ip": "1.2.3.4" })), "84.1.2.3");
 });
+
+test("normalizeIp: strips ports, unwraps [v6], lowercases v6, rejects garbage (review 2, finding 2)", async () => {
+  const { normalizeIp } = await import("../scripts/security-core.mjs");
+  assert.equal(normalizeIp("1.2.3.4:5678"), "1.2.3.4");
+  assert.equal(normalizeIp(" 1.2.3.4 "), "1.2.3.4");
+  assert.equal(normalizeIp("[2001:DB8::1]:443"), "2001:db8::1");
+  assert.equal(normalizeIp("[2001:db8::1]"), "2001:db8::1");
+  assert.equal(normalizeIp("2001:DB8::1"), "2001:db8::1");
+  assert.equal(normalizeIp("::ffff:1.2.3.4"), "::ffff:1.2.3.4");
+  for (const bad of ["", "   ", "unknown", "1.2.3", "999.1.1.1", "1.2.3.4:99999", "1.2.3.4:", "::::::::::", "abc", "1.2.3.4.5", "<script>", "1.2.3.4 5.6.7.8", "2001:db8::1:8080:zz", null, undefined]) assert.equal(normalizeIp(bad as Any), null, String(bad));
+});
+
+test("pickClientIp: one address per client whatever the port, spaces and empty XFF entries", () => {
+  const h = (x: Record<string, string>) => (n: string) => x[n] ?? null;
+  assert.equal(pickClientIp(h({ "x-forwarded-for": "9.9.9.9, 203.0.113.7:51234" })), "203.0.113.7");
+  assert.equal(pickClientIp(h({ "x-forwarded-for": "9.9.9.9 ,  203.0.113.7 , ," })), "203.0.113.7");
+  assert.equal(pickClientIp(h({ "x-forwarded-for": "9.9.9.9, [2001:DB8::7]:443" })), "2001:db8::7");
+  assert.equal(pickClientIp(h({ "x-forwarded-for": "9.9.9.9, garbage" })), "unknown", "a bad right-most entry is not skipped to a forgeable one");
+  assert.equal(pickClientIp(h({ "cf-connecting-ip": "84.1.2.3:1" }), { viaCloudflare: true }), "84.1.2.3");
+  assert.equal(pickClientIp(h({ "x-real-ip": " 10.0.0.5:80 " })), "10.0.0.5");
+});
+
+test("Passenger's client-address header (review 2, finding 3): used only under Passenger, never a forged XFF", async () => {
+  const { PASSENGER_CLIENT_HEADER, explainClientIp } = await import("../scripts/security-core.mjs");
+  const h = (x: Record<string, string>) => (n: string) => x[n] ?? null;
+  // What Node receives behind Passenger: the visitor's X-Forwarded-For, then Passenger's own entry, joined by Node.
+  const viaPassenger = { "x-forwarded-for": "6.6.6.6, 203.0.113.9", [PASSENGER_CLIENT_HEADER]: "203.0.113.9", "cf-connecting-ip": "7.7.7.7" };
+  assert.deepEqual(explainClientIp(h(viaPassenger), { passenger: true }), { ip: "203.0.113.9", source: "passenger" });
+  assert.deepEqual(explainClientIp(h({ ...viaPassenger, "x-forwarded-for": "6.6.6.6, 1.1.1.1" }), { passenger: true }), { ip: "203.0.113.9", source: "passenger" }, "the Passenger header wins over any XFF");
+  // Not under Passenger: the header could be sent by anyone, so it is ignored.
+  assert.deepEqual(explainClientIp(h({ [PASSENGER_CLIENT_HEADER]: "1.2.3.4", "x-forwarded-for": "198.51.100.9" }), { passenger: false }), { ip: "198.51.100.9", source: "x-forwarded-for" });
+  // The origin key still takes precedence (Apache's peer is then a Cloudflare edge address).
+  assert.deepEqual(explainClientIp(h({ ...viaPassenger, "cf-connecting-ip": "84.1.2.3" }), { passenger: true, viaCloudflare: true }), { ip: "84.1.2.3", source: "cloudflare" });
+  // Default follows IN_PASSENGER.
+  const before = process.env.IN_PASSENGER;
+  try {
+    process.env.IN_PASSENGER = "1";
+    assert.equal(pickClientIp(h(viaPassenger)), "203.0.113.9");
+    delete process.env.IN_PASSENGER;
+    assert.equal(pickClientIp(h({ [PASSENGER_CLIENT_HEADER]: "1.2.3.4" })), "unknown");
+  } finally { if (before === undefined) delete process.env.IN_PASSENGER; else process.env.IN_PASSENGER = before; }
+});
+
+test("proxy under Passenger: forged XFF / CF-Connecting-IP / X-Real-IP do not change the address", async () => {
+  const { PASSENGER_CLIENT_HEADER } = await import("../scripts/security-core.mjs");
+  const before = process.env.IN_PASSENGER;
+  process.env.IN_PASSENGER = "1";
+  try {
+    const r = await run("/api/auth/login", { "x-forwarded-for": "203.0.113.66, 192.0.2.10", "cf-connecting-ip": "203.0.113.77", "x-real-ip": "203.0.113.88", [PASSENGER_CLIENT_HEADER]: "192.0.2.10" });
+    assert.equal(r.ip, "192.0.2.10");
+  } finally { if (before === undefined) delete process.env.IN_PASSENGER; else process.env.IN_PASSENGER = before; }
+});
+
+test("GET /api/health/client-ip: echoes the address the PMS decided and its source (owner diagnostic)", async () => {
+  const { GET } = loadModule("app/api/health/client-ip/route.ts");
+  const res = await GET(new Request("https://pms.example/api/health/client-ip", { headers: { [CLIENT_IP_HEADER]: "192.0.2.10", "x-forwarded-for": "203.0.113.66, 192.0.2.10", "x-corali-client-ip-source": "passenger" } }));
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const body = await res.json();
+  assert.equal(body.ip, "192.0.2.10");
+  assert.equal(body.source, "passenger");
+  assert.equal(body.forwardedFor, "203.0.113.66, 192.0.2.10");
+});

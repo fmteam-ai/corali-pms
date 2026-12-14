@@ -116,6 +116,18 @@ export function forbiddenGrants(actor: Holder, before: Holder | null, after: Hol
   return [...new Set([...gained, ...stored])].filter((key) => !mayGrant(key));
 }
 
+/**
+ * Review 2, finding 1: may the actor take over the target's account? True when the target can do something the actor
+ * cannot (its effective permissions are not a subset of the actor's). Then a delegated user manager must not reset the
+ * target's password, deactivate it or change its role — otherwise they would sign in as a more powerful user. The owner
+ * holds everything (never exceeded); equal admin peers, or an actor whose permissions are a superset, stay allowed.
+ */
+export function targetExceedsActor(actor: Holder, target: Holder): boolean {
+  if (actor.role === "owner") return false;
+  const holds = effectivePermissions(actor.role, actor.permissions);
+  return [...effectivePermissions(target.role, target.permissions)].some((key) => !holds.has(key));
+}
+
 export function roleDefault(role: Role, permission: Permission): boolean {
   return rolePermissions[role].has(permission);
 }

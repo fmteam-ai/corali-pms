@@ -17,12 +17,18 @@ export function UsersManager({ lang, initial, currentUserId }: { lang: PmsLang; 
   const [busy, setBusy] = useState(false);
   const roles = assignable;
 
+  function errorText(j: { error?: string; permissions?: unknown }) {
+    if (j.error === "FORBIDDEN_TARGET") return t("users.forbiddenTarget");
+    if (j.error === "OWNER_PROTECTED") return t("users.ownerProtected");
+    if (j.error === "FORBIDDEN_GRANT") return t("users.forbiddenGrant", { list: Array.isArray(j.permissions) ? j.permissions.join(", ") : "" });
+    return j.error ?? t("users.saveFailed");
+  }
   async function send(method: "POST" | "PATCH", body: object, success: string) {
     setBusy(true);
     try {
       const r = await fetch("/api/pms/users", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const j = await r.json();
-      if (!r.ok) { setMsg(j.error === "FORBIDDEN_GRANT" && Array.isArray(j.permissions) ? `FORBIDDEN_GRANT: ${j.permissions.join(", ")}` : j.error ?? t("users.saveFailed")); return false; }
+      if (!r.ok) { setMsg(errorText(j)); return false; }
       setUsers((v) => (method === "POST" ? [...v, j.user] : v.map((x) => (x.id === j.user.id ? { ...x, ...j.user } : x))));
       setMsg(success);
       return true;
