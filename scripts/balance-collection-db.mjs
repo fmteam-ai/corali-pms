@@ -68,25 +68,71 @@ export async function clearSettledDeadlines(client, owner) {
   return (await client.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND balance_deadline_at IS NOT NULL AND balance_cents<=0`, [owner])).rowCount;
 }
 
+// ---------------- Card payments on the ledger ----------------
+// Every card payment the run records (automatic charge, PMS charge found pending or processing) is recorded exactly
+// as lib/pms-card-charge records it when staff get Stripe's answer: the folio is set up the first time
+// (lib/folio-db ensureFolio), the payment line is posted, total and balance are recomputed from the ledger (recalcBooking,
+// same arithmetic: ota-modify-core folioTotals) and a payment above the balance owed is flagged for a refund.
+
+const LEDGER_LOCK = `SELECT id,reference,total_cents,balance_cents,check_in,check_out,folio_initialized_at,created_at,status FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`;
+
+/** lib/folio-db ensureFolio: nightly rates from the booked total and the payment implied at booking, once. */
+async function ensureLedger(client, owner, b, now) {
+  if (b.folio_initialized_at) return;
+  const existing = (await client.query(`SELECT amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id])).rows;
+  const nightly = await client.query(`SELECT 1 FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 LIMIT 1`, [owner, b.id]);
+  if (!nightly.rowCount) {
+    for (const night of revisionNights({ totalCents: Number(b.total_cents) }, String(b.check_in), String(b.check_out))) {
+      await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','system',$5) ON CONFLICT DO NOTHING`, [owner, b.id, night.stay_date, night.amount_cents, now]);
+    }
+    const paid = Math.max(0, Math.trunc(Number(b.total_cents) + existing.reduce((sum, e) => sum + Number(e.amount_cents), 0) - Number(b.balance_cents)));
+    if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other',$3,$4,'guest','system',$5,'prior')`, [owner, b.id, "Πληρωμή κατά την κράτηση / Payment at booking", -paid, Number(b.created_at ?? now)]);
+  }
+  await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, owner, b.id]);
+}
+
+/** lib/folio-db recalcBooking: total and balance from the ledger; a balance at zero ends any payment deadline. */
+async function recalcLedger(client, owner, bookingId) {
+  const nights = (await client.query(`SELECT amount_cents FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, bookingId])).rows;
+  if (!nights.length) return false;
+  const entries = (await client.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, bookingId])).rows;
+  const t = folioTotals(nights, entries);
+  await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2::bigint),balance_deadline_at=CASE WHEN $2::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$3 AND id=$4`, [t.charges, t.balance, owner, bookingId]);
+  return true;
+}
+
 /**
- * A succeeded Stripe card payment (automatic balance charge, or a PMS charge that was processing): payment transaction,
- * folio line, balance; a balance at zero ends any payment deadline. Idempotent on the PaymentIntent id.
+ * Post a card payment on the booking's ledger, as lib/pms-card-charge records one (booking row locked by the caller,
+ * `b` read under that lock): folio set up the first time, one payment line per PaymentIntent, total and balance
+ * recomputed from the ledger (a balance at zero ends any payment deadline), a payment above the balance owed just
+ * before flagged for a refund. Returns whether the line was new.
+ */
+async function postLedgerPayment(client, owner, b, reference, amount, { description, actor, now }) {
+  await ensureLedger(client, owner, b, now);
+  const f = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [owner, b.id, description, -amount, actor, now, reference]);
+  // (a stay without nights has no ledger to recompute: the stored balance goes down by the payment)
+  if (!(await recalcLedger(client, owner, b.id)) && f.rowCount) await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, b.id]);
+  // more than was owed just before (also paid by link or in cash meanwhile): reception checks for a refund
+  const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
+  if (over) await notify(client, owner, b.id, over.titleEl, over.titleEn, now);
+  return f.rowCount > 0;
+}
+
+/**
+ * A succeeded Stripe card payment (automatic balance charge, or a PMS charge that was processing): payment transaction
+ * and the ledger payment (postLedgerPayment: folio line, recomputed total and balance). Idempotent on the
+ * PaymentIntent id.
  */
 export async function recordCardPayment(client, owner, bookingId, intentId, amount, { description, actor, now = Date.now() }) {
-  const before = (await client.query(`SELECT reference,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId])).rows[0];
+  const b = (await client.query(LEDGER_LOCK, [owner, bookingId])).rows[0];
+  if (!b) return false;
   const t = await client.query(
     `INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','succeeded',$4,'EUR',$5)
      ON CONFLICT(provider,provider_reference) DO UPDATE SET status='succeeded',amount_cents=EXCLUDED.amount_cents WHERE payment_transactions.status<>'succeeded' RETURNING id`,
     [owner, bookingId, intentId, amount, now],
   );
   if (!t.rowCount) return false;
-  const f = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'stripe',$7) ON CONFLICT DO NOTHING RETURNING id`, [owner, bookingId, description, -amount, actor, now, intentId]);
-  if (f.rowCount) {
-    await client.query(`UPDATE bookings SET balance_cents=GREATEST(0,balance_cents-$1::bigint),balance_deadline_at=CASE WHEN balance_cents-$1::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$2 AND id=$3`, [amount, owner, bookingId]);
-    // more than was owed just before (also paid by link or in cash meanwhile): reception checks for a refund
-    const over = before ? overpaymentNotice({ amount, balanceBefore: Number(before.balance_cents), reference: String(before.reference) }) : null;
-    if (over) await notify(client, owner, bookingId, over.titleEl, over.titleEn, now);
-  }
+  await postLedgerPayment(client, owner, b, intentId, amount, { description, actor, now });
   return true;
 }
 
@@ -264,37 +310,6 @@ export async function markOperationUnknown(client, owner, row, now = Date.now())
   return true;
 }
 
-// ---------------- PMS card charge found by the run (pmsop_…) ----------------
-// Recorded exactly as lib/pms-card-charge records it when staff get Stripe's answer: the folio is set up the first time
-// (lib/folio-db ensureFolio), the payment line is posted, total and balance are recomputed from the ledger (recalcBooking,
-// same arithmetic: ota-modify-core folioTotals) and a payment above the balance owed is flagged for a refund.
-
-const LEDGER_LOCK = `SELECT id,reference,total_cents,balance_cents,check_in,check_out,folio_initialized_at,created_at,status FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`;
-
-/** lib/folio-db ensureFolio: nightly rates from the booked total and the payment implied at booking, once. */
-async function ensureLedger(client, owner, b, now) {
-  if (b.folio_initialized_at) return;
-  const existing = (await client.query(`SELECT amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id])).rows;
-  const nightly = await client.query(`SELECT 1 FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 LIMIT 1`, [owner, b.id]);
-  if (!nightly.rowCount) {
-    for (const night of revisionNights({ totalCents: Number(b.total_cents) }, String(b.check_in), String(b.check_out))) {
-      await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','system',$5) ON CONFLICT DO NOTHING`, [owner, b.id, night.stay_date, night.amount_cents, now]);
-    }
-    const paid = Math.max(0, Math.trunc(Number(b.total_cents) + existing.reduce((sum, e) => sum + Number(e.amount_cents), 0) - Number(b.balance_cents)));
-    if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other',$3,$4,'guest','system',$5,'prior')`, [owner, b.id, "Πληρωμή κατά την κράτηση / Payment at booking", -paid, Number(b.created_at ?? now)]);
-  }
-  await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, owner, b.id]);
-}
-
-/** lib/folio-db recalcBooking: total and balance from the ledger; a balance at zero ends any payment deadline. */
-async function recalcLedger(client, owner, bookingId) {
-  const nights = (await client.query(`SELECT amount_cents FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [owner, bookingId])).rows;
-  if (!nights.length) return;
-  const entries = (await client.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, bookingId])).rows;
-  const t = folioTotals(nights, entries);
-  await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2::bigint),balance_deadline_at=CASE WHEN $2::bigint<=0 THEN NULL ELSE balance_deadline_at END,version=version+1 WHERE owner_id=$3 AND id=$4`, [t.charges, t.balance, owner, bookingId]);
-}
-
 /**
  * Step 3 for a PMS charge found at Stripe by the run (booking and operation locked): `succeeded` (recorded as the PMS
  * would, staff told), `processing` (the processing loop records it later), `closed` (Stripe did not charge: staff told,
@@ -317,12 +332,8 @@ export async function settlePmsOperation(client, owner, bookingId, opId, intent,
     }
     const amount = Number(intent.amount_received ?? intent.amount ?? op.amount_cents);
     await client.query(`UPDATE payment_transactions SET provider_reference=$1,status='succeeded',amount_cents=$2 WHERE id=$3`, [intent.id, amount, opId]);
-    await ensureLedger(client, owner, b, now);
-    const f = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other',$3,$4,'guest','stripe',$5,'stripe',$6) ON CONFLICT DO NOTHING RETURNING id`, [owner, b.id, "Stripe card charge (PMS)", -amount, now, intent.id]);
-    await recalcLedger(client, owner, b.id);
+    await postLedgerPayment(client, owner, b, intent.id, amount, { description: "Stripe card charge (PMS)", actor: "stripe", now });
     await client.query(`UPDATE balance_collection_attempts SET status='succeeded' WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [owner, b.id, intent.id]);
-    const over = f.rowCount ? overpaymentNotice({ amount, balanceBefore: Number(b.balance_cents), reference: String(b.reference) }) : null;
-    if (over) await notify(client, owner, b.id, over.titleEl, over.titleEn, now);
     await notify(client, owner, b.id, `Καταγράφηκε η χρέωση κάρτας από το PMS ${euro(amount)} · ${b.reference} (η απάντηση του Stripe είχε χαθεί)`, `PMS card charge ${euro(amount)} · ${b.reference} recorded (Stripe's answer had been lost)`, now);
     return { kind: "succeeded", booking: b };
   }
