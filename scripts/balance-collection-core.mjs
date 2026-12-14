@@ -20,7 +20,9 @@ export function attemptAllowed(attempts, now) {
   // a charge still processing at the bank blocks new attempts until a later run sees its final result
   // and so does one whose result is unknown (`unknown`: until the hourly re-lookup or staff resolve it — never by
   // «Keep the booking» or a balance paid to zero; payment-progress-core UNKNOWN_CHARGE_NOTICE)
-  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown")) return false;
+  // and a disputed charge on this card (`dispute_hold`: staff chose «Δεν έγινε» on a disputed match, or a balance payment
+  // came in disputed): never charged automatically again — staff charge from the PMS or take the payment another way
+  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown" || a.status === "dispute_hold")) return false;
   const tries = attempts.filter((a) => a.status === "failed");
   if (tries.length >= MAX_ATTEMPTS) return false;
   const last = attempts[0];

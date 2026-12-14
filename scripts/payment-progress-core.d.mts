@@ -14,7 +14,8 @@ export declare function unknownCardCharges(client: Q, owner: string, bookingId: 
 export declare function closeUnknownAttempt(client: Q, owner: string, bookingId: number, reference: string): Promise<void>;
 type UnknownOp = { id: number; reference: string; amountCents: number; createdAt: number };
 export type MoneyProblem = { reason: "disputed" | "currency" } | { reason: "refunded"; refundedCents: number } | { reason: "partial_refund"; keptCents: number; refundedCents: number };
-type FoundIntent = { id: string; currency?: string | null; amount_received?: number | null; latest_charge?: unknown };
+type FoundIntent = { id: string; status?: string; currency?: string | null; amount?: number | null; amount_received?: number | null; latest_charge?: unknown; metadata?: Record<string, string> | null };
+export declare const HELD_REFERENCE: string;
 export declare function intentMoneyProblem(intent: { currency?: string | null; amount_received?: number | null; latest_charge?: unknown } | null | undefined): MoneyProblem | null;
 export declare function moneyProblemText(problem: MoneyProblem | null, intent: { currency?: string | null } | null | undefined): { el: string; en: string };
 export declare function holdProblemOperation(client: Q, owner: string, row: { id: number; booking_id: number; amount_cents: number; provider_reference: string; reference: string }, intent: FoundIntent, now?: number): Promise<{ kind: "settled" | "refunded" }>;

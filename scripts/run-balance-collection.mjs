@@ -13,7 +13,7 @@ import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, recordAutoCharge, recordCardPayment, recordProcessingFailed } from "./balance-collection-db.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -152,21 +152,13 @@ try {
   const key = await stripeKey();
   // Card payments that were still processing at Stripe: look up their final result first.
   for (const row of key ? await processingPayments(pool, owner) : []) {
-    const intent = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(row.provider_reference)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    if (!intent || intent.status === "processing") continue;
-    const auto = intent.metadata?.kind === "balance_auto", amount = Number(intent.amount_received ?? row.amount_cents);
+    // the charge expanded: one refunded / disputed meanwhile is held for staff, never recorded (settleProcessingIntent)
+    const intent = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(row.provider_reference)}?expand[]=latest_charge`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     try {
-      if (intent.status === "succeeded") {
-        await tx((client) => (auto
-          ? recordAutoCharge(client, owner, { id: row.booking_id, reference: row.reference }, intent.id, amount)
-          : recordCardPayment(client, owner, row.booking_id, intent.id, amount, { description: "Stripe card charge (PMS)", actor: "stripe" }).then(async (done) => { if (done) await notify(`Ολοκληρώθηκε η χρέωση κάρτας €${(amount / 100).toFixed(2)} · ${row.reference}`, `Card charge completed €${(amount / 100).toFixed(2)} · ${row.reference}`, row.booking_id); })));
-      } else {
-        const reason = String(intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? intent.status).slice(0, 120);
-        const open = await tx((client) => recordProcessingFailed(client, owner, row, reason));
-        if (open && auto) {
-          const booking = (await pool.query(`SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, row.booking_id])).rows[0];
-          if (booking) await requestPayment(booking, Number(booking.balance_cents), reason);
-        }
+      const r = await settleProcessingIntent(tx, owner, row, intent);
+      if (r.kind === "failed" && r.open && r.auto) {
+        const booking = (await pool.query(`SELECT id,reference,status,check_in,check_out,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,balance_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, row.booking_id])).rows[0];
+        if (booking) await requestPayment(booking, Number(booking.balance_cents), r.reason);
       }
     } catch (error) { console.error(`Could not settle processing payment ${row.provider_reference}`, error); }
   }

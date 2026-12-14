@@ -8,7 +8,9 @@ export async function POST(request:Request){const c=env(),credentials=await stri
   // another currency is not ours to record: recordBalanceCheckout refuses it and alerts reception.
   if(session.payment_status!=="paid"){if(event.type==="checkout.session.completed")await withTransaction(client=>holdBalanceCheckout(client,c.PMS_OWNER_ID,session)).catch(e=>console.error("balance hold failed",e));return Response.json({ok:true,pending:true})}
   let r;
-  try{r=await withTransaction(client=>recordBalanceCheckout(client,c.PMS_OWNER_ID,session))}catch(e){console.error("balance fulfillment failed",e);return Response.json({ok:false,error:"BALANCE_FULFILLMENT_FAILED"},{status:409})}
+  // the PaymentIntent with its charge (best effort, outside the transaction): one refunded / disputed by now is held, not recorded
+  const balanceIntent=typeof session.payment_intent==="string"&&session.payment_intent?await stripe.paymentIntents.retrieve(String(session.payment_intent),{expand:["latest_charge"]}).catch(()=>null):null
+  try{r=await withTransaction(client=>recordBalanceCheckout(client,c.PMS_OWNER_ID,session,balanceIntent))}catch(e){console.error("balance fulfillment failed",e);return Response.json({ok:false,error:"BALANCE_FULFILLMENT_FAILED"},{status:409})}
   // after commit, best effort: other open pages of the same booking can no longer be paid
   for(const id of r.expire)await stripe.checkout.sessions.expire(id).catch(()=>undefined);
   return Response.json(r.body,{status:r.status});

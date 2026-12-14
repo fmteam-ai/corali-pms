@@ -116,12 +116,13 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
  * the operation (less STRIPE_LOOKUP_SKEW_S: `PI_TOO_OLD`), was not made for another operation, is not disputed
  * (`PI_DISPUTED`: recorded by hand once the dispute ends) or fully refunded (`PI_REFUNDED`) and is not recorded already.
  * Partly refunded: the amount kept is recorded (folio line and transaction = kept, reference = the PaymentIntent) once
- * staff confirm it (`confirmPartial`; else `CONFIRM_PARTIAL_REFUND:<kept>,<refunded>` for the prompt).
+ * staff confirm it (`confirmPartial` = the `<kept>,<refunded>` they were shown; else, or when the figures changed meanwhile,
+ * `CONFIRM_PARTIAL_REFUND:<kept>,<refunded>` for the prompt).
  * The `unknown` operation becomes that PaymentIntent's row
  * (`succeeded`), its attempt `reviewed`; an automatic charge gets a `succeeded` attempt as when the run records it.
  * Idempotent on the PaymentIntent id: a repeat returns `already`.
  */
-export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntents, o: { ownerId: string; actor: string; bookingId: number; opId: number; paymentIntentId: string; confirmPartial?: boolean }) {
+export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntents, o: { ownerId: string; actor: string; bookingId: number; opId: number; paymentIntentId: string; confirmPartial?: string }) {
   const pi = String(o.paymentIntentId).trim();
   if (!/^pi_[A-Za-z0-9_]{1,200}$/.test(pi)) throw Error("INVALID_PAYMENT_ID");
   const first = await tx((c) => loadOp(c, o.ownerId, o.bookingId, o.opId, false));
@@ -147,7 +148,8 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
   if (problem?.reason === "refunded") throw Error("PI_REFUNDED");
   if (problem?.reason === "currency") throw Error("PI_CURRENCY_MISMATCH");
   const partial = problem?.reason === "partial_refund" ? { kept: problem.keptCents, refunded: problem.refundedCents } : null;
-  if (partial && !o.confirmPartial) throw Error(`CONFIRM_PARTIAL_REFUND:${partial.kept},${partial.refunded}`);
+  // staff confirm the figures they were shown: refunded more meanwhile → asked again with the new ones
+  if (partial && o.confirmPartial !== `${partial.kept},${partial.refunded}`) throw Error(`CONFIRM_PARTIAL_REFUND:${partial.kept},${partial.refunded}`);
   return tx(async (c) => {
     const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, true);
     if (op.status === "succeeded" && op.providerReference === pi) return { already: true, reference: pi };
@@ -175,7 +177,9 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
  * allowed (Stripe's refund is the proof, said in the notice); when Stripe cannot tell, or a match is disputed or in
  * another currency, staff must type a NO_CHARGE_CONFIRMATIONS text (`CONFIRM_NO_CHARGE:<unreachable|no_customer|
  * too_many|currency|disputed>` otherwise, for the prompt). The charge and its attempt become `reviewed`: automatic
- * collection and cancellation of the booking go on.
+ * collection and cancellation of the booking go on — except after a disputed match: a `dispute_hold` attempt keeps
+ * automatic charging of the booking's card off (balance-collection-core attemptAllowed) until staff act (charge from the
+ * PMS, or take the payment another way).
  */
 export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; actor: string; bookingId: number; opId: number; confirmText?: string }) {
   const lookup = await lookupUnknownCharge(tx, intents, o);
@@ -191,12 +195,14 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
     if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
     await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE id=$1 AND status='unknown'`, [op.id]);
     await closeUnknownAttempt(c, o.ownerId, o.bookingId, op.reference);
+    // the guest disputes a charge on this card: never charged again automatically (staff decide)
+    if (why === "disputed") await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'dispute_hold',$4,$5)`, [o.ownerId, o.bookingId, op.amountCents, op.reference, Date.now()]);
     const how = {
       unreachable: { el: "χωρίς έλεγχο Stripe (δεν απάντησε)", en: "without a Stripe check (unreachable)" },
       no_customer: { el: "χωρίς έλεγχο Stripe (η κράτηση δεν έχει πελάτη Stripe)", en: "without a Stripe check (no Stripe customer on the booking)" },
       too_many: { el: "Ο έλεγχος στο Stripe δεν ολοκληρώθηκε (πολλές πληρωμές)", en: "The Stripe check did not finish (too many payments)" },
       currency: { el: "στο Stripe χρέωση σε άλλο νόμισμα — επιβεβαίωση με πληκτρολόγηση", en: "Stripe shows a charge in another currency — typed confirmation" },
-      disputed: { el: "στο Stripe χρέωση σε αμφισβήτηση — επιβεβαίωση με πληκτρολόγηση", en: "Stripe shows a disputed charge — typed confirmation" },
+      disputed: { el: "στο Stripe χρέωση σε αμφισβήτηση — επιβεβαίωση με πληκτρολόγηση · η αυτόματη χρέωση της κάρτας σταματά για την κράτηση", en: "Stripe shows a disputed charge — typed confirmation · automatic charging of the card stops for this booking" },
       refunded: { el: "στο Stripe μόνο χρέωση με πλήρη επιστροφή χρημάτων", en: "Stripe shows only a fully refunded charge" },
       none: { el: "έλεγχος Stripe: καμία χρέωση", en: "Stripe check: no charge" },
     }[why ?? "none"];

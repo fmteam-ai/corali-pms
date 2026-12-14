@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, holdProblemOperation, intentMoneyProblem, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, holdProblemOperation, intentMoneyProblem, moneyProblemText, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseStaleCheckouts, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -187,8 +187,13 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     throw Error("PAYMENT_UNKNOWN");
   }
   if (step.kind === "resolve") {
-    const intent = await intents.retrieve(String(step.op.provider_reference));
+    // the charge expanded: one that succeeded at the bank but was refunded / disputed meanwhile is held, never recorded
+    const intent = (await intents.retrieve(String(step.op.provider_reference), { expand: ["latest_charge"] })) as Intent;
     if (intent.status === "processing") throw Error("PAYMENT_PROCESSING");
+    if (intent.status === "succeeded" && intentMoneyProblem(intent)) {
+      await tx((c) => holdProblemOperation(c, o.ownerId, { id: opId, booking_id: o.bookingId, amount_cents: opAmount, provider_reference: String(step.op.provider_reference), reference: String(step.card.reference) }, intent, Date.now()));
+      throw Error("PAYMENT_UNKNOWN");
+    }
     const done = await settle(tx, { ...o, amountCents: opAmount }, opId, intent).catch((e) => {
       if (closedByStripe(e)) return null;
       throw e;
@@ -218,10 +223,20 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     if (definitiveDecline(e)) await tx((c) => c.query(`UPDATE payment_transactions SET status='failed' WHERE id=$1 AND status='pending'`, [opId]));
     throw e;
   }
+  // a replay of a charge made earlier with this key may come back refunded / disputed: held, never recorded (checked
+  // only when Stripe sent the charge itself — a create answers with its id)
+  if (intent.status === "succeeded" && typeof intent.latest_charge === "object" && intent.latest_charge && intentMoneyProblem(intent)) {
+    await tx((c) => holdProblemOperation(c, o.ownerId, { id: opId, booking_id: o.bookingId, amount_cents: opAmount, provider_reference: String(step.op.provider_reference), reference: String(b.reference) }, intent, Date.now()));
+    throw Error("PAYMENT_UNKNOWN");
+  }
   return settle(tx, o, opId, intent);
 }
 
-/** Capture (part of) a held amount; a capture already done at Stripe (a retry after a failed save) is recorded. */
+/**
+ * Capture (part of) a held amount; a capture already done at Stripe (a retry after a failed save) is recorded — unless
+ * its charge was refunded (in part or whole) or disputed meanwhile: then nothing is recorded, staff are told
+ * (`CAPTURE_MONEY_PROBLEM`) and record by hand what the hotel kept.
+ */
 export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o: { ownerId: string; actor: string; bookingId: number; amountCents?: number }) {
   const b = (await tx((c) => c.query(`SELECT stripe_authorization_ref,stripe_authorized_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId]))).rows[0];
   if (!b) throw Error("NOT_FOUND");
@@ -233,8 +248,19 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     intent = await intents.capture(ref, { amount_to_capture: amount }, { idempotencyKey: `corali-capture-${ref}-${amount}` });
   } catch (e) {
     if ((e as { code?: string })?.code !== "payment_intent_unexpected_state") throw e;
-    intent = await intents.retrieve(ref);
+    intent = (await intents.retrieve(ref, { expand: ["latest_charge"] })) as Intent;
     if (intent.status !== "succeeded") throw e;
+    const problem = intentMoneyProblem(intent);
+    if (problem) {
+      const why = moneyProblemText(problem, intent);
+      await tx(async (c) => {
+        const bk = (await c.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId])).rows[0];
+        const link = `/pms/reservations/${o.bookingId}#capture-problem-${ref}-${problem.reason}`;
+        if ((await c.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [o.ownerId, link])).rowCount) return;
+        await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `ΕΛΕΓΞΤΕ στο Stripe: η δέσμευση ${euro(Number(intent.amount_received ?? amount))} · ${bk?.reference ?? ""} (${ref}) εισπράχθηκε αλλά ${why.el} — δεν καταχωρήθηκε· καταχωρήστε χειροκίνητα στο folio ό,τι κρατήθηκε`.slice(0, 300), titleEn: `CHECK in Stripe: the hold ${euro(Number(intent.amount_received ?? amount))} · ${bk?.reference ?? ""} (${ref}) was captured but ${why.en} — not recorded; record by hand in the folio what was kept`.slice(0, 300), link });
+      });
+      throw Error("CAPTURE_MONEY_PROBLEM");
+    }
   }
   if (intent.status !== "succeeded") throw Error("CAPTURE_FAILED");
   const captured = Number(intent.amount_received ?? amount);

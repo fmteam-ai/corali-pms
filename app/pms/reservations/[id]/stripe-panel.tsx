@@ -54,10 +54,11 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmChargeUnknown", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), unknown: String(detail ?? "").split(",").map((c) => euro(Number(c) || 0)).join(", ") }))) { setBusy(false); return act({ ...body, confirmUnknown: true }, null); }
         return;
       }
-      // CONFIRM_PARTIAL_REFUND:<kept>,<refunded>: «Η χρέωση έγινε» on a partly refunded payment records the amount kept
-      if (code === "CONFIRM_PARTIAL_REFUND" && !("confirmPartial" in body)) {
+      // CONFIRM_PARTIAL_REFUND:<kept>,<refunded>: «Η χρέωση έγινε» on a partly refunded payment records the amount kept;
+      // the figures confirmed are sent back (the server asks again with new ones if more was refunded meanwhile)
+      if (code === "CONFIRM_PARTIAL_REFUND" && (body as { confirmPartial?: string }).confirmPartial !== detail) {
         const [kept, refunded] = String(detail ?? "").split(",").map((c) => Number(c) || 0);
-        if (confirm(t("stp.unknown.confirmPartial", { kept: euro(kept), refunded: euro(refunded) }))) { setBusy(false); return act({ ...body, confirmPartial: true }, null); }
+        if (confirm(t("stp.unknown.confirmPartial", { kept: euro(kept), refunded: euro(refunded) }))) { setBusy(false); return act({ ...body, confirmPartial: detail }, null); }
         return;
       }
       // «Δεν έγινε χρέωση» while Stripe cannot tell (not answering / no Stripe customer / too many payments) or shows only
@@ -68,7 +69,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         return;
       }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "CAPTURE_MONEY_PROBLEM", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || code === "PREVIOUS_PAYMENT_SETTLED") { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }

@@ -137,25 +137,41 @@ export function moneyProblemText(problem, intent) {
   }
 }
 
-const OPEN_OPERATION = ["pending", "unknown"];
+const OPEN_OPERATION = ["pending", "unknown", "processing"];
+/** A held processing charge with no usable operation reference: still resolved by staff, never closed by the run as absent. */
+export const HELD_REFERENCE = "_held_";
+const OPERATION_REF = /^(pmsop|autoop)_[A-Za-z0-9_-]{1,120}$/;
 /**
  * A found PaymentIntent that must not be recorded (intentMoneyProblem): the operation (`row`: id, booking_id,
  * amount_cents, provider_reference, reference = the booking's) becomes — or stays — `unknown` with an `unknown`
- * collection attempt (blocking automatic charges, links and cancellation until staff resolve it), staff told once.
- * Shared by the run (balance-collection-db resolveCardOperation) and a staff press (lib/pms-card-charge).
+ * collection attempt (blocking automatic charges, links and cancellation until staff resolve it), staff told once per
+ * reason (told again when the reason changes, e.g. refunded in part → disputed).
+ * A `processing` operation (its row carries the PaymentIntent id; the bank finished, Stripe says succeeded) gets its
+ * operation reference back (metadata.pms_operation, so staff resolution and the run's re-lookup find it; when missing or
+ * taken, `<pmsop|autoop>_held_<pi>`), and its `processing` attempt (automatic charge) is superseded by the `unknown` one.
+ * Shared by the run (balance-collection-db resolveCardOperation / settleProcessingIntent) and a staff press
+ * (lib/pms-card-charge).
  */
 export async function holdProblemOperation(client, owner, row, intent, now = Date.now()) {
   await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
-  const op = (await client.query(`SELECT status FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [row.id, owner])).rows[0];
+  const op = (await client.query(`SELECT status,provider_reference FROM payment_transactions WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [row.id, owner])).rows[0];
   if (!op || !OPEN_OPERATION.includes(op.status)) return { kind: "settled" };
-  if (op.status === "pending") {
-    await client.query(`UPDATE payment_transactions SET status='unknown' WHERE id=$1 AND status='pending'`, [row.id]);
-    await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, row.booking_id, Number(row.amount_cents), row.provider_reference, now]);
+  if (op.status === "pending" || op.status === "processing") {
+    let reference = String(op.provider_reference);
+    if (op.status === "processing") {
+      const meta = String(intent?.metadata?.pms_operation ?? "");
+      const taken = OPERATION_REF.test(meta) && (await client.query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND id<>$2`, [meta, row.id])).rowCount;
+      reference = OPERATION_REF.test(meta) && !taken ? meta : `${intent?.metadata?.kind === "balance_auto" ? "autoop" : "pmsop"}${HELD_REFERENCE}${String(intent?.id ?? op.provider_reference)}`;
+      await client.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [owner, row.booking_id, op.provider_reference]);
+    }
+    await client.query(`UPDATE payment_transactions SET status='unknown',provider_reference=$2 WHERE id=$1 AND status IN ('pending','processing')`, [row.id, reference]);
+    await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, row.booking_id, Number(row.amount_cents), reference, now]);
   }
-  const link = `/pms/reservations/${row.booking_id}#refunded-charge-${row.id}`;
+  const problem = intentMoneyProblem(intent);
+  const link = `/pms/reservations/${row.booking_id}#refunded-charge-${row.id}-${problem?.reason ?? "other"}`;
   const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
   if (!seen.rowCount) {
-    const why = moneyProblemText(intentMoneyProblem(intent), intent);
+    const why = moneyProblemText(problem, intent);
     await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
       `ΕΛΕΓΞΤΕ στο Stripe: η χρέωση κάρτας ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${why.el} — δεν καταχωρήθηκε αυτόματα · ${UNKNOWN_CHARGE_NOTICE.el}`.slice(0, 300),
       `CHECK in Stripe: the card charge ${euro(row.amount_cents)} · ${row.reference} (${intent.id}) ${why.en} — not recorded automatically · ${UNKNOWN_CHARGE_NOTICE.en}`.slice(0, 300), link, now]);

@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, unknownCardCharges, unknownChargeNotice } from "./payment-progress-core.mjs";
+import { HELD_REFERENCE, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, unknownCardCharges, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -203,6 +203,29 @@ export async function recordProcessingFailed(client, owner, row, reason, now = D
   await client.query(`UPDATE balance_collection_attempts SET status='failed',error=$4 WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [owner, row.booking_id, row.provider_reference, String(reason).slice(0, 120)]);
   await notify(client, owner, row.booking_id, `Η χρέωση ${euro(row.amount_cents)} · ${row.reference} δεν ολοκληρώθηκε (${reasonEl(reason)})`, `The charge ${euro(row.amount_cents)} · ${row.reference} did not complete (${reason})`, now);
   return true;
+}
+
+/**
+ * Stripe's final answer for a payment that was processing (the run's processing loop; `intent` retrieved with
+ * `latest_charge` expanded): `succeeded` (recorded: automatic charge, or a PMS charge with a notice), `refunded` (Stripe
+ * says succeeded but the charge was refunded, in part or whole, disputed or in another currency: never recorded, held as
+ * `unknown` for staff — holdProblemOperation), `failed` (`open`: still open when closed here; `auto`: the caller sends
+ * the payment link) or `processing` (no answer yet).
+ */
+export async function settleProcessingIntent(tx, owner, row, intent, now = Date.now()) {
+  if (!intent || intent.status === "processing") return { kind: "processing" };
+  const auto = intent.metadata?.kind === "balance_auto", amount = Number(intent.amount_received ?? row.amount_cents);
+  if (intent.status === "succeeded") {
+    if (intentMoneyProblem(intent)) return tx((client) => holdProblemOperation(client, owner, row, intent, now));
+    await tx(async (client) => {
+      if (auto) return recordAutoCharge(client, owner, { id: row.booking_id, reference: row.reference }, intent.id, amount, now);
+      if (await recordCardPayment(client, owner, row.booking_id, intent.id, amount, { description: "Stripe card charge (PMS)", actor: "stripe", now })) await notify(client, owner, row.booking_id, `Ολοκληρώθηκε η χρέωση κάρτας ${euro(amount)} · ${row.reference}`, `Card charge completed ${euro(amount)} · ${row.reference}`, now);
+    });
+    return { kind: "succeeded" };
+  }
+  const reason = String(intent.last_payment_error?.decline_code ?? intent.last_payment_error?.code ?? intent.status).slice(0, 120);
+  const open = await tx((client) => recordProcessingFailed(client, owner, row, reason, now));
+  return { kind: "failed", open, auto, reason };
 }
 
 /**
@@ -438,6 +461,9 @@ export async function resolveCardOperation(tx, stripe, owner, row, now = Date.no
   const age = now - Number(row.created_at);
   const pms = String(row.provider_reference).startsWith("pmsop_");
   const unknown = row.status === "unknown";
+  // a held processing charge with no operation reference of its own (holdProblemOperation): never «provably absent»
+  // by metadata — staff resolve it in the PMS
+  if (unknown && String(row.provider_reference).includes(HELD_REFERENCE)) return { kind: "unknown" };
   const found = await findOperationByList(stripe, row.payment_customer_ref, String(row.provider_reference), Number(row.created_at));
   if (found?.intent && found.intent.status === "succeeded" && intentMoneyProblem(found.intent)) return tx((client) => holdProblemOperation(client, owner, row, found.intent, now));
   if (found?.intent) {
