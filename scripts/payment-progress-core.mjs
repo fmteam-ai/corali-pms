@@ -74,23 +74,52 @@ export async function openAuthorization(client, owner, bookingId) {
 export const CAPTURE_REREAD_AFTER_MS = 5 * 60_000;
 /** The held amount named in notices (holdIntent `what`). */
 export const AUTHORIZATION_WHAT = { el: "η είσπραξη της εγγύησης (δέσμευση κάρτας)", en: "the captured card hold" };
-/** Staff told: Stripe answers that the PaymentIntent does not exist (key / account changed) — money may be under the other account. */
+/** The `unknown` attempt's error of a money hold made from a card hold (holdIntent with AUTHORIZATION_WHAT). */
+export const HOLD_FROM_AUTHORIZATION = "authorization";
+/**
+ * Staff told: Stripe answers that the PaymentIntent does not exist for the current key (key / account changed, deleted
+ * test data) — the money may be with the hotel in the current or in a previous Stripe account.
+ */
 export const PAYMENT_MISSING_NOTICE = {
-  el: "Η πληρωμή δεν βρέθηκε στο τρέχον Stripe — ελέγξτε αν άλλαξε λογαριασμός",
-  en: "The payment was not found in the current Stripe account — check whether the account was changed",
+  el: "Η πληρωμή δεν βρέθηκε με το τρέχον κλειδί Stripe — τα χρήματα μπορεί να βρίσκονται στον τρέχοντα ή σε προηγούμενο λογαριασμό Stripe· ελέγξτε και τους δύο",
+  en: "The payment was not found with the current Stripe key — the money may be in the current or a previous Stripe account; check both",
 };
 
 /**
- * A Stripe read that failed for good, not for now: the PaymentIntent does not exist for this key (404 / `resource_missing`:
- * deleted test data, another account) or the key may not read it (403 / permission). Anything else (network, 5xx, 401,
- * rate limit) is a passing failure. `e` is a Stripe SDK error, or `{ statusCode }` for a plain HTTP answer.
+ * A Stripe read that failed for good, not for now: the PaymentIntent does not exist for this key — ONLY HTTP 404 with
+ * `error.code === "resource_missing"` (deleted test data, another account). A 403 / permission or authentication error is
+ * not an answer about the payment (stripeReadForbidden); anything else (network, 5xx, rate limit) is a passing failure.
+ * `e` is a Stripe SDK error (`statusCode`, `code`), or `{ statusCode, code }` for a plain HTTP answer (code = the JSON
+ * body's `error.code`).
  */
 export function stripeReadMissing(e) {
+  return Number(e?.statusCode ?? e?.status ?? 0) === 404 && e?.code === "resource_missing";
+}
+/**
+ * The key may not read the payment (HTTP 401 / 403, StripePermissionError, StripeAuthenticationError): never «missing» —
+ * nothing is known about the payment. The run waits (staff told once a day: stripePermissionNotice); staff presses answer
+ * `STRIPE_PERMISSION`.
+ */
+export function stripeReadForbidden(e) {
   const status = Number(e?.statusCode ?? e?.status ?? 0);
-  return e?.code === "resource_missing" || e?.type === "StripePermissionError" || status === 404 || status === 403;
+  return status === 403 || status === 401 || e?.type === "StripePermissionError" || e?.type === "StripeAuthenticationError";
 }
 /** The marker for a PaymentIntent Stripe says is not there (stripeReadMissing): authorizationVerdict / closeVerdict `missing`. */
 export const missingIntent = (id) => ({ id: String(id), missing: true });
+/** The marker for a PaymentIntent the key may not read (stripeReadForbidden): every verdict `wait`. */
+export const forbiddenIntent = (id) => ({ id: String(id), forbidden: true });
+/** Staff told (once per owner per day): the Stripe key may not read payments, so holds cannot be checked. */
+export const STRIPE_PERMISSION_NOTICE = {
+  el: "Το κλειδί Stripe δεν έχει δικαίωμα ανάγνωσης πληρωμών — ελέγξτε τις ρυθμίσεις",
+  en: "The Stripe key may not read payments — check the settings",
+};
+/** STRIPE_PERMISSION_NOTICE once per owner per day (stable key in the link's fragment). Returns whether it was written. */
+export async function stripePermissionNotice(client, owner, now = Date.now()) {
+  const link = `/pms/integrations#stripe-permission-${new Date(now).toISOString().slice(0, 10)}`;
+  if ((await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) return false;
+  await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, STRIPE_PERMISSION_NOTICE.el, STRIPE_PERMISSION_NOTICE.en, link, now]);
+  return true;
+}
 
 /**
  * What Stripe's PaymentIntent (re-read with `latest_charge` expanded) says about an authorization row (`authorized` or
@@ -112,16 +141,32 @@ export function authorizationVerdict(intent, ref) {
 }
 
 /**
+ * A PaymentIntent still waiting for the guest (`requires_payment_method` / `requires_action` / `requires_confirmation`)
+ * can still be paid while younger than this (a Checkout page lives 24 h, a card hold 7 days: the longer is used).
+ */
+export const INTENT_OPEN_MS = 7 * 86_400_000;
+const AWAITING_GUEST = ["requires_payment_method", "requires_action", "requires_confirmation"];
+/** Whether a PaymentIntent waiting for the guest (AWAITING_GUEST) may still be paid: younger than INTENT_OPEN_MS, or of unknown age. */
+export function intentStillPayable(intent, now = Date.now()) {
+  if (!AWAITING_GUEST.includes(String(intent?.status))) return false;
+  const created = Number(intent?.created ?? 0);
+  return !(created > 0) || now - created * 1000 < INTENT_OPEN_MS;
+}
+
+/**
  * Whether staff may close a blocking item without posting anything («Κλείσιμο ελέγχου», lib/unknown-card-charge
  * closeCheck), from a fresh read of its PaymentIntent: `missing` (Stripe says it is not there for this key) or `terminal`
- * (canceled / never paid / fully refunded or a lost dispute: no money with the hotel) → allowed; `money` (succeeded and
- * the hotel keeps money: clean, partly refunded, or in another currency) → refused, it is recorded instead; `open` (held
- * on the card, processing, an open dispute) → refused, it is not over; `wait` → Stripe did not answer, refused.
+ * (canceled / fully refunded or a lost dispute / never paid and past INTENT_OPEN_MS: no money with the hotel) → allowed;
+ * `money` (succeeded and the hotel keeps money: clean, partly refunded, or in another currency) → refused, it is recorded
+ * instead; `open` (held on the card, processing, an open dispute, or still payable by the guest — intentStillPayable) →
+ * refused, it is not over; `wait` → Stripe did not answer (or the key may not read it), refused.
  */
-export function closeVerdict(intent, ref) {
+export function closeVerdict(intent, ref, now = Date.now()) {
   if (!intent || intent.id !== ref) return "wait";
   if (intent.missing) return "missing";
-  if (intent.status === "canceled" || intent.status === "requires_payment_method") return "terminal";
+  if (intent.forbidden) return "wait";
+  if (intent.status === "canceled") return "terminal";
+  if (AWAITING_GUEST.includes(String(intent.status))) return intentStillPayable(intent, now) ? "open" : "terminal";
   if (intent.status !== "succeeded") return "open";
   if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return "wait";
   const problem = intentMoneyProblem(intent);
@@ -151,10 +196,13 @@ export async function releaseAuthorizationRow(client, owner, ref, from = ["autho
  * The payments on their way, for a warning to staff: `link` (balance page open or awaiting the bank) and `card` (card
  * charge processing or with an unknown result), each with its amount in cents.
  */
-export async function paymentsInProgress(client, owner, bookingId, now = Date.now()) {
+export async function paymentsInProgress(client, owner, bookingId, now = Date.now(), { stay = false } = {}) {
+  // `stay`: every reservation of the stay (sameStaySql) — a capture or a charge covers the stay, a sibling room's open
+  // page or card charge is money on its way for it too
+  const booking = stay ? `ANY(ARRAY(SELECT x.id FROM ${sameStaySql("$1", "$2")} AS x(id)))` : "$2";
   const r = await client.query(
-    `SELECT 'link' AS kind,COALESCE(pl.amount_cents,0) AS amount_cents FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")}
-     UNION ALL SELECT 'card' AS kind,pt.amount_cents FROM payment_transactions pt WHERE ${cardSql("$1", "$2")}`,
+    `SELECT 'link' AS kind,COALESCE(pl.amount_cents,0) AS amount_cents FROM balance_payment_links pl WHERE ${checkoutSql("$1", booking, "$3")}
+     UNION ALL SELECT 'card' AS kind,pt.amount_cents FROM payment_transactions pt WHERE ${cardSql("$1", booking)}`,
     [owner, bookingId, now],
   );
   return r.rows.map((x) => ({ kind: String(x.kind), amountCents: Number(x.amount_cents) }));
@@ -246,12 +294,20 @@ export async function unknownCardCharges(client, owner, bookingId) {
   return r.rows.map((x) => ({ id: Number(x.id), bookingId: Number(x.booking_id), reference: String(x.provider_reference), amountCents: Number(x.amount_cents), createdAt: Number(x.created_at) }));
 }
 
-/** The booking's active `dispute_hold` (newest, on any reservation of its stay), or null. */
+/** Collection attempts that pause the stay's automatic collection until staff lift them («Άρση»). */
+export const BOOKING_HOLD_STATUSES = ["dispute_hold", "close_hold"];
+/**
+ * The booking's active hold (newest, on any reservation of its stay), or null: a `dispute_hold` (a disputed payment) or a
+ * `close_hold` (staff closed the check of a capture Stripe no longer finds: lib/unknown-card-charge closeCheck) — `kind`
+ * says which. Both stop automatic charging, payment links, requests and automatic cancellation alike.
+ */
 export async function disputeHold(client, owner, bookingId) {
-  const r = await client.query(`SELECT id,booking_id,amount_cents,provider_reference,created_at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id IN ${sameStaySql("$1", "$2")} AND status='dispute_hold' ORDER BY id DESC LIMIT 1`, [owner, bookingId]);
+  const r = await client.query(`SELECT id,booking_id,amount_cents,provider_reference,created_at,status FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id IN ${sameStaySql("$1", "$2")} AND status=ANY($3::text[]) ORDER BY id DESC LIMIT 1`, [owner, bookingId, BOOKING_HOLD_STATUSES]);
   const x = r.rows[0];
-  return x ? { id: Number(x.id), bookingId: Number(x.booking_id), amountCents: Number(x.amount_cents), reference: String(x.provider_reference ?? ""), createdAt: Number(x.created_at) } : null;
+  return x ? { id: Number(x.id), bookingId: Number(x.booking_id), amountCents: Number(x.amount_cents), reference: String(x.provider_reference ?? ""), createdAt: Number(x.created_at), kind: String(x.status) } : null;
 }
+/** The notice for an active hold (disputeHold): DISPUTE_HOLD_NOTICE or CLOSE_HOLD_NOTICE. */
+export const holdNotice = (hold) => (hold?.kind === "close_hold" ? CLOSE_HOLD_NOTICE : DISPUTE_HOLD_NOTICE);
 
 /**
  * Why the guest has no way to pay (link, checkout, request): `review` (an unresolved money hold or an active dispute
@@ -356,7 +412,9 @@ export function moneyProblemText(problem, intent) {
 /** The money hold's `unknown` collection attempt (one per reference) and the staff notice, once per reason. */
 async function holdTail(client, owner, x) {
   const open = await client.query(`SELECT 1 FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND status='unknown' AND provider_reference=$3 LIMIT 1`, [owner, x.bookingId, x.reference]);
-  if (!open.rowCount) await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'unknown',$4,$5)`, [owner, x.bookingId, Number(x.amountCents), x.reference, x.now]);
+  // (a card hold's money hold is marked `authorization` in the attempt's error: «Κλείσιμο ελέγχου» of one Stripe no longer
+  // finds asks a second acknowledgement — lib/unknown-card-charge CONFIRM_CLOSE_CAPTURE)
+  if (!open.rowCount) await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,'unknown',$4,$5,$6)`, [owner, x.bookingId, Number(x.amountCents), x.reference, x.what === AUTHORIZATION_WHAT ? HOLD_FROM_AUTHORIZATION : null, x.now]);
   const problem = intentMoneyProblem(x.intent);
   const link = `/pms/reservations/${x.bookingId}#refunded-charge-${x.rowId}-${problem?.reason ?? "other"}`;
   const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
@@ -452,7 +510,8 @@ export async function unknownChargeHold(client, owner, bookingId, now = Date.now
   }
   const link = `/pms/reservations/${bookingId}#dispute-hold-link-${dispute.id}`;
   if (!(await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) {
-    await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${DISPUTE_HOLD_NOTICE.el} · ${reference} · δεν στάλθηκε σύνδεσμος πληρωμής`.slice(0, 300), `${DISPUTE_HOLD_NOTICE.en} · ${reference} · no payment link sent`.slice(0, 300), link, now]);
+    const notice = holdNotice(dispute);
+    await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${notice.el} · ${reference} · δεν στάλθηκε σύνδεσμος πληρωμής`.slice(0, 300), `${notice.en} · ${reference} · no payment link sent`.slice(0, 300), link, now]);
   }
   return { id: 0, reference: dispute.reference, amountCents: dispute.amountCents, createdAt: dispute.createdAt, dispute: true };
 }
@@ -467,6 +526,16 @@ export const AUTHORIZATION_OPEN_NOTICE = {
 export const DISPUTE_HOLD_NOTICE = {
   el: "Αμφισβήτηση πληρωμής — η αυτόματη είσπραξη είναι σταματημένη (PMS → κράτηση → «Άρση» όταν τακτοποιηθεί)",
   en: "Payment dispute — automatic collection is stopped (PMS → booking → «Lift» once settled)",
+};
+
+/**
+ * Staff closed the check of a capture Stripe no longer finds (lib/unknown-card-charge closeCheck, CONFIRM_CLOSE_CAPTURE):
+ * it may have gone through under a previous Stripe account, so automatic collection of the stay stays paused until staff
+ * lift it («Άρση»).
+ */
+export const CLOSE_HOLD_NOTICE = {
+  el: "Κλειστός έλεγχος είσπραξης εγγύησης — η αυτόματη είσπραξη είναι σταματημένη (PMS → κράτηση → «Άρση» όταν ελεγχθεί και ο προηγούμενος λογαριασμός Stripe)",
+  en: "Closed check of a card hold capture — automatic collection is stopped (PMS → booking → «Lift» once the previous Stripe account was checked)",
 };
 
 /**

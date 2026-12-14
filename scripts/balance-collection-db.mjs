@@ -1,9 +1,9 @@
 // Database steps of automatic balance collection (run-balance-collection.mjs); each runs inside the caller's transaction.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, holdIntent, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization } from "./payment-progress-core.mjs";
-import { DISPUTE_HOLD_NOTICE, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
+import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, holdIntent, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice } from "./payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -90,7 +90,7 @@ export async function cancelVerdict(client, owner, bookingId, now = Date.now()) 
   }
   const dispute = await disputeHold(client, owner, bookingId);
   if (dispute) {
-    await cancelBlockedNotice(client, owner, bookingId, locked, dispute.amountCents, now, "dispute");
+    await cancelBlockedNotice(client, owner, bookingId, locked, dispute.amountCents, now, dispute.kind === "close_hold" ? "close" : "dispute");
     return "skip";
   }
   return "cancel";
@@ -102,7 +102,7 @@ export async function cancelVerdict(client, owner, bookingId, now = Date.now()) 
  */
 async function cancelBlockedNotice(client, owner, bookingId, b, amount, now, why = "unknown") {
   const deadline = Number(b.balance_deadline_at);
-  const notice = { authorization: AUTHORIZATION_OPEN_NOTICE, dispute: DISPUTE_HOLD_NOTICE }[why] ?? UNKNOWN_CHARGE_NOTICE;
+  const notice = { authorization: AUTHORIZATION_OPEN_NOTICE, dispute: holdNotice({ kind: "dispute_hold" }), close: holdNotice({ kind: "close_hold" }) }[why] ?? UNKNOWN_CHARGE_NOTICE;
   const titleEl = `${notice.el} · ${euro(amount)} · ${b.reference} · η αυτόματη ακύρωση (προθεσμία ${deadlineLabel(deadline, "el")}) σταμάτησε`;
   const titleEn = `${notice.en} · ${euro(amount)} · ${b.reference} · automatic cancellation (deadline ${deadlineLabel(deadline, "en")}) on hold`;
   // one per deadline: deduplicated on a stable key carried by the link (the fragment does not change the page), not on
@@ -336,7 +336,8 @@ export async function beginAutoCharge(client, owner, bookingId, { hasKey = true,
   if (dispute) {
     const link = `/pms/reservations/${bookingId}#dispute-skip-${dispute.id}-${amount}`;
     if (!(await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) {
-      await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${DISPUTE_HOLD_NOTICE.el} · ${b.reference} · το υπόλοιπο ${euro(amount)} δεν χρεώθηκε αυτόματα`.slice(0, 300), `${DISPUTE_HOLD_NOTICE.en} · ${b.reference} · the balance ${euro(amount)} was not charged automatically`.slice(0, 300), link, now]);
+      const notice = holdNotice(dispute);
+      await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `${notice.el} · ${b.reference} · το υπόλοιπο ${euro(amount)} δεν χρεώθηκε αυτόματα`.slice(0, 300), `${notice.en} · ${b.reference} · the balance ${euro(amount)} was not charged automatically`.slice(0, 300), link, now]);
     }
     return { kind: "skip", reason: "dispute" };
   }
@@ -604,6 +605,22 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
       return { kind: "succeeded", booking: b };
     });
   }
+  // still held on the card (a manual-capture PaymentIntent: a card hold whose capture was refused, or held while Stripe
+  // could not find it): nothing was captured — handed back as an open hold (`authorized`, offered again for capture /
+  // release on its reservation when it has none), the money hold closed
+  if (intent.status === "requires_capture") {
+    return tx(async (client) => {
+      const b = (await client.query(`SELECT id,reference,stripe_authorization_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id])).rows[0];
+      if (!b) return { kind: "settled" };
+      const held = Number(intent.amount_capturable ?? intent.amount ?? row.amount_cents);
+      const u = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=$2,capture_sent_at=NULL WHERE id=$1 AND status='unknown' RETURNING id`, [row.id, held]);
+      if (!u.rowCount) return { kind: "settled" };
+      await closeUnknownAttempt(client, owner, b.id, ref);
+      if (!b.stripe_authorization_ref) await client.query(`UPDATE bookings SET stripe_authorization_ref=$3,stripe_authorized_cents=$4,stripe_authorized_at=$5 WHERE owner_id=$1 AND id=$2`, [owner, b.id, ref, held, Number(intent.created) > 0 ? Number(intent.created) * 1000 : Number(row.created_at)]);
+      await notify(client, owner, b.id, `Η εγγύηση κάρτας ${euro(held)} · ${b.reference} (${ref}) που ήταν σε έλεγχο είναι ακόμη δεσμευμένη στο Stripe — δεν εισπράχθηκε· μπορείτε να την εισπράξετε ή να την αποδεσμεύσετε`, `The card hold ${euro(held)} · ${b.reference} (${ref}) that was being checked is still held at Stripe — not captured; it can be captured or released`, now);
+      return { kind: "authorized" };
+    });
+  }
   if (intent.status === "canceled" || intent.status === "requires_payment_method") {
     return tx(async (client) => {
       const b = (await client.query(LEDGER_LOCK, [owner, row.booking_id])).rows[0];
@@ -654,7 +671,9 @@ export async function staleAuthorizationNotice(client, owner, now = Date.now()) 
   const rows = (await client.query(OPEN_AUTHORIZATIONS, [owner, ...rereadSince(now), false])).rows;
   if (!rows.length) return 0;
   const refs = rows.map((r) => String(r.provider_reference)).sort();
-  const link = `/pms/reservations/${rows[0].booking_id}#stale-authorizations-${rows.length}-${refs.at(-1)}`;
+  // again only when the list changes: keyed on a hash of every reference (a hold swapped for another of the same count
+  // and the same last reference is a new list)
+  const link = `/pms/reservations/${rows[0].booking_id}#stale-authorizations-${rows.length}-${createHash("sha256").update(refs.join(",")).digest("hex").slice(0, 16)}`;
   if ((await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) return rows.length;
   const list = rows.map((r) => `${r.reference} ${euro(r.amount_cents)} (${r.provider_reference})`).join(", ");
   await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
@@ -689,6 +708,8 @@ export async function resolveAuthorization(tx, stripe, owner, row, now = Date.no
     if (settled) return { kind: "settled" };
   }
   const intent = stripe.retrieveIntent ? await stripe.retrieveIntent(ref, { reportMissing: true }).catch(() => null) : null;
+  // the key may not read it (401 / 403): nothing is known about the hold — it waits, staff told once a day
+  if (intent?.forbidden) await tx((client) => stripePermissionNotice(client, owner, now));
   const verdict = authorizationVerdict(intent, ref);
   if (verdict === "wait") return { kind: row.status === "capturing" ? "pending" : "authorized" };
   if (verdict === "authorized" && row.status !== "capturing") return { kind: "authorized" };

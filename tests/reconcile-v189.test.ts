@@ -288,7 +288,34 @@ test("R14 MED-3: a PMS payment recorded in the window for a PaymentIntent create
       return new Response(JSON.stringify({ data: [], has_more: false }), { status: 200 });
     }) as unknown as typeof fetch;
     const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
-    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}`).sort(), ["pms_not_in_stripe:pi_gone14", "pms_not_in_stripe:pi_unread14"]);
+    // (R15 LOW-4: a read Stripe did not answer is «not checked», never «not in Stripe»)
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}`).sort(), ["not_checked:pi_unread14", "pms_not_in_stripe:pi_gone14"]);
     assert.ok(urls.some((u) => u.endsWith("/payment_intents/pi_hold5d")), "read on its own");
+  } finally { await db.close(); }
+});
+
+test("R15 LOW-4: PMS-only payments are read at most 5 at a time with a pause; 429 / errors are «not checked» (info, run not a warning), 404 is «not in Stripe»", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,0,1)`, [o]);
+    for (let i = 0; i < 12; i++) await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES ($1,1,'stripe',$2,'payment','succeeded',1000,$3)`, [o, `pi_r15_${String(i).padStart(2, "0")}`, t - 3_600_000]);
+    let inFlight = 0, most = 0;
+    const fetchImpl = (async (url: string) => {
+      const m = url.match(/payment_intents\/(pi_r15_\d+)/);
+      if (!m) return new Response(JSON.stringify({ data: [], has_more: false }), { status: 200 });
+      inFlight++; most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      const n = Number(m[1].slice(-2));
+      if (n === 0) return new Response(JSON.stringify({ error: { type: "invalid_request_error", code: "rate_limit" } }), { status: 429 });
+      if (n === 1) return new Response(JSON.stringify({ error: { code: "resource_missing" } }), { status: 404 });
+      if (n === 2) throw Error("socket hang up");
+      return new Response(JSON.stringify({ id: m[1], status: "succeeded", amount_received: 1000, created: sec - 5 * 86_400 }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.ok(most <= 5 && most >= 2, `concurrency ${most}`);
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.level}:${i.providerRef}`).sort(), ["not_checked:info:pi_r15_00", "not_checked:info:pi_r15_02", "pms_not_in_stripe:warn:pi_r15_01"]);
+    assert.equal(await saveReconciliation(pool, o, "stripe", { issues: r.issues.filter((i) => i.level === "info"), totals: r.totals }), "ok", "«not checked» alone is not a warning");
   } finally { await db.close(); }
 });

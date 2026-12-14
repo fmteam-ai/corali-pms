@@ -22,7 +22,9 @@ export function attemptAllowed(attempts, now) {
   // «Keep the booking» or a balance paid to zero; payment-progress-core UNKNOWN_CHARGE_NOTICE)
   // and a disputed charge on this card (`dispute_hold`: staff chose «Δεν έγινε» on a disputed match, or a balance payment
   // came in disputed): never charged automatically again — staff charge from the PMS or take the payment another way
-  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown" || a.status === "dispute_hold")) return false;
+  // and a `close_hold` (staff closed the check of a capture Stripe no longer finds — it may have gone through under a
+  // previous Stripe account): paused until staff lift it («Άρση»)
+  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown" || a.status === "dispute_hold" || a.status === "close_hold")) return false;
   const tries = attempts.filter((a) => a.status === "failed");
   if (tries.length >= MAX_ATTEMPTS) return false;
   const last = attempts[0];
