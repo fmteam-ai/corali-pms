@@ -19,7 +19,7 @@ import {runSecurityCheck} from "./security-worker.mjs";
 import {runCampaigns} from "./campaign-worker.mjs";
 import {advisorDue,runSalesAdvisor} from "./sales-advisor-worker.mjs";
 import {recordAutomation,runJourney} from "./journey-worker.mjs";
-import {moneyReconcileDue,runReliabilityAlerts} from "./reliability-core.mjs";
+import {moneyReconcileGate,runReliabilityAlerts} from "./reliability-core.mjs";
 import {assertCurrentLease,createStepRunner,cronFinish,cronStart,guardedPool,hardDeadline} from "./job-control-core.mjs";
 import {deliverAlerts} from "./alert-core.mjs";
 import {failedStatus} from "./delivery-policy-core.mjs";
@@ -112,11 +112,16 @@ async function emailAlert(row){await assertCurrentLease(pool,owner);await email(
 // payments once a day from 04:00 Athens time (Stripe itself and the folio, last 3 days): R21B — at the first pass after
 // 04:00 with no successful folio run saved yet that Athens day (moneyReconcileDue), so a missed pass or a restart still
 // runs it; R21C: after a saved ERROR run it is retried that day, at most once an hour (newest attempt of any status).
+// R22B: each part (folio, Stripe) from its own saved runs, Stripe only when usable (its key worked out before the gate):
+// a folio-OK + Stripe-error day retries only Stripe hourly; a hotel without Stripe never loops (moneyReconcileGate).
 async function runReconciliations(){const out={};const ota=await otaReconcile({pool,owner});if(ota.active&&ota.mismatches.length){await queueOtaResync({pool,owner,mismatches:ota.mismatches});await saveReconciliation(pool,owner,"ota",{issues:ota.mismatches.map(m=>({kind:"ota_mismatch",level:"warn",reference:m.roomType,amountCents:0,detail:`${m.roomType} ${m.from}${m.to!==m.from?` → ${m.to}`:""}: PMS ${m.pms}, ${m.ota===null?"δεν είχε σταλεί ποτέ":`OTA ${m.ota}`} — στάλθηκε αυτόματα`})),totals:{checked:ota.checked}});out.ota=ota.mismatches.length}
- if(process.env.RECONCILE_NOW==="1"||(f=>moneyReconcileDue(Date.now(),f.ok_at,f.at))((await pool.query(`SELECT max(ran_at) FILTER (WHERE status<>'error') AS ok_at,max(ran_at) AS at FROM reconciliation_runs WHERE owner_id=$1 AND kind='folio'`,[owner])).rows[0]??{})){const toMs=Date.now(),fromMs=toMs-3*86400000;
+ const c=await credentials("stripe").catch(()=>null),rawKey=c?(!c.disabled?c.secrets?.secretKey:null):process.env.STRIPE_SECRET_KEY,key=rawKey&&stripeKeyAllowed(rawKey,await testEnvironmentAt((s,p)=>pool.query(s,p),owner))?rawKey:null;
+ const runs=Object.fromEntries((await pool.query(`SELECT kind,max(ran_at) FILTER (WHERE status<>'error') AS ok_at,max(ran_at) AS at FROM reconciliation_runs WHERE owner_id=$1 AND kind IN ('folio','stripe') GROUP BY kind`,[owner])).rows.map(r=>[r.kind,r]));
+ const gate=process.env.RECONCILE_NOW==="1"?{folio:true,stripe:Boolean(key)}:moneyReconcileGate(Date.now(),runs,Boolean(key));
+ if(gate.folio||gate.stripe){const toMs=Date.now(),fromMs=toMs-3*86400000;
   // a failed folio check is saved as a failed run (Reliability center) and never stops the Stripe check below; reported at the end
-  let folioError=null;try{const f=await reconcile({pool,owner,fromMs,toMs});await saveReconciliation(pool,owner,"folio",{fromMs,toMs,issues:f.issues.map(i=>({...i,level:i.level??"fail"})),totals:f.totals});out.folio=f.issues.length}catch(e){folioError=e;await saveReconciliation(pool,owner,"folio",{fromMs,toMs,error:e instanceof Error?e.message:String(e)}).catch(()=>{})}
-  const c=await credentials("stripe").catch(()=>null),rawKey=c?(!c.disabled?c.secrets?.secretKey:null):process.env.STRIPE_SECRET_KEY,key=rawKey&&stripeKeyAllowed(rawKey,await testEnvironmentAt((s,p)=>pool.query(s,p),owner))?rawKey:null;if(key){try{const sr=await stripeReconcile({pool,owner,secretKey:String(key),fromMs,toMs});await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,issues:sr.issues,totals:sr.totals});out.stripe=sr.issues.length}catch(e){await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,error:e instanceof Error?e.message:String(e)});throw e}}
+  let folioError=null;if(gate.folio)try{const f=await reconcile({pool,owner,fromMs,toMs});await saveReconciliation(pool,owner,"folio",{fromMs,toMs,issues:f.issues.map(i=>({...i,level:i.level??"fail"})),totals:f.totals});out.folio=f.issues.length}catch(e){folioError=e;await saveReconciliation(pool,owner,"folio",{fromMs,toMs,error:e instanceof Error?e.message:String(e)}).catch(()=>{})}
+  if(gate.stripe&&key){try{const sr=await stripeReconcile({pool,owner,secretKey:String(key),fromMs,toMs});await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,issues:sr.issues,totals:sr.totals});out.stripe=sr.issues.length}catch(e){await saveReconciliation(pool,owner,"stripe",{fromMs,toMs,error:e instanceof Error?e.message:String(e)});throw e}}
   if(folioError)throw folioError}
  return out}
 try{

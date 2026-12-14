@@ -9,7 +9,8 @@ const hhmm = (t) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens"
 const worst = (items) => (items.some((i) => i.level === "fail") ? "fail" : items.some((i) => i.level === "warn") ? "warn" : "ok");
 const one = async (pool, sql, params) => (await pool.query(sql, params)).rows;
 import { heartbeatState } from "./job-control-core.mjs";
-import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationState, lastRunFailed, mayAlert } from "./integration-state-core.mjs";
+import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationState, lastRunFailed, mayAlert, unsealSecrets } from "./integration-state-core.mjs";
+import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import { alertDeliveryIssues } from "./alert-core.mjs";
 import { otaReconcile, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { turnoverBoard } from "./turnover-core.mjs";
@@ -39,6 +40,32 @@ export function moneyReconcileDue(now, lastOkAt, lastAttemptAt = lastOkAt) {
   const todayFrom4 = (t) => { if (t == null || t === "") return false; const l = athensDayHour(t); return l.day === n.day && l.hour >= MONEY_RECONCILE_HOUR; };
   if (todayFrom4(lastOkAt)) return false;
   return !(todayFrom4(lastAttemptAt) && Number(now) - Number(lastAttemptAt) < HOUR);
+}
+
+/**
+ * R22B: which money reconciliations are due — each part from its OWN saved runs (`runs`: { folio, stripe } → { ok_at,
+ * at } from reconciliation_runs GROUP BY kind), Stripe only when it is usable (`stripeUsable`: a key the cron may use).
+ * A folio OK + Stripe ERROR day retries Stripe hourly (moneyReconcileDue); a hotel without Stripe never loops. Pure.
+ */
+export function moneyReconcileGate(now, runs = {}, stripeUsable = false) {
+  const due = (kind) => { const r = runs?.[kind]; return moneyReconcileDue(now, r?.ok_at ?? null, r?.at ?? r?.ok_at ?? null); };
+  const folio = due("folio"), stripe = Boolean(stripeUsable) && due("stripe");
+  return { folio, stripe, due: folio || stripe };
+}
+
+/**
+ * R22B: is Stripe usable for the money reconciliation, worked out as the cron does (run-message-automations
+ * runReconciliations): the saved connection when there is one (inactive or its key unreadable: none; otherwise its
+ * secretKey), else STRIPE_SECRET_KEY — and only a key this environment allows (stripe-mode-core). Never throws.
+ */
+export async function stripeUsableAt({ pool, owner, documentKey = process.env.PMS_DOCUMENT_KEY, envKey = process.env.STRIPE_SECRET_KEY }) {
+  try {
+    const row = (await pool.query(`SELECT active,secrets_encrypted FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe'`, [owner]).catch(() => ({ rows: [] }))).rows[0];
+    let c = null;
+    if (row) { if (!Number(row.active)) c = { disabled: true }; else try { c = { secrets: unsealSecrets(row.secrets_encrypted, documentKey) }; } catch { c = null; } }
+    const rawKey = c ? (!c.disabled ? c.secrets?.secretKey : null) : envKey;
+    return Boolean(rawKey) && stripeKeyAllowed(rawKey, await testEnvironmentAt((sql, params) => pool.query(sql, params), owner));
+  } catch { return false; }
 }
 
 export const AREAS = [
@@ -93,9 +120,11 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     one(pool, `SELECT DISTINCT ON (kind) kind,started_at,finished_at,status,file,size_bytes,details_json,error FROM backup_runs WHERE owner_id=$1 AND status<>'running' ORDER BY kind,started_at DESC`, [owner]).catch(() => []),
     one(pool, `SELECT version,ran_at,status,checks_json,qa_json FROM release_checks WHERE scope='installation' ORDER BY ran_at DESC LIMIT 1`, []).catch(() => []),
     otaReconcile({ pool, owner, now }).catch((e) => ({ active: false, error: e instanceof Error ? e.message : String(e), mismatches: [] })),
-    // R21B: is Stripe / the folio in use (a never-run reconciliation is then a problem, not «nothing to show»)
-    one(pool, `SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_id=$1 AND provider_key='stripe' AND active=1) OR EXISTS(SELECT 1 FROM payment_transactions WHERE owner_id=$1 AND provider='stripe') AS stripe,EXISTS(SELECT 1 FROM folio_entries WHERE owner_id=$1 AND entry_type='payment') AS folio`, [owner]).catch(() => []),
+    // R21B: is the folio in use (a never-run reconciliation is then a problem, not «nothing to show»)
+    one(pool, `SELECT EXISTS(SELECT 1 FROM folio_entries WHERE owner_id=$1 AND entry_type='payment') AS folio`, [owner]).catch(() => []),
   ]);
+  // R22B: Stripe — only when the cron can use it (the same key logic), never from old payment_transactions
+  const stripeUsable = await stripeUsableAt({ pool, owner, documentKey });
 
   const areas = {};
   const add = (key, x) => { (areas[key] ??= { items: [], info: [] }).items.push(x); };
@@ -216,7 +245,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   // v189 payment reconciliation: the latest run with Stripe itself and the folio check.
   const stripeRun = recon.find((r) => r.kind === "stripe"), folioRun = recon.find((r) => r.kind === "folio");
   // R21B: in use but never run (no saved run at all) — the daily check is not running; the 36 h staleness below needs a run
-  const inUse = { stripe: Boolean(moneyInUse[0]?.stripe) || Boolean(process.env.STRIPE_SECRET_KEY), folio: Boolean(moneyInUse[0]?.folio) };
+  const inUse = { stripe: stripeUsable, folio: Boolean(moneyInUse[0]?.folio) };
   for (const [kind, run, label] of [["stripe", stripeRun, "Συμφωνία με Stripe"], ["folio", folioRun, "Συμφωνία folio"]]) if (!run && inUse[kind]) add("payments", { key: `recon:${kind}:never`, level: "warn", text: `${label}: δεν έχει τρέξει ποτέ — ο ημερήσιος έλεγχος (μετά τις 04:00) δεν έχει καταγραφεί`, action: { type: "reconcile_now" }, at: now });
   for (const run of [stripeRun, folioRun].filter(Boolean)) {
     let issues = [];
