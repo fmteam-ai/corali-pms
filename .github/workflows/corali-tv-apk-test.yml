@@ -54,23 +54,23 @@ jobs:
           J="$ANDROID_HOME/platforms/android-30/android.jar"
           javac -nowarn --release 8 -encoding UTF-8 -classpath "$J" -d "$RUNNER_TEMP/cls" android-tv/src/gr/hotelcorali/tv/*.java
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/ParseTest.java android-tv/test/LinkHistoryTest.java
-          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.ParseTest | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.ParseTest | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           # 1.26: the Settings lock per Android user (pure parts + the ADB allow-list)
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/LockUsersTest.java
-          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.LockUsersTest | tee "$RUNNER_TEMP/lockusers.txt" | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.LockUsersTest | tee "$RUNNER_TEMP/lockusers.txt" | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           grep -q "^LockUsersTest: PASS" "$RUNNER_TEMP/lockusers.txt"
-          java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tee "$RUNNER_TEMP/linkhistory.txt" | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.LinkHistoryTest | tee "$RUNNER_TEMP/linkhistory.txt" | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           grep -q "^ALL OK" "$RUNNER_TEMP/linkhistory.txt" # 2nd review NIT: a failed LinkHistoryTest fails the job (tail -1 alone hid its exit code)
           # 1.30 (security review): hotel-server allow-list, set-up gate, no restore / save to a foreign host
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/GuardTest.java
-          java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.GuardTest | tee "$RUNNER_TEMP/guard.txt" | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.GuardTest | tee "$RUNNER_TEMP/guard.txt" | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           grep -q "^GuardTest: ALL OK" "$RUNNER_TEMP/guard.txt"
           # account cleanup at check-out: the orchestrator (fake shell + fake PMS) and the component's pure parts
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls" android-tv/test/AccountCleanupTest.java
-          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.AccountCleanupTest | tee "$RUNNER_TEMP/acct.txt" | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.AccountCleanupTest | tee "$RUNNER_TEMP/acct.txt" | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           grep -q "^AccountCleanupTest: PASS" "$RUNNER_TEMP/acct.txt"
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Selectors.java android-tv/accountcleanup/src/gr/hotelcorali/tv/accountcleanup/Inventory.java android-tv/test/AccountSelectorsTest.java
-          java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.accountcleanup.AccountSelectorsTest | tee "$RUNNER_TEMP/acctsel.txt" | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls" gr.hotelcorali.tv.accountcleanup.AccountSelectorsTest | tee "$RUNNER_TEMP/acctsel.txt" | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           grep -q "^AccountSelectorsTest: PASS" "$RUNNER_TEMP/acctsel.txt"
           # the SDK android.jar is stubs only (Base64 / JSON throw): the interop test needs a runtime jar
           AA=org/robolectric/android-all/11-robolectric-6757853/android-all-11-robolectric-6757853.jar
@@ -83,7 +83,7 @@ jobs:
           echo "62f577ca49f62f0da5d6a2a839d80ef377054b9ccd14811035593bf351295b31  $RUNNER_TEMP/android-all.jar" | sha256sum -c -
           # 1.24 streamed self-update: pre-checks / outcome / download, then the stream against a fake adbd
           javac -nowarn --release 8 -encoding UTF-8 -d "$RUNNER_TEMP/cls" -cp "$RUNNER_TEMP/cls:$J" android-tv/test/UpdateTest.java
-          java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.UpdateTest | tail -1
+          set -o pipefail; java -cp "$RUNNER_TEMP/cls:$J" gr.hotelcorali.tv.UpdateTest | tail -1  # review: a failing JVM test fails the job (tail -1 alone hid its exit code)
           bash android-tv/test/stream-tests.sh "$RUNNER_TEMP/cls:$J" | tee "$RUNNER_TEMP/stream.txt"
           grep -q "^STREAM TESTS: PASS" "$RUNNER_TEMP/stream.txt"
           CORALI_ANDROID_JAR="$RUNNER_TEMP/android-all.jar" node --experimental-strip-types --test tests/tv2-android-interop.test.ts 2>&1 | tee "$RUNNER_TEMP/interop.txt" | grep -E "^# (pass|fail|skipped)"
