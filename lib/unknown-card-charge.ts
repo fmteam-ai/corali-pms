@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { sessionDepositShares } from "@/lib/booking-fulfillment";
 import { recordPayment } from "@/lib/pms-card-charge";
 import { pushNotification } from "@/lib/pms-notifications";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, closeUnknownAttempt, disputeHold, intentMoneyProblem, isIntentReference, isOperationReference, sameStaySql, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, clearAuthorizationRef, closeUnknownAttempt, closeVerdict, disputeHold, intentMoneyProblem, isIntentReference, isOperationReference, missingIntent, sameStaySql, stripeReadMissing, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Staff resolve a money hold: a Stripe payment row whose result is `unknown` (scripts/payment-progress-core
 // UNKNOWN_CHARGE_NOTICE: an operation the card may or may not have paid, or a PaymentIntent found refunded / disputed).
@@ -265,5 +265,84 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
     }[why ?? "none"];
     await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}`, titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}`, link: `/pms/reservations/${op.bookingId}` });
     return { checkedAtStripe: !lookup.unreachable, ...(why ? { reason: why } : {}) };
+  });
+}
+
+/** Typed by staff for «Κλείσιμο ελέγχου» (either language; accents and case ignored). */
+export const CLOSE_CHECK_CONFIRMATIONS = ["ΚΛΕΙΣΙΜΟ", "CLOSE"];
+export const closeCheckConfirmed = (typed: string | undefined) => CLOSE_CHECK_CONFIRMATIONS.map(typedForm).includes(typedForm(typed ?? ""));
+
+/**
+ * «Κλείσιμο ελέγχου»: the staff exit of a blocking item that no other path can end — a money hold (`opId`: an `unknown`
+ * row) or the reservation's open card hold (no `opId`: its `authorized` / `capturing` row, or the reference alone). Nothing
+ * is posted: the row becomes `reviewed`, its collection attempt closed, the hold no longer offered (stay-wide), a notice
+ * names the staff member (and the route audits the call). Allowed only with the typed confirmation
+ * (CLOSE_CHECK_CONFIRMATIONS, else `CONFIRM_CLOSE_CHECK`) and only after a fresh Stripe read that is definitive:
+ *  - a PaymentIntent (`pi_…`): not there for this key (404 / permission: payment-progress-core closeVerdict `missing`) or
+ *    over without money (canceled, never paid, fully refunded / dispute lost: `terminal`). Money kept (succeeded, not
+ *    refunded) → `CLOSE_CHECK_MONEY:<pi>` (record it: «Η χρέωση έγινε» / «Είσπραξη»); still open (held on the card,
+ *    processing, an open dispute) → `CLOSE_CHECK_OPEN`; no answer → `STRIPE_UNREACHABLE`;
+ *  - one of our operations (`pmsop_` / `autoop_`): a complete lookup (lookupUnknownCharge) with no match whose money the
+ *    hotel holds (`CLOSE_CHECK_MONEY:<pi>` otherwise), none disputed or in another currency (`CLOSE_CHECK_OPEN`);
+ *  - any other reference cannot be read definitively (`CLOSE_CHECK_NOT_DEFINITIVE`: «Δεν έγινε χρέωση» is its path).
+ */
+export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; actor: string; bookingId: number; opId?: number; confirmText?: string }) {
+  if (!closeCheckConfirmed(o.confirmText)) throw Error("CONFIRM_CLOSE_CHECK");
+  const target = await tx(async (c) => {
+    if (o.opId) {
+      const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, false);
+      if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
+      return { ref: op.reference, op, bookingId: op.bookingId, bookingReference: op.bookingReference, amountCents: op.amountCents };
+    }
+    const b = (await c.query(`SELECT reference,stripe_authorization_ref,stripe_authorized_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId])).rows[0];
+    if (!b) throw Error("NOT_FOUND");
+    if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
+    const ref = String(b.stripe_authorization_ref);
+    const row = (await c.query(`SELECT status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1`, [ref])).rows[0];
+    // a money hold is closed from its own row (opId); a settled row only leaves a stale reference (capture / release clear it)
+    if (row && !["authorized", "capturing"].includes(String(row.status))) throw Error(row.status === "unknown" ? "PAYMENT_UNKNOWN" : "NO_AUTHORIZATION");
+    return { ref, op: null, bookingId: o.bookingId, bookingReference: String(b.reference), amountCents: Number(row?.amount_cents ?? b.stripe_authorized_cents ?? 0) };
+  });
+  if (!intents) throw Error("STRIPE_UNREACHABLE");
+  let why: "missing" | "terminal";
+  if (isIntentReference(target.ref)) {
+    let intent: Intent | ReturnType<typeof missingIntent> | null;
+    try {
+      intent = (await intents.retrieve(target.ref, { expand: ["latest_charge"] })) as unknown as Intent;
+    } catch (e) {
+      intent = stripeReadMissing(e) ? missingIntent(target.ref) : null;
+    }
+    const verdict = closeVerdict(intent, target.ref);
+    if (verdict === "money") throw Error(`CLOSE_CHECK_MONEY:${target.ref}`);
+    if (verdict === "open") throw Error("CLOSE_CHECK_OPEN");
+    if (verdict === "wait") throw Error("STRIPE_UNREACHABLE");
+    why = verdict;
+  } else if (target.op && isOperationReference(target.ref)) {
+    const lookup = await lookupUnknownCharge(tx, intents, { ownerId: o.ownerId, bookingId: o.bookingId, opId: target.op.id });
+    if (lookup.unreachable) throw Error(lookup.reason === "unreachable" ? "STRIPE_UNREACHABLE" : "CLOSE_CHECK_NOT_DEFINITIVE");
+    const live = lookup.candidates.find((x) => x.live);
+    if (live) throw Error(`CLOSE_CHECK_MONEY:${live.id}`);
+    if (lookup.candidates.some((x) => x.problem === "disputed" || x.problem === "currency")) throw Error("CLOSE_CHECK_OPEN");
+    why = "terminal";
+  } else throw Error("CLOSE_CHECK_NOT_DEFINITIVE");
+  return tx(async (c) => {
+    await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} ORDER BY id FOR UPDATE`, [o.ownerId, o.bookingId]);
+    if (target.op) {
+      const u = await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE id=$1 AND status='unknown' RETURNING id`, [target.op.id]);
+      if (!u.rowCount) throw Error("NOT_UNKNOWN");
+      await closeUnknownAttempt(c, o.ownerId, target.bookingId, target.ref);
+    } else {
+      const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND stripe_authorization_ref=$3`, [o.ownerId, o.bookingId, target.ref]);
+      if (!still.rowCount) throw Error("NO_AUTHORIZATION");
+      const row = (await c.query(`SELECT status FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 FOR UPDATE`, [target.ref])).rows[0];
+      if (row && !["authorized", "capturing"].includes(String(row.status))) throw Error("NO_AUTHORIZATION");
+      await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status IN ('authorized','capturing')`, [o.ownerId, target.ref]);
+    }
+    await clearAuthorizationRef(c, o.ownerId, target.ref);
+    const how = why === "missing"
+      ? { el: "το Stripe δεν τη βρίσκει (άλλος λογαριασμός;) — ελέγξτε τον προηγούμενο λογαριασμό Stripe", en: "Stripe does not find it (another account?) — check the previous Stripe account" }
+      : { el: "στο Stripe χωρίς χρήματα (ακυρώθηκε, δεν πληρώθηκε ή επιστράφηκε)", en: "no money at Stripe (canceled, unpaid or refunded)" };
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Κλείσιμο ελέγχου»: ${euro(target.amountCents)} · ${target.bookingReference} (${target.ref}) · χρήστης #${o.actor} · ${how.el} · δεν καταχωρήθηκε πληρωμή`.slice(0, 300), titleEn: `«Close check»: ${euro(target.amountCents)} · ${target.bookingReference} (${target.ref}) · user #${o.actor} · ${how.en} · no payment recorded`.slice(0, 300), link: `/pms/reservations/${target.bookingId}` });
+    return { closed: true, reason: why };
   });
 }

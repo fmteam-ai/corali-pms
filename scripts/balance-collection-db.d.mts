@@ -18,7 +18,7 @@ export declare function dueRequests(client: Q, owner: string): Promise<DueReques
 export declare function closeDueRequest(client: Q, owner: string, attemptId: number): Promise<void>;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
 type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; metadata?: Record<string, string> | null; last_payment_error?: { code?: string | null; decline_code?: string | null } | null };
-export type AutoStripe = { createIntent(form: URLSearchParams, idempotencyKey: string): Promise<{ ok: boolean; status: number; body: unknown }>; listIntents(x: { customer: string; createdGte: number; startingAfter?: string }): Promise<{ data: Intent[]; has_more?: boolean } | null>; retrieveIntent?(id: string): Promise<(Intent & { latest_charge?: unknown }) | null> };
+export type AutoStripe = { createIntent(form: URLSearchParams, idempotencyKey: string): Promise<{ ok: boolean; status: number; body: unknown }>; listIntents(x: { customer: string; createdGte: number; startingAfter?: string }): Promise<{ data: Intent[]; has_more?: boolean } | null>; retrieveIntent?(id: string, options?: { reportMissing?: boolean }): Promise<(Intent & { latest_charge?: unknown }) | { id: string; missing: true } | null> };
 type Outcome = { kind: "skip"; reason: string } | { kind: "no_card" | "pending" | "failed"; booking: Booking; amount: number; reason?: string } | { kind: "succeeded" | "processing"; booking: Booking } | { kind: "settled" | "unknown" | "abandoned" } | { kind: "closed"; booking: Booking; reason: string };
 export declare const AUTO_OPERATION_STALE_MS: number;
 export declare const AUTO_LOOKUP_TRUSTED_AFTER_MS: number;
@@ -35,5 +35,7 @@ export declare function markOperationUnknown(client: Q, owner: string, row: Reco
 export declare function settlePmsOperation(client: Q, owner: string, bookingId: number, opId: number, intent: Intent, now?: number): Promise<Outcome>;
 export declare function collectBooking(tx: Tx, stripe: AutoStripe, owner: string, bookingId: number, o?: { hasKey?: boolean; now?: number }): Promise<Outcome>;
 export declare function resolveCardOperation(tx: Tx, stripe: AutoStripe, owner: string, row: Record<string, unknown>, now?: number): Promise<Outcome>;
-export declare function openAuthorizationRows(client: Q, owner: string): Promise<Record<string, unknown>[]>;
+export declare const AUTHORIZATION_REREAD_DAYS: number;
+export declare function openAuthorizationRows(client: Q, owner: string, now?: number): Promise<Record<string, unknown>[]>;
+export declare function staleAuthorizationNotice(client: Q, owner: string, now?: number): Promise<number>;
 export declare function resolveAuthorization(tx: Tx, stripe: AutoStripe, owner: string, row: Record<string, unknown>, now?: number): Promise<{ kind: "pending" | "authorized" | "released" | "unknown" | "settled" } | { kind: "succeeded"; booking: Booking }>;

@@ -66,24 +66,42 @@ export async function openAuthorization(client, owner, bookingId) {
   return x ? { bookingId: Number(x.booking_id), reference: String(x.provider_reference ?? ""), amountCents: Number(x.amount_cents), status: String(x.status) } : null;
 }
 
-/** A capture (`capturing`) younger than this is not re-read by the run: Stripe's answer may still be on its way. */
+/**
+ * A capture (`capturing`) sent less than this ago (payment_transactions.capture_sent_at — the row's created_at stays the
+ * hold's own time, which the Stripe reconciliation windows on) is not re-read by the run: Stripe's answer may still be on
+ * its way.
+ */
 export const CAPTURE_REREAD_AFTER_MS = 5 * 60_000;
 /** The held amount named in notices (holdIntent `what`). */
 export const AUTHORIZATION_WHAT = { el: "η είσπραξη της εγγύησης (δέσμευση κάρτας)", en: "the captured card hold" };
-/** Staff told: the capture of a card hold was sent but not confirmed (lib/pms-card-charge CAPTURE_PENDING). */
-export const CAPTURE_PENDING_NOTICE = {
-  el: "Η είσπραξη της εγγύησης δεν επιβεβαιώθηκε — ελέγχεται αυτόματα",
-  en: "The capture of the card hold was not confirmed — it is checked automatically",
+/** Staff told: Stripe answers that the PaymentIntent does not exist (key / account changed) — money may be under the other account. */
+export const PAYMENT_MISSING_NOTICE = {
+  el: "Η πληρωμή δεν βρέθηκε στο τρέχον Stripe — ελέγξτε αν άλλαξε λογαριασμός",
+  en: "The payment was not found in the current Stripe account — check whether the account was changed",
 };
+
+/**
+ * A Stripe read that failed for good, not for now: the PaymentIntent does not exist for this key (404 / `resource_missing`:
+ * deleted test data, another account) or the key may not read it (403 / permission). Anything else (network, 5xx, 401,
+ * rate limit) is a passing failure. `e` is a Stripe SDK error, or `{ statusCode }` for a plain HTTP answer.
+ */
+export function stripeReadMissing(e) {
+  const status = Number(e?.statusCode ?? e?.status ?? 0);
+  return e?.code === "resource_missing" || e?.type === "StripePermissionError" || status === 404 || status === 403;
+}
+/** The marker for a PaymentIntent Stripe says is not there (stripeReadMissing): authorizationVerdict / closeVerdict `missing`. */
+export const missingIntent = (id) => ({ id: String(id), missing: true });
 
 /**
  * What Stripe's PaymentIntent (re-read with `latest_charge` expanded) says about an authorization row (`authorized` or
  * `capturing`): `record` (captured, clean), `hold` (captured but refunded / disputed / another currency: a money hold),
- * `authorized` (still held on the card: nothing was captured), `released` (canceled: hold released or expired), `wait`
- * (Stripe did not answer, the charge is missing, or another status).
+ * `authorized` (still held on the card: nothing was captured), `released` (canceled: hold released or expired), `missing`
+ * (Stripe says it does not exist for this key — missingIntent: a money hold, PAYMENT_MISSING_NOTICE, since the money may be
+ * under another account), `wait` (Stripe did not answer, the charge is missing, or another status).
  */
 export function authorizationVerdict(intent, ref) {
   if (!intent || intent.id !== ref) return "wait";
+  if (intent.missing) return "missing";
   if (intent.status === "succeeded") {
     if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return "wait";
     return intentMoneyProblem(intent) ? "hold" : "record";
@@ -91,6 +109,24 @@ export function authorizationVerdict(intent, ref) {
   if (intent.status === "requires_capture") return "authorized";
   if (intent.status === "canceled") return "released";
   return "wait";
+}
+
+/**
+ * Whether staff may close a blocking item without posting anything («Κλείσιμο ελέγχου», lib/unknown-card-charge
+ * closeCheck), from a fresh read of its PaymentIntent: `missing` (Stripe says it is not there for this key) or `terminal`
+ * (canceled / never paid / fully refunded or a lost dispute: no money with the hotel) → allowed; `money` (succeeded and
+ * the hotel keeps money: clean, partly refunded, or in another currency) → refused, it is recorded instead; `open` (held
+ * on the card, processing, an open dispute) → refused, it is not over; `wait` → Stripe did not answer, refused.
+ */
+export function closeVerdict(intent, ref) {
+  if (!intent || intent.id !== ref) return "wait";
+  if (intent.missing) return "missing";
+  if (intent.status === "canceled" || intent.status === "requires_payment_method") return "terminal";
+  if (intent.status !== "succeeded") return "open";
+  if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return "wait";
+  const problem = intentMoneyProblem(intent);
+  if (problem?.reason === "refunded") return "terminal";
+  return problem?.reason === "disputed" ? "open" : "money";
 }
 
 /** The reservation no longer offers the hold for capture / release (it was captured, held for staff, or released). */
@@ -277,7 +313,8 @@ export async function withDisputeStatus(intent, listDisputes) {
  * readable); `{ reason: "currency" }` (not the hotel's EUR); `{ reason: "refunded", refundedCents }` (refunded in full,
  * or a dispute the hotel lost: `disputeLost`); `{ reason: "partial_refund", keptCents, refundedCents }` (refunded in
  * part — the hotel kept `keptCents` = amount_received − amount_refunded); `{ reason: "unverified" }` (a marker
- * `{ id, unverified: true }` for a payment Stripe took but that could not be read back); null when it can be recorded as
+ * `{ id, unverified: true }` for a payment Stripe took but that could not be read back); `{ reason: "missing" }` (a marker
+ * missingIntent: Stripe says the PaymentIntent is not there for this key); null when it can be recorded as
  * it is (a dispute the hotel won included).
  * Staff (lib/unknown-card-charge) record a partial refund's net kept after confirming it, and refuse a disputed or fully
  * refunded one; every other path never records any of them: the payment becomes a money hold (holdIntent /
@@ -285,6 +322,7 @@ export async function withDisputeStatus(intent, listDisputes) {
  */
 export function intentMoneyProblem(intent) {
   if (intent?.unverified) return { reason: "unverified" };
+  if (intent?.missing) return { reason: "missing" };
   const charge = intent?.latest_charge && typeof intent.latest_charge === "object" ? intent.latest_charge : null;
   if (charge?.disputed) {
     const outcome = disputeOutcome(charge);
@@ -309,6 +347,7 @@ export function moneyProblemText(problem, intent) {
       ? { el: `βρέθηκε με χαμένη αμφισβήτηση (τα χρήματα επέστρεψαν στον κάτοχο της κάρτας) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found with a lost dispute (the money went back to the card holder) — «No charge» without typing` }
       : { el: `βρέθηκε με πλήρη επιστροφή χρημάτων (${euro(problem.refundedCents)}) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found fully refunded (${euro(problem.refundedCents)}) — «No charge» without typing` };
     case "disputed": return { el: "βρέθηκε σε ανοιχτή αμφισβήτηση (dispute) — όταν κλείσει: κερδισμένη → «Η χρέωση έγινε», χαμένη → «Δεν έγινε χρέωση»", en: "was found with an open dispute — once it closes: won → «Charge made», lost → «No charge»" };
+    case "missing": return { el: `— ${PAYMENT_MISSING_NOTICE.el} · «Κλείσιμο ελέγχου» ή καταχώρηση με το χέρι`, en: `— ${PAYMENT_MISSING_NOTICE.en} · «Close check» or record it by hand` };
     case "unverified": return { el: "έγινε στο Stripe αλλά δεν μπόρεσε να επαληθευτεί (το Stripe δεν απάντησε) — ελέγχεται ξανά σε κάθε ωριαία εκτέλεση", en: "was made at Stripe but could not be verified (Stripe did not answer) — checked again on every hourly run" };
     default: return { el: `βρέθηκε σε άλλο νόμισμα (${cur})`, en: `was found in another currency (${cur})` };
   }

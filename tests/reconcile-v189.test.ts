@@ -70,7 +70,8 @@ test("v189 Stripe reconciliation: a payment Stripe took that the PMS never recor
       return new Response(JSON.stringify(url.includes("starting_after=pi_amount") ? page2 : page1), { status: 200 });
     }) as unknown as typeof fetch;
     const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
-    assert.equal(calls.length, 2);
+    assert.equal(calls.filter((u) => u.includes("/payment_intents?")).length, 2, "two list pages");
+    assert.deepEqual(calls.filter((u) => !u.includes("/payment_intents?")), ["https://api.stripe.com/v1/payment_intents/pi_gone"], "R14: the PMS-only payment read on its own (not readable here: still reported)");
     assert.equal(r.complete, true);
     assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.amountCents}`), ["amount_differs:pi_amount:1000", "stripe_not_recorded:pi_missing:12000", "pms_not_in_stripe:pi_gone:7000"]);
     assert.match(r.issues[1].detail, /CR-9.*webhook/);
@@ -269,5 +270,25 @@ test("R13 NIT: an `authorized` row of a captured PaymentIntent is reported at th
     const cap = r.issues.find((i) => i.providerRef === "pi_cap13")!;
     assert.deepEqual([cap.kind, cap.level], ["under_review", "warn"]);
     assert.equal(r.totals.underReview, 1);
+  } finally { await db.close(); }
+});
+
+test("R14 MED-3: a PMS payment recorded in the window for a PaymentIntent created before it (a hold captured 5 days later) is read on its own — no false «not in Stripe»; unreadable or not succeeded → still reported", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,0,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES ($1,1,'stripe','pi_hold5d','payment','succeeded',20000,$2),($1,1,'stripe','pi_gone14','payment','succeeded',7000,$2),($1,1,'stripe','pi_unread14','payment','succeeded',5000,$2)`, [o, t - 3_600_000]);
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      if (url.includes("/payment_intents/pi_hold5d")) return new Response(JSON.stringify({ id: "pi_hold5d", status: "succeeded", amount_received: 20000, created: sec - 5 * 86_400 }), { status: 200 });
+      if (url.includes("/payment_intents/pi_gone14")) return new Response(JSON.stringify({ id: "pi_gone14", status: "canceled", created: sec - 5 * 86_400 }), { status: 200 });
+      if (url.includes("/payment_intents/pi_unread14")) return new Response("{}", { status: 500 });
+      return new Response(JSON.stringify({ data: [], has_more: false }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}`).sort(), ["pms_not_in_stripe:pi_gone14", "pms_not_in_stripe:pi_unread14"]);
+    assert.ok(urls.some((u) => u.endsWith("/payment_intents/pi_hold5d")), "read on its own");
   } finally { await db.close(); }
 });

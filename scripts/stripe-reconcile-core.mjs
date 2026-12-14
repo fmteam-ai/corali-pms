@@ -8,6 +8,8 @@ const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
  * card: Stripe listing its PaymentIntent as succeeded means it was captured and the PMS never recorded the capture.
  */
 const RECORDED = ["succeeded", "paid"];
+/** At most this many PMS-only payments are read one by one from Stripe per run (the rest are reported as they are). */
+const PMS_ONLY_READS = 50;
 /** The money Stripe still holds for a PaymentIntent: received less refunded (latest charge expanded). */
 const netKept = (pi) => Number(pi.amount_received ?? pi.amount ?? 0) - Number(pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge.amount_refunded ?? 0 : 0);
 
@@ -87,7 +89,15 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   // PMS payments in the period that Stripe does not list (only checked when Stripe's list was complete).
   if (complete) {
     const pmsOnly = (await pool.query(`SELECT t.provider_reference AS ref,t.amount_cents,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.kind='payment' AND t.status IN ('succeeded','paid') AND t.provider_reference LIKE 'pi\\_%' AND t.created_at>=$2 AND t.created_at<$3 AND NOT (t.provider_reference=ANY($4::text[]))`, [owner, fromMs + 5 * 60_000, toMs - 5 * 60_000, ids])).rows;
-    for (const r of pmsOnly) issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
+    // Stripe's list is windowed on the PaymentIntent's creation, the PMS row on when it was recorded: a payment made
+    // before the window and recorded in it (a card hold captured days later, a balance link paid by bank debit) is read
+    // on its own — succeeded and made before the window is no difference. Not readable: reported as before.
+    const readable = pmsOnly.slice(0, PMS_ONLY_READS);
+    const earlier = new Set((await Promise.all(readable.map(async (r) => {
+      const pi = await fetchImpl(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(r.ref)}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      return pi && pi.id === r.ref && pi.status === "succeeded" && Number(pi.created) * 1000 < fromMs ? r.ref : null;
+    }))).filter(Boolean));
+    for (const r of pmsOnly.filter((x) => !earlier.has(x.ref))) issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
   }
   return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview }, issues };
 }

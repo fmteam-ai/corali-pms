@@ -12,8 +12,8 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
-import { paymentInProgressSql, releaseStaleCheckouts, withDisputeStatus } from "./payment-progress-core.mjs";
-import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
+import { missingIntent, paymentInProgressSql, releaseStaleCheckouts, stripeReadMissing, withDisputeStatus } from "./payment-progress-core.mjs";
+import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, staleAuthorizationNotice, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
 const owner = process.env.PMS_OWNER_ID ?? "hotel-corali";
@@ -154,11 +154,14 @@ function autoStripe(key) {
       if (page && Array.isArray(page.data)) page.data = await Promise.all(page.data.map(disputed));
       return page;
     },
-    // a money hold that is a PaymentIntent (resolveCardOperation): retrieved by id with its charge; null = no answer
-    async retrieveIntent(id) {
+    // a money hold that is a PaymentIntent (resolveCardOperation): retrieved by id with its charge; null = no answer.
+    // `reportMissing` (card holds, resolveAuthorization): Stripe saying it is not there for this key (404 / 403) is
+    // answered as such (missingIntent), not as «no answer»
+    async retrieveIntent(id, { reportMissing = false } = {}) {
       if (!key) return null;
       const response = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`, { headers: auth, signal: AbortSignal.timeout(20_000) });
-      return response.ok ? disputed(await response.json()) : null;
+      if (!response.ok) return reportMissing && stripeReadMissing({ statusCode: response.status }) ? missingIntent(id) : null;
+      return disputed(await response.json());
     },
   };
 }
@@ -204,9 +207,11 @@ try {
   // Card holds: a capture whose answer never arrived (`capturing`) and holds that may have expired or been captured
   // outside the PMS (`authorized`) are re-read by PaymentIntent id — recorded, held for staff, offered again or released.
   // While open they block the automatic charge, payment links and guest checkout of their stay.
+  // Holds older than AUTHORIZATION_REREAD_DAYS on stays already over are not resolved automatically: listed for staff once.
   for (const row of key ? await openAuthorizationRows(pool, owner) : []) {
     try { await resolveAuthorization(tx, stripe, owner, row); } catch (error) { console.error(`Could not check the card hold ${row.provider_reference}`, error); }
   }
+  if (key) await staleAuthorizationNotice(pool, owner).catch((error) => console.error("Could not list the old card holds", error));
   // Stripe pages past their expiry and never paid (missed expired webhook) no longer count as a payment on its way.
   await releaseStaleCheckouts(pool, owner, null, Date.now());
   const candidates = (await pool.query(

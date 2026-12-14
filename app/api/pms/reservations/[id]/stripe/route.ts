@@ -8,11 +8,12 @@ import { captureAuthorization, chargeSavedCard, releaseAuthorization } from "@/l
 import { stripeCredentials } from "@/lib/provider-connections";
 import { disputeAwareIntents } from "@/lib/stripe-dispute";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { confirmUnknownCharged, confirmUnknownNotCharged, disputeHoldView, keepBooking, lookupUnknownCharge, releaseDisputeHold, unknownChargesView } from "@/lib/unknown-card-charge";
+import { closeCheck, confirmUnknownCharged, confirmUnknownNotCharged, disputeHoldView, keepBooking, lookupUnknownCharge, releaseDisputeHold, unknownChargesView } from "@/lib/unknown-card-charge";
 
-// Stripe "virtual terminal" on a reservation: capture or release a held authorization, or charge the saved card.
+// Stripe "virtual terminal" on a reservation: capture or release a held authorization, or charge the saved card; resolve
+// a money hold, lift a dispute hold, or close a check Stripe shows over («Κλείσιμο ελέγχου»).
 const input = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("capture"), amountCents: z.number().int().positive().max(100_000_00).optional(), confirmExceedsBalance: z.boolean().optional() }),
+  z.object({ action: z.literal("capture"), amountCents: z.number().int().positive().max(100_000_00).optional(), confirmExceedsBalance: z.boolean().optional(), confirmInProgress: z.boolean().optional(), confirmUnknown: z.boolean().optional(), confirmDisputeHold: z.boolean().optional() }),
   z.object({ action: z.literal("release") }),
   z.object({ action: z.literal("charge"), amountCents: z.number().int().positive().max(100_000_00), confirmInProgress: z.boolean().optional(), confirmUnknown: z.boolean().optional(), confirmDisputeHold: z.boolean().optional(), confirmAuthorizationOpen: z.boolean().optional() }),
   z.object({ action: z.literal("clear_deadline") }),
@@ -23,6 +24,9 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unknown_not_charged"), opId: z.number().int().positive(), confirmText: z.string().max(40).optional() }),
   // «Άρση»: lift the booking's dispute hold (automatic collection and payment links resume)
   z.object({ action: z.literal("dispute_release") }),
+  // «Κλείσιμο ελέγχου»: close a money hold (opId) or the open card hold (no opId) that Stripe shows gone or over without
+  // money — typed confirmation, a fresh Stripe read first (lib/unknown-card-charge closeCheck)
+  z.object({ action: z.literal("check_close"), opId: z.number().int().positive().optional(), confirmText: z.string().max(40).optional() }),
 ]);
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -74,13 +78,17 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
       return Response.json({ ok: true, action: "unknown_lookup", ...r });
     }
     if (!credentials?.secretKey) return Response.json({ ok: false, error: "PAYMENT_NOT_CONFIGURED" }, { status: 400 });
+    if (x.action === "check_close") {
+      const r = await closeCheck(withTransaction, disputeAwareIntents(new Stripe(credentials.secretKey)), { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, confirmText: x.confirmText });
+      return Response.json({ ok: true, action: "check_close", ...r });
+    }
     // every PaymentIntent read carries its dispute status (open / won / lost) when its charge is disputed
     const stripe = { paymentIntents: disputeAwareIntents(new Stripe(credentials.secretKey)) };
     // Stripe is called outside any database transaction (lib/pms-card-charge): a failed save never hides a charge.
     let result: Record<string, unknown>;
     if (x.action === "unknown_charged") result = { action: "unknown_charged", ...(await confirmUnknownCharged(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, opId: x.opId, paymentIntentId: x.paymentIntentId, confirmPartial: x.confirmPartial })) };
-    else if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmExceedsBalance: x.confirmExceedsBalance === true });
-    else if (x.action === "release") result = await releaseAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, bookingId: id });
+    else if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmExceedsBalance: x.confirmExceedsBalance === true, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true });
+    else if (x.action === "release") result = await releaseAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, bookingId: id, actor: String(u.id) });
     else {
       const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, confirmUnknown: x.confirmUnknown === true, confirmDisputeHold: x.confirmDisputeHold === true, confirmAuthorizationOpen: x.confirmAuthorizationOpen === true, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
       result = { action: r.status === "processing" ? "charge_processing" : "charge", reference: r.reference };
@@ -89,7 +97,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";
-    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "NO_DISPUTE_HOLD", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE"].includes(m) || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") || m.startsWith("CONFIRM_UNKNOWN_CHARGE:") || m.startsWith("CONFIRM_DISPUTE_HOLD:") || m.startsWith("CONFIRM_PARTIAL_REFUND:") || m.startsWith("CONFIRM_AUTHORIZATION_OPEN:") || m.startsWith("CONFIRM_CAPTURE_EXCEEDS_BALANCE:") ? m : stripeError(e);
+    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "NO_DISPUTE_HOLD", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE"].includes(m) || m.startsWith("CONFIRM_NO_CHARGE:") || m.startsWith("UNKNOWN_CHARGE_FOUND:") || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") || m.startsWith("CONFIRM_UNKNOWN_CHARGE:") || m.startsWith("CONFIRM_DISPUTE_HOLD:") || m.startsWith("CONFIRM_PARTIAL_REFUND:") || m.startsWith("CONFIRM_AUTHORIZATION_OPEN:") || m.startsWith("CONFIRM_CAPTURE_EXCEEDS_BALANCE:") || m.startsWith("CLOSE_CHECK_MONEY:") ? m : stripeError(e);
     // A declined card or Stripe refusal is a 409 answer, not a 5xx (hosting proxies replace 5xx bodies with their own page).
     return Response.json({ ok: false, error: known ?? "STRIPE_FAILED" }, { status: known === "NOT_FOUND" ? 404 : 409 });
   }

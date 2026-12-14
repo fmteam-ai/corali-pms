@@ -91,12 +91,14 @@ for (const failAt of ["early", "middle", "final"] as const) {
 const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
   "booking_session_id"]; // (+ review 13/12: the online checkout session of a multi-room reservation — new, nullable)
 const S6_INBOX = ["kind", "lead_id", "thread_ref"];
+const R14_PAYMENTS = ["capture_sent_at"]; // review 14: when a card hold capture was sent (new, nullable)
 test("RT-02: v204 → v206 keeps every reservation, payment, room and the settings the owner edited; a second run changes nothing", async () => {
   const x = await v204WithData();
   const keep = async () => ({
     // S3 attribution columns are new and nullable: adding them is not a change of a reservation (values are compared).
     bookings: (await x.q(`SELECT * FROM bookings ORDER BY id`)).map((b) => Object.fromEntries(Object.entries(b).filter(([k, v]) => !(S3_ATTRIBUTION.includes(k) && v === null)))),
-    payments: await x.q(`SELECT * FROM payment_transactions ORDER BY id`),
+    // the review 14 column is new and nullable: adding it is not a change of a payment (values are compared)
+    payments: (await x.q(`SELECT * FROM payment_transactions ORDER BY id`)).map((p) => Object.fromEntries(Object.entries(p).filter(([k, v]) => !(R14_PAYMENTS.includes(k) && v === null)))),
     rooms: await x.q(`SELECT id,code,room_type,capacity,active,base_rate_cents FROM rooms ORDER BY id`),
     // S6 inbox columns are new and nullable: adding them is not a change of a guest message (values are compared).
     socialMessages: (await x.q(`SELECT * FROM social_messages ORDER BY id`)).map((m) => Object.fromEntries(Object.entries(m).filter(([k, v]) => !(S6_INBOX.includes(k) && v === null)))),

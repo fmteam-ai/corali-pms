@@ -4328,3 +4328,8 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS booking_session_id BIGINT;
 -- (scripts/payment-progress-core sameStaySql: holds, authorizations, per-room splits). One partial index on the existing
 -- bookings, only for rows that have a session; nothing else changes.
 CREATE INDEX IF NOT EXISTS idx_bookings_session ON bookings(owner_id, booking_session_id) WHERE booking_session_id IS NOT NULL;
+
+-- Review 14 (card hold capture): when a staff capture of a card hold was sent to Stripe, so the hourly re-read waits from
+-- it while the row keeps its created_at (the hold's own time, which the Stripe reconciliation windows on). One nullable
+-- column (no default) on the existing payment_transactions; NULL on every other row. Nothing else changes.
+ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS capture_sent_at BIGINT;

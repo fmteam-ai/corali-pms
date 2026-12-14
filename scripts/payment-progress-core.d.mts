@@ -19,9 +19,9 @@ export declare function disputeOutcome(charge: unknown): "won" | "lost" | "open"
 export declare function withDisputeStatus<T>(intent: T, listDisputes: ((chargeId: string, paymentIntentId: string) => Promise<unknown[]> | unknown[]) | null | undefined): Promise<T>;
 export declare function closeUnknownAttempt(client: Q, owner: string, bookingId: number, reference: string): Promise<void>;
 type UnknownOp = { id: number; reference: string; amountCents: number; createdAt: number };
-export type MoneyProblem = { reason: "disputed" | "currency" | "unverified" } | { reason: "refunded"; refundedCents: number; disputeLost?: boolean } | { reason: "partial_refund"; keptCents: number; refundedCents: number };
-type FoundIntent = { id: string; status?: string; currency?: string | null; amount?: number | null; amount_received?: number | null; latest_charge?: unknown; metadata?: Record<string, string> | null; unverified?: boolean };
-export declare function intentMoneyProblem(intent: { currency?: string | null; amount_received?: number | null; latest_charge?: unknown; unverified?: boolean } | null | undefined): MoneyProblem | null;
+export type MoneyProblem = { reason: "disputed" | "currency" | "unverified" | "missing" } | { reason: "refunded"; refundedCents: number; disputeLost?: boolean } | { reason: "partial_refund"; keptCents: number; refundedCents: number };
+type FoundIntent = { id: string; status?: string; currency?: string | null; amount?: number | null; amount_received?: number | null; latest_charge?: unknown; metadata?: Record<string, string> | null; unverified?: boolean; missing?: boolean };
+export declare function intentMoneyProblem(intent: { currency?: string | null; amount_received?: number | null; latest_charge?: unknown; unverified?: boolean; missing?: boolean } | null | undefined): MoneyProblem | null;
 export declare function moneyProblemText(problem: MoneyProblem | null, intent: { currency?: string | null } | null | undefined): { el: string; en: string };
 export declare function holdProblemOperation(client: Q, owner: string, row: { id: number; booking_id: number; amount_cents: number; provider_reference: string; reference: string }, intent: FoundIntent, now?: number): Promise<{ kind: "settled" | "refunded" }>;
 export declare function unknownChargeNotice(client: Q, owner: string, bookingId: number, reference: string, op: UnknownOp, now?: number): Promise<boolean>;
@@ -33,9 +33,12 @@ export type OpenAuthorization = { bookingId: number; reference: string; amountCe
 export declare function openAuthorization(client: Q, owner: string, bookingId: number): Promise<OpenAuthorization | null>;
 export declare const CAPTURE_REREAD_AFTER_MS: number;
 export declare const AUTHORIZATION_WHAT: { el: string; en: string };
-export declare const CAPTURE_PENDING_NOTICE: { el: string; en: string };
+export declare const PAYMENT_MISSING_NOTICE: { el: string; en: string };
+export declare function stripeReadMissing(e: unknown): boolean;
+export declare function missingIntent(id: string): { id: string; missing: true };
+export declare function closeVerdict(intent: FoundIntent | null | undefined, ref: string): "missing" | "terminal" | "money" | "open" | "wait";
 export declare const AUTHORIZATION_OPEN_NOTICE: { el: string; en: string };
-export declare function authorizationVerdict(intent: FoundIntent | null | undefined, ref: string): "record" | "hold" | "authorized" | "released" | "wait";
+export declare function authorizationVerdict(intent: FoundIntent | null | undefined, ref: string): "record" | "hold" | "authorized" | "released" | "missing" | "wait";
 export declare function clearAuthorizationRef(client: Q, owner: string, ref: string): Promise<void>;
 export declare function restoreAuthorization(client: Q, owner: string, ref: string): Promise<boolean>;
 export declare function releaseAuthorizationRow(client: Q, owner: string, ref: string, from?: string[]): Promise<boolean>;
