@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { sealSecrets } from "../scripts/integration-state-core.mjs";
-import { checkReliability, recoverReliability, runReliabilityAlerts } from "../scripts/reliability-core.mjs";
+import { RECON_UNCHECKED_TEXT, checkReliability, recoverReliability, runReliabilityAlerts } from "../scripts/reliability-core.mjs";
 
 process.env.PMS_DOCUMENT_KEY = "test-document-key-0123456789abcdef0123456789abcdef";
 
@@ -183,5 +183,21 @@ test("R16 MED-2: a reconciliation issue of level `info` (e.g. not_checked) is sh
     // only info: the area is not red
     await db.query(`UPDATE reconciliation_runs SET issues_json=$1`, [JSON.stringify([{ kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" }])]);
     assert.equal((await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!.status, "ok");
+  } finally { await db.close(); }
+});
+
+test("R17 NIT-2: a reconciliation run with only information items says «χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν», a clean run «χωρίς διαφορές»", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+    assert.deepEqual(RECON_UNCHECKED_TEXT, { el: "χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν", en: "no differences; some payments not checked" });
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json) VALUES($1,'stripe',$2,'ok',$3)`, [o, now - 3_600_000, JSON.stringify([{ kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" }])]);
+    const info = async () => (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!.info.filter((s: string) => s.startsWith("Συμφωνία με Stripe ") && !s.includes("pi_info"));
+    assert.equal((await info()).length, 1);
+    assert.match((await info())[0], /: χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν$/);
+    await db.query(`UPDATE reconciliation_runs SET issues_json='[]'`);
+    assert.match((await info())[0], /\d: χωρίς διαφορές$/);
   } finally { await db.close(); }
 });

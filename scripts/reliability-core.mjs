@@ -18,6 +18,9 @@ import { identityRisks } from "./tv-identity.mjs";
 import { firmwareChanges } from "./tv2.mjs";
 import { reportDataUnavailable, recentDataUnavailable } from "./data-availability.mjs";
 
+/** The «ok» reconciliation run that has information items (e.g. not_checked: Stripe did not answer about some payments). */
+export const RECON_UNCHECKED_TEXT = { el: "χωρίς διαφορές· ορισμένες πληρωμές δεν ελέγχθηκαν", en: "no differences; some payments not checked" };
+
 export const AREAS = [
   { key: "channel", el: "Booking & Channel Manager", en: "Booking & Channel Manager" },
   { key: "messaging", el: "Μηνύματα πελατών", en: "Guest messaging" },
@@ -198,7 +201,8 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     // (an `info` issue — e.g. not_checked: Stripe did not answer, checked again next time — is information, not a problem)
     for (const i of issues.slice(0, 15)) if (i.level === "info") info("payments", `${label}: ${i.detail}`);
     else add("payments", { key: `recon:${run.kind}:${i.kind}:${i.providerRef ?? i.reference}:${i.amountCents}`, level: i.level === "warn" ? "warn" : "fail", text: `${label}: ${i.detail}`, link: i.reference && i.reference !== "—" ? `/pms/reservations?q=${encodeURIComponent(i.reference)}` : undefined, at: Number(run.ran_at) });
-    if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: χωρίς διαφορές`);
+    // (a run with information items — payments Stripe did not answer about — is not a clean «no differences»)
+    if (run.status === "ok") info("payments", `${label} ${hhmm(run.ran_at)}: ${issues.some((i) => i.level === "info") ? RECON_UNCHECKED_TEXT.el : "χωρίς διαφορές"}`);
     if (now - Number(run.ran_at) > 36 * HOUR) add("payments", { key: `recon:${run.kind}:stale`, level: "warn", text: `${label}: τελευταίος έλεγχος ${hhmm(run.ran_at)}`, action: { type: "reconcile_now" }, at: Number(run.ran_at) });
   }
 

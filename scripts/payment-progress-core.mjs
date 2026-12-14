@@ -187,10 +187,12 @@ export async function clearAuthorizationRef(client, owner, ref) {
 
 /**
  * Nothing was captured (Stripe still holds the amount): a `capturing` row is `authorized` again, with the held amount and
- * no capture time (capture_sent_at NULL: no capture of the PMS is outstanding — lib/unknown-card-charge holdFromCardHold).
+ * no capture time (capture_sent_at NULL: no capture of the PMS is outstanding — lib/unknown-card-charge holdFromCardHold)
+ * after an outright refusal. `keepCaptureSent`: the restore follows a requires_capture read after a capture whose answer
+ * was lost — that capture may still land at Stripe, so its time is kept (a later «missing» stays «may have gone through»).
  */
-export async function restoreAuthorization(client, owner, ref) {
-  const r = await client.query(`UPDATE payment_transactions SET status='authorized',capture_sent_at=NULL,amount_cents=COALESCE((SELECT b.stripe_authorized_cents FROM bookings b WHERE b.owner_id=$1 AND b.stripe_authorization_ref=$2 LIMIT 1),amount_cents) WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status='capturing' RETURNING id`, [owner, ref]);
+export async function restoreAuthorization(client, owner, ref, { keepCaptureSent = false } = {}) {
+  const r = await client.query(`UPDATE payment_transactions SET status='authorized'${keepCaptureSent ? "" : ",capture_sent_at=NULL"},amount_cents=COALESCE((SELECT b.stripe_authorized_cents FROM bookings b WHERE b.owner_id=$1 AND b.stripe_authorization_ref=$2 LIMIT 1),amount_cents) WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status='capturing' RETURNING id`, [owner, ref]);
   return (r.rowCount ?? 0) > 0;
 }
 

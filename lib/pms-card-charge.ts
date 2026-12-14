@@ -4,7 +4,7 @@ import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
 import { sessionDepositShares } from "@/lib/booking-fulfillment";
 import { pushNotification } from "@/lib/pms-notifications";
-import { AUTHORIZATION_WHAT, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, stripeReadForbidden, stripeReadMissing, forbiddenIntent, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, authorizationVerdict, clearAuthorizationRef, disputeHold, holdIntent, holdProblemOperation, intentMoneyProblem, missingIntent, openAuthorization, overpaymentNotice, paymentInProgress, paymentsInProgress, releaseAuthorizationRow, releaseStaleCheckouts, restoreAuthorization, sameStaySql, stripeReadForbidden, stripeReadMissing, forbiddenIntent, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Stripe "virtual terminal" money moves, each in three steps so a card is never charged inside a database transaction:
 // (1) under the booking lock, check and write a pending operation; (2) call Stripe with a key that stays the same for that
@@ -367,7 +367,8 @@ async function rereadCapture(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput
     return { action: "capture" as const };
   }
   if (verdict === "authorized") {
-    await tx((c) => restoreAuthorization(c, o.ownerId, hold.ref));
+    // (read after a capture whose answer was lost: that capture may still land — its time kept, R17)
+    await tx((c) => restoreAuthorization(c, o.ownerId, hold.ref, { keepCaptureSent: true }));
     throw Error("CAPTURE_NOT_DONE");
   }
   await tx((c) => releaseAuthorizationRow(c, o.ownerId, hold.ref));
@@ -384,8 +385,10 @@ async function rereadCapture(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput
  * - A capture larger than what the stay still owes (all its reservations) asks staff first
  *   (`CONFIRM_CAPTURE_EXCEEDS_BALANCE:<cents owed>`): it would be an overpayment.
  * - A row already `capturing` (an earlier press whose answer was lost) is re-read at Stripe first, never captured again
- *   blindly (rereadCapture). A row already settled (succeeded / released / reviewed) whose reference was left on the
- *   reservation: the reference is cleared and the press answered `authorization_settled`.
+ *   blindly (rereadCapture) — once CAPTURE_REREAD_AFTER_MS have passed since capture_sent_at; before, `CAPTURE_PENDING`
+ *   without asking Stripe (the capture may still be at work there). A row already settled (succeeded / released /
+ *   reviewed) whose reference was left on the reservation: the reference is cleared and the press answered
+ *   `authorization_settled`.
  * - The row keeps its created_at (the hold's time, as the Stripe reconciliation windows on it); the capture's own time is
  *   `capture_sent_at` (the run waits CAPTURE_REREAD_AFTER_MS from it before a re-read).
  * - No answer from Stripe (network, timeout, 5xx, rate limit, a lock or the key still in use): the row stays `capturing`
@@ -407,12 +410,15 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     if (!b) throw Error("NOT_FOUND");
     if (!b.stripe_authorization_ref) throw Error("NO_AUTHORIZATION");
     const ref = String(b.stripe_authorization_ref), held = Number(b.stripe_authorized_cents);
-    const row = (await c.query(`SELECT id,status,amount_cents FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 FOR UPDATE`, [ref])).rows[0];
+    const row = (await c.query(`SELECT id,status,amount_cents,created_at,capture_sent_at FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 FOR UPDATE`, [ref])).rows[0];
     const hold = (amount: number): Hold => ({ ref, bookingId: o.bookingId, bookingReference: String(b.reference), amount });
     if (row && settledHold(row.status)) {
       await clearAuthorizationRef(c, o.ownerId, ref);
       return { kind: "settled" as const, status: String(row.status) };
     }
+    // a capture sent less than CAPTURE_REREAD_AFTER_MS ago may still be at work at Stripe (a read would show it still
+    // held): not re-read yet, as the run waits
+    if (row?.status === "capturing" && now - Number(row.capture_sent_at ?? row.created_at) < CAPTURE_REREAD_AFTER_MS) return { kind: "pending" as const };
     if (row?.status === "capturing") return { kind: "reread" as const, hold: hold(Number(row.amount_cents)) };
     if (row && row.status !== "authorized") throw Error(row.status === "unknown" ? "PAYMENT_UNKNOWN" : "NO_AUTHORIZATION");
     const amount = o.amountCents ?? held;
@@ -438,6 +444,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     return { kind: "capture" as const, hold: hold(amount) };
   });
   if (step.kind === "settled") return { action: "authorization_settled" as const, status: step.status };
+  if (step.kind === "pending") throw Error("CAPTURE_PENDING");
   const hold = step.hold, ref = hold.ref, amount = hold.amount;
   if (step.kind === "reread") return rereadCapture(tx, intents, o, hold);
   let checked: Intent | null;

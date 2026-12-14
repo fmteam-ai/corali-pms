@@ -101,6 +101,16 @@ export async function holdFromCardHold(c: Q, ownerId: string, op: { id: number; 
 }
 
 /**
+ * A capture that may have gone through (holdFromCardHold) closed without Stripe's word on it: the stay's deadline is
+ * removed (no automatic cancellation) and its automatic collection paused (`close_hold` attempt) until staff lift it
+ * («Άρση», releaseDisputeHold). Called with the stay locked.
+ */
+async function pauseStayCollection(c: Q, ownerId: string, bookingId: number, amountCents: number, ref: string, now: number) {
+  await c.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} AND balance_deadline_at IS NOT NULL`, [ownerId, bookingId]);
+  await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'close_hold',$4,$5)`, [ownerId, bookingId, amountCents, ref, now]);
+}
+
+/**
  * The customer's PaymentIntents since the charge (from STRIPE_LOOKUP_SKEW_S before it, latest charge expanded): every
  * page, or the pages up to the one holding this operation's own PaymentIntent (metadata.pms_operation) — then no more
  * are needed. `{ gap }` when Stripe cannot tell.
@@ -139,7 +149,8 @@ async function recordedIntents(c: Q, ownerId: string, ids: string[]) {
  * not made for another operation (e.g. a sibling room's charge). Each carries its `problem` (intentMoneyProblem reason,
  * with `keptCents` on a partial refund) and `live`: the hotel may hold its money (no problem, or partly refunded) — a
  * disputed, fully refunded or other-currency match is not live.
- * `{ candidates }` (with `missing: true` when the row's own PaymentIntent is not at Stripe for this key), or
+ * `{ candidates }` (with `missing: true` when the row's own PaymentIntent is not at Stripe for this key; `stillPayable: true`,
+ * no candidates, when it awaits the guest and may still be paid — intentStillPayable), or
  * `{ unreachable: true, reason }` when Stripe cannot tell (LookupGap; `forbidden: true` when the key may not read it).
  */
 export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; bookingId: number; opId: number }, opts: { payable?: boolean; now?: number } = {}) {
@@ -161,6 +172,8 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
       missing = true;
     }
     if (intent && intent.status === "succeeded" && !(intent.latest_charge && typeof intent.latest_charge === "object")) return { unreachable: true as const, reason: "unreachable" as LookupGap, candidates: [] };
+    // awaiting the guest and still payable (payment-progress-core intentStillPayable): not over — «Δεν έγινε» refuses it
+    if (intent && intentStillPayable(intent, opts.now ?? Date.now())) return { unreachable: false as const, stillPayable: true as const, candidates: [] };
     candidates = intent && live.includes(intent.status) ? [intent] : [];
   } else {
     // only our operations can be matched by metadata; any other reference cannot be told at Stripe
@@ -258,9 +271,11 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
  * «Δεν έγινε χρέωση»: a fresh lookup at Stripe must find no matching PaymentIntent (lookupUnknownCharge), else
  * `UNKNOWN_CHARGE_FOUND:<pi>` (a partly refunded match counts: the hotel kept money); only fully refunded matches →
  * allowed (Stripe's refund is the proof, said in the notice); a money hold made from a card hold whose capture may have
- * gone through (holdFromCardHold) whose PaymentIntent Stripe does not find → `USE_CLOSE_CHECK` (the key may not read it →
- * `STRIPE_PERMISSION`): never closed here, only with «Κλείσιμο ελέγχου»; when Stripe cannot tell, or a match is disputed or in
- * another currency, staff must type a NO_CHARGE_CONFIRMATIONS text (`CONFIRM_NO_CHARGE:<unreachable|no_customer|
+ * gone through (holdFromCardHold) whose PaymentIntent Stripe does not find → `USE_CLOSE_CHECK`, or that Stripe (configured)
+ * does not answer about → `STRIPE_UNREACHABLE`: never closed here, only with «Κλείσιμο ελέγχου» (with no Stripe key at all
+ * the typed close below also pauses the stay: deadline removed, `close_hold`, as closeCheck); the key may not read payments
+ * → `STRIPE_PERMISSION` (any row); its PaymentIntent still payable by the guest → `CLOSE_CHECK_OPEN`; when Stripe
+ * cannot tell, or a match is disputed or in another currency, staff must type a NO_CHARGE_CONFIRMATIONS text (`CONFIRM_NO_CHARGE:<unreachable|no_customer|
  * too_many|currency|disputed>` otherwise, for the prompt). The charge and its attempt become `reviewed`: automatic
  * collection and cancellation of the booking go on — except after a disputed match: a `dispute_hold` attempt keeps
  * automatic charging of the booking's card off (balance-collection-core attemptAllowed) until staff act (charge from the
@@ -268,10 +283,20 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
  */
 export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; actor: string; bookingId: number; opId: number; confirmText?: string }) {
   const lookup = await lookupUnknownCharge(tx, intents, o);
-  // a card hold whose capture may have gone through, its PaymentIntent not at Stripe for this key (or not readable): never
-  // «no charge» — «Κλείσιμο ελέγχου» (second acknowledgement, collection paused) is its path; the key fixed first if 403
-  if (("missing" in lookup && lookup.missing) || ("forbidden" in lookup && lookup.forbidden)) {
-    if (await tx(async (c) => holdFromCardHold(c, o.ownerId, await loadOp(c, o.ownerId, o.bookingId, o.opId, false)))) throw Error("forbidden" in lookup && lookup.forbidden ? "STRIPE_PERMISSION" : "USE_CLOSE_CHECK");
+  // the key may not read payments: nothing is known — the key fixed first, never a typed close
+  if ("forbidden" in lookup && lookup.forbidden) throw Error("STRIPE_PERMISSION");
+  // the guest may still pay it: not over
+  if ("stillPayable" in lookup && lookup.stillPayable) throw Error("CLOSE_CHECK_OPEN");
+  // a card hold whose capture may have gone through: its PaymentIntent not at Stripe for this key → never «no charge»,
+  // «Κλείσιμο ελέγχου» (second acknowledgement, collection paused) is its path; Stripe not answering → asked again later
+  // (or «Κλείσιμο ελέγχου»); no Stripe key at all → the typed close also pauses the stay's collection, as closeCheck does
+  let pause = false;
+  if (("missing" in lookup && lookup.missing) || lookup.unreachable) {
+    if (await tx(async (c) => holdFromCardHold(c, o.ownerId, await loadOp(c, o.ownerId, o.bookingId, o.opId, false)))) {
+      if (!lookup.unreachable) throw Error("USE_CLOSE_CHECK");
+      if (intents) throw Error("STRIPE_UNREACHABLE");
+      pause = true;
+    }
   }
   const live = lookup.candidates.find((x) => x.live);
   if (live) throw Error(`UNKNOWN_CHARGE_FOUND:${live.id}`);
@@ -287,6 +312,7 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
     await closeUnknownAttempt(c, o.ownerId, op.bookingId, op.reference);
     // the guest disputes a charge on this card: never charged again automatically (staff decide)
     if (why === "disputed") await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'dispute_hold',$4,$5)`, [o.ownerId, op.bookingId, op.amountCents, op.reference, Date.now()]);
+    if (pause) await pauseStayCollection(c, o.ownerId, op.bookingId, op.amountCents, op.reference, Date.now());
     const how = {
       unreachable: { el: "χωρίς έλεγχο Stripe (δεν απάντησε)", en: "without a Stripe check (unreachable)" },
       no_customer: { el: "χωρίς έλεγχο Stripe (η κράτηση δεν έχει πελάτη Stripe)", en: "without a Stripe check (no Stripe customer on the booking)" },
@@ -296,8 +322,9 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
       refunded: { el: "στο Stripe μόνο χρέωση με πλήρη επιστροφή χρημάτων", en: "Stripe shows only a fully refunded charge" },
       none: { el: "έλεγχος Stripe: καμία χρέωση", en: "Stripe check: no charge" },
     }[why ?? "none"];
-    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}`, titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}`, link: `/pms/reservations/${op.bookingId}` });
-    return { checkedAtStripe: !lookup.unreachable, ...(why ? { reason: why } : {}) };
+    const paused = pause ? { el: " · η είσπραξη της εγγύησης μπορεί να έγινε — η αυτόματη είσπραξη σταμάτησε («Άρση» μετά τον έλεγχο)", en: " · the card hold capture may have gone through — automatic collection stopped («Lift» after checking)" } : { el: "", en: "" };
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}${paused.el}`.slice(0, 300), titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}${paused.en}`.slice(0, 300), link: `/pms/reservations/${op.bookingId}` });
+    return { checkedAtStripe: !lookup.unreachable, ...(why ? { reason: why } : {}), ...(pause ? { paused: true } : {}) };
   });
 }
 
@@ -397,11 +424,8 @@ export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o
       await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status IN ('authorized','capturing')`, [o.ownerId, target.ref]);
     }
     await clearAuthorizationRef(c, o.ownerId, target.ref);
-    if (captureGone) {
-      // no automatic cancellation and no automatic collection of the stay until staff lift it («Άρση»)
-      await c.query(`UPDATE bookings SET balance_deadline_at=NULL,version=version+1 WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} AND balance_deadline_at IS NOT NULL`, [o.ownerId, target.bookingId]);
-      await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'close_hold',$4,$5)`, [o.ownerId, target.bookingId, target.amountCents, target.ref, now]);
-    }
+    // no automatic cancellation and no automatic collection of the stay until staff lift it («Άρση»)
+    if (captureGone) await pauseStayCollection(c, o.ownerId, target.bookingId, target.amountCents, target.ref, now);
     const how = why === "missing"
       ? { el: `${PAYMENT_MISSING_NOTICE.el}${captureGone ? " · η είσπραξη μπορεί να έγινε σε προηγούμενο λογαριασμό — η αυτόματη είσπραξη σταμάτησε («Άρση» μετά τον έλεγχο)" : ""}`, en: `${PAYMENT_MISSING_NOTICE.en}${captureGone ? " · the capture may have gone through under a previous account — automatic collection stopped («Lift» after checking)" : ""}` }
       : { el: "στο Stripe χωρίς χρήματα (ακυρώθηκε, δεν πληρώθηκε ή επιστράφηκε)", en: "no money at Stripe (canceled, unpaid or refunded)" };

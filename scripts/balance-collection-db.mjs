@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, holdIntent, intentStillPayable, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice } from "./payment-progress-core.mjs";
+import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, forbiddenIntent, holdIntent, intentStillPayable, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice, stripeReadForbidden } from "./payment-progress-core.mjs";
 import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
@@ -579,8 +579,10 @@ async function sessionDepositNotice(client, owner, row, now, intent = null) {
  */
 async function resolveHeldIntent(tx, stripe, owner, row, now) {
   const ref = String(row.provider_reference);
-  const intent = stripe.retrieveIntent ? await stripe.retrieveIntent(ref).catch(() => null) : null;
-  if (!intent || intent.id !== ref) return { kind: "unknown" };
+  // (Stripe's 404 / 403 told apart: the key may not read it → staff told once a day, the hold stays; missing → stays too)
+  const intent = stripe.retrieveIntent ? await stripe.retrieveIntent(ref, { reportMissing: true }).catch((e) => (stripeReadForbidden(e) ? forbiddenIntent(ref) : null)) : null;
+  if (intent?.forbidden) await tx((client) => stripePermissionNotice(client, owner, now));
+  if (!intent || intent.id !== ref || intent.missing || intent.forbidden) return { kind: "unknown" };
   if (intent.status === "succeeded") {
     if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return { kind: "unknown" };
     if (intentMoneyProblem(intent)) return tx((client) => holdProblemOperation(client, owner, row, intent, now));
@@ -742,7 +744,7 @@ export async function resolveAuthorization(tx, stripe, owner, row, now = Date.no
   if (verdict === "authorized") {
     return tx(async (client) => {
       await client.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id]);
-      if (!(await restoreAuthorization(client, owner, ref))) return { kind: "settled" };
+      if (!(await restoreAuthorization(client, owner, ref, { keepCaptureSent: true }))) return { kind: "settled" };
       await notify(client, owner, row.booking_id, `Η είσπραξη της εγγύησης ${euro(row.amount_cents)} · ${row.reference} (${ref}) δεν έγινε στο Stripe — η εγγύηση παραμένει, μπορείτε να την εισπράξετε ξανά`, `The capture of the card hold ${euro(row.amount_cents)} · ${row.reference} (${ref}) was not made at Stripe — the hold stays, it can be captured again`, now);
       return { kind: "authorized" };
     });

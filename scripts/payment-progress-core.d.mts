@@ -51,7 +51,7 @@ export declare function closeVerdict(intent: FoundIntent | null | undefined, ref
 export declare const AUTHORIZATION_OPEN_NOTICE: { el: string; en: string };
 export declare function authorizationVerdict(intent: FoundIntent | null | undefined, ref: string): "record" | "hold" | "authorized" | "released" | "missing" | "wait";
 export declare function clearAuthorizationRef(client: Q, owner: string, ref: string): Promise<void>;
-export declare function restoreAuthorization(client: Q, owner: string, ref: string): Promise<boolean>;
+export declare function restoreAuthorization(client: Q, owner: string, ref: string, opts?: { keepCaptureSent?: boolean }): Promise<boolean>;
 export declare function releaseAuthorizationRow(client: Q, owner: string, ref: string, from?: string[]): Promise<boolean>;
 export declare const DISPUTE_HOLD_NOTICE: { el: string; en: string };
 export declare function isIntentReference(ref: unknown): boolean;
