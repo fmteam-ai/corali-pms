@@ -7,18 +7,35 @@
 //    ASYNC_CHECKOUT_MS (lib/balance-webhook holdBalanceCheckout); a page past that and never paid is released, so a
 //    missed `checkout.session.expired` webhook never blocks charging or cancellation for longer;
 //  - a Stripe card payment still `processing` at the bank (PMS charge or automatic charge);
-//  - a PMS card charge whose result is unknown (`pending` operation `pmsop_…`) younger than PENDING_OPERATION_MS.
+//  - a card charge whose result is unknown: a `pending` operation younger than PENDING_OPERATION_MS, either a PMS charge
+//    (`pmsop_…`, lib/pms-card-charge) or an automatic balance charge (`autoop_…`, scripts/balance-collection-db).
 
 export const CHECKOUT_GRACE_MS = 2 * 3600_000;
 export const ASYNC_CHECKOUT_MS = 15 * 86_400_000;
 export const PENDING_OPERATION_MS = 24 * 3600_000;
 
+const checkoutSql = (owner, booking, now) => `pl.owner_id=${owner} AND pl.booking_id=${booking} AND pl.status='checkout_pending' AND pl.checkout_expires_at IS NOT NULL AND pl.checkout_expires_at>${now}::bigint-${CHECKOUT_GRACE_MS}`;
+const cardSql = (owner, booking, now) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND (pt.status='processing' OR (pt.status='pending' AND (pt.provider_reference LIKE 'pmsop\\_%' OR pt.provider_reference LIKE 'autoop\\_%') AND pt.created_at>${now}::bigint-${PENDING_OPERATION_MS}))`;
+
 /** SQL boolean expression; `owner`, `booking` and `now` are SQL expressions (placeholders or columns). */
 export function paymentInProgressSql({ owner, booking, now, checkout = true, card = true }) {
   const parts = [];
-  if (checkout) parts.push(`EXISTS (SELECT 1 FROM balance_payment_links pl WHERE pl.owner_id=${owner} AND pl.booking_id=${booking} AND pl.status='checkout_pending' AND pl.checkout_expires_at IS NOT NULL AND pl.checkout_expires_at>${now}::bigint-${CHECKOUT_GRACE_MS})`);
-  if (card) parts.push(`EXISTS (SELECT 1 FROM payment_transactions pt WHERE pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND (pt.status='processing' OR (pt.status='pending' AND pt.provider_reference LIKE 'pmsop\\_%' AND pt.created_at>${now}::bigint-${PENDING_OPERATION_MS})))`);
+  if (checkout) parts.push(`EXISTS (SELECT 1 FROM balance_payment_links pl WHERE ${checkoutSql(owner, booking, now)})`);
+  if (card) parts.push(`EXISTS (SELECT 1 FROM payment_transactions pt WHERE ${cardSql(owner, booking, now)})`);
   return parts.length ? `(${parts.join(" OR ")})` : "false";
+}
+
+/**
+ * The payments on their way, for a warning to staff: `link` (balance page open or awaiting the bank) and `card` (card
+ * charge processing or with an unknown result), each with its amount in cents.
+ */
+export async function paymentsInProgress(client, owner, bookingId, now = Date.now()) {
+  const r = await client.query(
+    `SELECT 'link' AS kind,COALESCE(pl.amount_cents,0) AS amount_cents FROM balance_payment_links pl WHERE ${checkoutSql("$1", "$2", "$3")}
+     UNION ALL SELECT 'card' AS kind,pt.amount_cents FROM payment_transactions pt WHERE ${cardSql("$1", "$2", "$3")}`,
+    [owner, bookingId, now],
+  );
+  return r.rows.map((x) => ({ kind: String(x.kind), amountCents: Number(x.amount_cents) }));
 }
 
 /** Whether a payment for the booking is on its way (see above). */

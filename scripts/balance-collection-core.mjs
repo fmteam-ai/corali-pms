@@ -18,7 +18,8 @@ export function collectionDue(booking, policy, today) {
 /** Whether another charge attempt may be made, given previous attempts (newest first). */
 export function attemptAllowed(attempts, now) {
   // a charge still processing at the bank blocks new attempts until a later run sees its final result
-  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing")) return false;
+  // and so does one whose result is unknown (`unknown`: staff check it in Stripe and charge or send the link themselves)
+  if (attempts.some((a) => a.status === "succeeded" || a.status === "processing" || a.status === "unknown")) return false;
   const tries = attempts.filter((a) => a.status === "failed");
   if (tries.length >= MAX_ATTEMPTS) return false;
   const last = attempts[0];

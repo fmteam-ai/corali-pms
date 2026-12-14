@@ -12,7 +12,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("capture"), amountCents: z.number().int().positive().max(100_000_00).optional() }),
   z.object({ action: z.literal("release") }),
-  z.object({ action: z.literal("charge"), amountCents: z.number().int().positive().max(100_000_00) }),
+  z.object({ action: z.literal("charge"), amountCents: z.number().int().positive().max(100_000_00), confirmInProgress: z.boolean().optional() }),
   z.object({ action: z.literal("clear_deadline") }),
 ]);
 
@@ -53,14 +53,14 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
     if (x.action === "capture") result = await captureAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents });
     else if (x.action === "release") result = await releaseAuthorization(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, bookingId: id });
     else {
-      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
+      const r = await chargeSavedCard(withTransaction, stripe.paymentIntents, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, amountCents: x.amountCents, confirmInProgress: x.confirmInProgress === true, companyName: credentials.options.companyName, metadata: { ...credentials.options.metadata, kind: "pms_charge", booking_id: String(id), owner_id: u.ownerId } });
       result = { action: r.status === "processing" ? "charge_processing" : "charge", reference: r.reference };
     }
     return Response.json({ ok: true, ...result });
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";
-    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(m) || m.startsWith("PAYMENT_PENDING:") ? m : stripeError(e);
+    const known = ["NOT_FOUND", "NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "CAPTURE_FAILED", "CHARGE_FAILED", "AUTHENTICATION_REQUIRED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED"].includes(m) || m.startsWith("PAYMENT_PENDING:") || m.startsWith("CONFIRM_PAYMENT_IN_PROGRESS:") ? m : stripeError(e);
     // A declined card or Stripe refusal is a 409 answer, not a 5xx (hosting proxies replace 5xx bodies with their own page).
     return Response.json({ ok: false, error: known ?? "STRIPE_FAILED" }, { status: known === "NOT_FOUND" ? 404 : 409 });
   }

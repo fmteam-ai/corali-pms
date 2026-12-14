@@ -37,6 +37,12 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
     try {
       const r = await fetch(`/api/pms/reservations/${bookingId}/folio`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
+      // an online payment is on its way: staff confirm before recording cash/terminal (a double payment is flagged for refund)
+      if (r.status === 409 && d.error === "PAYMENT_IN_PROGRESS_CONFIRM" && !("confirmInProgress" in body)) {
+        const what = (Array.isArray(d.inProgress) ? d.inProgress : []).map((p: { kind: string; amountCents: number }) => `${money(p.amountCents)}, ${t(p.kind === "card" ? "folio.inProgressCard" : "folio.inProgressLink")}`).join(" · ");
+        if (!confirm(t("folio.confirmInProgress", { what }))) { setMsg(""); return false; }
+        return send(method, { ...body, confirmInProgress: true }, success);
+      }
       if (!r.ok) { setMsg(errorText(d.error)); return false; }
       setMsg(success);
       await reload();
