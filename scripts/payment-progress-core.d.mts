@@ -44,6 +44,7 @@ export declare function forbiddenIntent(id: string): { id: string; forbidden: tr
 export declare const STRIPE_PERMISSION_NOTICE: { el: string; en: string };
 export declare function stripePermissionNotice(client: Q, owner: string, now?: number): Promise<boolean>;
 export declare const HOLD_FROM_AUTHORIZATION: string;
+export declare const AUTHORIZATION_UNCAPTURED: string;
 export declare const INTENT_OPEN_MS: number;
 export declare function intentStillPayable(intent: { status?: string; created?: number } | null | undefined, now?: number): boolean;
 export declare function closeVerdict(intent: FoundIntent | null | undefined, ref: string, now?: number): "missing" | "terminal" | "money" | "open" | "wait";
@@ -55,4 +56,4 @@ export declare function releaseAuthorizationRow(client: Q, owner: string, ref: s
 export declare const DISPUTE_HOLD_NOTICE: { el: string; en: string };
 export declare function isIntentReference(ref: unknown): boolean;
 export declare function isOperationReference(ref: unknown): boolean;
-export declare function holdIntent(client: Q, owner: string, x: { bookingId: number; bookingReference: string; intent: FoundIntent; amountCents?: number; now?: number; what?: { el: string; en: string } }): Promise<{ kind: "settled"; inserted: false } | { kind: "held"; inserted: boolean; id: number }>;
+export declare function holdIntent(client: Q, owner: string, x: { bookingId: number; bookingReference: string; intent: FoundIntent; amountCents?: number; now?: number; what?: { el: string; en: string }; uncaptured?: boolean }): Promise<{ kind: "settled"; inserted: false } | { kind: "held"; inserted: boolean; id: number }>;

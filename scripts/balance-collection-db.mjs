@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, holdIntent, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice } from "./payment-progress-core.mjs";
+import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, holdIntent, intentStillPayable, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice } from "./payment-progress-core.mjs";
 import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
@@ -572,8 +572,10 @@ async function sessionDepositNotice(client, owner, row, now, intent = null) {
  * The hourly re-lookup of a money hold whose row is a PaymentIntent (resolveCardOperation), retrieved with its charge:
  * succeeded and clean (no refund, no dispute) → recorded as the run records a charge it finds (ledger payment, attempt
  * closed; an automatic charge gets its `succeeded` attempt), staff told; still refunded / disputed / another currency →
- * stays `unknown`, staff told once per reason (holdProblemOperation); canceled or failed → closed (no money moved);
- * Stripe cannot be asked, or anything else (processing, held on the card) → stays `unknown`.
+ * stays `unknown`, staff told once per reason (holdProblemOperation); canceled → closed (no money moved); awaiting a
+ * payment method → stays `unknown` while the guest may still pay it (payment-progress-core intentStillPayable, as
+ * closeVerdict), then closed as failed; held on the card → an open hold again (or, when the reservation offers another
+ * hold, stays `unknown`, staff told once); Stripe cannot be asked, or anything else (processing) → stays `unknown`.
  */
 async function resolveHeldIntent(tx, stripe, owner, row, now) {
   const ref = String(row.provider_reference);
@@ -607,12 +609,23 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
   }
   // still held on the card (a manual-capture PaymentIntent: a card hold whose capture was refused, or held while Stripe
   // could not find it): nothing was captured — handed back as an open hold (`authorized`, offered again for capture /
-  // release on its reservation when it has none), the money hold closed
+  // release on its reservation), the money hold closed. The reservation already offers another hold: it stays a money
+  // hold (an `authorized` row the reservation does not offer would block the stay with no action), staff told once to
+  // release it at Stripe and then use «Κλείσιμο ελέγχου» (the run also closes it once Stripe shows it canceled)
   if (intent.status === "requires_capture") {
     return tx(async (client) => {
       const b = (await client.query(`SELECT id,reference,stripe_authorization_ref FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, row.booking_id])).rows[0];
       if (!b) return { kind: "settled" };
       const held = Number(intent.amount_capturable ?? intent.amount ?? row.amount_cents);
+      if (b.stripe_authorization_ref && String(b.stripe_authorization_ref) !== ref) {
+        const link = `/pms/reservations/${b.id}#second-authorization-${row.id}`;
+        if (!(await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) {
+          await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
+            `Υπάρχει δεύτερη εγγύηση κάρτας ${ref} (${euro(held)}) · ${b.reference} — αποδεσμεύστε την στο Stripe και μετά επιλέξτε «Κλείσιμο ελέγχου»`.slice(0, 300),
+            `There is a second card hold ${ref} (${euro(held)}) · ${b.reference} — release it in Stripe, then choose «Close check»`.slice(0, 300), link, now]);
+        }
+        return { kind: "unknown" };
+      }
       const u = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=$2,capture_sent_at=NULL WHERE id=$1 AND status='unknown' RETURNING id`, [row.id, held]);
       if (!u.rowCount) return { kind: "settled" };
       await closeUnknownAttempt(client, owner, b.id, ref);
@@ -621,6 +634,8 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
       return { kind: "authorized" };
     });
   }
+  // waiting for the guest: still payable for INTENT_OPEN_MS (as «Κλείσιμο ελέγχου» judges it — closeVerdict), then over
+  if (intent.status === "requires_payment_method" && intentStillPayable(intent, now)) return { kind: "unknown" };
   if (intent.status === "canceled" || intent.status === "requires_payment_method") {
     return tx(async (client) => {
       const b = (await client.query(LEDGER_LOCK, [owner, row.booking_id])).rows[0];
@@ -742,8 +757,10 @@ export async function resolveAuthorization(tx, stripe, owner, row, now = Date.no
   }
   if (verdict === "missing") {
     // not at Stripe for this key: the money may be under another account — a money hold, never released or recorded
+    // (an `authorized` hold the PMS never sent a capture for: `uncaptured` — the PMS cannot have captured it)
+    const uncaptured = row.status === "authorized" && (row.capture_sent_at === null || row.capture_sent_at === undefined);
     return tx(async (client) => {
-      const held = await holdIntent(client, owner, { bookingId: Number(row.booking_id), bookingReference: String(row.reference), intent: missingIntent(ref), amountCents: Number(row.amount_cents), now, what: AUTHORIZATION_WHAT });
+      const held = await holdIntent(client, owner, { bookingId: Number(row.booking_id), bookingReference: String(row.reference), intent: missingIntent(ref), amountCents: Number(row.amount_cents), now, what: AUTHORIZATION_WHAT, uncaptured });
       if (held.kind === "held") await clearAuthorizationRef(client, owner, ref);
       return { kind: held.kind === "held" ? "unknown" : "settled" };
     });

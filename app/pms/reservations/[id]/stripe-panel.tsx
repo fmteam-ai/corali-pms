@@ -56,10 +56,12 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t(capturing ? "stp.confirmCaptureUnknown" : "stp.confirmChargeUnknown", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), unknown: String(detail ?? "").split(",").map((c) => euro(Number(c) || 0)).join(", ") }))) { setBusy(false); return act({ ...body, confirmUnknown: true }, null); }
         return;
       }
-      // CONFIRM_DISPUTE_HOLD:<cents>: a disputed payment of the stay is with the guest's bank (dispute hold); staff may
+      // CONFIRM_DISPUTE_HOLD:<cents>[:close]: a disputed payment of the stay is with the guest's bank (dispute hold), or
+      // (`:close`) collection is paused after a closed check of a capture Stripe no longer finds (close hold); staff may
       // charge anyway after confirming (the panel asks first, this covers a hold that appeared meanwhile)
       if (code === "CONFIRM_DISPUTE_HOLD" && !("confirmDisputeHold" in body)) {
-        if (confirm(t(capturing ? "stp.confirmCaptureDispute" : "stp.confirmChargeDispute", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), disputed: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmDisputeHold: true }, null); }
+        const promptKey = String(d.error).split(":")[2] === "close" ? (capturing ? "stp.confirmCaptureCloseHold" : "stp.confirmChargeCloseHold") : capturing ? "stp.confirmCaptureDispute" : "stp.confirmChargeDispute";
+        if (confirm(t(promptKey, { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), disputed: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmDisputeHold: true }, null); }
         return;
       }
       // CONFIRM_AUTHORIZATION_OPEN:<cents>: a hold on the card of the stay is still open (capturing it later would charge
@@ -94,7 +96,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         return;
       }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
-      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
+      setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || ["PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
     } finally { setBusy(false); }
   }
@@ -149,7 +151,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         <section className="deadlineWarn" data-dispute-hold={state.dispute.id}>
           {/* a dispute hold, or a close hold (a capture Stripe no longer finds was closed): the same «Άρση» lifts either */}
           <p><b>⚠️ {t(state.dispute.kind === "close_hold" ? "stp.closeHold.title" : "stp.dispute.title")}</b><small>{t(state.dispute.kind === "close_hold" ? "stp.closeHold.help" : "stp.dispute.help")}</small></p>
-          {canWrite && <div className="stripeRow"><button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "dispute_release" }, t("stp.dispute.confirmRelease"))}>{t("stp.dispute.release")}</button></div>}
+          {canWrite && <div className="stripeRow"><button type="button" className="secondaryButton" disabled={busy} onClick={() => act({ action: "dispute_release" }, t(state.dispute?.kind === "close_hold" ? "stp.closeHold.confirmRelease" : "stp.dispute.confirmRelease"))}>{t("stp.dispute.release")}</button></div>}
         </section>
       )}
       {state.deadline && (
@@ -174,7 +176,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           <p><b>{t("stp.savedCard")}</b><small>{t("stp.balance", { amount: euro(state.balanceCents) })}</small></p>
           {canWrite && state.balanceCents > 0 && <div className="stripeRow">
             <label>{t("stp.amount")}<input type="number" min="0.01" step="0.01" max={state.balanceCents / 100} value={charge} onChange={(e) => setCharge(e.target.value)} /></label>
-            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act(unknown.length ? { action: "charge", amountCents: cents(charge), confirmUnknown: true } : state.dispute ? { action: "charge", amountCents: cents(charge), confirmDisputeHold: true } : { action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : state.dispute ? t("stp.confirmChargeDispute", { amount: euro(cents(charge)), disputed: euro(state.dispute.amountCents) }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
+            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act(unknown.length ? { action: "charge", amountCents: cents(charge), confirmUnknown: true } : state.dispute ? { action: "charge", amountCents: cents(charge), confirmDisputeHold: true } : { action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : state.dispute ? t(state.dispute.kind === "close_hold" ? "stp.confirmChargeCloseHold" : "stp.confirmChargeDispute", { amount: euro(cents(charge)), disputed: euro(state.dispute.amountCents) }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
           </div>}
         </section>
       )}

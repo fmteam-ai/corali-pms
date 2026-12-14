@@ -70,10 +70,13 @@ export async function disputeHoldView(c: Q, ownerId: string, bookingId: number) 
 export async function releaseDisputeHold(c: Q, ownerId: string, bookingId: number, actor: string) {
   const b = (await c.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, bookingId])).rows[0];
   if (!b) throw Error("NOT_FOUND");
+  // (the notice names the newest hold's kind: a dispute, or a closed check of a capture Stripe no longer finds)
+  const kind = (await disputeHold(c, ownerId, bookingId))?.kind;
   // (a dispute hold is per stay, like every money hold: lifted for all the reservations of a multi-room booking)
   const r = await c.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id IN ${sameStaySql("$1", "$2")} AND status=ANY($3::text[]) RETURNING id`, [ownerId, bookingId, BOOKING_HOLD_STATUSES]);
   if (!r.rowCount) throw Error("NO_DISPUTE_HOLD");
-  await pushNotification(c, ownerId, { kind: "payment", titleEl: `Άρση αμφισβήτησης πληρωμής · ${b.reference} · χρήστης #${actor} — η αυτόματη είσπραξη και οι σύνδεσμοι πληρωμής συνεχίζουν`, titleEn: `Payment dispute hold lifted · ${b.reference} · user #${actor} — automatic collection and payment links resume`, link: `/pms/reservations/${bookingId}` });
+  const what = kind === "close_hold" ? { el: "Άρση παύσης είσπραξης (κλείσιμο ελέγχου)", en: "Collection pause (closed check) lifted" } : { el: "Άρση αμφισβήτησης πληρωμής", en: "Payment dispute hold lifted" };
+  await pushNotification(c, ownerId, { kind: "payment", titleEl: `${what.el} · ${b.reference} · χρήστης #${actor} — η αυτόματη είσπραξη και οι σύνδεσμοι πληρωμής συνεχίζουν`, titleEn: `${what.en} · ${b.reference} · user #${actor} — automatic collection and payment links resume`, link: `/pms/reservations/${bookingId}` });
   return { released: r.rowCount ?? 0 };
 }
 
@@ -87,17 +90,31 @@ async function loadOp(c: Q, ownerId: string, bookingId: number, opId: number, lo
 }
 
 /**
+ * Whether a money hold was made from a card hold whose capture may have gone through: its capture was sent
+ * (payment_transactions.capture_sent_at), or its `unknown` attempt is marked HOLD_FROM_AUTHORIZATION
+ * (payment-progress-core holdTail). A card hold the PMS never sent a capture for (AUTHORIZATION_UNCAPTURED) is not.
+ * Such a hold Stripe no longer finds is closed only with «Κλείσιμο ελέγχου» (second acknowledgement, close hold).
+ */
+export async function holdFromCardHold(c: Q, ownerId: string, op: { id: number; bookingId: number; reference: string }) {
+  return Boolean((await c.query(`SELECT 1 FROM payment_transactions t WHERE t.id=$1 AND t.capture_sent_at IS NOT NULL
+      UNION ALL SELECT 1 FROM balance_collection_attempts a WHERE a.owner_id=$2 AND a.booking_id=$3 AND a.provider_reference=$4 AND a.status='unknown' AND a.error=$5 LIMIT 1`, [op.id, ownerId, op.bookingId, op.reference, HOLD_FROM_AUTHORIZATION])).rowCount);
+}
+
+/**
  * The customer's PaymentIntents since the charge (from STRIPE_LOOKUP_SKEW_S before it, latest charge expanded): every
  * page, or the pages up to the one holding this operation's own PaymentIntent (metadata.pms_operation) — then no more
  * are needed. `{ gap }` when Stripe cannot tell.
  */
-async function customerIntents(intents: UnknownChargeIntents | null, customer: string | null, createdAt: number, operation: string): Promise<{ listed: Intent[] } | { gap: LookupGap }> {
+async function customerIntents(intents: UnknownChargeIntents | null, customer: string | null, createdAt: number, operation: string): Promise<{ listed: Intent[] } | { gap: LookupGap; forbidden?: true }> {
   if (!intents) return { gap: "unreachable" };
   if (!customer) return { gap: "no_customer" };
   const all: Intent[] = [];
   let startingAfter: string | undefined;
   for (let pageNo = 0; pageNo < STRIPE_LOOKUP_MAX_PAGES; pageNo++) {
-    const page = await intents.list({ customer, created: { gte: Math.floor(createdAt / 1000) - STRIPE_LOOKUP_SKEW_S }, limit: 100, expand: ["data.latest_charge"], ...(startingAfter ? { starting_after: startingAfter } : {}) }).catch(() => null);
+    let denied = false;
+    const page = await intents.list({ customer, created: { gte: Math.floor(createdAt / 1000) - STRIPE_LOOKUP_SKEW_S }, limit: 100, expand: ["data.latest_charge"], ...(startingAfter ? { starting_after: startingAfter } : {}) }).catch((e: unknown) => { denied = stripeReadForbidden(e); return null; });
+    // (the key may not read payments: said apart — not an answer about the payment)
+    if (denied) return { gap: "unreachable", forbidden: true };
     if (!page || !Array.isArray(page.data)) return { gap: "unreachable" };
     all.push(...(page.data as Intent[]));
     if (!page.has_more || (page.data as Intent[]).some((i) => i.metadata?.pms_operation === operation)) return { listed: all };
@@ -122,13 +139,15 @@ async function recordedIntents(c: Q, ownerId: string, ids: string[]) {
  * not made for another operation (e.g. a sibling room's charge). Each carries its `problem` (intentMoneyProblem reason,
  * with `keptCents` on a partial refund) and `live`: the hotel may hold its money (no problem, or partly refunded) — a
  * disputed, fully refunded or other-currency match is not live.
- * `{ candidates }`, or `{ unreachable: true, reason }` when Stripe cannot tell (LookupGap).
+ * `{ candidates }` (with `missing: true` when the row's own PaymentIntent is not at Stripe for this key), or
+ * `{ unreachable: true, reason }` when Stripe cannot tell (LookupGap; `forbidden: true` when the key may not read it).
  */
 export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; bookingId: number; opId: number }, opts: { payable?: boolean; now?: number } = {}) {
   const op = await tx((c) => loadOp(c, o.ownerId, o.bookingId, o.opId, false));
   if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
   const live = ["succeeded", "processing", "requires_capture"];
   let candidates: Intent[];
+  let missing = false;
   if (isIntentReference(op.reference)) {
     // a row that is a PaymentIntent: that one, retrieved (charged or on its way; canceled / failed = no charge)
     if (!intents) return { unreachable: true as const, reason: "unreachable" as LookupGap, candidates: [] };
@@ -136,8 +155,10 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
     try {
       intent = (await intents.retrieve(op.reference, { expand: ["latest_charge"] })) as unknown as Intent;
     } catch (e) {
+      if (stripeReadForbidden(e)) return { unreachable: true as const, reason: "unreachable" as LookupGap, forbidden: true as const, candidates: [] };
       if ((e as { code?: string })?.code !== "resource_missing") return { unreachable: true as const, reason: "unreachable" as LookupGap, candidates: [] };
       intent = null;
+      missing = true;
     }
     if (intent && intent.status === "succeeded" && !(intent.latest_charge && typeof intent.latest_charge === "object")) return { unreachable: true as const, reason: "unreachable" as LookupGap, candidates: [] };
     candidates = intent && live.includes(intent.status) ? [intent] : [];
@@ -145,7 +166,7 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
     // only our operations can be matched by metadata; any other reference cannot be told at Stripe
     if (!isOperationReference(op.reference)) return { unreachable: true as const, reason: "unreachable" as LookupGap, candidates: [] };
     const found = await customerIntents(intents, op.customer, op.createdAt, op.reference);
-    if ("gap" in found) return { unreachable: true as const, reason: found.gap, candidates: [] };
+    if ("gap" in found) return { unreachable: true as const, reason: found.gap, ...("forbidden" in found && found.forbidden ? { forbidden: true as const } : {}), candidates: [] };
     const recorded = await tx((c) => recordedIntents(c, o.ownerId, found.listed.map((i) => i.id)));
     const own = (i: Intent) => i.metadata?.pms_operation === op.reference;
     const otherOp = (i: Intent) => Boolean(i.metadata?.pms_operation) && !own(i);
@@ -153,7 +174,7 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
     const payable = (i: Intent) => opts.payable === true && intentStillPayable(i, opts.now ?? Date.now());
     candidates = found.listed.filter((i) => (own(i) && (live.includes(i.status) || payable(i))) || (!otherOp(i) && i.status === "succeeded" && amountOf(i) === op.amountCents && !recorded.has(i.id)));
   }
-  return { unreachable: false as const, candidates: candidates.map((i) => {
+  return { unreachable: false as const, ...(missing ? { missing: true as const } : {}), candidates: candidates.map((i) => {
     const p = intentMoneyProblem(i);
     return { id: i.id, status: i.status, amountCents: amountOf(i) || Number(i.amount ?? 0), created: Number(i.created ?? 0), problem: p?.reason ?? null, live: live.includes(i.status) && (!p || p.reason === "partial_refund"), ...(p?.reason === "partial_refund" ? { keptCents: p.keptCents } : {}) };
   }) };
@@ -170,7 +191,8 @@ export async function lookupUnknownCharge(tx: Tx, intents: UnknownChargeIntents 
  * `CONFIRM_PARTIAL_REFUND:<kept>,<refunded>` for the prompt).
  * The `unknown` operation becomes that PaymentIntent's row
  * (`succeeded`), its attempt `reviewed`; an automatic charge gets a `succeeded` attempt as when the run records it.
- * Idempotent on the PaymentIntent id: a repeat returns `already`.
+ * Idempotent on the PaymentIntent id: a repeat returns `already`. Not at Stripe → `PI_NOT_FOUND`; the key may not read
+ * it (401 / 403) → `STRIPE_PERMISSION`; no answer → `STRIPE_UNREACHABLE`.
  */
 export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntents, o: { ownerId: string; actor: string; bookingId: number; opId: number; paymentIntentId?: string; confirmPartial?: string }) {
   const first = await tx((c) => loadOp(c, o.ownerId, o.bookingId, o.opId, false));
@@ -184,7 +206,7 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
   try {
     intent = (await intents.retrieve(pi, { expand: ["latest_charge"] })) as unknown as Intent;
   } catch (e) {
-    throw Error((e as { code?: string })?.code === "resource_missing" ? "PI_NOT_FOUND" : "STRIPE_UNREACHABLE");
+    throw Error((e as { code?: string })?.code === "resource_missing" ? "PI_NOT_FOUND" : stripeReadForbidden(e) ? "STRIPE_PERMISSION" : "STRIPE_UNREACHABLE");
   }
   if (!intent || intent.id !== pi) throw Error("PI_NOT_FOUND");
   if (intent.status !== "succeeded") throw Error("PI_NOT_SUCCEEDED");
@@ -235,7 +257,9 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
 /**
  * «Δεν έγινε χρέωση»: a fresh lookup at Stripe must find no matching PaymentIntent (lookupUnknownCharge), else
  * `UNKNOWN_CHARGE_FOUND:<pi>` (a partly refunded match counts: the hotel kept money); only fully refunded matches →
- * allowed (Stripe's refund is the proof, said in the notice); when Stripe cannot tell, or a match is disputed or in
+ * allowed (Stripe's refund is the proof, said in the notice); a money hold made from a card hold whose capture may have
+ * gone through (holdFromCardHold) whose PaymentIntent Stripe does not find → `USE_CLOSE_CHECK` (the key may not read it →
+ * `STRIPE_PERMISSION`): never closed here, only with «Κλείσιμο ελέγχου»; when Stripe cannot tell, or a match is disputed or in
  * another currency, staff must type a NO_CHARGE_CONFIRMATIONS text (`CONFIRM_NO_CHARGE:<unreachable|no_customer|
  * too_many|currency|disputed>` otherwise, for the prompt). The charge and its attempt become `reviewed`: automatic
  * collection and cancellation of the booking go on — except after a disputed match: a `dispute_hold` attempt keeps
@@ -244,6 +268,11 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
  */
 export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeIntents | null, o: { ownerId: string; actor: string; bookingId: number; opId: number; confirmText?: string }) {
   const lookup = await lookupUnknownCharge(tx, intents, o);
+  // a card hold whose capture may have gone through, its PaymentIntent not at Stripe for this key (or not readable): never
+  // «no charge» — «Κλείσιμο ελέγχου» (second acknowledgement, collection paused) is its path; the key fixed first if 403
+  if (("missing" in lookup && lookup.missing) || ("forbidden" in lookup && lookup.forbidden)) {
+    if (await tx(async (c) => holdFromCardHold(c, o.ownerId, await loadOp(c, o.ownerId, o.bookingId, o.opId, false)))) throw Error("forbidden" in lookup && lookup.forbidden ? "STRIPE_PERMISSION" : "USE_CLOSE_CHECK");
+  }
   const live = lookup.candidates.find((x) => x.live);
   if (live) throw Error(`UNKNOWN_CHARGE_FOUND:${live.id}`);
   const problems = new Set(lookup.candidates.map((x) => x.problem));
@@ -289,7 +318,7 @@ export const closeCheckConfirmed = (typed: string | undefined) => CLOSE_CHECK_CO
  *    `CLOSE_CHECK_OPEN`; the key may not read it (401 / 403) → `STRIPE_PERMISSION`; no answer → `STRIPE_UNREACHABLE`;
  *  - one of our operations (`pmsop_` / `autoop_`): a complete lookup (lookupUnknownCharge) with no match whose money the
  *    hotel holds (`CLOSE_CHECK_MONEY:<pi>` otherwise), none disputed or in another currency, and none of its own
- *    PaymentIntents still payable (`CLOSE_CHECK_OPEN`);
+ *    PaymentIntents still payable (`CLOSE_CHECK_OPEN`); the key may not list payments (401 / 403) → `STRIPE_PERMISSION`;
  *  - any other reference cannot be read definitively (`CLOSE_CHECK_NOT_DEFINITIVE`: «Δεν έγινε χρέωση» is its path).
  * A `missing` capture — a `capturing` row, or a money hold made from a card hold (its capture sent, or its attempt marked
  * HOLD_FROM_AUTHORIZATION) — may have gone through under a previous Stripe account: it needs a second acknowledgement
@@ -304,9 +333,8 @@ export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o
     if (o.opId) {
       const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, false);
       if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
-      // made from a card hold: its capture was sent, or the hold's money hold is marked so (payment-progress-core holdTail)
-      const capture = Boolean((await c.query(`SELECT 1 FROM payment_transactions t WHERE t.id=$1 AND t.capture_sent_at IS NOT NULL
-          UNION ALL SELECT 1 FROM balance_collection_attempts a WHERE a.owner_id=$2 AND a.booking_id=$3 AND a.provider_reference=$4 AND a.status='unknown' AND a.error=$5 LIMIT 1`, [op.id, o.ownerId, op.bookingId, op.reference, HOLD_FROM_AUTHORIZATION])).rowCount);
+      // made from a card hold whose capture may have gone through (holdFromCardHold)
+      const capture = await holdFromCardHold(c, o.ownerId, op);
       return { ref: op.reference, op, bookingId: op.bookingId, bookingReference: op.bookingReference, amountCents: op.amountCents, capture, settled: null };
     }
     const b = (await c.query(`SELECT reference,stripe_authorization_ref,stripe_authorized_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o.ownerId, o.bookingId])).rows[0];
@@ -342,7 +370,7 @@ export async function closeCheck(tx: Tx, intents: UnknownChargeIntents | null, o
     why = verdict;
   } else if (target.op && isOperationReference(target.ref)) {
     const lookup = await lookupUnknownCharge(tx, intents, { ownerId: o.ownerId, bookingId: o.bookingId, opId: target.op.id }, { payable: true, now });
-    if (lookup.unreachable) throw Error(lookup.reason === "unreachable" ? "STRIPE_UNREACHABLE" : "CLOSE_CHECK_NOT_DEFINITIVE");
+    if (lookup.unreachable) throw Error("forbidden" in lookup && lookup.forbidden ? "STRIPE_PERMISSION" : lookup.reason === "unreachable" ? "STRIPE_UNREACHABLE" : "CLOSE_CHECK_NOT_DEFINITIVE");
     const live = lookup.candidates.find((x) => x.live);
     if (live) throw Error(`CLOSE_CHECK_MONEY:${live.id}`);
     if (lookup.candidates.some((x) => x.problem === "disputed" || x.problem === "currency" || intentStillPayable(x, now))) throw Error("CLOSE_CHECK_OPEN");

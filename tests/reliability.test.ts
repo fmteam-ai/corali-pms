@@ -163,3 +163,25 @@ test("13/12 review: a balance checkout stuck in checkout_pending is reported (th
     assert.equal(texts.filter((t) => /CR-1: η σελίδα πληρωμής υπολοίπου έληξε/.test(t)).length, 1, "only the page that expired over 2h ago");
   } finally { await db.close(); }
 });
+
+test("R16 MED-2: a reconciliation issue of level `info` (e.g. not_checked) is shown as information, never as a red ✕; warn / fail keep their level", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+    const pool = { query: async (sql: string, params: unknown[] = []) => { const r = await db.query<Record<string, unknown>>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; } };
+    const o = "hotel-corali", now = Date.parse("2026-07-15T10:00:00Z");
+    await db.query(`INSERT INTO reconciliation_runs(owner_id,kind,ran_at,status,issues_json) VALUES($1,'stripe',$2,'ok',$3)`, [o, now - 3_600_000, JSON.stringify([
+      { kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε στο Stripe" },
+      { kind: "x", level: "warn", reference: "CR-2", amountCents: 200, providerRef: "pi_warn", detail: "warn one" },
+      { kind: "y", level: "fail", reference: "CR-3", amountCents: 300, providerRef: "pi_fail", detail: "fail one" },
+    ])]);
+    const payments = (await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!;
+    assert.ok(!payments.items.some((i) => i.text.includes("pi_info")), "not a fail / warn item");
+    assert.ok(payments.info.some((s: string) => s.includes("pi_info")), "listed as information");
+    assert.equal(payments.items.find((i) => i.text.includes("warn one"))?.level, "warn");
+    assert.equal(payments.items.find((i) => i.text.includes("fail one"))?.level, "fail");
+    // only info: the area is not red
+    await db.query(`UPDATE reconciliation_runs SET issues_json=$1`, [JSON.stringify([{ kind: "not_checked", level: "info", reference: "CR-1", amountCents: 100, providerRef: "pi_info", detail: "Πληρωμή pi_info: δεν ελέγχθηκε" }])]);
+    assert.equal((await checkReliability({ pool, owner: o, now })).areas.find((a) => a.key === "payments")!.status, "ok");
+  } finally { await db.close(); }
+});

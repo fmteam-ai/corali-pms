@@ -2321,7 +2321,8 @@ test("R11 LOW-5 (G): a dispute hold stops automatic charging AND payment links /
   assert.match(route, /export const POST = audited\("reservation_payment", handlePOST/);
   assert.match(route, /const dispute = await disputeHoldView\(/);
   const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
-  assert.match(panel, /act\(\{ action: "dispute_release" \}, t\("stp\.dispute\.confirmRelease"\)\)/);
+  // (R16: a close hold has its own confirm text)
+  assert.match(panel, /act\(\{ action: "dispute_release" \}, t\(state\.dispute\?\.kind === "close_hold" \? "stp\.closeHold\.confirmRelease" : "stp\.dispute\.confirmRelease"\)\)/);
   assert.match(panel, /data-dispute-hold/);
   assert.equal((await t.tx((c) => unknownCharge.releaseDisputeHold(c, o, b.id, "9"))).released, 1);
   await assert.rejects(t.tx((c) => unknownCharge.releaseDisputeHold(c, o, b.id, "9")), /NO_DISPUTE_HOLD/);
@@ -3291,8 +3292,10 @@ test("R15 MED-1: «Κλείσιμο ελέγχου» — 403 → STRIPE_PERMISSI
   // «Άρση» lifts it
   assert.equal((await t.tx((c) => unknownCharge.releaseDisputeHold(c, o, b.id, "7"))).released, 1);
   assert.equal(await progress.disputeHold(t.pool, o, b.id), null);
-  // a money hold made from a card hold (the run found it missing): the same second acknowledgement
+  // a money hold made from a card hold whose capture was sent (the run found it missing): the same second acknowledgement
+  // (R16: an `authorized` hold never captured is not — see «R16 NIT»)
   const c = await heldBooking(t, "pi_r15_cc_run");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: c.id }), /CAPTURE_PENDING/);
   assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r15_cc_run"), later())).kind, "unknown");
   const cOp = Number((await r14Row(t, "pi_r15_cc_run")).id);
   await assert.rejects(unknownCharge.closeCheck(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId: cOp, confirmText: "CLOSE" }), /CONFIRM_CLOSE_CAPTURE/);
@@ -3438,4 +3441,161 @@ test("R15 NITs: «Κλείσιμο ελέγχου» on a hold the run settled me
   assert.equal(await progress.paymentInProgress(t.pool, o, s3.id), true);
   await t.pool.query(`UPDATE bookings SET balance_deadline_at=NULL WHERE id=$1`, [s3.id]);
   assert.deepEqual(await t.tx((c) => collection.beginAutoCharge(c, o, s3.id)), { kind: "skip", reason: "authorization" });
+});
+
+// ---------------- Review 16 ----------------
+
+const attemptError = async (t: Awaited<ReturnType<typeof setup>>, pi: string) => (await t.row(`SELECT error FROM balance_collection_attempts WHERE provider_reference=$1 AND status='unknown' ORDER BY id DESC LIMIT 1`, [pi]))?.error ?? null;
+const holdOf = async (t: Awaited<ReturnType<typeof setup>>, bookingId: number, pi: string) => {
+  const id = Number((await r14Row(t, pi)).id);
+  return t.tx((c: Q) => unknownCharge.holdFromCardHold(c, o, { id, bookingId, reference: pi }));
+};
+
+test("R16 MED-1: «Δεν έγινε χρέωση» on a money hold made from a card hold whose PaymentIntent Stripe no longer finds → USE_CLOSE_CHECK (403 → STRIPE_PERMISSION); nothing closed, deadline kept", async () => {
+  const t = await setup();
+  const read = (r: () => any) => captureIntents(t.state, { capture: () => ({}), retrieve: r });
+  // a capture sent (answer lost), then the run finds the PaymentIntent missing: a money hold whose capture may have gone through
+  const a = await heldBooking(t, "pi_r16_m1");
+  await t.pool.query(`UPDATE bookings SET balance_deadline_at=$2 WHERE id=$1`, [a.id, Date.now() + 86_400_000]);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: a.id }), /CAPTURE_PENDING/);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r16_m1"), later())).kind, "unknown");
+  assert.equal(await holdOf(t, a.id, "pi_r16_m1"), true);
+  const opId = Number((await r14Row(t, "pi_r16_m1")).id);
+  for (const confirmText of [undefined, "NO CHARGE"]) {
+    await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: a.id, opId, confirmText }), /^Error: USE_CLOSE_CHECK$/);
+    await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw forbidden(); }), { ownerId: o, actor: "7", bookingId: a.id, opId, confirmText }), /^Error: STRIPE_PERMISSION$/);
+  }
+  assert.equal((await r14Row(t, "pi_r16_m1")).status, "unknown", "the money hold stays");
+  assert.notEqual((await t.bookingRow(a.id)).balance_deadline_at, null, "deadline kept until «Κλείσιμο ελέγχου»");
+  assert.equal(Number((await t.row(`SELECT count(*)::int AS n FROM balance_collection_attempts WHERE booking_id=$1 AND status='unknown'`, [a.id])).n), 1, "automatic collection stays stopped");
+  // «Κλείσιμο ελέγχου» is the path: second acknowledgement, then paused
+  await assert.rejects(unknownCharge.closeCheck(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: a.id, opId, confirmText: "CLOSE" }), /CONFIRM_CLOSE_CAPTURE/);
+  // a money hold marked as a card hold only by its attempt (no capture_sent_at): same refusal
+  const b = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_m1_mark','payment','unknown',20000,$3)`, [o, b.id, Date.now()]);
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,20000,'unknown','pi_r16_m1_mark',$3,$4)`, [o, b.id, progress.HOLD_FROM_AUTHORIZATION, Date.now()]);
+  assert.equal(await holdOf(t, b.id, "pi_r16_m1_mark"), true);
+  await assert.rejects(unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: b.id, opId: Number((await r14Row(t, "pi_r16_m1_mark")).id) }), /USE_CLOSE_CHECK/);
+  // not a card hold (a balance-link payment) Stripe does not find: «Δεν έγινε χρέωση» as before
+  const c = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_m1_link','payment','unknown',20000,$3)`, [o, c.id, Date.now()]);
+  assert.equal(await holdOf(t, c.id, "pi_r16_m1_link"), false);
+  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: c.id, opId: Number((await r14Row(t, "pi_r16_m1_link")).id) })).checkedAtStripe, true);
+  assert.equal((await r14Row(t, "pi_r16_m1_link")).status, "reviewed");
+  // the lookup says why it found nothing
+  const d = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_m1_look','payment','unknown',20000,$3)`, [o, d.id, Date.now()]);
+  const dOp = Number((await r14Row(t, "pi_r16_m1_look")).id);
+  assert.equal((await unknownCharge.lookupUnknownCharge(t.tx, read(() => { throw notFound(); }), { ownerId: o, bookingId: d.id, opId: dOp })).missing, true);
+  assert.equal((await unknownCharge.lookupUnknownCharge(t.tx, read(() => { throw forbidden(); }), { ownerId: o, bookingId: d.id, opId: dOp })).forbidden, true);
+  // route, panel and texts
+  assert.ok(readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8").includes(`"USE_CLOSE_CHECK"`));
+  assert.match(readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8"), /"USE_CLOSE_CHECK"/);
+  assert.match((pmsDictionaries as any).el["stp.err.USE_CLOSE_CHECK"], /Αυτή η εγγύηση δεν βρίσκεται στο Stripe — χρησιμοποιήστε «Κλείσιμο ελέγχου»/);
+  assert.match((pmsDictionaries as any).en["stp.err.USE_CLOSE_CHECK"], /not at Stripe — use «Close check»/);
+});
+
+test("R16 NIT: an authorized hold never captured that Stripe no longer finds is not a «capture may have gone through» — no second acknowledgement, no close hold; restoreAuthorization clears capture_sent_at", async () => {
+  const t = await setup();
+  const read = (r: () => any) => captureIntents(t.state, { capture: () => ({}), retrieve: r });
+  const a = await heldBooking(t, "pi_r16_unc");
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r16_unc"), later())).kind, "unknown");
+  assert.equal(await attemptError(t, "pi_r16_unc"), progress.AUTHORIZATION_UNCAPTURED);
+  assert.notEqual(progress.AUTHORIZATION_UNCAPTURED, progress.HOLD_FROM_AUTHORIZATION);
+  assert.equal(await holdOf(t, a.id, "pi_r16_unc"), false);
+  const opId = Number((await r14Row(t, "pi_r16_unc")).id);
+  assert.deepEqual({ ...(await unknownCharge.closeCheck(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: a.id, opId, confirmText: "CLOSE" })) }, { closed: true, reason: "missing" });
+  assert.equal(await progress.disputeHold(t.pool, o, a.id), null, "no close hold");
+  // released by staff: Stripe refuses the cancel and does not find it → the same uncaptured marker
+  const r = await heldBooking(t, "pi_r16_unc_rel");
+  const releasing = { ...read(() => { throw notFound(); }), cancel: async () => { throw notFound(); } };
+  await assert.rejects(cardCharge.releaseAuthorization(t.tx, releasing, { ownerId: o, bookingId: r.id }), /AUTHORIZATION_MISSING/);
+  assert.equal(await attemptError(t, "pi_r16_unc_rel"), progress.AUTHORIZATION_UNCAPTURED);
+  // «Δεν έγινε χρέωση» is fine for it (nothing was captured by the PMS)
+  assert.equal((await unknownCharge.confirmUnknownNotCharged(t.tx, read(() => { throw notFound(); }), { ownerId: o, actor: "7", bookingId: r.id, opId: Number((await r14Row(t, "pi_r16_unc_rel")).id) })).checkedAtStripe, true);
+  // a capture Stripe refused: the hold is `authorized` again with no capture time; found missing later → uncaptured
+  const b = await heldBooking(t, "pi_r16_restore");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_PENDING/);
+  assert.notEqual((await r14Row(t, "pi_r16_restore")).capture_sent_at, null);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("never"); }, retrieve: (id) => ({ id, status: "requires_capture", amount: 20000 }) }), { ownerId: o, actor: "7", bookingId: b.id }), /CAPTURE_NOT_DONE/);
+  assert.deepEqual([(await r14Row(t, "pi_r16_restore")).status, (await r14Row(t, "pi_r16_restore")).capture_sent_at], ["authorized", null]);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r16_restore"), later())).kind, "unknown");
+  assert.equal(await holdOf(t, b.id, "pi_r16_restore"), false);
+  // a capture whose answer never came, found missing by the run: still the «may have gone through» path
+  const c = await heldBooking(t, "pi_r16_cap");
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: c.id }), /CAPTURE_PENDING/);
+  assert.equal((await collection.resolveAuthorization(t.tx, fakeAutoStripe(t.state, { retrieve: (id) => progress.missingIntent(id) }), o, await authRow(t, "pi_r16_cap"), later())).kind, "unknown");
+  assert.equal(await attemptError(t, "pi_r16_cap"), progress.HOLD_FROM_AUTHORIZATION);
+  assert.equal(await holdOf(t, c.id, "pi_r16_cap"), true);
+});
+
+test("R16 LOW-1: a money hold still held on the card while the reservation already has another card hold stays a money hold, staff told once with its reference", async () => {
+  const t = await setup();
+  const a = await heldBooking(t, "pi_r16_first");
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_second','payment','unknown',15000,$3)`, [o, a.id, Date.now()]);
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,15000,'unknown','pi_r16_second',$3)`, [o, a.id, Date.now()]);
+  const held = fakeAutoStripe(t.state, { retrieve: (id) => ({ id, status: "requires_capture", amount: 15000, amount_capturable: 15000, capture_method: "manual", created: Math.floor(Date.now() / 1000) }) });
+  for (let i = 0; i < 2; i++) assert.equal((await collection.resolveCardOperation(t.tx, held, o, await unknownRow(t, "pi_r16_second"))).kind, "unknown");
+  assert.equal(await authStatus(t, "pi_r16_second"), "unknown", "never an orphan `authorized` row");
+  assert.equal((await t.bookingRow(a.id)).stripe_authorization_ref, "pi_r16_first", "the reservation's hold untouched");
+  assert.deepEqual((await progress.unknownCardCharges(t.pool, o, a.id)).map((x: any) => x.reference), ["pi_r16_second"], "shown in the panel with «Κλείσιμο ελέγχου»");
+  const told = (await t.notes()).filter((n) => n.includes("pi_r16_second") && n.includes("δεύτερη εγγύηση κάρτας") && n.includes("«Κλείσιμο ελέγχου»"));
+  assert.equal(told.length, 1, "told once");
+  // released at Stripe: «Κλείσιμο ελέγχου» closes it (or the run, which finds it canceled)
+  assert.equal((await unknownCharge.closeCheck(t.tx, captureIntents(t.state, { capture: () => ({}), retrieve: (id) => ({ id, status: "canceled" }) }), { ownerId: o, actor: "7", bookingId: a.id, opId: Number((await r14Row(t, "pi_r16_second")).id), confirmText: "CLOSE" })).reason, "terminal");
+});
+
+test("R16 LOW-2: the run keeps a PaymentIntent money hold awaiting the guest open while it may still be paid (7 days), then closes it as failed", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  const now = Date.now(), sec = Math.floor(now / 1000);
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_rpm','payment','unknown',20000,$3)`, [o, b.id, now]);
+  const rpm = (created: number) => fakeAutoStripe(t.state, { retrieve: (id) => ({ id, status: "requires_payment_method", amount: 20000, created }) });
+  assert.equal((await collection.resolveCardOperation(t.tx, rpm(sec - 3600), o, await unknownRow(t, "pi_r16_rpm"), now)).kind, "unknown");
+  assert.equal(await authStatus(t, "pi_r16_rpm"), "unknown", "the guest may still pay it");
+  assert.equal((await collection.resolveCardOperation(t.tx, rpm(sec - 8 * 86_400), o, await unknownRow(t, "pi_r16_rpm"), now)).kind, "closed");
+  assert.equal(await authStatus(t, "pi_r16_rpm"), "failed");
+});
+
+test("R16 LOW-3: «Η χρέωση έγινε» and «Κλείσιμο ελέγχου» of an operation answer STRIPE_PERMISSION when the key may not read payments", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_r16_l3','payment','unknown',20000,$3)`, [o, b.id, Date.now()]);
+  const opPi = Number((await r14Row(t, "pi_r16_l3")).id);
+  await assert.rejects(unknownCharge.confirmUnknownCharged(t.tx, captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw forbidden(); } }), { ownerId: o, actor: "7", bookingId: b.id, opId: opPi }), /^Error: STRIPE_PERMISSION$/);
+  await assert.rejects(unknownCharge.confirmUnknownCharged(t.tx, captureIntents(t.state, { capture: () => ({}), retrieve: () => { throw Error("network"); } }), { ownerId: o, actor: "7", bookingId: b.id, opId: opPi }), /^Error: STRIPE_UNREACHABLE$/);
+  const e = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pmsop_r16_l3','payment','unknown',20000,$3)`, [o, e.id, Date.now() - 3_600_000]);
+  const eOp = Number((await r14Row(t, "pmsop_r16_l3")).id);
+  await assert.rejects(unknownCharge.closeCheck(t.tx, fakeIntents({ list: () => { throw forbidden(); } }, t.state), { ownerId: o, actor: "7", bookingId: e.id, opId: eOp, confirmText: "CLOSE" }), /^Error: STRIPE_PERMISSION$/);
+  await assert.rejects(unknownCharge.closeCheck(t.tx, fakeIntents({ list: () => null }, t.state), { ownerId: o, actor: "7", bookingId: e.id, opId: eOp, confirmText: "CLOSE" }), /^Error: STRIPE_UNREACHABLE$/);
+  assert.equal((await r14Row(t, "pmsop_r16_l3")).status, "unknown");
+});
+
+test("R16 NITs: a close hold is named as such — «Άρση» notice, CONFIRM_DISPUTE_HOLD prompts (charge / capture) and the panel's confirm text", async () => {
+  const t = await setup();
+  const b = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,15000,'close_hold','pi_r16_nit',$3)`, [o, b.id, Date.now()]);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(b.id, 10000)), /^Error: CONFIRM_DISPUTE_HOLD:15000:close$/);
+  const h = await heldBooking(t, "pi_r16_nit_cap");
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,9000,'close_hold','pi_r16_nit_x',$3)`, [o, h.id, Date.now()]);
+  await assert.rejects(cardCharge.captureAuthorization(t.tx, captureIntents(t.state, { capture: () => { throw Error("never"); } }), { ownerId: o, actor: "7", bookingId: h.id }), /^Error: CONFIRM_DISPUTE_HOLD:9000:close$/);
+  // a dispute hold keeps its code
+  const d = await t.booking({ card: true });
+  await t.pool.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,15000,'dispute_hold','pi_r16_nit_d',$3)`, [o, d.id, Date.now()]);
+  await assert.rejects(cardCharge.chargeSavedCard(t.tx, fakeIntents({}, t.state), chargeInput(d.id, 10000)), /^Error: CONFIRM_DISPUTE_HOLD:15000$/);
+  // «Άρση»: the notice names the hold
+  await unknownCharge.releaseDisputeHold(t.pool, o, b.id, "7");
+  await unknownCharge.releaseDisputeHold(t.pool, o, d.id, "7");
+  const n = await t.notes();
+  assert.ok(n.some((x) => x.startsWith("Άρση παύσης είσπραξης (κλείσιμο ελέγχου)") && x.includes(b.reference)), "close hold");
+  assert.ok(n.some((x) => x.startsWith("Άρση αμφισβήτησης πληρωμής") && x.includes(d.reference)), "dispute hold");
+  assert.ok(!n.some((x) => x.startsWith("Άρση αμφισβήτησης πληρωμής") && x.includes(b.reference)));
+  // panel: the prompts and the «Άρση» confirm follow the kind
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /stp\.confirmChargeCloseHold/);
+  assert.match(panel, /stp\.confirmCaptureCloseHold/);
+  assert.match(panel, /state\.dispute\?\.kind === "close_hold" \? "stp\.closeHold\.confirmRelease" : "stp\.dispute\.confirmRelease"/);
+  for (const lang of ["el", "en"] as const) for (const key of ["stp.confirmChargeCloseHold", "stp.confirmCaptureCloseHold", "stp.closeHold.confirmRelease"]) assert.ok((pmsDictionaries as any)[lang][key], `${lang} ${key}`);
+  for (const lang of ["el", "en"] as const) assert.doesNotMatch((pmsDictionaries as any)[lang]["stp.closeHold.confirmRelease"], /αμφισβήτ|dispute/i);
 });

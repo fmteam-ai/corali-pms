@@ -77,6 +77,12 @@ export const AUTHORIZATION_WHAT = { el: "η είσπραξη της εγγύησ
 /** The `unknown` attempt's error of a money hold made from a card hold (holdIntent with AUTHORIZATION_WHAT). */
 export const HOLD_FROM_AUTHORIZATION = "authorization";
 /**
+ * The `unknown` attempt's error of a money hold made from a card hold the PMS never sent a capture for (an `authorized`
+ * hold Stripe no longer finds: `uncaptured`): the PMS cannot have captured it, so it is not «a capture that may have gone
+ * through» (lib/unknown-card-charge holdFromCardHold is false for it).
+ */
+export const AUTHORIZATION_UNCAPTURED = "authorization_uncaptured";
+/**
  * Staff told: Stripe answers that the PaymentIntent does not exist for the current key (key / account changed, deleted
  * test data) — the money may be with the hotel in the current or in a previous Stripe account.
  */
@@ -179,9 +185,12 @@ export async function clearAuthorizationRef(client, owner, ref) {
   await client.query(`UPDATE bookings SET stripe_authorization_ref=NULL,stripe_authorized_cents=NULL,stripe_authorized_at=NULL WHERE owner_id=$1 AND stripe_authorization_ref=$2`, [owner, ref]);
 }
 
-/** Nothing was captured (Stripe still holds the amount): a `capturing` row is `authorized` again, with the held amount. */
+/**
+ * Nothing was captured (Stripe still holds the amount): a `capturing` row is `authorized` again, with the held amount and
+ * no capture time (capture_sent_at NULL: no capture of the PMS is outstanding — lib/unknown-card-charge holdFromCardHold).
+ */
 export async function restoreAuthorization(client, owner, ref) {
-  const r = await client.query(`UPDATE payment_transactions SET status='authorized',amount_cents=COALESCE((SELECT b.stripe_authorized_cents FROM bookings b WHERE b.owner_id=$1 AND b.stripe_authorization_ref=$2 LIMIT 1),amount_cents) WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status='capturing' RETURNING id`, [owner, ref]);
+  const r = await client.query(`UPDATE payment_transactions SET status='authorized',capture_sent_at=NULL,amount_cents=COALESCE((SELECT b.stripe_authorized_cents FROM bookings b WHERE b.owner_id=$1 AND b.stripe_authorization_ref=$2 LIMIT 1),amount_cents) WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status='capturing' RETURNING id`, [owner, ref]);
   return (r.rowCount ?? 0) > 0;
 }
 
@@ -413,8 +422,10 @@ export function moneyProblemText(problem, intent) {
 async function holdTail(client, owner, x) {
   const open = await client.query(`SELECT 1 FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND status='unknown' AND provider_reference=$3 LIMIT 1`, [owner, x.bookingId, x.reference]);
   // (a card hold's money hold is marked `authorization` in the attempt's error: «Κλείσιμο ελέγχου» of one Stripe no longer
-  // finds asks a second acknowledgement — lib/unknown-card-charge CONFIRM_CLOSE_CAPTURE)
-  if (!open.rowCount) await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,'unknown',$4,$5,$6)`, [owner, x.bookingId, Number(x.amountCents), x.reference, x.what === AUTHORIZATION_WHAT ? HOLD_FROM_AUTHORIZATION : null, x.now]);
+  // finds asks a second acknowledgement — lib/unknown-card-charge CONFIRM_CLOSE_CAPTURE; one the PMS never sent a capture
+  // for is marked AUTHORIZATION_UNCAPTURED instead: nothing of the PMS can have been captured)
+  const marker = x.what === AUTHORIZATION_WHAT ? (x.uncaptured ? AUTHORIZATION_UNCAPTURED : HOLD_FROM_AUTHORIZATION) : null;
+  if (!open.rowCount) await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,error,created_at) VALUES($1,$2,$3,'unknown',$4,$5,$6)`, [owner, x.bookingId, Number(x.amountCents), x.reference, marker, x.now]);
   const problem = intentMoneyProblem(x.intent);
   const link = `/pms/reservations/${x.bookingId}#refunded-charge-${x.rowId}-${problem?.reason ?? "other"}`;
   const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
@@ -433,7 +444,8 @@ const HOLDABLE = ["authorized", "capturing", "pending", "processing", "unknown"]
  * PaymentIntent id, made here if missing, or an `authorized` / pending / processing one) `unknown` with the PaymentIntent's
  * amount, an `unknown` collection attempt, staff told once per reason. A row already settled (succeeded, reviewed…) is
  * left alone (`settled`). Call it in a transaction; `x`: { bookingId, bookingReference, intent, amountCents?, now?,
- * what? } (`what`: the payment named in the notice).
+ * what?, uncaptured? } (`what`: the payment named in the notice; `uncaptured`: a card hold the PMS never sent a capture
+ * for — AUTHORIZATION_UNCAPTURED).
  */
 export async function holdIntent(client, owner, x) {
   const now = x.now ?? Date.now(), intent = x.intent, ref = String(intent?.id ?? "");
@@ -444,7 +456,7 @@ export async function holdIntent(client, owner, x) {
   const inserted = !row;
   if (!row) row = (await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','unknown',$4,'EUR',$5) RETURNING id`, [owner, x.bookingId, ref, amount, now])).rows[0];
   else if (row.status !== "unknown") await client.query(`UPDATE payment_transactions SET status='unknown',amount_cents=$2 WHERE id=$1`, [row.id, amount]);
-  await holdTail(client, owner, { bookingId: x.bookingId, bookingReference: x.bookingReference, rowId: Number(row.id), reference: ref, amountCents: amount, intent, now, what: x.what });
+  await holdTail(client, owner, { bookingId: x.bookingId, bookingReference: x.bookingReference, rowId: Number(row.id), reference: ref, amountCents: amount, intent, now, what: x.what, uncaptured: x.uncaptured === true });
   return { kind: "held", inserted, id: Number(row.id) };
 }
 

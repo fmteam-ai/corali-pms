@@ -12,6 +12,11 @@ import { AUTHORIZATION_WHAT, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKN
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
+/**
+ * `CONFIRM_DISPUTE_HOLD:<cents>` for a dispute hold, `CONFIRM_DISPUTE_HOLD:<cents>:close` for a close hold (a capture
+ * Stripe no longer finds was closed — payment-progress-core disputeHold `kind`): the panel words its prompt by the kind.
+ */
+const disputeHoldConfirmation = (hold: { amountCents: number; kind: string }) => `CONFIRM_DISPUTE_HOLD:${hold.amountCents}${hold.kind === "close_hold" ? ":close" : ""}`;
 export type PaymentIntentsApi = Pick<Stripe["paymentIntents"], "create" | "retrieve" | "capture" | "cancel" | "list">;
 type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; currency?: string; latest_charge?: unknown; metadata?: Record<string, string> | null; last_payment_error?: { code?: string | null; decline_code?: string | null } | null };
 /**
@@ -174,7 +179,7 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
     // a disputed payment of the stay (dispute hold): staff confirm, the guest's bank may take this charge back too
     if (!o.confirmDisputeHold) {
       const dispute = await disputeHold(c, o.ownerId, o.bookingId);
-      if (dispute) throw Error(`CONFIRM_DISPUTE_HOLD:${dispute.amountCents}`);
+      if (dispute) throw Error(disputeHoldConfirmation(dispute));
     }
     // an open card hold of the stay: a capture sent but not confirmed is never charged over (its result comes first);
     // one still held on the card: staff confirm (capture or release it first is the normal way)
@@ -332,9 +337,10 @@ async function recordCapture(c: Q, ownerId: string, hold: Hold, captured: number
  * Captured at Stripe but not recordable (refunded / disputed / other currency, or not verifiable), or not found at Stripe
  * at all (missingIntent: `AUTHORIZATION_MISSING`): a money hold, no longer offered.
  */
-async function holdCapture(tx: Tx, ownerId: string, hold: Hold, intent: Intent | { id: string; unverified: true } | { id: string; missing: true }, amount: number): Promise<never> {
+async function holdCapture(tx: Tx, ownerId: string, hold: Hold, intent: Intent | { id: string; unverified: true } | { id: string; missing: true }, amount: number, uncaptured = false): Promise<never> {
   await tx(async (c) => {
-    await holdIntent(c, ownerId, { bookingId: hold.bookingId, bookingReference: hold.bookingReference, intent, amountCents: amount, now: Date.now(), what: AUTHORIZATION_WHAT });
+    // (`uncaptured`: a release of a hold the PMS never sent a capture for — payment-progress-core AUTHORIZATION_UNCAPTURED)
+    await holdIntent(c, ownerId, { bookingId: hold.bookingId, bookingReference: hold.bookingReference, intent, amountCents: amount, now: Date.now(), what: AUTHORIZATION_WHAT, uncaptured });
     await clearAuthorizationRef(c, ownerId, hold.ref);
   });
   throw Error("missing" in intent ? "AUTHORIZATION_MISSING" : "PAYMENT_UNKNOWN");
@@ -374,7 +380,7 @@ async function rereadCapture(tx: Tx, intents: PaymentIntentsApi, o: CaptureInput
  * no guest checkout — payment-progress-core openAuthorization); (2) call Stripe outside the transaction; (3) record.
  * - Another payment of the booking on its way (balance page open / awaiting the bank, a card charge processing or not
  *   answered yet), a money hold of the stay or a dispute hold asks staff first, as a card charge does
- *   (`CONFIRM_PAYMENT_IN_PROGRESS:<cents>` / `CONFIRM_UNKNOWN_CHARGE:<cents,…>` / `CONFIRM_DISPUTE_HOLD:<cents>`).
+ *   (`CONFIRM_PAYMENT_IN_PROGRESS:<cents>` / `CONFIRM_UNKNOWN_CHARGE:<cents,…>` / `CONFIRM_DISPUTE_HOLD:<cents>[:close]`).
  * - A capture larger than what the stay still owes (all its reservations) asks staff first
  *   (`CONFIRM_CAPTURE_EXCEEDS_BALANCE:<cents owed>`): it would be an overpayment.
  * - A row already `capturing` (an earlier press whose answer was lost) is re-read at Stripe first, never captured again
@@ -423,7 +429,7 @@ export async function captureAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     }
     if (!o.confirmDisputeHold) {
       const dispute = await disputeHold(c, o.ownerId, o.bookingId);
-      if (dispute) throw Error(`CONFIRM_DISPUTE_HOLD:${dispute.amountCents}`);
+      if (dispute) throw Error(disputeHoldConfirmation(dispute));
     }
     const owed = Number((await c.query(`SELECT COALESCE(SUM(GREATEST(balance_cents,0)),0)::bigint AS owed FROM bookings WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} AND status<>'cancelled'`, [o.ownerId, o.bookingId])).rows[0].owed);
     if (amount > owed && !o.confirmExceedsBalance) throw Error(`CONFIRM_CAPTURE_EXCEEDS_BALANCE:${owed}`);
@@ -520,7 +526,8 @@ export async function releaseAuthorization(tx: Tx, intents: PaymentIntentsApi, o
     const verdict = authorizationVerdict(current, ref);
     if (current && "forbidden" in current) throw Error("STRIPE_PERMISSION");
     if (!current || verdict === "wait" || verdict === "authorized") throw e;
-    if ("missing" in current) return holdCapture(tx, o.ownerId, hold, current, hold.amount);
+    // (only an `authorized` hold is released: no capture of the PMS was sent for it)
+    if ("missing" in current) return holdCapture(tx, o.ownerId, hold, current, hold.amount, true);
     if (verdict === "hold") return holdCapture(tx, o.ownerId, hold, current, Number(current.amount_received ?? hold.amount));
     if (verdict === "record") {
       await tx((c) => recordCapture(c, o.ownerId, hold, Number(current.amount_received ?? hold.amount), o.actor ?? "stripe"));
