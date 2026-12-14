@@ -1,8 +1,9 @@
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
+import { sessionDepositShares } from "@/lib/booking-fulfillment";
 import { recordPayment } from "@/lib/pms-card-charge";
 import { pushNotification } from "@/lib/pms-notifications";
-import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, closeUnknownAttempt, disputeHold, intentMoneyProblem, isIntentReference, isOperationReference, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
+import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, closeUnknownAttempt, disputeHold, intentMoneyProblem, isIntentReference, isOperationReference, sameStaySql, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 
 // Staff resolve a money hold: a Stripe payment row whose result is `unknown` (scripts/payment-progress-core
 // UNKNOWN_CHARGE_NOTICE: an operation the card may or may not have paid, or a PaymentIntent found refunded / disputed).
@@ -21,6 +22,10 @@ import { STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, closeUnknownAttempt, dis
 //    (Stripe's refund is the proof); when Stripe cannot tell (not reachable, no Stripe customer, too many payments to
 //    read) or the only match is disputed or in another currency, only with a typed confirmation. The charge and its
 //    attempt become `reviewed`, as when the run finds it never made.
+// A money hold is per stay (payment-progress-core sameStaySql): a multi-room booking's hold (the deposit row sits on the
+// first reservation) is shown and resolved from any of its reservations; the row's own reservation is the one written.
+// A multi-room deposit recorded with «Η χρέωση έγινε» is split per room as online fulfilment splits a paid deposit
+// (lib/booking-fulfillment sessionDepositShares): one folio line per room, `<pi>#<n>`, idempotent.
 // Each call is audited with the staff member (app/api/pms/reservations/[id]/stripe, audited()) and leaves a notice.
 
 type Q = Pick<PoolClient, "query">;
@@ -30,7 +35,7 @@ type Charge = { refunded?: boolean; amount_refunded?: number; disputed?: boolean
 type Intent = { id: string; status: string; amount?: number | null; amount_received?: number | null; currency?: string; customer?: string | { id: string } | null; metadata?: Record<string, string> | null; created?: number; latest_charge?: string | Charge | null };
 /** Why Stripe could not tell: `unreachable` (not configured / not answering), `no_customer` (the booking has no saved Stripe customer), `too_many` (more than STRIPE_LOOKUP_MAX_PAGES pages). */
 export type LookupGap = "unreachable" | "no_customer" | "too_many";
-type Op = { id: number; status: string; reference: string; amountCents: number; createdAt: number; customer: string | null; bookingReference: string };
+type Op = { id: number; bookingId: number; status: string; reference: string; amountCents: number; createdAt: number; customer: string | null; bookingReference: string };
 
 /** Typed by staff to confirm «Δεν έγινε χρέωση» when Stripe cannot be asked (either language; accents and case ignored). */
 export const NO_CHARGE_CONFIRMATIONS = ["ΔΕΝ ΕΓΙΝΕ", "NO CHARGE"];
@@ -64,19 +69,20 @@ export async function disputeHoldView(c: Q, ownerId: string, bookingId: number) 
 export async function releaseDisputeHold(c: Q, ownerId: string, bookingId: number, actor: string) {
   const b = (await c.query(`SELECT reference FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, bookingId])).rows[0];
   if (!b) throw Error("NOT_FOUND");
-  const r = await c.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id=$2 AND status='dispute_hold' RETURNING id`, [ownerId, bookingId]);
+  // (a dispute hold is per stay, like every money hold: lifted for all the reservations of a multi-room booking)
+  const r = await c.query(`UPDATE balance_collection_attempts SET status='reviewed' WHERE owner_id=$1 AND booking_id IN ${sameStaySql("$1", "$2")} AND status='dispute_hold' RETURNING id`, [ownerId, bookingId]);
   if (!r.rowCount) throw Error("NO_DISPUTE_HOLD");
   await pushNotification(c, ownerId, { kind: "payment", titleEl: `Άρση αμφισβήτησης πληρωμής · ${b.reference} · χρήστης #${actor} — η αυτόματη είσπραξη και οι σύνδεσμοι πληρωμής συνεχίζουν`, titleEn: `Payment dispute hold lifted · ${b.reference} · user #${actor} — automatic collection and payment links resume`, link: `/pms/reservations/${bookingId}` });
   return { released: r.rowCount ?? 0 };
 }
 
 async function loadOp(c: Q, ownerId: string, bookingId: number, opId: number, lock: boolean): Promise<Op & { providerReference: string }> {
-  if (lock) await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, bookingId]);
-  const r = (await c.query(`SELECT t.id,t.status,t.provider_reference,t.amount_cents,t.created_at,b.payment_customer_ref,b.reference FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
-      WHERE t.owner_id=$1 AND t.booking_id=$2 AND t.id=$3 AND t.provider='stripe' AND t.kind='payment'${lock ? " FOR UPDATE OF t" : ""}`, [ownerId, bookingId, opId])).rows[0];
+  if (lock) await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id IN ${sameStaySql("$1", "$2")} ORDER BY id FOR UPDATE`, [ownerId, bookingId]);
+  const r = (await c.query(`SELECT t.id,t.booking_id,t.status,t.provider_reference,t.amount_cents,t.created_at,b.payment_customer_ref,b.reference FROM payment_transactions t JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id
+      WHERE t.owner_id=$1 AND t.booking_id IN ${sameStaySql("$1", "$2")} AND t.id=$3 AND t.provider='stripe' AND t.kind='payment'${lock ? " FOR UPDATE OF t" : ""}`, [ownerId, bookingId, opId])).rows[0];
   if (!r) throw Error("NOT_FOUND");
   const ref = String(r.provider_reference ?? "");
-  return { id: Number(r.id), status: String(r.status), reference: ref, providerReference: ref, amountCents: Number(r.amount_cents), createdAt: Number(r.created_at), customer: r.payment_customer_ref ? String(r.payment_customer_ref) : null, bookingReference: String(r.reference) };
+  return { id: Number(r.id), bookingId: Number(r.booking_id), status: String(r.status), reference: ref, providerReference: ref, amountCents: Number(r.amount_cents), createdAt: Number(r.created_at), customer: r.payment_customer_ref ? String(r.payment_customer_ref) : null, bookingReference: String(r.reference) };
 }
 
 /**
@@ -187,6 +193,7 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
   // only the money still with the hotel is recorded: a dispute or a full refund never; a partial refund its net kept
   if (!intent.latest_charge || typeof intent.latest_charge !== "object") throw Error("STRIPE_UNREACHABLE");
   const problem = intentMoneyProblem(intent);
+  // an open dispute (a won one is recordable; a lost one is a full refund)
   if (problem?.reason === "disputed") throw Error("PI_DISPUTED");
   if (problem?.reason === "refunded") throw Error("PI_REFUNDED");
   if (problem?.reason === "currency") throw Error("PI_CURRENCY_MISMATCH");
@@ -202,16 +209,21 @@ export async function confirmUnknownCharged(tx: Tx, intents: UnknownChargeIntent
     const amount = partial ? partial.kept : amountOf(intent);
     await c.query(`UPDATE payment_transactions SET provider_reference=$1,status='succeeded',amount_cents=$2 WHERE id=$3 AND status='unknown'`, [pi, amount, op.id]);
     const automatic = op.reference.startsWith("autoop_") || intent.metadata?.kind === "balance_auto";
-    const description = automatic ? "Αυτόματη χρέωση υπολοίπου / Automatic balance charge" : op.reference.startsWith("pmsop_") || intent.metadata?.kind === "pms_charge" ? "Stripe card charge (PMS)" : "Πληρωμή Stripe (επιβεβαίωση) / Stripe payment (confirmed)";
-    await recordPayment(c, o.ownerId, o.bookingId, pi, amount, description, o.actor);
-    await closeUnknownAttempt(c, o.ownerId, o.bookingId, op.reference);
+    // a multi-room booking's deposit (made by its checkout session): split per room as online fulfilment does
+    const shares = intent.metadata?.booking_session_id ? await sessionDepositShares(c, o.ownerId, op.bookingId, amount) : null;
+    const description = shares ? "Stripe online (επιβεβαίωση) / Stripe online (confirmed)" : automatic ? "Αυτόματη χρέωση υπολοίπου / Automatic balance charge" : op.reference.startsWith("pmsop_") || intent.metadata?.kind === "pms_charge" ? "Stripe card charge (PMS)" : "Πληρωμή Stripe (επιβεβαίωση) / Stripe payment (confirmed)";
+    if (shares) {
+      for (const share of shares) if (share.cents > 0) await recordPayment(c, o.ownerId, share.bookingId, `${pi}#${share.index + 1}`, share.cents, description, o.actor);
+    } else await recordPayment(c, o.ownerId, op.bookingId, pi, amount, description, o.actor);
+    await closeUnknownAttempt(c, o.ownerId, op.bookingId, op.reference);
     // an automatic charge: a `succeeded` attempt, as scripts/balance-collection-db recordAutoCharge writes when the run finds it
     if (automatic) {
-      const done = await c.query(`SELECT 1 FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='succeeded' LIMIT 1`, [o.ownerId, o.bookingId, pi]);
-      if (!done.rowCount) await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'succeeded',$4,$5)`, [o.ownerId, o.bookingId, amount, pi, Date.now()]);
+      const done = await c.query(`SELECT 1 FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='succeeded' LIMIT 1`, [o.ownerId, op.bookingId, pi]);
+      if (!done.rowCount) await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'succeeded',$4,$5)`, [o.ownerId, op.bookingId, amount, pi, Date.now()]);
     }
     const part = partial ? { el: ` · το ποσό που κρατήθηκε (έγινε επιστροφή ${euro(partial.refunded)})`, en: ` · the amount kept (refunded ${euro(partial.refunded)})` } : { el: "", en: "" };
-    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `Καταχωρήθηκε η χρέωση κάρτας ${euro(amount)}${part.el} · ${op.bookingReference} (${pi}) · επιβεβαίωση από χρήστη #${o.actor}`, titleEn: `Card charge ${euro(amount)}${part.en} · ${op.bookingReference} (${pi}) recorded · confirmed by user #${o.actor}`, link: `/pms/reservations/${o.bookingId}` });
+    const rooms = shares ? { el: ` · ανά δωμάτιο (${shares.length})`, en: ` · per room (${shares.length})` } : { el: "", en: "" };
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `Καταχωρήθηκε η χρέωση κάρτας ${euro(amount)}${part.el}${rooms.el} · ${op.bookingReference} (${pi}) · επιβεβαίωση από χρήστη #${o.actor}`, titleEn: `Card charge ${euro(amount)}${part.en}${rooms.en} · ${op.bookingReference} (${pi}) recorded · confirmed by user #${o.actor}`, link: `/pms/reservations/${op.bookingId}` });
     return { already: false, reference: pi };
   });
 }
@@ -239,9 +251,9 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
     const op = await loadOp(c, o.ownerId, o.bookingId, o.opId, true);
     if (op.status !== "unknown") throw Error("NOT_UNKNOWN");
     await c.query(`UPDATE payment_transactions SET status='reviewed' WHERE id=$1 AND status='unknown'`, [op.id]);
-    await closeUnknownAttempt(c, o.ownerId, o.bookingId, op.reference);
+    await closeUnknownAttempt(c, o.ownerId, op.bookingId, op.reference);
     // the guest disputes a charge on this card: never charged again automatically (staff decide)
-    if (why === "disputed") await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'dispute_hold',$4,$5)`, [o.ownerId, o.bookingId, op.amountCents, op.reference, Date.now()]);
+    if (why === "disputed") await c.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'dispute_hold',$4,$5)`, [o.ownerId, op.bookingId, op.amountCents, op.reference, Date.now()]);
     const how = {
       unreachable: { el: "χωρίς έλεγχο Stripe (δεν απάντησε)", en: "without a Stripe check (unreachable)" },
       no_customer: { el: "χωρίς έλεγχο Stripe (η κράτηση δεν έχει πελάτη Stripe)", en: "without a Stripe check (no Stripe customer on the booking)" },
@@ -251,7 +263,7 @@ export async function confirmUnknownNotCharged(tx: Tx, intents: UnknownChargeInt
       refunded: { el: "στο Stripe μόνο χρέωση με πλήρη επιστροφή χρημάτων", en: "Stripe shows only a fully refunded charge" },
       none: { el: "έλεγχος Stripe: καμία χρέωση", en: "Stripe check: no charge" },
     }[why ?? "none"];
-    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}`, titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}`, link: `/pms/reservations/${o.bookingId}` });
+    await pushNotification(c, o.ownerId, { kind: "payment", titleEl: `«Δεν έγινε χρέωση»: ${euro(op.amountCents)} · ${op.bookingReference} · χρήστης #${o.actor} · ${how.el}`, titleEn: `«No charge»: ${euro(op.amountCents)} · ${op.bookingReference} · user #${o.actor} · ${how.en}`, link: `/pms/reservations/${op.bookingId}` });
     return { checkedAtStripe: !lookup.unreachable, ...(why ? { reason: why } : {}) };
   });
 }

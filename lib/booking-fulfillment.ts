@@ -150,3 +150,26 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   await client.query(`UPDATE booking_sessions SET status='completed',fulfilled_booking_id=$3,updated_at=$1 WHERE id=$2`, [Date.now(), source.id, firstBooking]);
   return firstBooking!;
 }
+
+/**
+ * A deposit of a multi-room online booking recorded after the fact (a money hold resolved by staff with «Η χρέωση έγινε»:
+ * lib/unknown-card-charge): `amountCents` (the money the hotel kept) split over the stay's reservations exactly as online
+ * fulfilment splits a paid deposit (allocateOnlineRooms on the checkout session, rooms in booking order), each with the
+ * folio reference online fulfilment gives that room (`<payment>#<n>`). null when the booking is not one of several rooms
+ * of a checkout session (recorded on the booking itself, as before). A session row that no longer matches its
+ * reservations (room count changed) is split in proportion to the reservations' totals.
+ */
+export async function sessionDepositShares(client: Queryable, ownerId: string, bookingId: number, amountCents: number): Promise<{ bookingId: number; cents: number; index: number }[] | null> {
+  const me = (await client.query(`SELECT booking_session_id FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
+  if (!me?.booking_session_id) return null;
+  const rooms = (await client.query(`SELECT id,total_cents FROM bookings WHERE owner_id=$1 AND booking_session_id=$2 ORDER BY id`, [ownerId, me.booking_session_id])).rows.map((r) => ({ id: Number(r.id), total: Number(r.total_cents) }));
+  if (rooms.length < 2) return null;
+  const source = (await client.query(`SELECT * FROM booking_sessions WHERE owner_id=$1 AND id=$2`, [ownerId, me.booking_session_id])).rows[0] as BookingSessionRow | undefined;
+  let paid: number[] | null = null;
+  try {
+    const roomIds = source ? (JSON.parse(source.room_allocations) as number[]) : [];
+    if (source && Array.isArray(roomIds) && roomIds.length === rooms.length) paid = allocateOnlineRooms(source, roomIds.map(Number), splitGuests(Number(source.guests), Number(source.children ?? 0), roomIds.length), amountCents).map((m) => m.paidCents);
+  } catch { paid = null; }
+  paid ??= splitProportional(amountCents, rooms.map((r) => r.total));
+  return rooms.map((r, index) => ({ bookingId: r.id, cents: paid![index], index }));
+}

@@ -3,8 +3,13 @@
 // all record the PaymentIntent id). A payment Stripe took that the PMS never recorded is the case of a webhook that
 // never arrived or failed; an amount that differs is a wrong recording. Read only: nothing is changed in Stripe.
 const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
-/** Payment transaction statuses that count as the PMS having recorded the payment. */
-const RECORDED = ["succeeded", "paid", "authorized"];
+/**
+ * Payment transaction statuses that count as the PMS having recorded the payment. An `authorized` row is a hold on the
+ * card: Stripe listing its PaymentIntent as succeeded means it was captured and the PMS never recorded the capture.
+ */
+const RECORDED = ["succeeded", "paid"];
+/** The money Stripe still holds for a PaymentIntent: received less refunded (latest charge expanded). */
+const netKept = (pi) => Number(pi.amount_received ?? pi.amount ?? 0) - Number(pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge.amount_refunded ?? 0 : 0);
 
 /** Lists succeeded PaymentIntents created in [fromMs, toMs) (at most `pages` × 100). */
 export async function listStripePayments({ secretKey, fromMs, toMs, fetchImpl = fetch, pages = 10 }) {
@@ -13,6 +18,8 @@ export async function listStripePayments({ secretKey, fromMs, toMs, fetchImpl = 
   for (let p = 0; p < pages; p++) {
     const q = new URLSearchParams({ limit: "100", "created[gte]": String(Math.floor(fromMs / 1000)), "created[lt]": String(Math.ceil(toMs / 1000)) });
     if (after) q.set("starting_after", after);
+    // refunds are compared too: a partly refunded payment is recorded at the amount kept
+    q.append("expand[]", "data.latest_charge");
     const r = await fetchImpl(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw Error(`STRIPE_HTTP_${r.status}: ${String(body?.error?.message ?? "").slice(0, 200)}`);
@@ -51,11 +58,24 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
       issues.push({ kind: "under_review", level: "warn", reference: row.reference ?? "—", amountCents: amount, providerRef: pi.id, detail: `Σε έλεγχο: η πληρωμή ${pi.id} (${eur(amount)}${row.reference ? ` · ${row.reference}` : ""}) περιμένει απόφαση στο PMS («Η χρέωση έγινε» / «Δεν έγινε χρέωση») — δεν μετράει ως καταχωρημένη.` });
       continue;
     }
-    // only a payment the PMS counts as paid is «recorded» (an authorized hold keeps its own amount rule below)
+    const net = netKept(pi);
+    // resolved by staff as «Δεν έγινε χρέωση» (`reviewed`): not missing — nothing is on the ledger, so Stripe should hold
+    // nothing either (fully refunded); money still kept there is shown for a check (e.g. a dispute)
+    if (row && row.status === "reviewed") {
+      recordedCount++;
+      if (net !== 0) issues.push({ kind: "amount_differs", level: "warn", reference: row.reference ?? "—", amountCents: net, providerRef: pi.id, detail: `${row.reference ?? pi.id}: σημειώθηκε «Δεν έγινε χρέωση» στο PMS, αλλά το Stripe κρατά ${eur(net)} (${pi.id}) — ελέγξτε (π.χ. αμφισβήτηση).` });
+      continue;
+    }
+    // a hold the PMS never saw captured: Stripe took the money, the PMS still shows it held on the card
+    if (row && row.status === "authorized") {
+      issues.push({ kind: "stripe_not_recorded", level: "fail", reference: row.reference ?? "—", amountCents: amount, providerRef: pi.id, detail: `Το Stripe εισέπραξε τη δέσμευση ${pi.id} (${eur(amount)}${row.reference ? ` · ${row.reference}` : ""}) αλλά το PMS τη δείχνει ακόμη δεσμευμένη — η είσπραξη δεν καταγράφηκε.` });
+      continue;
+    }
+    // only a payment the PMS counts as paid is «recorded»
     const r = row && RECORDED.includes(String(row.status)) ? row : null;
     if (r) recordedCount++;
     if (!r) issues.push({ kind: "stripe_not_recorded", level: "fail", reference: String(who || "—"), amountCents: amount, providerRef: pi.id, detail: `Το Stripe χρέωσε ${eur(amount)} (${pi.id}${who ? ` · ${who}` : ""}, ${new Date(Number(pi.created) * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC) αλλά το PMS δεν το κατέγραψε — πιθανό webhook που δεν έφτασε. Ελέγξτε το Stripe → Webhooks και ξαναστείλτε το συμβάν.` });
-    else if (Number(r.amount_cents) !== amount && r.status !== "authorized") issues.push({ kind: "amount_differs", level: "fail", reference: r.reference ?? "—", amountCents: amount - Number(r.amount_cents), providerRef: pi.id, detail: `${r.reference ?? pi.id}: Stripe ${eur(amount)}, PMS ${eur(r.amount_cents)}.` });
+    else if (Number(r.amount_cents) !== net) issues.push({ kind: "amount_differs", level: "fail", reference: r.reference ?? "—", amountCents: net - Number(r.amount_cents), providerRef: pi.id, detail: `${r.reference ?? pi.id}: Stripe ${eur(net)}${net !== amount ? ` (${eur(amount)} μείον επιστροφή ${eur(amount - net)})` : ""}, PMS ${eur(r.amount_cents)}.` });
   }
   // PMS payments in the period that Stripe does not list (only checked when Stripe's list was complete).
   if (complete) {

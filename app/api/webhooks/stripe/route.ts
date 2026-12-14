@@ -1,4 +1,18 @@
-import Stripe from "stripe";import {applyBookingCheckoutEvent} from "@/lib/stripe-booking-webhook";import {env} from "@/lib/env";import {withTransaction} from "@/lib/db";import {holdBalanceCheckout,recordBalanceCheckout,releaseBalanceCheckout} from "@/lib/balance-webhook";import {stripeCredentials} from "@/lib/provider-connections";import {checkoutSecured} from "@/lib/stripe-options";import {intentMoneyProblem} from "../../../../scripts/payment-progress-core.mjs";import {clientIp} from "@/lib/request-limit";import {recordSecurityEvent} from "@/lib/security-center";
+import Stripe from "stripe";import {applyBookingCheckoutEvent} from "@/lib/stripe-booking-webhook";import {env} from "@/lib/env";import {withTransaction} from "@/lib/db";import {holdBalanceCheckout,recordBalanceCheckout,releaseBalanceCheckout} from "@/lib/balance-webhook";import {stripeCredentials} from "@/lib/provider-connections";import {checkoutSecured} from "@/lib/stripe-options";import {intentMoneyProblem,withDisputeStatus} from "../../../../scripts/payment-progress-core.mjs";import {disputeLister} from "@/lib/stripe-dispute";import {clientIp} from "@/lib/request-limit";import {recordSecurityEvent} from "@/lib/security-center";
+// A PaymentIntent the webhook must read before recording (latest charge expanded, its dispute status attached):
+// `{intent}`; `{retry:true}` when Stripe is unreachable / failing / rate limiting (non-2xx: Stripe sends the event again);
+// `{intent:{id,unverified:true}}` when Stripe refuses for good (missing, no permission, bad key) or a succeeded one comes
+// without its charge — never recorded as paid: a money hold under the PaymentIntent id, staff told (intentMoneyProblem
+// `unverified`).
+type Read={intent:Record<string,unknown>&{id:string}}|{retry:true};
+const permanentStripeError=(e:unknown)=>{const x=e as {type?:string;statusCode?:number;code?:string};return [400,401,403,404].includes(Number(x?.statusCode))&&x?.type!=="StripeRateLimitError"};
+async function readIntent(stripe:Stripe,id:string):Promise<Read>{
+ let intent:Stripe.PaymentIntent;
+ try{intent=await stripe.paymentIntents.retrieve(id,{expand:["latest_charge"]})}catch(e){return permanentStripeError(e)?{intent:{id,unverified:true}}:{retry:true}}
+ if(!intent||typeof intent!=="object")return {retry:true};
+ if(intent.status==="succeeded"&&!(intent.latest_charge&&typeof intent.latest_charge==="object"))return {intent:{...intent,id,unverified:true}};
+ return {intent:await withDisputeStatus(intent,disputeLister(stripe)) as unknown as Record<string,unknown>&{id:string}};
+}
 export async function POST(request:Request){const c=env(),credentials=await stripeCredentials(c.PMS_OWNER_ID);if(!credentials?.secretKey||!credentials.webhookSecret)return Response.json({ok:false,error:"NOT_CONFIGURED"},{status:503});const signature=request.headers.get("stripe-signature");if(!signature)return Response.json({ok:false,error:"MISSING_SIGNATURE"},{status:400});const stripe=new Stripe(credentials.secretKey);let event:Stripe.Event;try{event=stripe.webhooks.constructEvent(await request.text(),signature,credentials.webhookSecret)}catch{void recordSecurityEvent("bad_webhook",clientIp(request),"stripe");return Response.json({ok:false,error:"INVALID_SIGNATURE"},{status:400})}const releasing=event.type==="checkout.session.expired"||event.type==="checkout.session.async_payment_failed";
  if(event.type!=="checkout.session.completed"&&event.type!=="checkout.session.async_payment_succeeded"&&!releasing)return Response.json({ok:true,ignored:true});const session=event.data.object as Stripe.Checkout.Session;// only checkout.session.* events reach this point
  // Balance links: an expired or failed page frees the link for a new page; a paid one is always recorded (lib/balance-webhook).
@@ -11,8 +25,9 @@ export async function POST(request:Request){const c=env(),credentials=await stri
   // the PaymentIntent with its charge (outside the transaction): one refunded / disputed by now is a money hold, not
   // recorded; never recorded unchecked — when Stripe cannot be asked, a non-2xx answer makes Stripe send the event again
   // (nothing was written: the payment row is written only below, idempotent on the PaymentIntent)
-  const balanceIntent=typeof session.payment_intent==="string"&&session.payment_intent?await stripe.paymentIntents.retrieve(String(session.payment_intent),{expand:["latest_charge"]}).catch(()=>null):null
-  if(typeof session.payment_intent==="string"&&session.payment_intent&&!balanceIntent)return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
+  const balanceRead=typeof session.payment_intent==="string"&&session.payment_intent?await readIntent(stripe,String(session.payment_intent)):null
+  if(balanceRead&&"retry" in balanceRead)return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
+  const balanceIntent=balanceRead?balanceRead.intent:null;
   try{r=await withTransaction(client=>recordBalanceCheckout(client,c.PMS_OWNER_ID,session,balanceIntent))}catch(e){console.error("balance fulfillment failed",e);return Response.json({ok:false,error:"BALANCE_FULFILLMENT_FAILED"},{status:409})}
   // after commit, best effort: other open pages of the same booking can no longer be paid
   for(const id of r.expire)await stripe.checkout.sessions.expire(id).catch(()=>undefined);
@@ -23,9 +38,16 @@ export async function POST(request:Request){const c=env(),credentials=await stri
 const sessionId=Number(session.metadata?.booking_session_id);if(!Number.isSafeInteger(sessionId))return Response.json({ok:false,error:"MISSING_METADATA"},{status:400});// Paid, held (manual capture) or card saved (setup mode): each secures the booking; anything else waits for a later event.
  // the PaymentIntent with its charge: a paid deposit refunded / disputed by now confirms the booking but is a money hold
  // (lib/stripe-booking-webhook), never recorded as paid; Stripe not answering → non-2xx, Stripe sends the event again
- const intent=session.payment_intent?await stripe.paymentIntents.retrieve(String(session.payment_intent),{expand:["latest_charge"]}).catch(()=>null):null,setup=session.setup_intent?await stripe.setupIntents.retrieve(String(session.setup_intent)).catch(()=>null):null;
- if((session.payment_intent&&!intent)||(session.setup_intent&&!setup))return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
- const secured=checkoutSecured(session,intent?.status??null,setup?.status??null);
+ // (a PaymentIntent Stripe refuses for good, or a paid one without its charge: a money hold, never «paid» unchecked)
+ const read=session.payment_intent?await readIntent(stripe,String(session.payment_intent)):null,setup=session.setup_intent?await stripe.setupIntents.retrieve(String(session.setup_intent)).catch(()=>null):null;
+ if((read&&"retry" in read)||(session.setup_intent&&!setup))return Response.json({ok:false,error:"STRIPE_UNREACHABLE"},{status:503});
+ const intent=read&&"intent" in read?read.intent as unknown as Stripe.PaymentIntent&{unverified?:boolean}:null;
+ const secured=checkoutSecured(session,intent?.unverified?null:intent?.status??null,setup?.status??null);
+ if(!secured&&intent?.unverified){
+  // Stripe refuses the PaymentIntent of a page that is not paid (e.g. a held payment): staff check it in Stripe
+  await withTransaction(client=>client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,'/pms/reservations',$4)`,[c.PMS_OWNER_ID,`ΕΛΕΓΞΤΕ στο Stripe: η πληρωμή ${intent.id} της σελίδας ${session.id} δεν μπόρεσε να διαβαστεί — η κράτηση δεν επιβεβαιώθηκε αυτόματα`.slice(0,300),`CHECK in Stripe: payment ${intent.id} of page ${session.id} could not be read — the booking was not confirmed automatically`.slice(0,300),Date.now()])).catch(e=>console.error("stripe notice failed",e));
+  return Response.json({ok:true,unverified:true});
+ }
  if(!secured){
   // Completed Checkout whose payment is still processing (asynchronous methods): keep the rooms held while it settles.
   if(session.mode==="payment"&&session.status==="complete"&&session.payment_status==="unpaid"){const r=await applyBookingCheckoutEvent(withTransaction,c.PMS_OWNER_ID,{kind:"processing",sessionId});return Response.json(r.body,{status:r.status})}

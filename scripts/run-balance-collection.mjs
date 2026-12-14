@@ -12,7 +12,7 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
-import { paymentInProgressSql, releaseStaleCheckouts } from "./payment-progress-core.mjs";
+import { paymentInProgressSql, releaseStaleCheckouts, withDisputeStatus } from "./payment-progress-core.mjs";
 import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openPaymentRequest, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY || !process.env.BOOKING_ORIGIN) throw Error("DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN are required");
@@ -125,9 +125,18 @@ async function stripeKey() {
 async function notify(titleEl, titleEn, bookingId) {
   await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, titleEl, titleEn, `/pms/reservations/${bookingId}`, Date.now()]);
 }
+/** The disputes of a charge (newest first); throws when Stripe does not answer (the dispute then counts as open). */
+async function disputesOf(key, charge, pi) {
+  const q = new URLSearchParams(charge ? { charge, limit: "10" } : { payment_intent: pi, limit: "10" });
+  const response = await fetch(`https://api.stripe.com/v1/disputes?${q}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw Error(`STRIPE_HTTP_${response.status}`);
+  return (await response.json()).data;
+}
 /** Stripe calls of an automatic charge (balance-collection-db collectBooking); a network error throws, no key = no answer. */
 function autoStripe(key) {
   const auth = { Authorization: `Bearer ${key}` };
+  // a disputed charge carries only `disputed`: its dispute's status (won / lost / open) is read separately
+  const disputed = (intent) => withDisputeStatus(intent, (charge, pi) => disputesOf(key, charge, pi));
   return {
     async createIntent(form, idempotencyKey) {
       if (!key) return null;
@@ -141,13 +150,15 @@ function autoStripe(key) {
       // the charge of each PaymentIntent: a refunded / disputed match is never recorded as a payment (resolveCardOperation)
       q.append("expand[]", "data.latest_charge");
       const response = await fetch(`https://api.stripe.com/v1/payment_intents?${q}`, { headers: auth, signal: AbortSignal.timeout(20_000) });
-      return response.ok ? response.json() : null;
+      const page = response.ok ? await response.json() : null;
+      if (page && Array.isArray(page.data)) page.data = await Promise.all(page.data.map(disputed));
+      return page;
     },
     // a money hold that is a PaymentIntent (resolveCardOperation): retrieved by id with its charge; null = no answer
     async retrieveIntent(id) {
       if (!key) return null;
       const response = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`, { headers: auth, signal: AbortSignal.timeout(20_000) });
-      return response.ok ? response.json() : null;
+      return response.ok ? disputed(await response.json()) : null;
     },
   };
 }
@@ -159,7 +170,7 @@ try {
   // Card payments that were still processing at Stripe: look up their final result first.
   for (const row of key ? await processingPayments(pool, owner) : []) {
     // the charge expanded: one refunded / disputed meanwhile is held for staff, never recorded (settleProcessingIntent)
-    const intent = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(row.provider_reference)}?expand[]=latest_charge`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const intent = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(row.provider_reference)}?expand[]=latest_charge`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).then((x) => (x ? withDisputeStatus(x, (charge, pi) => disputesOf(key, charge, pi)) : null)).catch(() => null);
     try {
       const r = await settleProcessingIntent(tx, owner, row, intent);
       if (r.kind === "failed" && r.open && r.auto) {

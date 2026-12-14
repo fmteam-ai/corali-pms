@@ -79,46 +79,65 @@ export function overpaymentNotice({ amount, balanceBefore, reference }) {
 /**
  * A money hold: a Stripe card payment row of the booking whose result is `unknown` — whatever its reference: a
  * `pmsop_…` / `autoop_…` operation Stripe could not tell about after 23 hours (the card may or may not have been
- * charged), or a PaymentIntent (`pi_…`) found succeeded but refunded (in part or whole), disputed or in another
- * currency (a PMS / automatic charge, a capture, a balance-link payment, a booking deposit: holdIntent /
- * holdProblemOperation). Never counted as paid, never resolved silently — neither «Keep the booking» nor a balance paid
- * to zero touches it. While one is unresolved the booking is never charged automatically (its `unknown` collection
- * attempt, balance-collection-core attemptAllowed, and balance-collection-db beginAutoCharge), never gets a new payment
- * request (openPaymentRequest), no balance link and no guest checkout (moneyHeld / unknownChargeHold: the guest's «Pay»
- * on pay-balance, the automatic «balance» reminder, a guest date change — the guest sees a neutral «being checked by
+ * charged), or a PaymentIntent (`pi_…`) found succeeded but refunded (in part or whole), disputed (dispute still open),
+ * in another currency, or captured / paid but not verifiable at Stripe (`unverified`: a capture whose follow-up read
+ * failed, a webhook PaymentIntent Stripe refuses to return) — a PMS / automatic charge, a capture, a balance-link
+ * payment, a booking deposit: holdIntent / holdProblemOperation. Never counted as paid, never resolved silently — neither
+ * «Keep the booking» nor a balance paid to zero touches it.
+ * A hold is per stay: a multi-room online booking (one reservation per room, same `booking_session_id`) is held as a
+ * whole — a hold on any of its reservations (the deposit row sits on the first) holds every sibling (sameStaySql).
+ * While one is unresolved the booking is never charged automatically (its `unknown` collection attempt,
+ * balance-collection-core attemptAllowed, and balance-collection-db beginAutoCharge), never gets a new payment request
+ * (openPaymentRequest), no balance link and no guest checkout (moneyHeld / unknownChargeHold: the guest's «Pay» on
+ * pay-balance, the automatic «balance» reminder, a guest date change — the guest sees a neutral «being checked by
  * reception» message, staff one notice), and is never cancelled automatically (cancelVerdict). A staff «Χρέωση» from
  * the PMS asks for confirmation first (stripe-panel; enforced by the server: lib/pms-card-charge
  * `CONFIRM_UNKNOWN_CHARGE`). It ends only:
  *  - by the hourly run, which looks it up at Stripe again (scripts/balance-collection-db resolveCardOperation): an
  *    operation by list (found → recorded; provably absent, every page read, and older than PMS_ABANDON_AFTER_MS →
- *    closed), a PaymentIntent by retrieve (clean and succeeded → recorded; canceled / failed → closed; still refunded or
+ *    closed), a PaymentIntent by retrieve (clean and succeeded → recorded — a dispute the hotel won counts as clean; a
+ *    multi-room deposit is left to staff, who record it split per room; canceled / failed → closed; still refunded or
  *    disputed → stays, staff told once per reason);
  *  - by staff in the PMS (lib/unknown-card-charge): «Η χρέωση έγινε — καταχώρηση» (verified at Stripe: succeeded, EUR,
- *    not disputed or fully refunded — recorded; partly refunded — the net kept recorded after staff confirm it; a row
- *    that is a PaymentIntent needs no typed id), or «Δεν έγινε χρέωση» (when a fresh lookup finds no matching charge,
- *    or only a fully refunded one; with a typed confirmation when Stripe cannot tell or shows only a disputed /
- *    other-currency charge).
+ *    no open dispute, not fully refunded nor a lost dispute — recorded; partly refunded — the net kept recorded after
+ *    staff confirm it; a multi-room deposit — split per room as at booking; a row that is a PaymentIntent needs no typed
+ *    id), or «Δεν έγινε χρέωση» (when a fresh lookup finds no matching charge, or only a fully refunded one / a lost
+ *    dispute; with a typed confirmation when Stripe cannot tell or shows only an open dispute / other-currency charge).
+ * Disputes (intentMoneyProblem, with the dispute's status read by withDisputeStatus): open → `disputed` (held, «Η χρέωση
+ * έγινε» refused with PI_DISPUTED); won → recordable like a clean payment; lost → like a full refund.
  * A `dispute_hold` collection attempt (a disputed payment of the booking was resolved by staff, or came in through a
- * balance link) also stops automatic charging, payment links and payment requests (moneyHeld / unknownChargeHold) until
- * staff lift it («Άρση», lib/unknown-card-charge releaseDisputeHold).
+ * balance link) also stops automatic charging, payment links, payment requests and automatic cancellation (moneyHeld /
+ * unknownChargeHold / cancelVerdict) until staff lift it («Άρση», lib/unknown-card-charge releaseDisputeHold); a staff
+ * «Χρέωση» meanwhile asks for confirmation first (`CONFIRM_DISPUTE_HOLD`).
  */
 export const UNKNOWN_CHARGE_NOTICE = {
   el: "Άγνωστη χρέωση κάρτας — ελέγξτε το Stripe και επιλέξτε «Η χρέωση έγινε» ή «Δεν έγινε χρέωση»",
   en: "Unknown card charge — check Stripe and choose «Charge made» or «No charge»",
 };
-const unknownSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id=${booking} AND pt.provider='stripe' AND pt.kind='payment' AND pt.status='unknown'`;
+/**
+ * The reservations of the booking's stay, as a SQL set: the booking itself and, for a multi-room online booking, every
+ * reservation made from the same checkout session (bookings.booking_session_id). `owner` and `booking` are placeholders.
+ */
+export const sameStaySql = (owner, booking) => `(SELECT ${booking}::bigint UNION SELECT s.id FROM bookings me JOIN bookings s ON s.owner_id=me.owner_id AND s.booking_session_id=me.booking_session_id WHERE me.owner_id=${owner} AND me.id=${booking}::bigint AND me.booking_session_id IS NOT NULL)`;
+const unknownSql = (owner, booking) => `pt.owner_id=${owner} AND pt.booking_id IN ${sameStaySql(owner, booking)} AND pt.provider='stripe' AND pt.kind='payment' AND pt.status='unknown'`;
 
-/** The booking's money holds (unresolved `unknown` Stripe payments, any reference), newest first. */
-export async function unknownCardCharges(client, owner, bookingId) {
-  const r = await client.query(`SELECT pt.id,pt.provider_reference,pt.amount_cents,pt.created_at FROM payment_transactions pt WHERE ${unknownSql("$1", "$2")} ORDER BY pt.id DESC`, [owner, bookingId]);
-  return r.rows.map((x) => ({ id: Number(x.id), reference: String(x.provider_reference), amountCents: Number(x.amount_cents), createdAt: Number(x.created_at) }));
+/** The booking's ids of the same stay (sameStaySql), lowest first. */
+export async function sameStayBookings(client, owner, bookingId) {
+  const r = await client.query(`SELECT x.id FROM ${sameStaySql("$1", "$2")} AS x(id) ORDER BY x.id`, [owner, bookingId]);
+  return r.rows.map((x) => Number(x.id));
 }
 
-/** The booking's active `dispute_hold` (newest), or null. */
+/** The booking's money holds (unresolved `unknown` Stripe payments, any reference, on any reservation of its stay), newest first. */
+export async function unknownCardCharges(client, owner, bookingId) {
+  const r = await client.query(`SELECT pt.id,pt.booking_id,pt.provider_reference,pt.amount_cents,pt.created_at FROM payment_transactions pt WHERE ${unknownSql("$1", "$2")} ORDER BY pt.id DESC`, [owner, bookingId]);
+  return r.rows.map((x) => ({ id: Number(x.id), bookingId: Number(x.booking_id), reference: String(x.provider_reference), amountCents: Number(x.amount_cents), createdAt: Number(x.created_at) }));
+}
+
+/** The booking's active `dispute_hold` (newest, on any reservation of its stay), or null. */
 export async function disputeHold(client, owner, bookingId) {
-  const r = await client.query(`SELECT id,amount_cents,provider_reference,created_at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND status='dispute_hold' ORDER BY id DESC LIMIT 1`, [owner, bookingId]);
+  const r = await client.query(`SELECT id,booking_id,amount_cents,provider_reference,created_at FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id IN ${sameStaySql("$1", "$2")} AND status='dispute_hold' ORDER BY id DESC LIMIT 1`, [owner, bookingId]);
   const x = r.rows[0];
-  return x ? { id: Number(x.id), amountCents: Number(x.amount_cents), reference: String(x.provider_reference ?? ""), createdAt: Number(x.created_at) } : null;
+  return x ? { id: Number(x.id), bookingId: Number(x.booking_id), amountCents: Number(x.amount_cents), reference: String(x.provider_reference ?? ""), createdAt: Number(x.created_at) } : null;
 }
 
 /** No way for the guest to pay (link, checkout, request): an unresolved money hold or an active dispute hold. */
@@ -131,18 +150,56 @@ export const isIntentReference = (ref) => /^pi_[A-Za-z0-9_]{1,200}$/.test(String
 /** A row reference that is one of our card operations (looked up by list, on metadata.pms_operation). */
 export const isOperationReference = (ref) => /^(pmsop|autoop)_/.test(String(ref ?? ""));
 
+/** Dispute statuses that leave the money with the hotel (won, or an inquiry closed without a chargeback). */
+export const DISPUTE_WON = ["won", "warning_closed"];
+/** Dispute statuses still open (the money is with the card holder's bank until Stripe decides). */
+export const DISPUTE_OPEN = ["warning_needs_response", "needs_response", "under_review", "warning_under_review"];
+
+/**
+ * A disputed charge's outcome from its dispute (attached by withDisputeStatus): `won` (DISPUTE_WON), `lost`, or `open`
+ * (an open status, or the dispute could not be read — never assumed won).
+ */
+export function disputeOutcome(charge) {
+  const d = charge?.dispute && typeof charge.dispute === "object" ? charge.dispute : null;
+  const status = String(d?.status ?? "");
+  return status === "lost" ? "lost" : DISPUTE_WON.includes(status) ? "won" : "open";
+}
+
+/**
+ * The PaymentIntent with its disputed charge's newest dispute attached (`latest_charge.dispute = { id, status }`), read
+ * with `listDisputes(chargeId, paymentIntentId)` (an array of Stripe disputes; Stripe's charge carries only `disputed`).
+ * Unchanged when the charge is not disputed, already carries its dispute, or the disputes cannot be read (it then stays
+ * an open dispute for intentMoneyProblem).
+ */
+export async function withDisputeStatus(intent, listDisputes) {
+  const charge = intent?.latest_charge && typeof intent.latest_charge === "object" ? intent.latest_charge : null;
+  if (!charge?.disputed || (charge.dispute && typeof charge.dispute === "object") || typeof listDisputes !== "function") return intent;
+  const disputes = await Promise.resolve().then(() => listDisputes(String(charge.id ?? ""), String(intent.id ?? ""))).catch(() => null);
+  if (!Array.isArray(disputes) || !disputes.length) return intent;
+  const newest = [...disputes].sort((a, b) => Number(b?.created ?? 0) - Number(a?.created ?? 0))[0];
+  return { ...intent, latest_charge: { ...charge, dispute: { id: String(newest?.id ?? ""), status: String(newest?.status ?? "") } } };
+}
+
 /**
  * A PaymentIntent found for a card charge that must NOT be recorded as it stands, and why (`latest_charge` must be
- * expanded): `{ reason: "disputed" }`; `{ reason: "currency" }` (not the hotel's EUR); `{ reason: "refunded",
- * refundedCents }` (refunded in full); `{ reason: "partial_refund", keptCents, refundedCents }` (refunded in part — the
- * hotel kept `keptCents` = amount_received − amount_refunded); null when it can be recorded as it is.
+ * expanded; its dispute attached by withDisputeStatus): `{ reason: "disputed" }` (a dispute still open, or not
+ * readable); `{ reason: "currency" }` (not the hotel's EUR); `{ reason: "refunded", refundedCents }` (refunded in full,
+ * or a dispute the hotel lost: `disputeLost`); `{ reason: "partial_refund", keptCents, refundedCents }` (refunded in
+ * part — the hotel kept `keptCents` = amount_received − amount_refunded); `{ reason: "unverified" }` (a marker
+ * `{ id, unverified: true }` for a payment Stripe took but that could not be read back); null when it can be recorded as
+ * it is (a dispute the hotel won included).
  * Staff (lib/unknown-card-charge) record a partial refund's net kept after confirming it, and refuse a disputed or fully
  * refunded one; every other path never records any of them: the payment becomes a money hold (holdIntent /
  * holdProblemOperation) — staff resolve it.
  */
 export function intentMoneyProblem(intent) {
+  if (intent?.unverified) return { reason: "unverified" };
   const charge = intent?.latest_charge && typeof intent.latest_charge === "object" ? intent.latest_charge : null;
-  if (charge?.disputed) return { reason: "disputed" };
+  if (charge?.disputed) {
+    const outcome = disputeOutcome(charge);
+    if (outcome === "lost") return { reason: "refunded", refundedCents: Number(intent?.amount_received ?? charge.amount ?? 0), disputeLost: true };
+    if (outcome === "open") return { reason: "disputed" };
+  }
   if (intent?.currency && String(intent.currency).toLowerCase() !== "eur") return { reason: "currency" };
   const refundedCents = Number(charge?.amount_refunded ?? 0);
   if (charge && (charge.refunded || refundedCents > 0)) {
@@ -152,13 +209,16 @@ export function intentMoneyProblem(intent) {
   return null;
 }
 
-/** Why a found PaymentIntent is not recorded (intentMoneyProblem), for a notice to staff. */
+/** Why a found PaymentIntent is not recorded (intentMoneyProblem), for a notice to staff (same steps as stp.err.PI_DISPUTED). */
 export function moneyProblemText(problem, intent) {
   const cur = String(intent?.currency ?? "").toUpperCase();
   switch (problem?.reason) {
     case "partial_refund": return { el: `βρέθηκε με μερική επιστροφή χρημάτων (κρατήθηκε ${euro(problem.keptCents)}, επιστροφή ${euro(problem.refundedCents)}) — με «Η χρέωση έγινε» καταχωρείται το ποσό που κρατήθηκε`, en: `was found partly refunded (kept ${euro(problem.keptCents)}, refunded ${euro(problem.refundedCents)}) — «Charge made» records the amount kept` };
-    case "refunded": return { el: `βρέθηκε με πλήρη επιστροφή χρημάτων (${euro(problem.refundedCents)}) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found fully refunded (${euro(problem.refundedCents)}) — «No charge» without typing` };
-    case "disputed": return { el: "βρέθηκε σε αμφισβήτηση (dispute) — όταν κλείσει, επιλέξτε «Η χρέωση έγινε» ή «Δεν έγινε χρέωση»", en: "was found disputed — once the dispute ends, choose «Charge made» or «No charge»" };
+    case "refunded": return problem.disputeLost
+      ? { el: `βρέθηκε με χαμένη αμφισβήτηση (τα χρήματα επέστρεψαν στον κάτοχο της κάρτας) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found with a lost dispute (the money went back to the card holder) — «No charge» without typing` }
+      : { el: `βρέθηκε με πλήρη επιστροφή χρημάτων (${euro(problem.refundedCents)}) — «Δεν έγινε χρέωση» χωρίς πληκτρολόγηση`, en: `was found fully refunded (${euro(problem.refundedCents)}) — «No charge» without typing` };
+    case "disputed": return { el: "βρέθηκε σε ανοιχτή αμφισβήτηση (dispute) — όταν κλείσει: κερδισμένη → «Η χρέωση έγινε», χαμένη → «Δεν έγινε χρέωση»", en: "was found with an open dispute — once it closes: won → «Charge made», lost → «No charge»" };
+    case "unverified": return { el: "έγινε στο Stripe αλλά δεν μπόρεσε να επαληθευτεί (το Stripe δεν απάντησε) — ελέγχεται ξανά σε κάθε ωριαία εκτέλεση", en: "was made at Stripe but could not be verified (Stripe did not answer) — checked again on every hourly run" };
     default: return { el: `βρέθηκε σε άλλο νόμισμα (${cur})`, en: `was found in another currency (${cur})` };
   }
 }

@@ -54,6 +54,12 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (confirm(t("stp.confirmChargeUnknown", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), unknown: String(detail ?? "").split(",").map((c) => euro(Number(c) || 0)).join(", ") }))) { setBusy(false); return act({ ...body, confirmUnknown: true }, null); }
         return;
       }
+      // CONFIRM_DISPUTE_HOLD:<cents>: a disputed payment of the stay is with the guest's bank (dispute hold); staff may
+      // charge anyway after confirming (the panel asks first, this covers a hold that appeared meanwhile)
+      if (code === "CONFIRM_DISPUTE_HOLD" && !("confirmDisputeHold" in body)) {
+        if (confirm(t("stp.confirmChargeDispute", { amount: euro(Number((body as { amountCents?: number }).amountCents) || 0), disputed: euro(Number(detail) || 0) }))) { setBusy(false); return act({ ...body, confirmDisputeHold: true }, null); }
+        return;
+      }
       // CONFIRM_PARTIAL_REFUND:<kept>,<refunded>: «Η χρέωση έγινε» on a partly refunded payment records the amount kept;
       // the figures confirmed are sent back (the server asks again with new ones if more was refunded meanwhile)
       if (code === "CONFIRM_PARTIAL_REFUND" && (body as { confirmPartial?: string }).confirmPartial !== detail) {
@@ -138,7 +144,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           <p><b>{t("stp.savedCard")}</b><small>{t("stp.balance", { amount: euro(state.balanceCents) })}</small></p>
           {canWrite && state.balanceCents > 0 && <div className="stripeRow">
             <label>{t("stp.amount")}<input type="number" min="0.01" step="0.01" max={state.balanceCents / 100} value={charge} onChange={(e) => setCharge(e.target.value)} /></label>
-            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act(unknown.length ? { action: "charge", amountCents: cents(charge), confirmUnknown: true } : { action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
+            <button type="button" disabled={busy || !(cents(charge) > 0) || cents(charge) > state.balanceCents} onClick={() => act(unknown.length ? { action: "charge", amountCents: cents(charge), confirmUnknown: true } : state.dispute ? { action: "charge", amountCents: cents(charge), confirmDisputeHold: true } : { action: "charge", amountCents: cents(charge) }, unknown.length ? t("stp.confirmChargeUnknown", { amount: euro(cents(charge)), unknown: unknown.map((op) => euro(op.amountCents)).join(", ") }) : state.dispute ? t("stp.confirmChargeDispute", { amount: euro(cents(charge)), disputed: euro(state.dispute.amountCents) }) : t("stp.confirmCharge", { amount: euro(cents(charge)) }))}>{t("stp.charge")}</button>
           </div>}
         </section>
       )}

@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
-import { DISPUTE_HOLD_NOTICE, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
+import { DISPUTE_HOLD_NOTICE, STRIPE_LOOKUP_MAX_PAGES, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
 
 const reasonsEl = { no_card: "δεν υπάρχει αποθηκευμένη κάρτα", card_declined: "η κάρτα απορρίφθηκε", insufficient_funds: "ανεπαρκές υπόλοιπο", expired_card: "η κάρτα έχει λήξει", authentication_required: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", requires_action: "η τράπεζα ζήτησε επιβεβαίωση (3D Secure)", do_not_honor: "η τράπεζα αρνήθηκε τη χρέωση", lost_card: "δηλωμένη απώλεια κάρτας", stolen_card: "δηλωμένη κλοπή κάρτας" };
@@ -61,6 +61,9 @@ export { unknownChargeNotice };
  * UNKNOWN_CHARGE_NOTICE), whenever it was made: the card may in fact have been charged. Such a charge never lingers
  * silently — the hourly run looks it up again and staff resolve it in the PMS («Η χρέωση έγινε» / «Δεν έγινε χρέωση») —
  * so the cancellation simply waits for it. Staff are told once per deadline (cancelBlockedNotice).
+ * Also "skip" while the booking's stay has an active dispute hold (payment-progress-core disputeHold): a disputed
+ * payment is with the card holder's bank, so the stay is never cancelled automatically for it until staff lift the hold
+ * («Άρση»); staff are told once per deadline as well.
  */
 export async function cancelVerdict(client, owner, bookingId, now = Date.now()) {
   const locked = (await client.query(`SELECT reference,status,balance_cents,balance_deadline_at FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, bookingId])).rows[0];
@@ -76,17 +79,23 @@ export async function cancelVerdict(client, owner, bookingId, now = Date.now()) 
     await cancelBlockedNotice(client, owner, bookingId, locked, unknown.amountCents, now);
     return "skip";
   }
+  const dispute = await disputeHold(client, owner, bookingId);
+  if (dispute) {
+    await cancelBlockedNotice(client, owner, bookingId, locked, dispute.amountCents, now, true);
+    return "skip";
+  }
   return "cancel";
 }
 
-/** The automatic cancellation waits for staff (card charge with an unknown result): one notice per deadline. */
-async function cancelBlockedNotice(client, owner, bookingId, b, amount, now) {
+/** The automatic cancellation waits for staff (card charge with an unknown result, or a dispute hold): one notice per deadline. */
+async function cancelBlockedNotice(client, owner, bookingId, b, amount, now, dispute = false) {
   const deadline = Number(b.balance_deadline_at);
-  const titleEl = `${UNKNOWN_CHARGE_NOTICE.el} · ${euro(amount)} · ${b.reference} · η αυτόματη ακύρωση (προθεσμία ${deadlineLabel(deadline, "el")}) σταμάτησε`;
-  const titleEn = `${UNKNOWN_CHARGE_NOTICE.en} · ${euro(amount)} · ${b.reference} · automatic cancellation (deadline ${deadlineLabel(deadline, "en")}) on hold`;
+  const notice = dispute ? DISPUTE_HOLD_NOTICE : UNKNOWN_CHARGE_NOTICE;
+  const titleEl = `${notice.el} · ${euro(amount)} · ${b.reference} · η αυτόματη ακύρωση (προθεσμία ${deadlineLabel(deadline, "el")}) σταμάτησε`;
+  const titleEn = `${notice.en} · ${euro(amount)} · ${b.reference} · automatic cancellation (deadline ${deadlineLabel(deadline, "en")}) on hold`;
   // one per deadline: deduplicated on a stable key carried by the link (the fragment does not change the page), not on
   // the wording (another amount or a renamed reference would notify again)
-  const link = `/pms/reservations/${bookingId}#cancel-hold-${deadline}`;
+  const link = `/pms/reservations/${bookingId}#cancel-hold-${dispute ? "dispute-" : ""}${deadline}`;
   const seen = await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link]);
   if (!seen.rowCount) await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, titleEl.slice(0, 300), titleEn.slice(0, 300), link, now]);
 }
@@ -152,15 +161,16 @@ async function postLedgerPayment(client, owner, b, reference, amount, { descript
 /**
  * A succeeded Stripe card payment (automatic balance charge, or a PMS charge that was processing): payment transaction
  * and the ledger payment (postLedgerPayment: folio line, recomputed total and balance). Idempotent on the
- * PaymentIntent id.
+ * PaymentIntent id. An existing row is turned into the payment only from `settling` (default: still on its way —
+ * pending / processing): a row settled otherwise (reviewed by staff, failed, released, a money hold) is never overwritten.
  */
-export async function recordCardPayment(client, owner, bookingId, intentId, amount, { description, actor, now = Date.now() }) {
+export async function recordCardPayment(client, owner, bookingId, intentId, amount, { description, actor, now = Date.now(), settling = ["pending", "processing"] }) {
   const b = (await client.query(LEDGER_LOCK, [owner, bookingId])).rows[0];
   if (!b) return false;
   const t = await client.query(
     `INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,currency,created_at) VALUES($1,$2,'stripe',$3,'payment','succeeded',$4,'EUR',$5)
-     ON CONFLICT(provider,provider_reference) DO UPDATE SET status='succeeded',amount_cents=EXCLUDED.amount_cents WHERE payment_transactions.status<>'succeeded' RETURNING id`,
-    [owner, bookingId, intentId, amount, now],
+     ON CONFLICT(provider,provider_reference) DO UPDATE SET status='succeeded',amount_cents=EXCLUDED.amount_cents WHERE payment_transactions.status=ANY($6::text[]) RETURNING id`,
+    [owner, bookingId, intentId, amount, now, settling],
   );
   if (!t.rowCount) return false;
   await postLedgerPayment(client, owner, b, intentId, amount, { description, actor, now });
@@ -168,8 +178,8 @@ export async function recordCardPayment(client, owner, bookingId, intentId, amou
 }
 
 /** Automatic balance charge succeeded. */
-export async function recordAutoCharge(client, owner, booking, intentId, amount, now = Date.now()) {
-  if (!(await recordCardPayment(client, owner, booking.id, intentId, amount, { description: "Αυτόματη χρέωση υπολοίπου / Automatic balance charge", actor: "auto-balance", now }))) return false;
+export async function recordAutoCharge(client, owner, booking, intentId, amount, now = Date.now(), settling = undefined) {
+  if (!(await recordCardPayment(client, owner, booking.id, intentId, amount, { description: "Αυτόματη χρέωση υπολοίπου / Automatic balance charge", actor: "auto-balance", now, settling }))) return false;
   await client.query(`UPDATE balance_collection_attempts SET status='succeeded' WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='processing'`, [owner, booking.id, intentId]);
   const done = await client.query(`SELECT 1 FROM balance_collection_attempts WHERE owner_id=$1 AND booking_id=$2 AND provider_reference=$3 AND status='succeeded' LIMIT 1`, [owner, booking.id, intentId]);
   if (!done.rowCount) await client.query(`INSERT INTO balance_collection_attempts(owner_id,booking_id,amount_cents,status,provider_reference,created_at) VALUES($1,$2,$3,'succeeded',$4,$5)`, [owner, booking.id, amount, intentId, now]);
@@ -212,6 +222,8 @@ export async function settleProcessingIntent(tx, owner, row, intent, now = Date.
   if (!intent || intent.status === "processing") return { kind: "processing" };
   const auto = intent.metadata?.kind === "balance_auto", amount = Number(intent.amount_received ?? row.amount_cents);
   if (intent.status === "succeeded") {
+    // never recorded unchecked: a succeeded answer without its charge object stays processing (asked again next run)
+    if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return { kind: "processing" };
     if (intentMoneyProblem(intent)) return tx((client) => holdProblemOperation(client, owner, row, intent, now));
     await tx(async (client) => {
       if (auto) return recordAutoCharge(client, owner, { id: row.booking_id, reference: row.reference }, intent.id, amount, now);
@@ -344,7 +356,8 @@ export async function settleAutoOperation(client, owner, bookingId, opId, intent
     if (taken.rowCount) await client.query(`UPDATE payment_transactions SET status='replaced' WHERE id=$1`, [opId]);
     else await client.query(`UPDATE payment_transactions SET provider_reference=$1 WHERE id=$2`, [intent.id, opId]);
     if (intent.status === "succeeded") {
-      await recordAutoCharge(client, owner, b, intent.id, Number(intent.amount_received ?? intent.amount ?? op.amount_cents), now);
+      // (the operation row, locked above and just renamed to the PaymentIntent: pending, or an `unknown` one found now)
+      await recordAutoCharge(client, owner, b, intent.id, Number(intent.amount_received ?? intent.amount ?? op.amount_cents), now, taken.rowCount ? undefined : ["pending", "processing", String(op.status)]);
       return { kind: "succeeded", booking: b };
     }
     await client.query(`UPDATE payment_transactions SET status='processing' WHERE provider='stripe' AND provider_reference=$1 AND status IN ('pending','unknown')`, [intent.id]);
@@ -439,10 +452,25 @@ export async function collectBooking(tx, stripe, owner, bookingId, { hasKey = tr
   if (step.kind !== "charge") return step;
   const form = balanceChargeForm(step.booking, step.op.amount);
   form.set("metadata[pms_operation]", step.op.reference);
+  // the charge comes back with the answer (refunds, dispute): a succeeded answer is never recorded without it
+  form.append("expand[]", "latest_charge");
   const answer = classifyCreate(await stripe.createIntent(form, `corali-${step.op.reference}`).catch(() => null));
   if (answer.kind === "unknown") return { kind: "pending", booking: step.booking, amount: step.op.amount };
   if (answer.kind === "failed") return tx((client) => failAutoOperation(client, owner, step.booking, step.op.id, step.op.amount, answer.reason, answer.reference, now));
-  return tx((client) => settleAutoOperation(client, owner, bookingId, step.op.id, answer.intent, now));
+  let intent = answer.intent;
+  // a succeeded answer is recorded only with its charge (refunds, dispute): re-read with it when Stripe's answer lacks it;
+  // not readable now → the operation stays pending (the next run finds it by list, charge expanded)
+  if (intent.status === "succeeded" && !(intent.latest_charge && typeof intent.latest_charge === "object")) {
+    const again = stripe.retrieveIntent ? await stripe.retrieveIntent(String(intent.id)).catch(() => null) : null;
+    if (!again || again.id !== intent.id || !(again.latest_charge && typeof again.latest_charge === "object")) return { kind: "pending", booking: step.booking, amount: step.op.amount };
+    intent = again;
+  }
+  if (intent.status === "succeeded" && intentMoneyProblem(intent)) {
+    const row = { id: step.op.id, booking_id: bookingId, amount_cents: step.op.amount, provider_reference: step.op.reference, reference: step.booking.reference };
+    await tx((client) => holdProblemOperation(client, owner, row, intent, now));
+    return { kind: "skip", reason: "unknown" };
+  }
+  return tx((client) => settleAutoOperation(client, owner, bookingId, step.op.id, intent, now));
 }
 
 /**
@@ -502,6 +530,15 @@ export async function resolveCardOperation(tx, stripe, owner, row, now = Date.no
   return { kind: "pending" };
 }
 
+/** A clean multi-room deposit hold the run does not record itself (resolveHeldIntent): staff told once. */
+async function sessionDepositNotice(client, owner, row, now) {
+  const link = `/pms/reservations/${row.booking_id}#session-deposit-${row.id}`;
+  if ((await client.query(`SELECT 1 FROM pms_notifications WHERE owner_id=$1 AND link=$2 LIMIT 1`, [owner, link])).rowCount) return;
+  await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner,
+    `Η προκαταβολή ${euro(row.amount_cents)} · ${row.reference} (${row.provider_reference}) εμφανίζεται πλέον ολοκληρωμένη στο Stripe — πατήστε «Η χρέωση έγινε» για καταχώρηση ανά δωμάτιο`.slice(0, 300),
+    `The deposit ${euro(row.amount_cents)} · ${row.reference} (${row.provider_reference}) now shows completed at Stripe — press «Charge made» to record it per room`.slice(0, 300), link, now]);
+}
+
 /**
  * The hourly re-lookup of a money hold whose row is a PaymentIntent (resolveCardOperation), retrieved with its charge:
  * succeeded and clean (no refund, no dispute) → recorded as the run records a charge it finds (ledger payment, attempt
@@ -516,6 +553,12 @@ async function resolveHeldIntent(tx, stripe, owner, row, now) {
   if (intent.status === "succeeded") {
     if (!(intent.latest_charge && typeof intent.latest_charge === "object")) return { kind: "unknown" };
     if (intentMoneyProblem(intent)) return tx((client) => holdProblemOperation(client, owner, row, intent, now));
+    // a multi-room deposit is recorded split per room as at booking (lib/booking-fulfillment, «Η χρέωση έγινε»): left to
+    // staff, told once
+    if (intent.metadata?.booking_session_id && (await tx((c) => sameStayBookings(c, owner, Number(row.booking_id)))).length > 1) {
+      await tx((client) => sessionDepositNotice(client, owner, row, now));
+      return { kind: "unknown" };
+    }
     return tx(async (client) => {
       const b = (await client.query(LEDGER_LOCK, [owner, row.booking_id])).rows[0];
       if (!b) return { kind: "settled" };

@@ -230,3 +230,26 @@ test("R11 LOW-3 (F): a money hold (unknown row) is «Σε έλεγχο» — nei
     assert.equal(f.totals.providerCents, 10000);
   } finally { await db.close(); }
 });
+
+test("R12 LOW-2 / MED-1: Stripe reconciliation — `reviewed` is resolved, amounts compared net of refunds, an `authorized` row of a succeeded PaymentIntent is a capture never recorded", async () => {
+  const { db, pool } = await fresh();
+  try {
+    const t = Date.parse("2026-07-15T10:00:00Z"), sec = Math.floor(t / 1000);
+    await db.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES(1,$1,'CR-1','Anna','2026-08-01','2026-08-03','confirmed',30000,20000,1)`, [o]);
+    await db.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES
+      ($1,1,'stripe','pi_rev','payment','reviewed',20000,$2),($1,1,'stripe','pi_rev_kept','payment','reviewed',20000,$2),
+      ($1,1,'stripe','pi_part','payment','succeeded',15000,$2),($1,1,'stripe','pi_part_bad','payment','succeeded',20000,$2),($1,1,'stripe','pi_auth','payment','authorized',20000,$2)`, [o, t - 3_600_000]);
+    const pi = (id: string, refunded: number) => ({ id, status: "succeeded", amount_received: 20000, created: sec - 3600, latest_charge: { amount_refunded: refunded, refunded: refunded >= 20000 } });
+    const page = { data: [pi("pi_rev", 20000), pi("pi_rev_kept", 0), pi("pi_part", 5000), pi("pi_part_bad", 5000), pi("pi_auth", 0)], has_more: false };
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => { urls.push(url); return new Response(JSON.stringify(page), { status: 200 }); }) as unknown as typeof fetch;
+    const r = await stripeReconcile({ pool, owner: o, secretKey: "sk_test_x", fromMs: t - 86_400_000, toMs: t + 60_000, fetchImpl });
+    assert.match(decodeURIComponent(urls[0]), /expand\[\]=data\.latest_charge/);
+    assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.providerRef}:${i.level}`), ["amount_differs:pi_rev_kept:warn", "amount_differs:pi_part_bad:fail", "stripe_not_recorded:pi_auth:fail"]);
+    assert.ok(!r.issues.some((i) => i.providerRef === "pi_rev"), "reviewed + fully refunded: resolved, not «not recorded»");
+    assert.ok(!r.issues.some((i) => i.providerRef === "pi_part"), "recorded at the amount kept: matches");
+    assert.match(r.issues.find((i) => i.providerRef === "pi_auth")!.detail, /δεσμευμένη/);
+    assert.equal(r.issues.find((i) => i.providerRef === "pi_part_bad")!.amountCents, -5000);
+    assert.equal(r.totals.recorded, 4);
+  } finally { await db.close(); }
+});
