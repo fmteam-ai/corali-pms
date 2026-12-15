@@ -245,7 +245,7 @@ export function TvManager({ lang, initialSettings, initialScreens, initialPower,
           <label>{t("tv.checkIn")}<input type="time" value={settings.checkInTime} disabled={!canEdit} onChange={(e) => set({ checkInTime: e.target.value })} /></label>
           <label>{t("tv.checkOut")}<input type="time" value={settings.checkOutTime} disabled={!canEdit} onChange={(e) => set({ checkOutTime: e.target.value })} /></label>
           <label>{t("tv.phone")}<input type="tel" inputMode="tel" value={settings.receptionPhone} maxLength={40} disabled={!canEdit} onChange={(e) => set({ receptionPhone: e.target.value })} /></label>
-          <label>{t("tv.whatsapp")}<input value={settings.whatsappNumber} maxLength={20} inputMode="tel" placeholder="+30 69…" disabled={!canEdit} onChange={(e) => set({ whatsappNumber: e.target.value })} /></label>
+          <label>{t("tv.whatsapp")}<input type="tel" value={settings.whatsappNumber} maxLength={20} inputMode="tel" placeholder="+30 69…" disabled={!canEdit} onChange={(e) => set({ whatsappNumber: e.target.value })} /></label>
           <label className="tvWide">{t("tv.guideUrl")}<input type="url" value={settings.travelGuideUrl} maxLength={500} placeholder="https://…" disabled={!canEdit} onChange={(e) => set({ travelGuideUrl: e.target.value })} /></label>
         </div>
         <small>{t("tv.qrHelp")}</small>

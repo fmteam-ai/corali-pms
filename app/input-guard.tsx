@@ -1,71 +1,111 @@
 "use client";
 
-// Owner 12/12/2026 + 15/12/2026: in every form, phone fields (type="tel") and number fields (amounts, nights, …)
-// accept numbers only. One listener for the whole app, so a new form is covered without extra code.
-// Rules: lib/input-guard.ts.
+// Owner 12/12/2026 + 15/12/2026: in every form, phone fields and amount fields accept numbers only. One listener for
+// the whole app, so a new form is covered without extra code. Covered fields and rules: lib/input-guard.ts.
 import { useEffect } from "react";
 import { cleanNumberText, cleanPhoneText, numberCharAllowed, phoneCharAllowed, type NumberField, type PhoneField } from "../lib/input-guard";
 
-function fieldOf(t: EventTarget | null): { el: HTMLInputElement; number?: NumberField; phone?: PhoneField } | null {
+type Guarded = { el: HTMLInputElement; number?: NumberField; textAmount?: boolean; phone?: PhoneField };
+
+function fieldOf(t: EventTarget | null): Guarded | null {
   if (!(t instanceof HTMLInputElement) || t.readOnly || t.disabled) return null;
   if (t.type === "number") return { el: t, number: { min: t.getAttribute("min"), step: t.getAttribute("step") } };
   if (t.type === "tel") {
     const kind = t.dataset.phone === "local" || t.name === "phoneLocal" ? "local" : "full";
-    return { el: t, phone: { kind, value: t.value, selectionStart: t.selectionStart ?? t.value.length } };
+    const len = t.value.length;
+    return { el: t, phone: { kind, value: t.value, selectionStart: t.selectionStart ?? len, selectionEnd: t.selectionEnd ?? len } };
+  }
+  if (t.type === "text" || t.type === "") {
+    const mode = t.dataset.numeric ?? (t.inputMode === "decimal" ? "decimal" : "");
+    if (mode === "decimal" || mode === "integer") {
+      return { el: t, textAmount: true, number: { min: t.getAttribute("min"), step: mode === "decimal" ? "any" : null } };
+    }
   }
   return null;
 }
 
-function charAllowed(ch: string, f: NonNullable<ReturnType<typeof fieldOf>>): boolean {
-  return f.number ? numberCharAllowed(ch, f.number) : phoneCharAllowed(ch, f.phone!);
+/** The field's text outside the current selection (what stays when the typed/pasted text replaces the selection). */
+function kept(el: HTMLInputElement): string {
+  const s = el.selectionStart ?? el.value.length;
+  const e = el.selectionEnd ?? el.value.length;
+  return el.value.slice(0, s) + el.value.slice(e);
 }
 
-/** Insert text the way typing does, so React sees the change (controlled inputs keep their state). */
+function charAllowed(ch: string, f: Guarded): boolean {
+  if (f.phone) return phoneCharAllowed(ch, f.phone);
+  if (!numberCharAllowed(ch, f.number!)) return false;
+  if (f.textAmount) {
+    // a text amount has no browser validation: one decimal point, a minus only first
+    const rest = kept(f.el);
+    if ((ch === "." || ch === ",") && /[.,]/.test(rest)) return false;
+    if (ch === "-" && ((f.el.selectionStart ?? 0) !== 0 || rest.includes("-"))) return false;
+  }
+  return true;
+}
+
+/** The text a paste/drop may insert, or null to refuse it. */
+function cleaned(text: string, f: Guarded): string | null {
+  if (f.phone) return cleanPhoneText(text, f.phone) || null;
+  const n = cleanNumberText(text, f.number!);
+  if (n === null) return null;
+  if (f.textAmount) {
+    const rest = kept(f.el);
+    if (n.includes(".") && /[.,]/.test(rest)) return null;
+    if (n.startsWith("-") && ((f.el.selectionStart ?? 0) !== 0 || rest.includes("-"))) return null;
+  }
+  return n;
+}
+
+/** Insert text the way typing does, at the caret / over the selection, so React sees the change. */
 function insert(el: HTMLInputElement, text: string) {
   el.focus();
-  if (!text) return;
-  if (!document.execCommand("insertText", false, text)) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    setter?.call(el, el.value + text);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+  if (document.execCommand("insertText", false, text)) return;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  let next = text;
+  if (el.type !== "number") {
+    const s = el.selectionStart ?? el.value.length;
+    const e = el.selectionEnd ?? el.value.length;
+    next = el.value.slice(0, s) + text + el.value.slice(e);
   }
+  setter?.call(el, next);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 export function InputGuard() {
   useEffect(() => {
     // desktop keyboards: block the key before anything is inserted (number fields do not fire a useful beforeinput)
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.length !== 1) return;
       const f = fieldOf(e.target);
       if (f && !charAllowed(e.key, f)) e.preventDefault();
     };
     // phone/tablet keyboards (key is often "Unidentified"): check the text about to be inserted
     const onBeforeInput = (e: InputEvent) => {
-      if (e.inputType !== "insertText" || !e.data) return;
+      if (e.inputType !== "insertText" || !e.data || e.isComposing) return;
       const f = fieldOf(e.target);
       if (!f) return;
       for (const ch of e.data) if (!charAllowed(ch, f)) { e.preventDefault(); return; }
     };
-    // paste and drop: keep only the allowed characters
-    const onPaste = (e: ClipboardEvent) => {
+    // paste and drop: insert only an allowed number; refuse what cannot be cleaned without changing its meaning
+    const onTransfer = (e: ClipboardEvent | DragEvent) => {
       const f = fieldOf(e.target);
       if (!f) return;
-      const text = e.clipboardData?.getData("text") ?? "";
-      const clean = f.number ? cleanNumberText(text, f.number) : cleanPhoneText(text, f.phone!);
+      const data = "clipboardData" in e ? e.clipboardData : (e as DragEvent).dataTransfer;
+      const text = data?.getData("text") ?? "";
+      const clean = cleaned(text, f);
       if (clean === text) return;
       e.preventDefault();
-      insert(f.el, clean);
+      if (clean) insert(f.el, clean);
     };
-    const onDrop = (e: DragEvent) => { if (fieldOf(e.target)) e.preventDefault(); };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("beforeinput", onBeforeInput as EventListener, true);
-    document.addEventListener("paste", onPaste, true);
-    document.addEventListener("drop", onDrop, true);
+    document.addEventListener("paste", onTransfer as EventListener, true);
+    document.addEventListener("drop", onTransfer as EventListener, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("beforeinput", onBeforeInput as EventListener, true);
-      document.removeEventListener("paste", onPaste, true);
-      document.removeEventListener("drop", onDrop, true);
+      document.removeEventListener("paste", onTransfer as EventListener, true);
+      document.removeEventListener("drop", onTransfer as EventListener, true);
     };
   }, []);
   return null;

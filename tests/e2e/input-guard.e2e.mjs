@@ -33,6 +33,9 @@ function Form() {
     <input id="amount" name="total" type="number" min="0" step="0.01" />
     <input id="nights" type="number" min={1} max={30} />
     <input id="percent" type="number" min={-50} max={100} />
+    <input id="cost" inputMode="decimal" />
+    <input id="euros" type="number" min="0" />
+    <input id="code" inputMode="numeric" maxLength={20} />
     <input id="text" name="note" />
   </form>);
 }
@@ -66,12 +69,15 @@ try {
   };
 
   // 1. local phone: letters, +, spaces, dashes are refused while typing; paste keeps only the digits
-  await page.locator("#local").pressSequentially("+30 69a4-1b2(3)");
-  assert.equal(await val("#local"), "30694123", "local phone typed");
+  await page.locator("#local").pressSequentially("69a4 1-b2(3)+");
+  assert.equal(await val("#local"), "694123", "local phone typed");
+  await page.locator("#local").fill("");
+  await paste("#local", "+1 555 123 4567");
+  assert.equal(await val("#local"), "+15551234567", "a foreign number keeps its +");
   await page.locator("#local").fill("");
   await paste("#local", "694 123-4567 κιν.");
   assert.equal(await val("#local"), "6941234567", "local phone pasted");
-  console.log("ok 1 - local phone: digits only (typed and pasted)");
+  console.log("ok 1 - local phone: digits only, a leading + for a foreign number (typed and pasted)");
 
   // 2. full phone: one leading +, digits, spaces; React state follows the cleaned paste
   await page.locator("#full").pressSequentially("+30 22840x 1+234");
@@ -97,16 +103,45 @@ try {
   assert.equal(await val("#percent"), "-15", "negative percent typed");
   console.log("ok 4 - whole numbers have no decimals; a negative minimum keeps the minus");
 
-  // 5. ordinary text fields are untouched; editing keys still work
+  // 5. paste that would change the amount is refused (whole-euro field), not turned into another number
+  await paste("#euros", "99.90");
+  assert.equal(await val("#euros"), "", "99.90 refused in a whole-euro field (not 9990)");
+  await paste("#amount", "-30");
+  assert.equal(await val("#amount"), "1234.50", "a negative paste is refused; the amount stays");
+  console.log("ok 5 - a paste that would change the amount is refused");
+
+  // 6. text amount fields (inputMode=decimal, e.g. maintenance cost, prices): digits and ONE decimal point
+  await page.locator("#cost").pressSequentially("1a2,5.0€e");
+  assert.equal(await val("#cost"), "12,50", "text amount typed");
+  await page.locator("#cost").fill("");
+  await paste("#cost", "€ 1.234,50");
+  assert.equal(await val("#cost"), "1234.50", "text amount pasted");
+  console.log("ok 6 - text amounts: digits and one decimal point");
+
+  // 7. phone/tablet keyboards send no usable key: the beforeinput path refuses letters there too
+  for (const [sel, ch, refused] of [["#local", "a", true], ["#local", "5", false], ["#cost", "x", true], ["#full", " ", false], ["#amount", "e", true]]) {
+    const prevented = await page.locator(sel).evaluate((el, c) => {
+      el.focus();
+      const ev = new InputEvent("beforeinput", { data: c, inputType: "insertText", bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }, ch);
+    assert.equal(prevented, refused, `beforeinput ${sel} «${ch}»`);
+  }
+  console.log("ok 7 - mobile keyboards (beforeinput) are checked too");
+
+  // 8. ordinary text fields and code fields (2FA / recovery codes) are untouched; editing keys still work
   await page.locator("#text").pressSequentially("Room 112 +e-");
   assert.equal(await val("#text"), "Room 112 +e-", "text untouched");
+  await page.locator("#code").pressSequentially("AB12-CD34");
+  assert.equal(await val("#code"), "AB12-CD34", "a recovery code field is untouched");
   await page.locator("#local").press("End");
   await page.locator("#local").press("Backspace");
   assert.equal(await val("#local"), "694123456", "Backspace works");
-  console.log("ok 5 - text fields untouched; Backspace still works");
+  console.log("ok 8 - text and code fields untouched; Backspace still works");
 
   assert.deepEqual(errors, []);
-  console.log("# e2e input-guard: 5 passed");
+  console.log("# e2e input-guard: 8 passed");
 } finally {
   await browser.close();
 }

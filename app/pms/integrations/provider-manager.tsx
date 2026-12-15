@@ -60,6 +60,6 @@ function StripeField({name,value}:{name:string;value:string}){
     {ui.choices?<select name={name} defaultValue={value||ui.choices[0][0]}>{ui.choices.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
     :ui.kind==="textarea"?<textarea name={name} rows={3} defaultValue={value} placeholder="source=website"/>
     :ui.kind==="note"?<div className="stripeNotes">{noteLangs.map(l=><label key={l}><span>{l.toUpperCase()}</span><textarea name={`checkoutNote_${l}`} rows={2} maxLength={600} defaultValue={note[l]??""}/></label>)}</div>
-    :<input name={name} defaultValue={value} autoComplete="off" placeholder={name==="imageUrl"?"https://":name==="feeValue"?"2.48":"HOTEL CORALI"}/>}
+    :<input name={name} defaultValue={value} autoComplete="off" inputMode={name==="feeValue"?"decimal":undefined} placeholder={name==="imageUrl"?"https://":name==="feeValue"?"2.48":"HOTEL CORALI"}/>}
     <small>{ui.help}</small></div>;
 }

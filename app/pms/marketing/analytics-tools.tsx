@@ -102,7 +102,7 @@ export function AnalyticsTools({ el, settings, tests, mayDraft, mayApprove, toda
               <label style={field}>{el ? "Όνομα" : "Name"}<input value={ab.name} onChange={set("name")} maxLength={120} /></label>
               <label style={field}>KPI<select value={ab.kpi} onChange={set("kpi")}>{Object.keys(KPI).map((k) => <option key={k} value={k}>{t(KPI, k)}</option>)}</select></label>
               <label style={field}>{el ? "Baseline (τρέχουσα τιμή KPI)" : "Baseline (current KPI value)"}<input inputMode="decimal" value={ab.baselineValue} onChange={set("baselineValue")} /></label>
-              <label style={field}>{el ? "Ελάχιστο δείγμα ανά παραλλαγή" : "Minimum sample per arm"}<input inputMode="numeric" value={ab.minSamplePerArm} onChange={set("minSamplePerArm")} /></label>
+              <label style={field}>{el ? "Ελάχιστο δείγμα ανά παραλλαγή" : "Minimum sample per arm"}<input inputMode="numeric" data-numeric="integer" value={ab.minSamplePerArm} onChange={set("minSamplePerArm")} /></label>
               <label style={field}>{el ? "Έναρξη" : "Start"}<input type="date" value={ab.startDate} onChange={set("startDate")} /></label>
               <label style={field}>{el ? "Λήξη" : "End"}<input type="date" value={ab.endDate} onChange={set("endDate")} /></label>
               <label style={field}>{el ? "Κοινό" : "Audience"}<input value={ab.audience} onChange={set("audience")} maxLength={300} /></label>
@@ -122,10 +122,10 @@ export function AnalyticsTools({ el, settings, tests, mayDraft, mayApprove, toda
         <h3 style={{ marginTop: 0 }}>{el ? "Ρυθμίσεις μέτρησης" : "Measurement settings"}</h3>
         <p><small>{el ? "Ο ΦΠΑ % χρειάζεται για έσοδα χωρίς ΦΠΑ, ROAS και καθαρή συνεισφορά — χωρίς αυτόν εμφανίζονται ως ΑΓΝΩΣΤΑ (το ορίζει ο λογιστής σας)." : "VAT % is needed for revenue ex VAT, ROAS and net contribution — without it they show as UNKNOWN (your accountant decides it)."}</small></p>
         <div style={grid}>
-          <label style={field}>{el ? "Παράθυρο απόδοσης (ημέρες)" : "Attribution window (days)"}<input inputMode="numeric" disabled={!mayApprove} value={st.attributionWindowDays} onChange={(e) => setSt({ ...st, attributionWindowDays: e.target.value })} /></label>
+          <label style={field}>{el ? "Παράθυρο απόδοσης (ημέρες)" : "Attribution window (days)"}<input inputMode="numeric" data-numeric="integer" disabled={!mayApprove} value={st.attributionWindowDays} onChange={(e) => setSt({ ...st, attributionWindowDays: e.target.value })} /></label>
           <label style={field}>{el ? "ΦΠΑ διαμονής %" : "Accommodation VAT %"}<input inputMode="decimal" disabled={!mayApprove} value={st.vatPercent} placeholder={el ? "δεν έχει οριστεί" : "not set"} onChange={(e) => setSt({ ...st, vatPercent: e.target.value })} /></label>
           <label style={field}>{el ? "OTA αναφοράς" : "Reference OTA"}<input disabled={!mayApprove} value={st.referenceOta} onChange={(e) => setSt({ ...st, referenceOta: e.target.value })} /></label>
-          <label style={field}>{el ? "Ελάχιστο δείγμα κρατήσεων" : "Minimum booking sample"}<input inputMode="numeric" disabled={!mayApprove} value={st.minSampleBookings} onChange={(e) => setSt({ ...st, minSampleBookings: e.target.value })} /></label>
+          <label style={field}>{el ? "Ελάχιστο δείγμα κρατήσεων" : "Minimum booking sample"}<input inputMode="numeric" data-numeric="integer" disabled={!mayApprove} value={st.minSampleBookings} onChange={(e) => setSt({ ...st, minSampleBookings: e.target.value })} /></label>
         </div>
         {mayApprove && <button type="button" disabled={busy} style={{ marginTop: 8 }} onClick={() => run({
           action: "settings", attributionWindowDays: Number(st.attributionWindowDays), vatPercent: st.vatPercent.trim() === "" ? null : Number(st.vatPercent.replace(",", ".")), referenceOta: st.referenceOta.trim().toLowerCase(), minSampleBookings: Number(st.minSampleBookings),
