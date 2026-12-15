@@ -331,7 +331,15 @@ final class PrivacyAgent {
             if (SelfAdbProbe.protectedPackage(p)) protectedGuest++; else guest.add(p);
         }
         JSONArray guestApps = new JSONArray();
-        for (String p : guest) guestApps.put(new JSONObject().put("package", p).put("status", PrivacyParse.success(run(dir, "shell:pm clear " + p)) ? "CLEARED_LOCAL" : "FAILED"));
+        // 1.32 (owner 15/12/2026): the app itself is removed too (removeGuestApps from the PMS) — only apps NOT in the
+        // baseline and never a protected-prefix one (counted above for staff); data first, so a failed removal still
+        // leaves no guest data behind
+        boolean removeGuestApps = task.optBoolean("removeGuestApps", false);
+        for (String p : guest) {
+            boolean cleared = PrivacyParse.success(run(dir, "shell:pm clear " + p));
+            boolean removed = removeGuestApps && PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p));
+            guestApps.put(new JSONObject().put("package", p).put("status", removed ? "REMOVED" : cleared ? "CLEARED_LOCAL" : "FAILED"));
+        }
         report.put("guestApps", guestApps);
         JSONArray un = new JSONArray(), todo = task.optJSONArray("uninstall");
         for (int i = 0; todo != null && i < todo.length(); i++) {

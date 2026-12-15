@@ -49,7 +49,7 @@ const EL: Record<string, string> = {
   e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο ιδιοκτήτης (κεντρικός διαχειριστής) μπορεί να το αλλάξει.", e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης και τον κωδικό 2FA.", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
-  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", settledTitle: "✓ Ολοκληρώθηκε — ελέγχθηκε από το προσωπικό", settledDetails: "Λεπτομέρειες του καθαρισμού", moreHistory: "Όλο το ιστορικό ({n})", lessHistory: "Μόνο τα 5 πιο πρόσφατα", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
+  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", settledTitle: "✓ Ολοκληρώθηκε — ελέγχθηκε από το προσωπικό", autoRemoved: "αφαιρέθηκε αυτόματα", settledDetails: "Λεπτομέρειες του καθαρισμού", moreHistory: "Όλο το ιστορικό ({n})", lessHistory: "Μόνο τα 5 πιο πρόσφατα", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",
   a_RUNNING: "εκτελείται τώρα στην τηλεόραση", a_RETRY_PENDING: "νέα προσπάθεια αυτόματα", a_NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού",
   s_READY: "✓ έτοιμη για τον επόμενο επισκέπτη", s_RETRY_PENDING: "⏳ εκκρεμεί — νέα προσπάθεια", s_NEEDS_STAFF: "⚠ εκκρεμεί — ενέργεια προσωπικού",
@@ -261,6 +261,9 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
               <td>{j.package_results.length ? <small>{j.package_results.map((r) => `${APP[r.package] ?? r.package}: ${tx(`a_${r.status}`)}`).join(" · ")}</small> : T.none}</td>
               <td>{!j.added_packages.length && !j.uninstalls.length ? T.none : <ul className="plainList">{j.added_packages.map((p) => {
                 const u = j.uninstalls.find((x) => x.package === p);
+                // Corali TV 1.32: removed by the TV itself at check-out — nothing left for staff
+                const auto = ((j.checks as { guestApps?: { package: string; status: string }[] }).guestApps ?? []).find((g) => g.package === p);
+                if (!u && auto?.status === "REMOVED") return <li key={p}><code>{p}</code> <small className="credit">{T.autoRemoved}</small></li>;
                 return <li key={p}><code>{p}</code> {u ? <small className={u.status === "REMOVED" ? "credit" : u.status.startsWith("BLOCKED") || u.status === "FAILED" ? "debit" : ""}>{tx(`u_${u.status}`)}{u.error_code ? ` · ${u.error_code}` : ""}</small> : canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.removeConfirm.replace("{p}", p).replace("{r}", j.room_code))) void post({ action: "approve_uninstall", jobId: j.id, package: p }); }}>{T.remove}</button>}</li>;
               })}</ul>}</td>
               <td>{j.staff_checked_at_ms ? <small className="credit">✓ {at(j.staff_checked_at_ms)}{j.staff_checked_by ? ` · ${j.staff_checked_by}` : ""}</small>

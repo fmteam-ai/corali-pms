@@ -186,7 +186,7 @@ test("S10. app: allow-listed hotel servers only; the setup screen behind the gat
   const wake = src("android-tv/src/gr/hotelcorali/tv/WakeService.java");
   assert.match(wake, /"SETUP_WINDOW"\.equals\(type\)/);
   assert.match(wake, /prefs\.screenOrigin\(\)/, "commands only from an allowed origin");
-  assert.match(src("android-tv/AndroidManifest.xml"), /android:versionCode="32"[\s\S]*android:versionName="1\.31"/, "1.31 keeps the set-up window of 1.30");
+  assert.match(src("android-tv/AndroidManifest.xml"), /android:versionCode="33"[\s\S]*android:versionName="1\.32"/, "1.32 keeps the set-up window of 1.30");
 });
 
 test("S11. bridges: no global JS interface (iframes can't reach them); the page takes the port only from the app (source null)", () => {

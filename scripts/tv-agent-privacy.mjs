@@ -136,7 +136,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.
     // 1.28: the room's «remove guest profiles» switch (off by default) — older apps ignore it
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1, ...ids };
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, removeGuestApps: true, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1, ...ids };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

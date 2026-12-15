@@ -148,7 +148,9 @@ export function agentOutcome(report, options = {}) {
   const found = new Map();
   for (const a of apps) if (a && APPROVED_PACKAGES.includes(a.package) && ['CLEARED_LOCAL', 'NOT_INSTALLED', 'FAILED'].includes(a.status)) found.set(a.package, a.status);
   const guestApps = (Array.isArray(r.guestApps) ? r.guestApps : []).filter((g) => g && isRemovableGuestPackage(g.package)).slice(0, 30)
-    .map((g) => ({ package: g.package, status: ['CLEARED_LOCAL', 'FAILED'].includes(g.status) ? g.status : 'FAILED' }));
+    // owner 15/12/2026 (Corali TV 1.32): an app the guest installed is removed at check-out (REMOVED); its data cleared
+    // when the removal itself failed (CLEARED_LOCAL) — the guest's data is gone either way
+    .map((g) => ({ package: g.package, status: ['CLEARED_LOCAL', 'REMOVED', 'FAILED'].includes(g.status) ? g.status : 'FAILED' }));
   const checks = {
     adb: r.adb === 'PASS' ? 'PASS' : String(r.adb ?? 'UNKNOWN').replace(/[^A-Z_]/g, '').slice(0, 24) || 'UNKNOWN',
     baseline: r.baseline === true,
