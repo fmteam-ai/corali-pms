@@ -56,7 +56,7 @@ test("H1: a move-out clearing job is runnable (stillRegistered) — and blocked 
   await db.close();
 });
 
-test("M1: a re-queued clearing takes the room's TV and executor now; with clearing switched off it is left as it was", async () => {
+test("M1: a re-queued clearing takes the room's TV and executor now; with clearing switched off nothing is queued", async () => {
   const { db, cl, q, room, bk, job } = await setup();
   const r112 = await room("112", "tv_agent");
   const a = await bk("A", "checked_in", r112);
@@ -64,11 +64,11 @@ test("M1: a re-queued clearing takes the room's TV and executor now; with cleari
   await requeueEarlierClearing(cl, o, a, r112, 7000, 7000);
   const j = await job(a, r112);
   assert.deepEqual([j.status, j.executor, Number(j.checkout_at_ms), j.staff_checked_at_ms], ["QUEUED", "tv_agent", 7000, null]);
-  // clearing switched off on the TV: nothing to run it → the job is not re-queued
+  // clearing switched off on the TV: nothing to run it → not re-queued, and (3rd review LOW-3) the old result is dropped
   await q(`UPDATE tv_privacy_jobs SET status='READY',created_at_ms=100 WHERE booking_id=$1`, [a]);
   await q(`UPDATE tv_screens SET privacy_clear=0 WHERE room_id=$1`, [r112]);
   await requeueEarlierClearing(cl, o, a, r112, 8000, 8000);
-  assert.equal((await job(a, r112)).status, "READY");
+  assert.equal(await job(a, r112), undefined);
   await db.close();
 });
 
@@ -87,7 +87,7 @@ test("L1: leaving again while the earlier clearing still runs restarts it (lease
   await db.close();
 });
 
-test("M2: the TV plug stays on while its TV has a guest's data to clear; a fridge plug and an old/settled job do not", async () => {
+test("M2: the TV plug stays on while its TV has a guest's data to clear; an old or settled job does not", async () => {
   const { db, cl, q, room, bk } = await setup();
   const r112 = await room("112");
   const a = await bk("A", "checked_out", r112);
@@ -122,4 +122,57 @@ test("M2 / M4 wiring: syncRoomPower keeps the plug on for pending clearing; an u
   assert.match(orders, /INSERT INTO reservation_audit\(owner_id,booking_id,actor_id,action,before_json,after_json,created_at\) VALUES\(\$1,\$2,\$3,'move',\$4,\$5,\$6\)/);
   assert.match(orders, /if \(!\(await otherGuestIn\(c, ownerId, oldRoom, Number\(b\.id\)\)\)\) \{\s*await vacateRoom\(c, ownerId, oldRoom, Number\(b\.id\), now\);\s*await enqueueMoveOutClearing\(c, ownerId, Number\(b\.id\), oldRoom, now\);/);
   assert.match(orders, /for \(const r of \[movedOutOf, movedInto\]\.filter\(\(x\) => x > 0\)\) \{\s*void syncRoomPower\(ownerId, r\)/);
+});
+
+test("MED-1 / LOW-5: the stay window of a clearing is the stay IN THAT ROOM (moved out: until the move; moved in: from the move)", async () => {
+  const { db, cl, q, room, bk, move, job } = await setup();
+  const { stayWindow } = await import("../scripts/tv-agent-privacy.mjs");
+  const r112 = await room("112"), r113 = await room("113");
+  const a = await bk("A", "checked_in", r113); // checked in at 1000 in 112, moved to 113 at 5000
+  await q(`UPDATE bookings SET room_assigned_at=5000 WHERE id=$1`, [a]);
+  await move(a, r112, r113, 5000);
+  await enqueueMoveOutClearing(cl, o, a, r112, 5000);
+  // before the fix: to = checked_out_at = 0 (still checked in) → no stay → nothing classified as the guest's
+  assert.deepEqual(await stayWindow(cl, o, await job(a, r112)), { from: 1000, to: 5000 });
+  // they check out of 113 at 9000: 113's window starts at the move, not at the check-in in 112
+  await q(`UPDATE bookings SET status='checked_out',checked_out_at=9000 WHERE id=$1`, [a]);
+  await q(`UPDATE tv_privacy_jobs SET checkout_at_ms=9000 WHERE booking_id=$1 AND room_id=$2`, [a, r113]); // (made by the check-out trigger)
+  assert.deepEqual(await stayWindow(cl, o, await job(a, r113)), { from: 5000, to: 9000 });
+  // and 112's window still ends at the move, not at the later check-out
+  assert.deepEqual(await stayWindow(cl, o, await job(a, r112)), { from: 1000, to: 5000 });
+  const src = readFileSync("scripts/tv-agent-privacy.mjs", "utf8");
+  assert.match(src, /const \{ from: ci, to: co \} = await stayWindow\(client, owner, j\);/);
+  assert.match(src, /const \{ from: stayFrom, to: stayTo \} = await stayWindow\(client, owner, j\);/);
+  await db.close();
+});
+
+test("LOW-3: with clearing switched off on the TV, an earlier result of the same guest/room is dropped (not shown as cleared)", async () => {
+  const { db, cl, q, room, bk, job } = await setup();
+  const r112 = await room("112");
+  const a = await bk("A", "checked_in", r112);
+  await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,staff_checked_at_ms) SELECT $1,$2,$3,id,100,100,'STAFF_CHECK','staff',150 FROM tv_screens WHERE room_id=$3`, [o, a, r112]);
+  await q(`UPDATE tv_screens SET privacy_clear=0 WHERE room_id=$1`, [r112]);
+  await requeueEarlierClearing(cl, o, a, r112, 7000, 7000);
+  assert.equal(await job(a, r112), undefined);
+  await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor) SELECT $1,$2,$3,id,100,100,'READY','tv_agent' FROM tv_screens WHERE room_id=$3`, [o, a, r112]);
+  await enqueueMoveOutClearing(cl, o, a, r112, 8000);
+  assert.equal(await job(a, r112), undefined);
+  await db.close();
+});
+
+test("LOW-4 / LOW-1 / LOW-2: a job back to staff with an automatic retry keeps the plug on; locks of an upgrade / a move to no room", async () => {
+  const { db, cl, q, room, bk } = await setup();
+  const r112 = await room("112");
+  const a = await bk("A", "checked_out", r112);
+  const now = 50_000_000;
+  await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,next_retry_ms) SELECT $1,$2,$3,id,$4,$4,'NEEDS_STAFF','tv_agent',$5 FROM tv_screens WHERE room_id=$3`, [o, a, r112, now - 1000, now + 60_000]);
+  assert.equal(await clearingPending(cl, o, r112, now), true);
+  await q(`UPDATE tv_privacy_jobs SET next_retry_ms=NULL WHERE booking_id=$1`, [a]);
+  assert.equal(await clearingPending(cl, o, r112, now), false);
+  const orders = readFileSync("lib/guest-orders.ts", "utf8");
+  assert.match(orders, /await lockRooms\(c, \[\.\.\.cands\.map\(\(x\) => Number\(x\.id\)\), \.\.\.leaving\]\);\s*for \(const cand of cands\) \{/);
+  assert.doesNotMatch(orders, /await lockRooms\(c, \[oldRoom\]\)/);
+  const route = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
+  assert.match(route, /const lockRooms=\[\.\.\.new Set\(\[Number\(next\.roomId\|\|0\),[^\n]*\n\s*for\(const r of lockRooms\) await client\.query\("SELECT pg_advisory_xact_lock\(\$1\)", \[r\]\);\n\s*if \(next\.roomId\) \{/);
+  await db.close();
 });

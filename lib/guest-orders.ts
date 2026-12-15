@@ -141,8 +141,11 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       let free: Record<string, unknown> | undefined;
       // Review 6 Dec 2026: each candidate is re-checked with the shared «room free» rule (roomBooked / roomHeld), which
       // also counts a confirmed late check-out on the arrival day. Locks are taken one by one in ascending id order.
-      for (const cand of (await c.query(`${freeSql} ORDER BY r.id`, args)).rows) {
-        await lockRooms(c, [Number(cand.id)]);
+      // 3rd review LOW-1: the candidates and (a checked-in guest) the room they leave are locked together, in id order
+      const cands = (await c.query(`${freeSql} ORDER BY r.id`, args)).rows;
+      const leaving = String(b.status) === "checked_in" && Number(b.room_id) > 0 ? [Number(b.room_id)] : [];
+      await lockRooms(c, [...cands.map((x) => Number(x.id)), ...leaving]);
+      for (const cand of cands) {
         if (await roomBooked(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Number(b.id))) continue;
         if (await roomHeld(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Date.now())) continue;
         free = cand;
@@ -158,8 +161,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
         // another guest is checked in there.
         const now = Date.now(), oldRoom = Number(b.room_id);
         if (oldRoom > 0) {
-          movedOutOf = oldRoom;
-          await lockRooms(c, [oldRoom]);
+          movedOutOf = oldRoom; // (locked above with the candidates)
           await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'move',$4,$5,$6)`,
             [ownerId, b.id, String(actor), JSON.stringify(b), JSON.stringify({ ...b, room_id: Number(free.id) }), now]);
           if (!(await otherGuestIn(c, ownerId, oldRoom, Number(b.id)))) {

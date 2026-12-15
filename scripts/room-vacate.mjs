@@ -45,6 +45,7 @@ export async function enqueueMoveOutClearing(client, ownerId, bookingId, roomId,
     [ownerId, bookingId, roomId, now],
   );
   await dropRuns(client, ownerId, r.rows);
+  if (!r.rows.length) await dropStale(client, ownerId, bookingId, roomId, now + 1);
 }
 
 /**
@@ -63,6 +64,17 @@ export async function requeueEarlierClearing(client, ownerId, bookingId, roomId,
     [ownerId, bookingId, roomId, now, since],
   );
   await dropRuns(client, ownerId, r.rows);
+  const tv = await client.query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 AND privacy_clear=1 LIMIT 1`, [ownerId, roomId]);
+  if (!tv.rows.length) await dropStale(client, ownerId, bookingId, roomId, since);
+}
+
+/**
+ * 3rd review LOW-3: the room's TV is not protected (clearing off / no TV) — an earlier result of this (booking, room)
+ * would hide this later departure (shown as cleared / checked); it goes, so the departure is listed for staff again.
+ */
+async function dropStale(client, ownerId, bookingId, roomId, before) {
+  const r = await client.query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2 AND room_id=$3 AND created_at_ms<$4 AND status<>'RUNNING' RETURNING id`, [ownerId, bookingId, roomId, before]);
+  await dropRuns(client, ownerId, r.rows);
 }
 
 /** The account-removal runs of a job queued afresh go (the next claim starts from none, as when a job ends). */
@@ -73,11 +85,13 @@ async function dropRuns(client, ownerId, rows) {
 
 /**
  * 2nd review M2: a room whose TV still has a guest's data to clear (a clearing queued, running or waiting to retry,
- * created in the last 24 hours) keeps its TV plug on — the automatic «off after check-out / move-out» waits for it.
+ * or back to staff with an automatic retry, created in the last 24 hours) keeps its TV plug on — the automatic «off after check-out / move-out» waits for it.
  */
 export async function clearingPending(client, ownerId, roomId, now = Date.now()) {
   const r = await client.query(
-    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND status IN ('QUEUED','RUNNING','RETRY_PENDING') AND created_at_ms>$3 LIMIT 1`,
+    // (3rd review LOW-4: a job back to staff that the TV retries by itself counts too)
+    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND created_at_ms>$3
+        AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)) LIMIT 1`,
     [ownerId, roomId, now - 24 * 3600_000],
   );
   return r.rows.length > 0;

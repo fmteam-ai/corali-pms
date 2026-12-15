@@ -54,10 +54,11 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if (!validReservationTransition(String(before.status), input.action)) throw new Error("INVALID_TRANSITION");
       const next={roomId:input.roomId===undefined?before.room_id:input.roomId,checkIn:input.checkIn??before.check_in,checkOut:input.checkOut??before.check_out,status:before.status,checkedInAt:before.checked_in_at,checkedOutAt:before.checked_out_at};
       if(next.checkOut<=next.checkIn) throw new Error("INVALID_DATES");
+      // review 15/12/2026 (MED-3): a checked-in guest moved out also changes the room LEFT — both rooms locked, lower id
+      // first (3rd review LOW-2: also on a move to «no room», where only the room left is locked)
+      const lockRooms=[...new Set([Number(next.roomId||0),...(leavesRoom(input.action,before.status,before.room_id,next.roomId)?[Number(before.room_id)]:[])])].filter((r)=>r>0).sort((a,b)=>a-b);
+      for(const r of lockRooms) await client.query("SELECT pg_advisory_xact_lock($1)", [r]);
       if (next.roomId) {
-        // review 15/12/2026 (MED-3): a checked-in guest moved out also changes the room LEFT — both rooms locked, lower id first
-        const lockRooms=[...new Set([Number(next.roomId),...(leavesRoom(input.action,before.status,before.room_id,next.roomId)?[Number(before.room_id)]:[])])].filter((r)=>r>0).sort((a,b)=>a-b);
-        for(const r of lockRooms) await client.query("SELECT pg_advisory_xact_lock($1)", [r]);
         const room = await client.query("SELECT operational_status FROM rooms WHERE owner_id=$1 AND id=$2 AND active=1", [user.ownerId,next.roomId]);
         if (!room.rowCount) throw new Error("INVALID_ROOM");
         if (input.action==="move" && Number(next.roomId)!==Number(before.room_id) && room.rows[0].operational_status==="out_of_order") throw new Error("ROOM_OUT_OF_ORDER");

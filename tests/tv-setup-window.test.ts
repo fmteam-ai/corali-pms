@@ -651,3 +651,46 @@ test("5th review NIT 6: BAD_VALUE explains an old test build — no «παλιό
   assert.doesNotMatch(m![1], /1\.30/);
 });
 
+
+// ───────────── room move clearing, end to end (3rd review 15/12/2026 of the room-move clearing) ─────────────
+const protect = (db: DB, roomId: number) => db.query(`UPDATE tv_screens SET privacy_clear=1,privacy_executor='tv_agent' WHERE room_id=$1`, [roomId]);
+const leftRoom = async (db: DB, guest: number, roomId: number) => ({
+  status: String((await db.query(`SELECT operational_status FROM rooms WHERE id=$1`, [roomId])).rows[0].operational_status),
+  clean: (await db.query(`SELECT 1 FROM housekeeping_tasks WHERE room_id=$1 AND task_type='departure_clean' AND booking_id=$2`, [roomId, guest])).rows.length,
+  job: (await db.query(`SELECT status FROM tv_privacy_jobs WHERE booking_id=$1 AND room_id=$2`, [guest, roomId])).rows.map((x) => String(x.status)),
+  moves: (await db.query(`SELECT 1 FROM reservation_audit WHERE booking_id=$1 AND action='move' AND before_json::jsonb->>'room_id'=($2::bigint)::text`, [guest, roomId])).rows.length,
+});
+
+test("room move (route): a checked-in guest moved to another room — or to «no room» — leaves the old room dirty, cleaned and its TV cleared", async () => {
+  const db = await setup();
+  const { stillRegistered } = await import("../scripts/tv-agent-privacy.mjs");
+  const a = await appRoom(db, "610"), b = await appRoom(db, "611"), c = await appRoom(db, "612");
+  await protect(db, a.id); await protect(db, c.id);
+  const g1 = await stay(db, a.id);
+  const res = await patch(g1, { version: 1, action: "move", roomId: b.id });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(await leftRoom(db, g1, a.id), { status: "dirty", clean: 1, job: ["QUEUED"], moves: 1 });
+  // the job the TV of the old room gets is runnable (the route writes room_id as pg returns it: a string)
+  const j = (await db.query(`SELECT * FROM tv_privacy_jobs WHERE booking_id=$1 AND room_id=$2`, [g1, a.id])).rows[0];
+  assert.equal(await stillRegistered({ query: (s: string, p?: unknown[]) => db.query(s, p) } as never, j as never), true);
+  // moved to «no room» (3rd review LOW-2 / 2nd review M3)
+  const g2 = await stay(db, c.id);
+  const res2 = await patch(g2, { version: 1, action: "move", roomId: null });
+  assert.equal(res2.status, 200, JSON.stringify(res2.body));
+  assert.deepEqual(await leftRoom(db, g2, c.id), { status: "dirty", clean: 1, job: ["QUEUED"], moves: 1 });
+});
+
+test("room move (upgrade): confirming an upgrade of a checked-in guest records the move, leaves the old room dirty and clears its TV", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const a = await appRoom(db, "620");
+  const b = await room(db.query, "621");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  await protect(db, a.id);
+  const guest = await stay(db, a.id);
+  const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
+  await orders.confirmOrder(OWNER, order, 1);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id);
+  // before the fix: the old room stayed «clean», no clean, no clearing, no move record
+  assert.deepEqual(await leftRoom(db, guest, a.id), { status: "dirty", clean: 1, job: ["QUEUED"], moves: 1 });
+});

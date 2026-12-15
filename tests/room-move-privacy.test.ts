@@ -88,7 +88,7 @@ test("MED-3 / LOW-3: another guest checked in → the old room is not «left»; 
 
 test("route: both rooms locked (lower id first); old room vacated + its TV cleared only without another guest; old TV not switched off", () => {
   const src = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
-  assert.match(src, /const lockRooms=\[\.\.\.new Set\(\[Number\(next\.roomId\),\.\.\.\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)\?\[Number\(before\.room_id\)\]:\[\]\)\]\)\]\.filter\(\(r\)=>r>0\)\.sort\(\(a,b\)=>a-b\);/);
+  assert.match(src, /const lockRooms=\[\.\.\.new Set\(\[Number\(next\.roomId\|\|0\),\.\.\.\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)\?\[Number\(before\.room_id\)\]:\[\]\)\]\)\]\.filter\(\(r\)=>r>0\)\.sort\(\(a,b\)=>a-b\);/);
   assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)&&!\(await otherGuestIn\(client,user\.ownerId,Number\(before\.room_id\),id\)\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\);\s*await enqueueMoveOutClearing\(client,user\.ownerId,id,Number\(before\.room_id\),now\);/);
   assert.match(src, /await requeueEarlierClearing\(client,user\.ownerId,id,Number\(next\.roomId\),now,now\);/);
   // (2nd review M2: both rooms follow the automatic rule; the old TV's plug is kept on by clearingPending — tested below)

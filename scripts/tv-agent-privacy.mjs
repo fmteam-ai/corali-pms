@@ -61,6 +61,24 @@ export async function stillRegistered(client, j) {
   return moved.rows.length > 0;
 }
 
+/**
+ * The departed guest's stay IN THIS JOB'S ROOM (3rd review 15/12/2026, MED-1 / LOW-5): it ends when they left the room —
+ * the job's check-out / move-out time (a guest moved out is still checked in, with no check-out time) — and starts at the
+ * check-in, or later when the guest was moved into this room during the stay. { from, to }: 0 when unknown.
+ */
+export async function stayWindow(client, owner, j) {
+  const b = (await client.query(`SELECT checked_in_at,checked_out_at,room_id,room_assigned_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
+  if (!b) return { from: 0, to: 0 };
+  const here = Number(b.room_id) === Number(j.room_id);
+  // checked out of this room: the booking's check-out time (unknown → 0 → nothing is classified the guest's, red team 7b);
+  // moved out of it: the move (the job's time — the booking has no check-out, or a later one from another room)
+  const to = here ? Number(b.checked_out_at ?? 0) : Number(j.checkout_at_ms ?? 0);
+  let from = Number(b.checked_in_at ?? 0);
+  const assigned = Number(b.room_assigned_at ?? 0);
+  if (here && assigned > from && assigned <= to) from = assigned;
+  return { from, to };
+}
+
 export async function blockJob(client, j, code) {
   await client.query(
     `UPDATE tv_privacy_jobs SET status=$3,error_code=$4,claim_hash=NULL,lease_until_ms=NULL,finished_at_ms=$5 WHERE owner_id=$1 AND id=$2`,
@@ -148,8 +166,7 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     // baseline identities are learned, also with the switch off); the list only when the account switch is on.
     // review 15/12/2026 (MED-1): an app is removed only if it was INSTALLED DURING THIS STAY (check-in → check-out, the
     // TV compares each app's own install time) — an app the hotel adds later, or a firmware app, is only cleared
-    const stay = (await client.query(`SELECT checked_in_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
-    const stayFrom = Number(stay?.checked_in_at ?? 0), stayTo = Number(j.checkout_at_ms ?? 0);
+    const { from: stayFrom, to: stayTo } = await stayWindow(client, owner, j);
     const guestAppsWindow = stayFrom > 0 && stayTo >= stayFrom ? { removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo } : { removeGuestApps: false };
     const ids = { idPepper: await identityPepper(client, owner), ...(Number(j.remove_accounts) === 1 ? { protectedIds: (await protectedIdentities(client, owner)).map((x) => x.ident) } : {}) };
     await client.query("COMMIT");
@@ -251,8 +268,8 @@ export async function authorizeAgentJob(client, { owner, roomId, data, identity,
       `UPDATE tv_privacy_jobs SET authorized_at_ms=$3,lease_until_ms=GREATEST(lease_until_ms,LEAST($4::bigint,$5::bigint)) WHERE owner_id=$1 AND id=$2`,
       [owner, j.id, now, now + AGENT_LEASE_MS, Number(cl.t) + ACCOUNT_RUN_MAX_MS]);
     else await client.query(`UPDATE tv_privacy_jobs SET authorized_at_ms=$3 WHERE owner_id=$1 AND id=$2`, [owner, j.id, now]);
-    const ci = Number(x?.checked_in_at ?? 0);
-    const co = Number(x?.checked_out_at ?? 0);
+    // (3rd review MED-1: the stay in THIS room — a guest moved out of it has no check-out time yet)
+    const { from: ci, to: co } = await stayWindow(client, owner, j);
     // v207 final: the «accounts» step carries the TV's account list as read now (salted tags): recorded, then every
     // account is classified against the departed guest's stay. Only GUEST tags may be removed; HOTEL ones are protected.
     let registry = null;
