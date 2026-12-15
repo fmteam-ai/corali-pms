@@ -42,32 +42,55 @@ export function numberCharAllowed(ch: string, f: NumberField): boolean {
 
 /**
  * Text pasted (or dropped) into a number field. Returns the number to insert, or null to REFUSE the paste — never a
- * different amount than the one pasted:
+ * different amount than the one pasted (independent reviews 15/12/2026):
  *  - spaces and a currency sign (€ $ £) are dropped: "€ 1 250" → "1250";
- *  - in a decimal field the LAST "." or "," is the decimal point and earlier ones are thousands separators
- *    ("1.234,50" and "1,234.50" → "1234.50");
- *  - refused: letters or other signs ("1e5", "12abc"), a minus where the field has no negative minimum, and any
- *    separator in a whole-number field ("99.90" in a whole-euro field is refused, not turned into 9990).
+ *  - thousands grouping is understood only when it is unmistakable: the same separator repeated with groups of three
+ *    ("1.234.567" → 1234567), or both kinds with the last one as the decimal point ("1.234,50" / "1,234.50" → 1234.50);
+ *  - one separator followed by exactly three digits ("1,250", "1.250") could be €1,250 or €1.25 — refused;
+ *  - one separator otherwise is the decimal point ("12,5" → 12.5), in a field that allows decimals;
+ *  - refused: letters or other signs ("1e5", "12abc"), a minus where the field has no negative minimum, malformed
+ *    grouping ("1.23.4"), and a decimal amount in a whole-number field ("99.90" is refused, not turned into 9990).
  */
 export function cleanNumberText(text: string, f: NumberField): string | null {
-  const t = text.replace(/[\s€$£ ]/g, "");
-  if (!t) return null;
-  let body = t;
+  let body = text.replace(/[\s€$£\u00a0]/g, "");
   let neg = false;
   if (body.startsWith("-")) { neg = true; body = body.slice(1); }
   if (neg && !allowsNegative(f)) return null;
-  if (!/^[\d.,]+$/.test(body) || !/\d/.test(body)) return null;
-  const lastSep = Math.max(body.lastIndexOf("."), body.lastIndexOf(","));
-  if (lastSep >= 0 && !allowsDecimal(f)) return null;
-  let out = "";
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (/\d/.test(ch)) out += ch;
-    else if (i === lastSep) out += ".";
+  if (!/^\d[\d.,]*$/.test(body)) return null;
+  const seps = body.replace(/\d/g, "");
+  let intPart = body;
+  let frac = "";
+  if (seps.length > 0) {
+    const last = seps[seps.length - 1];
+    const kinds = new Set(seps);
+    if (kinds.size === 2) {
+      // both kinds: the last separator is the decimal point; it must appear once, all earlier ones the other kind
+      if (seps.indexOf(last) !== seps.length - 1) return null;
+      const at = body.lastIndexOf(last);
+      intPart = body.slice(0, at);
+      frac = body.slice(at + 1);
+      if (!grouped(intPart)) return null;
+      intPart = intPart.replace(/[.,]/g, "");
+    } else if (seps.length > 1) {
+      // the same separator repeated: thousands grouping only
+      if (!grouped(body)) return null;
+      intPart = body.replace(/[.,]/g, "");
+    } else {
+      const at = body.indexOf(last);
+      const after = body.slice(at + 1);
+      if (after.length === 3) return null; // "1,250": €1,250 or €1.25 — ambiguous
+      intPart = body.slice(0, at);
+      frac = after;
+    }
   }
-  if (out.startsWith(".")) out = "0" + out;
-  if (out.endsWith(".")) out = out.slice(0, -1);
-  return (neg ? "-" : "") + out;
+  if (frac !== "" && !allowsDecimal(f)) return null;
+  if (!/^\d+$/.test(intPart) || (frac !== "" && !/^\d+$/.test(frac))) return null;
+  return (neg ? "-" : "") + intPart + (frac ? "." + frac : "");
+}
+
+/** "1.234.567" / "12,345": a first group of 1–3 digits, then groups of exactly three after one kind of separator. */
+function grouped(s: string): boolean {
+  return /^\d{1,3}([.,]\d{3})+$/.test(s) && new Set(s.replace(/\d/g, "")).size === 1;
 }
 
 /** May a "+" go at the caret: only at the very start, and only if no other "+" stays outside the selection. */
@@ -84,11 +107,14 @@ export function phoneCharAllowed(ch: string, f: PhoneField): boolean {
   return false;
 }
 
-/** Text pasted (or dropped) into a phone field, cleaned: the digits (and spaces in a full number), with a leading "+"
- *  kept when the pasted number starts with one and the caret allows it. Returns "" when nothing usable is left. */
+/** Text pasted (or dropped) into a phone field: the digits (and spaces in a full number), with its leading "+".
+ *  Returns "" (refuse) when the text holds more than one number ("694… / 22840…", one per line) or starts with a "+"
+ *  that cannot go at the caret — the paste is never merged into another number or stripped of its country code. */
 export function cleanPhoneText(text: string, f: PhoneField): string {
   const t = text.trim();
+  if (/[/;,|\n]/.test(t)) return "";
+  if (t.startsWith("+") && !plusAllowed(f)) return "";
   const digits = f.kind === "local" ? t.replace(/\D/g, "") : t.replace(/[^\d ]/g, "").replace(/\s+/g, " ").trim();
-  const plus = t.startsWith("+") && plusAllowed(f) && digits !== "";
-  return (plus ? "+" : "") + digits;
+  if (!digits) return "";
+  return (t.startsWith("+") ? "+" : "") + digits;
 }

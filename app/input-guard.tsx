@@ -86,7 +86,7 @@ export function InputGuard() {
       if (!f) return;
       for (const ch of e.data) if (!charAllowed(ch, f)) { e.preventDefault(); return; }
     };
-    // paste and drop: insert only an allowed number; refuse what cannot be cleaned without changing its meaning
+    // paste and drop: let through what is already clean; clean a paste when that keeps its meaning; refuse the rest
     const onTransfer = (e: ClipboardEvent | DragEvent) => {
       const f = fieldOf(e.target);
       if (!f) return;
@@ -95,7 +95,8 @@ export function InputGuard() {
       const clean = cleaned(text, f);
       if (clean === text) return;
       e.preventDefault();
-      if (clean) insert(f.el, clean);
+      // a paste goes in at the caret; a drop that needs cleaning is refused (it would not land where it was dropped)
+      if (clean && e.type === "paste") insert(f.el, clean);
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("beforeinput", onBeforeInput as EventListener, true);

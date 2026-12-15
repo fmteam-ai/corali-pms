@@ -182,7 +182,7 @@ export function Campaigns({ lang, canEdit, userEmail }: { lang: PmsLang; canEdit
         <small className="muted">{l.unsubHelp}</small>
         {canEdit && <form className="apRow" onSubmit={async (e) => { e.preventDefault(); if (await post({ action: "unsub_add", ...unsub })) setUnsub({ ...unsub, address: "" }); }}>
           <select value={unsub.channel} onChange={(e) => setUnsub({ ...unsub, channel: e.target.value })}><option value="email">✉️ {l.email}</option><option value="whatsapp">💬 {l.whatsapp}</option></select>
-          <input required value={unsub.address} onChange={(e) => setUnsub({ ...unsub, address: e.target.value })} placeholder={unsub.channel === "email" ? "guest@example.com" : "+30 69…"} />
+          <input required type={unsub.channel === "email" ? "email" : "tel"} value={unsub.address} onChange={(e) => setUnsub({ ...unsub, address: e.target.value })} placeholder={unsub.channel === "email" ? "guest@example.com" : "+30 69…"} />
           <button className="secondaryButton" disabled={busy}>{l.add}</button>
         </form>}
         {!data.unsubscribes.length ? <small className="muted">{l.noUnsub}</small> : <ul className="cmUnsubList">{data.unsubscribes.map((u) => <li key={`${u.channel}${u.address}`}>{u.channel === "email" ? "✉️" : "💬"} {u.address} <small className="muted">· {when(u.at)} · {u.source}</small>{canEdit && <button type="button" className="linkButton" onClick={() => void post({ action: "unsub_remove", channel: u.channel, address: u.address })}>✕</button>}</li>)}</ul>}

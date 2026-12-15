@@ -36,6 +36,7 @@ function Form() {
     <input id="cost" inputMode="decimal" />
     <input id="euros" type="number" min="0" />
     <input id="code" inputMode="numeric" maxLength={20} />
+    <input id="days" inputMode="numeric" data-numeric="integer" />
     <input id="text" name="note" />
   </form>);
 }
@@ -61,10 +62,13 @@ try {
   const paste = async (sel, text) => {
     // a real paste event carrying the text (the page is http, where the async clipboard API is not available)
     await page.locator(sel).focus();
-    await page.locator(sel).evaluate((el, t) => {
+    // returns whether the guard took the paste over (cleaned it or refused it)
+    return page.locator(sel).evaluate((el, t) => {
       const dt = new DataTransfer();
       dt.setData("text/plain", t);
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
     }, text);
   };
 
@@ -104,10 +108,17 @@ try {
   console.log("ok 4 - whole numbers have no decimals; a negative minimum keeps the minus");
 
   // 5. paste that would change the amount is refused (whole-euro field), not turned into another number
-  await paste("#euros", "99.90");
+  // a script-dispatched paste never inserts by itself, so «refused» = the guard prevented it AND inserted nothing
+  assert.equal(await paste("#euros", "99.90"), true, "99.90 taken over in a whole-euro field");
   assert.equal(await val("#euros"), "", "99.90 refused in a whole-euro field (not 9990)");
-  await paste("#amount", "-30");
+  assert.equal(await paste("#amount", "-30"), true);
   assert.equal(await val("#amount"), "1234.50", "a negative paste is refused; the amount stays");
+  await page.locator("#cost").fill("");
+  assert.equal(await paste("#cost", "1,250"), true);
+  assert.equal(await val("#cost"), "", "«1,250» (€1,250 or €1.25?) refused, not guessed");
+  assert.equal(await paste("#full", "694 123 4567 / 22840 12345"), true);
+  assert.equal(await val("#full"), "+30 22840 1234", "two numbers are not merged into the phone");
+  assert.equal(await paste("#euros", "250"), false, "a clean paste goes through untouched");
   console.log("ok 5 - a paste that would change the amount is refused");
 
   // 6. text amount fields (inputMode=decimal, e.g. maintenance cost, prices): digits and ONE decimal point
@@ -117,6 +128,11 @@ try {
   await paste("#cost", "€ 1.234,50");
   assert.equal(await val("#cost"), "1234.50", "text amount pasted");
   console.log("ok 6 - text amounts: digits and one decimal point");
+
+  // 6b. a whole-number text field (data-numeric="integer"): digits only
+  await page.locator("#days").pressSequentially("1a4.5,d");
+  assert.equal(await val("#days"), "145", "integer text field typed");
+  console.log("ok 6b - whole-number text fields: digits only");
 
   // 7. phone/tablet keyboards send no usable key: the beforeinput path refuses letters there too
   for (const [sel, ch, refused] of [["#local", "a", true], ["#local", "5", false], ["#cost", "x", true], ["#full", " ", false], ["#amount", "e", true]]) {
@@ -141,7 +157,7 @@ try {
   console.log("ok 8 - text and code fields untouched; Backspace still works");
 
   assert.deepEqual(errors, []);
-  console.log("# e2e input-guard: 8 passed");
+  console.log("# e2e input-guard: 9 passed");
 } finally {
   await browser.close();
 }

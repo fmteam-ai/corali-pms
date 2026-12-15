@@ -45,7 +45,8 @@ test("number paste: cleaned only when the amount stays the same, otherwise refus
   assert.equal(cleanNumberText("1,234.50", money), "1234.50");
   assert.equal(cleanNumberText("12,5", textAmount), "12.5");
   assert.equal(cleanNumberText("€ 1 250", wholeEuro), "1250");
-  assert.equal(cleanNumberText(",5", money), "0.5");
+  assert.equal(cleanNumberText("1.234.567", wholeEuro), "1234567", "repeated separator = thousands");
+  assert.equal(cleanNumberText("12,345,678.9", money), "12345678.9");
   assert.equal(cleanNumberText("50.", money), "50");
   assert.equal(cleanNumberText("-30", signed), "-30");
   // refused — never a different amount
@@ -56,6 +57,14 @@ test("number paste: cleaned only when the amount stays the same, otherwise refus
   assert.equal(cleanNumberText("12abc", money), null);
   assert.equal(cleanNumberText("abc", money), null);
   assert.equal(cleanNumberText("", money), null);
+  // review 15/12/2026 (2nd): ambiguous or malformed grouping is refused, never guessed
+  assert.equal(cleanNumberText("1,250", money), null, "€1,250 or €1.25 — refused");
+  assert.equal(cleanNumberText("1.250", textAmount), null);
+  assert.equal(cleanNumberText("1.250", wholeEuro), null);
+  assert.equal(cleanNumberText("1.23.4", money), null);
+  assert.equal(cleanNumberText("1.234,5.6", money), null);
+  assert.equal(cleanNumberText("1,2.345", money), null);
+  assert.equal(cleanNumberText(",5", money), null);
 });
 
 test("local phone (after a country selector): digits, or a leading + for another country", () => {
@@ -81,9 +90,34 @@ test("full phone: digits, spaces, one leading +; a selection that holds the + ma
   assert.equal(phoneCharAllowed("+", { kind: "full", ...at("+30", 0, 3) }), true, "whole value selected");
   assert.equal(cleanPhoneText("+30 (22840) 1234", empty), "+30 22840 1234");
   assert.equal(cleanPhoneText("tel: 22840  1234", empty), "22840 1234");
-  assert.equal(cleanPhoneText("+30 1", { kind: "full", ...at("+44", 0) }), "30 1");
+  assert.equal(cleanPhoneText("+30 1", { kind: "full", ...at("+44", 0) }), "", "a second + is refused, not dropped");
   assert.equal(cleanPhoneText("reception", empty), "");
+  // never merged into one number, never stripped of its country code
+  assert.equal(cleanPhoneText("694 123 4567 / 22840 12345", empty), "");
+  assert.equal(cleanPhoneText("6941234567\n2284012345", { kind: "local", ...at("") }), "");
+  assert.equal(cleanPhoneText("+30 694 123 4567", { kind: "full", ...at("69") }), "", "+ cannot go after digits");
 });
+
+/** Every <input …> tag in full: braces and quotes are followed, so a ">" inside onChange={(e) => …} does not end it. */
+function inputTags(src: string): string[] {
+  const out: string[] = [];
+  let i = src.indexOf("<input");
+  while (i >= 0) {
+    let depth = 0, quote = "", j = i + 6;
+    if (/[\w-]/.test(src[j] ?? "")) { i = src.indexOf("<input", j); continue; }
+    for (; j < src.length; j++) {
+      const c = src[j];
+      if (quote) { if (c === quote && src[j - 1] !== "\\") quote = ""; continue; }
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth === 0) break;
+    }
+    out.push(src.slice(i, j + 1));
+    i = src.indexOf("<input", j);
+  }
+  return out;
+}
 
 test("coverage: the guard is mounted for the whole app; every phone and amount input is a guarded field", () => {
   const layout = readFileSync("app/layout.tsx", "utf8");
@@ -92,11 +126,10 @@ test("coverage: the guard is mounted for the whole app; every phone and amount i
   for (const ev of ["keydown", "beforeinput", "paste", "drop"]) assert.match(guard, new RegExp(`addEventListener\\("${ev}"`));
   const files = execFileSync("git", ["ls-files", "app/**/*.tsx"], { encoding: "utf8" }).trim().split("\n");
   const offenders: string[] = [];
-  const guarded = (tag: string) => /type="(number|tel)"/.test(tag) || /inputMode=(\{[^}]*)?"decimal"/.test(tag) || /data-numeric="(decimal|integer)"/.test(tag);
+  const guarded = (tag: string) => /type="(number|tel)"/.test(tag) || /type=\{[^}]*"tel"[^}]*\}/.test(tag) || /inputMode=(\{[^}]*)?"decimal"/.test(tag) || /data-numeric="(decimal|integer)"/.test(tag);
   for (const f of files) {
     const src = readFileSync(f, "utf8");
-    for (const m of src.matchAll(/<input\b[^>]*>/g)) {
-      const tag = m[0];
+    for (const tag of inputTags(src)) {
       if (/type="(password|hidden|date|month|time|checkbox|radio|range|file|email|url|search|color|datetime-local)"/.test(tag)) continue;
       const phone = /(name="phoneLocal"|value=\{[\w.]*([pP]hone|whatsappNumber)\}|[pP]hone[\w.]*\}[^>]*onChange)/.test(tag);
       const amount = /(value|name)=(\{[\w.]*([pP]rice|[aA]mount|[cC]ost|Eur\b|Cents|[tT]otal|[pP]aid|[bB]udget|[fF]ee|[cC]ap\b|[rR]ate\b)[\w.]*\}|"(total|paid|amount|price|priceEur|cost|feeValue)")/.test(tag);
@@ -114,5 +147,9 @@ test("coverage: the guard is mounted for the whole app; every phone and amount i
     assert.ok(tag && guarded(tag), `${f} ${needle}`);
   }
   assert.match(readFileSync("app/pms/integrations/provider-manager.tsx", "utf8"), /inputMode=\{name==="feeValue"\?"decimal":undefined\}/);
+  // the campaigns unsubscribe address is a phone number for WhatsApp (2nd review 15/12/2026, finding 2)
+  assert.match(readFileSync("app/pms/campaigns/campaigns.tsx", "utf8"), /type=\{unsub\.channel === "email" \? "email" : "tel"\} value=\{unsub\.address\}/);
+  // the extractor reads whole tags: an attribute written after an inline arrow handler is still seen
+  assert.deepEqual(inputTags('<input onChange={(e) => set(e.target.value)} value={price} />'), ['<input onChange={(e) => set(e.target.value)} value={price} />']);
   assert.deepEqual(offenders, []);
 });
