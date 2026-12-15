@@ -49,7 +49,7 @@ const EL: Record<string, string> = {
   e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο ιδιοκτήτης (κεντρικός διαχειριστής) μπορεί να το αλλάξει.", e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης και τον κωδικό 2FA.", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
-  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
+  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", settledTitle: "✓ Ολοκληρώθηκε — ελέγχθηκε από το προσωπικό", settledDetails: "Λεπτομέρειες του καθαρισμού", moreHistory: "Όλο το ιστορικό ({n})", lessHistory: "Μόνο τα 5 πιο πρόσφατα", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",
   a_RUNNING: "εκτελείται τώρα στην τηλεόραση", a_RETRY_PENDING: "νέα προσπάθεια αυτόματα", a_NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού",
   s_READY: "✓ έτοιμη για τον επόμενο επισκέπτη", s_RETRY_PENDING: "⏳ εκκρεμεί — νέα προσπάθεια", s_NEEDS_STAFF: "⚠ εκκρεμεί — ενέργεια προσωπικού",
@@ -121,6 +121,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   const tx = (k: string) => T[k] ?? k;
   const [data, setData] = useState<Data | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showAllJobs, setShowAllJobs] = useState(false);
   const [msg, setMsg] = useState("");
   const [step, setStep] = useState({ password: "", code: "" });
   const [now, setNow] = useState(() => Date.now());
@@ -154,6 +155,8 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
     const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
     if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}{details(j)}</>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
+    // owner 15/12/2026: a check-out the staff already checked is finished — not «pending» in red; the TV's report stays one click away
+    if (j.staff_checked_at_ms) return <><span className="credit">{T.settledTitle}</span><details><summary><small className="muted">{T.settledDetails}</small></summary>{details(j)}</details></>;
     return (
       <>
         <span className="debit">⏳ {T.pendingTitle}</span><br />
@@ -185,7 +188,9 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
       </div>
     );
   };
-  const jobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
+  const allJobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
+  // owner 15/12/2026: the 5 newest check-outs; the rest (kept as the record) one click away
+  const jobs = showAllJobs ? allJobs : allJobs.slice(0, 5);
   // certification gates: the hotel's EXPLICIT PROTECTED IDENTITIES (override every classification, on every TV)
   const protectedTable = (
     <div style={{ marginTop: 8 }}>
@@ -264,6 +269,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
           ))}</tbody>
         </table></div>
       )}
+      {allJobs.length > 5 && <button type="button" className="secondaryButton" onClick={() => setShowAllJobs((v) => !v)}>{showAllJobs ? T.lessHistory : T.moreHistory.replace("{n}", String(allJobs.length))}</button>}
   </>);
   // owner 2/12/2026: inside a room's own TV screen — this room's check-out cleanup setting and its history
   if (roomId) return <div>{ownerStep}{roomsTable}<div style={{ marginTop: 8 }}><b>{T.history}</b></div>{jobsTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
