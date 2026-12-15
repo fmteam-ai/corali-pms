@@ -20,7 +20,8 @@ export function executorsFor(u: CurrentUser): Record<string, Executor> {
   return {
     // decideAction re-checks the action type's own permission and runs it once (status 'pending' → 'running').
     assistant_actions: async ({ itemId, approve }) => { const r = await decideAction(u, itemId, approve); if (r.status === "failed") throw Error("ACTION_FAILED"); },
-    guest_orders: ({ ownerId, itemId, approve, reason, actorId }) => (approve ? confirmOrder(ownerId, itemId, actorId) : declineOrder(ownerId, itemId, actorId, reason)),
+    // (an upgrade into a room whose TV clearing is unproven also leaves a PMS notification — see confirmOrder)
+    guest_orders: async ({ ownerId, itemId, approve, reason, actorId }) => { if (approve) await confirmOrder(ownerId, itemId, actorId); else await declineOrder(ownerId, itemId, actorId, reason); },
     partner_changes: ({ ownerId, itemId, approve, reason, actorId }) => decideItemChange(ownerId, itemId, approve, reason, actorId),
     partner_offers: ({ ownerId, itemId, approve, reason, actorId }) => decideOffer(ownerId, itemId, approve, reason, actorId, true),
     // Social Manager S3: the code is activated only here, after the guard rails are re-checked (never automatic).

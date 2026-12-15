@@ -76,7 +76,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
           // the check-in transaction itself is unaffected).
           await client.query("SAVEPOINT tv_privacy");
           let tvp: Awaited<ReturnType<typeof checkinPrivacy>>;
-          try { tvp = await checkinPrivacy(client,user.ownerId,Number(next.roomId)); await client.query("RELEASE SAVEPOINT tv_privacy"); }
+          try { tvp = await checkinPrivacy(client,user.ownerId,Number(next.roomId),id); await client.query("RELEASE SAVEPOINT tv_privacy"); }
           catch (e) {
             await client.query("ROLLBACK TO SAVEPOINT tv_privacy");
             console.error("TV privacy check-in read failed", e instanceof Error ? e.message : e);

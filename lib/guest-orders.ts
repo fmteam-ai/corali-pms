@@ -123,9 +123,9 @@ async function tellGuest(c: Q, ownerId: string, b: Booking, text: string) {
 }
 
 /** Reception confirms: charged to the folio; an upgrade moves the booking to a free room of the new category. */
-export async function confirmOrder(ownerId: string, orderId: number, actor: number): Promise<void> {
+export async function confirmOrder(ownerId: string, orderId: number, actor: number): Promise<{ warning: "TV_PRIVACY_PENDING" | null }> {
   // 4th independent review of Corali TV 1.30 (LOW 2): the room a CHECKED-IN guest was moved into by an upgrade
-  let movedInto = 0, movedOutOf = 0;
+  let movedInto = 0, movedOutOf = 0, tvWarning = false;
   await withTransaction(async (c) => {
     const o = (await c.query(`SELECT * FROM guest_orders WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, orderId])).rows[0];
     if (!o) throw Error("NOT_FOUND");
@@ -146,6 +146,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       // (4th review L3, accepted: every free room of the category stays locked until this short transaction commits —
       //  a few rooms; locking one by one would take the room left out of id order)
       const cands = (await c.query(`${freeSql} ORDER BY r.id`, args)).rows;
+      let skippedForTv = false;
       const leaving = String(b.status) === "checked_in" && Number(b.room_id) > 0 ? [Number(b.room_id)] : [];
       await lockRooms(c, [...cands.map((x) => Number(x.id)), ...leaving]);
       for (const cand of cands) {
@@ -154,16 +155,25 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
         // 5th review 15/12/2026 (LOW-3): a checked-in guest is never upgraded into a room whose TV may still hold the
         // previous guest's data when the hotel's rule is «block» (as at check-in / a move at reception); a read failure
         // skips the room too
+        // (6th review: the guest's own earlier stay in a room is not «a previous guest»; under «warn» the room is used and
+        //  reception is warned; when only such rooms were left the error says why)
+        let warnHere = false;
         if (String(b.status) === "checked_in" && Number(cand.id) !== Number(b.room_id)) {
           let risky = true;
-          try { await c.query("SAVEPOINT up_tvp"); const t = await checkinPrivacy(c, ownerId, Number(cand.id)); await c.query("RELEASE SAVEPOINT up_tvp"); risky = t.risk?.kind === "unproven" && t.rule === "block"; }
-          catch { await c.query("ROLLBACK TO SAVEPOINT up_tvp"); }
-          if (risky) continue;
+          try {
+            await c.query("SAVEPOINT up_tvp");
+            const t = await checkinPrivacy(c, ownerId, Number(cand.id), Number(b.id));
+            await c.query("RELEASE SAVEPOINT up_tvp");
+            risky = t.risk?.kind === "unproven" && t.rule === "block";
+            warnHere = t.risk?.kind === "unproven" && t.rule === "warn";
+          } catch { await c.query("ROLLBACK TO SAVEPOINT up_tvp"); }
+          if (risky) { skippedForTv = true; continue; }
         }
+        tvWarning = warnHere;
         free = cand;
         break;
       }
-      if (!free) throw Error("NO_ROOM");
+      if (!free) throw Error(skippedForTv ? "TV_PRIVACY_PENDING" : "NO_ROOM");
       await c.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN $4 ELSE room_assigned_at END,room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id, Date.now()]);
       // 5th independent review (LOW 1): only a real room change — the upgrade may land in the room the guest is in already
       if (String(b.status) === "checked_in" && Number(free.id) !== Number(b.room_id)) {
@@ -183,6 +193,13 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
         }
       }
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");
+      // (6th review L1: whichever way the upgrade was confirmed — order list or Approval Center — reception is told)
+      if (movedInto && tvWarning) {
+        const code = String((await c.query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`, [ownerId, movedInto])).rows[0]?.code ?? movedInto);
+        await pushNotification(c, ownerId, { kind: "guest_order", link: "/pms/tv",
+          titleEl: `⚠️ ${b.reference}: αναβάθμιση στο ${code} — η TV δεν έχει επιβεβαιωμένη εκκαθάριση του προηγούμενου επισκέπτη. Ελέγξτε την τηλεόραση.`,
+          titleEn: `⚠️ ${b.reference}: upgraded to ${code} — the TV has no confirmed clearing of the previous guest. Check the TV.` });
+      }
     }
     if (o.kind === "late_checkout") await assertLateCheckoutFree(c, ownerId, b);
     await ensureFolio(c, ownerId, { id: Number(b.id), total_cents: Number(b.total_cents), balance_cents: Number(b.balance_cents), check_in: b.check_in, check_out: b.check_out, folio_initialized_at: b.folio_initialized_at, created_at: Number(b.created_at) });
@@ -203,6 +220,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
     void syncRoomPower(ownerId, r).catch((e) => console.error("TV power sync failed", e));
     void syncAc(ownerId, [r]).catch((e) => console.error("A/C power sync failed", e));
   }
+  return { warning: movedInto && tvWarning ? "TV_PRIVACY_PENDING" : null };
 }
 
 export async function declineOrder(ownerId: string, orderId: number, actor: number, reason: string): Promise<void> {

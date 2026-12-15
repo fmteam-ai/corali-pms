@@ -20,7 +20,8 @@ export function GuestOrdersManager({ lang, initial, canHandle, canForward = fals
       const r = await fetch("/api/pms/guest-orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { const k = `go.err.${d.error}` as PmsKey; setMsg(t(k) !== k ? t(k) : t("go.failed")); return; }
-      setOrders(d.orders); setMsg(t("go.done"));
+      // (6th review: an upgrade into a room whose TV clearing is not proven — reception checks the TV)
+      setOrders(d.orders); setMsg(d.warning === "TV_PRIVACY_PENDING" ? `${t("go.done")} ${t("warn.TV_PRIVACY_PENDING")}` : t("go.done"));
     } finally { setBusy(null); }
   }
   const pending = orders.filter((o) => o.status === "pending");

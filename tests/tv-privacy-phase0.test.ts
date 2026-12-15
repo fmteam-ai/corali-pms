@@ -351,7 +351,8 @@ test("review 2 P2: a re-queue (retry / approved app removal) clears an earlier s
   const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
   assert.match(route, /status='RETRY_PENDING',next_retry_ms=0,error_code='GUEST_APP_REMOVAL',staff_checked_at_ms=NULL,staff_checked_by=NULL/);
   assert.match(route, /lease_until_ms=NULL,staff_checked_at_ms=NULL,staff_checked_by=NULL,finished_at_ms=/);
-  const review = /UPDATE tv_privacy_jobs SET staff_checked_at_ms=\$3,staff_checked_by=\$4 WHERE owner_id=\$1 AND id=\$2 AND status IN \(([^)]*)\)/.exec(route)![1];
+  // (6th review L2: the check also settles a job nothing ran for yet — QUEUED/RETRY_PENDING → STAFF_CHECK)
+  const review = /UPDATE tv_privacy_jobs SET staff_checked_at_ms=\$3,staff_checked_by=\$4,[\s\S]*?WHERE owner_id=\$1 AND id=\$2 AND status IN \(([^)]*)\)/.exec(route)![1];
   for (const st of ["FAILED", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF", "BLOCKED_NEW_GUEST", "READY"]) assert.ok(review.includes(`'${st}'`), st);
   assert.ok(!review.includes("'RUNNING'"));
 });
@@ -449,4 +450,51 @@ test("v207 1.24: the update is streamed — the 1.20–1.23 path install is gone
   const cmds = readFileSync("lib/tv-commands.ts", "utf8");
   assert.match(cmds, /export async function agentReport[^\n]*\n[\s\S]{0,200}await expire\(ownerId, roomId, Date\.now\(\)\);/);
   assert.match(cmds, /if \(cmd\.value !== TV_APP_LATEST\.versionCode\) \{[\s\S]{0,200}UPDATE_TARGET_UNKNOWN/);
+});
+
+test("6th review L2 (on the real schema): staff checking a QUEUED / RETRY_PENDING job settles it as STAFF_CHECK; a RUNNING one is never touched", async () => {
+  const { query } = await fresh();
+  const s = await setup(query);
+  const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
+  const sql = /`(UPDATE tv_privacy_jobs SET staff_checked_at_ms=\$3,staff_checked_by=\$4,[\s\S]*?)`/.exec(route)![1];
+  const prev = await s.bk("PREV", "checked_out", { inAt: s.now - 30 * H, outAt: s.now - 3 * H });
+  const user = 1; // staff_checked_by (the checking user's id)
+  for (const st of ["QUEUED", "RETRY_PENDING"]) {
+    await query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1`, [o]);
+    const j = await s.job(prev, st, s.now - 3 * H);
+    await query(sql, [o, j, s.now, user]);
+    const r = (await query(`SELECT status,finished_at_ms,staff_checked_at_ms FROM tv_privacy_jobs WHERE id=$1`, [j])).rows[0];
+    assert.deepEqual([r.status, Number(r.finished_at_ms), Number(r.staff_checked_at_ms)], ["STAFF_CHECK", s.now, s.now], st);
+    assert.equal(privacyJobVerdict({ status: String(r.status), staffCheckedAt: Number(r.staff_checked_at_ms) }).code, "STAFF_VERIFIED", st);
+  }
+  await query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1`, [o]);
+  const run = await s.job(prev, "RUNNING", s.now - 3 * H);
+  await query(sql, [o, run, s.now, user]);
+  const r = (await query(`SELECT status,staff_checked_at_ms FROM tv_privacy_jobs WHERE id=$1`, [run])).rows[0];
+  assert.deepEqual([r.status, r.staff_checked_at_ms], ["RUNNING", null]);
+  // a finished failure keeps its own status (the check settles it; the record of what happened stays)
+  await query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1`, [o]);
+  const f = await s.job(prev, "FAILED", s.now - 3 * H);
+  await query(sql, [o, f, s.now, user]);
+  assert.equal((await query(`SELECT status FROM tv_privacy_jobs WHERE id=$1`, [f])).rows[0].status, "FAILED");
+});
+
+test("6th review MED-1: privacyRisks does not alert about the room's ONLY checked-in guest's own earlier stay (moved out and back); another guest's departure still alerts", async () => {
+  const { pool, query } = await fresh();
+  const s = await setup(query);
+  // the same guest: checked in here, moved out (their clearing is still unproven), and is now back in the room
+  const me = await s.bk("ME", "checked_in", { inAt: s.now - 30 * H });
+  const mv = (to: number | null, at: number) => query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move',$3,$4,$5)`, [o, me, JSON.stringify({ status: "checked_in", room_id: s.room }), JSON.stringify({ status: "checked_in", room_id: to }), at]);
+  await mv(null, s.now - 3 * H); // moved out (to no room) — a departure of this room
+  await s.job(me, "FAILED", s.now - 3 * H);
+  // (control: the same departure IS a risk for anyone else checked in here — the move-out is seen)
+  assert.equal((await checkinPrivacy({ query }, o, s.room)).risk?.kind, "unproven", "the move-out is a departure");
+  const mine = await privacyRisks(pool, o);
+  assert.deepEqual(mine, [], "the only guest here is the one who left: not alerted about their own stay");
+  // another guest's unproven departure from this room still alerts
+  const prev = await s.bk("PREV", "checked_out", { inAt: s.now - 40 * H, outAt: s.now - 2 * H });
+  await s.job(prev, "FAILED", s.now - 2 * H);
+  const other = await privacyRisks(pool, o);
+  assert.equal(other.length, 1, "another guest's departure alerts");
+  assert.equal(other[0].bookingId, prev);
 });

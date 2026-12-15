@@ -119,7 +119,10 @@ async function handlePOST(request: Request) {
     // turnover, the check-in rule and the alert alike (scripts/tv-privacy-verdict-core.mjs STAFF_SETTLES) — never a
     // clearing RUNNING right now. A later admin re-queue (retry, app removal) clears the check.
     r = await db().query(
-      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','FAILED','PARTIAL','UNVERIFIED','DRY_RUN','BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','READY','QUEUED','RETRY_PENDING','NEEDS_STAFF') AND staff_checked_at_ms IS NULL`,
+      // (6th review L2: a job nothing ran for yet — QUEUED / RETRY_PENDING — is settled by the check: STAFF_CHECK, never
+      //  left «queued» forever; nothing will claim a checked job)
+      `UPDATE tv_privacy_jobs SET staff_checked_at_ms=$3,staff_checked_by=$4,status=CASE WHEN status IN ('QUEUED','RETRY_PENDING') THEN 'STAFF_CHECK' ELSE status END,
+          finished_at_ms=CASE WHEN status IN ('QUEUED','RETRY_PENDING') THEN $3 ELSE finished_at_ms END WHERE owner_id=$1 AND id=$2 AND status IN ('CLEARED_LOCAL_NEEDS_REVIEW','FAILED','PARTIAL','UNVERIFIED','DRY_RUN','BLOCKED_NEW_GUEST','BLOCKED_UNREGISTERED','BLOCKED_SECURITY','READY','QUEUED','RETRY_PENDING','NEEDS_STAFF') AND staff_checked_at_ms IS NULL`,
       [u.ownerId, x.jobId, Date.now(), u.id],
     );
   } else if (x.action === "review_departure") {

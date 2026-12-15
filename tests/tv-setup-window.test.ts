@@ -734,9 +734,37 @@ test("5th review LOW-3: an upgrade of a checked-in guest skips a room whose TV m
   await privacyRule(db, "block");
   const guest = await stay(db, a.id);
   const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
-  await assert.rejects(() => orders.confirmOrder(OWNER, order, 1), /NO_ROOM/);
+  // (6th review L1: the error says why — not «no free room»)
+  await assert.rejects(() => orders.confirmOrder(OWNER, order, 1), /TV_PRIVACY_PENDING/);
   assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), a.id, "still in the old room");
   await privacyRule(db, "warn");
-  await orders.confirmOrder(OWNER, order, 1);
+  // «warn»: upgraded, and reception is told (answer + PMS notification, also when confirmed from the Approval Center)
+  assert.deepEqual(await orders.confirmOrder(OWNER, order, 1), { warning: "TV_PRIVACY_PENDING" });
   assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "«warn»: upgraded");
+  assert.equal((await db.query(`SELECT 1 FROM pms_notifications WHERE link='/pms/tv' AND title_el LIKE '%641%εκκαθάριση%'`)).rows.length, 1);
+});
+
+test("6th review MED-1: a guest moved back into the room they just left is not warned / blocked about their own data", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "650"), b = await appRoom(db, "651");
+  await protect(db, a.id); await protect(db, b.id);
+  await privacyRule(db, "block");
+  const guest = await stay(db, a.id);
+  const out = await patch(guest, { version: 1, action: "move", roomId: b.id }); // by mistake
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual((await db.query(`SELECT status FROM tv_privacy_jobs WHERE booking_id=$1 AND room_id=$2`, [guest, a.id])).rows.map((x) => x.status), ["QUEUED"]);
+  // straight back: before the fix «TV_PRIVACY_PENDING» (their own move-out clearing is still queued)
+  const back = await patch(guest, { version: 2, action: "move", roomId: a.id });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal(back.body.warning, undefined);
+  // another guest's unproven departure from that room still counts
+  const c = await appRoom(db, "652");
+  await previousGuestNotCleared(db, c.id);
+  const other = await stay(db, b.id);
+  assert.equal((await patch(other, { version: 1, action: "move", roomId: c.id })).body.error, "TV_PRIVACY_PENDING");
+});
+
+test("6th review L2: staff checking a job nothing ran for settles it (STAFF_CHECK), so it is never left «queued»", () => {
+  const route = src("app/api/pms/tv-privacy/route.ts");
+  assert.match(route, /status=CASE WHEN status IN \('QUEUED','RETRY_PENDING'\) THEN 'STAFF_CHECK' ELSE status END,\s*finished_at_ms=CASE WHEN status IN \('QUEUED','RETRY_PENDING'\) THEN \$3 ELSE finished_at_ms END/);
 });

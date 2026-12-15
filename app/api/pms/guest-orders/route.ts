@@ -8,7 +8,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("confirm"), id: z.number().int().positive() }),
   z.object({ action: z.literal("decline"), id: z.number().int().positive(), reason: z.string().trim().max(300).default("") }),
 ]);
-const errors: Record<string, number> = { NOT_FOUND: 404, ALREADY_HANDLED: 409, BOOKING_CLOSED: 409, NO_ROOM: 409, NEXT_ARRIVAL: 409 };
+const errors: Record<string, number> = { NOT_FOUND: 404, ALREADY_HANDLED: 409, BOOKING_CLOSED: 409, NO_ROOM: 409, NEXT_ARRIVAL: 409, TV_PRIVACY_PENDING: 409 };
 
 /** Guest requests from "My booking" / online check-in (PMS → Guest orders, Corali Staff → Reception). */
 export async function GET() {
@@ -23,9 +23,10 @@ async function handlePOST(request: Request) {
   try {
     assertTrustedOrigin(request);
     const x = input.parse(await request.json());
-    if (x.action === "confirm") await confirmOrder(u.ownerId, x.id, u.id);
+    let warning: string | null = null;
+    if (x.action === "confirm") warning = (await confirmOrder(u.ownerId, x.id, u.id)).warning;
     else await declineOrder(u.ownerId, x.id, u.id, x.reason);
-    return Response.json({ ok: true, orders: await listOrders(u.ownerId) });
+    return Response.json({ ok: true, orders: await listOrders(u.ownerId), ...(warning ? { warning } : {}) });
   } catch (e) {
     const m = e instanceof Error ? e.message : "";
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });

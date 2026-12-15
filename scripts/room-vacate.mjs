@@ -82,7 +82,8 @@ async function dropRuns(client, ownerId, rows) {
   const ids = rows.map((x) => Number(x.id)).filter((x) => x > 0);
   if (!ids.length) return;
   await client.query(`DELETE FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
-  // (5th review NIT-1: app removals approved for the earlier run are that run's — never re-run for a later departure)
+  // (5th review NIT-1: app removals approved for the earlier run are that run's — never re-run for a later departure;
+  //  who approved them stays in the audit log of the approval, 6th review L3)
   await client.query(`DELETE FROM tv_privacy_uninstalls WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
 }
 
