@@ -449,11 +449,13 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                         <span className="rtvValue"><small>Η οθόνη ρύθμισης της TV (σύνδεσμος δωματίου) ανοίγει μόνο μετά από αυτό, για 10 λεπτά: στην TV κρατήστε πατημένο το «Πίσω» 3 δευτερόλεπτα.</small></span>
                         {step.key === key
                           ? <span className="rtvStep">
-                              <input placeholder="Αιτία (π.χ. αλλαγή Wi-Fi)" value={setupReason[s.room_id] ?? ""} onChange={(e) => { const v = e.target.value; setSetupReason((x) => ({ ...x, [s.room_id]: v })); }} />
+                              <input placeholder="Αιτία, τουλάχιστον 5 γράμματα (π.χ. αλλαγή Wi-Fi)" aria-describedby={`setupReasonHint-${s.room_id}`} value={setupReason[s.room_id] ?? ""} onChange={(e) => { const v = e.target.value; setSetupReason((x) => ({ ...x, [s.room_id]: v })); }} />
                               <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />
                               <input inputMode="numeric" autoComplete="one-time-code" placeholder="2FA" value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} />
                               <button type="button" className="rtvBtn primary" disabled={busy || !step.password || (setupReason[s.room_id] ?? "").trim().length < 5} onClick={() => void setupWindow(s.room_id, s.room_code, (setupReason[s.room_id] ?? "").trim())}>Άνοιγμα</button>
                               <button type="button" className="rtvBtn" onClick={() => setStep({ key: "", password: "", code: "" })}>Άκυρο</button>
+                              {/* owner 15/12/2026: the button stayed grey with no explanation — say what is missing */}
+                              <small id={`setupReasonHint-${s.room_id}`} className="rtvHint">{(setupReason[s.room_id] ?? "").trim().length < 5 ? "Γράψτε την αιτία με τουλάχιστον 5 γράμματα." : !step.password ? "Γράψτε τον κωδικό σύνδεσης." : "\u00a0"}</small>
                             </span>
                           : <button type="button" className="rtvBtn" disabled={busy || !online} title={!online ? "Η TV είναι εκτός σύνδεσης" : undefined} onClick={() => setStep({ key, password: "", code: "" })}>⚙ Άνοιγμα ρύθμισης TV (10′)</button>}
                         {/* 3rd independent review (finding 1b): close it now (owner, no 2FA — it only takes rights away; recorded) */}
