@@ -68,3 +68,18 @@ test("reservation search terms", async () => {
   assert.equal(reservationSearchTerms("").text, "%%");
   assert.equal(reservationSearchTerms("12").digits, "");
 });
+
+// 15/12/2026 (owner, room 112): a checked-out stay covered the live booking of the same day, which could not be dragged.
+test("a live booking is drawn above a finished stay of the same days", async () => {
+  const { barDrawOrder } = await import("../lib/tape-chart.ts");
+  const bars = [
+    { id: 2, status: "confirmed", check_in: "2026-12-15" },
+    { id: 1, status: "checked_out", check_in: "2026-12-15" },
+    { id: 3, status: "checked_in", check_in: "2026-12-14" },
+    { id: 4, status: "cancelled", check_in: "2026-12-15" },
+  ];
+  assert.deepEqual(barDrawOrder(bars).map((b) => b.id), [1, 4, 3, 2]);
+  assert.deepEqual(bars.map((b) => b.id), [2, 1, 3, 4], "the input is not changed");
+  const { readFileSync } = await import("node:fs");
+  assert.match(readFileSync("app/pms/rooms/grid.tsx", "utf8"), /const roomBookings = barDrawOrder\(bookings\.filter\(\(b\) => b\.room_id === room\.id\)\);/);
+});

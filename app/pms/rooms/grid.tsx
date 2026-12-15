@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { NoticeModal } from "../maintenance/notice-modal";
-import { addDays, barSpan, hasUnpaidBalance, housekeepingColors, housekeepingState, nightsBetween, tapeStatus, tapeStatusColors, type HousekeepingState, type TapeStatus } from "@/lib/tape-chart";
+import { addDays, barDrawOrder, barSpan, hasUnpaidBalance, housekeepingColors, housekeepingState, nightsBetween, tapeStatus, tapeStatusColors, type HousekeepingState, type TapeStatus } from "@/lib/tape-chart";
 
 type TopNotice = { id: number; severity: string; description: string; reported_at: number; reporter: string | null; photos: number };
 type Room = { id: number; code: string; room_type: string; capacity: number; operational_status: string; open_task_status: string | null; open_notices?: number; top_notice?: TopNotice | null };
@@ -101,7 +101,7 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
         </div>
         {rooms.map((room) => {
           const hk = housekeepingState(room.operational_status, room.open_task_status);
-          const roomBookings = bookings.filter((b) => b.room_id === room.id);
+          const roomBookings = barDrawOrder(bookings.filter((b) => b.room_id === room.id));
           const roomHolds = holds.filter((h) => h.roomId === room.id);
           return (
             <div className="tapeRow" key={room.id}>
