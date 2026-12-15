@@ -141,7 +141,7 @@ export function phoneCharAllowed(ch: string, f: PhoneField): boolean {
 export function cleanPhoneText(text: string, f: PhoneField): string {
   // review 15/12/2026: the «(0)» of European numbers («+44 (0)20 …», «+49 (0) 30 …») is NOT dialled after the country
   // code — dropped right after «+<code>»; a «(0)» anywhere else in a «+» number is refused (it would change the number)
-  const t = text.trim().replace(/^(\+\d{1,4})[ .-]?\(0\)/, "$1 ");
+  const t = text.trim().replace(/^(\+\d{1,3})[ .-]?\(0\)/, "$1 "); // country codes have 1–3 digits
   if (!/^\+?[\d ().-]+$/.test(t)) return "";
   if (t.startsWith("+") && t.includes("(0)")) return "";
   const digitsOnly = t.replace(/\D/g, "");

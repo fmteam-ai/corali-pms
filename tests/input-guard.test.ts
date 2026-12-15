@@ -87,6 +87,7 @@ test("local phone (after a country selector): digits, or a leading + for another
   assert.equal(cleanPhoneText("+49 (0) 30 1234567", f), "+49301234567");
   assert.equal(cleanPhoneText("+49(0)301234567", f), "+49301234567");
   assert.equal(cleanPhoneText("+44 20 (0)7946 0000", f), "", "a «(0)» elsewhere in a + number: refused, not guessed");
+  assert.equal(cleanPhoneText("+4420(0)79460000", f), "", "7th review: not after the area code either");
   assert.equal(cleanPhoneText("(0)20 7946 0000", f), "02079460000", "without + the 0 is a real digit");
 });
 

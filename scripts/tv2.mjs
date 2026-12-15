@@ -901,10 +901,12 @@ export async function deviceAllows(c, owner, deviceId, what) {
 const LANGUAGE_AUTO_EVENT = "language.auto";
 /**
  * What the PMS should send this device now, by itself: on a check-in the language of the guest's country (one of the six
- * PMS languages; without a country the booking's), on a check-out English — once per stay event. A language the room's
- * app cannot run yet (fr / de / it / es before 1.31) is sent as English, and sent again in the guest's language once the
- * app is updated during the stay (review 15/12/2026: the welcome screen already shows it). null: nothing (language not
- * VERIFIED for this TV — a trial is NOT enough —, no stay event, or already done). Pure decision: autoLanguageDecision.
+ * PMS languages; without a country the booking's), on a check-out English. A language the room's app cannot run yet
+ * (fr / de / it / es before 1.31) is sent as English. Once per (stay event, language): the guest's language still goes
+ * out when the app is updated during the stay, or when the booking's country is corrected (the welcome screen already
+ * shows it) — but NEVER after staff changed the TV's language by hand since the last automatic one of this stay (reviews
+ * 15/12/2026: staff always win). null: nothing (language not VERIFIED for this TV — a trial is NOT enough —, no stay
+ * event, already done, or a staff choice stands). Pure decision: autoLanguageDecision.
  */
 export async function languageAutoPlan(c, owner, deviceId) {
   const d = await deviceRow(c, owner, deviceId);
@@ -914,15 +916,23 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if (!s) return null;
   const stay = (await c.query(`SELECT id,guest_language,guest_country FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const out = stay ? null : (await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
-  const done = new Set((await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows.map((r) => String(safeJsonParse(r.detail_json).key ?? "")));
+  const events = (await c.query(`SELECT at,detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows
+    .map((r) => ({ at: Number(r.at), key: String(safeJsonParse(r.detail_json).key ?? "") }));
   const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null, guestCountry: stay.guest_country ?? null } : null, out ? { id: Number(out.id) } : null);
   if (!pick) return null;
-  // an app older than 1.31 knows Ελληνικά / English only: it gets English for the other four (owner 15/12/2026), under
-  // its own key — so the guest's language still goes out once, when the app is updated during the stay. A check-out key
-  // carries its language too: a room left in Ελληνικά by a check-out before 15/12/2026 goes to English once.
-  const lang = languageForApp(pick.lang, s.app_version);
-  const key = lang === pick.lang && pick.key.startsWith("in:") ? pick.key : `${pick.key}@${lang}`;
-  if (done.has(key)) return null;
+  // the app version as the device itself last reported it (what verification uses), or the screen's if higher
+  const version = Math.max(Number(d.app_version ?? 0) || 0, Number(s.app_version ?? 0) || 0) || null;
+  const lang = languageForApp(pick.lang, version);
+  const key = `${pick.key}@${lang}`;
+  // a check-in key without a language (before 15/12/2026) already covered its stay; a check-out one sent Ελληνικά, so
+  // that room goes to English once
+  if (events.some((e) => e.key === key || (pick.key.startsWith("in:") && e.key === pick.key))) return null;
+  const last = events.find((e) => e.key.startsWith(`${pick.key}@`));
+  if (last) {
+    // staff changed the language by hand after the last automatic one of this stay event → their choice stands
+    const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND created_at>$3 LIMIT 1`, [owner, s.room_id, last.at]);
+    if (manual.rows.length) return null;
+  }
   return { key, lang, roomId: Number(s.room_id), value: LANGUAGE_VALUES[lang] };
 }
 /** Record that the automatic language of this stay event was queued (so it is never sent twice, nor undone later). */

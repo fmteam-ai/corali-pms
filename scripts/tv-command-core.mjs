@@ -111,7 +111,9 @@ const COUNTRY_LANGUAGE = {
 // the usual ISO 3166 alpha-3 codes of those countries (a booking from another system may carry these)
 const COUNTRY_ALPHA3 = {
   GRC: "el", CYP: "el", ESP: "es", MEX: "es", ARG: "es", COL: "es", CHL: "es", PER: "es", VEN: "es", ECU: "es", GTM: "es", CUB: "es", BOL: "es", DOM: "es",
-  HND: "es", PRY: "es", SLV: "es", NIC: "es", CRI: "es", PAN: "es", URY: "es", PRI: "es", FRA: "fr", MCO: "fr", LUX: "fr", DEU: "de", AUT: "de", LIE: "de",
+  HND: "es", PRY: "es", SLV: "es", NIC: "es", CRI: "es", PAN: "es", URY: "es", PRI: "es", GNQ: "es", AND: "es", FRA: "fr", MCO: "fr", LUX: "fr", SEN: "fr",
+  CIV: "fr", CMR: "fr", MLI: "fr", BFA: "fr", NER: "fr", TCD: "fr", GIN: "fr", BEN: "fr", TGO: "fr", COG: "fr", COD: "fr", GAB: "fr", MDG: "fr", HTI: "fr",
+  REU: "fr", GLP: "fr", MTQ: "fr", GUF: "fr", MYT: "fr", PYF: "fr", NCL: "fr", DEU: "de", AUT: "de", LIE: "de",
   CHE: "de", ITA: "it", SMR: "it", VAT: "it",
 };
 const COUNTRY_NAME_LANGUAGE = {
