@@ -81,9 +81,16 @@ export function isGreekCountry(country) {
   const c = String(country ?? "").trim().toLowerCase();
   return c === "gr" || c === "grc" || c === "greece" || c === "ελλάδα" || c === "ελλαδα" || c === "ελλάς" || c === "hellas";
 }
-/** The TV language for a guest: Greek for a Greek guest (booking language Greek OR country Greece), English for everyone else. */
+/** True when the booking names a country at all. */
+export const countryKnown = (country) => String(country ?? "").trim() !== "";
+/**
+ * The TV language for a guest: Greek for a Greek guest, English for everyone else (owner 13/12/2026). The country
+ * decides when the booking has one (owner 15/12/2026: a booking from another country showed Greek, because the
+ * form's language field starts in Greek and had not been changed); without a country, the booking language does.
+ */
 export function guestTvLanguage(guestLanguage, guestCountry = null) {
-  return /^el\b/i.test(String(guestLanguage ?? "").trim()) || isGreekCountry(guestCountry) ? "el" : "en";
+  if (countryKnown(guestCountry)) return isGreekCountry(guestCountry) ? "el" : "en";
+  return /^el\b/i.test(String(guestLanguage ?? "").trim()) ? "el" : "en";
 }
 /**
  * The automatic language for the room's newest stay event (pure). stay: the checked-in booking (or null); lastOut: the

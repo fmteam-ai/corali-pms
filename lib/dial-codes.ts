@@ -35,3 +35,16 @@ export function internationalPhone(country: string, local: string): string {
 
 /** Default phone country for a booking-engine language. */
 export const languageCountry: Record<string, string> = { el: "GR", en: "GB", fr: "FR", de: "DE", it: "IT", es: "ES" };
+
+/** The guest language a new booking gets when staff pick the guest's country (owner 15/12/2026: Greek for Greek
+ *  guests, a foreign guest never left on the form's default Greek). Countries with one of the guest languages get it;
+ *  everyone else English. */
+export function countryGuestLanguage(country: string): "el" | "en" | "fr" | "de" | "it" | "es" {
+  const c = country.trim().toUpperCase();
+  if (c === "GR") return "el";
+  if (c === "FR") return "fr";
+  if (c === "DE" || c === "AT") return "de";
+  if (c === "IT") return "it";
+  if (c === "ES") return "es";
+  return "en";
+}

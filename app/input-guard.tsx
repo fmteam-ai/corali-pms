@@ -86,17 +86,18 @@ export function InputGuard() {
       if (!f) return;
       for (const ch of e.data) if (!charAllowed(ch, f)) { e.preventDefault(); return; }
     };
-    // paste and drop: let through what is already clean; clean a paste when that keeps its meaning; refuse the rest
+    // paste: let through what is already clean; clean it when that keeps its meaning; refuse the rest. drop: refused
     const onTransfer = (e: ClipboardEvent | DragEvent) => {
       const f = fieldOf(e.target);
       if (!f) return;
-      const data = "clipboardData" in e ? e.clipboardData : (e as DragEvent).dataTransfer;
+      // a drop lands where the mouse is, not at the caret the rules check: guarded fields take typing and paste only
+      if (e.type === "drop") { e.preventDefault(); return; }
+      const data = (e as ClipboardEvent).clipboardData;
       const text = data?.getData("text") ?? "";
       const clean = cleaned(text, f);
       if (clean === text) return;
       e.preventDefault();
-      // a paste goes in at the caret; a drop that needs cleaning is refused (it would not land where it was dropped)
-      if (clean && e.type === "paste") insert(f.el, clean);
+      if (clean) insert(f.el, clean);
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("beforeinput", onBeforeInput as EventListener, true);

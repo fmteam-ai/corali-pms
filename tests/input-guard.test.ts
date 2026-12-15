@@ -73,7 +73,8 @@ test("local phone (after a country selector): digits, or a leading + for another
   for (const ch of [" ", "-", "a", "(", "Ω"]) assert.equal(phoneCharAllowed(ch, f), false, ch);
   assert.equal(phoneCharAllowed("+", f), true, "+ first");
   assert.equal(phoneCharAllowed("+", { kind: "local", ...at("1555") }), false, "+ only first");
-  assert.equal(cleanPhoneText("694 123-4567 κιν.", f), "6941234567");
+  assert.equal(cleanPhoneText("694 123-4567", f), "6941234567");
+  assert.equal(cleanPhoneText("(694) 123.4567", f), "6941234567");
   // review 15/12/2026 finding 4: a US number in a form whose selector says GB keeps its "+"
   assert.equal(cleanPhoneText("+1 555 123 4567", f), "+15551234567");
 });
@@ -81,7 +82,8 @@ test("local phone (after a country selector): digits, or a leading + for another
 test("full phone: digits, spaces, one leading +; a selection that holds the + may be replaced", () => {
   const empty = { kind: "full" as const, ...at("") };
   assert.equal(phoneCharAllowed("+", empty), true);
-  assert.equal(phoneCharAllowed(" ", empty), true);
+  assert.equal(phoneCharAllowed(" ", empty), false, "no leading space");
+  assert.equal(phoneCharAllowed(" ", { kind: "full", ...at("+30") }), true);
   assert.equal(phoneCharAllowed("5", empty), true);
   assert.equal(phoneCharAllowed("a", empty), false);
   assert.equal(phoneCharAllowed("-", empty), false);
@@ -89,13 +91,23 @@ test("full phone: digits, spaces, one leading +; a selection that holds the + ma
   assert.equal(phoneCharAllowed("+", { kind: "full", ...at("+30", 0) }), false, "only one +");
   assert.equal(phoneCharAllowed("+", { kind: "full", ...at("+30", 0, 3) }), true, "whole value selected");
   assert.equal(cleanPhoneText("+30 (22840) 1234", empty), "+30 22840 1234");
-  assert.equal(cleanPhoneText("tel: 22840  1234", empty), "22840 1234");
+  assert.equal(cleanPhoneText("22840  1234", empty), "22840 1234");
   assert.equal(cleanPhoneText("+30 1", { kind: "full", ...at("+44", 0) }), "", "a second + is refused, not dropped");
   assert.equal(cleanPhoneText("reception", empty), "");
   // never merged into one number, never stripped of its country code
   assert.equal(cleanPhoneText("694 123 4567 / 22840 12345", empty), "");
   assert.equal(cleanPhoneText("6941234567\n2284012345", { kind: "local", ...at("") }), "");
   assert.equal(cleanPhoneText("+30 694 123 4567", { kind: "full", ...at("69") }), "", "+ cannot go after digits");
+  // 3rd review 15/12/2026: no other separators, annotations or run-together numbers
+  for (const t of ["6941234567\t2284012345", "6941234567 ή 2284012345", "6941234567 or 2284012345", "694 123 4567 - 22840 12345", "22840 12345 ext. 12", "tel: 22840 1234", "694 123-4567 κιν."]) {
+    assert.equal(cleanPhoneText(t, { kind: "local", ...at("") }), "", `local: ${t}`);
+    assert.equal(cleanPhoneText(t, empty), "", `full: ${t}`);
+  }
+  assert.equal(cleanPhoneText("1234567890123456", empty), "", "16 digits = two numbers");
+  // nothing typed or pasted in front of a "+" that stays
+  assert.equal(phoneCharAllowed("6", { kind: "full", ...at("+30694", 0) }), false);
+  assert.equal(phoneCharAllowed("6", { kind: "full", ...at("+30694", 0, 6) }), true, "the selection holds the +");
+  assert.equal(cleanPhoneText("69", { kind: "local", ...at("+44", 0) }), "");
 });
 
 /** Every <input …> tag in full: braces and quotes are followed, so a ">" inside onChange={(e) => …} does not end it. */

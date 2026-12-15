@@ -24,6 +24,7 @@ export declare const LANGUAGE_APP: number;
 export declare const HOTEL_TV_LANGUAGE: TvLanguageCode;
 export declare function languageOfValue(v: unknown): TvLanguageCode | null;
 export declare function isGreekCountry(country: unknown): boolean;
+export declare function countryKnown(country: unknown): boolean;
 export declare function guestTvLanguage(guestLanguage: unknown, guestCountry?: unknown): TvLanguageCode;
 export declare function autoLanguageDecision(stay: { id: number; guestLanguage: string | null; guestCountry?: string | null } | null, lastOut: { id: number } | null, done?: Set<string>): { key: string; lang: TvLanguageCode } | null;
 export type SoundPolicy = { defaultVolume: number | null; minVolume: number | null; maxVolume: number | null; enforceMax: boolean };

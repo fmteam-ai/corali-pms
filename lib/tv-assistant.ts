@@ -10,7 +10,7 @@ import { anthropicApiKey } from "@/lib/provider-connections";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime, loadTvSettings } from "@/lib/tv";
 import { MAX_QUESTION, proposeTvActionTool, trimHistory, tvActionSchema, tvAssistantTexts, type TvAction } from "@/lib/tv-assistant-core";
-import { beaufort, currentStay, firstName, pickText, tvLanguage, type TvLanguage, type TvStay } from "@/lib/tv-core";
+import { beaufort, currentStay, firstName, pickText, stayScreenLanguage, tvLanguage, type TvLanguage, type TvStay } from "@/lib/tv-core";
 import { createTvRequest } from "@/lib/tv-requests";
 import { tvRequestTexts } from "@/lib/tv-requests-core";
 import { webSearchTool } from "@/lib/web-research";
@@ -81,7 +81,7 @@ async function screenStay(token: string, langOverride?: string | null): Promise<
   const state = currentStay(rows as unknown as TvStay[], today, hotelTime(), settings.checkOutTime);
   if (state.mode !== "stay") return "NO_STAY";
   const booking = rows.find((b) => b.reference === state.stay.reference)!;
-  return { ownerId, roomId: Number(s.room_id), roomCode: String(s.room_code), booking, lang: langOverride ? tvLanguage(langOverride) : tvLanguage(String(booking.guest_language ?? "en")), dailyLimit: settings.assistantDailyLimit, enabled: settings.assistant };
+  return { ownerId, roomId: Number(s.room_id), roomCode: String(s.room_code), booking, lang: langOverride ? tvLanguage(langOverride) : stayScreenLanguage(booking.guest_language as string | null, booking.guest_country as string | null), dailyLimit: settings.assistantDailyLimit, enabled: settings.assistant };
 }
 
 /** Conversation of the current stay (older stays in this room are removed first). */

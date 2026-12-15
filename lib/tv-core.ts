@@ -1,5 +1,6 @@
 // Corali TV: the welcome screen shown on each room's TV (Google TV stick + kiosk browser) and on guests' phones.
 // Pure rules (unit tested): which stay a room shows right now, the Wi-Fi QR payload, settings and screen texts.
+import { guestTvLanguage } from "../scripts/tv-command-core.mjs";
 import { normalizeTvApps, type TvApp } from "./tv-apps-core.ts";
 import { normalizeTvChannels, type TvChannel } from "./tv-channels-core.ts";
 import { normalizeInfoSections, type TvInfoSection } from "./tv-info.ts";
@@ -168,12 +169,22 @@ export function tvLanguage(value: string | null | undefined): TvLanguage {
   return (tvLanguages as readonly string[]).includes(l) ? (l as TvLanguage) : "en";
 }
 
+/**
+ * The welcome screen's language for a stay — the same rule as the TV's own language (owner 15/12/2026: «Αν έχει
+ * δηλώσει άλλη χώρα εκτός Ελλάδα, η τηλεόραση θα γυρίζει στα αγγλικά και οι ρυθμίσεις και η οθόνη καλωσορίσματος και
+ * η γλώσσα της τηλεόρασης»): a Greek country → Greek, any other country → English; without a country, a Greek booking
+ * → Greek, anything else → English.
+ */
+export function stayScreenLanguage(guestLanguage: string | null | undefined, guestCountry: string | null | undefined): TvLanguage {
+  return guestTvLanguage(guestLanguage, guestCountry) as TvLanguage;
+}
+
 /** Only the first name is ever shown on the screen. */
 export function firstName(guestName: string): string {
   return String(guestName ?? "").trim().split(/\s+/)[0]?.slice(0, 30) ?? "";
 }
 
-export type TvStay = { reference: string; guest_name: string; guest_language: string | null; check_in: string; check_out: string; status: string; adults: number; children: number };
+export type TvStay = { reference: string; guest_name: string; guest_language: string | null; guest_country?: string | null; check_in: string; check_out: string; status: string; adults: number; children: number };
 export type TvState = { mode: "idle" } | { mode: "stay"; stay: TvStay; departureToday: boolean };
 
 /** The stay a room's screen shows now: in house (arrival day onwards, until check-out time on the departure day). */

@@ -99,22 +99,33 @@ function plusAllowed(f: PhoneField): boolean {
   return !f.value.slice(f.selectionEnd).includes("+");
 }
 
-/** One typed character in a phone field at the caret: digits; "+" only first; a space only in a full number. */
+/** One typed character in a phone field at the caret: digits; "+" only first; a space only in a full number; nothing
+ *  in front of a "+" that stays (typing "6" before "+30…" would break the number). */
 export function phoneCharAllowed(ch: string, f: PhoneField): boolean {
-  if (/^\d$/.test(ch)) return true;
   if (ch === "+") return plusAllowed(f);
-  if (ch === " ") return f.kind === "full";
+  const beforePlus = f.selectionStart === 0 && f.value.slice(f.selectionEnd).startsWith("+");
+  if (/^\d$/.test(ch)) return !beforePlus;
+  if (ch === " ") return f.kind === "full" && !beforePlus && f.selectionStart > 0;
   return false;
 }
 
-/** Text pasted (or dropped) into a phone field: the digits (and spaces in a full number), with its leading "+".
- *  Returns "" (refuse) when the text holds more than one number ("694… / 22840…", one per line) or starts with a "+"
- *  that cannot go at the caret — the paste is never merged into another number or stripped of its country code. */
+/** The longest phone number (E.164: 15 digits). More digits in one paste = more than one number. */
+export const PHONE_MAX_DIGITS = 15;
+
+/**
+ * Text pasted into a phone field. ONE phone number, written the usual ways — digits, spaces, "-", ".", "(", ")" and a
+ * leading "+" — is cleaned: its digits (and spaces in a full number), with its "+". Anything else is refused ("")
+ * rather than guessed (independent reviews 15/12/2026): letters or other signs ("ή", "or", "ext. 12", a tab between
+ * two spreadsheet cells, "/"), more than 15 digits (two numbers run together), a "+" that cannot go at the caret, and
+ * digits in front of a "+" that stays in the field.
+ */
 export function cleanPhoneText(text: string, f: PhoneField): string {
   const t = text.trim();
-  if (/[/;,|\n]/.test(t)) return "";
+  if (!/^\+?[\d ().-]+$/.test(t)) return "";
+  const digitsOnly = t.replace(/\D/g, "");
+  if (!digitsOnly || digitsOnly.length > PHONE_MAX_DIGITS) return "";
   if (t.startsWith("+") && !plusAllowed(f)) return "";
-  const digits = f.kind === "local" ? t.replace(/\D/g, "") : t.replace(/[^\d ]/g, "").replace(/\s+/g, " ").trim();
-  if (!digits) return "";
+  if (!t.startsWith("+") && f.selectionStart === 0 && f.value.slice(f.selectionEnd).startsWith("+")) return "";
+  const digits = f.kind === "local" ? digitsOnly : t.replace(/[^\d ]/g, "").replace(/\s+/g, " ").trim();
   return (t.startsWith("+") ? "+" : "") + digits;
 }

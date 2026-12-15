@@ -79,7 +79,7 @@ try {
   await paste("#local", "+1 555 123 4567");
   assert.equal(await val("#local"), "+15551234567", "a foreign number keeps its +");
   await page.locator("#local").fill("");
-  await paste("#local", "694 123-4567 κιν.");
+  await paste("#local", "694 123-4567");
   assert.equal(await val("#local"), "6941234567", "local phone pasted");
   console.log("ok 1 - local phone: digits only, a leading + for a foreign number (typed and pasted)");
 
@@ -87,7 +87,7 @@ try {
   await page.locator("#full").pressSequentially("+30 22840x 1+234");
   assert.equal(await val("#full"), "+30 22840 1234", "full phone typed");
   await page.locator("#full").fill("");
-  await paste("#full", "+30 (22840) 1234 - reception");
+  await paste("#full", "+30 (22840) 1234");
   assert.equal(await val("#full"), "+30 22840 1234", "full phone pasted");
   assert.equal(await page.locator("#fullState").textContent(), "+30 22840 1234", "React state = cleaned paste");
   console.log("ok 2 - full phone: leading +, digits, spaces; React sees the cleaned paste");
@@ -116,9 +116,17 @@ try {
   await page.locator("#cost").fill("");
   assert.equal(await paste("#cost", "1,250"), true);
   assert.equal(await val("#cost"), "", "«1,250» (€1,250 or €1.25?) refused, not guessed");
-  assert.equal(await paste("#full", "694 123 4567 / 22840 12345"), true);
-  assert.equal(await val("#full"), "+30 22840 1234", "two numbers are not merged into the phone");
+  for (const two of ["694 123 4567 / 22840 12345", "6941234567\t2284012345", "6941234567 ή 2284012345"]) {
+    assert.equal(await paste("#full", two), true, two);
+    assert.equal(await val("#full"), "+30 22840 1234", `«${two}» is not merged into the phone`);
+  }
   assert.equal(await paste("#euros", "250"), false, "a clean paste goes through untouched");
+  const dropped = await page.locator("#amount").evaluate((el) => {
+    const dt = new DataTransfer(); dt.setData("text/plain", "5");
+    const ev = new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true });
+    el.dispatchEvent(ev); return ev.defaultPrevented;
+  });
+  assert.equal(dropped, true, "a drop into a guarded field is refused");
   console.log("ok 5 - a paste that would change the amount is refused");
 
   // 6. text amount fields (inputMode=decimal, e.g. maintenance cost, prices): digits and ONE decimal point

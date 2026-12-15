@@ -41,8 +41,10 @@ test("L3. automatic choice: Greek booking → el, anyone else → en; check-out 
   assert.deepEqual(autoLanguageDecision(null, { id: 7 }), { key: "out:7", lang: "el" }, "check-out → back to Ελληνικά");
   assert.equal(autoLanguageDecision({ id: 7, guestLanguage: "en" }, null, new Set(["in:7"])), null, "never twice (a staff change in the stay stays)");
   assert.equal(autoLanguageDecision(null, null), null);
-  // Greek guest by country even when the booking was made in English; foreign country with Greek booking stays Greek
-  for (const [lang, country, want] of [["en", "GR", "el"], ["en", "Ελλάδα", "el"], ["en", "Greece", "el"], ["de", "DE", "en"], ["en", "", "en"], ["el", "DE", "el"], [null, "gr", "el"], ["en", "Grenada", "en"]]) assert.equal(guestTvLanguage(lang, country), want, `${lang}/${country}`);
+  // owner 15/12/2026: the country decides when the booking has one — a foreign guest whose booking was left on the
+  // form's default Greek gets English; without a country the booking language decides
+  for (const [lang, country, want] of [["en", "GR", "el"], ["en", "Ελλάδα", "el"], ["en", "Greece", "el"], ["de", "DE", "en"], ["en", "", "en"], ["el", "DE", "en"], ["el", "GB", "en"], ["el", "", "el"], ["el", null, "el"], [null, "gr", "el"], ["en", "Grenada", "en"]]) assert.equal(guestTvLanguage(lang, country), want, `${lang}/${country}`);
+  assert.deepEqual(autoLanguageDecision({ id: 10, guestLanguage: "el", guestCountry: "DE" }, null), { key: "in:10", lang: "en" }, "foreign country, form default Greek → English");
   assert.deepEqual(autoLanguageDecision({ id: 9, guestLanguage: "en", guestCountry: "GR" }, null), { key: "in:9", lang: "el" });
 });
 
@@ -136,4 +138,20 @@ test("L5. wiring: delivery gate, auto hook before the check, never superseded, m
   const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
   assert.match(ws, /report\(id, same, pm\.isInteractive\(\), same \? "" : "LANGUAGE_NOT_APPLIED"/, "success only after the read-back");
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Tv2Client.java", "utf8"), /x\.put\("language", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_locale"\)\)/);
+});
+
+test("L-screen. the welcome screen follows the TV's rule (owner 15/12/2026): Greece → Greek, any other country → English", async () => {
+  const { stayScreenLanguage } = await import("../lib/tv-core.ts");
+  for (const [lang, country, want] of [
+    ["el", "DE", "en"], ["el", "GB", "en"], ["el", "GR", "el"], ["en", "GR", "el"], ["fr", "FR", "en"], ["de", "AT", "en"],
+    ["el", "", "el"], ["el", null, "el"], ["en", null, "en"], ["fr", null, "en"], ["xx", "DE", "en"],
+  ] as const) assert.equal(stayScreenLanguage(lang, country), want, `${lang}/${country}`);
+});
+
+test("L-form. the new-booking form picks the guest language from the country", async () => {
+  const { countryGuestLanguage } = await import("../lib/dial-codes.ts");
+  for (const [c, want] of [["GR", "el"], ["gr", "el"], ["FR", "fr"], ["DE", "de"], ["AT", "de"], ["IT", "it"], ["ES", "es"], ["GB", "en"], ["US", "en"], ["CY", "en"], ["", "en"]] as const) assert.equal(countryGuestLanguage(c), want, c);
+  const form = (await import("node:fs")).readFileSync("app/pms/reservations/new/new-reservation-form.tsx", "utf8");
+  assert.match(form, /setGuestLang\(countryGuestLanguage\(e\.target\.value\)\)/);
+  assert.match(form, /<select name="language" value=\{guestLang\}/);
 });

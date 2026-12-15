@@ -111,7 +111,7 @@ export function AnalyticsTools({ el, settings, tests, mayDraft, mayApprove, toda
             </div>
             <label style={field}>{el ? "Υπόθεση" : "Hypothesis"}<textarea value={ab.hypothesis} onChange={set("hypothesis")} maxLength={500} rows={2} /></label>
             <button type="button" disabled={busy} style={{ marginTop: 8 }} onClick={() => run({
-              action: "ab_create", name: ab.name, hypothesis: ab.hypothesis, kpi: ab.kpi, baselineValue: Number(ab.baselineValue), minSamplePerArm: Number(ab.minSamplePerArm),
+              action: "ab_create", name: ab.name, hypothesis: ab.hypothesis, kpi: ab.kpi, baselineValue: Number(ab.baselineValue.replace(",", ".")), minSamplePerArm: Number(ab.minSamplePerArm),
               startDate: ab.startDate, endDate: ab.endDate, audience: ab.audience, arms: [{ key: "A", cid: ab.armA, label: "A" }, { key: "B", cid: ab.armB, label: "B" }],
             }, el ? "Το test καταχωρίστηκε (πρόχειρο)." : "Test registered (draft).")}>{el ? "Καταχώριση" : "Register"}</button>
           </details>

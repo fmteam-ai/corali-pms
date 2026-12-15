@@ -191,7 +191,7 @@ export function AdsSettingsForm({ el, settings }: { el: boolean; settings: { adA
         <label style={field}>Ad account ID<input value={v.adAccountId} placeholder="act_123…" onChange={(e) => setV({ ...v, adAccountId: e.target.value })} /></label>
         <label style={field}>Facebook Page ID<input value={v.pageId} onChange={(e) => setV({ ...v, pageId: e.target.value })} /></label>
         <label style={field}>{el ? "Access token" : "Access token"} {settings.tokenConfigured ? "✓" : ""}<input type="password" autoComplete="off" value={v.token} placeholder={settings.tokenConfigured ? (el ? "αποθηκευμένο — κενό = διατήρηση" : "stored — empty keeps it") : ""} onChange={(e) => setV({ ...v, token: e.target.value })} /></label>
-        <label style={field}>{el ? "Ημερήσιο όριο εφαρμογής € (0 = μηνιαίο / 30)" : "App daily limit € (0 = monthly / 30)"}<input type="number" min={0} value={v.daily} onChange={(e) => setV({ ...v, daily: Number(e.target.value) })} /></label>
+        <label style={field}>{el ? "Ημερήσιο όριο εφαρμογής € (0 = μηνιαίο / 30)" : "App daily limit € (0 = monthly / 30)"}<input type="number" min={0} step="0.01" value={v.daily} onChange={(e) => setV({ ...v, daily: Number(e.target.value) })} /></label>
         <label style={field}>{el ? "Αυτόματη παύση στο % του ορίου" : "Auto-pause at % of the limit"}<input type="number" min={50} max={100} value={v.near} onChange={(e) => setV({ ...v, near: Number(e.target.value) })} /></label>
         <label style={field}><span><input type="checkbox" checked={v.sandbox} onChange={(e) => setV({ ...v, sandbox: e.target.checked })} /> {el ? "Sandbox (χωρίς πραγματική δαπάνη)" : "Sandbox (no real spend)"}</span></label>
       </div>
