@@ -201,6 +201,10 @@ final class PrivacyAgent {
                 }
             }
         }
+        // owner 15/12/2026: the account screens are read in Greek or English only (the selector packs). A guest's language
+        // (fr/de/it/es, set at check-in) is put back to English first — what the check-out does anyway — so the removal
+        // works whatever language the TV was left in.
+        if (task.optBoolean("removeAccounts", false)) packLanguage(ctx, accDir);
         AccountCleanup.Result ar;
         try {
             ar = AccountCleanup.run(new LockWatch.Shell() {
@@ -554,5 +558,25 @@ final class PrivacyAgent {
         } finally {
             if (http != null) http.disconnect();
         }
+    }
+
+    /** True when Android's language is one the account-screen packs read (Greek / English). */
+    static boolean packLanguageOk(String tag) {
+        String l = tag == null ? "" : tag.toLowerCase(java.util.Locale.ROOT);
+        return l.startsWith("el") || l.startsWith("en");
+    }
+
+    /** Puts the TV in English when it is in another language, and waits (≤ 10 s) until Android really uses it. */
+    private static void packLanguage(Context ctx, File dir) {
+        String now = WakeService.systemLocale();
+        if (packLanguageOk(now)) return;
+        try {
+            String apk = ctx.getPackageManager().getApplicationInfo(ctx.getPackageName(), 0).sourceDir;
+            SelfAdbProbe.ownApk = apk;
+            SelfAdbProbe.Result r = SelfAdbProbe.shell(dir, SelfAdbProbe.setLocale(apk, "en-US"));
+            BootLog.add(ctx, "privacy: language " + now + " -> en-US for the account step: " + r.status.name());
+            long until = android.os.SystemClock.elapsedRealtime() + 10_000;
+            while (!packLanguageOk(WakeService.systemLocale()) && android.os.SystemClock.elapsedRealtime() < until) android.os.SystemClock.sleep(500);
+        } catch (Exception e) { BootLog.add(ctx, "privacy: language switch failed: " + e.getClass().getSimpleName()); }
     }
 }
