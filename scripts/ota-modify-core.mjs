@@ -66,7 +66,7 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
   if (!ledger) {
     const balance = rev.paymentCollect === "ota" ? 0 : Math.max(0, Number(b.balance_cents) + room.totalCents - Number(b.total_cents));
     await client.query(
-      `UPDATE bookings SET room_id=$2,check_in=$3,check_out=$4,total_cents=$5,balance_cents=$6,adults=$7,children=$8,guest_name=$9,guest_email=COALESCE($10,guest_email),guest_phone=$11,special_requests=$12,external_room_type=$13,version=version+1 WHERE id=$1`,
+      `UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $2 THEN (extract(epoch FROM clock_timestamp())*1000)::bigint ELSE room_assigned_at END,room_id=$2,check_in=$3,check_out=$4,total_cents=$5,balance_cents=$6,adults=$7,children=$8,guest_name=$9,guest_email=COALESCE($10,guest_email),guest_phone=$11,special_requests=$12,external_room_type=$13,version=version+1 WHERE id=$1`,
       [b.id, stay.roomId, stay.checkIn, stay.checkOut, room.totalCents, balance, stay.adults, stay.children, ...guest, stay.roomType],
     );
   } else {
@@ -110,7 +110,7 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
       else await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'refund','other',$3,$4,$5,'channex',$6,'ota',$7)`, [owner, b.id, `Τροποποίηση OTA: επιστροφή μέσω ${rev.channel} / OTA modification: refunded via ${rev.channel}`, -delta, next[0]?.payer ?? payer, now, ref]);
     }
     await client.query(
-      `UPDATE bookings SET room_id=$2,check_in=$3,check_out=$4,adults=$5,children=$6,guest_name=$7,guest_email=COALESCE($8,guest_email),guest_phone=$9,special_requests=$10,external_room_type=$11,folio_initialized_at=COALESCE(folio_initialized_at,$12),version=version+1 WHERE id=$1`,
+      `UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $2 THEN (extract(epoch FROM clock_timestamp())*1000)::bigint ELSE room_assigned_at END,room_id=$2,check_in=$3,check_out=$4,adults=$5,children=$6,guest_name=$7,guest_email=COALESCE($8,guest_email),guest_phone=$9,special_requests=$10,external_room_type=$11,folio_initialized_at=COALESCE(folio_initialized_at,$12),version=version+1 WHERE id=$1`,
       [b.id, stay.roomId, stay.checkIn, stay.checkOut, stay.adults, stay.children, ...guest, stay.roomType, now],
     );
     const entries = (await client.query(`SELECT entry_type,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2`, [owner, b.id])).rows;

@@ -408,7 +408,7 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // climate fee, fee → fees) move with the charge they correct — never a «discount», which is accommodation.
     // Each line is paid by whoever pays the lines it corrects (linesByPayer: company-paid lines stay company).
     for (const line of quote.chargeLines) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,$6,'guest-change',$7)`, [owner, b.id, line.category, line.description.slice(0, 300), line.amountCents, line.payer, now]);
-    await c.query(`UPDATE bookings SET check_in=$1,check_out=$2,room_id=$3,version=version+1 WHERE owner_id=$4 AND id=$5`, [checkIn, checkOut, quote.roomId, owner, b.id]);
+    await c.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $3 THEN (extract(epoch FROM clock_timestamp())*1000)::bigint ELSE room_assigned_at END,check_in=$1,check_out=$2,room_id=$3,version=version+1 WHERE owner_id=$4 AND id=$5`, [checkIn, checkOut, quote.roomId, owner, b.id]);
     await recalcBooking(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];
     await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_change_dates',$3,$4,$5)`, [owner, b.id, JSON.stringify(before), JSON.stringify(after), now]);

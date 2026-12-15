@@ -89,7 +89,8 @@ for (const failAt of ["early", "middle", "final"] as const) {
 }
 
 const S3_ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
-  "booking_session_id"]; // (+ review 13/12: the online checkout session of a multi-room reservation — new, nullable)
+  "booking_session_id", // (+ review 13/12: the online checkout session of a multi-room reservation — new, nullable)
+  "room_assigned_at"]; // (+ TV language 15/12: when the booking got its current room — new, nullable)
 const S6_INBOX = ["kind", "lead_id", "thread_ref"];
 const R14_PAYMENTS = ["capture_sent_at"]; // review 14: when a card hold capture was sent (new, nullable)
 test("RT-02: v204 → v206 keeps every reservation, payment, room and the settings the owner edited; a second run changes nothing", async () => {

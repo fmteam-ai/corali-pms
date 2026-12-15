@@ -89,7 +89,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         // Directive §3: the shared definition (incl. confirmed late check-outs); the room lock is already held.
         await assertRoomsFree(client,user.ownerId,[Number(next.roomId)],String(next.checkIn),String(next.checkOut),{now,exceptBookingId:id});
       }
-      const result=await client.query(`UPDATE bookings SET room_id=$1,check_in=$2,check_out=$3,status=$4,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version]);
+      const result=await client.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN (extract(epoch FROM clock_timestamp())*1000)::bigint ELSE room_assigned_at END,room_id=$1,check_in=$2,check_out=$3,status=$4,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version]);
       if(!result.rowCount) throw new Error("VERSION_CONFLICT");
       let saved=result.rows[0];
       if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
