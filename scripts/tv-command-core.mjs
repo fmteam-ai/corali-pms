@@ -76,6 +76,8 @@ export const LANGUAGE_COMMANDS = ["SET_LANGUAGE"];
  * δηλαδή 6 γλώσσες»). Values 1–2 since Corali TV 1.29; 3–6 since 1.31 (versionCode 32).
  */
 export const TV_LANGUAGES = ["el", "en", "fr", "de", "it", "es"];
+// own keys only (never "toString" & co.); also runs in guests' older browsers (booking form), so no Object.hasOwn
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const LANGUAGE_VALUES = { el: 1, en: 2, fr: 3, de: 4, it: 5, es: 6 };
 /** The Android language tag each value sets (LocaleTool / WakeService.setLanguage accept exactly these). */
 export const LANGUAGE_TAGS = { el: "el-GR", en: "en-US", fr: "fr-FR", de: "de-DE", it: "it-IT", es: "es-ES" };
@@ -89,7 +91,7 @@ export const languageOfValue = (v) => TV_LANGUAGES.find((l) => LANGUAGE_VALUES[l
 /** True when a TV app of this versionCode can switch to this language. */
 export function appRunsLanguage(appVersion, lang) {
   const v = Number(appVersion);
-  if (appVersion === null || appVersion === undefined || !Number.isFinite(v) || !(lang in LANGUAGE_VALUES)) return false;
+  if (appVersion === null || appVersion === undefined || !Number.isFinite(v) || !own(LANGUAGE_VALUES, String(lang))) return false;
   return v >= (lang === "el" || lang === "en" ? LANGUAGE_APP : LANGUAGE_APP_ALL);
 }
 /**
@@ -106,10 +108,19 @@ const COUNTRY_LANGUAGE = {
   de: ["DE", "AT", "LI", "CH"],
   it: ["IT", "SM", "VA"],
 };
+// the usual ISO 3166 alpha-3 codes of those countries (a booking from another system may carry these)
+const COUNTRY_ALPHA3 = {
+  GRC: "el", CYP: "el", ESP: "es", MEX: "es", ARG: "es", COL: "es", CHL: "es", PER: "es", VEN: "es", ECU: "es", GTM: "es", CUB: "es", BOL: "es", DOM: "es",
+  HND: "es", PRY: "es", SLV: "es", NIC: "es", CRI: "es", PAN: "es", URY: "es", PRI: "es", FRA: "fr", MCO: "fr", LUX: "fr", DEU: "de", AUT: "de", LIE: "de",
+  CHE: "de", ITA: "it", SMR: "it", VAT: "it",
+};
 const COUNTRY_NAME_LANGUAGE = {
   greece: "el", "ελλάδα": "el", "ελλαδα": "el", "ελλάς": "el", hellas: "el", cyprus: "el", "κύπρος": "el", "κυπρος": "el",
   spain: "es", "españa": "es", espana: "es", mexico: "es", "méxico": "es", argentina: "es", colombia: "es", chile: "es", peru: "es", "perú": "es",
-  france: "fr", germany: "de", deutschland: "de", austria: "de", "österreich": "de", switzerland: "de", italy: "it", italia: "it",
+  venezuela: "es", ecuador: "es", uruguay: "es", paraguay: "es", bolivia: "es", cuba: "es", guatemala: "es", honduras: "es", nicaragua: "es",
+  panama: "es", "panamá": "es", "costa rica": "es", "el salvador": "es", "dominican republic": "es", "puerto rico": "es", "ισπανία": "es", "μεξικό": "es",
+  france: "fr", monaco: "fr", luxembourg: "fr", "γαλλία": "fr", germany: "de", deutschland: "de", austria: "de", "österreich": "de", switzerland: "de",
+  liechtenstein: "de", "γερμανία": "de", "αυστρία": "de", "ελβετία": "de", italy: "it", italia: "it", "san marino": "it", "ιταλία": "it",
 };
 /** A country value that means Greece (ISO code or name, Greek or English). */
 export function isGreekCountry(country) {
@@ -126,9 +137,10 @@ export function countryTvLanguage(country) {
   const raw = String(country ?? "").trim();
   if (raw === "") return "en";
   const code = raw.toUpperCase();
-  if (code === "GRC") return "el";
+  if (own(COUNTRY_ALPHA3, code)) return COUNTRY_ALPHA3[code];
   for (const [lang, codes] of Object.entries(COUNTRY_LANGUAGE)) if (codes.includes(code)) return lang;
-  return COUNTRY_NAME_LANGUAGE[raw.toLowerCase()] ?? "en";
+  const name = raw.toLowerCase();
+  return own(COUNTRY_NAME_LANGUAGE, name) ? COUNTRY_NAME_LANGUAGE[name] : "en";
 }
 /**
  * The TV language for a guest (owner 15/12/2026): the language of the country in the booking; without a country, the

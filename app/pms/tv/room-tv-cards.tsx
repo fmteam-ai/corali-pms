@@ -126,7 +126,7 @@ const DEGRADED: Record<string, string> = { TV_OFFLINE: "η TV δεν επικο�
 /** The physical test of one function, started and confirmed on the same card (owner 2/12/2026: one screen for everything). */
 const TRIAL_LABEL: Record<string, string> = { settings_lock: "Κλείδωμα ρυθμίσεων", volume_control: "Ένταση", standby: "Σβήσιμο οθόνης", wake: "Άναμμα οθόνης", factory_menu: "Factory / Design Menu", language: "Γλώσσα TV (Ελληνικά / English)" };
 const TRIAL_DO: Record<string, string> = {
-  language: "πατήστε «Γλώσσα TV: English» → «✓ εκτελέστηκε» (τα μενού της TV αλλάζουν γλώσσα), μετά «Γλώσσα TV: Ελληνικά» → «✓ εκτελέστηκε»",
+  language: "πατήστε «Γλώσσα TV: Ελληνικά» → «✓ εκτελέστηκε» (τα μενού της TV αλλάζουν γλώσσα), μετά «Γλώσσα TV: English» → «✓ εκτελέστηκε» (το άδειο δωμάτιο μένει στα Αγγλικά)",
   factory_menu: "με την οθόνη αναμμένη πατήστε «Factory Menu» → «✓ εκτελέστηκε» (το μενού ήρθε μπροστά)· ΜΗΝ αλλάξετε τίποτα μέσα, Πίσω για έξοδο",
   settings_lock: "πατήστε «Ξεκλείδωμα» → «✓ εκτελέστηκε», μετά «Κλείδωμα» → «✓ εκτελέστηκε»",
   volume_control: "αλλάξτε την ένταση δύο φορές («Ένταση +» / «−») → «✓ εκτελέστηκε»",

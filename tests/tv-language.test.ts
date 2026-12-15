@@ -128,12 +128,12 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
   await verifyLanguage(db);
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_LANGUAGE"), true);
   const plan = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
-  assert.deepEqual(plan, { key: `in:${b}`, lang: "en", roomId, value: 2 }, "Deutsch on an app version the PMS does not know → English");
+  assert.deepEqual(plan, { key: `in:${b}@en`, lang: "en", roomId, value: 2 }, "Deutsch on an app version the PMS does not know → English (own key: Deutsch once the app runs it)");
   await tv2.recordLanguageAuto(db.c, o, tv.deviceId, plan!, 1);
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "once per check-in");
   await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
   const out = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
-  assert.deepEqual(out, { key: `out:${b}`, lang: "en", roomId, value: 2 }, "check-out → English");
+  assert.deepEqual(out, { key: `out:${b}@en`, lang: "en", roomId, value: 2 }, "check-out → English");
   await tv2.recordLanguageAuto(db.c, o, tv.deviceId, out!, 2);
   const g = await booking(db, roomId, "checked_in", "el");
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
@@ -147,7 +147,25 @@ test("L4b. Corali TV 1.31: a Spanish / Mexican guest's check-in → Español (va
   await db.query(`UPDATE bookings SET guest_country='MX' WHERE id=$1`, [b]);
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}`, lang: "es", roomId, value: 6 }, "Mexico on 1.31 → Español");
   await db.query(`UPDATE tv_screens SET app_version=31 WHERE room_id=$1`, [roomId]);
-  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}`, lang: "en", roomId, value: 2 }, "1.30 does not know Español → English");
+  const old = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
+  assert.deepEqual(old, { key: `in:${b}@en`, lang: "en", roomId, value: 2 }, "1.30 does not know Español → English");
+  await tv2.recordLanguageAuto(db.c, o, tv.deviceId, old!, 1);
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "English once");
+  // review 15/12/2026: the TV is updated to 1.31 during the stay → Español goes out once (the welcome screen shows it)
+  await db.query(`UPDATE tv_screens SET app_version=32 WHERE room_id=$1`, [roomId]);
+  const upd = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
+  assert.deepEqual(upd, { key: `in:${b}`, lang: "es", roomId, value: 6 });
+  await tv2.recordLanguageAuto(db.c, o, tv.deviceId, upd!, 2);
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "then never again in this stay");
+  // a check-out recorded before 15/12/2026 (back to Ελληνικά, key without a language) → English once
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
+  await tv2.recordLanguageAuto(db.c, o, tv.deviceId, { key: `out:${b}`, lang: "el", roomId, value: 1 } as never, 3);
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `out:${b}@en`, lang: "en", roomId, value: 2 }, "a room left in Greek goes to English");
+});
+
+test("L3c. country names and alpha-3 codes; never an inherited object key", () => {
+  for (const [c, want] of [["ESP", "es"], ["mex", "es"], ["DEU", "de"], ["FRA", "fr"], ["ITA", "it"], ["CYP", "el"], ["GBR", "en"], ["Ecuador", "es"], ["Uruguay", "es"], ["Ισπανία", "es"], ["Γερμανία", "de"], ["toString", "en"], ["constructor", "en"], ["__proto__", "en"]] as const) assert.equal(countryTvLanguage(c), want, c);
+  assert.equal(appRunsLanguage(32, "toString"), false);
 });
 
 test("L5. wiring: delivery gate, auto hook before the check, never superseded, manual route, Android allow-list", () => {
