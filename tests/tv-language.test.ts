@@ -139,6 +139,21 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}@el`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
 });
 
+const manual = (db: DB, roomId: number, at: number, status = "EXECUTED") =>
+  db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$4)`, [o, roomId, status, at]);
+
+test("L4c. 8th review: staff win also before the first automatic send (TV off at check-in); an older stay's staff choice never blocks", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  await verifyLanguage(db);
+  await manual(db, roomId, Date.now() - 60_000);                  // previous stay, by hand
+  const b = await booking(db, roomId, "checked_in", "el");        // checked_in_at = now
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}@el`, lang: "el", roomId, value: 1 }, "an earlier stay's staff command does not block a new check-in");
+  await manual(db, roomId, Date.now() + 1000);                     // reception sets it while the TV is still off
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "the staff choice made before any automatic send stands");
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now() + 2000]);
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `out:${b}@en`, lang: "en", roomId, value: 2 }, "check-out still goes to English");
+});
+
 test("L4b. Corali TV 1.31: Spanish / Mexican guest → Español (value 6); English first on 1.30, Español once the app is updated; staff always win", async () => {
   const db = await fresh(); const { tv, roomId } = await enrolled(db);
   await verifyLanguage(db);
@@ -148,19 +163,23 @@ test("L4b. Corali TV 1.31: Spanish / Mexican guest → Español (value 6); Engli
   await db.query(`UPDATE bookings SET guest_country='MX' WHERE id=$1`, [b]);
   assert.deepEqual(await send(1), { key: `in:${b}@en`, lang: "en", roomId, value: 2 }, "1.30 does not know Español → English");
   assert.equal(await send(2), null, "English once");
-  // the TV is updated to 1.31 during the stay (the device reports it) → Español goes out once (the welcome screen shows it)
-  await db.query(`UPDATE tv_devices SET app_version=32 WHERE device_id=$1`, [tv.deviceId]);
-  assert.deepEqual(await send(3), { key: `in:${b}@es`, lang: "es", roomId, value: 6 }, "the device's own version counts");
+  // the TV is updated to 1.31 during the stay (its next check reports it) → Español goes out once (the welcome screen shows it)
+  await db.query(`UPDATE tv_screens SET app_version=32 WHERE room_id=$1`, [roomId]);
+  assert.deepEqual(await send(3), { key: `in:${b}@es`, lang: "es", roomId, value: 6 });
   assert.equal(await send(4), null, "then never again for that language");
   // the booking's country is corrected (MX → GR): the TV follows the welcome screen once
   await db.query(`UPDATE bookings SET guest_country='GR' WHERE id=$1`, [b]);
   assert.deepEqual(await send(5), { key: `in:${b}@el`, lang: "el", roomId, value: 1 });
   // staff set the language by hand → a later correction never undoes it
-  await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual','EXECUTED',$3,$3)`, [o, roomId, Date.now() + 1000]);
+  // (a manual command that never reached the TV does not count)
+  await manual(db, roomId, Date.now() + 500, "CANCELLED");
+  await db.query(`UPDATE bookings SET guest_country='FR' WHERE id=$1`, [b]);
+  assert.deepEqual(await send(51), { key: `in:${b}@fr`, lang: "fr", roomId, value: 3 }, "a cancelled staff command does not block");
+  await manual(db, roomId, Date.now() + 1000);
   await db.query(`UPDATE bookings SET guest_country='IT' WHERE id=$1`, [b]);
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "the staff choice stands for the rest of the stay");
-  // check-out → English (its own event)
-  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
+  // check-out (after the staff change) → English (its own event)
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now() + 2000]);
   assert.deepEqual(await send(6), { key: `out:${b}@en`, lang: "en", roomId, value: 2 });
   // a key without a language (recorded before 15/12/2026) covered its stay: a current stay is not re-sent on deploy
   const g = await booking(db, roomId, "checked_in", "de");
@@ -231,10 +250,15 @@ test("L7. owner 15/12/2026: the card shows the TV's language at all times — re
   assert.equal(old?.source, "tv_old"); assert.match(old!.text, /^Deutsch \(τελευταία ένδειξη \d\d\/\d\d \d\d:\d\d\)$/, "offline: the last report, with its time");
   assert.deepEqual(tvLanguageNow(scr({ app_version: 31 }), h(6), now), { text: "Español (από την τελευταία εντολή)", source: "command" }, "older app: the language the TV confirmed last");
   assert.equal(tvLanguageNow(scr({ app_version: 31 }), [], now), null, "unknown → nothing shown");
+  const newer = [{ id: 9, room_id: 1, command: "SET_LANGUAGE", status: "EXECUTED", error: "", created_at: now - 60_000, source: "manual", value: 4 }] as never;
+  assert.deepEqual(tvLanguageNow(scr({ screen_seen_at: now - 3_600_000, system_locale: "es-ES", system_locale_at: now - 3_600_000 }), newer, now), { text: "Deutsch (από την τελευταία εντολή)", source: "command" }, "a newer confirmed command beats an old report");
+  assert.deepEqual(tvLanguageNow(scr({ system_locale: "frr-DE", system_locale_at: now - 10_000 }), [], now), { text: "frr-DE", source: "tv" }, "a 3-letter language is not taken for «fr»");
   // the TV sends it, the PMS keeps it, the page reads it
-  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /if \(loc\.matches\("\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}"\)\) state \+= "&loc=" \+ Uri\.encode\(loc\);/);
-  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /locale: \/\^\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}\$\/\.test\(q\.get\("loc"\) \?\? ""\) \? q\.get\("loc"\) : null,/);
-  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /if \(row && report\.locale\) await db\(\)\.query\(`UPDATE tv_screens SET system_locale=\$3,system_locale_at=\$4 WHERE owner_id=\$1 AND room_id=\$2`, \[ownerId, roomId, report\.locale, now\]\);/);
+  const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
+  assert.match(ws, /final String loc = systemLocale\(\)\.replaceAll\("-\[uxUX\]-\.\*\$", ""\);/, "without regional preferences («-u-fw-mon»)");
+  assert.match(ws, /if \(loc\.matches\("\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}"\)\) state \+= "&loc=" \+ Uri\.encode\(loc\);/);
+  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /locale: \(\(l\) => \(\/\^\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}\$\/\.test\(l\) \? l : null\)\)\(\(q\.get\("loc"\) \?\? ""\)\.replace\(\/-\[uxUX\]-\.\*\$\/, ""\)\),/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /system_locale=COALESCE\(\$13,system_locale\),system_locale_at=CASE WHEN \$13::text IS NOT NULL THEN \$3 ELSE system_locale_at END/, "in the check's own UPDATE (no extra write)");
   assert.match(readFileSync("lib/tv.ts", "utf8"), /s\.system_locale,s\.system_locale_at,/);
   const db = await fresh();
   const cols = (await db.query(`SELECT column_name FROM information_schema.columns WHERE table_name='tv_screens' AND column_name LIKE 'system_locale%' ORDER BY 1`)).rows.map((r) => r.column_name);

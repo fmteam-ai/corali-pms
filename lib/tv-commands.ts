@@ -161,12 +161,14 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
   const b = (v: boolean | null | undefined) => (v === null || v === undefined ? null : v ? 1 : 0);
   // v164: what the PMS knew before this check — to record silences (TV / Wi-Fi asleep) and screen changes.
   const before = (await db().query(`SELECT screen_seen_at,screen_interactive FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0];
+  // owner 15/12/2026: + the TV's Android language as it reports it now (≥ 1.31, $13), shown on the room's card
   const row = (await db().query(
     `UPDATE tv_screens SET screen_seen_at=$3,screen_interactive=$4,app_version=COALESCE($5,app_version),app_admin=COALESCE($6,app_admin),
        volume_percent=COALESCE($7,volume_percent),volume_muted=COALESCE($8,volume_muted),volume_fixed=COALESCE($9,volume_fixed),
-       caps_json=COALESCE($10,caps_json),policy_clamped_at=CASE WHEN $11::boolean THEN $3 ELSE policy_clamped_at END,policy_rev_applied=COALESCE($12,policy_rev_applied)
+       caps_json=COALESCE($10,caps_json),policy_clamped_at=CASE WHEN $11::boolean THEN $3 ELSE policy_clamped_at END,policy_rev_applied=COALESCE($12,policy_rev_applied),
+       system_locale=COALESCE($13,system_locale),system_locale_at=CASE WHEN $13::text IS NOT NULL THEN $3 ELSE system_locale_at END
       WHERE owner_id=$1 AND room_id=$2 RETURNING ${POWER_METHOD_SQL} AS method,screen_auto_state,network_standby,power_off_mode`,
-    [ownerId, roomId, now, b(report.interactive), report.version, b(report.admin), report.volume ?? null, b(report.muted), b(report.fixed), report.caps ? JSON.stringify(parseCapabilities(report.caps)) : null, report.clamped === true, report.policyRev ?? null],
+    [ownerId, roomId, now, b(report.interactive), report.version, b(report.admin), report.volume ?? null, b(report.muted), b(report.fixed), report.caps ? JSON.stringify(parseCapabilities(report.caps)) : null, report.clamped === true, report.policyRev ?? null, report.locale ?? null],
   )).rows[0];
   if (row && before) {
     const prevSeen = num(before.screen_seen_at), prevOn = num(before.screen_interactive), nowOn = b(report.interactive);
@@ -178,8 +180,6 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     }
   }
   if (row && report.standby) await db().query(`UPDATE tv_screens SET standby_diag=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, JSON.stringify(report.standby)]);
-  // owner 15/12/2026: the TV's Android language as it reports it now (≥ 1.31), shown on the room's card
-  if (row && report.locale) await db().query(`UPDATE tv_screens SET system_locale=$3,system_locale_at=$4 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.locale, now]);
   // v163: the menu lock as the TV read it (≥ 1.14); the state is derived here, never taken from the app as text.
   if (row && report.menuLock && parseMenuLockRaw(report.menuLock)) {
     await db().query(`UPDATE tv_screens SET menu_lock_raw=$3,menu_lock_state=$4,menu_lock_seen_at=$5 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.menuLock, menuLockState(report.menuLock), now]);

@@ -914,23 +914,27 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return null;
-  const stay = (await c.query(`SELECT id,guest_language,guest_country FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
-  const out = stay ? null : (await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const stay = (await c.query(`SELECT id,guest_language,guest_country,checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const out = stay ? null : (await c.query(`SELECT id,checked_out_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const events = (await c.query(`SELECT at,detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows
     .map((r) => ({ at: Number(r.at), key: String(safeJsonParse(r.detail_json).key ?? "") }));
   const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null, guestCountry: stay.guest_country ?? null } : null, out ? { id: Number(out.id) } : null);
   if (!pick) return null;
-  // the app version as the device itself last reported it (what verification uses), or the screen's if higher
-  const version = Math.max(Number(d.app_version ?? 0) || 0, Number(s.app_version ?? 0) || 0) || null;
+  // the app version the room's TV reports in every check (≈ 20 s), else the one its device identity last reported
+  const version = s.app_version ?? d.app_version ?? null;
   const lang = languageForApp(pick.lang, version);
   const key = `${pick.key}@${lang}`;
   // a check-in key without a language (before 15/12/2026) already covered its stay; a check-out one sent Ελληνικά, so
   // that room goes to English once
   if (events.some((e) => e.key === key || (pick.key.startsWith("in:") && e.key === pick.key))) return null;
+  // staff changed the language by hand since the last automatic one of this stay event — or since the event itself
+  // (check-in / check-out time) when none went out yet (the TV was off, or «language» was verified later) → their
+  // choice stands. A command that never reached the TV (cancelled, expired, failed) does not count.
   const last = events.find((e) => e.key.startsWith(`${pick.key}@`));
-  if (last) {
-    // staff changed the language by hand after the last automatic one of this stay event → their choice stands
-    const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND created_at>$3 LIMIT 1`, [owner, s.room_id, last.at]);
+  const eventAt = Number(stay ? stay.checked_in_at : out?.checked_out_at);
+  const since = last ? last.at : Number.isFinite(eventAt) && eventAt > 0 ? eventAt : null;
+  if (since !== null) {
+    const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND status IN ('PENDING','DELIVERED','EXECUTED') AND created_at>$3 LIMIT 1`, [owner, s.room_id, since]);
     if (manual.rows.length) return null;
   }
   return { key, lang, roomId: Number(s.room_id), value: LANGUAGE_VALUES[lang] };

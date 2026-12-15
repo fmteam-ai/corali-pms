@@ -455,11 +455,14 @@ export const LANGUAGE_BUTTONS: { lang: TvLanguageCode; label: string; short: str
  */
 export function tvLanguageNow(s: SScreen, history: SCommand[] | undefined, now: number): { text: string; source: "tv" | "tv_old" | "command" } | null {
   const name = (tag: string) => {
-    const b = LANGUAGE_BUTTONS.find((x) => x.lang === tag.slice(0, 2).toLowerCase());
+    const b = LANGUAGE_BUTTONS.find((x) => x.lang === tag.split("-")[0].toLowerCase());
     return b ? b.label.split(" ").slice(1).join(" ") : tag;
   };
+  const cmd = [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
   if (s.system_locale && s.system_locale_at) {
     if (isOnline(s, now) && now - s.system_locale_at <= ONLINE_MS) return { text: name(s.system_locale), source: "tv" };
+    // a language the PMS set (and the TV confirmed) after the last report wins over that old report
+    if (cmd && cmd.created_at > s.system_locale_at && languageOfValue(cmd.value)) return { text: `${name(languageOfValue(cmd.value)!)} (από την τελευταία εντολή)`, source: "command" };
     const d = new Date(s.system_locale_at);
     const at = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     return { text: `${name(s.system_locale)} (τελευταία ένδειξη ${at})`, source: "tv_old" };
