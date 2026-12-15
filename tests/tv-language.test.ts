@@ -139,7 +139,7 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}@el`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
 });
 
-const manual = (db: DB, roomId: number, at: number, status = "EXECUTED", delivered = status !== "PENDING" && status !== "CANCELLED") =>
+const manual = (db: DB, roomId: number, at: number, status = "EXECUTED", delivered = status !== "PENDING" && status !== "CANCELLED" && status !== "EXPIRED") =>
   db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$4,$5)`, [o, roomId, status, at, delivered ? at : null]);
 
 test("L4c. 8th review: staff win also before the first automatic send (TV off at check-in); an older stay's staff choice never blocks", async () => {
@@ -164,6 +164,24 @@ test("L4c. 8th review: staff win also before the first automatic send (TV off at
   const c3 = await booking(db3, y.roomId, "checked_in", "el");
   await manual(db3, y.roomId, Date.now() + 1000, "TIMEOUT", false);
   assert.deepEqual(await tv2.languageAutoPlan(db3.c, o, y.tv.deviceId), { key: `in:${c3}@el`, lang: "el", roomId: y.roomId, value: 1 });
+});
+
+test("L4d. 10th review: a staff command the TV could not run (LANGUAGE_NOT_SUPPORTED) or that never reached it does not block; a stay without a check-in time counts from its booking, never from before the previous check-out", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  await verifyLanguage(db);
+  const t0 = Date.now() - 30 * 86_400_000;                         // booked a month ago
+  await manual(db, roomId, Date.now() - 20 * 86_400_000);          // staff, for the previous guest
+  const prev = await booking(db, roomId, "checked_out", "el");
+  await db.query(`UPDATE bookings SET checked_out_at=$2 WHERE id=$1`, [prev, Date.now() - 10 * 86_400_000]);
+  const b = await booking(db, roomId, "checked_in", "el");
+  await db.query(`UPDATE bookings SET checked_in_at=NULL, created_at=$2 WHERE id=$1`, [b, t0]); // older / imported row
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}@el`, lang: "el", roomId, value: 1 }, "the previous guest's staff choice does not block");
+  for (const [status, error, delivered] of [["FAILED", "LANGUAGE_NOT_SUPPORTED", true], ["FAILED", "CAPABILITY_NOT_VERIFIED", false], ["EXPIRED", "", false]] as const) {
+    await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,error,created_at,expires_at,delivered_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$5,$5,$6)`, [o, roomId, status, error, Date.now() - 1000, delivered ? Date.now() - 1000 : null]);
+    assert.notEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, `${status} ${error ?? ""} does not block`);
+  }
+  await manual(db, roomId, Date.now() - 500);                     // received by the TV (its report was lost)
+  assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "a staff command the TV received blocks");
 });
 
 test("L7b. cleanLocale: regional preferences dropped, «und» and junk refused; a confirmed change updates the card's language", async () => {
@@ -226,7 +244,7 @@ test("L5. wiring: delivery gate, auto hook before the check, never superseded, m
   assert.match(route, /if \(!appRunsLanguage\(app\.app_version, x\.lang\)\) return Response\.json\(\{ ok: false, error: "APP_TOO_OLD" \}/, "fr / de / it / es refused to an app older than 1.31");
   assert.match(route, /queueCommand\(u\.ownerId, x\.roomId, "SET_LANGUAGE", "manual", u\.id, LANGUAGE_VALUES\[x\.lang\]/);
   assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU", "SET_LANGUAGE"\];/);
-  assert.match(readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8"), /locale: z\.string\(\)\.max\(20\)/);
+  assert.match(readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8"), /locale: z\.string\(\)\.max\(64\)/);
   const cards = readFileSync("app/pms/tv/room-tv-cards.tsx", "utf8");
   for (const l of ["languageButtons(s.app_version)", "Γλώσσα TV: ${", "LANGUAGE_NOT_SUPPORTED", "LANGUAGE_NOT_APPLIED"]) assert.ok(cards.includes(l), l);
   const java = readFileSync("android-tv/src/gr/hotelcorali/tv/SelfAdbProbe.java", "utf8");

@@ -251,9 +251,10 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
     [ownerId, roomId, now],
   )).rows[0];
   if (!next) return null;
-  // v207: queued between the scan above and this hand-out → checked again, never delivered ungated.
+  // v207: queued between the scan above and this hand-out → checked again, never delivered ungated. Never handed to the TV
+  // → delivered_at cleared again (review 15/12/2026: «received by the TV» must mean exactly that).
   if (gate && !gate(String(next.command), String(next.source), Number(next.id))) {
-    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, next.id, now]);
+    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='CAPABILITY_NOT_VERIFIED',finished_at=$3,delivered_at=NULL WHERE owner_id=$1 AND id=$2`, [ownerId, next.id, now]);
     return null;
   }
   const cmd = { id: Number(next.id), command: String(next.command), value: num(next.value), cap: num(next.cap) };
@@ -263,7 +264,7 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   if (cmd.value === TV_APP_PILOT.versionCode) {
     const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0]?.app_version;
     if (!(await pilotAvailable(ownerId)) || app === null || app === undefined || Number(app) !== TV_APP_PILOT.fromVersion || (await pilotRoomTaken(ownerId, roomId, false))) {
-      await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='PILOT_NOT_AVAILABLE',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
+      await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='PILOT_NOT_AVAILABLE',finished_at=$3,delivered_at=NULL WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
       return null;
     }
     return { ...cmd, file: TV_APP_PILOT.file, sha256: TV_APP_PILOT.sha256 };
@@ -271,7 +272,7 @@ async function deliver(ownerId: string, roomId: number, now: number, soundOnly: 
   // v207 review: only an update to exactly TV_APP_LATEST gets its file; any other target (an old pilot value after a
   // bump) ends FAILED instead of being handed another build.
   if (cmd.value !== TV_APP_LATEST.versionCode) {
-    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='UPDATE_TARGET_UNKNOWN',finished_at=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
+    await db().query(`UPDATE tv_screen_commands SET status='FAILED',error='UPDATE_TARGET_UNKNOWN',finished_at=$3,delivered_at=NULL WHERE owner_id=$1 AND id=$2`, [ownerId, cmd.id, now]);
     return null;
   }
   return { ...cmd, file: TV_APP_LATEST.file, sha256: TV_APP_LATEST.sha256 };

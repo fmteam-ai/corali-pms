@@ -305,7 +305,7 @@ public class WakeService extends Service {
         background.postDelayed(new Runnable() {
             @Override
             public void run() {
-                String now = systemLocale();
+                String now = systemLocale().replaceAll("-[uxUX]-.*$", ""); // without regional preferences, as in the check-in
                 boolean same = now.startsWith(want);
                 if (!same && System.currentTimeMillis() < until) { background.postDelayed(this, 1_000); return; }
                 try {

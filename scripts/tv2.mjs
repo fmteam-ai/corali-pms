@@ -914,7 +914,7 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return null;
-  const stay = (await c.query(`SELECT id,guest_language,guest_country,COALESCE(checked_in_at,created_at) AS checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const stay = (await c.query(`SELECT id,guest_language,guest_country,COALESCE(checked_in_at,GREATEST(created_at,(SELECT MAX(p.checked_out_at) FROM bookings p WHERE p.owner_id=$1 AND p.room_id=$2 AND p.checked_out_at IS NOT NULL))) AS checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const out = stay ? null : (await c.query(`SELECT id,checked_out_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const events = (await c.query(`SELECT at,detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows
     .map((r) => ({ at: Number(r.at), key: String(safeJsonParse(r.detail_json).key ?? "") }));
@@ -930,12 +930,14 @@ export async function languageAutoPlan(c, owner, deviceId) {
   // staff changed the language by hand since the last automatic one of this stay event — or since the event itself
   // (check-in / check-out time) when none went out yet (the TV was off, or «language» was verified later) → their
   // choice stands. A command still waiting, or one the TV received (even if its report was lost), counts; one that never
-  // reached the TV (cancelled, expired before delivery, refused by the gate) does not.
+  // reached the TV (cancelled, expired before delivery, refused by the gate), or one the TV could not run at all
+  // (LANGUAGE_NOT_SUPPORTED: Android's language did not change), does not. Without a check-in time (older or imported
+  // rows) the stay counts from its booking, but never from before the room's previous check-out.
   const last = events.find((e) => e.key.startsWith(`${pick.key}@`));
   const eventAt = Number(stay ? stay.checked_in_at : out?.checked_out_at);
   const since = last ? last.at : Number.isFinite(eventAt) && eventAt > 0 ? eventAt : null;
   if (since !== null) {
-    const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND (status='PENDING' OR delivered_at IS NOT NULL) AND created_at>$3 LIMIT 1`, [owner, s.room_id, since]);
+    const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND (status='PENDING' OR delivered_at IS NOT NULL) AND COALESCE(error,'')<>'LANGUAGE_NOT_SUPPORTED' AND created_at>$3 LIMIT 1`, [owner, s.room_id, since]);
     if (manual.rows.length) return null;
   }
   return { key, lang, roomId: Number(s.room_id), value: LANGUAGE_VALUES[lang] };
