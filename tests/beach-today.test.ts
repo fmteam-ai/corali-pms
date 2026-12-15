@@ -18,7 +18,7 @@ test("beaches today: light wind → the three nearest; no direction → not wind
   assert.deepEqual(calm.beaches.map((b) => b.name), ["Λογαράς", "Πίσω Λιβάδι", "Πούντα (μετά τον Λογαρά)"]);
   assert.equal(beachesToday(defaultBeaches, 7, null).windy, false);
   assert.ok(beachesToday(defaultBeaches, 6, 0, "near").beaches.every((b) => b.minutes <= 30));
-  for (const l of ["el", "en", "fr", "de", "it", "es"] as const) assert.match(beachTodayTexts[l].windy, /\{b\}.*\{dir\}/);
+  for (const l of ["el", "en", "fr", "de", "it", "es"] as const) { assert.match(beachTodayTexts[l].windy, /\{b\}/); assert.match(beachTodayTexts[l].windy, /\{dir\}/); }
 });
 
 test("beach names for guests who do not read Greek: Latin letters, bracketed note left out", async () => {

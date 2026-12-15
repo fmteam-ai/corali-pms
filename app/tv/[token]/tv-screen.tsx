@@ -112,6 +112,8 @@ const PRIVACY_NOTICE = {
   es: "Antes de su salida, cierre la sesión de sus cuentas personales. También puede eliminar este televisor de la lista de dispositivos de su cuenta.",
 };
 
+const TABS_LABEL = { el: "Πληροφορίες ξενοδοχείου", en: "Hotel information", fr: "Informations de l'hôtel", de: "Hotelinformationen", it: "Informazioni sull'hotel", es: "Información del hotel" };
+
 export function TvScreen({ token, lang }: { token: string; lang: string }) {
   const [data, setData] = useState<TvScreenData | null>(null);
   const [missing, setMissing] = useState(false);
@@ -418,7 +420,7 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
       </section>
 
       {(data.info.length > 0 || rq || data.channels.length > 0 || apps.length > 0 || data.assistant) && (
-        <nav className={`tvTabs${rq ? " withReq" : ""}`} ref={tabsRef} aria-label="Hotel information">
+        <nav className={`tvTabs${rq ? " withReq" : ""}`} ref={tabsRef} aria-label={TABS_LABEL[data.lang as keyof typeof TABS_LABEL] ?? TABS_LABEL.en}>
           <button type="button" data-key="home" className={tab === "home" ? "active" : ""} onClick={() => choose("home")}><TabIcon k="home" />{t.home}</button>
           {data.info.map((x) => <button type="button" key={x.key} data-key={x.key} className={tab === x.key ? "active" : ""} onClick={() => choose(x.key)}><TabIcon k={x.key} emoji={x.icon} />{x.title}</button>)}
           {apps.length > 0 && <button type="button" data-key="apps" className={tab === "apps" ? "active" : ""} onClick={() => choose("apps")}><FaThLarge aria-hidden />{data.appTexts.tab}</button>}

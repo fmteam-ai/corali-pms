@@ -128,3 +128,15 @@ test("review: the Greek beach line reads «Φυσάει Βοριάς 6 Μποφ�
   assert.equal(beachTodayTexts.el.windy.replace("{dir}", windNames.N.el).replace("{b}", "6").split(" — ")[0], "Φυσάει Βοριάς 6 Μποφόρ");
   assert.equal(beachTodayTexts.fr.windy.replace("{dir}", windNames.E.fr).replace("{b}", "5").split(" — ")[0], "Vent de 5 Beaufort secteur est");
 });
+
+test("review 2: an English the hotel clears drops the untouched default translations; the editor explains the rule", async () => {
+  const def = defaultInfoSections.find((s) => s.key === "housekeeping")!;
+  const [cleared] = normalizeInfoSections([{ key: "housekeeping", icon: "🧹", title: { en: def.title.en }, body: { el: "Δικό μας κείμενο", fr: def.body.fr, de: "Unser Text" } }]);
+  assert.equal(cleared.body.fr, undefined);
+  assert.equal(cleared.body.de, "Unser Text");
+  assert.equal(cleared.body.el, "Δικό μας κείμενο");
+  const { pmsT } = await import("../lib/pms-i18n.ts");
+  assert.match(pmsT("el")("tv.infoHelp"), /αν αλλάξετε το αγγλικό, οι έτοιμες μεταφράσεις φεύγουν/);
+  assert.match(pmsT("en")("tv.infoHelp"), /once you change the English, those ready-made translations are removed/);
+  assert.match(readFileSync("app/tv/[token]/tv-screen.tsx", "utf8"), /aria-label=\{TABS_LABEL\[data\.lang as keyof typeof TABS_LABEL\] \?\? TABS_LABEL\.en\}/);
+});
