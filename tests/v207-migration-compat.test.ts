@@ -149,7 +149,7 @@ async function snapshot(q: DB["q"]) {
   const tables = (await q(`SELECT relname FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace AND relname<>'migration_runs' ORDER BY 1`)).map((r) => String(r.relname));
   const shape = await shapeOf(q, true);
   const data: Record<string, string[]> = {};
-  // Rows are hashed without the C0 columns of booking_sessions / campaigns: adding a nullable column must not count as
+  // Rows are hashed without the C0 columns (C0_COLUMNS, every table listed there): adding a nullable column must not count as
   // a row change, but any change of a value (v206 column) still does.
   for (const t of tables) {
     const drop = C0_COLUMNS[t] ? ` - ARRAY[${C0_COLUMNS[t].map((c) => `'${c}'`).join(",")}]::text[]` : "";

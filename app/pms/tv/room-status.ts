@@ -17,7 +17,7 @@ export type SDevice = {
 export type SScreen = {
   room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null;
   volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null;
-  /** owner 15/12/2026: the Android language the TV reported in its last check (Corali TV ≥ 1.31) and when */
+  /** the Android language (owner request of 15.12.2026) the TV reported in its last check (Corali TV ≥ 1.31) and when */
   system_locale?: string | null; system_locale_at?: number | null;
   /** how the screen is switched on / off (GET /api/pms/tv/sound): only «android_agent» takes SCREEN_ON / SCREEN_OFF from here */
   power_method?: string | null;

@@ -141,7 +141,7 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
 
 // a room change exactly as the PMS writes it (reservations route, upgrades, guest self-service, OTA modifications)
 const move = (db: DB, bookingId: number, roomId: number) =>
-  db.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $2 THEN (extract(epoch FROM clock_timestamp())*1000)::bigint ELSE room_assigned_at END,room_id=$2 WHERE id=$1`, [bookingId, roomId]);
+  db.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $2 THEN $3 ELSE room_assigned_at END,room_id=$2 WHERE id=$1`, [bookingId, roomId, Date.now()]);
 
 const manual = (db: DB, roomId: number, at: number, status = "EXECUTED", delivered = status !== "PENDING" && status !== "CANCELLED" && status !== "TIMEOUT") =>
   db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$4,$5)`, [o, roomId, status, at, delivered ? at : null]);
@@ -403,7 +403,8 @@ test("L7. owner 15/12/2026: the card shows the TV's language at all times — re
 });
 
 test("L4h. every place the PMS changes a booking's room records when (room_assigned_at); a re-save of the same room does not", async () => {
-  const frag = /room_assigned_at=CASE WHEN room_id IS DISTINCT FROM \$(\d) THEN \(extract\(epoch FROM clock_timestamp\(\)\)\*1000\)::bigint ELSE room_assigned_at END,/g;
+  // (the PMS's own clock, like every other time the TV logic compares it with)
+  const frag = /room_assigned_at=CASE WHEN room_id IS DISTINCT FROM \$(\d+) THEN \$(\d+) ELSE room_assigned_at END,room_id=\$\1\b|room_assigned_at=CASE WHEN room_id IS DISTINCT FROM \$(\d+) THEN \$(\d+) ELSE room_assigned_at END,check_in=\$1,check_out=\$2,room_id=\$\3\b/g;
   for (const [f, n] of [["app/api/pms/reservations/[id]/route.ts", 1], ["lib/guest-orders.ts", 1], ["lib/guest-self-service.ts", 1], ["scripts/ota-modify-core.mjs", 2]] as const) {
     assert.equal((readFileSync(f, "utf8").match(frag) ?? []).length, n, f);
   }

@@ -956,7 +956,8 @@ export async function languageAutoPlan(c, owner, deviceId) {
   // A stay never counts from before the guest got this room (room_assigned_at): a staff choice for the guest who was
   // moved out, or made in the empty room before a guest was moved back, never blocks.
   const movedAt = moved !== null ? Number((await c.query(`SELECT room_assigned_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, moved])).rows[0]?.room_assigned_at) : NaN;
-  // (moved before 15/12/2026, or its check-out was never seen by the TV: from that guest's last check-in event here)
+  // (a move without a recorded time — before 15/12/2026 — or a check-out the TV never saw: counted from that guest's last
+  // check-in event here, so a staff choice made after it stands)
   const eventAt = moved !== null ? (Number.isFinite(movedAt) && movedAt > 0 ? movedAt : events[0].at) : Number(stay ? stay.stay_from : out?.checked_out_at);
   const base = Number.isFinite(eventAt) && eventAt > 0 ? eventAt : null;
   const sameEvent = last && !reassigned && last.key.startsWith(`${pick.key.slice(0, pick.key.indexOf(":"))}:`);
