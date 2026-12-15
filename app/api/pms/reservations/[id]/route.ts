@@ -66,6 +66,10 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         if (input.action==="check_in") {
           const ready=(await client.query(`SELECT ${ROOM_READY_SQL} AS ready,COALESCE((SELECT block_checkin FROM room_readiness_settings WHERE owner_id=r.owner_id),1) AS rule FROM rooms r WHERE r.owner_id=$1 AND r.id=$2`,[user.ownerId,next.roomId])).rows[0];
           if (ready && Number(ready.rule)===1 && !ready.ready) throw new Error("ROOM_NOT_READY");
+        }
+        // 5th review 15/12/2026 (LOW-3): a CHECKED-IN guest moved into a room uses its TV from now on, as at a check-in —
+        // the same TV-privacy rule applies (warn, or refuse with «block»)
+        if (input.action==="check_in" || (input.action==="move" && before.status==="checked_in" && Number(next.roomId)!==Number(before.room_id))) {
           // v205: the room TV may still hold the previous guest's data. «unproven» (a clearing that failed / is not
           // proven): warned by default, refused with «block». «not_protected» (no check-out clearing on that TV): a
           // notice only. A read failure is never «no risk»: the STORED rule is applied to it (isolated in savepoints so

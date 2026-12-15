@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueMoveOutClearing, otherGuestIn, vacateRoom } from "../scripts/room-vacate.mjs";
+import { checkinPrivacy } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
 import { syncAc } from "@/lib/room-ac";
 import { enqueueAvailability } from "@/lib/channel-sync";
@@ -150,6 +151,15 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       for (const cand of cands) {
         if (await roomBooked(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Number(b.id))) continue;
         if (await roomHeld(c, ownerId, Number(cand.id), String(b.check_in), String(b.check_out), Date.now())) continue;
+        // 5th review 15/12/2026 (LOW-3): a checked-in guest is never upgraded into a room whose TV may still hold the
+        // previous guest's data when the hotel's rule is «block» (as at check-in / a move at reception); a read failure
+        // skips the room too
+        if (String(b.status) === "checked_in" && Number(cand.id) !== Number(b.room_id)) {
+          let risky = true;
+          try { await c.query("SAVEPOINT up_tvp"); const t = await checkinPrivacy(c, ownerId, Number(cand.id)); await c.query("RELEASE SAVEPOINT up_tvp"); risky = t.risk?.kind === "unproven" && t.rule === "block"; }
+          catch { await c.query("ROLLBACK TO SAVEPOINT up_tvp"); }
+          if (risky) continue;
+        }
         free = cand;
         break;
       }

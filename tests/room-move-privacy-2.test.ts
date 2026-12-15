@@ -228,3 +228,25 @@ test("4th review L4: claim and authorize of a moved-out guest's clearing use the
   assert.deepEqual([a.allowed, a.guestStayMs, a.checkoutAgoMs], [true, now + 1000 - checkIn, now + 1000 - movedAt], JSON.stringify(a));
   await db.close();
 });
+
+test("5th review LOW-1 / NIT-1 / LOW-2 / NIT-2 / NIT-3: assignment without a move record; old approved removals; gateway; history order; apps margin", async () => {
+  const { db, cl, q, room, bk, job } = await setup();
+  const { stayWindow } = await import("../scripts/tv-agent-privacy.mjs");
+  const X = await room("301");
+  const g = await bk("G", "checked_out", X); // checked in at 1000 with no room, given room X at 4000, out at 9000
+  await q(`UPDATE bookings SET room_assigned_at=4000,checked_out_at=9000 WHERE id=$1`, [g]);
+  await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor) SELECT $1,$2,$3,id,9000,9000,'tv_agent' FROM tv_screens WHERE room_id=$3`, [o, g, X]);
+  // before the fix: from = 1000 (the hotel's time on X's TV counted as the guest's)
+  assert.deepEqual(await stayWindow(cl, o, await job(g, X)), { from: 4000, to: 9000 });
+  await q(`UPDATE bookings SET room_assigned_at=9500 WHERE id=$1`, [g]);
+  assert.deepEqual(await stayWindow(cl, o, await job(g, X)), { from: 0, to: 0 }, "assigned after the end: inconsistent");
+  // NIT-1: a clearing queued afresh drops the removals approved for the earlier run
+  const id = Number((await job(g, X)).id);
+  await q(`INSERT INTO tv_privacy_uninstalls(owner_id,job_id,room_id,package,approved_by,approved_at_ms) VALUES($1,$2,$3,'com.x.app',1,1)`, [o, id, X]);
+  await enqueueMoveOutClearing(cl, o, g, X, 20_000);
+  assert.equal((await q(`SELECT 1 FROM tv_privacy_uninstalls WHERE job_id=$1`, [id])).rows.length, 0);
+  assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /executor='gateway' AND staff_checked_at_ms IS NULL/);
+  assert.match(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"), /ORDER BY d\.out_at DESC LIMIT 1\s*ON CONFLICT/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /long appsFrom = task\.optLong\("guestAppsFrom", 0\), appsTo = task\.optLong\("guestAppsTo", 0\) \+ 600_000L;/);
+  await db.close();
+});

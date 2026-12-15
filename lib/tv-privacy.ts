@@ -54,7 +54,7 @@ async function claim(client: PoolClient, owner: string) {
     );
     const rooms = await allowedRooms(client, owner);
     const j = (await client.query(
-      `SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND executor='gateway'
+      `SELECT * FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND executor='gateway' AND staff_checked_at_ms IS NULL
          AND (status='QUEUED' OR (status='RUNNING' AND lease_until_ms<$3 AND attempt_count<$4))
        ORDER BY id ASC FOR UPDATE SKIP LOCKED LIMIT 1`,
       [owner, rooms, now, MAX_ATTEMPTS],

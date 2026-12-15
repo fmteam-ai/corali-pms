@@ -345,7 +345,8 @@ final class PrivacyAgent {
         // check-in → check-out window, ±10 min for clocks): an app the hotel added later, or one a firmware update
         // brought, is only cleared — never removed
         boolean removeGuestApps = task.optBoolean("removeGuestApps", false);
-        long appsFrom = task.optLong("guestAppsFrom", 0) - 600_000L, appsTo = task.optLong("guestAppsTo", 0) + 600_000L;
+        // (5th review NIT-3: no margin before the start — the room may have been the hotel's until the guest moved in)
+        long appsFrom = task.optLong("guestAppsFrom", 0), appsTo = task.optLong("guestAppsTo", 0) + 600_000L;
         java.util.Set<String> removedNow = new java.util.HashSet<String>();
         for (String p : guest) {
             boolean cleared = PrivacyParse.success(run(dir, "shell:pm clear " + p));

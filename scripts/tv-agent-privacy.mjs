@@ -69,7 +69,7 @@ export async function stillRegistered(client, j) {
  * { 0, 0 } when unknown or inconsistent (the TV then removes nothing).
  */
 export async function stayWindow(client, owner, j) {
-  const b = (await client.query(`SELECT checked_in_at,checked_out_at,room_id FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
+  const b = (await client.query(`SELECT checked_in_at,checked_out_at,room_id,room_assigned_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
   if (!b) return { from: 0, to: 0 };
   const here = Number(b.room_id) === Number(j.room_id);
   const to = here ? Number(b.checked_out_at ?? 0) : Number(j.checkout_at_ms ?? 0);
@@ -81,7 +81,11 @@ export async function stayWindow(client, owner, j) {
         AND a.created_at<=$4`,
     [owner, j.booking_id, j.room_id, to],
   )).rows[0];
-  const from = Math.max(checkedIn, Number(m?.t ?? 0));
+  // (5th review LOW-1: a room given to an already checked-in guest without a move record — e.g. upgraded from «no
+  //  room» — starts at that assignment; an assignment after the end is inconsistent → nothing)
+  const assigned = here ? Number(b.room_assigned_at ?? 0) : 0;
+  if (assigned > to) return { from: 0, to: 0 };
+  const from = Math.max(checkedIn, Number(m?.t ?? 0), assigned);
   return from <= to ? { from, to } : { from: 0, to: 0 };
 }
 

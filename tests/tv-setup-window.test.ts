@@ -694,3 +694,49 @@ test("room move (upgrade): confirming an upgrade of a checked-in guest records t
   // before the fix: the old room stayed «clean», no clean, no clearing, no move record
   assert.deepEqual(await leftRoom(db, guest, a.id), { status: "dirty", clean: 1, job: ["QUEUED"], moves: 1 });
 });
+
+// 5th review 15/12/2026 (LOW-3): a checked-in guest moved / upgraded into a room uses its TV — the check-in TV-privacy rule applies
+const previousGuestNotCleared = async (db: DB, roomId: number) => {
+  await protect(db, roomId);
+  const prev = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at,version,adults) VALUES($1,$2,'P',$3,$3,'checked_out',$4,1,0,1,1,$5,1,1) RETURNING id`, [OWNER, `PV-${roomId}`, dayOff(-2), roomId, Date.now() - 3600_000])).rows[0].id);
+  await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor) SELECT $1,$2,$3,id,$4,$4,'tv_agent' FROM tv_screens WHERE room_id=$3`, [OWNER, prev, roomId, Date.now() - 3600_000]);
+};
+const privacyRule = (db: DB, rule: string) => db.query(`INSERT INTO room_readiness_settings(owner_id,tv_privacy_checkin) VALUES($1,$2) ON CONFLICT (owner_id) DO UPDATE SET tv_privacy_checkin=EXCLUDED.tv_privacy_checkin`, [OWNER, rule]);
+
+test("5th review LOW-3: moving a checked-in guest into a room whose TV still holds the previous guest's data is warned — refused with «block»", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "630"), b = await appRoom(db, "631");
+  await previousGuestNotCleared(db, b.id);
+  const guest = await stay(db, a.id);
+  await privacyRule(db, "block");
+  const refused = await patch(guest, { version: 1, action: "move", roomId: b.id });
+  assert.equal(refused.body.error, "TV_PRIVACY_PENDING", JSON.stringify(refused.body)); // before the fix: moved, no check
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), a.id);
+  await privacyRule(db, "warn");
+  const warned = await patch(guest, { version: 1, action: "move", roomId: b.id });
+  assert.equal(warned.status, 200, JSON.stringify(warned.body));
+  assert.equal(warned.body.warning, "TV_PRIVACY_PENDING");
+  // a confirmed (not yet arrived) booking's move is not a check-in: no check
+  const c = await appRoom(db, "632"), d = await appRoom(db, "633");
+  await previousGuestNotCleared(db, d.id);
+  await privacyRule(db, "block");
+  const future = await stay(db, c.id, "confirmed");
+  assert.equal((await patch(future, { version: 1, action: "move", roomId: d.id })).status, 200);
+});
+
+test("5th review LOW-3: an upgrade of a checked-in guest skips a room whose TV may hold the previous guest's data when the rule is «block»", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const a = await appRoom(db, "640");
+  const b = await room(db.query, "641");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  await previousGuestNotCleared(db, b.id);
+  await privacyRule(db, "block");
+  const guest = await stay(db, a.id);
+  const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, Date.now()])).rows[0].id);
+  await assert.rejects(() => orders.confirmOrder(OWNER, order, 1), /NO_ROOM/);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), a.id, "still in the old room");
+  await privacyRule(db, "warn");
+  await orders.confirmOrder(OWNER, order, 1);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "«warn»: upgraded");
+});

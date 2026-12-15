@@ -75,14 +75,15 @@ export async function requeueEarlierClearing(client, ownerId, bookingId, roomId,
 async function dropStale(client, ownerId, bookingId, roomId, before) {
   const r = await client.query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2 AND room_id=$3 AND created_at_ms<$4 AND status<>'RUNNING' RETURNING id`, [ownerId, bookingId, roomId, before]);
   await dropRuns(client, ownerId, r.rows);
-  const ids = r.rows.map((x) => Number(x.id)).filter((x) => x > 0);
-  if (ids.length) await client.query(`DELETE FROM tv_privacy_uninstalls WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
 }
 
-/** The account-removal runs of a job queued afresh go (the next claim starts from none, as when a job ends). */
+/** The account-removal runs and approved app removals of a job queued afresh go (the next claim starts from none). */
 async function dropRuns(client, ownerId, rows) {
   const ids = rows.map((x) => Number(x.id)).filter((x) => x > 0);
-  if (ids.length) await client.query(`DELETE FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
+  if (!ids.length) return;
+  await client.query(`DELETE FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
+  // (5th review NIT-1: app removals approved for the earlier run are that run's — never re-run for a later departure)
+  await client.query(`DELETE FROM tv_privacy_uninstalls WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
 }
 
 /**

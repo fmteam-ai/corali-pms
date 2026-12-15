@@ -138,7 +138,7 @@ async function handlePOST(request: Request) {
                 GROUP BY a.owner_id,a.booking_id) d
          JOIN tv_screens s ON s.owner_id=d.owner_id AND s.room_id=d.room_id AND s.active=1
         WHERE NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=d.owner_id AND j.booking_id=d.id AND j.room_id=d.room_id)
-        LIMIT 1
+        ORDER BY d.out_at DESC LIMIT 1
        ON CONFLICT (owner_id,booking_id,room_id) DO NOTHING`,
       [u.ownerId, x.bookingId, now, u.id, x.roomId ?? null],
     );
