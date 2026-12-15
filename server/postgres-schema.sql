@@ -4339,3 +4339,9 @@ CREATE INDEX IF NOT EXISTS idx_bookings_session ON bookings(owner_id, booking_se
 -- it while the row keeps its created_at (the hold's own time, which the Stripe reconciliation windows on). One nullable
 -- column (no default) on the existing payment_transactions; NULL on every other row. Nothing else changes.
 ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS capture_sent_at BIGINT;
+
+-- Owner 15/12/2026 («να υπάρχει ένδειξη στο PMS σε ποια γλώσσα είναι η τηλεόραση κάθε στιγμή»): the Android language the
+-- room's TV reports in its regular check (Corali TV ≥ 1.31, BCP-47 such as «es-ES») and when it last reported it. Two
+-- nullable columns on the existing tv_screens; NULL until the TV reports. Nothing else changes.
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS system_locale TEXT;
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS system_locale_at BIGINT;

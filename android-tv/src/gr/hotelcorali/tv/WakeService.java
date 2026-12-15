@@ -1036,6 +1036,9 @@ public class WakeService extends Service {
         if (acSent != null && acAge >= 0 && acAge < ACCOUNTS_FRESH_MS) state += "&ac=" + acSent[0] + "&aa=" + (acAge / 1000); // the server dates it when READ
         // 1.21 (v206): the binding version it holds (its installation id and device key go in headers, never the URL).
         state += "&bv=" + Math.max(0, prefs.bindingVersion());
+        // 1.31 (owner 15/12/2026): the Android language now, so the PMS shows it on the room's card at all times
+        final String loc = systemLocale();
+        if (loc.matches("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")) state += "&loc=" + Uri.encode(loc);
         if (System.currentTimeMillis() - capsSentAt > CAPS_EVERY_MS) {
             state += "&caps=" + Uri.encode(volume.capabilities().toString());
             capsSentAt = System.currentTimeMillis();

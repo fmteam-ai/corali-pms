@@ -209,3 +209,26 @@ test("L-form. the new-booking form picks the guest language from the country", a
   assert.match(form, /if\(e\.target\.value&&!langTouched\)setGuestLang\(countryGuestLanguage\(e\.target\.value\)\)/, "never overrides a language staff chose by hand");
   assert.match(form, /<select name="language" value=\{guestLang\} onChange=\{e=>\{setGuestLang\(e\.target\.value\);setLangTouched\(true\)\}\}>/);
 });
+
+test("L7. owner 15/12/2026: the card shows the TV's language at all times — reported by the TV (≥ 1.31), never guessed", async () => {
+  const { tvLanguageNow } = await import("../app/pms/tv/room-status.ts");
+  const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const scr = (x: Record<string, unknown>) => ({ room_id: 1, room_code: "112", active: 1, screen_seen_at: now - 5_000, screen_interactive: 1, app_version: 32, volume_percent: 20, volume_muted: 0, menu_lock_state: "LOCKED", ...x }) as never;
+  const h = (value: number) => [{ id: 1, room_id: 1, command: "SET_LANGUAGE", status: "EXECUTED", error: "", created_at: 1, source: "auto", value }] as never;
+  assert.deepEqual(tvLanguageNow(scr({ system_locale: "es-ES", system_locale_at: now - 10_000 }), h(1), now), { text: "Español", source: "tv" }, "what the TV reports now wins over the last command");
+  assert.deepEqual(tvLanguageNow(scr({ system_locale: "en-US", system_locale_at: now - 10_000 }), [], now), { text: "English", source: "tv" });
+  assert.deepEqual(tvLanguageNow(scr({ system_locale: "ru-RU", system_locale_at: now - 10_000 }), [], now), { text: "ru-RU", source: "tv" }, "a language set on the TV by hand is shown as it is");
+  const old = tvLanguageNow(scr({ screen_seen_at: now - 3_600_000, system_locale: "de-DE", system_locale_at: now - 3_600_000 }), [], now);
+  assert.equal(old?.source, "tv_old"); assert.match(old!.text, /^Deutsch \(τελευταία ένδειξη \d\d\/\d\d \d\d:\d\d\)$/, "offline: the last report, with its time");
+  assert.deepEqual(tvLanguageNow(scr({ app_version: 31 }), h(6), now), { text: "Español (από την τελευταία εντολή)", source: "command" }, "older app: the language the TV confirmed last");
+  assert.equal(tvLanguageNow(scr({ app_version: 31 }), [], now), null, "unknown → nothing shown");
+  // the TV sends it, the PMS keeps it, the page reads it
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /if \(loc\.matches\("\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}"\)\) state \+= "&loc=" \+ Uri\.encode\(loc\);/);
+  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /locale: \/\^\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}\$\/\.test\(q\.get\("loc"\) \?\? ""\) \? q\.get\("loc"\) : null,/);
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /if \(row && report\.locale\) await db\(\)\.query\(`UPDATE tv_screens SET system_locale=\$3,system_locale_at=\$4 WHERE owner_id=\$1 AND room_id=\$2`, \[ownerId, roomId, report\.locale, now\]\);/);
+  assert.match(readFileSync("lib/tv.ts", "utf8"), /s\.system_locale,s\.system_locale_at,/);
+  const db = await fresh();
+  const cols = (await db.query(`SELECT column_name FROM information_schema.columns WHERE table_name='tv_screens' AND column_name LIKE 'system_locale%' ORDER BY 1`)).rows.map((r) => r.column_name);
+  assert.deepEqual(cols, ["system_locale", "system_locale_at"]);
+  assert.match(readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8"), /\{langNow && <span className=\{`tvsRowLang \$\{langNow\.source\}`\} title="Η γλώσσα της τηλεόρασης">🌐 \{langNow\.text\}<\/span>\}/, "shown on every room row, also when offline");
+});

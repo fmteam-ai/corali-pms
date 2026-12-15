@@ -17,6 +17,8 @@ export type SDevice = {
 export type SScreen = {
   room_id: number; room_code: string; active: number; screen_seen_at: number | null; screen_interactive: number | null; app_version: number | null;
   volume_percent: number | null; volume_muted: number | null; menu_lock_state: string | null; lock_security_state?: string | null;
+  /** owner 15/12/2026: the Android language the TV reported in its last check (Corali TV ≥ 1.31) and when */
+  system_locale?: string | null; system_locale_at?: number | null;
   /** how the screen is switched on / off (GET /api/pms/tv/sound): only «android_agent» takes SCREEN_ON / SCREEN_OFF from here */
   power_method?: string | null;
 };
@@ -445,6 +447,26 @@ export const LANGUAGE_BUTTONS: { lang: TvLanguageCode; label: string; short: str
   { lang: "el", label: "🇬🇷 Ελληνικά", short: "ΕΛ" }, { lang: "en", label: "🇬🇧 English", short: "EN" }, { lang: "fr", label: "🇫🇷 Français", short: "FR" },
   { lang: "de", label: "🇩🇪 Deutsch", short: "DE" }, { lang: "it", label: "🇮🇹 Italiano", short: "IT" }, { lang: "es", label: "🇪🇸 Español", short: "ES" },
 ];
+/**
+ * The TV's language for the room's card (owner 15/12/2026: «να υπάρχει ένδειξη στο PMS, σε ποια γλώσσα είναι η
+ * τηλεόραση τη κάθε στιγμή»): what the TV itself reports (Corali TV ≥ 1.31, every ~20 s) — «now» while it is online;
+ * otherwise the last report with its time; on an older app the language the PMS last set and the TV confirmed. null: not
+ * known. Never guessed from the booking.
+ */
+export function tvLanguageNow(s: SScreen, history: SCommand[] | undefined, now: number): { text: string; source: "tv" | "tv_old" | "command" } | null {
+  const name = (tag: string) => {
+    const b = LANGUAGE_BUTTONS.find((x) => x.lang === tag.slice(0, 2).toLowerCase());
+    return b ? b.label.split(" ").slice(1).join(" ") : tag;
+  };
+  if (s.system_locale && s.system_locale_at) {
+    if (isOnline(s, now) && now - s.system_locale_at <= ONLINE_MS) return { text: name(s.system_locale), source: "tv" };
+    const d = new Date(s.system_locale_at);
+    const at = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    return { text: `${name(s.system_locale)} (τελευταία ένδειξη ${at})`, source: "tv_old" };
+  }
+  const l = roomLanguage(history);
+  return l ? { text: `${name(l)} (από την τελευταία εντολή)`, source: "command" } : null;
+}
 export const languageButtons = (appVersion: number | null) => LANGUAGE_BUTTONS.filter((b) => appRunsLanguage(appVersion, b.lang));
 
 /** The result of a bulk action in one plain line: how many rooms got it, and which did not and why. */

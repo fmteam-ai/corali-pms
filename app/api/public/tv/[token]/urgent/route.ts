@@ -42,6 +42,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
     if (room) { try { await tvAutoLanguage(room.ownerId, identity); } catch (e) { console.error("TV auto language failed", e); } }
     const answer = room ? await agentCheck(room.ownerId, room.roomId, {
       interactive: flag("s"), version: Number.isInteger(v) && v > 0 && v < 100000 ? v : null, admin: flag("a"),
+      // ≥ 1.31 (owner 15/12/2026): «loc» = the Android language now (BCP-47, e.g. «es-ES»), shown on the room's card
+      locale: /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(q.get("loc") ?? "") ? q.get("loc") : null,
       volume: q.has("vol") && Number.isInteger(vol) && vol >= 0 && vol <= 100 ? vol : null, muted: flag("mute"), fixed: flag("fixed"), caps, clamped: q.get("clamped") === "1",
       // ≥ 1.10: the policy revision the TV applied (confirms resets and policy changes).
       policyRev: /^\d{1,15}$/.test(q.get("prev") ?? "") ? Number(q.get("prev")) : null,

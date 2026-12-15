@@ -153,7 +153,7 @@ export async function queueCommand(ownerId: string, roomId: number, command: TvC
  * The app's check (every ~20 s): records what it measured (screen on/off, version, screen-off permission), applies the
  * automatic arrival / check-out rule for «android_agent» rooms, and hands over the newest waiting command (once).
  */
-export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null; lockWatch?: { age: number | null; error: string | null } | null };
+export type AgentReport = { interactive: boolean | null; version: number | null; admin: boolean | null; locale?: string | null; volume?: number | null; muted?: boolean | null; fixed?: boolean | null; caps?: Record<string, unknown> | null; clamped?: boolean; policyRev?: number | null; menuLock?: string | null; standby?: StandbyDiag | null; lockWatch?: { age: number | null; error: string | null } | null };
 export type AgentAnswer = { command: { id: number; command: string; value: number | null; cap: number | null; file?: string; sha256?: string } | null; policy: (SoundPolicy & { rev: number }) | null; standby?: { network: boolean; offMode: string } | null };
 
 export async function agentCheck(ownerId: string, roomId: number, report: AgentReport, gate: ((command: string, source?: string, id?: number) => boolean) | null = null): Promise<AgentAnswer> {
@@ -178,6 +178,8 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     }
   }
   if (row && report.standby) await db().query(`UPDATE tv_screens SET standby_diag=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, JSON.stringify(report.standby)]);
+  // owner 15/12/2026: the TV's Android language as it reports it now (≥ 1.31), shown on the room's card
+  if (row && report.locale) await db().query(`UPDATE tv_screens SET system_locale=$3,system_locale_at=$4 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.locale, now]);
   // v163: the menu lock as the TV read it (≥ 1.14); the state is derived here, never taken from the app as text.
   if (row && report.menuLock && parseMenuLockRaw(report.menuLock)) {
     await db().query(`UPDATE tv_screens SET menu_lock_raw=$3,menu_lock_state=$4,menu_lock_seen_at=$5 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.menuLock, menuLockState(report.menuLock), now]);

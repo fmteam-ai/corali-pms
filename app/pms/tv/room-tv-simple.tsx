@@ -11,7 +11,7 @@
 // controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, bulkResult, controlReason, LANGUAGE_BUTTONS, languageButtons, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { actionError, bulkResult, controlReason, languageButtons, tvLanguageNow, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
@@ -188,7 +188,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
             case "ack_firmware": if (d) void act(s.room_id, "/api/pms/tv-devices", { action: "ack_firmware", deviceId: d.deviceId }, "✓ Καταγράφηκε."); break;
           }
         };
-        const lang = roomLanguage(history[s.room_id]);
+        const langNow = tvLanguageNow(s, history[s.room_id], now);
         const quick = (key: ControlKey, icon: string, label: string, permitted: boolean, onClick: () => void, off = false) => {
           const why = off ? "ήδη κλειδωμένη" : controlReason({ key, s, d, now, permitted, canRerun: canLock, canPolicy });
           return <button type="button" className="tvsBtn tvsIcon" aria-label={label} title={why ? `${label}: ${why}` : label} disabled={isBusy || why !== null} onClick={onClick}>{icon}</button>;
@@ -200,7 +200,8 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 <span className={`tvsDot ${row.tone}`} aria-hidden="true" />
                 <span className="tvsRowRoom">{s.room_code}</span>
                 <span className={`tvsRowStatus ${row.tone}`}>{row.short}</span>
-                {online && <span className="tvsRowFacts">{s.screen_interactive === 1 ? "αναμμένη" : "σβηστή"}{s.volume_percent !== null ? ` · ${s.volume_muted ? "σίγαση" : `${s.volume_percent}%`}` : ""}{s.menu_lock_state === "LOCKED" ? " · 🔒" : s.menu_lock_state === "UNLOCKED" ? " · 🔓" : ""}{lang ? ` · ${LANGUAGE_BUTTONS.find((b) => b.lang === lang)?.short ?? ""}` : ""}</span>}
+                {online && <span className="tvsRowFacts">{s.screen_interactive === 1 ? "αναμμένη" : "σβηστή"}{s.volume_percent !== null ? ` · ${s.volume_muted ? "σίγαση" : `${s.volume_percent}%`}` : ""}{s.menu_lock_state === "LOCKED" ? " · 🔒" : s.menu_lock_state === "UNLOCKED" ? " · 🔓" : ""}</span>}
+                {langNow && <span className={`tvsRowLang ${langNow.source}`} title="Η γλώσσα της τηλεόρασης">🌐 {langNow.text}</span>}
               </button>
               <div className="tvsQuick">
                 {s.screen_interactive === 1

@@ -1062,6 +1062,7 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .tvsRowStatus{font-weight:700;font-size:15px}
 .tvsRowStatus.ok{color:#0f6e45}.tvsRowStatus.warn{color:#9a5b00}.tvsRowStatus.bad{color:#a52a18}.tvsRowStatus.wait{color:#2d5f9e}
 .tvsRowFacts{font-size:13px;color:#5b6b70;flex-basis:100%;padding-left:22px}
+.tvsRowLang{font-size:13px;color:#0b5560;flex-basis:100%;padding-left:22px;font-weight:600}.tvsRowLang.tv_old,.tvsRowLang.command{color:#7a6a3a;font-weight:400}
 .tvsQuick{display:flex;gap:6px;flex:none}
 .tvsIcon{min-width:44px;min-height:44px;padding:0;font-size:18px}
 .tvsItem .tvsCard{border-left-width:1px}
@@ -1115,7 +1116,7 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .tvsVolCheck input{width:22px;height:22px}
 @media (max-width:520px){.tvsCtl{max-width:none;flex:1 1 44%}.tvsCtl .tvsBtn{width:100%}.tvsRoom{font-size:24px}}
 @media (prefers-color-scheme:dark){
-  .tvsCard,.tvsItem{background:#172429;border-color:#2c3d43}.tvsRoom,.tvsRowRoom,.tvsSummary{color:#e6f0f2}.tvsRowFacts{color:#9fb2b8}
+  .tvsCard,.tvsItem{background:#172429;border-color:#2c3d43}.tvsRoom,.tvsRowRoom,.tvsSummary{color:#e6f0f2}.tvsRowFacts{color:#9fb2b8}.tvsRowLang{color:#7fd3dd}.tvsRowLang.tv_old,.tvsRowLang.command{color:#d8c48a}
   .tvsSearch,.tvsBulkVol input{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}.tvsBtn{background:#1d2c31;color:#e6f0f2;border-color:#3a4f56}
   .tvsBtn:hover:not(:disabled){background:#243840}.tvsPanel,.tvsWizard{background:#1a2a2f;border-color:#34484f}.tvsEmergency{background:#2a1c1a}
   .tvsFeedback{background:#21333a}.tvsNotice,.tvFallback{background:#33290f;color:#f1d48f}.tvsHint,.tvsMuted,.tvsLabel,.tvsVolLine,.tvTech>summary small{color:#9fb2b8}
