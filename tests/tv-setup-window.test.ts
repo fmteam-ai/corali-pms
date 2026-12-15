@@ -634,7 +634,7 @@ test("5th review LOW 1: an upgrade that leaves a CHECKED-IN guest in the same ro
   });
   assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "still in the suite");
   assert.deepEqual(await closes(db, b.id), []);
-  assert.match(src("lib/guest-orders.ts"), /if \(String\(b\.status\) === "checked_in" && Number\(free\.id\) !== Number\(b\.room_id\)\) movedInto = Number\(free\.id\);/);
+  assert.match(src("lib/guest-orders.ts"), /if \(String\(b\.status\) === "checked_in" && Number\(free\.id\) !== Number\(b\.room_id\)\) \{\s*movedInto = Number\(free\.id\);/);
 });
 
 test("5th review LOW 2: the «guest in the room» confirmation says plainly that the guest could open the TV setup too", () => {

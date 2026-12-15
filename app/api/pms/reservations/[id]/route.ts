@@ -121,10 +121,14 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
     // owner 15/12/2026: the room a checked-in guest was moved out of is empty now — its TV and A/C power follow that,
     // and the new room's follow the guest (both functions read the room's current stay; never delay the move).
-    // review 15/12/2026 (HIGH-2): the old room's TV is NOT switched off — it must stay on to clear the guest's data
-    if(input.action==="move"&&updated?.status==="checked_in"&&Number(prevRoomId)>0&&Number(updated.room_id)>0&&Number(updated.room_id)!==Number(prevRoomId)){
-      void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
-      for(const r of [Number(prevRoomId),Number(updated.room_id)]) void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
+    // review 15/12/2026 (HIGH-2): the old room's TV is NOT switched off while it must stay on to clear the guest's data
+    if(input.action==="move"&&updated?.status==="checked_in"&&Number(prevRoomId)>0&&Number(updated.room_id||0)!==Number(prevRoomId)){
+      // (2nd review M2/M3: both rooms follow the automatic rule — the old TV's plug stays on while it has a guest's data
+      //  to clear (lib/tv-power.ts clearingPending); a move to «no room» syncs the old room only)
+      for(const r of [Number(prevRoomId),Number(updated.room_id||0)].filter((x)=>x>0)){
+        void syncRoomPower(user.ownerId,r).catch((e)=>console.error("TV power sync failed",e));
+        void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
+      }
     }
     // Room A/C (Shelly relay): power only while the guest is checked in.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncAc(user.ownerId,[Number(updated.room_id)]).catch((e)=>console.error("A/C power sync failed",e));

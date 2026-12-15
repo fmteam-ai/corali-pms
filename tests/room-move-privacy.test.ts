@@ -82,7 +82,7 @@ test("MED-3 / LOW-3: another guest checked in → the old room is not «left»; 
   const t = (await q(`SELECT task_type,booking_id FROM housekeeping_tasks WHERE room_id=$1 ORDER BY id`, [empty])).rows.map((x) => [x.task_type, x.booking_id == null ? null : Number(x.booking_id)]);
   assert.deepEqual(t, [["maintenance", null], ["departure_clean", a]]);
   assert.ok(c > 0);
-  assert.equal(leavesRoom("move", "checked_in", 112, null), false); // no room: nothing is left / nothing to sync
+  assert.equal(leavesRoom("move", "checked_in", 112, null), true); // (2nd review M3) moved to «no room»: 112 is left too
   await db.close();
 });
 
@@ -91,8 +91,8 @@ test("route: both rooms locked (lower id first); old room vacated + its TV clear
   assert.match(src, /const lockRooms=\[\.\.\.new Set\(\[Number\(next\.roomId\),\.\.\.\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)\?\[Number\(before\.room_id\)\]:\[\]\)\]\)\]\.filter\(\(r\)=>r>0\)\.sort\(\(a,b\)=>a-b\);/);
   assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)&&!\(await otherGuestIn\(client,user\.ownerId,Number\(before\.room_id\),id\)\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\);\s*await enqueueMoveOutClearing\(client,user\.ownerId,id,Number\(before\.room_id\),now\);/);
   assert.match(src, /await requeueEarlierClearing\(client,user\.ownerId,id,Number\(next\.roomId\),now,now\);/);
-  assert.match(src, /void syncRoomPower\(user\.ownerId,Number\(updated\.room_id\)\)/);
-  assert.doesNotMatch(src, /syncRoomPower\(user\.ownerId,Number\(prevRoomId\)\)|for\(const r of \[Number\(prevRoomId\),Number\(updated\.room_id\)\]\)\{\s*void syncRoomPower/);
+  // (2nd review M2: both rooms follow the automatic rule; the old TV's plug is kept on by clearingPending — tested below)
+  assert.match(src, /for\(const r of \[Number\(prevRoomId\),Number\(updated\.room_id\|\|0\)\]\.filter\(\(x\)=>x>0\)\)\{\s*void syncRoomPower\(user\.ownerId,r\)/);
 });
 
 test("MED-1 / MED-2: an app is removed only if installed during the stay; an approved removal already done is REMOVED", () => {

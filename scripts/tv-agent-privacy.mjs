@@ -34,17 +34,31 @@ const validLease = (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
 /** Another guest in the room since this check-out: no more clearing for the old job (late checkout / new check-in). */
 export async function newGuestInRoom(client, j) {
   const rows = (await client.query(
-    `SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND (status='checked_in' OR COALESCE(checked_in_at,0)>$3)`,
+    `SELECT id,status FROM bookings WHERE owner_id=$1 AND room_id=$2 AND (status='checked_in' OR COALESCE(checked_in_at,0)>$3)`,
     [j.owner_id, j.room_id, j.checkout_at_ms],
   )).rows;
-  return rows.some((r) => Number(r.id) !== Number(j.booking_id));
+  // (review 15/12/2026: the job's own guest moved back into this room and checked in again — their stay, never wiped)
+  return rows.some((r) => Number(r.id) !== Number(j.booking_id) || r.status === "checked_in");
 }
 
-/** The TV is still the room's active, enabled screen and the booking is still checked out. */
+/**
+ * The TV is still the room's active, enabled screen and the guest has left the room: the booking is checked out of it,
+ * or (review 15/12/2026, H1) the checked-in guest was moved out of it — and is not back in it.
+ */
 export async function stillRegistered(client, j) {
-  const tv = (await client.query(`SELECT 1 FROM tv_screens WHERE id=$1 AND owner_id=$2 AND room_id=$3 AND active=1 AND privacy_clear=1`, [j.tv_screen_id, j.owner_id, j.room_id])).rowCount;
-  const b = (await client.query(`SELECT status FROM bookings WHERE id=$1 AND owner_id=$2 AND room_id=$3`, [j.booking_id, j.owner_id, j.room_id])).rows[0];
-  return Boolean(tv) && b?.status === "checked_out";
+  const tv = (await client.query(`SELECT 1 FROM tv_screens WHERE id=$1 AND owner_id=$2 AND room_id=$3 AND active=1 AND privacy_clear=1`, [j.tv_screen_id, j.owner_id, j.room_id])).rows.length;
+  if (!tv) return false;
+  const b = (await client.query(`SELECT status,room_id FROM bookings WHERE id=$1 AND owner_id=$2`, [j.booking_id, j.owner_id])).rows[0];
+  if (!b) return false;
+  const here = Number(b.room_id) === Number(j.room_id);
+  if (here) return b.status === "checked_out";
+  if (b.status !== "checked_in" && b.status !== "checked_out") return false;
+  const moved = await client.query(
+    `SELECT 1 FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND a.before_json::jsonb->>'status'='checked_in'
+        AND a.before_json::jsonb->>'room_id'=($3::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($3::bigint)::text LIMIT 1`,
+    [j.owner_id, j.booking_id, j.room_id],
+  );
+  return moved.rows.length > 0;
 }
 
 export async function blockJob(client, j, code) {

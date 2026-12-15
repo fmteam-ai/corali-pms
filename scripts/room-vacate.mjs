@@ -15,11 +15,12 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
 }
 /** True when this change takes a checked-in guest out of a room (the old room must then be cleaned). */
 export const leavesRoom = (action, beforeStatus, beforeRoomId, afterRoomId) =>
-  action === "move" && beforeStatus === "checked_in" && Number(beforeRoomId) > 0 && Number(afterRoomId) > 0 && Number(afterRoomId) !== Number(beforeRoomId);
+  // (2nd review M3: a move to «no room» leaves the old room too)
+  action === "move" && beforeStatus === "checked_in" && Number(beforeRoomId) > 0 && Number(afterRoomId || 0) !== Number(beforeRoomId);
 /** Another booking than `bookingId` checked in to this room now (then the room is not «left»: nothing there is touched). */
 export async function otherGuestIn(client, ownerId, roomId, bookingId) {
   const r = await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND id<>$3 LIMIT 1`, [ownerId, roomId, bookingId]);
-  return Boolean(r.rowCount);
+  return r.rows.length > 0;
 }
 
 // Fields of a clearing job that describe one run — reset when the same (booking, room) clearing is queued again.
@@ -30,29 +31,54 @@ const FRESH_JOB = `status='QUEUED',attempt_count=0,claim_hash=NULL,lease_until_m
 /**
  * Review 15/12/2026 (HIGH-2): a checked-in guest moved out of a room leaves their data on that room's TV, as a check-out
  * does — the same clearing job the check-out trigger creates (protected TV only), for the room LEFT. A guest who had
- * left this room before (moved back and out again) gets that clearing queued afresh. A job running right now is left alone.
+ * left this room before (moved back and out again) gets that clearing queued afresh — a run in progress included
+ * (2nd review L1: its lease is dropped, so its report of the older state is refused and the TV clears again).
  */
 export async function enqueueMoveOutClearing(client, ownerId, bookingId, roomId, now) {
-  await client.query(
+  const r = await client.query(
     `INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor)
      SELECT $1,$2,$3,s.id,$4,$4,COALESCE(s.privacy_executor,'gateway') FROM tv_screens s
       WHERE s.owner_id=$1 AND s.room_id=$3 AND s.active=1 AND s.privacy_clear=1
      ON CONFLICT (owner_id,booking_id,room_id) DO UPDATE SET ${FRESH_JOB},checkout_at_ms=EXCLUDED.checkout_at_ms,
         created_at_ms=EXCLUDED.created_at_ms,tv_screen_id=EXCLUDED.tv_screen_id,executor=EXCLUDED.executor
-      WHERE tv_privacy_jobs.status<>'RUNNING'`,
+     RETURNING id`,
     [ownerId, bookingId, roomId, now],
   );
+  await dropRuns(client, ownerId, r.rows);
 }
 
 /**
  * A guest who left a room by a move and came back: at the real check-out the trigger finds the earlier (move-out)
- * clearing of this (booking, room) and adds nothing — queue it again for this check-out. `since` = the start of the
- * check-out transaction: a job the trigger created just now is newer and untouched.
+ * clearing of this (booking, room) and adds nothing — queue it again for this check-out, on the room's protected TV
+ * now and its executor (2nd review M1: a staff-settled or replaced-TV job is never left QUEUED with nobody to run it).
+ * `since` = the start of the check-out transaction: a job the trigger created just now is newer and untouched.
  */
 export async function requeueEarlierClearing(client, ownerId, bookingId, roomId, now, since) {
-  await client.query(
-    `UPDATE tv_privacy_jobs SET ${FRESH_JOB},checkout_at_ms=$4,created_at_ms=$4
-      WHERE owner_id=$1 AND booking_id=$2 AND room_id=$3 AND created_at_ms<$5 AND status<>'RUNNING'`,
+  const r = await client.query(
+    `UPDATE tv_privacy_jobs j SET ${FRESH_JOB},checkout_at_ms=$4,created_at_ms=$4,tv_screen_id=s.id,executor=COALESCE(s.privacy_executor,'gateway')
+       FROM tv_screens s
+      WHERE j.owner_id=$1 AND j.booking_id=$2 AND j.room_id=$3 AND j.created_at_ms<$5
+        AND s.owner_id=$1 AND s.room_id=$3 AND s.active=1 AND s.privacy_clear=1
+     RETURNING j.id`,
     [ownerId, bookingId, roomId, now, since],
   );
+  await dropRuns(client, ownerId, r.rows);
+}
+
+/** The account-removal runs of a job queued afresh go (the next claim starts from none, as when a job ends). */
+async function dropRuns(client, ownerId, rows) {
+  const ids = rows.map((x) => Number(x.id)).filter((x) => x > 0);
+  if (ids.length) await client.query(`DELETE FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
+}
+
+/**
+ * 2nd review M2: a room whose TV still has a guest's data to clear (a clearing queued, running or waiting to retry,
+ * created in the last 24 hours) keeps its TV plug on — the automatic «off after check-out / move-out» waits for it.
+ */
+export async function clearingPending(client, ownerId, roomId, now = Date.now()) {
+  const r = await client.query(
+    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND status IN ('QUEUED','RUNNING','RETRY_PENDING') AND created_at_ms>$3 LIMIT 1`,
+    [ownerId, roomId, now - 24 * 3600_000],
+  );
+  return r.rows.length > 0;
 }

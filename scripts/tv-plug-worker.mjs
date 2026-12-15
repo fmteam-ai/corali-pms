@@ -2,6 +2,7 @@
 // stay is confirmed / checked in, off after check-out — applied when that decision changed since the last automatic
 // switch, so a manual change from the PMS is respected. «tv»: only rooms whose TV power method is «shelly»; «fridge»:
 // every room with a plug. Shared by run-tv-power.mjs and the per-minute automation cron (every 5 minutes).
+import { clearingPending } from "./room-vacate.mjs";
 import { desiredPower, deviceState, fridgeCheck, normalizePowerSettings, plugAutomated, statusRequest, switchError, switchRequest } from "./tv-power-core.mjs";
 
 export async function runTvPlugs({ pool, owner, unseal, now = new Date() }) {
@@ -19,7 +20,8 @@ export async function runTvPlugs({ pool, owner, unseal, now = new Date() }) {
   let switched = 0, failed = 0;
   for (const r of rooms) {
     const stays = (await pool.query(`SELECT status,check_in,check_out FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3`, [owner, r.room_id, today])).rows;
-    const want = desiredPower(stays, today, time, settings.onTime);
+    // (2nd review M2: a TV plug stays on while that TV still has a guest's data to clear — not for a fridge plug)
+    const want = desiredPower(stays, today, time, settings.onTime) || (settings.plugUse !== "fridge" && (await clearingPending(pool, owner, Number(r.room_id), now.getTime())));
     if (r.power_auto_state !== null && Number(r.power_auto_state) === (want ? 1 : 0)) continue;
     if (!(want ? settings.autoOn : settings.autoOff)) {
       await pool.query(`UPDATE tv_screens SET power_auto_state=$1 WHERE owner_id=$2 AND room_id=$3`, [want ? 1 : 0, owner, r.room_id]);

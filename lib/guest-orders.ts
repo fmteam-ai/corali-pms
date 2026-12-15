@@ -4,6 +4,9 @@ import { pushHotelMessageAfter } from "@/lib/guest-push";
 import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { enqueueMoveOutClearing, otherGuestIn, vacateRoom } from "../scripts/room-vacate.mjs";
+import { syncRoomPower } from "@/lib/tv-power";
+import { syncAc } from "@/lib/room-ac";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { assertLateCheckoutFree, extraQuantity, lateCheckoutCents, LATE_CHECKOUT_UNTIL, orderTexts, orderWindow, type OrderKind } from "@/lib/guest-orders-core";
@@ -121,7 +124,7 @@ async function tellGuest(c: Q, ownerId: string, b: Booking, text: string) {
 /** Reception confirms: charged to the folio; an upgrade moves the booking to a free room of the new category. */
 export async function confirmOrder(ownerId: string, orderId: number, actor: number): Promise<void> {
   // 4th independent review of Corali TV 1.30 (LOW 2): the room a CHECKED-IN guest was moved into by an upgrade
-  let movedInto = 0;
+  let movedInto = 0, movedOutOf = 0;
   await withTransaction(async (c) => {
     const o = (await c.query(`SELECT * FROM guest_orders WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, orderId])).rows[0];
     if (!o) throw Error("NOT_FOUND");
@@ -148,7 +151,23 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       if (!free) throw Error("NO_ROOM");
       await c.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN $4 ELSE room_assigned_at END,room_id=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [free.id, ownerId, b.id, Date.now()]);
       // 5th independent review (LOW 1): only a real room change — the upgrade may land in the room the guest is in already
-      if (String(b.status) === "checked_in" && Number(free.id) !== Number(b.room_id)) movedInto = Number(free.id);
+      if (String(b.status) === "checked_in" && Number(free.id) !== Number(b.room_id)) {
+        movedInto = Number(free.id);
+        // 2nd review 15/12/2026 (M4): an upgrade of a checked-in guest is a room move like one made at reception — the
+        // move is recorded (it is the old room's last departure), the old room is vacated and its TV cleared, unless
+        // another guest is checked in there.
+        const now = Date.now(), oldRoom = Number(b.room_id);
+        if (oldRoom > 0) {
+          movedOutOf = oldRoom;
+          await lockRooms(c, [oldRoom]);
+          await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'move',$4,$5,$6)`,
+            [ownerId, b.id, String(actor), JSON.stringify(b), JSON.stringify({ ...b, room_id: Number(free.id) }), now]);
+          if (!(await otherGuestIn(c, ownerId, oldRoom, Number(b.id)))) {
+            await vacateRoom(c, ownerId, oldRoom, Number(b.id), now);
+            await enqueueMoveOutClearing(c, ownerId, Number(b.id), oldRoom, now);
+          }
+        }
+      }
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");
     }
     if (o.kind === "late_checkout") await assertLateCheckoutFree(c, ownerId, b);
@@ -165,6 +184,11 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
   // a guest in the room now: a set-up window opened for the new room's TV closes, as at check-in (after the
   // transaction; never awaited into the answer, never throws — closeSetupWindowAtCheckIn catches and logs)
   if (movedInto) void closeSetupWindowAtCheckIn(ownerId, movedInto).catch((e) => console.error("TV set-up window close failed", e));
+  // TV / A-C power of both rooms follow the move (the old TV's plug stays on while it has a guest's data to clear)
+  for (const r of [movedOutOf, movedInto].filter((x) => x > 0)) {
+    void syncRoomPower(ownerId, r).catch((e) => console.error("TV power sync failed", e));
+    void syncAc(ownerId, [r]).catch((e) => console.error("A/C power sync failed", e));
+  }
 }
 
 export async function declineOrder(ownerId: string, orderId: number, actor: number, reason: string): Promise<void> {

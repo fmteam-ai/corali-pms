@@ -5,6 +5,7 @@ import { documentKey } from "@/lib/env";
 import { decryptField, encryptField } from "@/lib/security/encryption";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime } from "@/lib/tv";
+import { clearingPending } from "../scripts/room-vacate.mjs";
 import { desiredPower, deviceState, normalizePowerSettings, plugAutomated, statusRequest, switchError, switchRequest, wakeAction, type PowerSettings } from "../scripts/tv-power-core.mjs";
 
 /** The room's power method; rooms saved before v158 without one: «shelly» with a plug, else «manual». */
@@ -76,7 +77,9 @@ export async function syncRoomPower(ownerId: string, roomId: number): Promise<vo
   if (settings.plugUse !== "fridge" && Number(row.active) !== 1) return;
   const today = hotelToday();
   const stays = (await db().query(`SELECT status,check_in,check_out FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3`, [ownerId, roomId, today])).rows;
-  const want = desiredPower(stays.map((s) => ({ status: String(s.status), check_in: String(s.check_in), check_out: String(s.check_out) })), today, hotelTime(), settings.onTime);
+  // (2nd review M2: a TV plug stays on while that TV still has a guest's data to clear — not for a fridge plug)
+  const want = desiredPower(stays.map((s) => ({ status: String(s.status), check_in: String(s.check_in), check_out: String(s.check_out) })), today, hotelTime(), settings.onTime)
+    || (settings.plugUse !== "fridge" && (await clearingPending(db(), ownerId, roomId)));
   if (row.power_auto_state !== null && Number(row.power_auto_state) === (want ? 1 : 0)) return;
   if (want ? settings.autoOn : settings.autoOff) await setRoomPower(ownerId, roomId, want, true);
   else await db().query(`UPDATE tv_screens SET power_auto_state=$1 WHERE owner_id=$2 AND room_id=$3`, [want ? 1 : 0, ownerId, roomId]);
