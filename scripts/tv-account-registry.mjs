@@ -300,6 +300,21 @@ export async function protectedIdentities(client, owner) {
 }
 
 /**
+ * Was the room OCCUPIED at time $3 ($1 owner, $2 room)? A guest whose booking names the room and was in by then, or
+ * (7th/8th review 15/12/2026) a guest moved OUT of the room after $3 who was checked in by then — their booking names
+ * another room now. Fail-safe (a guest moved in after $3 and out again also counts). One query for every «baseline saved
+ * in an empty room» rule.
+ */
+export const ROOM_OCCUPIED_AT = `
+  SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3)
+  UNION ALL
+  SELECT 1 FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
+   WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND a.before_json::jsonb->>'status'='checked_in'
+     AND a.before_json::jsonb->>'room_id'=($2::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($2::bigint)::text
+     AND b.checked_in_at IS NOT NULL AND b.checked_in_at<=$3
+  LIMIT 1`;
+
+/**
  * A TV's guest-free baseline accounts' identities → protected hotel-wide ('baseline'). Accepted only when the TV's
  * baseline is of its current binding and the room was EMPTY when it was saved (same rule as the baseline's tags).
  */
@@ -309,7 +324,7 @@ export async function learnBaselineIdentities(client, { owner, screenId, idents,
   if (!s || s.privacy_baseline_binding === null || Number(s.privacy_baseline_binding) !== Number(s.binding_version) || !(Number(s.privacy_baseline_at) > 0)) return 0;
   const at = Number(s.privacy_baseline_at);
   const occ = (await client.query(
-    `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3) LIMIT 1`,
+    ROOM_OCCUPIED_AT, // (8th review: the same rule as the baseline's tags, incl. a guest moved out later)
     [owner, Number(s.room_id), at],
   )).rows[0];
   if (occ) return 0;

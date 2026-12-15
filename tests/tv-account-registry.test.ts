@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { addProtectedIdentity, classifyForCheckout, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { ROOM_OCCUPIED_AT, addProtectedIdentity, classifyForCheckout, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
@@ -173,7 +173,7 @@ test("R3. nothing the server stores identifies a person: tags only, per installa
   const lib = readFileSync("lib/tv-privacy.ts", "utf8");
   assert.ok(/identity\.state !== "VERIFIED"/.test(lib.slice(lib.indexOf("export async function agentAccountsSeen"))), "only a VERIFIED installation writes its registry");
   const seen = lib.slice(lib.indexOf("export async function agentAccountsSeen"), lib.indexOf("export async function agentBaselineSeen"));
-  assert.ok(/binding_version/.test(seen) && /checked_in_at<=\$3 AND \(checked_out_at IS NULL OR checked_out_at>\$3\)/.test(seen), "review: baseline HOTEL only for this binding and an EMPTY room at the baseline time");
+  assert.ok(/binding_version/.test(seen) && /ROOM_OCCUPIED_AT,/.test(seen) && /checked_in_at<=\$3 AND \(checked_out_at IS NULL OR checked_out_at>\$3\)/.test(ROOM_OCCUPIED_AT), "review: baseline HOTEL only for this binding and an EMPTY room at the baseline time");
   assert.ok(/locked: ctx\.locked === true/.test(seen) && /q\.get\("lu"\) === "L"/.test(route), "review: positive lock evidence comes from the TV's own lock watch");
   assert.ok(/catch \(e\) \{ console\.error\("TV account sightings failed"/.test(route), "review: a registry error never loses the poll");
 });

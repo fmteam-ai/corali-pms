@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { clearingPending, enqueueMoveOutClearing, requeueEarlierClearing } from "../scripts/room-vacate.mjs";
 import { newGuestInRoom, stillRegistered } from "../scripts/tv-agent-privacy.mjs";
+import { learnBaselineIdentities, ROOM_OCCUPIED_AT } from "../scripts/tv-account-registry.mjs";
 import { runTvPlugs } from "../scripts/tv-plug-worker.mjs";
 
 const o = "hotel-corali";
@@ -253,10 +254,10 @@ test("5th review LOW-1 / NIT-1 / LOW-2 / NIT-2 / NIT-3: assignment without a mov
 
 test("7th review MED-1: a baseline saved while a guest (moved out later) was in the room is NOT the hotel's — the move-out is seen as occupancy", async () => {
   const { q, room, bk, move } = await setup();
+  // the shared rule, used by agentAccountsSeen (baseline tags) and learnBaselineIdentities (8th review)
   const lib = readFileSync("lib/tv-privacy.ts", "utf8");
-  const seen = lib.slice(lib.indexOf("export async function agentAccountsSeen"), lib.indexOf("export async function agentBaselineSeen"));
-  const occupiedSql = /const occupied = okBinding \? \(await client\.query\(\s*(?:\/\/[^\n]*\n\s*)*`([\s\S]*?)`/.exec(seen)![1];
-  const occupied = async (roomId: number, bl: number) => (await q(occupiedSql, [o, roomId, bl])).rows.length > 0;
+  assert.match(lib.slice(lib.indexOf("export async function agentAccountsSeen")), /const occupied = okBinding \? \(await client\.query\(\s*\/\/[^\n]*\n\s*ROOM_OCCUPIED_AT,/);
+  const occupied = async (roomId: number, bl: number) => (await q(ROOM_OCCUPIED_AT, [o, roomId, bl])).rows.length > 0;
   const r112 = await room("112"), r113 = await room("113");
   const a = await bk("A", "checked_in", r113); // checked in at 1000 (in 112), moved 112 → 113 at 5000
   await q(`UPDATE bookings SET checked_in_at=1000 WHERE id=$1`, [a]);
@@ -266,4 +267,20 @@ test("7th review MED-1: a baseline saved while a guest (moved out later) was in 
   assert.equal(await occupied(r112, 6000), false, "after the move 112 is empty");
   assert.equal(await occupied(r112, 500), false, "before A arrived 112 was empty");
   assert.equal(await occupied(r113, 6000), true, "A is in 113 now");
+});
+
+test("8th review MED: learnBaselineIdentities never protects the accounts of a baseline saved while a guest (moved out later) was in the room", async () => {
+  const { q, cl, room, bk, move } = await setup();
+  const r112 = await room("112"), r113 = await room("113");
+  const screen = Number((await q(`SELECT id FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [o, r112])).rows[0].id);
+  const ident = "b".repeat(64);
+  const baselineAt = async (at: number) => q(`UPDATE tv_screens SET binding_version=1,privacy_baseline_binding=1,privacy_baseline_at=$2 WHERE id=$1`, [screen, at]);
+  const a = await bk("A", "checked_in", r113); // in 112 from 1000, moved 112 → 113 at 5000
+  await move(a, r112, r113, 5000);
+  await baselineAt(3000); // saved while A was in 112
+  // before the fix: A's booking names 113, the room «was empty» → A's account protected hotel-wide
+  assert.equal(await learnBaselineIdentities(cl, { owner: o, screenId: screen, idents: [ident], now: 9000 }), 0);
+  assert.equal((await q(`SELECT count(*)::int n FROM tv_protected_identities WHERE owner_id=$1`, [o])).rows[0].n, 0);
+  await baselineAt(6000); // saved after the move: the room was empty → learnt
+  assert.equal(await learnBaselineIdentities(cl, { owner: o, screenId: screen, idents: [ident], now: 9000 }), 1);
 });

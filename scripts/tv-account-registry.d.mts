@@ -23,5 +23,6 @@ export declare function identOf(pepper: string, name: string, type: string): str
 export declare function addProtectedIdentity(client: Q, x: { owner: string; email: string; label?: string | null; by: string | number; now?: number }): Promise<string | null>;
 export declare function removeProtectedIdentity(client: Q, x: { owner: string; ident: string }): Promise<number>;
 export declare function protectedIdentities(client: Q, owner: string): Promise<{ ident: string; source: string; label: string | null; createdAt: number }[]>;
+export declare const ROOM_OCCUPIED_AT: string;
 export declare function learnBaselineIdentities(client: Q, x: { owner: string; screenId: number; idents: unknown; now?: number }): Promise<number>;
 export declare function markIdentityHotel(client: Q, x: { owner: string; installId: string | null; tags: string[]; now?: number }): Promise<number>;
