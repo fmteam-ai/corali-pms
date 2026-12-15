@@ -104,6 +104,16 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 84d6d815 (15/12/2026, commit 2d43ad6)
+
+- Αντικαθιστά το `9d8926d3`.
+- Αλλαγές από `9d8926d3` (`git log c0a77e4..2d43ad6`, 30 commits): γλώσσα TV ανά επισκέπτη — η TV και η οθόνη καλωσορίσματος ακολουθούν τη χώρα της κράτησης (el/en/fr/de/it/es)· check-out, αλλαγή δωματίου (το παλιό δωμάτιο) και ακύρωση check-in → Αγγλικά· επιλογή προσωπικού υπερισχύει· `languageAutoPlan` (`scripts/tv2.mjs`) με σειρά γεγονότων, χρόνο ανάθεσης δωματίου και παλιά κλειδιά· η TV αναφέρει τη γλώσσα Android (`system_locale`) και η κάρτα δωματίου δείχνει «🌐»· οι αρνήσεις στην παράδοση εντολής (CAPABILITY_NOT_VERIFIED, PILOT_NOT_AVAILABLE, UPDATE_TARGET_UNKNOWN) δεν μετρούν ως «παραδόθηκε»· το μητρώο λογαριασμών αγνοεί ξεκλείδωμα που έληξε χωρίς παράδοση· τηλέφωνο/ποσά μόνο αριθμοί. Κώδικας Corali TV 1.31 (`android-tv/`, versionCode 32) στο repository, **όχι** στο πακέτο· το APK υπογράφηκε με έγκριση του ιδιοκτήτη (run 49617621170, SHA-256 `89a6b13b97e94a2078703d216994f77c06e9262dcca79b428dc1e30a2ff233d8`, ίδιο πιστοποιητικό ξενοδοχείου).
+- Ανεξάρτητος έλεγχος κώδικα: γύροι 10–17· ο 17ος CLEAN.
+- Βάση: **μόνο προσθετικές** αλλαγές — `tv_screens.system_locale TEXT`, `tv_screens.system_locale_at BIGINT`, `bookings.room_assigned_at BIGINT` (όλες nullable, χωρίς DEFAULT/trigger). Το `room_assigned_at` γράφεται από τον κώδικα της εφαρμογής. Cron: κανένα νέο.
+- Τεστ: 1562 · pass 1562 · fail 0 · cancelled 0 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings) · QA PASS · rehearsal 36 PASS / 0 FAIL · RELEASE HASH OK. Μέγεθος 74.684.481 bytes.
+- Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι να γίνουν οι δοκιμές Stripe (test mode) στο pms-test.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `297c663610be0d15c76f3ea155f899cd79b4ffa19235d678d0fc79f85ed65de9` — αλλαγή μόνο στο `PKG_SHA`.
+
 ### Πακέτο 9d8926d3 (15/12/2026, commit c0a77e4)
 
 - Αντικαθιστά το `e11cc66d`, που **αποσύρθηκε πριν εγκατασταθεί** (ο εξωτερικός έλεγχος της 14/12 βρήκε το κενό της οθόνης ρύθμισης της TV· ο ιδιοκτήτης ενημερώθηκε να μην το εγκαταστήσει).
