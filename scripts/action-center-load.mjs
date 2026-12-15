@@ -2,6 +2,7 @@
 // schema (tests/action-center.test.ts). Each query is independent: one that fails leaves its area empty and is named in
 // `failed`, never hides the others.
 import { ROOM_READY_SQL } from "./room-ready-core.mjs";
+import { MOVE_OUTS } from "./tv-privacy-checkin.mjs";
 
 const today = `((now() AT TIME ZONE 'Europe/Athens')::date)::text`;
 const RECENT_MS = 3 * 24 * 3600_000;
@@ -31,9 +32,13 @@ export async function loadActionRows(query, ownerId, now = Date.now()) {
           AND j.staff_checked_at_ms IS NULL AND j.created_at_ms>$2 ORDER BY j.id DESC LIMIT 30`, [ownerId, now - 7 * 24 * 3600_000, now - NOT_STARTED_MS],
       (r) => ({ jobId: Number(r.id), room: s(r.code), ref: s(r.ref), status: s(r.status) })),
     // The last departure of an active TV room, recent, with no clearing record at all (clearing off, or switched on later).
+    // (9th review LOW-1: a guest MOVED OUT of the room is a departure too — as in the privacy panel and the check-in rule)
     q("tv_uncovered", `SELECT d.id,r.code,COALESCE(d.reference,d.id::text) AS ref FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
-        JOIN LATERAL (SELECT b.id,b.reference,b.checked_out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
-                       ORDER BY COALESCE(b.checked_out_at,0) DESC,b.id DESC LIMIT 1) d ON true
+        JOIN LATERAL (SELECT x.id,b.reference,x.checked_out_at FROM (
+                         SELECT b.id,COALESCE(b.checked_out_at,0) AS checked_out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
+                         UNION ALL ${MOVE_OUTS.replaceAll("$1", "s.owner_id").replaceAll("($2::bigint)", "s.room_id")}
+                       ) x(id,checked_out_at) JOIN bookings b ON b.owner_id=s.owner_id AND b.id=x.id
+                       ORDER BY x.checked_out_at DESC,x.id DESC LIMIT 1) d ON true
         WHERE s.owner_id=$1 AND s.active=1 AND r.active=1 AND COALESCE(d.checked_out_at,0)>$2
           AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=s.owner_id AND j.booking_id=d.id AND j.room_id=s.room_id) ORDER BY r.code`, [ownerId, now - RECENT_MS],
       (r) => ({ bookingId: Number(r.id), room: s(r.code), ref: s(r.ref) })),

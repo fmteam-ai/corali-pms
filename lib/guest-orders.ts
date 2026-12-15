@@ -7,6 +7,7 @@ import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueMoveOutClearing, otherGuestIn, vacateRoom } from "../scripts/room-vacate.mjs";
 import { checkinPrivacy, checkinRule } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
+import { afterGuestMove } from "@/lib/room-free";
 import { syncAc } from "@/lib/room-ac";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
@@ -125,7 +126,7 @@ async function tellGuest(c: Q, ownerId: string, b: Booking, text: string) {
 /** Reception confirms: charged to the folio; an upgrade moves the booking to a free room of the new category. */
 export async function confirmOrder(ownerId: string, orderId: number, actor: number): Promise<{ warning: "TV_PRIVACY_PENDING" | null }> {
   // 4th independent review of Corali TV 1.30 (LOW 2): the room a CHECKED-IN guest was moved into by an upgrade
-  let movedInto = 0, movedOutOf = 0, tvWarning = false;
+  let movedInto = 0, movedOutOf = 0, tvWarning = false, vacatedOld = false;
   await withTransaction(async (c) => {
     const o = (await c.query(`SELECT * FROM guest_orders WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, orderId])).rows[0];
     if (!o) throw Error("NOT_FOUND");
@@ -201,6 +202,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
           if (!(await otherGuestIn(c, ownerId, oldRoom, Number(b.id)))) {
             await vacateRoom(c, ownerId, oldRoom, Number(b.id), now);
             await enqueueMoveOutClearing(c, ownerId, Number(b.id), oldRoom, now);
+            vacatedOld = true;
           }
         }
       }
@@ -232,6 +234,8 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
     void syncRoomPower(ownerId, r).catch((e) => console.error("TV power sync failed", e));
     void syncAc(ownerId, [r]).catch((e) => console.error("A/C power sync failed", e));
   }
+  // 9th review (LOW-3): IR A/C + housekeeping phones follow the move, as for a move at reception
+  if (movedInto) afterGuestMove(ownerId, movedOutOf, vacatedOld, movedInto);
   return { warning: movedInto && tvWarning ? "TV_PRIVACY_PENDING" : null };
 }
 

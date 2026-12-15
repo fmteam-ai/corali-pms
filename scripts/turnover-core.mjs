@@ -176,7 +176,8 @@ export async function turnoverBoard({ pool, owner, now = Date.now(), days = 3, b
     soft("access", `SELECT booking_id,status,valid_until FROM access_cards WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
     q(`SELECT * FROM room_turnovers WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, bookingIds]),
     q(`SELECT DISTINCT ON (b.room_id) b.room_id,b.id,b.reference,b.check_in next_in,(SELECT g.arrival_time FROM guest_checkins g WHERE g.owner_id=b.owner_id AND g.booking_id=b.id ORDER BY g.id DESC LIMIT 1) arrival_time FROM bookings b WHERE b.owner_id=$1 AND b.status='confirmed' AND b.room_id=ANY($2::bigint[]) ORDER BY b.room_id,b.check_in`, [owner, roomIds]),
-    q(`SELECT room_id,checked_in_at,status FROM bookings WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND checked_in_at IS NOT NULL`, [owner, roomIds]),
+    // 9th review (LOW-2): the arrival in THIS room — a guest moved in keeps the check-in time of their first room
+    q(`SELECT room_id,GREATEST(checked_in_at,COALESCE(room_assigned_at,0)) AS checked_in_at,status FROM bookings WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND checked_in_at IS NOT NULL`, [owner, roomIds]),
     q(`SELECT booking_id,hk_task_id FROM room_turnovers WHERE owner_id=$1 AND hk_task_id IS NOT NULL`, [owner]),
   ]);
   // v196 forecast inputs: the last 30 days of approved cleanings (durations) and every unfinished task (queues).

@@ -39,6 +39,11 @@ async function context(pool, owner, now) {
 }
 
 /** Seen-at of the TV welcome message sent for this step (if any). */
+/** The journey message was sent to this room (a guest moved since has no row for their new room). */
+async function sentToRoom(pool, owner, messageId, roomId) {
+  return (await pool.query(`SELECT 1 FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 AND room_id=$3`, [owner, messageId, roomId])).rows.length > 0;
+}
+
 async function tvSeen(pool, owner, messageId, roomId) {
   if (!messageId) return null;
   const r = (await pool.query(`SELECT seen_at FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 AND room_id=$3`, [owner, messageId, roomId])).rows[0];
@@ -113,8 +118,15 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         ac: ac ? { device: true, enabled: c.acEnabled, occupied: Number(ac.occupied ?? 0) === 1 } : null,
         tv: tv ? { lastSeenAt: tv.last_seen_at ? Number(tv.last_seen_at) : null, seenAt: await tvSeen(pool, owner, Number(prev?.result?.messageId ?? 0), booking.roomId) } : null,
       };
+      // 9th review (MED-1): a welcome sent to a room the guest was MOVED out of (no row for their room now) is sent
+      // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
+      if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && !(await sentToRoom(pool, owner, Number(prev.result.messageId), booking.roomId))) {
+        const rest = { ...prev.result };
+        delete rest.messageId; delete rest.wokeAt; delete rest.sentAt;
+        ctx.prev = { ...prev, result: rest };
+      }
       const ev = evaluators[s](ctx);
-      let result = prev?.result ?? {};
+      let result = ctx.prev?.result ?? {};
       if (ev.action) { result = await perform(pool, owner, ev.action, b, now, result); actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
       await save(pool, owner, { ...b, id: booking.id }, s, prevRow, ev, result, now, actor);
       counts[ev.status]++;

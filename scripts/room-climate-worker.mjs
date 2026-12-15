@@ -20,7 +20,7 @@ const texts = {
 export async function runRoomClimate({ pool, owner, unseal, seal = null, force = false, now = Date.now() }) {
   const rows = (await pool.query(
     `SELECT c.*,r.code,
-            (SELECT b.checked_in_at FROM bookings b WHERE b.owner_id=c.owner_id AND b.room_id=c.room_id AND b.status='checked_in' ORDER BY b.check_in DESC LIMIT 1) AS checked_in_at,
+            (SELECT GREATEST(b.checked_in_at,COALESCE(b.room_assigned_at,0)) FROM bookings b WHERE b.owner_id=c.owner_id AND b.room_id=c.room_id AND b.status='checked_in' ORDER BY b.check_in DESC LIMIT 1) AS checked_in_at, -- (9th review: arrival in THIS room)
             EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=c.owner_id AND b.room_id=c.room_id AND b.status='checked_in') AS occupied,
             a.state AS ac_state, a.changed_at AS ac_changed_at, a.device_id AS ac_device,
             i.hub_id AS ir_hub, i.ac_remote_id AS ir_ac, i.limit_at AS ir_limit_at, i.limit_count AS ir_limit_count

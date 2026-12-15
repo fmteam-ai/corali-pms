@@ -3,8 +3,7 @@ import { assertRoomsFree } from "../../../../../scripts/room-hold-core.mjs";
 import { reservationSnapshot } from "@/lib/audit-snapshots";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { can } from "@/lib/security/permissions";
-import { db, withTransaction } from "@/lib/db";
-import { deferStaffPush } from "@/lib/staff-push";
+import { withTransaction } from "@/lib/db";
 import { getReservation } from "@/lib/reservations";
 import { moveNights, recalcBooking } from "@/lib/folio-db";
 import { enqueueAvailability } from "@/lib/channel-sync";
@@ -19,6 +18,7 @@ import { enqueueMoveOutClearing, leavesRoom, otherGuestIn, requeueEarlierClearin
 import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
+import { afterGuestMove, alertRoomFree } from "@/lib/room-free";
 import { z } from "zod";
 
 const updateSchema = z.object({
@@ -48,6 +48,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if ((input.action==="cancel"||input.action==="no_show") && !can(user.role,"reservations.delete",user.permissions)) return forbidden(user,"reservations.delete");
     let tvWarning: { kind: string; code: string; detail: string } | null = null;
     // 5th independent review (LOW 1): the transaction also returns the room the booking was in before the change
+    let vacatedOld = false; // (9th review LOW-3: the room left by a move was freed — nobody else in it)
     const { saved: updated, prevRoomId } = await withTransaction(async (client) => {
       const locked=await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",[user.ownerId,id]); const before=locked.rows[0];
       if(!before) throw new Error("NOT_FOUND"); if(Number(before.version)!==input.version) throw new Error("VERSION_CONFLICT");
@@ -118,6 +119,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if(leavesRoom(input.action,before.status,before.room_id,next.roomId)&&!(await otherGuestIn(client,user.ownerId,Number(before.room_id),id))){
         await vacateRoom(client,user.ownerId,Number(before.room_id),id,now);
         await enqueueMoveOutClearing(client,user.ownerId,id,Number(before.room_id),now);
+        vacatedOld = true;
         const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
       }
       return { saved, prevRoomId: before.room_id as number | null };
@@ -134,6 +136,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         void syncRoomPower(user.ownerId,r).catch((e)=>console.error("TV power sync failed",e));
         void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
       }
+      // 9th review (LOW-3): the IR A/C and the housekeeping phones follow a move as at check-out / check-in
+      afterGuestMove(user.ownerId,Number(prevRoomId),vacatedOld,Number(updated.room_id||0));
     }
     // Room A/C (Shelly relay): power only while the guest is checked in.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncAc(user.ownerId,[Number(updated.room_id)]).catch((e)=>console.error("A/C power sync failed",e));
@@ -145,7 +149,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||(input.action==="move"&&updated?.status==="checked_in"&&Number(updated.room_id)!==Number(prevRoomId)))&&updated?.room_id)void closeSetupWindowAtCheckIn(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV set-up window close failed",e));
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void irAutoOnStay(user.ownerId,Number(updated.room_id),input.action==="check_in").catch((e)=>console.error("IR A/C failed",e));
     // Housekeeping phones: the room is free to clean.
-    if(input.action==="check_out"&&updated?.room_id)void alertCheckout(user.ownerId,Number(updated.room_id));
+    if(input.action==="check_out"&&updated?.room_id)void alertRoomFree(user.ownerId,Number(updated.room_id));
     const tvw = tvWarning as { kind: string; code: string; detail: string } | null; // (assigned inside the transaction callback)
     return Response.json(tvw ? {ok:true,booking:updated,warning:tvw.kind==="not_protected"?"TV_PRIVACY_NOT_PROTECTED":"TV_PRIVACY_PENDING",warningDetail:tvw.detail} : {ok:true,booking:updated});
   } catch(error){
@@ -159,7 +163,3 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
 
 export const PATCH = audited("reservation", handlePATCH, { snapshot: reservationSnapshot });
 
-async function alertCheckout(ownerId:string,roomId:number){
-  const code=String((await db().query(`SELECT code FROM rooms WHERE owner_id=$1 AND id=$2`,[ownerId,roomId])).rows[0]?.code??roomId);
-  deferStaffPush(ownerId,{module:"housekeeping"},{kind:"checkout",tag:`checkout-${roomId}`,url:"/staff?tab=housekeeping",title:{el:`🧳 Αναχώρηση · ${code}`,en:`🧳 Checked out · ${code}`},body:{el:"Ο πελάτης έφυγε, το δωμάτιο μπορεί να καθαριστεί.",en:"The guest has left; the room can be cleaned."}});
-}

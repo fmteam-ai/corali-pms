@@ -211,7 +211,10 @@ export async function staffInRoom(client, { owner, screenId, from, to, now = Dat
                         ELSE COALESCE(completed_at,CASE WHEN started_at IS NOT NULL THEN $5::bigint END) END) >= $3)
           OR inspected_at BETWEEN $3 AND $4)
      UNION ALL SELECT 1 FROM housekeeping_service_done d WHERE d.owner_id=$1 AND d.done_at BETWEEN $3 AND $4
-        AND COALESCE(d.room_id,(SELECT b.room_id FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id))=$2
+        AND (d.room_id=$2 OR (d.room_id IS NULL AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id
+              AND (b.room_id=$2 OR EXISTS (SELECT 1 FROM reservation_audit a WHERE a.owner_id=b.owner_id AND a.booking_id=b.id AND a.action='move'
+                   AND ($2::bigint)::text IN (a.before_json::jsonb->>'room_id',a.after_json::jsonb->>'room_id'))))))
+        -- (9th review NIT: an old row without its room counts for every room the guest was in — staff presence protects)
      UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND reported_at <= $4 AND COALESCE(resolved_at,$5::bigint) >= $3
      LIMIT 1`,
     [owner, Number(room.room_id), a, b, Number(now)],

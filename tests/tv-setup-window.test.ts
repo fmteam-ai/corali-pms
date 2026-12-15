@@ -796,3 +796,17 @@ test("7th review L2: an upgrade whose TV-privacy read fails is not skipped when 
   await assert.rejects(() => orders.confirmOrder(OWNER, o2, 1), /TV_PRIVACY_PENDING/);
   harness.db = db;
 });
+
+test("9th review LOW-3: a move of a checked-in guest runs the IR A/C stay hook for BOTH rooms (old: off, new: on), as check-out / check-in do", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "660"), b = await appRoom(db, "661");
+  for (const r of [a.id, b.id]) await db.query(`INSERT INTO room_ir(owner_id,room_id,limit_at,limit_count,updated_at) VALUES($1,$2,$3,5,$3)`, [OWNER, r, Date.now()]);
+  const guest = await stay(db, a.id);
+  const moved = await patch(guest, { version: 1, action: "move", roomId: b.id });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  await new Promise((r) => setTimeout(r, 300)); // the hooks run after the answer (never delay it)
+  const lim = async (r: number) => Number((await db.query(`SELECT limit_count FROM room_ir WHERE room_id=$1`, [r])).rows[0].limit_count);
+  // before the fix: irAutoOnStay ran only on check-in / check-out — both rooms kept the old stay's state
+  assert.equal(await lim(a.id), 0, "the room left: a new (empty) stay state");
+  assert.equal(await lim(b.id), 0, "the new room: the guest's stay starts");
+});

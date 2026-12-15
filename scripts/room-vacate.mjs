@@ -7,6 +7,11 @@
 export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
   await client.query(`UPDATE rooms SET operational_status='dirty' WHERE owner_id=$1 AND id=$2 AND operational_status<>'out_of_order'`, [ownerId, roomId]);
   await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId]);
+  // 9th review 15/12/2026 (MED-1): TV messages sent to the room up to now were for the guest who is leaving (a welcome
+  // with their name, reception notes «until check-out» that run to the BOOKING's check-out) — not yet seen, they are
+  // expired now, so the next guest's TV never shows them (after a move the old expiry could be days away)
+  await client.query(`UPDATE tv_message_rooms t SET expires_at=$3 FROM tv_messages m
+     WHERE m.id=t.message_id AND t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3 AND m.created_at<=$3`, [ownerId, roomId, now]);
   await client.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,assigned_to,due_at,checklist_json,inspection_status,booking_id)
     SELECT $1,$2,'departure_clean','todo',(SELECT staff_user_id::text FROM housekeeping_staff_room_defaults WHERE owner_id=$1 AND room_id=$2 ORDER BY staff_user_id LIMIT 1),$3,'{}','pending',$4
      WHERE NOT EXISTS (SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned') AND task_type<>'maintenance')`, [ownerId, roomId, now, bookingId]);
