@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { NoticeModal } from "../maintenance/notice-modal";
-import { addDays, barDrawOrder, barSpan, hasUnpaidBalance, housekeepingColors, housekeepingState, nightsBetween, tapeStatus, tapeStatusColors, type HousekeepingState, type TapeStatus } from "@/lib/tape-chart";
+import { addDays, barSpan, finishedStay, hasUnpaidBalance, housekeepingColors, housekeepingState, nightsBetween, tapeStatus, tapeStatusColors, type HousekeepingState, type TapeStatus } from "@/lib/tape-chart";
 
 type TopNotice = { id: number; severity: string; description: string; reported_at: number; reporter: string | null; photos: number };
 type Room = { id: number; code: string; room_type: string; capacity: number; operational_status: string; open_task_status: string | null; open_notices?: number; top_notice?: TopNotice | null };
@@ -101,7 +101,7 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
         </div>
         {rooms.map((room) => {
           const hk = housekeepingState(room.operational_status, room.open_task_status);
-          const roomBookings = barDrawOrder(bookings.filter((b) => b.room_id === room.id));
+          const roomBookings = bookings.filter((b) => b.room_id === room.id);
           const roomHolds = holds.filter((h) => h.roomId === room.id);
           return (
             <div className="tapeRow" key={room.id}>
@@ -151,7 +151,7 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
                     onDragStart={(e) => e.dataTransfer.setData("bookingId", String(booking.id))}
                     onContextMenu={(e) => { e.preventDefault(); openMenu(booking); }}
                     onClick={() => openMenu(booking)}
-                    className={`bookingBar${unpaid ? " unpaid" : ""}${cancelled ? " cancelledBar" : ""}${span.clippedStart ? " clipStart" : ""}${span.clippedEnd ? " clipEnd" : ""}`}
+                    className={`bookingBar${unpaid ? " unpaid" : ""}${cancelled ? " cancelledBar" : ""}${finishedStay(booking.status) ? " finishedBar" : ""}${span.clippedStart ? " clipStart" : ""}${span.clippedEnd ? " clipEnd" : ""}`}
                     style={{ left: `calc(var(--tape-room-col) + ${span.offset * CELL + 2}px)`, width: span.length * CELL - 4, background: tapeStatusColors[status] }}
                     title={`${booking.guest_name} · ${booking.reference}\n${booking.check_in} → ${booking.check_out}\n${statusLabel(status)}${unpaid ? `\n${t("tape.balance", { amount: euro(Number(booking.balance_cents)) })}` : ""}`}
                   >

@@ -90,9 +90,7 @@ export function heldRoomIds(roomAllocations: unknown): number[] {
   return value.map((item) => (typeof item === "object" && item !== null ? Number((item as { roomId?: unknown; id?: unknown }).roomId ?? (item as { id?: unknown }).id) : Number(item))).filter((id) => Number.isSafeInteger(id) && id > 0);
 }
 
-/** 15/12/2026 (owner, room 112): bars of one room are drawn in this order, so a finished stay (checked-out, cancelled,
- *  no-show) lies UNDER a live one on the same days instead of covering it — the live bar is the one staff can drag. */
-export function barDrawOrder<T extends { status: string; check_in: string; id: number }>(bookings: T[]): T[] {
-  const finished = (s: string) => (s === "checked_out" || s === "cancelled" || s === "no_show" ? 0 : 1);
-  return [...bookings].sort((a, b) => finished(a.status) - finished(b.status) || a.check_in.localeCompare(b.check_in) || a.id - b.id);
-}
+/** 15/12/2026 (owner, room 112): a finished stay (checked-out, cancelled, no-show) lies UNDER a live booking of the same
+ *  days instead of covering it — the live bar is the one staff can drag. Drawn on a lower layer (CSS class
+ *  «finishedBar»), so the bars keep their date order for the keyboard. */
+export const finishedStay = (status: string) => status === "checked_out" || status === "cancelled" || status === "no_show";

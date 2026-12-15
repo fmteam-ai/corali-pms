@@ -94,3 +94,37 @@ test("saved tabs still equal to the English default gain the missing languages; 
   const [custom] = normalizeInfoSections([{ key: "spa", icon: "💆", title: { en: "Spa" }, body: { en: "Open 10–18" } }]);
   assert.deepEqual(Object.keys(custom.body), ["en"]);
 });
+
+test("review: a default translation is dropped once the hotel changes the English; Greek is never filled; old upgrades still apply", () => {
+  const def = defaultInfoSections.find((s) => s.key === "checkout")!;
+  // saved after the first deploy: English default + the default Spanish; then the hotel rewrites the English
+  const [changed] = normalizeInfoSections([{ key: "checkout", icon: "🧳", title: { en: def.title.en, es: def.title.es }, body: { en: "Leave the key in the box.", es: def.body.es, fr: "Texte de l'hôtel" } }]);
+  assert.equal(changed.body.es, undefined, "the stale default Spanish is dropped → the guest reads the hotel's English");
+  assert.equal(changed.body.fr, "Texte de l'hôtel", "a text the hotel wrote stays");
+  assert.equal(changed.title.es, def.title.es, "the title is untouched, so its translation stays");
+  // Greek is not filled from the default
+  const [noGreek] = normalizeInfoSections([{ key: "checkout", icon: "🧳", title: { en: def.title.en }, body: { en: def.body.en } }]);
+  assert.equal(noGreek.body.el, undefined);
+  assert.equal(noGreek.body.it, def.body.it);
+  // v178 «Important information» title → «Information», then the translations follow
+  const imp = defaultInfoSections.find((s) => s.key === "important")!;
+  const [old] = normalizeInfoSections([{ key: "important", icon: "❗", title: { en: "Important information" }, body: { en: imp.body.en } }]);
+  assert.equal(old.title.en, imp.title.en);
+  assert.equal(old.title.fr, imp.title.fr);
+  assert.equal(old.body.de, imp.body.de);
+  // v76: the rates text without the cards line is upgraded first, then gains the translations
+  const rates = defaultInfoSections.find((s) => s.key === "rates")!;
+  const [r] = normalizeInfoSections([{ key: "rates", icon: "💶", title: { en: rates.title.en }, body: { en: rates.body.en!.replace("\n**Accepted cards:** Visa, Mastercard, Maestro", "") } }]);
+  assert.equal(r.body.en, rates.body.en);
+  assert.equal(r.body.es, rates.body.es);
+  // v93: a retired untouched Reception text is still replaced by the current default (all languages)
+  const rec = defaultInfoSections.find((s) => s.key === "reception")!;
+  const [rr] = normalizeInfoSections([{ key: "reception", icon: "🛎️", title: rec.title, body: { en: "Reception is open daily: **07:30 – 21:00**\nPlease do not hesitate to contact us if you need assistance or experience any problem during your stay. We will be happy to help." } }]);
+  assert.equal(rr.body.en, rec.body.en);
+});
+
+test("review: the Greek beach line reads «Φυσάει Βοριάς 6 Μποφόρ»", async () => {
+  const { beachTodayTexts, windNames } = await import("../lib/tv-beaches.ts");
+  assert.equal(beachTodayTexts.el.windy.replace("{dir}", windNames.N.el).replace("{b}", "6").split(" — ")[0], "Φυσάει Βοριάς 6 Μποφόρ");
+  assert.equal(beachTodayTexts.fr.windy.replace("{dir}", windNames.E.fr).replace("{b}", "5").split(" — ")[0], "Vent de 5 Beaufort secteur est");
+});

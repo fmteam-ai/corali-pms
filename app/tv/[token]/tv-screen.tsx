@@ -108,7 +108,7 @@ const PRIVACY_NOTICE = {
   en: "Before checkout, please sign out of your personal accounts. You can also remove this TV from your account's device list.",
   fr: "Avant votre départ, veuillez vous déconnecter de vos comptes personnels. Vous pouvez aussi retirer ce téléviseur de la liste des appareils de votre compte.",
   de: "Bitte melden Sie sich vor der Abreise von Ihren persönlichen Konten ab. Sie können diesen Fernseher auch aus der Geräteliste Ihres Kontos entfernen.",
-  it: "Prima del check-out, esci dai tuoi account personali. Puoi anche rimuovere questa TV dall'elenco dei dispositivi del tuo account.",
+  it: "Prima del check-out, uscite dai vostri account personali. Potete anche rimuovere questa TV dall'elenco dei dispositivi del vostro account.",
   es: "Antes de su salida, cierre la sesión de sus cuentas personales. También puede eliminar este televisor de la lista de dispositivos de su cuenta.",
 };
 

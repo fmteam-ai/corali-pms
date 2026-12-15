@@ -70,16 +70,14 @@ test("reservation search terms", async () => {
 });
 
 // 15/12/2026 (owner, room 112): a checked-out stay covered the live booking of the same day, which could not be dragged.
-test("a live booking is drawn above a finished stay of the same days", async () => {
-  const { barDrawOrder } = await import("../lib/tape-chart.ts");
-  const bars = [
-    { id: 2, status: "confirmed", check_in: "2026-12-15" },
-    { id: 1, status: "checked_out", check_in: "2026-12-15" },
-    { id: 3, status: "checked_in", check_in: "2026-12-14" },
-    { id: 4, status: "cancelled", check_in: "2026-12-15" },
-  ];
-  assert.deepEqual(barDrawOrder(bars).map((b) => b.id), [1, 4, 3, 2]);
-  assert.deepEqual(bars.map((b) => b.id), [2, 1, 3, 4], "the input is not changed");
+test("a finished stay is drawn under a live booking of the same days; the bars keep their date order", async () => {
+  const { finishedStay } = await import("../lib/tape-chart.ts");
+  assert.deepEqual(["checked_out", "cancelled", "no_show", "confirmed", "checked_in", "payment_pending"].map(finishedStay), [true, true, true, false, false, false]);
   const { readFileSync } = await import("node:fs");
-  assert.match(readFileSync("app/pms/rooms/grid.tsx", "utf8"), /const roomBookings = barDrawOrder\(bookings\.filter\(\(b\) => b\.room_id === room\.id\)\);/);
+  const grid = readFileSync("app/pms/rooms/grid.tsx", "utf8"), css = readFileSync("app/styles.css", "utf8");
+  assert.match(grid, /const roomBookings = bookings\.filter\(\(b\) => b\.room_id === room\.id\);/, "no reordering: keyboard order stays by date");
+  assert.match(grid, /\$\{finishedStay\(booking\.status\) \? " finishedBar" : ""\}/);
+  assert.match(css, /\.bookingBar\.finishedBar\{z-index:0\}/);
+  assert.match(css, /\.bookingBar:not\(\.finishedBar\)\{z-index:1\}/);
+  assert.match(css, /\.pms \.bookingBar:hover\{[^}]*z-index:5/, "the hovered bar still comes to the top");
 });

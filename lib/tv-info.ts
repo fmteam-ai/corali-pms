@@ -14,7 +14,7 @@ export const defaultInfoSections: TvInfoSection[] = [
     body: {
       en: "**Check-in:** from {checkIn}\n**Check-out:** by {checkOut}\nLate check-out is subject to availability and additional charges may apply:\n- Departure until 18:00: 50% of the daily room rate\n- Departure after 18:00: 100% of the daily room rate\nFor an earlier departure than originally booked, the full amount of your reservation will be charged.",
       el: "**Check-in:** από τις {checkIn}\n**Check-out:** έως τις {checkOut}\nΤο αργό check-out γίνεται ανάλογα με τη διαθεσιμότητα και μπορεί να υπάρξει επιπλέον χρέωση:\n- Αναχώρηση έως τις 18:00: 50% της ημερήσιας τιμής δωματίου\n- Αναχώρηση μετά τις 18:00: 100% της ημερήσιας τιμής δωματίου\nΣε αναχώρηση νωρίτερα από την αρχική κράτηση χρεώνεται ολόκληρο το ποσό της κράτησης.",
-      fr: "**Arrivée :** à partir de {checkIn}\n**Départ :** avant {checkOut}\nUn départ tardif est possible selon les disponibilités et des frais supplémentaires peuvent s'appliquer :\n- Départ jusqu'à 18:00 : 50 % du prix de la chambre pour une nuit\n- Départ après 18:00 : 100 % du prix de la chambre pour une nuit\nEn cas de départ anticipé par rapport à la réservation initiale, le montant total de votre réservation sera facturé.",
+      fr: "**Arrivée :** à partir de {checkIn}\n**Départ :** au plus tard à {checkOut}\nUn départ tardif est possible selon les disponibilités et des frais supplémentaires peuvent s'appliquer :\n- Départ jusqu'à 18:00 : 50 % du prix de la chambre pour une nuit\n- Départ après 18:00 : 100 % du prix de la chambre pour une nuit\nEn cas de départ anticipé par rapport à la réservation initiale, le montant total de votre réservation sera facturé.",
       de: "**Check-in:** ab {checkIn}\n**Check-out:** bis {checkOut}\nEin später Check-out ist je nach Verfügbarkeit möglich; es können zusätzliche Kosten anfallen:\n- Abreise bis 18:00: 50 % des Zimmerpreises pro Nacht\n- Abreise nach 18:00: 100 % des Zimmerpreises pro Nacht\nBei einer früheren Abreise als gebucht wird der volle Betrag Ihrer Reservierung berechnet.",
       it: "**Check-in:** dalle {checkIn}\n**Check-out:** entro le {checkOut}\nIl check-out posticipato è soggetto a disponibilità e possono essere applicati costi aggiuntivi:\n- Partenza entro le 18:00: 50% della tariffa giornaliera della camera\n- Partenza dopo le 18:00: 100% della tariffa giornaliera della camera\nIn caso di partenza anticipata rispetto alla prenotazione, verrà addebitato l'importo totale della prenotazione.",
       es: "**Entrada:** a partir de las {checkIn}\n**Salida:** hasta las {checkOut}\nLa salida tardía está sujeta a disponibilidad y puede tener un coste adicional:\n- Salida hasta las 18:00: 50 % de la tarifa diaria de la habitación\n- Salida después de las 18:00: 100 % de la tarifa diaria de la habitación\nSi se marcha antes de lo reservado, se cobrará el importe total de su reserva.",
@@ -64,8 +64,8 @@ export const defaultInfoSections: TvInfoSection[] = [
       el: "**Κάπνισμα:** όλα τα δωμάτια είναι μη καπνιζόντων. Σας ευχαριστούμε που καπνίζετε μόνο στους επιτρεπόμενους εξωτερικούς χώρους.\n**Κατοικίδια:** δεν επιτρέπονται κατοικίδια στο ξενοδοχείο.\n**Πόσιμο νερό:** προτείνουμε εμφιαλωμένο νερό για πόσιμο.\n**Κλιματισμός:**\n- Παρακαλούμε κρατάτε πόρτες και παράθυρα κλειστά\n- Τοποθετήστε το μπρελόκ του κλειδιού στην υποδοχή εξοικονόμησης ενέργειας κάτω από τους διακόπτες, δίπλα στην είσοδο",
       fr: "**Tabac :** toutes les chambres sont non-fumeurs. Merci de fumer uniquement dans les espaces extérieurs autorisés.\n**Animaux :** les animaux ne sont pas admis à l'hôtel.\n**Eau potable :** nous vous recommandons de boire de l'eau en bouteille.\n**Climatisation :**\n- Veuillez garder les portes et fenêtres fermées\n- Insérez le porte-clés de la chambre dans le boîtier d'économie d'énergie situé sous les interrupteurs près de l'entrée",
       de: "**Rauchen:** Alle Zimmer sind Nichtraucherzimmer. Bitte rauchen Sie nur in den erlaubten Außenbereichen.\n**Haustiere:** Haustiere sind im Hotel nicht erlaubt.\n**Trinkwasser:** Wir empfehlen, Wasser aus Flaschen zu trinken.\n**Klimaanlage:**\n- Bitte halten Sie Türen und Fenster geschlossen\n- Stecken Sie den Zimmerschlüssel in den Energiesparschalter unter den Lichtschaltern am Eingang",
-      it: "**Fumo:** tutte le camere sono per non fumatori. Grazie di fumare solo nelle aree esterne consentite.\n**Animali:** gli animali non sono ammessi in hotel.\n**Acqua potabile:** consigliamo di bere acqua in bottiglia.\n**Aria condizionata:**\n- Tenete chiuse porte e finestre\n- Inserite il portachiavi della camera nella presa di risparmio energetico sotto gli interruttori vicino all'ingresso",
-      es: "**Tabaco:** todas las habitaciones son de no fumadores. Gracias por fumar solo en las zonas exteriores permitidas.\n**Mascotas:** no se admiten mascotas en el hotel.\n**Agua potable:** le recomendamos beber agua embotellada.\n**Aire acondicionado:**\n- Mantenga cerradas las puertas y ventanas\n- Introduzca el llavero de la habitación en el interruptor de ahorro de energía situado bajo los interruptores junto a la entrada",
+      it: "**Fumo:** tutte le camere sono per non fumatori. Vi ringraziamo se fumate solo nelle aree esterne consentite.\n**Animali:** gli animali non sono ammessi in hotel.\n**Acqua potabile:** consigliamo di bere acqua in bottiglia.\n**Aria condizionata:**\n- Tenete chiuse porte e finestre\n- Inserite il portachiavi della camera nella presa di risparmio energetico sotto gli interruttori vicino all'ingresso",
+      es: "**Tabaco:** todas las habitaciones son de no fumadores. Gracias por fumar solo en las zonas exteriores permitidas.\n**Mascotas:** no se admiten mascotas en el hotel.\n**Agua potable:** le recomendamos beber agua embotellada.\n**Aire acondicionado:**\n- Mantenga cerradas las puertas y ventanas\n- Introduzca el llavero de la habitación en la ranura de ahorro de energía situada bajo los interruptores junto a la entrada",
     },
   },
   {
@@ -141,19 +141,27 @@ const retired: Record<string, Partial<Record<TvLanguage, string>>> = {
   },
 };
 // 15/12/2026 (owner): the TV speaks the guest's language. A saved section whose English text is still the default one
-// gets the default French / German / Italian / Spanish text for any language it lacks (title and body separately);
-// a text the hotel wrote itself is never replaced.
+// gets the default French / German / Italian / Spanish text for any of those languages it lacks (title and body
+// separately); a text the hotel wrote itself is never replaced. Greek is never filled (el/en are the hotel's anchors).
+// Review: once the hotel changes the English, a translation that is still the untouched default no longer says the
+// same thing — it is dropped, so those guests read the hotel's new English instead of a stale default.
+// (A translation the hotel deletes while the English is still the default comes back with the default text.)
+const translated: TvLanguage[] = ["fr", "de", "it", "es"];
 function addTranslations(section: TvInfoSection): TvInfoSection {
   const now = defaultInfoSections.find((d) => d.key === section.key);
   if (!now) return section;
   const fill = (saved: Localized, def: Localized): Localized => {
-    if (!saved.en || saved.en !== def.en) return saved;
+    if (!saved.en || !def.en) return saved;
     const out = { ...saved };
-    for (const l of langs) if (!out[l] && def[l]) out[l] = def[l];
+    for (const l of translated) {
+      if (saved.en === def.en) { if (!out[l] && def[l]) out[l] = def[l]; }
+      else if (out[l] && out[l] === def[l]) delete out[l];
+    }
     return out;
   };
   return { ...section, title: fill(section.title, now.title), body: fill(section.body, now.body) };
 }
+
 const untouched = (section: TvInfoSection) => {
   const old = retired[section.key];
   return Boolean(old) && Object.keys(section.body).length > 0 && (Object.entries(section.body) as [TvLanguage, string][]).every(([l, t]) => old![l] === t);

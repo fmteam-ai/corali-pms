@@ -75,6 +75,8 @@ p { line-height: 1.65; }
 .bookingBar.unpaid{border-color:#d50000;box-shadow:0 0 0 2px #fff inset}
 .bookingBar.clipStart{border-top-left-radius:0;border-bottom-left-radius:0}
 .bookingBar.clipEnd{border-top-right-radius:0;border-bottom-right-radius:0}
+.bookingBar.finishedBar{z-index:0}
+.bookingBar:not(.finishedBar){z-index:1}
 .bookingBar.cancelledBar{top:auto;bottom:2px;height:12px;padding:0 4px;font-size:9px;line-height:12px;opacity:.85;cursor:pointer;z-index:0}
 .bookingBar.holdBar{display:flex;align-items:center;cursor:default;background-image:repeating-linear-gradient(135deg,#fff2 0 6px,transparent 6px 12px)}
 .tapeToolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px}
