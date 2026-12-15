@@ -377,7 +377,15 @@ export async function agentAccountsSeen(ownerId: string, identity: TvIdentity | 
       const sc = (await client.query(`SELECT room_id,binding_version FROM tv_screens WHERE owner_id=$1 AND id=$2`, [ownerId, identity.screenId])).rows[0];
       const okBinding = !!sc && Number.isFinite(bl) && bl > 0 && bl <= Date.now() + 60_000 && ctx.bb !== null && ctx.bb !== undefined && Number(ctx.bb) === Number(sc.binding_version);
       const occupied = okBinding ? (await client.query(
-        `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3) LIMIT 1`,
+        // 7th review 15/12/2026 (MED-1): a guest MOVED OUT of the room after bl (their booking now names another room)
+        // was in it at bl too — fail-safe: any move out of this room after bl by a guest checked in by then counts
+        `SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3)
+         UNION ALL
+         SELECT 1 FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
+          WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND a.before_json::jsonb->>'status'='checked_in'
+            AND a.before_json::jsonb->>'room_id'=($2::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($2::bigint)::text
+            AND b.checked_in_at IS NOT NULL AND b.checked_in_at<=$3
+         LIMIT 1`,
         [ownerId, sc.room_id, bl])).rows[0] : undefined;
       if (!okBinding || occupied) bh = null;
       else await registerBaseline(client, { owner: ownerId, installId: identity.installId, tags: bh });

@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueMoveOutClearing, otherGuestIn, vacateRoom } from "../scripts/room-vacate.mjs";
-import { checkinPrivacy } from "../scripts/tv-privacy-checkin.mjs";
+import { checkinPrivacy, checkinRule } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
 import { syncAc } from "@/lib/room-ac";
 import { enqueueAvailability } from "@/lib/channel-sync";
@@ -166,7 +166,19 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
             await c.query("RELEASE SAVEPOINT up_tvp");
             risky = t.risk?.kind === "unproven" && t.rule === "block";
             warnHere = t.risk?.kind === "unproven" && t.rule === "warn";
-          } catch { await c.query("ROLLBACK TO SAVEPOINT up_tvp"); }
+          } catch {
+            // 7th review (L2): like the reservations route — an unreadable clearing counts only where it could matter
+            // (a TV in that room, rule not «off»); a second failure keeps the room skipped (fail-safe)
+            await c.query("ROLLBACK TO SAVEPOINT up_tvp");
+            try {
+              await c.query("SAVEPOINT up_tvp2");
+              const rule = await checkinRule(c, ownerId);
+              const hasTv = (await c.query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [ownerId, Number(cand.id)])).rows.length > 0;
+              await c.query("RELEASE SAVEPOINT up_tvp2");
+              risky = hasTv && rule === "block";
+              warnHere = hasTv && rule === "warn";
+            } catch { await c.query("ROLLBACK TO SAVEPOINT up_tvp2"); }
+          }
           if (risky) { skippedForTv = true; continue; }
         }
         tvWarning = warnHere;

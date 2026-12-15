@@ -768,3 +768,31 @@ test("6th review L2: staff checking a job nothing ran for settles it (STAFF_CHEC
   const route = src("app/api/pms/tv-privacy/route.ts");
   assert.match(route, /status=CASE WHEN status IN \('QUEUED','RETRY_PENDING'\) THEN 'STAFF_CHECK' ELSE status END,\s*finished_at_ms=CASE WHEN status IN \('QUEUED','RETRY_PENDING'\) THEN \$3 ELSE finished_at_ms END/);
 });
+
+test("7th review L2: an upgrade whose TV-privacy read fails is not skipped when that room has no TV (rule «block»); a room with a TV still is", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const failing = (fn: (c: { query: (s: string, p?: unknown[]) => Promise<unknown> }) => Promise<unknown>) => db.tx((c) => fn({ query: async (s: string, p?: unknown[]) => {
+    if (/SELECT privacy_clear FROM tv_screens/.test(s)) throw new Error("transient read error");
+    return c.query(s, p as never);
+  } }));
+  harness.db = { ...db, tx: failing as never };
+  const a = await appRoom(db, "650");
+  const b = await room(db.query, "651");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  await db.query(`DELETE FROM tv_screens WHERE room_id=$1`, [b.id]); // the suite has no TV
+  await privacyRule(db, "block");
+  const guest = await stay(db, a.id);
+  const mk = async (g: number) => Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, g, Date.now()])).rows[0].id);
+  // before the fix: the failed read skipped the room → TV_PRIVACY_PENDING
+  const r = await orders.confirmOrder(OWNER, await mk(guest), 1);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id);
+  assert.equal(r.warning, null);
+  // a room WITH a TV whose read fails stays skipped under «block» (fail-safe)
+  const c = await appRoom(db, "652"), d = await appRoom(db, "653");
+  await db.query(`UPDATE rooms SET room_type='villa' WHERE id=$1`, [d.id]);
+  const g2 = await stay(db, c.id);
+  const o2 = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','villa','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, g2, Date.now()])).rows[0].id);
+  await assert.rejects(() => orders.confirmOrder(OWNER, o2, 1), /TV_PRIVACY_PENDING/);
+  harness.db = db;
+});

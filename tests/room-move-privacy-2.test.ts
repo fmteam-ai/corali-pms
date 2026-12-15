@@ -247,6 +247,23 @@ test("5th review LOW-1 / NIT-1 / LOW-2 / NIT-2 / NIT-3: assignment without a mov
   assert.equal((await q(`SELECT 1 FROM tv_privacy_uninstalls WHERE job_id=$1`, [id])).rows.length, 0);
   assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /executor='gateway' AND staff_checked_at_ms IS NULL/);
   assert.match(readFileSync("app/api/pms/tv-privacy/route.ts", "utf8"), /ORDER BY d\.out_at DESC LIMIT 1\s*ON CONFLICT/);
-  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /long appsFrom = task\.optLong\("guestAppsFrom", 0\), appsTo = task\.optLong\("guestAppsTo", 0\) \+ 600_000L;/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8"), /long appsFrom = task\.optLong\("guestAppsFrom", 0\), appsTo = task\.optLong\("guestAppsTo", 0\) \+ 120_000L;/);
   await db.close();
+});
+
+test("7th review MED-1: a baseline saved while a guest (moved out later) was in the room is NOT the hotel's — the move-out is seen as occupancy", async () => {
+  const { q, room, bk, move } = await setup();
+  const lib = readFileSync("lib/tv-privacy.ts", "utf8");
+  const seen = lib.slice(lib.indexOf("export async function agentAccountsSeen"), lib.indexOf("export async function agentBaselineSeen"));
+  const occupiedSql = /const occupied = okBinding \? \(await client\.query\(\s*(?:\/\/[^\n]*\n\s*)*`([\s\S]*?)`/.exec(seen)![1];
+  const occupied = async (roomId: number, bl: number) => (await q(occupiedSql, [o, roomId, bl])).rows.length > 0;
+  const r112 = await room("112"), r113 = await room("113");
+  const a = await bk("A", "checked_in", r113); // checked in at 1000 (in 112), moved 112 → 113 at 5000
+  await q(`UPDATE bookings SET checked_in_at=1000 WHERE id=$1`, [a]);
+  await move(a, r112, r113, 5000);
+  // before the fix: A's booking names 113 now, so a baseline of 112 taken at 3000 (during A's stay) counted as «empty»
+  assert.equal(await occupied(r112, 3000), true, "A was in 112 at 3000");
+  assert.equal(await occupied(r112, 6000), false, "after the move 112 is empty");
+  assert.equal(await occupied(r112, 500), false, "before A arrived 112 was empty");
+  assert.equal(await occupied(r113, 6000), true, "A is in 113 now");
 });
