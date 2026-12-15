@@ -1,3 +1,4 @@
+import { countryTvLanguage } from "../scripts/tv-command-core.mjs";
 // International dialling prefixes by ISO 3166-1 alpha-2 code (ITU-T E.164), for the guest phone field.
 export const dialCodes: Record<string, string> = {
   AD: "376", AE: "971", AF: "93", AG: "1", AI: "1", AL: "355", AM: "374", AO: "244", AQ: "672", AR: "54", AS: "1", AT: "43", AU: "61", AW: "297", AX: "358", AZ: "994",
@@ -40,11 +41,5 @@ export const languageCountry: Record<string, string> = { el: "GR", en: "GB", fr:
  *  guests, a foreign guest never left on the form's default Greek). Countries with one of the guest languages get it;
  *  everyone else English. */
 export function countryGuestLanguage(country: string): "el" | "en" | "fr" | "de" | "it" | "es" {
-  const c = country.trim().toUpperCase();
-  if (c === "GR") return "el";
-  if (c === "FR") return "fr";
-  if (c === "DE" || c === "AT") return "de";
-  if (c === "IT") return "it";
-  if (c === "ES") return "es";
-  return "en";
+  return countryTvLanguage(country);
 }

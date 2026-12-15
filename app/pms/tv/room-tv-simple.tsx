@@ -11,7 +11,7 @@
 // controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, bulkResult, controlReason, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { actionError, bulkResult, controlReason, LANGUAGE_BUTTONS, languageButtons, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomLanguage, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
@@ -200,7 +200,7 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 <span className={`tvsDot ${row.tone}`} aria-hidden="true" />
                 <span className="tvsRowRoom">{s.room_code}</span>
                 <span className={`tvsRowStatus ${row.tone}`}>{row.short}</span>
-                {online && <span className="tvsRowFacts">{s.screen_interactive === 1 ? "αναμμένη" : "σβηστή"}{s.volume_percent !== null ? ` · ${s.volume_muted ? "σίγαση" : `${s.volume_percent}%`}` : ""}{s.menu_lock_state === "LOCKED" ? " · 🔒" : s.menu_lock_state === "UNLOCKED" ? " · 🔓" : ""}{lang ? ` · ${lang === "el" ? "ΕΛ" : "EN"}` : ""}</span>}
+                {online && <span className="tvsRowFacts">{s.screen_interactive === 1 ? "αναμμένη" : "σβηστή"}{s.volume_percent !== null ? ` · ${s.volume_muted ? "σίγαση" : `${s.volume_percent}%`}` : ""}{s.menu_lock_state === "LOCKED" ? " · 🔒" : s.menu_lock_state === "UNLOCKED" ? " · 🔓" : ""}{lang ? ` · ${LANGUAGE_BUTTONS.find((b) => b.lang === lang)?.short ?? ""}` : ""}</span>}
               </button>
               <div className="tvsQuick">
                 {s.screen_interactive === 1
@@ -282,8 +282,8 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {ctl("unlock", "🔓 Ξεκλείδωμα", canLock, () => void unlock(s))}
               </div>
               {d && d.caps.some((c) => c.name === "language") && <div className="tvsGroup"><span className="tvsLabel">Γλώσσα</span>
-                {ctl("el", "🇬🇷 Ελληνικά", canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "el" }))}
-                {ctl("en", "🇬🇧 English", canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "en" }))}
+                {/* owner 15/12/2026: the six PMS languages on Corali TV ≥ 1.31 (Ελληνικά / English before) */}
+                {languageButtons(s.app_version).map((b) => ctl(b.lang, b.label, canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: b.lang })))}
               </div>}
             </div>
             {pl && <div className={`tvsPrivacy ${pl.tone}`}><span>{pl.text}</span>

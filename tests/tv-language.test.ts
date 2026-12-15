@@ -1,6 +1,6 @@
 // Corali TV 1.29 (owner approval 12/12/2026): the TV's whole Android language from the PMS — el / en, with read-back,
-// a 15′ test → VERIFIED, and the automatic language of a stay (check-in: the guest's; check-out: Ελληνικά) ONLY once
-// verified. Pure rules + the real schema (PGlite) + the Android allow-list source.
+// a 15′ test → VERIFIED, and the automatic language of a stay ONLY once verified. Owner 15/12/2026: the six PMS
+// languages by the guest's country (fr / de / it / es on Corali TV ≥ 1.31), check-out and an empty room → English. Pure rules + the real schema (PGlite) + the Android allow-list source.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,13 +8,17 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import * as tv2 from "../scripts/tv2.mjs";
 import { CAPABILITIES, COMMAND_CAPABILITY, signedMessage, deviceIdOf } from "../scripts/tv2-core.mjs";
-import { ALL_COMMANDS, autoLanguageDecision, guestTvLanguage, LANGUAGE_VALUES, languageOfValue, reportStatus } from "../scripts/tv-command-core.mjs";
+import { ALL_COMMANDS, appRunsLanguage, autoLanguageDecision, countryTvLanguage, guestTvLanguage, HOTEL_TV_LANGUAGE, LANGUAGE_TAGS, LANGUAGE_VALUES, languageForApp, languageOfValue, reportStatus, TV_LANGUAGES } from "../scripts/tv-command-core.mjs";
 
-test("L1. command → capability «language» (not critical); values el=1 / en=2; part of the trials", () => {
+test("L1. command → capability «language» (not critical); values el=1 … es=6; part of the trials", () => {
   assert.equal(COMMAND_CAPABILITY.SET_LANGUAGE, "language");
   assert.deepEqual(CAPABILITIES.language, { critical: false, mechanisms: ["self_adb_locale"] });
   assert.ok(ALL_COMMANDS.includes("SET_LANGUAGE"));
-  assert.deepEqual([LANGUAGE_VALUES.el, LANGUAGE_VALUES.en, languageOfValue(1), languageOfValue(2), languageOfValue(3)], [1, 2, "el", "en", null]);
+  assert.deepEqual([LANGUAGE_VALUES.el, LANGUAGE_VALUES.en, languageOfValue(1), languageOfValue(2)], [1, 2, "el", "en"]);
+  assert.deepEqual(TV_LANGUAGES, ["el", "en", "fr", "de", "it", "es"], "the PMS languages");
+  assert.deepEqual(TV_LANGUAGES.map((l) => LANGUAGE_VALUES[l]), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(TV_LANGUAGES.map((l) => LANGUAGE_TAGS[l]), ["el-GR", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES"]);
+  assert.deepEqual([3, 4, 5, 6, 0, 7, null, "x"].map(languageOfValue), ["fr", "de", "it", "es", null, null, null, null]);
   assert.ok(tv2.TRIAL_CAPABILITIES.includes("language"));
   const trial = { language: { start: Date.now(), until: Date.now() + 60_000, mechanism: "self_adb_locale" } };
   assert.equal(tv2.trialAllows(trial, "SET_LANGUAGE"), true);
@@ -35,17 +39,32 @@ test("L2. EXECUTED only with the read-back language = the requested one; proof o
   assert.equal(tv2.trialProof("language", []), false);
 });
 
-test("L3. automatic choice: Greek booking → el, anyone else → en; check-out → el; once per stay event", () => {
-  for (const [g, want] of [["el", "el"], ["EL", "el"], ["el-GR", "el"], ["en", "en"], ["de", "en"], ["fr", "en"], [null, "en"], ["", "en"], ["elx", "en"]]) assert.equal(guestTvLanguage(g), want, String(g));
-  assert.deepEqual(autoLanguageDecision({ id: 7, guestLanguage: "de" }, { id: 3 }), { key: "in:7", lang: "en" }, "a stay wins over an older check-out");
-  assert.deepEqual(autoLanguageDecision(null, { id: 7 }), { key: "out:7", lang: "el" }, "check-out → back to Ελληνικά");
+test("L3. automatic choice: the language of the guest's country (6 languages), else the booking's; check-out → English; once per stay event", () => {
+  // no country: the booking language when it is one of the 6, otherwise English
+  for (const [g, want] of [["el", "el"], ["EL", "el"], ["el-GR", "el"], ["en", "en"], ["de", "de"], ["fr", "fr"], ["it-IT", "it"], ["es", "es"], ["ru", "en"], [null, "en"], ["", "en"], ["x", "en"]]) assert.equal(guestTvLanguage(g), want, String(g));
+  assert.deepEqual(autoLanguageDecision({ id: 7, guestLanguage: "de" }, { id: 3 }), { key: "in:7", lang: "de" }, "a stay wins over an older check-out");
+  assert.equal(HOTEL_TV_LANGUAGE, "en", "owner 15/12/2026: «στο check out θα γυρίζει στα Αγγλικά»");
+  assert.deepEqual(autoLanguageDecision(null, { id: 7 }), { key: "out:7", lang: "en" }, "check-out → English");
   assert.equal(autoLanguageDecision({ id: 7, guestLanguage: "en" }, null, new Set(["in:7"])), null, "never twice (a staff change in the stay stays)");
   assert.equal(autoLanguageDecision(null, null), null);
-  // owner 15/12/2026: the country decides when the booking has one — a foreign guest whose booking was left on the
-  // form's default Greek gets English; without a country the booking language decides
-  for (const [lang, country, want] of [["en", "GR", "el"], ["en", "Ελλάδα", "el"], ["en", "Greece", "el"], ["de", "DE", "en"], ["en", "", "en"], ["el", "DE", "en"], ["el", "GB", "en"], ["el", "", "el"], ["el", null, "el"], [null, "gr", "el"], ["en", "Grenada", "en"]]) assert.equal(guestTvLanguage(lang, country), want, `${lang}/${country}`);
-  assert.deepEqual(autoLanguageDecision({ id: 10, guestLanguage: "el", guestCountry: "DE" }, null), { key: "in:10", lang: "en" }, "foreign country, form default Greek → English");
+  // owner 15/12/2026: the country decides when the booking has one (a Spaniard or a Mexican → Español)
+  for (const [lang, country, want] of [
+    ["en", "GR", "el"], ["en", "Ελλάδα", "el"], ["en", "Greece", "el"], ["en", "CY", "el"], ["el", "ES", "es"], ["el", "MX", "es"], ["en", "AR", "es"], ["en", "CO", "es"],
+    ["en", "España", "es"], ["en", "Mexico", "es"], ["el", "FR", "fr"], ["en", "BE", "en"], ["en", "DE", "de"], ["en", "AT", "de"], ["en", "CH", "de"], ["en", "IT", "it"],
+    ["en", "SM", "it"], ["el", "GB", "en"], ["el", "US", "en"], ["el", "RU", "en"], ["el", "DE", "de"], ["en", "", "en"], ["el", "", "el"], ["el", null, "el"], ["de", null, "de"],
+  ] as const) assert.equal(guestTvLanguage(lang, country), want, `${lang}/${country}`);
+  assert.equal(countryTvLanguage("mx"), "es", "case-insensitive");
+  assert.deepEqual(autoLanguageDecision({ id: 10, guestLanguage: "el", guestCountry: "MX" }, null), { key: "in:10", lang: "es" }, "Mexico → Español");
   assert.deepEqual(autoLanguageDecision({ id: 9, guestLanguage: "en", guestCountry: "GR" }, null), { key: "in:9", lang: "el" });
+});
+
+test("L3b. app versions: el / en from 1.29 (versionCode 30), fr / de / it / es only from 1.31 (32) — older apps get English", () => {
+  for (const [v, l, want] of [[30, "el", true], [30, "en", true], [30, "es", false], [31, "fr", false], [32, "es", true], [32, "de", true], [null, "el", false], [29, "el", false], [32, "ru", false]] as const) assert.equal(appRunsLanguage(v, l), want, `${v}/${l}`);
+  assert.equal(languageForApp("es", 31), "en", "1.30 knows el / en only → English");
+  assert.equal(languageForApp("es", 32), "es");
+  assert.equal(languageForApp("el", 31), "el");
+  assert.equal(languageForApp("el", null), "el", "verified language capability = ≥ 1.29: Greek always runs");
+  assert.equal(languageForApp("fr", null), "en", "unknown version: never a value the app may not know");
 });
 
 // ───────────── the real schema ─────────────
@@ -101,7 +120,7 @@ const booking = async (db: DB, roomId: number, status: string, lang: string) =>
   Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_language,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at) VALUES($1,$2,'QA',$3,'2026-12-12','2026-12-14',$4,$5,1,0,$6,$6,$7) RETURNING id`,
     [o, `L-${Math.random()}`, lang, status, roomId, Date.now(), status === "checked_out" ? Date.now() : null])).rows[0].id);
 
-test("L4. no automatic language while «language» is not VERIFIED (a running test is not enough); then check-in → guest's, check-out → el, once each", async () => {
+test("L4. no automatic language while «language» is not VERIFIED (a running test is not enough); then check-in → guest's, check-out → en, once each", async () => {
   const db = await fresh(); const { tv, roomId } = await enrolled(db);
   const b = await booking(db, roomId, "checked_in", "de");
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "unverified → nothing is sent by itself");
@@ -109,15 +128,26 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
   await verifyLanguage(db);
   assert.equal(await tv2.deviceAllows(db.c, o, tv.deviceId, "SET_LANGUAGE"), true);
   const plan = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
-  assert.deepEqual(plan, { key: `in:${b}`, lang: "en", roomId, value: 2 });
+  assert.deepEqual(plan, { key: `in:${b}`, lang: "en", roomId, value: 2 }, "Deutsch on an app version the PMS does not know → English");
   await tv2.recordLanguageAuto(db.c, o, tv.deviceId, plan!, 1);
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "once per check-in");
   await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
   const out = await tv2.languageAutoPlan(db.c, o, tv.deviceId);
-  assert.deepEqual(out, { key: `out:${b}`, lang: "el", roomId, value: 1 }, "check-out → back to Ελληνικά");
+  assert.deepEqual(out, { key: `out:${b}`, lang: "en", roomId, value: 2 }, "check-out → English");
   await tv2.recordLanguageAuto(db.c, o, tv.deviceId, out!, 2);
   const g = await booking(db, roomId, "checked_in", "el");
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
+});
+
+test("L4b. Corali TV 1.31: a Spanish / Mexican guest's check-in → Español (value 6); on 1.30 → English", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  await verifyLanguage(db);
+  await db.query(`UPDATE tv_screens SET app_version=32 WHERE room_id=$1`, [roomId]);
+  const b = await booking(db, roomId, "checked_in", "el");
+  await db.query(`UPDATE bookings SET guest_country='MX' WHERE id=$1`, [b]);
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}`, lang: "es", roomId, value: 6 }, "Mexico on 1.31 → Español");
+  await db.query(`UPDATE tv_screens SET app_version=31 WHERE room_id=$1`, [roomId]);
+  assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}`, lang: "en", roomId, value: 2 }, "1.30 does not know Español → English");
 });
 
 test("L5. wiring: delivery gate, auto hook before the check, never superseded, manual route, Android allow-list", () => {
@@ -126,31 +156,37 @@ test("L5. wiring: delivery gate, auto hook before the check, never superseded, m
   assert.match(readFileSync("lib/tv-privacy.ts", "utf8"), /queueCommand\(ownerId, plan\.roomId, "SET_LANGUAGE", "auto", null, plan\.value, \{ ttlMs: 60 \* 60_000, supersede: false \}\)/);
   assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /AND NOT \(command='SET_LANGUAGE' AND source='auto'\)/);
   const route = readFileSync("app/api/pms/tv/sound/route.ts", "utf8");
-  assert.match(route, /z\.object\(\{ action: z\.literal\("language"\), roomId: z\.number\(\)\.int\(\)\.positive\(\), lang: z\.enum\(\["el", "en"\]\) \}\)/);
+  assert.match(route, /z\.object\(\{ action: z\.literal\("language"\), roomId: z\.number\(\)\.int\(\)\.positive\(\), lang: z\.enum\(\["el", "en", "fr", "de", "it", "es"\]\) \}\)/);
+  assert.match(route, /if \(!appRunsLanguage\(app\.app_version, x\.lang\)\) return Response\.json\(\{ ok: false, error: "APP_TOO_OLD" \}/, "fr / de / it / es refused to an app older than 1.31");
   assert.match(route, /queueCommand\(u\.ownerId, x\.roomId, "SET_LANGUAGE", "manual", u\.id, LANGUAGE_VALUES\[x\.lang\]/);
   assert.match(readFileSync("app/api/pms/tv-devices/route.ts", "utf8"), /"OPEN_FACTORY_MENU", "SET_LANGUAGE"\];/);
   assert.match(readFileSync("app/api/public/tv/[token]/command/route.ts", "utf8"), /locale: z\.string\(\)\.max\(20\)/);
   const cards = readFileSync("app/pms/tv/room-tv-cards.tsx", "utf8");
-  for (const l of ["Γλώσσα TV: Ελληνικά", "Γλώσσα TV: English", "LANGUAGE_NOT_SUPPORTED", "LANGUAGE_NOT_APPLIED"]) assert.ok(cards.includes(l), l);
+  for (const l of ["languageButtons(s.app_version)", "Γλώσσα TV: ${", "LANGUAGE_NOT_SUPPORTED", "LANGUAGE_NOT_APPLIED"]) assert.ok(cards.includes(l), l);
   const java = readFileSync("android-tv/src/gr/hotelcorali/tv/SelfAdbProbe.java", "utf8");
-  assert.match(java, /gr\\\\\.hotelcorali\\\\\.tv\\\\\.LocaleTool \(el-GR\|en-US\)"\);/, "only el-GR / en-US, only LocaleTool");
+  assert.match(java, /gr\\\\\.hotelcorali\\\\\.tv\\\\\.LocaleTool \(el-GR\|en-US\|fr-FR\|de-DE\|it-IT\|es-ES\)"\);/, "only the six hotel languages, only LocaleTool");
   assert.match(java, /return own != null && own\.equals\(lm\.group\(1\)\)/, "only this app's own APK path");
   const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
   assert.match(ws, /report\(id, same, pm\.isInteractive\(\), same \? "" : "LANGUAGE_NOT_APPLIED"/, "success only after the read-back");
+  assert.match(ws, /final String tag = value >= 1 && value <= LocaleTool\.TAGS\.length \? LocaleTool\.TAGS\[value - 1\] : "";/, "value 1–6 = the same order as the PMS");
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/LocaleTool.java", "utf8"), /static final String\[\] TAGS = \{"el-GR", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES"\};/);
   assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/Tv2Client.java", "utf8"), /x\.put\("language", new JSONObject\(\)\.put\("mechanisms", new org\.json\.JSONArray\(\)\.put\("self_adb_locale"\)\)/);
 });
 
-test("L-screen. the welcome screen follows the TV's rule (owner 15/12/2026): Greece → Greek, any other country → English", async () => {
-  const { stayScreenLanguage } = await import("../lib/tv-core.ts");
+test("L-screen. the welcome screen follows the TV's rule (owner 15/12/2026): the language of the guest's country, 6 languages", async () => {
+  const { stayScreenLanguage, tvLanguages } = await import("../lib/tv-core.ts");
+  assert.deepEqual([...tvLanguages], TV_LANGUAGES, "the screen has texts in all six");
   for (const [lang, country, want] of [
-    ["el", "DE", "en"], ["el", "GB", "en"], ["el", "GR", "el"], ["en", "GR", "el"], ["fr", "FR", "en"], ["de", "AT", "en"],
-    ["el", "", "el"], ["el", null, "el"], ["en", null, "en"], ["fr", null, "en"], ["xx", "DE", "en"],
+    ["el", "DE", "de"], ["el", "GB", "en"], ["el", "GR", "el"], ["en", "GR", "el"], ["fr", "FR", "fr"], ["de", "AT", "de"], ["el", "ES", "es"], ["el", "MX", "es"], ["en", "IT", "it"],
+    ["el", "", "el"], ["el", null, "el"], ["en", null, "en"], ["fr", null, "fr"], ["xx", "RU", "en"], ["xx", null, "en"],
   ] as const) assert.equal(stayScreenLanguage(lang, country), want, `${lang}/${country}`);
+  // an empty room (and so after the check-out) shows English
+  assert.match(readFileSync("lib/tv.ts", "utf8"), /state\.mode === "stay" \? stayScreenLanguage\(state\.stay\.guest_language, state\.stay\.guest_country\) : "en"/);
 });
 
 test("L-form. the new-booking form picks the guest language from the country", async () => {
   const { countryGuestLanguage } = await import("../lib/dial-codes.ts");
-  for (const [c, want] of [["GR", "el"], ["gr", "el"], ["FR", "fr"], ["DE", "de"], ["AT", "de"], ["IT", "it"], ["ES", "es"], ["GB", "en"], ["US", "en"], ["CY", "en"], ["", "en"]] as const) assert.equal(countryGuestLanguage(c), want, c);
+  for (const [c, want] of [["GR", "el"], ["gr", "el"], ["FR", "fr"], ["DE", "de"], ["AT", "de"], ["IT", "it"], ["ES", "es"], ["MX", "es"], ["AR", "es"], ["GB", "en"], ["US", "en"], ["CY", "el"], ["", "en"]] as const) assert.equal(countryGuestLanguage(c), want, c);
   const form = (await import("node:fs")).readFileSync("app/pms/reservations/new/new-reservation-form.tsx", "utf8");
   assert.match(form, /if\(e\.target\.value&&!langTouched\)setGuestLang\(countryGuestLanguage\(e\.target\.value\)\)/, "never overrides a language staff chose by hand");
   assert.match(form, /<select name="language" value=\{guestLang\} onChange=\{e=>\{setGuestLang\(e\.target\.value\);setLangTouched\(true\)\}\}>/);

@@ -71,11 +71,46 @@ export const TV_APP_PILOT = { versionCode: 28, name: "1.27", file: "corali-tv-1.
  * (en-US). EXECUTED only when the app read back that Android now uses the requested language.
  */
 export const LANGUAGE_COMMANDS = ["SET_LANGUAGE"];
-export const LANGUAGE_VALUES = { el: 1, en: 2 };
-/** Corali TV versionCode that runs SET_LANGUAGE (1.29). */
+/**
+ * The TV languages = the PMS languages (owner 15/12/2026: «Η τηλεόραση θα υποστηρίζει όσες γλώσσες έχει και το PMS,
+ * δηλαδή 6 γλώσσες»). Values 1–2 since Corali TV 1.29; 3–6 since 1.31 (versionCode 32).
+ */
+export const TV_LANGUAGES = ["el", "en", "fr", "de", "it", "es"];
+export const LANGUAGE_VALUES = { el: 1, en: 2, fr: 3, de: 4, it: 5, es: 6 };
+/** The Android language tag each value sets (LocaleTool / WakeService.setLanguage accept exactly these). */
+export const LANGUAGE_TAGS = { el: "el-GR", en: "en-US", fr: "fr-FR", de: "de-DE", it: "it-IT", es: "es-ES" };
+/** Corali TV versionCode that runs SET_LANGUAGE for Ελληνικά / English (1.29). */
 export const LANGUAGE_APP = 30;
-export const HOTEL_TV_LANGUAGE = "el";
-export const languageOfValue = (v) => (Number(v) === 1 ? "el" : Number(v) === 2 ? "en" : null);
+/** Corali TV versionCode that also runs Français / Deutsch / Italiano / Español (1.31). */
+export const LANGUAGE_APP_ALL = 32;
+/** The TV language after a check-out and in an empty room (owner 15/12/2026: «στο check out θα γυρίζει στα Αγγλικά»). */
+export const HOTEL_TV_LANGUAGE = "en";
+export const languageOfValue = (v) => TV_LANGUAGES.find((l) => LANGUAGE_VALUES[l] === Number(v)) ?? null;
+/** True when a TV app of this versionCode can switch to this language. */
+export function appRunsLanguage(appVersion, lang) {
+  const v = Number(appVersion);
+  if (appVersion === null || appVersion === undefined || !Number.isFinite(v) || !(lang in LANGUAGE_VALUES)) return false;
+  return v >= (lang === "el" || lang === "en" ? LANGUAGE_APP : LANGUAGE_APP_ALL);
+}
+/**
+ * The language to send a TV whose «language» is verified (so ≥ 1.29: Ελληνικά / English always run): Français, Deutsch,
+ * Italiano, Español only on ≥ 1.31 — an older or unknown app version gets English instead.
+ */
+export const languageForApp = (lang, appVersion) => (lang === "el" || lang === "en" || appRunsLanguage(appVersion, lang) ? lang : "en");
+
+// ISO 3166 alpha-2 → language, for the countries where that language is the main one.
+const COUNTRY_LANGUAGE = {
+  el: ["GR", "CY"],
+  es: ["ES", "MX", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU", "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PA", "UY", "PR", "GQ", "AD"],
+  fr: ["FR", "MC", "LU", "SN", "CI", "CM", "ML", "BF", "NE", "TD", "GN", "BJ", "TG", "CG", "CD", "GA", "MG", "HT", "RE", "GP", "MQ", "GF", "YT", "PF", "NC", "PM", "WF", "BL", "MF"],
+  de: ["DE", "AT", "LI", "CH"],
+  it: ["IT", "SM", "VA"],
+};
+const COUNTRY_NAME_LANGUAGE = {
+  greece: "el", "ελλάδα": "el", "ελλαδα": "el", "ελλάς": "el", hellas: "el", cyprus: "el", "κύπρος": "el", "κυπρος": "el",
+  spain: "es", "españa": "es", espana: "es", mexico: "es", "méxico": "es", argentina: "es", colombia: "es", chile: "es", peru: "es", "perú": "es",
+  france: "fr", germany: "de", deutschland: "de", austria: "de", "österreich": "de", switzerland: "de", italy: "it", italia: "it",
+};
 /** A country value that means Greece (ISO code or name, Greek or English). */
 export function isGreekCountry(country) {
   const c = String(country ?? "").trim().toLowerCase();
@@ -84,18 +119,30 @@ export function isGreekCountry(country) {
 /** True when the booking names a country at all. */
 export const countryKnown = (country) => String(country ?? "").trim() !== "";
 /**
- * The TV language for a guest: Greek for a Greek guest, English for everyone else (owner 13/12/2026). The country
- * decides when the booking has one (owner 15/12/2026: a booking from another country showed Greek, because the
- * form's language field starts in Greek and had not been changed); without a country, the booking language does.
+ * The language of a country (owner 15/12/2026: a guest from Spain or Mexico gets Spanish): one of the 6, English for
+ * every other country. GR/CY → Ελληνικά; Spanish-, French-, German-, Italian-speaking countries → that language.
+ */
+export function countryTvLanguage(country) {
+  const raw = String(country ?? "").trim();
+  if (raw === "") return "en";
+  const code = raw.toUpperCase();
+  if (code === "GRC") return "el";
+  for (const [lang, codes] of Object.entries(COUNTRY_LANGUAGE)) if (codes.includes(code)) return lang;
+  return COUNTRY_NAME_LANGUAGE[raw.toLowerCase()] ?? "en";
+}
+/**
+ * The TV language for a guest (owner 15/12/2026): the language of the country in the booking; without a country, the
+ * booking's language when it is one of the 6; otherwise English.
  */
 export function guestTvLanguage(guestLanguage, guestCountry = null) {
-  if (countryKnown(guestCountry)) return isGreekCountry(guestCountry) ? "el" : "en";
-  return /^el\b/i.test(String(guestLanguage ?? "").trim()) ? "el" : "en";
+  if (countryKnown(guestCountry)) return countryTvLanguage(guestCountry);
+  const l = String(guestLanguage ?? "").trim().toLowerCase().slice(0, 2);
+  return TV_LANGUAGES.includes(l) ? l : "en";
 }
 /**
  * The automatic language for the room's newest stay event (pure). stay: the checked-in booking (or null); lastOut: the
- * newest checked-out booking (or null); done: keys already acted on. Check-in → the guest's language; check-out → the
- * hotel's (Greek). Once per event (key), so a staff change during the stay is never undone.
+ * newest checked-out booking (or null); done: keys already acted on. Check-in → the guest's language; check-out →
+ * English (HOTEL_TV_LANGUAGE). Once per event (key), so a staff change during the stay is never undone.
  */
 export function autoLanguageDecision(stay, lastOut, done = new Set()) {
   const pick = stay ? { key: `in:${stay.id}`, lang: guestTvLanguage(stay.guestLanguage, stay.guestCountry) } : lastOut ? { key: `out:${lastOut.id}`, lang: HOTEL_TV_LANGUAGE } : null;

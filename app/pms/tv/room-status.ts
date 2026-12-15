@@ -1,3 +1,4 @@
+import { appRunsLanguage, languageOfValue, type TvLanguageCode } from "../../../scripts/tv-command-core.mjs";
 // Owner 13/12/2026 («πολύ μπερδεμένα — απλά και λειτουργικά»): what ONE room's TV needs, in one plain Greek sentence,
 // with at most one recommended action — computed from the same data the page already loads (GET /api/pms/tv/sound,
 // /api/pms/tv-devices, /api/pms/tv-privacy). The technical states stay here and in the technician area; the texts
@@ -190,7 +191,8 @@ export const CONTROLS = {
   on: { cap: "wake", cmd: "SCREEN_ON" }, off: { cap: "standby", cmd: "SCREEN_OFF" },
   volDown: { cap: "volume_control", cmd: "VOLUME_DOWN" }, volUp: { cap: "volume_control", cmd: "VOLUME_UP" }, mute: { cap: "volume_control", cmd: "MUTE" },
   lock: { cap: "settings_lock", cmd: "MENU_LOCK" }, unlock: { cap: "settings_lock", cmd: "MENU_UNLOCK" },
-  el: { cap: "language", cmd: "SET_LANGUAGE" }, en: { cap: "language", cmd: "SET_LANGUAGE" },
+  el: { cap: "language", cmd: "SET_LANGUAGE" }, en: { cap: "language", cmd: "SET_LANGUAGE" }, fr: { cap: "language", cmd: "SET_LANGUAGE" },
+  de: { cap: "language", cmd: "SET_LANGUAGE" }, it: { cap: "language", cmd: "SET_LANGUAGE" }, es: { cap: "language", cmd: "SET_LANGUAGE" },
 } as const;
 export type ControlKey = keyof typeof CONTROLS;
 
@@ -432,11 +434,18 @@ export function summaryLine(rows: RoomRow[]): string {
   return [`${n} ${n === 1 ? "τηλεόραση" : "τηλεοράσεις"}`, `${ok} εντάξει`, att ? `${att} ${att === 1 ? "χρειάζεται" : "χρειάζονται"} προσοχή` : "", checking ? `${checking} σε έλεγχο` : "", off ? `${off} εκτός σύνδεσης` : ""].filter(Boolean).join(" · ");
 }
 
-/** The TV's language as last set and confirmed from the PMS (value 1 = ελληνικά, 2 = English); null: not known. */
-export function roomLanguage(history: SCommand[] | undefined): "el" | "en" | null {
+/** The TV's language as last set and confirmed from the PMS (values: LANGUAGE_VALUES); null: not known. */
+export function roomLanguage(history: SCommand[] | undefined): TvLanguageCode | null {
   const last = [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
-  return last?.value === 1 ? "el" : last?.value === 2 ? "en" : null;
+  return last ? languageOfValue(last.value) : null;
 }
+
+/** The language buttons of a room's card: the six PMS languages on Corali TV ≥ 1.31, Ελληνικά / English before. */
+export const LANGUAGE_BUTTONS: { lang: TvLanguageCode; label: string; short: string }[] = [
+  { lang: "el", label: "🇬🇷 Ελληνικά", short: "ΕΛ" }, { lang: "en", label: "🇬🇧 English", short: "EN" }, { lang: "fr", label: "🇫🇷 Français", short: "FR" },
+  { lang: "de", label: "🇩🇪 Deutsch", short: "DE" }, { lang: "it", label: "🇮🇹 Italiano", short: "IT" }, { lang: "es", label: "🇪🇸 Español", short: "ES" },
+];
+export const languageButtons = (appVersion: number | null) => LANGUAGE_BUTTONS.filter((b) => appRunsLanguage(appVersion, b.lang));
 
 /** The result of a bulk action in one plain line: how many rooms got it, and which did not and why. */
 export function bulkResult(results: Record<string, { queued: boolean; error?: string; command?: string; value?: number | null }> | undefined, codeOf: (roomId: number) => string, want: number | null = null): { tone: "ok" | "bad"; text: string } {

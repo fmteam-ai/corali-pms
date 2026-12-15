@@ -135,11 +135,15 @@ export function phoneCharAllowed(ch: string, f: PhoneField): boolean {
  * leading "+" — is cleaned: its digits (and spaces in a full number), with its "+". Anything else is refused ("")
  * rather than guessed (independent reviews 15/12/2026): letters or other signs ("ή", "or", "ext. 12", a tab between
  * two spreadsheet cells, "/"), more than 15 digits together with what stays in the field (two numbers run together), a "+" that cannot go at the caret, and
- * digits in front of a "+" that stays in the field.
+ * digits in front of a "+" that stays in the field. The «(0)» written after a country code is dropped («+44 (0)20 7946
+ * 0000» → «+44 20 7946 0000»), never kept as a digit.
  */
 export function cleanPhoneText(text: string, f: PhoneField): string {
-  const t = text.trim();
+  // review 15/12/2026: the «(0)» of European numbers («+44 (0)20 …», «+49 (0) 30 …») is NOT dialled after the country
+  // code — dropped right after «+<code>»; a «(0)» anywhere else in a «+» number is refused (it would change the number)
+  const t = text.trim().replace(/^(\+\d{1,4})[ .-]?\(0\)/, "$1 ");
   if (!/^\+?[\d ().-]+$/.test(t)) return "";
+  if (t.startsWith("+") && t.includes("(0)")) return "";
   const digitsOnly = t.replace(/\D/g, "");
   if (!digitsOnly || digitsOnly.length + keptDigits(f) > PHONE_MAX_DIGITS) return "";
   if (t.startsWith("+") && !plusAllowed(f)) return "";

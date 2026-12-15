@@ -295,9 +295,10 @@ test("no TV is told to update (TV_APP_LATEST stays 1.20; the 1.22 source of v207
   // component's account-selection evidence — source only; the certified, signed 1.28 on the Xiaomi 113 is untouched
   // security review 14/12/2026: 1.30 (versionCode 31) = 1.29 + hotel-server allow-list, the set-up screen only from the
   // PMS (SETUP_WINDOW) or after 30 min offline, and the page bridge over a main-frame message port — source only
-  assert.match(manifest, /android:versionCode="31"/);
-  assert.match(manifest, /android:versionName="1\.30"/);
-  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /static final int VERSION_CODE = 31;/);
+  // owner 15/12/2026: 1.31 (versionCode 32) = 1.30 + the six PMS languages (fr-FR, de-DE, it-IT, es-ES) — source only
+  assert.match(manifest, /android:versionCode="32"/);
+  assert.match(manifest, /android:versionName="1\.31"/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /static final int VERSION_CODE = 32;/);
   assert.match(readFileSync("scripts/tv-command-core.mjs", "utf8"), /TV_APP_LATEST = \{ versionCode: 21, name: "1\.20"/);
   // The gateway kit keeps its byte-identical copy of the privacy rules (the new verdict lives in its own module).
   assert.equal(readFileSync("tools/tv-privacy-gateway/shared/privacy-core.mjs", "utf8"), readFileSync("scripts/tv-privacy-core.mjs", "utf8"));

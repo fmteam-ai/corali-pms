@@ -170,10 +170,10 @@ export function tvLanguage(value: string | null | undefined): TvLanguage {
 }
 
 /**
- * The welcome screen's language for a stay — the same rule as the TV's own language (owner 15/12/2026: «Αν έχει
- * δηλώσει άλλη χώρα εκτός Ελλάδα, η τηλεόραση θα γυρίζει στα αγγλικά και οι ρυθμίσεις και η οθόνη καλωσορίσματος και
- * η γλώσσα της τηλεόρασης»): a Greek country → Greek, any other country → English; without a country, a Greek booking
- * → Greek, anything else → English.
+ * The welcome screen's language for a stay — the same rule as the TV's own language (owner 15/12/2026: «η τηλεόραση και
+ * η οθόνη καλωσορίσματος θα είναι στη γλώσσα του επισκέπτη, δηλαδή στη χώρα που έχει δηλώσει στην κράτησή του … 6
+ * γλώσσες»): the language of the booking's country (Spain, Mexico… → Español; any other country → English); without a
+ * country, the booking's language.
  */
 export function stayScreenLanguage(guestLanguage: string | null | undefined, guestCountry: string | null | undefined): TvLanguage {
   return guestTvLanguage(guestLanguage, guestCountry) as TvLanguage;

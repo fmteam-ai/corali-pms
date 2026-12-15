@@ -82,6 +82,12 @@ test("local phone (after a country selector): digits, or a leading + for another
   assert.equal(cleanPhoneText("(694) 123.4567", f), "6941234567");
   // review 15/12/2026 finding 4: a US number in a form whose selector says GB keeps its "+"
   assert.equal(cleanPhoneText("+1 555 123 4567", f), "+15551234567");
+  // review 15/12/2026 (5th): the «(0)» after a country code is not dialled — dropped, never kept as a digit
+  assert.equal(cleanPhoneText("+44 (0)20 7946 0000", f), "+442079460000");
+  assert.equal(cleanPhoneText("+49 (0) 30 1234567", f), "+49301234567");
+  assert.equal(cleanPhoneText("+49(0)301234567", f), "+49301234567");
+  assert.equal(cleanPhoneText("+44 20 (0)7946 0000", f), "", "a «(0)» elsewhere in a + number: refused, not guessed");
+  assert.equal(cleanPhoneText("(0)20 7946 0000", f), "02079460000", "without + the 0 is a real digit");
 });
 
 test("full phone: digits, spaces, one leading +; a selection that holds the + may be replaced", () => {
@@ -97,6 +103,7 @@ test("full phone: digits, spaces, one leading +; a selection that holds the + ma
   assert.equal(phoneCharAllowed("+", { kind: "full", ...at("+30", 0, 3) }), true, "whole value selected");
   assert.equal(cleanPhoneText("+30 (22840) 1234", empty), "+30 22840 1234");
   assert.equal(cleanPhoneText("22840  1234", empty), "22840 1234");
+  assert.equal(cleanPhoneText("+44 (0)20 7946 0000", empty), "+44 20 7946 0000", "review 15/12/2026: «(0)» dropped");
   assert.equal(cleanPhoneText("+30 1", { kind: "full", ...at("+44", 0) }), "", "a second + is refused, not dropped");
   assert.equal(cleanPhoneText("reception", empty), "");
   // never merged into one number, never stripped of its country code

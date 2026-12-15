@@ -54,9 +54,10 @@ public final class SelfAdbProbe {
     static final String MTK_DESIGN_MENU = "shell:am start -n mediatek.factorymenu.ui/mediatek.tvsetting.factory.ui.designmenu.DesignMenuActivity";
     /**
      * 1.29 (owner approval 12/12/2026): the TV's Android language from the PMS — ONLY this app's own LocaleTool, run from
-     * this app's own installed APK (the path the app reads from Android, never one from the PMS), ONLY el-GR / en-US.
+     * this app's own installed APK (the path the app reads from Android, never one from the PMS), ONLY the six hotel languages
+     * (1.31: el-GR, en-US, fr-FR, de-DE, it-IT, es-ES).
      */
-    static final Pattern SET_LOCALE = Pattern.compile("shell:CLASSPATH=(/data/app/[A-Za-z0-9._~=+-]+(?:/[A-Za-z0-9._~=+-]+)?/base\\.apk) app_process /system/bin gr\\.hotelcorali\\.tv\\.LocaleTool (el-GR|en-US)");
+    static final Pattern SET_LOCALE = Pattern.compile("shell:CLASSPATH=(/data/app/[A-Za-z0-9._~=+-]+(?:/[A-Za-z0-9._~=+-]+)?/base\\.apk) app_process /system/bin gr\\.hotelcorali\\.tv\\.LocaleTool (el-GR|en-US|fr-FR|de-DE|it-IT|es-ES)");
     /** This app's own base.apk (ApplicationInfo.sourceDir), set by WakeService; null: no language command is allowed. */
     static volatile String ownApk = null;
     static String setLocale(String apk, String tag) { return "shell:CLASSPATH=" + apk + " app_process /system/bin gr.hotelcorali.tv.LocaleTool " + tag; }

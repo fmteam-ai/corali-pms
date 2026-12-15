@@ -102,7 +102,7 @@ async function answer(db: DB, c: Cmd, good = true) {
   await db.query(`UPDATE tv_screen_commands SET status='EXECUTED',delivered_at=$2,finished_at=$2,result_text=$3,result_volume=$4 WHERE id=$1`, [c.id, t, text, vol]);
 }
 const tick = (db: DB, tv: Tv, now = Date.now()) => db.tx((c) => tv2.selfCheckTick(c, { owner: o, deviceId: tv.deviceId, now }));
-const LANG_EN = 2;
+const LANG_EL = 1;
 /** a step whose result never came back (the TV did not report) */
 const lost = (db: DB, c: Cmd) => db.query(`UPDATE tv_screen_commands SET status='UNVERIFIED',error='NO_REPORT',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]);
 /** one drifted automatic run; `lang` answers the language steps, `vol` (optional) the volume steps, the rest answered good */
@@ -163,7 +163,7 @@ test("self-check: starts by itself after a DRIFT, lock last, verifies nothing un
   const list = await cmds(db, r.id);
   const steps = list.filter((c) => c.source === "selfcheck");
   assert.deepEqual(steps.map((c) => c.command), ["SET_VOLUME", "SET_VOLUME", "SET_LANGUAGE", "SET_LANGUAGE", "MENU_UNLOCK", "MENU_LOCK"]);
-  assert.deepEqual(steps.map((c) => c.value), [30, 40, 2, 1, 5, null], "volume v → back, en → el, unlock relocks on the TV in 5′");
+  assert.deepEqual(steps.map((c) => c.value), [30, 40, 1, 2, 5, null], "volume v → back, el → en (owner 15/12/2026: the empty room ends in English), unlock relocks on the TV in 5′");
   assert.equal(steps.at(-1)!.command, "MENU_LOCK", "the TV always ends LOCKED");
   const relock = list.find((c) => c.source === "relock")!;
   assert.equal(relock.command, "MENU_LOCK"); assert.ok(relock.not_before! > Date.now(), "the automatic re-lock is queued with the unlock");
@@ -427,15 +427,15 @@ test("autoCoverage: what a check cannot cover is named with its reason, whatever
   assert.deepEqual((await tv2.autoCoverage(x.db.c, o, await dev(x.db, x.tv))).find((u) => u.capability === "volume_control"), { capability: "volume_control", why: "NO_VOLUME_READING" });
 });
 
-test("re-review 13/12: language passes on the GREEK step alone (English result lost) — never on the English step alone, never when the TV refused", async () => {
-  // English result lost, «Ελληνικά» read back as a real change (before=en after=el) → passed (112)
-  const a = await scRun(async (db, c) => { if (c.value === LANG_EN) await lost(db, c); else await answer(db, c); });
+test("re-review 13/12 + owner 15/12: language passes on the LAST (English) step alone (Greek result lost) — never on the first step alone, never when the TV refused", async () => {
+  // «Ελληνικά» result lost, English (the empty-room language, last) read back as a real change → passed
+  const a = await scRun(async (db, c) => { if (c.value === LANG_EL) await lost(db, c); else await answer(db, c); });
   assert.ok(a.res.passed.includes("language"));
-  // English proven, «Ελληνικά» lost → NOT passed (the TV could be left in English) — incomplete, not failed
-  const b2 = await scRun(async (db, c) => { if (c.value === LANG_EN) await answer(db, c); else await lost(db, c); });
+  // «Ελληνικά» proven, English lost → NOT passed (the TV could be left in Greek in an empty room) — incomplete, not failed
+  const b2 = await scRun(async (db, c) => { if (c.value === LANG_EL) await answer(db, c); else await lost(db, c); });
   assert.ok(!b2.res.passed.includes("language")); assert.ok(!b2.res.failed.includes("language"));
-  // English proven, «Ελληνικά» refused BY THE TV → failed (never «passed» by the English step)
-  const c2 = await scRun(async (db, c) => { if (c.value === LANG_EN) await answer(db, c); else await db.query(`UPDATE tv_screen_commands SET status='FAILED',error='LANGUAGE_NOT_APPLIED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]); });
+  // «Ελληνικά» proven, English refused BY THE TV → failed (never «passed» by the first step)
+  const c2 = await scRun(async (db, c) => { if (c.value === LANG_EL) await answer(db, c); else await db.query(`UPDATE tv_screen_commands SET status='FAILED',error='LANGUAGE_NOT_APPLIED',finished_at=$2 WHERE id=$1`, [c.id, Date.now()]); });
   assert.ok(c2.res.failed.includes("language")); assert.ok(!c2.res.passed.includes("language"));
   // the lock pair ran after the unlock → no false «check that it locked» notification
   const n = await a.x.db.query(`SELECT count(*)::int AS n FROM pms_notifications WHERE owner_id=$1`, [o]);

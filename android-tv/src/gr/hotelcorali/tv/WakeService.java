@@ -35,7 +35,7 @@ public class WakeService extends Service {
     private static final String CHANNEL = "corali_tv";
     private static final String TAG = "CoraliTV";
     /** Sent with every check; must match android:versionCode. */
-    static final int VERSION_CODE = 31;
+    static final int VERSION_CODE = 32;
     private static final long CAPS_EVERY_MS = 10 * 60_000;
     private static final long URGENT_CHECK_MS = 20_000;
 
@@ -280,11 +280,12 @@ public class WakeService extends Service {
     }
 
     /**
-     * 1.29 (owner approval 12/12/2026): SET_LANGUAGE — value 1 = Ελληνικά (el-GR), 2 = English (en-US). Runs LocaleTool
+     * 1.29 (owner approval 12/12/2026): SET_LANGUAGE — value 1 = Ελληνικά (el-GR), 2 = English (en-US); 1.31: 3 = fr-FR, 4 = de-DE,
+     * 5 = it-IT, 6 = es-ES (owner 15/12/2026). Runs LocaleTool
      * through the TV's own ADB, then reads the language back; EXECUTED only when Android really uses the requested one.
      */
     private void setLanguage(final long id, final int value, final PowerManager pm) {
-        final String tag = value == 1 ? "el-GR" : value == 2 ? "en-US" : "";
+        final String tag = value >= 1 && value <= LocaleTool.TAGS.length ? LocaleTool.TAGS[value - 1] : "";
         if (tag.isEmpty()) { report(id, false, pm.isInteractive(), "LANGUAGE_NOT_SUPPORTED"); return; }
         final String before = systemLocale();
         String apk = null;

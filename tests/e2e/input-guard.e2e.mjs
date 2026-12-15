@@ -154,6 +154,21 @@ try {
   }
   console.log("ok 7 - mobile keyboards (beforeinput) are checked too");
 
+  // 7b. review 15/12/2026: a keyboard's clipboard suggestion inserts a whole number in ONE beforeinput — cleaned like
+  // a paste (never refused as a whole because of its spaces), and React sees the result
+  for (const [sel, text, want] of [["#local", "694 123 4567", "6941234567"], ["#full", "+30 694 123 4567", "+30 694 123 4567"], ["#cost", "€ 1.234,50", "1234.50"], ["#local", "694 ή 22840", ""]]) {
+    await page.locator(sel).fill("");
+    await page.locator(sel).evaluate((el, t) => {
+      el.focus();
+      const ev = new InputEvent("beforeinput", { data: t, inputType: "insertText", bubbles: true, cancelable: true });
+      if (el.dispatchEvent(ev)) document.execCommand("insertText", false, t); // what the browser does when not prevented
+    }, text);
+    assert.equal(await val(sel), want, `one-piece insert ${sel} «${text}»`);
+  }
+  assert.equal(await page.locator("#fullState").textContent(), "+30 694 123 4567", "React state follows the cleaned insert");
+  await page.locator("#local").fill("6941234567");
+  console.log("ok 7b - a whole number inserted at once by a keyboard is cleaned like a paste");
+
   // 8. ordinary text fields and code fields (2FA / recovery codes) are untouched; editing keys still work
   await page.locator("#text").pressSequentially("Room 112 +e-");
   assert.equal(await val("#text"), "Room 112 +e-", "text untouched");

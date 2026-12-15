@@ -7,7 +7,7 @@ import { listScreens } from "@/lib/tv";
 import { latestCommands, recentCommands, maybeSweepSilentLockWatch, pendingRelocks, queueCommand, resetResults, roomsInUse, runReset, saveSoundPolicy, soundPolicies, SOUND_APP, volumeLimit } from "@/lib/tv-commands";
 import { allowAttempt } from "@/lib/request-limit";
 import { soundPolicyInput, soundPresetInput } from "@/lib/tv-sound-input";
-import { LANGUAGE_APP, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES, setupWindowValue, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
+import { appRunsLanguage, LANGUAGE_VALUES, MAINTENANCE_UNLOCK_MS, maintenanceReason, MENU_LOCK_APP, RELOCK_TTL_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_MAX_MINUTES, SETUP_WINDOW_MINUTES, setupWindowValue, UNLOCK_LOCAL_RELOCK_MIN } from "../../../../../scripts/tv-command-core.mjs";
 import { loadPowerSettings, savePowerSettings } from "@/lib/tv-power";
 import { emergencyLock, emergencyUnlock, emergencyUnlockPreflight, trialUnlockEndsAt } from "../../../../../scripts/tv2.mjs";
 import { verifyStepUp } from "@/lib/step-up";
@@ -46,7 +46,7 @@ const input = z.discriminatedUnion("action", [
   // window early, which the owner reopens with 2FA). Still audited and rate-limited.
   z.object({ action: z.literal("setup_window_close"), roomId: z.number().int().positive() }),
   // 1.29 (owner 12/12/2026): the TV's whole Android language for ONE room (reception too: it follows the guest)
-  z.object({ action: z.literal("language"), roomId: z.number().int().positive(), lang: z.enum(["el", "en"]) }),
+  z.object({ action: z.literal("language"), roomId: z.number().int().positive(), lang: z.enum(["el", "en", "fr", "de", "it", "es"]) }),
   // The hotel's preset (owner / admin): what «Επαναφορά προεπιλογών ξενοδοχείου» applies.
   z.object({ action: z.literal("preset"), preset: soundPresetInput }),
 ]);
@@ -175,7 +175,7 @@ async function handlePOST(request: Request) {
     // «language» capability is verified (or under its 15′ test) — the delivery gate in lib/tv-privacy.ts.
     const app = (await db().query(`SELECT app_version FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [u.ownerId, x.roomId])).rows[0];
     if (!app) return Response.json({ ok: false, error: "NO_SCREEN" }, { status: 404 });
-    if (app.app_version === null || Number(app.app_version) < LANGUAGE_APP) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
+    if (!appRunsLanguage(app.app_version, x.lang)) return Response.json({ ok: false, error: "APP_TOO_OLD" }, { status: 409 });
     const cmd = await queueCommand(u.ownerId, x.roomId, "SET_LANGUAGE", "manual", u.id, LANGUAGE_VALUES[x.lang], { ttlMs: 5 * 60_000 });
     return Response.json({ ok: Boolean(cmd), id: cmd?.id, commands: await latestCommands(u.ownerId) });
   }

@@ -13,7 +13,7 @@ import {
   normalizeNonce, parseDeviceInfo, parsePayload, parseReportedCaps, parseSpki, sessionHash, signedMessage, tsValid, verifySignature, COMMAND_CAPABILITY, CAPABILITY_NAMES, CAPABILITIES, COMPONENT_REPORT_MIN_VERSION,
 } from "./tv2-core.mjs";
 import { verifyAttestation } from "./tv2-attestation.mjs";
-import { APP_UPDATE_ACK_MS, autoLanguageDecision, LANGUAGE_VALUES, menuLockState, RELOCK_TTL_MS, selfCheckVolumes, soundPolicyFromRow } from "./tv-command-core.mjs";
+import { APP_UPDATE_ACK_MS, autoLanguageDecision, HOTEL_TV_LANGUAGE, languageForApp, languageOfValue, LANGUAGE_VALUES, menuLockState, RELOCK_TTL_MS, selfCheckVolumes, soundPolicyFromRow } from "./tv-command-core.mjs";
 import { deviceKeyMatches, normalizeDeviceKey } from "./tv-device-auth.mjs";
 
 export const TV2_PREFIX = "tv2:";
@@ -648,7 +648,7 @@ export function trialProof(capability, rows) {
   if (capability === "language") return rows.some((r) => {
     if (r.command !== "SET_LANGUAGE") return false;
     const m = /^before=(\S+) after=(\S+)/.exec(String(r.result_text ?? ""));
-    const want = Number(r.value) === 1 ? "el" : Number(r.value) === 2 ? "en" : null;
+    const want = languageOfValue(r.value);
     return Boolean(m && want && m[2].toLowerCase().startsWith(want) && m[1].slice(0, 2).toLowerCase() !== m[2].slice(0, 2).toLowerCase());
   });
   return false;
@@ -901,7 +901,7 @@ export async function deviceAllows(c, owner, deviceId, what) {
 const LANGUAGE_AUTO_EVENT = "language.auto";
 /**
  * What the PMS should send this device now, by itself: on a check-in the guest's language (Greek for a Greek booking,
- * English otherwise), on a check-out the hotel's (Greek) — once per stay event. null: nothing (language not VERIFIED
+ * English otherwise), on a check-out English — once per stay event. null: nothing (language not VERIFIED
  * for this TV — a trial is NOT enough —, no stay event, or already done). Pure decision: autoLanguageDecision.
  */
 export async function languageAutoPlan(c, owner, deviceId) {
@@ -914,7 +914,10 @@ export async function languageAutoPlan(c, owner, deviceId) {
   const out = stay ? null : (await c.query(`SELECT id FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const done = new Set((await c.query(`SELECT detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows.map((r) => String(safeJsonParse(r.detail_json).key ?? "")));
   const pick = autoLanguageDecision(stay ? { id: Number(stay.id), guestLanguage: stay.guest_language ?? null, guestCountry: stay.guest_country ?? null } : null, out ? { id: Number(out.id) } : null, done);
-  return pick ? { ...pick, roomId: Number(s.room_id), value: LANGUAGE_VALUES[pick.lang] } : null;
+  if (!pick) return null;
+  // an app older than 1.31 knows Ελληνικά / English only: it gets English for the other four (owner 15/12/2026)
+  const lang = languageForApp(pick.lang, s.app_version);
+  return { ...pick, lang, roomId: Number(s.room_id), value: LANGUAGE_VALUES[lang] };
 }
 /** Record that the automatic language of this stay event was queued (so it is never sent twice, nor undone later). */
 export async function recordLanguageAuto(c, owner, deviceId, plan, commandId, now = Date.now()) {
@@ -1142,7 +1145,8 @@ export async function startSelfCheck(c, { owner, deviceId, by = SELFCHECK_ACTOR,
   const plan = [];
   const has = (k) => caps.some((x) => x.capability === k);
   if (has("volume_control") && volSteps) plan.push(["volume_control", "SET_VOLUME", volSteps[0]], ["volume_control", "SET_VOLUME", volSteps[1]]);
-  if (has("language")) plan.push(["language", "SET_LANGUAGE", LANGUAGE_VALUES.en], ["language", "SET_LANGUAGE", LANGUAGE_VALUES.el]);
+  // owner 15/12/2026: an empty room's TV is in English → Ελληνικά first, English LAST (the TV ends as an empty room)
+  if (has("language")) plan.push(["language", "SET_LANGUAGE", LANGUAGE_VALUES.el], ["language", "SET_LANGUAGE", LANGUAGE_VALUES[HOTEL_TV_LANGUAGE]]);
   if (has("settings_lock")) plan.push(["settings_lock", "MENU_UNLOCK", SELFCHECK_UNLOCK_RELOCK_MIN], ["settings_lock", "MENU_LOCK", null]);
   else if ((reportedOf(d, "settings_lock")?.mechanisms ?? []).includes("menulock")) plan.push([null, "MENU_LOCK", null]);
   const steps = [];
@@ -1199,11 +1203,11 @@ export async function selfCheckTick(c, { owner, deviceId, now = Date.now() }) {
     const complete = executed.length === mine.length;
     // the TV itself refused a step (not a guest / the gate / the run stopping) → a real failure, checked FIRST
     const tvFailed = mine.some((x) => x.row && String(x.row.status) === "FAILED" && !SC_NOT_TV.includes(String(x.row.error ?? "")));
-    // review 13/12/2026 (112, re-review): the language pair may prove itself with its LAST step alone — «Ελληνικά» (value 1)
-    // read back as a real change to Greek — when the result of the English step was lost. Never the English step alone:
-    // the TV could be left in English. Never when the TV refused a step.
-    const elRows = executed.filter((r) => String(r.command) === "SET_LANGUAGE" && Number(r.value) === LANGUAGE_VALUES.el);
-    const elOnly = capability === "language" && !tvFailed && elRows.length > 0 && trialProof(capability, elRows);
+    // review 13/12/2026 (112, re-review): the language pair may prove itself with its LAST step alone — the empty-room
+    // language (English since 15/12/2026) read back as a real change — when the result of the first step was lost. Never
+    // the first step alone: the TV could be left in it. Never when the TV refused a step.
+    const lastRows = executed.filter((r) => String(r.command) === "SET_LANGUAGE" && Number(r.value) === LANGUAGE_VALUES[HOTEL_TV_LANGUAGE]);
+    const elOnly = capability === "language" && !tvFailed && lastRows.length > 0 && trialProof(capability, lastRows);
     if (!tvFailed && ((complete && trialProof(capability, executed)) || elOnly)) passed.push(capability);
     // a read-back that did not match (or the TV itself refused the step) → «Χρειάζεται τεχνικό»; a step that never ran
     // (cancelled, timed out, refused because of a guest / the gate) is not a failure of the TV, only an incomplete run

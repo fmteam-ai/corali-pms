@@ -59,16 +59,29 @@ function cleaned(text: string, f: Guarded): string | null {
   return n;
 }
 
+/** True while the guard itself inserts cleaned text (its own insert must not be checked again as typing). */
+let inserting = false;
+
 /** Insert text the way typing does, at the caret / over the selection, so React sees the change. */
 function insert(el: HTMLInputElement, text: string) {
   el.focus();
-  if (document.execCommand("insertText", false, text)) return;
+  inserting = true;
+  try {
+    if (document.execCommand("insertText", false, text)) return;
+  } finally {
+    inserting = false;
+  }
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  let next = text;
+  let next: string;
   if (el.type !== "number") {
     const s = el.selectionStart ?? el.value.length;
     const e = el.selectionEnd ?? el.value.length;
     next = el.value.slice(0, s) + text + el.value.slice(e);
+  } else {
+    // a number field has no caret position: add at the end, as typing would — only when the result is still one valid
+    // number of that field; otherwise the pasted amount alone (never two amounts run together)
+    const joined = el.value + text;
+    next = el.value !== "" && cleanNumberText(joined, { min: el.getAttribute("min"), step: el.getAttribute("step") }) === joined ? joined : text;
   }
   setter?.call(el, next);
   el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -83,11 +96,19 @@ export function InputGuard() {
       if (f && !charAllowed(e.key, f)) e.preventDefault();
     };
     // phone/tablet keyboards (key is often "Unidentified"): check the text about to be inserted
+    // review 15/12/2026: a keyboard's clipboard suggestion inserts a whole number at once — cleaned like a paste
     const onBeforeInput = (e: InputEvent) => {
-      if (e.inputType !== "insertText" || !e.data || e.isComposing) return;
+      if (inserting || e.inputType !== "insertText" || !e.data || e.isComposing) return;
       const f = fieldOf(e.target);
       if (!f) return;
-      for (const ch of e.data) if (!charAllowed(ch, f)) { e.preventDefault(); return; }
+      if (e.data.length > 1) {
+        const clean = cleaned(e.data, f);
+        if (clean === e.data) return;
+        e.preventDefault();
+        if (clean) insert(f.el, clean);
+        return;
+      }
+      if (!charAllowed(e.data, f)) e.preventDefault();
     };
     // paste: let through what is already clean; clean it when that keeps its meaning; refuse the rest. drop: refused
     const onTransfer = (e: ClipboardEvent | DragEvent) => {

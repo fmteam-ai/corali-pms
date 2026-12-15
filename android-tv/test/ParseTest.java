@@ -227,17 +227,19 @@ public class ParseTest {
     check(Foreground.HOME.contains("com.google.android.apps.tv.launcherx") && !Foreground.HOME.contains("com.google.android.youtube.tv"), "home list");
     for (String c : new String[]{"shell:dumpsys activity activities", "shell:dumpsys power", "shell:input keyevent KEYCODE_WAKEUP", "shell:input keyevent KEYCODE_SLEEP"}) check(SelfAdbProbe.allowed(c), "allowed: " + c);
     for (String c : new String[]{"shell:input keyevent KEYCODE_HOME", "shell:input keyevent 26", "shell:input text x", "shell:dumpsys wifi", "shell:cmd power set-low-power-standby-enabled false", "shell:svc power stayon true"}) check(!SelfAdbProbe.allowed(c), "refused: " + c);
-    // 1.29 (owner 12/12/2026): the TV language — only this app's own LocaleTool from its own APK, only el-GR / en-US
+    // 1.29 (owner 12/12/2026): the TV language — only this app's own LocaleTool from its own APK, only the six hotel languages
     String apk = "/data/app/~~a1B2_c3==/gr.hotelcorali.tv-Xy_9z==/base.apk";
     SelfAdbProbe.ownApk = null;
     check(!SelfAdbProbe.allowed(SelfAdbProbe.setLocale(apk, "el-GR")), "refused: language command before the app knows its own APK");
     SelfAdbProbe.ownApk = apk;
-    for (String t : new String[]{"el-GR", "en-US"}) check(SelfAdbProbe.allowed(SelfAdbProbe.setLocale(apk, t)), "allowed: LocaleTool " + t);
-    for (String c : new String[]{SelfAdbProbe.setLocale(apk, "de-DE"), SelfAdbProbe.setLocale(apk, "el"), SelfAdbProbe.setLocale(apk, "el-GR; reboot"), SelfAdbProbe.setLocale(apk, "el-GR\nreboot"),
+    for (String t : new String[]{"el-GR", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES"}) check(SelfAdbProbe.allowed(SelfAdbProbe.setLocale(apk, t)), "allowed: LocaleTool " + t);
+    for (String c : new String[]{SelfAdbProbe.setLocale(apk, "ru-RU"), SelfAdbProbe.setLocale(apk, "de"), SelfAdbProbe.setLocale(apk, "es-MX"), SelfAdbProbe.setLocale(apk, "el"), SelfAdbProbe.setLocale(apk, "el-GR; reboot"), SelfAdbProbe.setLocale(apk, "el-GR\nreboot"),
         SelfAdbProbe.setLocale("/data/app/~~x==/com.evil-1==/base.apk", "el-GR"), SelfAdbProbe.setLocale("/data/local/tmp/base.apk", "el-GR"), SelfAdbProbe.setLocale(apk + "/../x/base.apk", "el-GR"),
         "shell:CLASSPATH=" + apk + " app_process /system/bin gr.hotelcorali.tv.Other el-GR", "shell:CLASSPATH=" + apk + " app_process /system/bin gr.hotelcorali.tv.LocaleTool el-GR en-US",
         "shell:settings put system system_locales el-GR"}) check(!SelfAdbProbe.allowed(c), "refused: " + c.replace("\n", "\\n"));
-    check(LocaleTool.supported("el-GR") && LocaleTool.supported("en-US") && !LocaleTool.supported("fr-FR") && !LocaleTool.supported(null), "LocaleTool: only el-GR / en-US");
+    check(LocaleTool.supported("el-GR") && LocaleTool.supported("en-US") && LocaleTool.supported("fr-FR") && LocaleTool.supported("de-DE") && LocaleTool.supported("it-IT") && LocaleTool.supported("es-ES")
+        && !LocaleTool.supported("ru-RU") && !LocaleTool.supported("es") && !LocaleTool.supported(null), "LocaleTool: only the six hotel languages");
+    check(String.join(",", LocaleTool.TAGS).equals("el-GR,en-US,fr-FR,de-DE,it-IT,es-ES"), "LocaleTool: value 1–6 order = the PMS order");
     SelfAdbProbe.ownApk = null;
     // 1.18: Settings lock — exactly two fixed commands; no other package, no other user, no settings writes.
     for (String c : new String[]{SelfAdbProbe.SETTINGS_DISABLE, SelfAdbProbe.SETTINGS_ENABLE, SelfAdbProbe.STORE_DISABLE, SelfAdbProbe.STORE_ENABLE}) check(SelfAdbProbe.allowed(c), "allowed: " + c);

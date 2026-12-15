@@ -12,7 +12,8 @@ import { TvDevicesManager } from "./tv-devices-manager";
 import { PrivacyManager } from "./privacy-manager";
 import { StandbyManager } from "./standby-manager";
 import { TvIr } from "./tv-ir";
-import { setupWindowOffered } from "../../../scripts/tv-command-core.mjs";
+import { languageOfValue, setupWindowOffered } from "../../../scripts/tv-command-core.mjs";
+import { LANGUAGE_BUTTONS, languageButtons } from "./room-status";
 
 /** What the page gives so that each room's own TV screen holds every per-room Corali TV system (owner 2/12/2026). */
 export type RoomEmbed = {
@@ -80,7 +81,7 @@ const WHY: Record<string, string> = {
 /** «Σβήσιμο → άναμμα μετά από…» choices (minutes), as the standby test allows: 10′ – 24 h. */
 const OFF_FOR = [10, 15, 30, 60, 120, 240, 480, 720, 1440];
 /** the same OPEN_FACTORY_MENU opens the Design Menu with value 1 */
-const cmdName = (x: { command: string; value?: number | null }) => (x.command === "SETUP_WINDOW" && x.value === 0 ? "Κλείσιμο ρύθμισης TV" : x.command === "SETUP_WINDOW" && (x.value ?? 0) > 100 ? "Άνοιγμα ρύθμισης TV (συντήρηση)" : x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : x.command === "SET_LANGUAGE" ? (x.value === 1 ? "Γλώσσα TV: Ελληνικά" : x.value === 2 ? "Γλώσσα TV: English" : "Γλώσσα TV") : CMD[x.command] ?? x.command);
+const cmdName = (x: { command: string; value?: number | null }) => (x.command === "SETUP_WINDOW" && x.value === 0 ? "Κλείσιμο ρύθμισης TV" : x.command === "SETUP_WINDOW" && (x.value ?? 0) > 100 ? "Άνοιγμα ρύθμισης TV (συντήρηση)" : x.command === "OPEN_FACTORY_MENU" && x.value === 1 ? "Design Menu" : x.command === "SET_LANGUAGE" ? `Γλώσσα TV${((l) => (l ? `: ${l.label.split(" ").slice(1).join(" ")}` : ""))(LANGUAGE_BUTTONS.find((b) => b.lang === languageOfValue(x.value)))}` : CMD[x.command] ?? x.command);
 /** 3rd independent review (finding 7): a declined «guest in the room» confirmation — nothing was sent */
 const CANCELLED_NO_CHANGE = "Ακυρώθηκε — η TV δεν άλλαξε.";
 /** «sent, waiting for the TV» stops being shown once the TV answered (the status line says the rest) */
@@ -361,9 +362,8 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                     {isOwner && d && <span key="offon" className="rtvTimed"><select aria-label="Σβηστή για" value={offFor[s.room_id] ?? 60} disabled={busy} onChange={(e) => { const v = Number(e.target.value); setOffFor((x) => ({ ...x, [s.room_id]: v })); }}>{OFF_FOR.map((m) => <option key={m} value={m}>{m < 60 ? `${m}′` : `${m / 60} ώρ.`}</option>)}</select>
                       {btn("standby", "⏱", "Σβήσιμο → άναμμα", canScreen && verified("wake") && verified("standby"), () => { const m = offFor[s.room_id] ?? 60; if (window.confirm(`Η TV του ${s.room_code} σβήνει ΤΩΡΑ και το PMS την ανάβει μετά από ${m < 60 ? `${m}′` : `${m / 60} ώρ.`} Συνέχεια;`)) void send(s.room_id, "/api/pms/tv/standby", { action: "start_test", roomId: s.room_id, minutes: m }, "tv"); })}</span>}
                     {/* 1.29 (owner 12/12/2026): the TV's whole Android language — only where the server lets SET_LANGUAGE through
-                        (verified on this TV, or its 15′ test); by itself on check-in (guest's language) / check-out (Ελληνικά) once verified */}
-                    {d && d.caps.some((x) => x.name === "language") && btn("language", "🇬🇷", "Γλώσσα TV: Ελληνικά", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "el" }, "tv"))}
-                    {d && d.caps.some((x) => x.name === "language") && btn("language", "🇬🇧", "Γλώσσα TV: English", canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: "en" }, "tv"))}
+                        (verified on this TV, or its 15′ test); by itself on check-in (the language of the guest's country, one of 6 on ≥ 1.31) / check-out (English) once verified */}
+                    {d && d.caps.some((x) => x.name === "language") && languageButtons(s.app_version).map((b) => btn("language", b.label.split(" ")[0], `Γλώσσα TV: ${b.label.split(" ").slice(1).join(" ")}`, canSound, () => void send(s.room_id, "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: b.lang }, "tv")))}
                     {/* 1.27 (owner 2/12/2026): the service menus — owner only, only where the server allows OPEN_FACTORY_MENU */}
                     {isOwner && d && fm && btn("factory_menu", "🛠", "Factory Menu", true, () => { if (window.confirm(`Άνοιγμα Factory Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "factory" }, "tv"); })}
                     {isOwner && d && fm === "mediatek_factory" && btn("factory_menu", "🧩", "Design Menu", true, () => { if (window.confirm(`Άνοιγμα Design Menu στην TV του ${s.room_code}; Ανοίγει μόνο το μενού. ΜΗΝ αλλάξετε ρυθμίσεις χωρίς τεκμηρίωση.`)) void send(s.room_id, "/api/pms/tv/sound", { action: "factory_menu", roomId: s.room_id, confirm: true, menu: "design" }, "tv"); })}</>,
