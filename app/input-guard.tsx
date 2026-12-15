@@ -45,7 +45,10 @@ function charAllowed(ch: string, f: Guarded): boolean {
 
 /** The text a paste/drop may insert, or null to refuse it. */
 function cleaned(text: string, f: Guarded): string | null {
-  if (f.phone) return cleanPhoneText(text, f.phone) || null;
+  if (f.phone) {
+    const clean = cleanPhoneText(text, f.phone);
+    return clean === "" ? null : clean;
+  }
   const n = cleanNumberText(text, f.number!);
   if (n === null) return null;
   if (f.textAmount) {

@@ -65,6 +65,11 @@ test("number paste: cleaned only when the amount stays the same, otherwise refus
   assert.equal(cleanNumberText("1.234,5.6", money), null);
   assert.equal(cleanNumberText("1,2.345", money), null);
   assert.equal(cleanNumberText(",5", money), null);
+  // 4th review 15/12/2026: two amounts in one paste are refused, never joined
+  for (const t of ["100\t200", "100\n200", "€ 50 € 60", "12 5", "€50€", "1 2", "50 60"]) assert.equal(cleanNumberText(t, money), null, JSON.stringify(t));
+  assert.equal(cleanNumberText("1 250,50 €", money), "1250.50");
+  assert.equal(cleanNumberText("12 345 678", wholeEuro), "12345678");
+  assert.equal(cleanNumberText(" 85 ", wholeEuro), "85");
 });
 
 test("local phone (after a country selector): digits, or a leading + for another country", () => {
@@ -104,6 +109,10 @@ test("full phone: digits, spaces, one leading +; a selection that holds the + ma
     assert.equal(cleanPhoneText(t, empty), "", `full: ${t}`);
   }
   assert.equal(cleanPhoneText("1234567890123456", empty), "", "16 digits = two numbers");
+  // counted together with what stays in the field
+  assert.equal(cleanPhoneText("2284012345", { kind: "local", ...at("6941234567") }), "", "a second number after the first");
+  assert.equal(cleanPhoneText("2284012345", { kind: "local", ...at("6941234567", 0, 10) }), "2284012345", "replacing the whole number");
+  assert.equal(phoneCharAllowed("1", { kind: "local", ...at("123456789012345") }), false, "16th digit refused");
   // nothing typed or pasted in front of a "+" that stays
   assert.equal(phoneCharAllowed("6", { kind: "full", ...at("+30694", 0) }), false);
   assert.equal(phoneCharAllowed("6", { kind: "full", ...at("+30694", 0, 6) }), true, "the selection holds the +");

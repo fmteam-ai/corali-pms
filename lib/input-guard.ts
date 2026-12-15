@@ -43,7 +43,8 @@ export function numberCharAllowed(ch: string, f: NumberField): boolean {
 /**
  * Text pasted (or dropped) into a number field. Returns the number to insert, or null to REFUSE the paste — never a
  * different amount than the one pasted (independent reviews 15/12/2026):
- *  - spaces and a currency sign (€ $ £) are dropped: "€ 1 250" → "1250";
+ *  - one currency sign (€ $ £) at the start or end and thousands spaces are dropped: "€ 1 250" → "1250"; a tab, a
+ *    line break, a second sign or any other space means two amounts and is refused ("100 200", "€ 50 € 60");
  *  - thousands grouping is understood only when it is unmistakable: the same separator repeated with groups of three
  *    ("1.234.567" → 1234567), or both kinds with the last one as the decimal point ("1.234,50" / "1,234.50" → 1234.50);
  *  - one separator followed by exactly three digits ("1,250", "1.250") could be €1,250 or €1.25 — refused;
@@ -52,7 +53,17 @@ export function numberCharAllowed(ch: string, f: NumberField): boolean {
  *    grouping ("1.23.4"), and a decimal amount in a whole-number field ("99.90" is refused, not turned into 9990).
  */
 export function cleanNumberText(text: string, f: NumberField): string | null {
-  let body = text.replace(/[\s€$£\u00a0]/g, "");
+  // ONE amount: no tab / line break (two spreadsheet cells), at most one currency sign at its start or end, and spaces
+  // only as thousands grouping ("1 250"), never between two amounts ("100 200", "€ 50 € 60", "12 5")
+  const raw = text.replace(/\u00a0/g, " ").trim();
+  if (/[\t\n\r]/.test(raw)) return null;
+  const m = raw.match(/^([€$£])?\s*([^€$£]*?)\s*([€$£])?$/);
+  if (!m || (m[1] && m[3])) return null;
+  let body = m[2];
+  if (/\s/.test(body)) {
+    if (!/^-?\d{1,3}( \d{3})+([.,]\d+)?$/.test(body)) return null;
+    body = body.replace(/ /g, "");
+  }
   let neg = false;
   if (body.startsWith("-")) { neg = true; body = body.slice(1); }
   if (neg && !allowsNegative(f)) return null;
@@ -93,6 +104,14 @@ function grouped(s: string): boolean {
   return /^\d{1,3}([.,]\d{3})+$/.test(s) && new Set(s.replace(/\d/g, "")).size === 1;
 }
 
+/** The longest phone number (E.164: 15 digits). More digits in the field = more than one number. */
+export const PHONE_MAX_DIGITS = 15;
+
+/** Digits that stay in the field outside the selection (the typed/pasted text replaces the selection). */
+function keptDigits(f: PhoneField): number {
+  return (f.value.slice(0, f.selectionStart) + f.value.slice(f.selectionEnd)).replace(/\D/g, "").length;
+}
+
 /** May a "+" go at the caret: only at the very start, and only if no other "+" stays outside the selection. */
 function plusAllowed(f: PhoneField): boolean {
   if (f.selectionStart !== 0) return false;
@@ -104,26 +123,25 @@ function plusAllowed(f: PhoneField): boolean {
 export function phoneCharAllowed(ch: string, f: PhoneField): boolean {
   if (ch === "+") return plusAllowed(f);
   const beforePlus = f.selectionStart === 0 && f.value.slice(f.selectionEnd).startsWith("+");
-  if (/^\d$/.test(ch)) return !beforePlus;
+  if (/^\d$/.test(ch)) return !beforePlus && keptDigits(f) < PHONE_MAX_DIGITS;
   if (ch === " ") return f.kind === "full" && !beforePlus && f.selectionStart > 0;
   return false;
 }
 
-/** The longest phone number (E.164: 15 digits). More digits in one paste = more than one number. */
-export const PHONE_MAX_DIGITS = 15;
+
 
 /**
  * Text pasted into a phone field. ONE phone number, written the usual ways — digits, spaces, "-", ".", "(", ")" and a
  * leading "+" — is cleaned: its digits (and spaces in a full number), with its "+". Anything else is refused ("")
  * rather than guessed (independent reviews 15/12/2026): letters or other signs ("ή", "or", "ext. 12", a tab between
- * two spreadsheet cells, "/"), more than 15 digits (two numbers run together), a "+" that cannot go at the caret, and
+ * two spreadsheet cells, "/"), more than 15 digits together with what stays in the field (two numbers run together), a "+" that cannot go at the caret, and
  * digits in front of a "+" that stays in the field.
  */
 export function cleanPhoneText(text: string, f: PhoneField): string {
   const t = text.trim();
   if (!/^\+?[\d ().-]+$/.test(t)) return "";
   const digitsOnly = t.replace(/\D/g, "");
-  if (!digitsOnly || digitsOnly.length > PHONE_MAX_DIGITS) return "";
+  if (!digitsOnly || digitsOnly.length + keptDigits(f) > PHONE_MAX_DIGITS) return "";
   if (t.startsWith("+") && !plusAllowed(f)) return "";
   if (!t.startsWith("+") && f.selectionStart === 0 && f.value.slice(f.selectionEnd).startsWith("+")) return "";
   const digits = f.kind === "local" ? digitsOnly : t.replace(/[^\d ]/g, "").replace(/\s+/g, " ").trim();

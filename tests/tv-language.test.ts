@@ -152,6 +152,6 @@ test("L-form. the new-booking form picks the guest language from the country", a
   const { countryGuestLanguage } = await import("../lib/dial-codes.ts");
   for (const [c, want] of [["GR", "el"], ["gr", "el"], ["FR", "fr"], ["DE", "de"], ["AT", "de"], ["IT", "it"], ["ES", "es"], ["GB", "en"], ["US", "en"], ["CY", "en"], ["", "en"]] as const) assert.equal(countryGuestLanguage(c), want, c);
   const form = (await import("node:fs")).readFileSync("app/pms/reservations/new/new-reservation-form.tsx", "utf8");
-  assert.match(form, /setGuestLang\(countryGuestLanguage\(e\.target\.value\)\)/);
-  assert.match(form, /<select name="language" value=\{guestLang\}/);
+  assert.match(form, /if\(e\.target\.value&&!langTouched\)setGuestLang\(countryGuestLanguage\(e\.target\.value\)\)/, "never overrides a language staff chose by hand");
+  assert.match(form, /<select name="language" value=\{guestLang\} onChange=\{e=>\{setGuestLang\(e\.target\.value\);setLangTouched\(true\)\}\}>/);
 });
