@@ -368,3 +368,24 @@ test("R7. certification review: staff presence fails closed (unfinished / open e
   const a = await authorizeAgentJob(client, { owner: o, roomId: room, data: { op: "authorize", jobId: task.id, leaseToken: task.leaseToken, installId: "tv2:dev7", bindingVersion: 3, step: "account-first", target: S, run: "c".repeat(32) }, identity, now: now + 1000 }) as Record<string, unknown>;
   assert.deepEqual([a.allowed, a.error], [false, "IDENTITIES_OVER_CAP"]);
 });
+
+test("R1b. 12th review: an unlock that never reached the TV (timed out while the TV was off) opens no window", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * DAY, co = now - 10 * MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R1b','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r1b-abcdefghijklmno',$3,1,1,'tv_agent','tv2:dev9',3,3,$3) RETURNING id`, [o, room, ci - DAY])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev9','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const inst = { owner: o, installId: "tv2:dev9" };
+  const see = (t: number, tags: string[]) => recordSightings(client, { ...inst, tags, now: t, locked: true });
+  await registerBaseline(client, { ...inst, tags: [H], now: ci - DAY });
+  await see(ci - DAY, [H]);
+  await see(ci + 10 * MIN, [H]);
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,error,created_at,expires_at,finished_at) VALUES($1,$2,'MENU_UNLOCK','manual','TIMEOUT','NOT_DELIVERED',$3,$3,$3)`, [o, room, ci + HOUR]);
+  await see(ci + 2 * HOUR, [G, H]);
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 1, ci, co, now })).guest, [G], "a never-delivered unlock does not protect G");
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','UNVERIFIED',$3,$3,$3)`, [o, room, ci + 90 * MIN]);
+  await see(ci + 5 * HOUR, [H]);
+  await see(ci + 6 * HOUR, [G, H]);
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 2, ci, co, now })).guest, [], "one the TV received does");
+});

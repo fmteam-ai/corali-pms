@@ -154,7 +154,7 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
       const un = (await client.query(
         `SELECT 1 FROM tv_screens s JOIN tv_screen_commands c ON c.owner_id=s.owner_id AND c.room_id=s.room_id
           WHERE s.owner_id=$1 AND s.id=$2 AND c.command='MENU_UNLOCK' AND c.status<>'PENDING'
-            AND NOT (c.status IN ('FAILED','CANCELLED','EXPIRED') AND c.delivered_at IS NULL)
+            AND NOT (c.status IN ('FAILED','CANCELLED','TIMEOUT') AND c.delivered_at IS NULL)
             AND COALESCE(c.delivered_at,c.created_at)<=$4
             AND COALESCE((SELECT MIN(COALESCE(l.finished_at,l.delivered_at,l.created_at)) FROM tv_screen_commands l
                            WHERE l.owner_id=c.owner_id AND l.room_id=c.room_id AND l.command='MENU_LOCK' AND l.status='EXECUTED'
