@@ -212,6 +212,37 @@ test("L4e. 12th review: a guest moved INTO the room is not blocked by the previo
   assert.equal(await send(7), null, "once");
 });
 
+test("L4f. 13th review: moved out and back → the guest's language again; a second move-out → English again; staff choices made for the guest never block the move-out", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  await verifyLanguage(db);
+  await db.query(`UPDATE tv_screens SET app_version=31 WHERE room_id=$1`, [roomId]);
+  const send = async (id: number) => { const p = await tv2.languageAutoPlan(db.c, o, tv.deviceId); if (p) await tv2.recordLanguageAuto(db.c, o, tv.deviceId, p, id, Date.now() + id); return p; };
+  const other = Number((await db.query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'L4f','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  // a previous guest A already checked out of this room
+  const a = await booking(db, roomId, "checked_out", "el");
+  await db.query(`UPDATE bookings SET checked_in_at=$2, checked_out_at=$3 WHERE id=$1`, [a, Date.now() - 7_200_000, Date.now() - 3_600_000]);
+  const b = await booking(db, roomId, "checked_in", "el");
+  await db.query(`UPDATE bookings SET guest_country='FR' WHERE id=$1`, [b]);
+  assert.deepEqual(await send(1), { key: `in:${b}@en`, lang: "en", roomId, value: 2 }, "app 1.30 → English");
+  // staff set the language by hand for B during the stay
+  await manual(db, roomId, Date.now() + 2);
+  // B moved out → English once, not blocked by the staff choice made for B
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, other]);
+  assert.deepEqual(await send(3), { key: `left:${b}@en`, lang: "en", roomId, value: 2 });
+  assert.equal(await send(4), null);
+  // the app is updated, B is moved back → Français
+  await db.query(`UPDATE tv_screens SET app_version=32 WHERE room_id=$1`, [roomId]);
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, roomId]);
+  assert.deepEqual(await send(5), { key: `in:${b}@fr`, lang: "fr", roomId, value: 3 }, "moved back → their language again");
+  // moved out a second time → English again
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, other]);
+  assert.deepEqual(await send(6), { key: `left:${b}@en`, lang: "en", roomId, value: 2 }, "second move-out → English");
+  assert.equal(await send(7), null);
+  // moved back once more with the same language as before → sent again (it follows a move-out)
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, roomId]);
+  assert.deepEqual(await send(8), { key: `in:${b}@fr`, lang: "fr", roomId, value: 3 });
+});
+
 test("L7b. cleanLocale: regional preferences dropped, «und» and junk refused; a confirmed change updates the card's language", async () => {
   const { cleanLocale } = await import("../scripts/tv-command-core.mjs");
   for (const [raw, want] of [["es-ES", "es-ES"], ["en-US-u-fw-mon", "en-US"], ["de-DE-u-mu-celsius", "de-DE"], ["es-419", "es-419"], ["zh-Hans-CN", "zh-Hans-CN"], ["und", null], ["und-Latn", null], ["", null], [null, null], ["el GR", null], ["x".repeat(40), null]] as const) assert.equal(cleanLocale(raw), want, String(raw));

@@ -240,8 +240,8 @@ export async function tv2SelfCheckForIdentity(ownerId: string, identity: TvIdent
 
 /**
  * Corali TV 1.29 (owner 12/12/2026): the TV's language follows the stay — check-in → the guest's language, check-out →
- * English — once per stay event, and ONLY for a v207 device whose «language» capability is VERIFIED (never on a trial,
- * never on a v206 TV). Staff changes during the stay are never undone (one automatic command per event).
+ * English (also the room a guest was moved out of) — ONLY for a v207 device whose «language» capability is VERIFIED
+ * (never on a trial, never on a v206 TV). Staff changes are never undone (scripts/tv2.mjs languageAutoPlan).
  */
 export async function tvAutoLanguage(ownerId: string, identity: TvIdentity | null): Promise<void> {
   if (!isTv2(identity)) return;
