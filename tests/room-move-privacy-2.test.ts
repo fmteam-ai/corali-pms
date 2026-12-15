@@ -129,7 +129,6 @@ test("MED-1 / LOW-5: the stay window of a clearing is the stay IN THAT ROOM (mov
   const { stayWindow } = await import("../scripts/tv-agent-privacy.mjs");
   const r112 = await room("112"), r113 = await room("113");
   const a = await bk("A", "checked_in", r113); // checked in at 1000 in 112, moved to 113 at 5000
-  await q(`UPDATE bookings SET room_assigned_at=5000 WHERE id=$1`, [a]);
   await move(a, r112, r113, 5000);
   await enqueueMoveOutClearing(cl, o, a, r112, 5000);
   // before the fix: to = checked_out_at = 0 (still checked in) → no stay → nothing classified as the guest's
@@ -167,12 +166,65 @@ test("LOW-4 / LOW-1 / LOW-2: a job back to staff with an automatic retry keeps t
   const now = 50_000_000;
   await q(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,next_retry_ms) SELECT $1,$2,$3,id,$4,$4,'NEEDS_STAFF','tv_agent',$5 FROM tv_screens WHERE room_id=$3`, [o, a, r112, now - 1000, now + 60_000]);
   assert.equal(await clearingPending(cl, o, r112, now), true);
-  await q(`UPDATE tv_privacy_jobs SET next_retry_ms=NULL WHERE booking_id=$1`, [a]);
+  // (4th review L2) staff checked it («Ελέγχθηκε») → nothing will run on the TV → the plug follows the stays again
+  await q(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=$2 WHERE booking_id=$1`, [a, now - 500]);
   assert.equal(await clearingPending(cl, o, r112, now), false);
+  await q(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL,status='QUEUED',executor='staff' WHERE booking_id=$1`, [a]);
+  assert.equal(await clearingPending(cl, o, r112, now), false, "a job run by staff by hand");
   const orders = readFileSync("lib/guest-orders.ts", "utf8");
   assert.match(orders, /await lockRooms\(c, \[\.\.\.cands\.map\(\(x\) => Number\(x\.id\)\), \.\.\.leaving\]\);\s*for \(const cand of cands\) \{/);
   assert.doesNotMatch(orders, /await lockRooms\(c, \[oldRoom\]\)/);
   const route = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
   assert.match(route, /const lockRooms=\[\.\.\.new Set\(\[Number\(next\.roomId\|\|0\),[^\n]*\n\s*for\(const r of lockRooms\) await client\.query\("SELECT pg_advisory_xact_lock\(\$1\)", \[r\]\);\n\s*if \(next\.roomId\) \{/);
+  await db.close();
+});
+
+test("4th review M1 / L1: multi-hop moves — each room's window is the time the guest was in THAT room (A→B→C, A→B→A); inconsistent → none", async () => {
+  const { db, cl, q, room, bk, move, job } = await setup();
+  const { stayWindow } = await import("../scripts/tv-agent-privacy.mjs");
+  const A = await room("201"), B = await room("202"), C = await room("203");
+  const g = await bk("G", "checked_in", C); // checked in to A at 1000, A→B at 3000, B→C at 6000
+  await move(g, A, B, 3000); await move(g, B, C, 6000);
+  await enqueueMoveOutClearing(cl, o, g, A, 3000);
+  await enqueueMoveOutClearing(cl, o, g, B, 6000);
+  assert.deepEqual(await stayWindow(cl, o, await job(g, A)), { from: 1000, to: 3000 });
+  // before the fix B's window started at the check-in in A (1000): staff changes on B's TV in [1000, 3000) were «the guest's»
+  assert.deepEqual(await stayWindow(cl, o, await job(g, B)), { from: 3000, to: 6000 });
+  // back to A at 8000 and checked out of A at 9000: A's window is the second stay (fail-safe: never wider than the time in A)
+  await move(g, C, A, 8000);
+  await q(`UPDATE bookings SET room_id=$2,status='checked_out',checked_out_at=9000 WHERE id=$1`, [g, A]);
+  assert.deepEqual(await stayWindow(cl, o, await job(g, A)), { from: 8000, to: 9000 });
+  // inconsistent: check-out before check-in / no check-in → nothing is the guest's
+  await q(`UPDATE bookings SET checked_out_at=500 WHERE id=$1`, [g]);
+  assert.deepEqual(await stayWindow(cl, o, await job(g, A)), { from: 0, to: 0 });
+  await q(`UPDATE bookings SET checked_out_at=9000,checked_in_at=NULL WHERE id=$1`, [g]);
+  assert.deepEqual(await stayWindow(cl, o, await job(g, A)), { from: 0, to: 0 });
+  await db.close();
+});
+
+test("4th review L4: claim and authorize of a moved-out guest's clearing use the stay in that room (not «unknown», not the whole stay)", async () => {
+  const { claimAgentJob, authorizeAgentJob } = await import("../scripts/tv-agent-privacy.mjs");
+  const db = new PGlite();
+  await db.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows || r.rows.length }; };
+  const client = { query, release: () => undefined };
+  const now = Date.now();
+  const roomA = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'MA','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const roomB = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'MB','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-ma-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:devA',3,3) RETURNING id`, [o, roomA, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_profiles) VALUES($1,'devA','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+  const checkIn = now - 3 * 86_400_000, movedAt = now - 60_000;
+  const g = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'MV','QA','2026-07-01','2026-07-05','checked_in',$2,1,0,$3,$4) RETURNING id`, [o, roomB, now, checkIn])).rows[0].id);
+  await query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move',$3,$4,$5)`, [o, g, JSON.stringify({ status: "checked_in", room_id: String(roomA) }), JSON.stringify({ status: "checked_in", room_id: String(roomB) }), movedAt]);
+  await enqueueMoveOutClearing(client, o, g, roomA, movedAt);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:devA", binding: 3, roomCode: "MA" };
+  const task = await claimAgentJob(client, { owner: o, roomId: roomA, version: 33, identity, now });
+  assert.ok(task, "before the fix: BLOCKED_UNREGISTERED (the guest is not «checked out» of A)");
+  const t = task as unknown as Record<string, unknown>;
+  assert.deepEqual([t.removeGuestApps, t.guestAppsFrom, t.guestAppsTo], [true, checkIn, movedAt]);
+  const data = { op: "authorize", jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:devA", bindingVersion: 3 };
+  const a = await authorizeAgentJob(client, { owner: o, roomId: roomA, data, identity, now: now + 1000 });
+  // before the fix: -1 / -1 (no check-out time) → no profile / account was ever the guest's
+  assert.deepEqual([a.allowed, a.guestStayMs, a.checkoutAgoMs], [true, now + 1000 - checkIn, now + 1000 - movedAt], JSON.stringify(a));
   await db.close();
 });

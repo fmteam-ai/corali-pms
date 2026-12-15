@@ -62,21 +62,27 @@ export async function stillRegistered(client, j) {
 }
 
 /**
- * The departed guest's stay IN THIS JOB'S ROOM (3rd review 15/12/2026, MED-1 / LOW-5): it ends when they left the room —
- * the job's check-out / move-out time (a guest moved out is still checked in, with no check-out time) — and starts at the
- * check-in, or later when the guest was moved into this room during the stay. { from, to }: 0 when unknown.
+ * The departed guest's stay IN THIS JOB'S ROOM (3rd/4th review 15/12/2026): it ends when they left the room — checked out
+ * of it (the booking's check-out time; unknown → nothing is classified the guest's, red team 7b) or moved out of it (the
+ * job's time: the booking has no check-out, or a later one from another room) — and starts at the check-in, or at the
+ * last move INTO this room before that end (a guest who reached the room by a move — also A→B→C for B). { from, to };
+ * { 0, 0 } when unknown or inconsistent (the TV then removes nothing).
  */
 export async function stayWindow(client, owner, j) {
-  const b = (await client.query(`SELECT checked_in_at,checked_out_at,room_id,room_assigned_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
+  const b = (await client.query(`SELECT checked_in_at,checked_out_at,room_id FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
   if (!b) return { from: 0, to: 0 };
   const here = Number(b.room_id) === Number(j.room_id);
-  // checked out of this room: the booking's check-out time (unknown → 0 → nothing is classified the guest's, red team 7b);
-  // moved out of it: the move (the job's time — the booking has no check-out, or a later one from another room)
   const to = here ? Number(b.checked_out_at ?? 0) : Number(j.checkout_at_ms ?? 0);
-  let from = Number(b.checked_in_at ?? 0);
-  const assigned = Number(b.room_assigned_at ?? 0);
-  if (here && assigned > from && assigned <= to) from = assigned;
-  return { from, to };
+  const checkedIn = Number(b.checked_in_at ?? 0);
+  if (!(to > 0) || !(checkedIn > 0) || to < checkedIn) return { from: 0, to: 0 };
+  const m = (await client.query(
+    `SELECT max(a.created_at) AS t FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move'
+        AND a.after_json::jsonb->>'room_id'=($3::bigint)::text AND (a.before_json::jsonb->>'room_id') IS DISTINCT FROM ($3::bigint)::text
+        AND a.created_at<=$4`,
+    [owner, j.booking_id, j.room_id, to],
+  )).rows[0];
+  const from = Math.max(checkedIn, Number(m?.t ?? 0));
+  return from <= to ? { from, to } : { from: 0, to: 0 };
 }
 
 export async function blockJob(client, j, code) {
@@ -167,7 +173,8 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     // review 15/12/2026 (MED-1): an app is removed only if it was INSTALLED DURING THIS STAY (check-in → check-out, the
     // TV compares each app's own install time) — an app the hotel adds later, or a firmware app, is only cleared
     const { from: stayFrom, to: stayTo } = await stayWindow(client, owner, j);
-    const guestAppsWindow = stayFrom > 0 && stayTo >= stayFrom ? { removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo } : { removeGuestApps: false };
+    // (4th review NIT: an end in the future — a skewed time — never widens the window)
+    const guestAppsWindow = stayFrom > 0 && stayTo >= stayFrom && stayTo <= now ? { removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo } : { removeGuestApps: false };
     const ids = { idPepper: await identityPepper(client, owner), ...(Number(j.remove_accounts) === 1 ? { protectedIds: (await protectedIdentities(client, owner)).map((x) => x.ident) } : {}) };
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.

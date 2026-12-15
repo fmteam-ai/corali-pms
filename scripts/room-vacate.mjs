@@ -75,6 +75,8 @@ export async function requeueEarlierClearing(client, ownerId, bookingId, roomId,
 async function dropStale(client, ownerId, bookingId, roomId, before) {
   const r = await client.query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1 AND booking_id=$2 AND room_id=$3 AND created_at_ms<$4 AND status<>'RUNNING' RETURNING id`, [ownerId, bookingId, roomId, before]);
   await dropRuns(client, ownerId, r.rows);
+  const ids = r.rows.map((x) => Number(x.id)).filter((x) => x > 0);
+  if (ids.length) await client.query(`DELETE FROM tv_privacy_uninstalls WHERE owner_id=$1 AND job_id = ANY($2::bigint[])`, [ownerId, ids]);
 }
 
 /** The account-removal runs of a job queued afresh go (the next claim starts from none, as when a job ends). */
@@ -90,8 +92,9 @@ async function dropRuns(client, ownerId, rows) {
 export async function clearingPending(client, ownerId, roomId, now = Date.now()) {
   const r = await client.query(
     // (3rd review LOW-4: a job back to staff that the TV retries by itself counts too)
-    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND created_at_ms>$3
-        AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)) LIMIT 1`,
+    // (4th review L2: never a job staff settled or ran by hand — nothing will run on the TV for it)
+    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND created_at_ms>$3 AND staff_checked_at_ms IS NULL AND executor<>'staff'
+        AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND executor='tv_agent' AND next_retry_ms IS NOT NULL)) LIMIT 1`,
     [ownerId, roomId, now - 24 * 3600_000],
   );
   return r.rows.length > 0;

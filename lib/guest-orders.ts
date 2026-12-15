@@ -142,6 +142,8 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       // Review 6 Dec 2026: each candidate is re-checked with the shared «room free» rule (roomBooked / roomHeld), which
       // also counts a confirmed late check-out on the arrival day. Locks are taken one by one in ascending id order.
       // 3rd review LOW-1: the candidates and (a checked-in guest) the room they leave are locked together, in id order
+      // (4th review L3, accepted: every free room of the category stays locked until this short transaction commits —
+      //  a few rooms; locking one by one would take the room left out of id order)
       const cands = (await c.query(`${freeSql} ORDER BY r.id`, args)).rows;
       const leaving = String(b.status) === "checked_in" && Number(b.room_id) > 0 ? [Number(b.room_id)] : [];
       await lockRooms(c, [...cands.map((x) => Number(x.id)), ...leaving]);

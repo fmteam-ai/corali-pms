@@ -103,6 +103,6 @@ test("MED-1 / MED-2: an app is removed only if installed during the stay; an app
   assert.match(java, /getPackageManager\(\)\.getPackageInfo\(pkg, 0\)\.firstInstallTime/);
   assert.match(readFileSync("android-tv/AndroidManifest.xml", "utf8"), /android\.permission\.QUERY_ALL_PACKAGES/);
   const srv = readFileSync("scripts/tv-agent-privacy.mjs", "utf8");
-  assert.match(srv, /stayFrom > 0 && stayTo >= stayFrom \? \{ removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo \} : \{ removeGuestApps: false \}/);
+  assert.match(srv, /stayFrom > 0 && stayTo >= stayFrom && stayTo <= now \? \{ removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo \} : \{ removeGuestApps: false \}/);
   assert.match(srv, /uninstall: un, \.\.\.guestAppsWindow, installId:/);
 });
