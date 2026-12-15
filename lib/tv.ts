@@ -149,7 +149,7 @@ export async function tvScreenData(token: string, langOverride?: string | null) 
     // v176: «Beaches today»: today's wind and waves and the beaches that suit them (from PMS → Corali TV → Beaches).
     beachToday: wx && settings.beaches.length ? (() => {
       const r = beachesToday(settings.beaches, wx.wind, wx.windDir, settings.beachMode);
-      return { texts: beachTodayTexts[lang], windy: r.windy, wind: wx.wind, dir: r.dir ? (lang === "el" ? windNames[r.dir].el : windNames[r.dir].en) : "", wave: wx.wave, beaches: r.beaches.map((b) => ({ name: beachName(b.name, lang), minutes: b.minutes })) };
+      return { texts: beachTodayTexts[lang], windy: r.windy, wind: wx.wind, dir: r.dir ? windNames[r.dir][lang] : "", wave: wx.wave, beaches: r.beaches.map((b) => ({ name: beachName(b.name, lang), minutes: b.minutes })) };
     })() : null,
     manage: { url: manageUrl, qr: await qr(manageUrl) },
     whatsapp: settings.whatsappNumber ? { qr: await qr(whatsappLink(settings.whatsappNumber, tvTexts[lang].waHello.replace("{room}", String(s.room_code)))) } : null,

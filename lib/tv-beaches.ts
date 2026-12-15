@@ -7,9 +7,15 @@ export const windDirections = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as co
 export type WindDirection = (typeof windDirections)[number];
 
 /** Traditional Greek names (Βοριάς = north …) and English, for the PMS and the assistant's context. */
-export const windNames: Record<WindDirection, { el: string; en: string }> = {
-  N: { el: "Βοριάς", en: "north" }, NE: { el: "Γραίγος", en: "north-east" }, E: { el: "Λεβάντες", en: "east" }, SE: { el: "Σορόκος", en: "south-east" },
-  S: { el: "Νότος", en: "south" }, SW: { el: "Γαρμπής", en: "south-west" }, W: { el: "Πουνέντες", en: "west" }, NW: { el: "Μαΐστρος", en: "north-west" },
+export const windNames: Record<WindDirection, { el: string; en: string; fr: string; de: string; it: string; es: string }> = {
+  N: { el: "Βοριάς", en: "north", fr: "nord", de: "Norden", it: "nord", es: "norte" },
+  NE: { el: "Γραίγος", en: "north-east", fr: "nord-est", de: "Nordosten", it: "nord-est", es: "noreste" },
+  E: { el: "Λεβάντες", en: "east", fr: "est", de: "Osten", it: "est", es: "este" },
+  SE: { el: "Σορόκος", en: "south-east", fr: "sud-est", de: "Südosten", it: "sud-est", es: "sureste" },
+  S: { el: "Νότος", en: "south", fr: "sud", de: "Süden", it: "sud", es: "sur" },
+  SW: { el: "Γαρμπής", en: "south-west", fr: "sud-ouest", de: "Südwesten", it: "sud-ovest", es: "suroeste" },
+  W: { el: "Πουνέντες", en: "west", fr: "ouest", de: "Westen", it: "ovest", es: "oeste" },
+  NW: { el: "Μαΐστρος", en: "north-west", fr: "nord-ouest", de: "Nordwesten", it: "nord-ovest", es: "noroeste" },
 };
 
 /** Degrees the wind comes FROM (meteorological) → one of 8 directions. */
@@ -113,7 +119,7 @@ export type BeachTodayTexts = { title: string; windy: string; calm: string; wave
 export const beachTodayTexts: Record<"el" | "en" | "fr" | "de" | "it" | "es", BeachTodayTexts> = {
   el: { close: "Κλείσιμο", here: "δίπλα στο ξενοδοχείο", title: "Παραλίες σήμερα", windy: "Φυσάει {b} Μποφόρ από {dir} — πιο απάνεμες σήμερα:", calm: "Ήπιος αέρας — καλή μέρα για θάλασσα.", wave: "Κύμα {m} μ.", none: "Σήμερα φυσάει σε όλες τις παραλίες της λίστας — ρωτήστε τη ρεσεψιόν.", min: "{n}′" },
   en: { close: "Close", here: "next to the hotel", title: "Beaches today", windy: "{b} Beaufort wind from the {dir} — most sheltered today:", calm: "Light wind — a good day for the sea.", wave: "Waves {m} m", none: "It is windy at every beach on our list today — ask reception.", min: "{n} min" },
-  fr: { close: "Fermer", here: "à côté de l'hôtel", title: "Plages aujourd'hui", windy: "Vent de {b} Beaufort du {dir} — les plus abritées aujourd'hui :", calm: "Vent léger — belle journée pour la mer.", wave: "Vagues {m} m", none: "Il y a du vent sur toutes nos plages aujourd'hui — demandez à la réception.", min: "{n} min" },
+  fr: { close: "Fermer", here: "à côté de l'hôtel", title: "Plages aujourd'hui", windy: "Vent de {b} Beaufort secteur {dir} — les plus abritées aujourd'hui :", calm: "Vent léger — belle journée pour la mer.", wave: "Vagues {m} m", none: "Il y a du vent sur toutes nos plages aujourd'hui — demandez à la réception.", min: "{n} min" },
   de: { close: "Schließen", here: "direkt am Hotel", title: "Strände heute", windy: "Wind {b} Beaufort aus {dir} — heute am geschütztesten:", calm: "Schwacher Wind — ein guter Tag fürs Meer.", wave: "Wellen {m} m", none: "Heute ist es an allen Stränden unserer Liste windig — fragen Sie die Rezeption.", min: "{n} Min." },
   it: { close: "Chiudi", here: "accanto all'hotel", title: "Spiagge oggi", windy: "Vento {b} Beaufort da {dir} — le più riparate oggi:", calm: "Vento leggero — buona giornata per il mare.", wave: "Onde {m} m", none: "Oggi c'è vento in tutte le spiagge della lista — chiedete alla reception.", min: "{n} min" },
   es: { close: "Cerrar", here: "junto al hotel", title: "Playas hoy", windy: "Viento de {b} Beaufort del {dir} — las más resguardadas hoy:", calm: "Viento suave — buen día para el mar.", wave: "Olas {m} m", none: "Hoy hace viento en todas las playas de la lista — pregunte en recepción.", min: "{n} min" },

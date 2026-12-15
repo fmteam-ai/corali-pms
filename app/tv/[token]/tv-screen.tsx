@@ -102,10 +102,14 @@ function ChannelPlayer({ channel, texts, onClose }: { channel: Channel; texts: T
   );
 }
 
-/** Guest privacy notice (v206): Greek on a Greek screen, English for every other language (approved wording). */
+/** Guest privacy notice (v206): in the screen language (owner request 15/12/2026: all six languages; el/en are the approved wording). */
 const PRIVACY_NOTICE = {
   el: "Πριν από την αναχώρησή σας, αποσυνδεθείτε από τους προσωπικούς σας λογαριασμούς. Μπορείτε επίσης να αφαιρέσετε την τηλεόραση από τη λίστα συσκευών του λογαριασμού σας.",
   en: "Before checkout, please sign out of your personal accounts. You can also remove this TV from your account's device list.",
+  fr: "Avant votre départ, veuillez vous déconnecter de vos comptes personnels. Vous pouvez aussi retirer ce téléviseur de la liste des appareils de votre compte.",
+  de: "Bitte melden Sie sich vor der Abreise von Ihren persönlichen Konten ab. Sie können diesen Fernseher auch aus der Geräteliste Ihres Kontos entfernen.",
+  it: "Prima del check-out, esci dai tuoi account personali. Puoi anche rimuovere questa TV dall'elenco dei dispositivi del tuo account.",
+  es: "Antes de su salida, cierre la sesión de sus cuentas personales. También puede eliminar este televisor de la lista de dispositivos de su cuenta.",
 };
 
 export function TvScreen({ token, lang }: { token: string; lang: string }) {
@@ -410,7 +414,7 @@ export function TvScreen({ token, lang }: { token: string; lang: string }) {
         )}
         {/* v206 (Phase 2): the hotel clears the TV's apps locally after check-out — that never signs the TV out of a
             guest's account on the provider's side, so the guest is asked to sign out / remove the TV themselves. */}
-        <p className="tvPrivacyNote">{data.lang === "el" ? PRIVACY_NOTICE.el : PRIVACY_NOTICE.en}</p>
+        <p className="tvPrivacyNote">{PRIVACY_NOTICE[data.lang as keyof typeof PRIVACY_NOTICE] ?? PRIVACY_NOTICE.en}</p>
       </section>
 
       {(data.info.length > 0 || rq || data.channels.length > 0 || apps.length > 0 || data.assistant) && (

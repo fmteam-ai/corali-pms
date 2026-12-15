@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { defaultInfoSections, fillInfo, MAX_INFO_SECTIONS, normalizeInfoSections } from "../lib/tv-info.ts";
 import { normalizeTvSettings } from "../lib/tv-core.ts";
 
@@ -53,4 +54,43 @@ test("v93: the untouched Wi-Fi tab is dropped and Reception gains rentals, trips
   const edited = normalizeInfoSections([{ ...oldWifi, body: { ...oldWifi.body, en: "Our own text" } }, { ...oldReception, body: { el: "Δικό μας" } }]);
   assert.deepEqual(edited.map((x) => [x.key, x.body.el]), [["wifi", oldWifi.body.el], ["reception", "Δικό μας"]]);
   assert.match(normalizeTvSettings({}).wifiNote.el!, /350 Mbps μέσω Starlink/);
+});
+
+// 15/12/2026 (owner, TV 112 photo): a Spanish guest saw the tabs and the privacy notice in English.
+test("every default TV tab and the guest notice exist in all six screen languages; wind names too", async () => {
+  const six = ["el", "en", "fr", "de", "it", "es"] as const;
+  for (const s of defaultInfoSections) for (const l of six) {
+    assert.ok(s.title[l]?.trim(), `${s.key} title ${l}`);
+    assert.ok(s.body[l]?.trim(), `${s.key} body ${l}`);
+    // the same placeholders and the same number of bullets in every language
+    const marks = (t: string) => [(t.match(/\{(checkIn|checkOut|wifi|password)\}/g) ?? []).sort().join(), t.split("\n").filter((x) => x.startsWith("- ")).length].join("|");
+    assert.equal(marks(s.body[l]!), marks(s.body.en!), `${s.key} ${l} keeps placeholders and bullets`);
+  }
+  const screen = readFileSync("app/tv/[token]/tv-screen.tsx", "utf8");
+  const notice = screen.slice(screen.indexOf("const PRIVACY_NOTICE"), screen.indexOf("};", screen.indexOf("const PRIVACY_NOTICE")));
+  for (const l of six) assert.match(notice, new RegExp(`\\n  ${l}: "`), `notice ${l}`);
+  assert.ok(screen.includes("PRIVACY_NOTICE[data.lang as keyof typeof PRIVACY_NOTICE] ?? PRIVACY_NOTICE.en"));
+  const { windNames, windDirections } = await import("../lib/tv-beaches.ts");
+  for (const d of windDirections) for (const l of six) assert.ok(windNames[d][l], `${d} ${l}`);
+  assert.match(readFileSync("lib/tv.ts", "utf8"), /dir: r\.dir \? windNames\[r\.dir\]\[lang\]/);
+});
+
+test("saved tabs still equal to the English default gain the missing languages; tabs the hotel wrote stay as they are", () => {
+  const def = defaultInfoSections.find((s) => s.key === "checkin")!;
+  assert.ok(def.body.es && def.title.fr, "the defaults carry the translations");
+  const [saved] = normalizeInfoSections([{ key: "checkin", icon: "🕐", title: { en: def.title.en, el: def.title.el }, body: { en: def.body.en, el: def.body.el } }]);
+  assert.equal(saved.body.es, def.body.es);
+  assert.equal(saved.title.fr, def.title.fr);
+  assert.equal(saved.body.el, def.body.el);
+  // a Spanish text the hotel wrote is kept
+  const [own] = normalizeInfoSections([{ key: "checkin", icon: "🕐", title: { en: def.title.en }, body: { en: def.body.en, es: "Texto propio" } }]);
+  assert.equal(own.body.es, "Texto propio");
+  assert.equal(own.body.de, def.body.de);
+  // an edited English text: nothing is added (the screen falls back to the hotel's English)
+  const [edited] = normalizeInfoSections([{ key: "checkin", icon: "🕐", title: { en: "Arrivals" }, body: { en: "Our own words" } }]);
+  assert.equal(edited.body.es, undefined);
+  assert.equal(edited.title.es, undefined);
+  // a custom tab is untouched
+  const [custom] = normalizeInfoSections([{ key: "spa", icon: "💆", title: { en: "Spa" }, body: { en: "Open 10–18" } }]);
+  assert.deepEqual(Object.keys(custom.body), ["en"]);
 });
