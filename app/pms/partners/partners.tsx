@@ -75,7 +75,7 @@ export function Partners({ lang, canEdit }: { lang: PmsLang; canEdit: boolean })
               <div className="ptGrid">
                 <label>{l.name}<input required minLength={2} maxLength={120} value={edit.f.name} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, name: e.target.value } })} /></label>
                 <label>{l.category}<select value={edit.f.category} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, category: e.target.value as PartnerInput["category"] } })}>{partnerCategories.map((c) => <option key={c} value={c}>{categoryLabels[c].icon} {categoryLabels[c][lang === "el" ? "el" : "en"]}</option>)}</select></label>
-                <label>{l.phone}<input maxLength={40} value={edit.f.phone} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, phone: e.target.value } })} /></label>
+                <label>{l.phone}<input type="tel" inputMode="tel" maxLength={40} value={edit.f.phone} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, phone: e.target.value } })} /></label>
                 <label>{l.email}<input type="email" maxLength={200} value={edit.f.email} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, email: e.target.value } })} /></label>
                 <label>{l.address}<input maxLength={200} value={edit.f.address} onChange={(e) => setEdit({ ...edit, f: { ...edit.f, address: e.target.value } })} /></label>
                 <label>{l.hours}<input maxLength={200} value={edit.f.hours} placeholder="12:00–23:30" onChange={(e) => setEdit({ ...edit, f: { ...edit.f, hours: e.target.value } })} /></label>

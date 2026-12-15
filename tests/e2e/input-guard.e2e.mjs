@@ -1,0 +1,112 @@
+// Browser test (npm run test:e2e) of the app-wide input guard (app/input-guard.tsx, owner 12/12 + 15/12/2026:
+// «στο τηλέφωνο και στα ποσά θα δέχεται μόνο αριθμούς»). The REAL component is bundled and rendered in Chromium next
+// to the same kinds of fields the forms use (a local phone after a country selector, a full phone, an amount, a
+// whole-number field, a field that allows negatives, a plain text field). Playwright types and pastes into each
+// like a person would, and the values the page ends up with are checked — including that React (controlled input)
+// sees the cleaned paste. Uses the pre-installed Playwright (no `playwright install`).
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import assert from "node:assert/strict";
+import { bundle } from "./bundle.mjs";
+
+const require = createRequire(import.meta.url);
+function skip(why) {
+  const optional = process.env.E2E_OPTIONAL === "1";
+  console.log(`# ${optional ? "SKIP" : "FAIL"} input-guard e2e: ${why}`);
+  process.exit(optional ? 0 : 1);
+}
+let chromium;
+try { ({ chromium } = require("playwright")); } catch (e) { skip(`playwright is not installed (${String(e.message).split("\n")[0]})`); }
+const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..");
+
+const ENTRY = `
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { InputGuard } from "./app/input-guard";
+function Form() {
+  const [full, setFull] = useState("");
+  return (<form>
+    <InputGuard />
+    <input id="local" name="phoneLocal" type="tel" inputMode="numeric" data-phone="local" />
+    <input id="full" type="tel" value={full} onChange={(e) => setFull(e.target.value)} />
+    <output id="fullState">{full}</output>
+    <input id="amount" name="total" type="number" min="0" step="0.01" />
+    <input id="nights" type="number" min={1} max={30} />
+    <input id="percent" type="number" min={-50} max={100} />
+    <input id="text" name="note" />
+  </form>);
+}
+createRoot(document.getElementById("root")!).render(<Form />);
+`;
+const HTML = `<!doctype html><html lang="el"><head><meta charset="utf-8"><title>guard</title></head><body><main id="root"></main><script src="/bundle.js"></script></body></html>`;
+
+const js = bundle(ROOT, ENTRY);
+let browser;
+try { browser = await chromium.launch(); } catch (e) { skip(`no Chromium for Playwright (${String(e.message).split("\n")[0]})`); }
+try {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.route("http://guard.test/**", (route) => {
+    const p = new URL(route.request().url()).pathname;
+    return p === "/bundle.js" ? route.fulfill({ contentType: "text/javascript", body: js }) : route.fulfill({ contentType: "text/html", body: HTML });
+  });
+  await page.goto("http://guard.test/");
+  await page.locator("#local").waitFor({ timeout: 10_000 });
+  const val = (sel) => page.locator(sel).inputValue();
+  const paste = async (sel, text) => {
+    // a real paste event carrying the text (the page is http, where the async clipboard API is not available)
+    await page.locator(sel).focus();
+    await page.locator(sel).evaluate((el, t) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", t);
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, text);
+  };
+
+  // 1. local phone: letters, +, spaces, dashes are refused while typing; paste keeps only the digits
+  await page.locator("#local").pressSequentially("+30 69a4-1b2(3)");
+  assert.equal(await val("#local"), "30694123", "local phone typed");
+  await page.locator("#local").fill("");
+  await paste("#local", "694 123-4567 κιν.");
+  assert.equal(await val("#local"), "6941234567", "local phone pasted");
+  console.log("ok 1 - local phone: digits only (typed and pasted)");
+
+  // 2. full phone: one leading +, digits, spaces; React state follows the cleaned paste
+  await page.locator("#full").pressSequentially("+30 22840x 1+234");
+  assert.equal(await val("#full"), "+30 22840 1234", "full phone typed");
+  await page.locator("#full").fill("");
+  await paste("#full", "+30 (22840) 1234 - reception");
+  assert.equal(await val("#full"), "+30 22840 1234", "full phone pasted");
+  assert.equal(await page.locator("#fullState").textContent(), "+30 22840 1234", "React state = cleaned paste");
+  console.log("ok 2 - full phone: leading +, digits, spaces; React sees the cleaned paste");
+
+  // 3. amount: no e / + / - / letters; one decimal point
+  await page.locator("#amount").pressSequentially("1e2-+a50.5");
+  assert.equal(await val("#amount"), "1250.5", "amount typed");
+  await page.locator("#amount").fill("");
+  await paste("#amount", "€ 1.234,50");
+  assert.equal(await val("#amount"), "1234.50", "amount pasted");
+  console.log("ok 3 - amount: digits and one decimal point only");
+
+  // 4. whole-number field: no decimal point; a field with a negative minimum keeps its minus
+  await page.locator("#nights").pressSequentially("3.5e");
+  assert.equal(await val("#nights"), "35", "nights typed");
+  await page.locator("#percent").pressSequentially("-15e");
+  assert.equal(await val("#percent"), "-15", "negative percent typed");
+  console.log("ok 4 - whole numbers have no decimals; a negative minimum keeps the minus");
+
+  // 5. ordinary text fields are untouched; editing keys still work
+  await page.locator("#text").pressSequentially("Room 112 +e-");
+  assert.equal(await val("#text"), "Room 112 +e-", "text untouched");
+  await page.locator("#local").press("End");
+  await page.locator("#local").press("Backspace");
+  assert.equal(await val("#local"), "694123456", "Backspace works");
+  console.log("ok 5 - text fields untouched; Backspace still works");
+
+  assert.deepEqual(errors, []);
+  console.log("# e2e input-guard: 5 passed");
+} finally {
+  await browser.close();
+}

@@ -36,7 +36,7 @@ export function BrandEditor({ editable }: { editable: boolean }) {
         <div className="brandFields">
           <label>Όνομα ξενοδοχείου<input value={brand.name} maxLength={80} disabled={!editable} onChange={(e) => set({ name: e.target.value })} /></label>
           <label>Διεύθυνση<input value={brand.address} maxLength={160} disabled={!editable} onChange={(e) => set({ address: e.target.value })} /></label>
-          <label>Τηλέφωνο<input value={brand.phone} maxLength={40} inputMode="tel" placeholder="+30 22840 …" disabled={!editable} onChange={(e) => set({ phone: e.target.value })} /></label>
+          <label>Τηλέφωνο<input type="tel" value={brand.phone} maxLength={40} inputMode="tel" placeholder="+30 22840 …" disabled={!editable} onChange={(e) => set({ phone: e.target.value })} /></label>
           <label>Email<input type="email" value={brand.email} maxLength={120} placeholder="info@hotelcorali.gr" disabled={!editable} onChange={(e) => set({ email: e.target.value })} /></label>
           <label>Ιστοσελίδα<input value={brand.website} maxLength={200} placeholder="https://hotelcorali.gr" disabled={!editable} onChange={(e) => set({ website: e.target.value })} /></label>
           <label className="inline">Χρώμα κουμπιών <input type="color" value={brand.accent} disabled={!editable} onChange={(e) => set({ accent: e.target.value })} /></label>

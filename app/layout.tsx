@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./styles.css";
+import { InputGuard } from "./input-guard";
 
 export const metadata: Metadata = {
   title: "Hotel Corali PMS",
@@ -9,7 +10,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="el">
-      <body>{children}</body>
+      <body>
+        <InputGuard />
+        {children}
+      </body>
     </html>
   );
 }

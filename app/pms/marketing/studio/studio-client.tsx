@@ -187,7 +187,7 @@ function BrandEditor({ el, brand, assets, busy, onSave }: { el: boolean; brand: 
         <label style={field}>{el ? "Τοποθεσία (ΕΛ)" : "Location (EL)"}<input value={b.facts.locationEl} onChange={(e) => setF("locationEl", e.target.value)} /></label>
         <label style={field}>Check-in<input value={b.facts.checkIn} onChange={(e) => setF("checkIn", e.target.value)} /></label>
         <label style={field}>Check-out<input value={b.facts.checkOut} onChange={(e) => setF("checkOut", e.target.value)} /></label>
-        <label style={field}>{el ? "Τηλέφωνο" : "Phone"}<input value={b.facts.phone} onChange={(e) => setF("phone", e.target.value)} /></label>
+        <label style={field}>{el ? "Τηλέφωνο" : "Phone"}<input type="tel" inputMode="tel" value={b.facts.phone} onChange={(e) => setF("phone", e.target.value)} /></label>
         <label style={field}>E-mail<input value={b.facts.email} onChange={(e) => setF("email", e.target.value)} /></label>
         <label style={field}>{el ? "Σκαλοπάτια από τον δρόμο" : "Steps from the road"}<input type="number" min={0} max={500} value={b.access.stepsFromRoad} onChange={(e) => setB({ ...b, access: { ...b.access, stepsFromRoad: Number(e.target.value) } })} /></label>
         <label style={field}>{el ? "Ανελκυστήρας" : "Lift"}<input value={el ? "Όχι (σταθερό)" : "No (fixed)"} readOnly /></label>
