@@ -15,6 +15,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
 import { syncRoomPower } from "@/lib/tv-power";
+import { leavesRoom, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
 import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
@@ -97,23 +98,28 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
       await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
       if(input.action==="check_out" && next.roomId){
-        // Departure: the room becomes dirty and is auto-assigned to its default housekeeper (manager-defined room blocks).
-        await client.query(`UPDATE rooms SET operational_status='dirty' WHERE owner_id=$1 AND id=$2 AND operational_status<>'out_of_order'`,[user.ownerId,next.roomId]);
-        // The guest has left: their "Do not disturb" from the room TV no longer applies.
-        await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2`,[user.ownerId,next.roomId]);
-        // v194: the departure clean carries the booking it follows (turnover evidence is bound to this stay); an open
-        // task already in the room becomes this departure's clean.
-        await client.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,assigned_to,due_at,checklist_json,inspection_status,booking_id)
-          SELECT $1,$2,'departure_clean','todo',(SELECT staff_user_id::text FROM housekeeping_staff_room_defaults WHERE owner_id=$1 AND room_id=$2 ORDER BY staff_user_id LIMIT 1),$3,'{}','pending',$4
-           WHERE NOT EXISTS (SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned'))`,[user.ownerId,next.roomId,now,id]);
-        await client.query(`UPDATE housekeeping_tasks SET booking_id=$3 WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned') AND booking_id IS NULL`,[user.ownerId,next.roomId,id]);
+        // Departure: the room becomes dirty, «Do not disturb» is cleared and a departure clean is opened (scripts/room-vacate.mjs).
+        await vacateRoom(client,user.ownerId,next.roomId,id,now);
         // v186: the room is no longer ready — tonight's OTA availability is sent again (it returns once approved).
+        const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
+      }
+      // owner 15/12/2026: a checked-in guest moved to another room — the room left behind needs cleaning, as at check-out
+      if(leavesRoom(input.action,before.status,before.room_id,next.roomId)){
+        await vacateRoom(client,user.ownerId,Number(before.room_id),id,now);
         const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
       }
       return { saved, prevRoomId: before.room_id as number | null };
     });
     // Corali TV power (Shelly plug): on at check-in, off at check-out. Never delays or fails the reservation change.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
+    // owner 15/12/2026: the room a checked-in guest was moved out of is empty now — its TV and A/C power follow that,
+    // and the new room's follow the guest (both functions read the room's current stay; never delay the move).
+    if(input.action==="move"&&updated?.status==="checked_in"&&prevRoomId!=null&&Number(updated.room_id)!==Number(prevRoomId)){
+      for(const r of [Number(prevRoomId),Number(updated.room_id)]){
+        void syncRoomPower(user.ownerId,r).catch((e)=>console.error("TV power sync failed",e));
+        void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
+      }
+    }
     // Room A/C (Shelly relay): power only while the guest is checked in.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncAc(user.ownerId,[Number(updated.room_id)]).catch((e)=>console.error("A/C power sync failed",e));
     // Corali TV 1.30 (3rd independent review, finding 1b): a guest checks in — a set-up window opened for the room in the
