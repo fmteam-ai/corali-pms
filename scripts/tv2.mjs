@@ -914,7 +914,7 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return null;
-  const stay = (await c.query(`SELECT id,guest_language,guest_country,COALESCE(checked_in_at,GREATEST(created_at,(SELECT MAX(p.checked_out_at) FROM bookings p WHERE p.owner_id=$1 AND p.room_id=$2 AND p.checked_out_at IS NOT NULL))) AS checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const stay = (await c.query(`SELECT id,guest_language,guest_country,COALESCE(checked_in_at,GREATEST(created_at,(SELECT MAX(p.checked_out_at) FROM bookings p WHERE p.owner_id=$1 AND p.room_id=$2 AND p.id<>bookings.id AND p.status='checked_out' AND p.checked_out_at IS NOT NULL))) AS checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const out = stay ? null : (await c.query(`SELECT id,checked_out_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const events = (await c.query(`SELECT at,detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows
     .map((r) => ({ at: Number(r.at), key: String(safeJsonParse(r.detail_json).key ?? "") }));

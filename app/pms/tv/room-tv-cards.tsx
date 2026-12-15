@@ -474,7 +474,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                         <div className="rtvTlMeta">
                           {h.source === "relock" ? "αυτόματο ξανακλείδωμα" : h.source === "auto" ? "αυτόματο" : h.source === "maintenance" ? "συντήρηση" : `από ${h.by ?? "χρήστη PMS"}`}
                           {h.not_before && h.not_before > h.created_at ? ` · για ${at(h.not_before)}` : ""}
-                          {h.delivered_at ? ` · έφτασε στην TV ${at(h.delivered_at)}` : " · δεν έφτασε ακόμη στην TV"}
+                          {h.delivered_at ? ` · έφτασε στην TV ${at(h.delivered_at)}` : h.finished_at || bad(h.status) ? " · δεν έφτασε στην TV" : " · δεν έφτασε ακόμη στην TV"}
                           {h.finished_at ? ` · απάντηση ${at(h.finished_at)}` : ""}
                         </div>
                         {(h.result_volume !== null && h.result_volume !== undefined) || h.result_muted === 1 ? <div className="rtvTlProof">Μέτρηση TV: ένταση {h.result_volume ?? "—"}%{h.result_muted === 1 ? " · σίγαση" : ""}</div> : null}

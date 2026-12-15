@@ -178,7 +178,7 @@ test("L4d. 10th review: a staff command the TV could not run (LANGUAGE_NOT_SUPPO
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${b}@el`, lang: "el", roomId, value: 1 }, "the previous guest's staff choice does not block");
   for (const [status, error, delivered] of [["FAILED", "LANGUAGE_NOT_SUPPORTED", true], ["FAILED", "CAPABILITY_NOT_VERIFIED", false], ["EXPIRED", "", false]] as const) {
     await db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,error,created_at,expires_at,delivered_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$5,$5,$6)`, [o, roomId, status, error, Date.now() - 1000, delivered ? Date.now() - 1000 : null]);
-    assert.notEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, `${status} ${error ?? ""} does not block`);
+    assert.notEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, `${status} ${error} does not block`);
   }
   await manual(db, roomId, Date.now() - 500);                     // received by the TV (its report was lost)
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "a staff command the TV received blocks");
