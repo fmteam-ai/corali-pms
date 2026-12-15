@@ -204,7 +204,14 @@ final class PrivacyAgent {
         // owner 15/12/2026: the account screens are read in Greek or English only (the selector packs). A guest's language
         // (fr/de/it/es, set at check-in) is put back to English first — what the check-out does anyway — so the removal
         // works whatever language the TV was left in.
-        if (task.optBoolean("removeAccounts", false)) packLanguage(ctx, accDir);
+        // (review LOW-1: only when the account step can really run — switch on, firmware/identity guard clear, the capability
+        // not revoked on this firmware; the change is in the report)
+        if (task.optBoolean("removeAccounts", false) && fwGuard.isEmpty() && !android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked())) {
+            String langBefore = WakeService.systemLocale();
+            packLanguage(ctx, accDir);
+            String langAfter = WakeService.systemLocale();
+            if (!langAfter.equals(langBefore)) report.put("accountLanguage", langBefore + "->" + langAfter);
+        }
         AccountCleanup.Result ar;
         try {
             ar = AccountCleanup.run(new LockWatch.Shell() {
@@ -334,10 +341,18 @@ final class PrivacyAgent {
         // 1.32 (owner 15/12/2026): the app itself is removed too (removeGuestApps from the PMS) — only apps NOT in the
         // baseline and never a protected-prefix one (counted above for staff); data first, so a failed removal still
         // leaves no guest data behind
+        // review 15/12/2026 (MED-1): and only an app INSTALLED DURING THE STAY (its own install time inside the PMS's
+        // check-in → check-out window, ±10 min for clocks): an app the hotel added later, or one a firmware update
+        // brought, is only cleared — never removed
         boolean removeGuestApps = task.optBoolean("removeGuestApps", false);
+        long appsFrom = task.optLong("guestAppsFrom", 0) - 600_000L, appsTo = task.optLong("guestAppsTo", 0) + 600_000L;
+        java.util.Set<String> removedNow = new java.util.HashSet<String>();
         for (String p : guest) {
             boolean cleared = PrivacyParse.success(run(dir, "shell:pm clear " + p));
-            boolean removed = removeGuestApps && PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p));
+            long installedMs = installedAt(c, p);
+            boolean duringStay = installedMs > 0 && appsFrom > 0 && installedMs >= appsFrom && installedMs <= appsTo;
+            boolean removed = removeGuestApps && duringStay && PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p));
+            if (removed) removedNow.add(p);
             guestApps.put(new JSONObject().put("package", p).put("status", removed ? "REMOVED" : cleared ? "CLEARED_LOCAL" : "FAILED"));
         }
         report.put("guestApps", guestApps);
@@ -345,7 +360,8 @@ final class PrivacyAgent {
         for (int i = 0; todo != null && i < todo.length(); i++) {
             JSONObject t = todo.getJSONObject(i);
             String p = t.optString("package");
-            String status = !third.contains(p) ? "NOT_INSTALLED" : !guest.contains(p) ? "BLOCKED_PROTECTED"
+            // review 15/12/2026 (MED-2): already removed above in this run → REMOVED, not a second (failing) uninstall
+            String status = removedNow.contains(p) ? "REMOVED" : !third.contains(p) ? "NOT_INSTALLED" : !guest.contains(p) ? "BLOCKED_PROTECTED"
                     : PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p)) ? "REMOVED" : "FAILED";
             un.put(new JSONObject().put("id", t.optLong("id")).put("status", status));
         }
@@ -586,5 +602,10 @@ final class PrivacyAgent {
             long until = android.os.SystemClock.elapsedRealtime() + 10_000;
             while (!packLanguageOk(WakeService.systemLocale()) && android.os.SystemClock.elapsedRealtime() < until) android.os.SystemClock.sleep(500);
         } catch (Exception e) { BootLog.add(ctx, "privacy: language switch failed: " + e.getClass().getSimpleName()); }
+    }
+
+    /** When this app was first installed for the TV's user (its own record, no ADB); 0 when unknown. */
+    private static long installedAt(Context ctx, String pkg) {
+        try { return ctx.getPackageManager().getPackageInfo(pkg, 0).firstInstallTime; } catch (Exception e) { return 0; }
     }
 }

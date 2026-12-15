@@ -15,7 +15,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
 import { syncRoomPower } from "@/lib/tv-power";
-import { leavesRoom, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
+import { enqueueMoveOutClearing, leavesRoom, otherGuestIn, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
 import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
@@ -55,7 +55,9 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       const next={roomId:input.roomId===undefined?before.room_id:input.roomId,checkIn:input.checkIn??before.check_in,checkOut:input.checkOut??before.check_out,status:before.status,checkedInAt:before.checked_in_at,checkedOutAt:before.checked_out_at};
       if(next.checkOut<=next.checkIn) throw new Error("INVALID_DATES");
       if (next.roomId) {
-        await client.query("SELECT pg_advisory_xact_lock($1)", [next.roomId]);
+        // review 15/12/2026 (MED-3): a checked-in guest moved out also changes the room LEFT — both rooms locked, lower id first
+        const lockRooms=[...new Set([Number(next.roomId),...(leavesRoom(input.action,before.status,before.room_id,next.roomId)?[Number(before.room_id)]:[])])].filter((r)=>r>0).sort((a,b)=>a-b);
+        for(const r of lockRooms) await client.query("SELECT pg_advisory_xact_lock($1)", [r]);
         const room = await client.query("SELECT operational_status FROM rooms WHERE owner_id=$1 AND id=$2 AND active=1", [user.ownerId,next.roomId]);
         if (!room.rowCount) throw new Error("INVALID_ROOM");
         if (input.action==="move" && Number(next.roomId)!==Number(before.room_id) && room.rows[0].operational_status==="out_of_order") throw new Error("ROOM_OUT_OF_ORDER");
@@ -100,12 +102,17 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if(input.action==="check_out" && next.roomId){
         // Departure: the room becomes dirty, «Do not disturb» is cleared and a departure clean is opened (scripts/room-vacate.mjs).
         await vacateRoom(client,user.ownerId,next.roomId,id,now);
+        // review 15/12/2026: a guest who left this room by a move earlier and came back — that clearing is queued again
+        await requeueEarlierClearing(client,user.ownerId,id,Number(next.roomId),now,now);
         // v186: the room is no longer ready — tonight's OTA availability is sent again (it returns once approved).
         const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
       }
       // owner 15/12/2026: a checked-in guest moved to another room — the room left behind needs cleaning, as at check-out
-      if(leavesRoom(input.action,before.status,before.room_id,next.roomId)){
+      // review 15/12/2026: … its TV is cleared like at a check-out (HIGH-2) — unless another guest is checked in there
+      // (a forgotten check-out being corrected): that room, its «Do not disturb», its tasks and its TV stay as they are (MED-3)
+      if(leavesRoom(input.action,before.status,before.room_id,next.roomId)&&!(await otherGuestIn(client,user.ownerId,Number(before.room_id),id))){
         await vacateRoom(client,user.ownerId,Number(before.room_id),id,now);
+        await enqueueMoveOutClearing(client,user.ownerId,id,Number(before.room_id),now);
         const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
       }
       return { saved, prevRoomId: before.room_id as number | null };
@@ -114,11 +121,10 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
     // owner 15/12/2026: the room a checked-in guest was moved out of is empty now — its TV and A/C power follow that,
     // and the new room's follow the guest (both functions read the room's current stay; never delay the move).
-    if(input.action==="move"&&updated?.status==="checked_in"&&prevRoomId!=null&&Number(updated.room_id)!==Number(prevRoomId)){
-      for(const r of [Number(prevRoomId),Number(updated.room_id)]){
-        void syncRoomPower(user.ownerId,r).catch((e)=>console.error("TV power sync failed",e));
-        void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
-      }
+    // review 15/12/2026 (HIGH-2): the old room's TV is NOT switched off — it must stay on to clear the guest's data
+    if(input.action==="move"&&updated?.status==="checked_in"&&Number(prevRoomId)>0&&Number(updated.room_id)>0&&Number(updated.room_id)!==Number(prevRoomId)){
+      void syncRoomPower(user.ownerId,Number(updated.room_id)).catch((e)=>console.error("TV power sync failed",e));
+      for(const r of [Number(prevRoomId),Number(updated.room_id)]) void syncAc(user.ownerId,[r]).catch((e)=>console.error("A/C power sync failed",e));
     }
     // Room A/C (Shelly relay): power only while the guest is checked in.
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void syncAc(user.ownerId,[Number(updated.room_id)]).catch((e)=>console.error("A/C power sync failed",e));

@@ -468,15 +468,21 @@ export async function privacyOverview(ownerId: string) {
   // v205: each active TV room's LAST departure that has no clearing job at all (clearing switched on later, or off):
   // reception can check that TV by hand («Ελέγχθηκε» → a STAFF_CHECK record).
   const uncovered = (await db().query(
-    `SELECT d.id AS booking_id,COALESCE(d.reference,d.id::text) AS booking_ref,r.code AS room_code,COALESCE(d.checked_out_at,0) AS checkout_at_ms,s.privacy_clear
+    // review 15/12/2026 (HIGH-2): a checked-in guest moved OUT of the room is a departure of it as well
+    `SELECT d.id AS booking_id,COALESCE(d.reference,d.id::text) AS booking_ref,r.code AS room_code,d.out_at AS checkout_at_ms,s.privacy_clear,s.room_id
        FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id
-       JOIN LATERAL (SELECT b.id,b.reference,b.checked_out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
-                      ORDER BY COALESCE(b.checked_out_at,0) DESC, b.id DESC LIMIT 1) d ON true
+       JOIN LATERAL (SELECT x.id,x.reference,x.out_at FROM (
+                      SELECT b.id,b.reference,COALESCE(b.checked_out_at,0) AS out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
+                      UNION ALL
+                      SELECT b.id,b.reference,a.created_at FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
+                       WHERE a.owner_id=s.owner_id AND a.action='move' AND a.before_json::jsonb->>'status'='checked_in'
+                         AND a.before_json::jsonb->>'room_id'=s.room_id::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM s.room_id::text) x
+                      ORDER BY x.out_at DESC, x.id DESC LIMIT 1) d ON true
       WHERE s.owner_id=$1 AND s.active=1 AND r.active=1
         AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=s.owner_id AND j.booking_id=d.id AND j.room_id=s.room_id)
       ORDER BY r.code`,
     [ownerId],
-  )).rows.map((x) => ({ booking_id: Number(x.booking_id), booking_ref: String(x.booking_ref), room_code: String(x.room_code), checkout_at_ms: Number(x.checkout_at_ms), protected: Number(x.privacy_clear) === 1 }));
+  )).rows.map((x) => ({ booking_id: Number(x.booking_id), booking_ref: String(x.booking_ref), room_code: String(x.room_code), room_id: Number(x.room_id), checkout_at_ms: Number(x.checkout_at_ms), protected: Number(x.privacy_clear) === 1 }));
   // certification gates: the hotel's protected identities (labels + where they came from; never an address)
   const protectedIds = (await protectedIdentities(db(), ownerId)).map((x) => ({ ident: x.ident, label: x.label, source: x.source, created_at: x.createdAt }));
   return { uncovered, jobs, rooms, protectedIds, gateway: gw ? { lastSeenAt: Number(gw.last_seen_at), dryRun: gw.dry_run === null ? null : Number(gw.dry_run) === 1 } : null, bridgeConfigured: Boolean(bridgeConfig()) };

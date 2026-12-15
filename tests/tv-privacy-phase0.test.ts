@@ -319,8 +319,8 @@ test("review 2 P1: every stuck or unsuccessful clearing — and a departure with
   // The exact SQL of the «review_departure» action (app/api/pms/tv-privacy/route.ts), run against the real schema.
   const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");
   const sql = /`(INSERT INTO tv_privacy_jobs\(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,staff_checked_at_ms,staff_checked_by,finished_at_ms\)[\s\S]*?DO NOTHING)`/.exec(route)![1];
-  assert.equal((await query(sql, [o, p, s.now, 7])).rowCount, 1);
-  assert.equal((await query(sql, [o, p, s.now, 7])).rowCount, 0, "only once");
+  assert.equal((await query(sql, [o, p, s.now, 7, null])).rowCount, 1);
+  assert.equal((await query(sql, [o, p, s.now, 7, null])).rowCount, 0, "only once");
   assert.equal((await checkinPrivacy({ query }, o, s.room)).risk, null, "settled: check-in allowed again under «block»");
   const row = (await query(`SELECT status,executor FROM tv_privacy_jobs WHERE booking_id=$1`, [p])).rows[0];
   assert.deepEqual([row.status, row.executor], ["STAFF_CHECK", "staff"], "never handed to a TV (executor 'staff')");
@@ -331,9 +331,20 @@ test("review 2 P1: every stuck or unsuccessful clearing — and a departure with
   // A departure of a room WITHOUT a TV, or not checked out, cannot get one.
   const q2 = await fresh(); const s2 = await setup(q2.query, { tv: false });
   const p2 = await s2.bk("P", "checked_out", { inAt: s2.now - 30 * H, outAt: s2.now - 2 * H });
-  assert.equal((await q2.query(sql, [o, p2, s2.now, 7])).rowCount, 0);
+  assert.equal((await q2.query(sql, [o, p2, s2.now, 7, null])).rowCount, 0);
   const staying = await s.bk("S", "checked_in", { inAt: s.now - H });
-  assert.equal((await query(sql, [o, staying, s.now, 7])).rowCount, 0);
+  assert.equal((await query(sql, [o, staying, s.now, 7, null])).rowCount, 0);
+  assert.equal((await query(sql, [o, staying, s.now, 7, s.room])).rowCount, 0, "a room it never moved out of");
+  // review 15/12/2026 (HIGH-2): a checked-in guest MOVED OUT of the room (audit row) — reception settles that room's TV
+  const other = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q2','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const mover = await s.bk("M", "checked_in", { inAt: s.now - 2 * H });
+  await query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [mover, other]);
+  await query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move',$3,$4,$5)`,
+    [o, mover, JSON.stringify({ room_id: s.room, status: "checked_in" }), JSON.stringify({ room_id: other, status: "checked_in" }), s.now - H]);
+  assert.equal((await query(sql, [o, mover, s.now, 7, s.room])).rowCount, 1);
+  const moved = (await query(`SELECT room_id,checkout_at_ms,status FROM tv_privacy_jobs WHERE booking_id=$1`, [mover])).rows[0];
+  assert.deepEqual([Number(moved.room_id), Number(moved.checkout_at_ms), moved.status], [s.room, s.now - H, "STAFF_CHECK"]);
+  assert.equal((await query(sql, [o, mover, s.now, 7, other])).rowCount, 0, "not the room it moved INTO (no TV there, no move-out)");
 });
 
 test("review 2 P2: a re-queue (retry / approved app removal) clears an earlier staff check; review allowed for stuck states, not RUNNING", () => {

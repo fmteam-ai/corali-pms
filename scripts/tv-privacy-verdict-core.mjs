@@ -44,7 +44,8 @@ export function readyEvidenceGaps(checks) {
   if (c.baseline !== true) gaps.push("BASELINE");
   const apps = Array.isArray(c.apps) ? c.apps : [];
   if (APPROVED_PACKAGES.some((p) => !apps.some((a) => a && a.package === p && (a.status === "CLEARED_LOCAL" || a.status === "NOT_INSTALLED")))) gaps.push("APPS");
-  if (Array.isArray(c.guestApps) && c.guestApps.some((g) => !g || g.status !== "CLEARED_LOCAL")) gaps.push("GUEST_APPS");
+  // 1.32: an app the guest installed is REMOVED by the TV (its data cleared first) — as good as CLEARED_LOCAL
+  if (Array.isArray(c.guestApps) && c.guestApps.some((g) => !g || (g.status !== "CLEARED_LOCAL" && g.status !== "REMOVED"))) gaps.push("GUEST_APPS");
   if (c.cache !== true) gaps.push("CACHE");
   if (c.welcome !== true) gaps.push("WELCOME");
   if (!zero(c.accounts)) gaps.push("ACCOUNTS");

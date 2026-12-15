@@ -11,6 +11,7 @@ test("leavesRoom: only a checked-in guest moved to ANOTHER room leaves a room be
   assert.equal(leavesRoom("move", "checked_in", 112, 112), false); // dates only
   assert.equal(leavesRoom("move", "confirmed", 112, 113), false); // nobody slept there yet
   assert.equal(leavesRoom("move", "checked_in", null, 113), false); // had no room
+  assert.equal(leavesRoom("move", "checked_in", 112, null), false); // moved to no room
   assert.equal(leavesRoom("check_out", "checked_in", 112, 112), false); // check-out has its own path
 });
 
@@ -31,10 +32,11 @@ test("vacateRoom: room dirty, DND cleared, departure clean bound to the booking;
   await db.close();
 });
 
-test("reservation route: check-out and a checked-in room move both vacate the old room; power/A-C follow both rooms", () => {
+test("reservation route: check-out and a checked-in room move both vacate the old room; A/C follows both rooms", () => {
   const src = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
   assert.match(src, /await vacateRoom\(client,user\.ownerId,next\.roomId,id,now\)/);
-  assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\)/);
-  assert.match(src, /for\(const r of \[Number\(prevRoomId\),Number\(updated\.room_id\)\]\)/);
+  // (review 15/12/2026: only without another guest in the old room; its TV is not switched off — tests/room-move-privacy.test.ts)
+  assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)&&!\(await otherGuestIn\(client,user\.ownerId,Number\(before\.room_id\),id\)\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\)/);
+  assert.match(src, /for\(const r of \[Number\(prevRoomId\),Number\(updated\.room_id\)\]\) void syncAc/);
   assert.doesNotMatch(src, /UPDATE rooms SET operational_status='dirty'/); // one implementation only
 });

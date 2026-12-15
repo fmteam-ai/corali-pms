@@ -31,7 +31,7 @@ const input = z.discriminatedUnion("action", [
   // Reception / housekeeping lead: the app screens were checked on the TV after the clearing.
   z.object({ action: z.literal("review"), jobId: z.number().int().positive() }),
   // v205: reception checked by hand the TV of a departure that has NO clearing job (clearing switched on later).
-  z.object({ action: z.literal("review_departure"), bookingId: z.number().int().positive() }),
+  z.object({ action: z.literal("review_departure"), bookingId: z.number().int().positive(), roomId: z.number().int().positive().optional() }),
   // Admin: try a failed / unverified job again (the gateway re-checks for a new guest before every clear).
   z.object({ action: z.literal("retry"), jobId: z.number().int().positive() }),
   // Admin: remove ONE guest-installed app the gateway reported for this check-out (never a protected package).
@@ -125,14 +125,22 @@ async function handlePOST(request: Request) {
   } else if (x.action === "review_departure") {
     // Only a real check-out of a room with an active TV, and only when that departure has no clearing job at all.
     const now = Date.now();
+    // review 15/12/2026 (HIGH-2): or the room a checked-in guest was MOVED OUT of (roomId; proven by the move's audit row)
     r = await db().query(
       `INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,status,executor,staff_checked_at_ms,staff_checked_by,finished_at_ms)
-       SELECT b.owner_id,b.id,b.room_id,s.id,COALESCE(b.checked_out_at,$3),$3,'STAFF_CHECK','staff',$3,$4,$3
-         FROM bookings b JOIN tv_screens s ON s.owner_id=b.owner_id AND s.room_id=b.room_id AND s.active=1
-        WHERE b.owner_id=$1 AND b.id=$2 AND b.status='checked_out'
-          AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=b.owner_id AND j.booking_id=b.id AND j.room_id=b.room_id)
+       SELECT d.owner_id,d.id,d.room_id,s.id,d.out_at,$3,'STAFF_CHECK','staff',$3,$4,$3
+         FROM (SELECT b.owner_id,b.id,b.room_id,COALESCE(b.checked_out_at,$3) AS out_at FROM bookings b
+                WHERE b.owner_id=$1 AND b.id=$2 AND b.status='checked_out' AND ($5::bigint IS NULL OR b.room_id=$5::bigint)
+               UNION ALL
+               SELECT a.owner_id,a.booking_id,$5::bigint,max(a.created_at) FROM reservation_audit a
+                WHERE $5::bigint IS NOT NULL AND a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND a.before_json::jsonb->>'status'='checked_in'
+                  AND a.before_json::jsonb->>'room_id'=($5::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($5::bigint)::text
+                GROUP BY a.owner_id,a.booking_id) d
+         JOIN tv_screens s ON s.owner_id=d.owner_id AND s.room_id=d.room_id AND s.active=1
+        WHERE NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=d.owner_id AND j.booking_id=d.id AND j.room_id=d.room_id)
+        LIMIT 1
        ON CONFLICT (owner_id,booking_id,room_id) DO NOTHING`,
-      [u.ownerId, x.bookingId, now, u.id],
+      [u.ownerId, x.bookingId, now, u.id, x.roomId ?? null],
     );
   } else if (x.action === "approve_uninstall") {
     if (!isRemovableGuestPackage(x.package)) return Response.json({ ok: false, error: "PROTECTED_PACKAGE" }, { status: 400 });

@@ -132,11 +132,16 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
     // certification gates: the hotel's EXPLICIT PROTECTED IDENTITIES (+ the secret to compute them) — the TV never
     // removes an account whose identity is listed, whatever its class. The secret goes with every job (so every TV's
     // baseline identities are learned, also with the switch off); the list only when the account switch is on.
+    // review 15/12/2026 (MED-1): an app is removed only if it was INSTALLED DURING THIS STAY (check-in → check-out, the
+    // TV compares each app's own install time) — an app the hotel adds later, or a firmware app, is only cleared
+    const stay = (await client.query(`SELECT checked_in_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, j.booking_id])).rows[0];
+    const stayFrom = Number(stay?.checked_in_at ?? 0), stayTo = Number(j.checkout_at_ms ?? 0);
+    const guestAppsWindow = stayFrom > 0 && stayTo >= stayFrom ? { removeGuestApps: true, guestAppsFrom: stayFrom, guestAppsTo: stayTo } : { removeGuestApps: false };
     const ids = { idPepper: await identityPepper(client, owner), ...(Number(j.remove_accounts) === 1 ? { protectedIds: (await protectedIdentities(client, owner)).map((x) => x.ident) } : {}) };
     await client.query("COMMIT");
     // The TV checks these against its own installation / binding / room before it changes anything.
     // 1.28: the room's «remove guest profiles» switch (off by default) — older apps ignore it
-    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, removeGuestApps: true, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1, ...ids };
+    return { id: Number(j.id), leaseToken, packages: [...APPROVED_PACKAGES], uninstall: un, ...guestAppsWindow, installId: identity.installId, bindingVersion: identity.binding, screenId: identity.screenId, roomCode: identity.roomCode, removeProfiles: Number(j.remove_profiles) === 1, removeAccounts: Number(j.remove_accounts) === 1, ...ids };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw e;

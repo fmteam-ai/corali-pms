@@ -7,11 +7,19 @@ const job = (r) => (r && r.status ? { status: String(r.status), checks: r.checks
 // The room's LAST check-out (the guest whose data may still be on the TV) with its privacy job, if any. One TV per
 // room (tv_screens UNIQUE(owner_id, room_id)). A guest moved INTO the room is covered too: the last departure of the
 // room is what matters, whenever the current guest arrived.
+// Review 15/12/2026 (HIGH-2): a checked-in guest MOVED OUT of the room (reservation_audit «move», before: this room and
+// checked in; after: another room) is a departure of the room too, with the clearing of this room for that booking.
+export const MOVE_OUTS = `
+  SELECT a.booking_id,a.created_at AS out_at FROM reservation_audit a
+   WHERE a.owner_id=$1 AND a.action='move' AND a.before_json::jsonb->>'status'='checked_in'
+     AND a.before_json::jsonb->>'room_id'=($2::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($2::bigint)::text`;
 const LAST_DEPARTURE = `
-  SELECT b.id AS booking_id,COALESCE(b.checked_out_at,0) AS out_at,j.id AS job_id,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code
-    FROM bookings b LEFT JOIN tv_privacy_jobs j ON j.owner_id=b.owner_id AND j.booking_id=b.id AND j.room_id=b.room_id
-   WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_out'
-   ORDER BY COALESCE(b.checked_out_at,0) DESC, b.id DESC LIMIT 1`;
+  SELECT d.booking_id,d.out_at,j.id AS job_id,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code
+    FROM (SELECT b.id AS booking_id,COALESCE(b.checked_out_at,0) AS out_at FROM bookings b
+           WHERE b.owner_id=$1 AND b.room_id=$2 AND b.status='checked_out'
+          UNION ALL ${MOVE_OUTS}) d
+    LEFT JOIN tv_privacy_jobs j ON j.owner_id=$1 AND j.booking_id=d.booking_id AND j.room_id=$2
+   ORDER BY d.out_at DESC, d.booking_id DESC LIMIT 1`;
 
 /** The stored check-in rule (off | warn | block); «warn» when none is stored. Errors propagate. */
 export async function checkinRule(client, owner) {

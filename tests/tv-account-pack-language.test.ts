@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 // packs read Greek and English; a TV left in fr/de/it/es is put back to English before the account step.
 test("PrivacyAgent: a non el/en TV goes to English (read back) before the account cleanup, only when removal is on", () => {
   const src = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
-  const call = src.indexOf('if (task.optBoolean("removeAccounts", false)) packLanguage(ctx, accDir);');
+  const call = src.indexOf('if (task.optBoolean("removeAccounts", false) && fwGuard.isEmpty() && !android.os.Build.FINGERPRINT.equals(prefs.accountUiRevoked())) {');
+  assert.match(src, /packLanguage\(ctx, accDir\);\s*String langAfter = WakeService\.systemLocale\(\);\s*if \(!langAfter\.equals\(langBefore\)\) report\.put\("accountLanguage", langBefore \+ "->" \+ langAfter\);/);
   assert.ok(call > 0);
   assert.ok(call < src.indexOf("ar = AccountCleanup.run("), "before the account step");
   assert.match(src, /return l\.startsWith\("el"\) \|\| l\.startsWith\("en"\);/);

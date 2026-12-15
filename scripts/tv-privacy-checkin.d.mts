@@ -3,3 +3,4 @@ export type CheckinRisk = { kind: "unproven" | "not_protected"; code: string; de
 export declare function checkinRule(client: Q, owner: string): Promise<"off" | "warn" | "block">;
 export declare function checkinPrivacy(client: Q, owner: string, roomId: number): Promise<{ rule: "off" | "warn" | "block"; risk: CheckinRisk | null }>;
 export declare function privacyRisks(pool: Q, owner: string): Promise<(CheckinRisk & { roomId: number; roomCode: string; nextIn: number | null; jobId: number | null; bookingId: number })[]>;
+export declare const MOVE_OUTS: string;

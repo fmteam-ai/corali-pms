@@ -35,10 +35,10 @@ test("TV 1.32: data cleared first, then the app removed — only when the PMS as
   const src = readFileSync("android-tv/src/gr/hotelcorali/tv/PrivacyAgent.java", "utf8");
   assert.match(src, /boolean removeGuestApps = task\.optBoolean\("removeGuestApps", false\);/);
   const clear = src.indexOf('boolean cleared = PrivacyParse.success(run(dir, "shell:pm clear " + p));');
-  const rm = src.indexOf('boolean removed = removeGuestApps && PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p));');
+  const rm = src.indexOf('boolean removed = removeGuestApps && duringStay && PrivacyParse.success(run(dir, "shell:pm uninstall --user 0 " + p));');
   assert.ok(clear > 0 && rm > clear, "clear, then uninstall");
   assert.match(src, /for \(String p : PrivacyParse\.minus\(third, strings\(base\.optJSONArray\("packages"\)\)\)\) \{\s*if \(APPS\.contains\(p\)\) continue;\s*if \(SelfAdbProbe\.protectedPackage\(p\)\) protectedGuest\+\+; else guest\.add\(p\);/);
-  assert.match(readFileSync("scripts/tv-agent-privacy.mjs", "utf8"), /uninstall: un, removeGuestApps: true, installId:/);
+  assert.match(readFileSync("scripts/tv-agent-privacy.mjs", "utf8"), /uninstall: un, \.\.\.guestAppsWindow, installId:/);
   const ui = readFileSync("app/pms/tv/privacy-manager.tsx", "utf8");
   assert.match(ui, /if \(!u && auto\?\.status === "REMOVED"\) return <li key=\{p\}><code>\{p\}<\/code> <small className="credit">\{T\.autoRemoved\}<\/small><\/li>;/);
 });

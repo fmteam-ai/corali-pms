@@ -11,13 +11,16 @@ import type { IdentityInstallation, IdentityScreen } from "../../../scripts/tv-i
 import { Fold } from "./fold";
 
 type Room = { room_id: number; room_code: string; enabled: boolean; executor: string; baseline_at: number | null; app_version: number | null; remove_profiles?: boolean; remove_accounts?: boolean; accounts?: { tag: string; cls: string; first_seen: number; by: string | null }[] };
-type Uncovered = { booking_id: number; booking_ref: string; room_code: string; checkout_at_ms: number; protected: boolean };
+type Uncovered = { booking_id: number; booking_ref: string; room_code: string; room_id: number; checkout_at_ms: number; protected: boolean };
 type Data = { jobs: PrivacyJob[]; rooms: Room[]; gateway: { lastSeenAt: number; dryRun: boolean | null } | null; bridgeConfigured: boolean; uncovered?: Uncovered[]; protectedIds?: { ident: string; label: string | null; source: string; created_at: number }[]; identity?: { screens: IdentityScreen[]; installations: IdentityInstallation[] } };
 /** v206: «ready» only with the shared verdict (complete evidence), never the raw READY status. */
 const verdictOf = (j: PrivacyJob) => privacyJobVerdict({ status: j.status, checks: j.checks, readyAt: j.ready_at_ms, staffCheckedAt: j.staff_checked_at_ms });
 const proven = (j: PrivacyJob) => verdictOf(j).state === "done";
 /** Proven automatically by the TV (READY with complete evidence), not settled by a manual staff check. */
 const autoReady = (j: PrivacyJob) => verdictOf(j).code === "READY";
+const staffSettled = (j: PrivacyJob) => verdictOf(j).code === "STAFF_VERIFIED";
+/** Nothing left to do for this check-out: proven by the TV, or checked by staff. */
+const settled = (j: PrivacyJob) => autoReady(j) || staffSettled(j);
 
 const EL: Record<string, string> = {
   title: "Καθαρισμός στο check-out (GDPR)",
@@ -49,7 +52,7 @@ const EL: Record<string, string> = {
   e_OWNER_VERIFICATION_REQUIRED: "Μόνο ο ιδιοκτήτης (κεντρικός διαχειριστής) μπορεί να το αλλάξει.", e_STEP_UP_REQUIRED: "Γράψτε τον κωδικό σύνδεσης και τον κωδικό 2FA.", e_STEP_UP_FAILED: "Λάθος κωδικός ή 2FA.",
   e_SECOND_FACTOR_REQUIRED: "Χρειάζεται και ο κωδικός 2FA.", e_TOTP_REPLAYED: "Ο κωδικός 2FA χρησιμοποιήθηκε ήδη — περιμένετε τον επόμενο κωδικό.", e_SECOND_FACTOR_NOT_ENABLED: "Ενεργοποιήστε πρώτα το 2FA στον λογαριασμό σας.", e_STEP_UP_LOCKED: "Πολλές λάθος προσπάθειες — ξανά σε 15′.",
   s_QUEUED: "⏳ σε αναμονή του gateway",
-  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", settledTitle: "✓ Ολοκληρώθηκε — ελέγχθηκε από το προσωπικό", autoRemoved: "αφαιρέθηκε αυτόματα", settledDetails: "Λεπτομέρειες του καθαρισμού", moreHistory: "Όλο το ιστορικό ({n})", lessHistory: "Μόνο τα 5 πιο πρόσφατα", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
+  pendingTitle: "Εκκρεμεί εκκαθάριση προσωπικών δεδομένων", settledTitle: "✓ Ολοκληρώθηκε — ελέγχθηκε από το προσωπικό", autoRemoved: "αφαιρέθηκε αυτόματα", settledDetails: "Λεπτομέρειες του καθαρισμού", moreHistory: "Παλαιότερα check-out ({n})", lessHistory: "Μόνο τα πιο πρόσφατα", staleResult: "Τελευταίο αποτέλεσμα {d}, από παλιά σύνδεση της TV — δεν ισχύει σήμερα. MANUAL CLEANUP REQUIRED: έλεγχος από το προσωπικό.", readyTitle: "✓ Έτοιμη για τον επόμενο επισκέπτη",
   a_QUEUED: "η τηλεόραση δεν έχει συνδεθεί ακόμα (κλειστή ή εκτός δικτύου) — θα γίνει μόλις συνδεθεί",
   a_RUNNING: "εκτελείται τώρα στην τηλεόραση", a_RETRY_PENDING: "νέα προσπάθεια αυτόματα", a_NEEDS_STAFF: "χρειάζεται ενέργεια προσωπικού",
   s_READY: "✓ έτοιμη για τον επόμενο επισκέπτη", s_RETRY_PENDING: "⏳ εκκρεμεί — νέα προσπάθεια", s_NEEDS_STAFF: "⚠ εκκρεμεί — ενέργεια προσωπικού",
@@ -154,9 +157,10 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   const agentStatus = (j: PrivacyJob) => {
     const c = j.checks as { pending?: string[]; cache?: boolean; accounts?: number | null; profiles?: number | null; profilesRemoved?: number; bluetooth?: number | null; welcome?: boolean };
     if (j.status === "READY" && autoReady(j)) return <><span className="credit">{T.readyTitle}</span>{j.ready_at_ms ? <small className="muted"> · {at(j.ready_at_ms)}</small> : null}{details(j)}</>;
+    // owner 15/12/2026: a check-out the staff already checked is finished — not «pending» in red; the TV's report stays one
+    // click away (review LOW-2: by the same rule as everywhere else, so a re-run in progress is not shown as finished)
+    if (staffSettled(j)) return <><span className="credit">{T.settledTitle}</span><details><summary><small className="muted">{T.settledDetails}</small></summary>{details(j)}</details></>;
     if (j.status.startsWith("BLOCKED")) return <span className="debit">{tx(`s_${j.status}`)}</span>;
-    // owner 15/12/2026: a check-out the staff already checked is finished — not «pending» in red; the TV's report stays one click away
-    if (j.staff_checked_at_ms) return <><span className="credit">{T.settledTitle}</span><details><summary><small className="muted">{T.settledDetails}</small></summary>{details(j)}</details></>;
     return (
       <>
         <span className="debit">⏳ {T.pendingTitle}</span><br />
@@ -190,7 +194,8 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
   };
   const allJobs = roomId ? data.jobs.filter((j) => j.room_id === roomId) : data.jobs;
   // owner 15/12/2026: the 5 newest check-outs; the rest (kept as the record) one click away
-  const jobs = showAllJobs ? allJobs : allJobs.slice(0, 5);
+  // (review MED-4: a check-out still needing action is never hidden, however old)
+  const jobs = showAllJobs ? allJobs : allJobs.filter((j, i) => i < 5 || !settled(j));
   // certification gates: the hotel's EXPLICIT PROTECTED IDENTITIES (override every classification, on every TV)
   const protectedTable = (
     <div style={{ marginTop: 8 }}>
@@ -272,7 +277,7 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
           ))}</tbody>
         </table></div>
       )}
-      {allJobs.length > 5 && <button type="button" className="secondaryButton" onClick={() => setShowAllJobs((v) => !v)}>{showAllJobs ? T.lessHistory : T.moreHistory.replace("{n}", String(allJobs.length))}</button>}
+      {allJobs.length > jobs.length || showAllJobs ? <button type="button" className="secondaryButton" onClick={() => setShowAllJobs((v) => !v)}>{showAllJobs ? T.lessHistory : T.moreHistory.replace("{n}", String(allJobs.length - jobs.length))}</button> : null}
   </>);
   // owner 2/12/2026: inside a room's own TV screen — this room's check-out cleanup setting and its history
   if (roomId) return <div>{ownerStep}{roomsTable}<div style={{ marginTop: 8 }}><b>{T.history}</b></div>{jobsTable}{msg && <p className="notice" role="status">{msg}</p>}</div>;
@@ -348,8 +353,8 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
         <div className="tableWrap"><table>
           <thead><tr><th>{T.room}</th><th>{T.booking}</th><th>{T.checkout}</th><th>{T.review}</th></tr></thead>
           <tbody>{data.uncovered!.map((d) => (
-            <tr key={d.booking_id}><td><b>{d.room_code}</b></td><td>{d.booking_ref}</td><td>{at(d.checkout_at_ms)}</td>
-              <td>{canReview ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review_departure", bookingId: d.booking_id })}>{T.markReviewed}</button> : T.none}</td></tr>
+            <tr key={`${d.booking_id}:${d.room_id}`}><td><b>{d.room_code}</b></td><td>{d.booking_ref}</td><td>{at(d.checkout_at_ms)}</td>
+              <td>{canReview ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review_departure", bookingId: d.booking_id, roomId: d.room_id })}>{T.markReviewed}</button> : T.none}</td></tr>
           ))}</tbody>
         </table></div>
       </Fold>}
