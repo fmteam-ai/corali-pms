@@ -139,8 +139,8 @@ test("L4. no automatic language while «language» is not VERIFIED (a running te
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `in:${g}@el`, lang: "el", roomId, value: 1 }, "a Greek guest → Ελληνικά");
 });
 
-const manual = (db: DB, roomId: number, at: number, status = "EXECUTED") =>
-  db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$4)`, [o, roomId, status, at]);
+const manual = (db: DB, roomId: number, at: number, status = "EXECUTED", delivered = status !== "PENDING" && status !== "CANCELLED") =>
+  db.query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,value,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'SET_LANGUAGE',2,'manual',$3,$4,$4,$5)`, [o, roomId, status, at, delivered ? at : null]);
 
 test("L4c. 8th review: staff win also before the first automatic send (TV off at check-in); an older stay's staff choice never blocks", async () => {
   const db = await fresh(); const { tv, roomId } = await enrolled(db);
@@ -152,6 +152,26 @@ test("L4c. 8th review: staff win also before the first automatic send (TV off at
   assert.equal(await tv2.languageAutoPlan(db.c, o, tv.deviceId), null, "the staff choice made before any automatic send stands");
   await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now() + 2000]);
   assert.deepEqual(await tv2.languageAutoPlan(db.c, o, tv.deviceId), { key: `out:${b}@en`, lang: "en", roomId, value: 2 }, "check-out still goes to English");
+  // 9th review: a staff change the TV received but whose report was lost (UNVERIFIED) or read back late (FAILED) still stands
+  for (const st of ["UNVERIFIED", "FAILED"]) {
+    const db2 = await fresh(); const x = await enrolled(db2); await verifyLanguage(db2);
+    await booking(db2, x.roomId, "checked_in", "el");
+    await manual(db2, x.roomId, Date.now() + 1000, st, true);
+    assert.equal(await tv2.languageAutoPlan(db2.c, o, x.tv.deviceId), null, `delivered ${st}`);
+  }
+  // … one that never reached the TV does not
+  const db3 = await fresh(); const y = await enrolled(db3); await verifyLanguage(db3);
+  const c3 = await booking(db3, y.roomId, "checked_in", "el");
+  await manual(db3, y.roomId, Date.now() + 1000, "TIMEOUT", false);
+  assert.deepEqual(await tv2.languageAutoPlan(db3.c, o, y.tv.deviceId), { key: `in:${c3}@el`, lang: "el", roomId: y.roomId, value: 1 });
+});
+
+test("L7b. cleanLocale: regional preferences dropped, «und» and junk refused; a confirmed change updates the card's language", async () => {
+  const { cleanLocale } = await import("../scripts/tv-command-core.mjs");
+  for (const [raw, want] of [["es-ES", "es-ES"], ["en-US-u-fw-mon", "en-US"], ["de-DE-u-mu-celsius", "de-DE"], ["es-419", "es-419"], ["zh-Hans-CN", "zh-Hans-CN"], ["und", null], ["und-Latn", null], ["", null], [null, null], ["el GR", null], ["x".repeat(40), null]] as const) assert.equal(cleanLocale(raw), want, String(raw));
+  assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /const loc = next === "EXECUTED" && String\(r\.command\) === "SET_LANGUAGE" \? cleanLocale\(report\.locale\) : null;\n  if \(loc\) await db\(\)\.query\(`UPDATE tv_screens SET system_locale=\$3,system_locale_at=\$4/);
+  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /locale: cleanLocale\(q\.get\("loc"\)\),/);
+  assert.match(readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8"), /&& !loc\.matches\("\(\?i\)und\(-\.\*\)\?"\)\) state \+= "&loc="/);
 });
 
 test("L4b. Corali TV 1.31: Spanish / Mexican guest → Español (value 6); English first on 1.30, Español once the app is updated; staff always win", async () => {
@@ -256,8 +276,7 @@ test("L7. owner 15/12/2026: the card shows the TV's language at all times — re
   // the TV sends it, the PMS keeps it, the page reads it
   const ws = readFileSync("android-tv/src/gr/hotelcorali/tv/WakeService.java", "utf8");
   assert.match(ws, /final String loc = systemLocale\(\)\.replaceAll\("-\[uxUX\]-\.\*\$", ""\);/, "without regional preferences («-u-fw-mon»)");
-  assert.match(ws, /if \(loc\.matches\("\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}"\)\) state \+= "&loc=" \+ Uri\.encode\(loc\);/);
-  assert.match(readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8"), /locale: \(\(l\) => \(\/\^\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}\$\/\.test\(l\) \? l : null\)\)\(\(q\.get\("loc"\) \?\? ""\)\.replace\(\/-\[uxUX\]-\.\*\$\/, ""\)\),/);
+  assert.match(ws, /if \(loc\.matches\("\[A-Za-z\]\{2,3\}\(-\[A-Za-z0-9\]\{2,8\}\)\{0,3\}"\) && !loc\.matches\("\(\?i\)und\(-\.\*\)\?"\)\) state \+= "&loc=" \+ Uri\.encode\(loc\);/);
   assert.match(readFileSync("lib/tv-commands.ts", "utf8"), /system_locale=COALESCE\(\$13,system_locale\),system_locale_at=CASE WHEN \$13::text IS NOT NULL THEN \$3 ELSE system_locale_at END/, "in the check's own UPDATE (no extra write)");
   assert.match(readFileSync("lib/tv.ts", "utf8"), /s\.system_locale,s\.system_locale_at,/);
   const db = await fresh();

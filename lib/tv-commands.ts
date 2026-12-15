@@ -8,7 +8,7 @@ import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
 import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_CLOSE_LOOKBACK_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
-import { agentState, autoCommand, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
+import { agentState, autoCommand, cleanLocale, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 import { normalizeModelKey } from "../scripts/tv2-core.mjs";
 
@@ -343,6 +343,9 @@ export async function agentReport(ownerId: string, roomId: number, id: number, r
   const detail = typeof report.detail === "string" ? report.detail.replace(/[^\x20-\x7E\n\u0370-\u03FF]/g, "").slice(0, 4000) : null;
   await db().query(`UPDATE tv_screen_commands SET status=$2,error=$3,finished_at=$4,result_volume=$5,result_muted=$6,result_text=COALESCE($7,result_text) WHERE id=$1 AND status='DELIVERED'`, [id, next, error2, now, Number.isInteger(report.volume) ? report.volume : null, typeof report.muted === "boolean" ? (report.muted ? 1 : 0) : null, detail]);
   if (Number.isInteger(report.version)) await db().query(`UPDATE tv_screens SET app_version=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, report.version]);
+  // 9th review 15/12/2026: a language change the TV confirmed is its language now (the card never shows an older one)
+  const loc = next === "EXECUTED" && String(r.command) === "SET_LANGUAGE" ? cleanLocale(report.locale) : null;
+  if (loc) await db().query(`UPDATE tv_screens SET system_locale=$3,system_locale_at=$4 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, loc, now]);
   if (Number.isInteger(report.volume) || typeof report.muted === "boolean") {
     await db().query(`UPDATE tv_screens SET volume_percent=COALESCE($3,volume_percent),volume_muted=COALESCE($4,volume_muted) WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, Number.isInteger(report.volume) ? report.volume : null, typeof report.muted === "boolean" ? (report.muted ? 1 : 0) : null]);
   }

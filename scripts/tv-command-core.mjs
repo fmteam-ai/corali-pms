@@ -129,6 +129,14 @@ export function isGreekCountry(country) {
   const c = String(country ?? "").trim().toLowerCase();
   return c === "gr" || c === "grc" || c === "greece" || c === "ελλάδα" || c === "ελλαδα" || c === "ελλάς" || c === "hellas";
 }
+/**
+ * The Android language a TV reports (BCP-47), as the PMS keeps it: without regional preferences («-u-fw-mon») or
+ * private parts; null for anything else or «und» (no language).
+ */
+export function cleanLocale(raw) {
+  const t = String(raw ?? "").replace(/-[uxUX]-.*$/, "");
+  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/.test(t) && !/^und\b/i.test(t) ? t : null;
+}
 /** True when the booking names a country at all. */
 export const countryKnown = (country) => String(country ?? "").trim() !== "";
 /**

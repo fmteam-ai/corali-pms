@@ -27,6 +27,7 @@ export declare const LANGUAGE_APP_ALL: number;
 export declare function appRunsLanguage(appVersion: unknown, lang: string): boolean;
 export declare function languageForApp(lang: TvLanguageCode, appVersion: unknown): TvLanguageCode;
 export declare function countryTvLanguage(country: unknown): TvLanguageCode;
+export declare function cleanLocale(raw: unknown): string | null;
 export declare const HOTEL_TV_LANGUAGE: TvLanguageCode;
 export declare function languageOfValue(v: unknown): TvLanguageCode | null;
 export declare function isGreekCountry(country: unknown): boolean;

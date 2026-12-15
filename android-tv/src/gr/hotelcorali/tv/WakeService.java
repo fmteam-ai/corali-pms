@@ -1038,7 +1038,7 @@ public class WakeService extends Service {
         state += "&bv=" + Math.max(0, prefs.bindingVersion());
         // 1.31 (owner 15/12/2026): the Android language now, so the PMS shows it on the room's card at all times
         final String loc = systemLocale().replaceAll("-[uxUX]-.*$", ""); // without Android 14 regional preferences («-u-fw-mon»)
-        if (loc.matches("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")) state += "&loc=" + Uri.encode(loc);
+        if (loc.matches("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}") && !loc.matches("(?i)und(-.*)?")) state += "&loc=" + Uri.encode(loc);
         if (System.currentTimeMillis() - capsSentAt > CAPS_EVERY_MS) {
             state += "&caps=" + Uri.encode(volume.capabilities().toString());
             capsSentAt = System.currentTimeMillis();

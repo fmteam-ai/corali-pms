@@ -438,9 +438,12 @@ export function summaryLine(rows: RoomRow[]): string {
 
 /** The TV's language as last set and confirmed from the PMS (values: LANGUAGE_VALUES); null: not known. */
 export function roomLanguage(history: SCommand[] | undefined): TvLanguageCode | null {
-  const last = [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
+  const last = lastLanguageCommand(history);
   return last ? languageOfValue(last.value) : null;
 }
+/** The newest SET_LANGUAGE the TV confirmed. */
+const lastLanguageCommand = (history: SCommand[] | undefined) =>
+  [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
 
 /** The language buttons of a room's card: the six PMS languages on Corali TV ≥ 1.31, Ελληνικά / English before. */
 export const LANGUAGE_BUTTONS: { lang: TvLanguageCode; label: string; short: string }[] = [
@@ -458,7 +461,7 @@ export function tvLanguageNow(s: SScreen, history: SCommand[] | undefined, now: 
     const b = LANGUAGE_BUTTONS.find((x) => x.lang === tag.split("-")[0].toLowerCase());
     return b ? b.label.split(" ").slice(1).join(" ") : tag;
   };
-  const cmd = [...(history ?? [])].filter((h) => h.command === "SET_LANGUAGE" && h.status === "EXECUTED").sort((a, b) => (b.id ?? b.created_at) - (a.id ?? a.created_at))[0];
+  const cmd = lastLanguageCommand(history);
   if (s.system_locale && s.system_locale_at) {
     if (isOnline(s, now) && now - s.system_locale_at <= ONLINE_MS) return { text: name(s.system_locale), source: "tv" };
     // a language the PMS set (and the TV confirmed) after the last report wins over that old report
