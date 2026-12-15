@@ -224,8 +224,8 @@ test("L4f. 13th review: moved out and back → the guest's language again; a sec
   const b = await booking(db, roomId, "checked_in", "el");
   await db.query(`UPDATE bookings SET guest_country='FR' WHERE id=$1`, [b]);
   assert.deepEqual(await send(1), { key: `in:${b}@en`, lang: "en", roomId, value: 2 }, "app 1.30 → English");
-  // staff set the language by hand for B during the stay
-  await manual(db, roomId, Date.now() + 2);
+  // staff set the language by hand for B during the stay (before the move)
+  await manual(db, roomId, Date.now() - 1000);
   // B moved out → English once, not blocked by the staff choice made for B
   await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, other]);
   assert.deepEqual(await send(3), { key: `left:${b}@en`, lang: "en", roomId, value: 2 });
@@ -241,6 +241,41 @@ test("L4f. 13th review: moved out and back → the guest's language again; a sec
   // moved back once more with the same language as before → sent again (it follows a move-out)
   await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, roomId]);
   assert.deepEqual(await send(8), { key: `in:${b}@fr`, lang: "fr", roomId, value: 3 });
+});
+
+test("L4g. 14th review: the guest moved in after a move-out is not blocked by a choice made for the one who left; staff choices in the empty room never block a guest moved back; an undone check-out brings the guest's language back", async () => {
+  const db = await fresh(); const { tv, roomId } = await enrolled(db);
+  await verifyLanguage(db);
+  await db.query(`UPDATE tv_screens SET app_version=32 WHERE room_id=$1`, [roomId]);
+  let t = Date.now() + 10_000;
+  const send = async () => { const p = await tv2.languageAutoPlan(db.c, o, tv.deviceId); if (p) await tv2.recordLanguageAuto(db.c, o, tv.deviceId, p, 1, t++); return p; };
+  const other = Number((await db.query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'L4g','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const b = await booking(db, roomId, "checked_in", "el");
+  const c = await booking(db, other, "checked_in", "el");
+  await db.query(`UPDATE bookings SET checked_in_at=$2, guest_country='GR' WHERE id=$1`, [b, Date.now() - 3 * 86_400_000]);
+  await db.query(`UPDATE bookings SET checked_in_at=$2, guest_country='FR' WHERE id=$1`, [c, Date.now() - 2 * 86_400_000]);
+  assert.deepEqual(await send(), { key: `in:${b}@el`, lang: "el", roomId, value: 1 });
+  await manual(db, roomId, Date.now() - 60_000);                   // staff, for B, this morning
+  // swap: B out of this room, C into it (the TV off in between: no move-out event)
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [b, other]);
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [c, roomId]);
+  assert.deepEqual(await send(), { key: `in:${c}@fr`, lang: "fr", roomId, value: 3 }, "C not blocked by the choice made for B");
+  // C moved out, staff set the EMPTY room by hand, then C moved back → Français again
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [c, other]);
+  assert.deepEqual(await send(), { key: `left:${c}@en`, lang: "en", roomId, value: 2 });
+  await new Promise((r) => setTimeout(r, 5));
+  await manual(db, roomId, Date.now());
+  await new Promise((r) => setTimeout(r, 5));
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [c, roomId]);
+  assert.deepEqual(await send(), { key: `in:${c}@fr`, lang: "fr", roomId, value: 3 }, "the empty room's choice does not block C");
+  // a check-out by mistake (English) and undone → Français again; a real check-out then → English again
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [c, Date.now()]);
+  assert.deepEqual(await send(), { key: `out:${c}@en`, lang: "en", roomId, value: 2 });
+  await db.query(`UPDATE bookings SET status='checked_in',checked_out_at=NULL WHERE id=$1`, [c]);
+  assert.deepEqual(await send(), { key: `in:${c}@fr`, lang: "fr", roomId, value: 3 }, "undone check-out → the guest's language");
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [c, Date.now()]);
+  assert.deepEqual(await send(), { key: `out:${c}@en`, lang: "en", roomId, value: 2 }, "the real check-out → English");
+  assert.equal(await send(), null);
 });
 
 test("L7b. cleanLocale: regional preferences dropped, «und» and junk refused; a confirmed change updates the card's language", async () => {

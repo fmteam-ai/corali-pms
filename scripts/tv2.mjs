@@ -915,7 +915,7 @@ export async function languageAutoPlan(c, owner, deviceId) {
   if ((await deviceCapabilities(c, owner, d)).language?.state !== "SUPPORTED_VERIFIED") return null;
   const s = await screenRow(c, owner, d.tv_screen_id);
   if (!s) return null;
-  const stay = (await c.query(`SELECT id,guest_language,guest_country,GREATEST(COALESCE(checked_in_at,created_at),(SELECT MAX(p.checked_out_at) FROM bookings p WHERE p.owner_id=$1 AND p.room_id=$2 AND p.id<>bookings.id AND p.status='checked_out' AND p.checked_out_at IS NOT NULL)) AS stay_from FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
+  const stay = (await c.query(`SELECT id,guest_language,guest_country,GREATEST(COALESCE(checked_in_at,created_at),room_assigned_at,(SELECT MAX(p.checked_out_at) FROM bookings p WHERE p.owner_id=$1 AND p.room_id=$2 AND p.id<>bookings.id AND p.status='checked_out' AND p.checked_out_at IS NOT NULL)) AS stay_from FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' ORDER BY COALESCE(checked_in_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const out = stay ? null : (await c.query(`SELECT id,checked_out_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_out' ORDER BY COALESCE(checked_out_at,0) DESC, id DESC LIMIT 1`, [owner, s.room_id])).rows[0];
   const events = (await c.query(`SELECT at,detail_json FROM tv_device_events WHERE owner_id=$1 AND device_id=$2 AND kind=$3 ORDER BY at DESC, id DESC LIMIT 50`, [owner, deviceId, LANGUAGE_AUTO_EVENT])).rows
     .map((r) => ({ at: Number(r.at), key: String(safeJsonParse(r.detail_json).key ?? "") }));
@@ -938,11 +938,10 @@ export async function languageAutoPlan(c, owner, deviceId) {
   // For a stay, the guest leaving the room for another one (left:<id>) is part of it: moved back → their language again.
   // A check-in key without a language (before 15/12/2026) already covered its stay; a check-out one sent Ελληνικά, so
   // that room goes to English once. A move-out is always new (the latest event is that guest's check-in).
+  // The reference is the booking's latest automatic event of ANY kind (a check-out undone → the guest's language again).
   const id = pick.key.slice(pick.key.indexOf(":") + 1);
-  const last = moved !== null ? null : pick.key.startsWith("in:")
-    ? events.find((e) => new RegExp(`^(in|left):${id}(@|$)`).test(e.key))
-    : events.find((e) => e.key.startsWith(`${pick.key}@`));
-  if (last && (last.key === key || last.key === pick.key)) return null;
+  const last = moved !== null ? null : events.find((e) => new RegExp(`^(in|left|out):${id}(@|$)`).test(e.key));
+  if (last && (last.key === key || (pick.key.startsWith("in:") && last.key === pick.key))) return null;
   // staff changed the language by hand since the last automatic one of this stay event — or since the event itself
   // (check-in / check-out time) when none went out yet (the TV was off, or «language» was verified later) → their
   // choice stands. A command still waiting, or one the TV received (even if its report was lost), counts; one that never
@@ -951,9 +950,14 @@ export async function languageAutoPlan(c, owner, deviceId) {
   // rows) the stay counts from its booking; never from before the room's previous check-out (a guest moved into this
   // room keeps the check-in time of their first room).
   // A room the guest was moved out of: English goes out once (like a check-out, staff choices made for that guest
-  // during the stay do not block it), then staff win as usual.
-  const eventAt = moved !== null ? NaN : Number(stay ? stay.stay_from : out?.checked_out_at);
-  const since = last ? last.at : Number.isFinite(eventAt) && eventAt > 0 ? eventAt : null;
+  // during the stay do not block it; one made after the move does), then staff win as usual.
+  // A stay never counts from before the guest got this room (room_assigned_at): a staff choice for the guest who was
+  // moved out, or made in the empty room before a guest was moved back, never blocks.
+  const movedAt = moved !== null ? Number((await c.query(`SELECT room_assigned_at FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, moved])).rows[0]?.room_assigned_at) : NaN;
+  const eventAt = moved !== null ? movedAt : Number(stay ? stay.stay_from : out?.checked_out_at);
+  const base = Number.isFinite(eventAt) && eventAt > 0 ? eventAt : null;
+  const sameEvent = last && last.key.startsWith(`${pick.key.slice(0, pick.key.indexOf(":"))}:`);
+  const since = sameEvent ? Math.max(last.at, base ?? 0) : base;
   if (since !== null) {
     const manual = await c.query(`SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='manual' AND (status='PENDING' OR delivered_at IS NOT NULL) AND COALESCE(error,'')<>'LANGUAGE_NOT_SUPPORTED' AND created_at>$3 LIMIT 1`, [owner, s.room_id, since]);
     if (manual.rows.length) return null;

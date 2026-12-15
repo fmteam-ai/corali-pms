@@ -4345,3 +4345,17 @@ ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS capture_sent_at BIGINT
 -- nullable columns on the existing tv_screens; NULL until the TV reports. Nothing else changes.
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS system_locale TEXT;
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS system_locale_at BIGINT;
+-- TV language reviews 15/12/2026: when a booking got its current room (a guest moved between rooms keeps the check-in
+-- time of the first room). Set by the database itself whenever room_id changes; NULL for a booking never moved (its
+-- check-in time is used). Nothing else reads or writes it.
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS room_assigned_at BIGINT;
+CREATE OR REPLACE FUNCTION corali_booking_room_assigned_at() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.room_id IS DISTINCT FROM OLD.room_id THEN
+    NEW.room_assigned_at := (extract(epoch FROM clock_timestamp()) * 1000)::bigint;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_bookings_room_assigned_at ON bookings;
+CREATE TRIGGER trg_bookings_room_assigned_at BEFORE UPDATE OF room_id ON bookings FOR EACH ROW EXECUTE PROCEDURE corali_booking_room_assigned_at();
