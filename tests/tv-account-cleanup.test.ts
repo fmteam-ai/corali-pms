@@ -306,4 +306,18 @@ test("A12. (review 16/12/2026, MEDIUM-2) guest-account removal on: the job waits
   assert.ok(await claim(), "another automatic command does not hold the job");
   await cmd("PENDING", now - 16 * 60_000);
   assert.ok(await claim(), "never more than 15′: an old command no longer holds the job");
+  // an expired command never holds the job; a wait leaves the job untouched (no attempt counted, no run row)
+  await query(`DELETE FROM tv_screen_commands`);
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at) VALUES($1,$2,'SET_LANGUAGE','auto','PENDING',$3,$4)`, [o, room, now - 60_000, now - 1]);
+  assert.ok(await claim(), "expired → claimed");
+  const before = (await query(`SELECT status,attempt_count FROM tv_privacy_jobs`)).rows[0];
+  await query(`DELETE FROM tv_privacy_account_runs`);
+  await cmd("PENDING", now);
+  assert.equal(await claim(), null);
+  assert.deepEqual((await query(`SELECT status,attempt_count FROM tv_privacy_jobs`)).rows[0], before, "the wait changes nothing");
+  assert.equal((await query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs`)).rows[0].n, 0);
+  // a new guest checked in meanwhile: blocked at once (their own language command does not delay it)
+  await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P2','QB','2026-07-03','2026-07-05','checked_in',$2,1,0,$3,$3)`, [o, room, now + 1000]);
+  assert.equal(await claim(now + 2000), null);
+  assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs`)).rows[0].error_code, "NEW_GUEST");
 });

@@ -127,7 +127,7 @@ test("X5. off-device only: the tool runs no adb / process and never edits the sh
   // 2026-12-12: every real-device pack (Xiaomi 113 el/en, HORIZON 112 el/en) is a stored generator proposal, verbatim.
   // 16/12/2026: the HORIZON «en» pack for UKRE.260524.089 is hand-written from on-screen dumps — its proposal must say so
   // (review LOW: X5 proves «a reviewed, named basis», not generator output, for that one)
-  const provenance = (f: string) => { const h = readFileSync(f, "utf8"); return h.startsWith("VERDICT: READY_FOR_CODE_REVIEW") || h.includes("DERIVED_FROM_FIRMWARE_STRINGS") ? "GENERATOR" : /^Basis: OBSERVED ON SCREEN/m.test(h) ? "OBSERVED_ON_SCREEN" : "NONE"; };
+  const provenance = (f: string) => { const h = readFileSync(f, "utf8"); return h.startsWith("VERDICT: READY_FOR_CODE_REVIEW") || /^DERIVED \([a-z]+\): DERIVED_FROM_FIRMWARE_STRINGS/m.test(h) ? "GENERATOR" : /^Basis: OBSERVED ON SCREEN/m.test(h) ? "OBSERVED_ON_SCREEN" : "NONE"; };
   assert.equal(provenance("docs/qa/horizon112/selector-pack-proposal-20261216-en.txt"), "OBSERVED_ON_SCREEN");
   const props = ["docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-el.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261216-en.txt"]
     .map((f) => { assert.notEqual(provenance(f), "NONE", `${f}: no stated basis`); return readFileSync(f, "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim(); });

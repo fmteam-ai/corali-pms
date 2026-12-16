@@ -168,11 +168,12 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
       [owner, roomId, now, identity.screenId, identity.installId, identity.binding, onlyJobId],
     )).rows[0];
     if (!j) { await client.query("COMMIT"); return null; }
-    // 16/12/2026 review (MEDIUM-2): the account screens are read in English. With guest-account removal on, the job waits
-    // (at most LANGUAGE_WAIT_MS) while the automatic check-out language (SET_LANGUAGE → English) is still on its way to the TV.
-    if (Number(j.remove_accounts) === 1 && await autoLanguagePending(client, owner, roomId, now)) { await client.query("COMMIT"); return null; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return null; }
     if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return null; }
+    // 16/12/2026 review (MEDIUM-2): the account screens are read in English. With guest-account removal on, the job waits
+    // (at most LANGUAGE_WAIT_MS) while the automatic check-out language (SET_LANGUAGE → English) is still on its way to the TV
+    // (after the NEW_GUEST / validity blocks, so those are shown at once; any final status of the command, or the cap, releases it).
+    if (Number(j.remove_accounts) === 1 && await autoLanguagePending(client, owner, roomId, now)) { await client.query("COMMIT"); return null; }
     const leaseToken = randomBytes(32).toString("hex");
     await client.query(
       `UPDATE tv_privacy_jobs SET status='RUNNING',attempt_count=attempt_count+1,claim_hash=$3,lease_until_ms=$4,started_at_ms=COALESCE(started_at_ms,$5),install_id=$6,binding_version=$7,authorized_at_ms=NULL WHERE owner_id=$1 AND id=$2`,

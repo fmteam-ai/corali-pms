@@ -78,7 +78,7 @@ final class Selectors {
         // HORIZON 112 after the manufacturer's update to UKRE.260524.089 (16/12/2026): read-only dumps e01–e04 in English
         // (docs/qa/horizon112/ro-20261216/ui-e0*-summary.txt, selector-pack-proposal-20261216-en.txt) show the same words:
         // «Accounts & Profiles», «Switch account» (non-active pane only), «Remove profile» with the preview «Remove account?».
-        // English only: the check-out puts the TV in English first (the PMS holds the job until that command is reported); a
+        // English only: the check-out puts the TV in English first (the PMS holds the job until that command settles, at most 15′); a
         // TV still in Greek gets LANGUAGE_NOT_PACKED here, no revoke. Hand-written (no string-table scan, P9) — see the proposal. Dialog button «Remove» not yet seen on this build — the supervised
         // trial confirms it (exact text, or abort).
         new Pack("horizon-HORIZON4KRATV3-34-16573712-en", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
