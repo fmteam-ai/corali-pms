@@ -240,14 +240,19 @@ export function evalInstructions(c) {
     // left to each message's own sentence; past check-in time, after «Επανάληψη» the step is not confirmed)
     const resend = retryEvs;
     const nameNom = (e) => (e === "checkin" ? "η πρόσκληση" : "οι οδηγίες άφιξης");
+    const nameAcc = (e) => (e === "checkin" ? "την πρόσκληση" : "τις οδηγίες άφιξης");
     const what = ` θα ${resend.length === 1 && resend[0] === "checkin" ? "ξανασταλεί" : "ξανασταλούν"} ${resend.map(nameNom).join(" και ")}`;
+    // (74th review LOW-2/NIT-1/NIT-2: the manual send it replaces is named — a message switched off still goes by hand;
+    // the button is this step's own; the resend list only when it differs from that name; one plain late sentence)
+    const instead = [...new Set([...(lateManual ? ["pre_arrival"] : []), ...manualOn])].filter((e) => retryEvs.includes(e));
+    const same = instead.length === resend.length;
     let footer = "";
     if (retryEvs.length && !(lateTail && !lateManual)) {
-      footer = manualOn.length || lateManual
-        ? ` Αντί για χειροκίνητη αποστολή μπορείτε να πατήσετε «Επανάληψη» —${what}. Μην κάνετε και τα δύο για το ίδιο μήνυμα· ο πελάτης θα το λάμβανε δύο φορές.`
-        : ` Μπορείτε επίσης να πατήσετε «Επανάληψη» —${what}.`;
+      footer = instead.length
+        ? ` Αντί να στείλετε χειροκίνητα ${instead.map(nameAcc).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη» σε αυτό το βήμα${same ? "" : ` —${what}`}. Μην κάνετε και τα δύο για το ίδιο μήνυμα· ο πελάτης θα το λάμβανε δύο φορές.`
+        : ` Μπορείτε επίσης να πατήσετε «Επανάληψη» σε αυτό το βήμα —${what}.`;
       // (72nd review NIT-2: confirming stops only the instructions)
-      if (lateManual) footer += " Αν πατήσετε «Επανάληψη», μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μετά την αποστολή.";
+      if (lateManual) footer += " Σε αυτή την περίπτωση μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μόλις σταλούν οι οδηγίες.";
     }
     return { status: "failed", detail: `${parts.join(" ")}${lateTail}${footer}`, next: now + 30 * MIN, alert: "reception" };
   }
