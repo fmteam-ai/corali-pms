@@ -29,7 +29,7 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
       setStays(d.stays); setHealth(d.health);
       // (32nd review NIT-3: a step confirmed by hand is left as it is — said so, not «retried»)
       // (43rd review LOW-1: «retry all» says how many it really queued — none is said as none)
-      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : typeof d.info?.requeued === "number" ? (d.info.requeued ? (el ? `Μπήκαν ξανά σε αποστολή: ${d.info.requeued}.` : `Queued again: ${d.info.requeued}.`) : (el ? "Δεν υπήρχε κάτι για αποστολή." : "Nothing to send.")) : ok);
+      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : typeof d.info?.requeued === "number" && !("id" in body) ? (d.info.requeued ? (el ? `Μπήκαν ξανά σε αποστολή: ${d.info.requeued}.` : `Queued again: ${d.info.requeued}.`) : (el ? "Δεν υπήρχε κάτι για αποστολή." : "Nothing to send.")) : ok);
     } finally { setBusy(false); }
   }
   const failing = stays.filter((s) => s.actions.some((a) => a.status === "failed")).length;

@@ -138,7 +138,7 @@ export async function retryFailedMessages(ownerId: string, deliveryId?: number) 
     // takes a message left waiting for days by older code — that one only on its own, by choice)
     `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : "AND d.last_error IS DISTINCT FROM $4"} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
      UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
-    [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId ?? STALE_QUEUE],
+    [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId || STALE_QUEUE],
   );
   return r.rowCount ?? 0;
 }

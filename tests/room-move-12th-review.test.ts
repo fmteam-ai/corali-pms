@@ -1394,11 +1394,15 @@ test("41st review LOW-1: the guest journey never resends on its own an arrival m
   const resent = evalInstructions({ ...base, deliveries: [stale, { ...stale, channel: "whatsapp", status: "pending", error: "" }] });
   assert.equal(resent.status, "pending");
   assert.equal(resent.alert, undefined);
-  // (43rd review LOW-2: a stuck check-in invitation alone while the pre-arrival message is not due yet — that one still
-  // goes on its own: no alarm)
-  const early = evalInstructions({ ...base, deliveries: [stale] });
-  assert.equal(early.status, "pending");
-  assert.equal(early.alert, undefined);
+  // (44th review LOW-1/2: a stuck check-in invitation is reported as what it is — never hidden, never called the
+  // instructions, even next to a pre-arrival message whose result is unknown or skipped)
+  for (const other of [[], [{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }], [{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]]) {
+    const inv = evalInstructions({ ...base, deliveries: [stale, ...other] });
+    assert.equal(inv.status, "failed");
+    assert.equal(inv.alert, "reception");
+    assert.match(inv.detail, /^Η πρόσκληση για online check-in έμεινε κολλημένη/);
+  }
+  assert.match(only.detail, /^Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο/);
   // (43rd review LOW-3: sent beats stuck; a real failure past its 2 retries is reported with its own error)
   assert.equal(evalInstructions({ ...base, deliveries: [stale, { ...stale, event: "pre_arrival", status: "sent", error: "" }] }).status, "succeeded");
   const spent = evalInstructions({ ...base, prev: { status: "pending", detail: "", result: { retries: 2 } }, deliveries: [stale, { ...stale, event: "pre_arrival", error: "SMTP 451" }] });
@@ -1457,9 +1461,10 @@ test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on
   assert.equal(found.length, 2);
   assert.equal(retryAllType(found), null, "before the fix: «Επανάληψη όλων» offered — and it sent nothing");
   const view = readFileSync("app/pms/journey/journey-view.tsx", "utf8");
-  assert.match(view, /canAct && health\.failedMessages\.some\(\(m\) => !m\.stale\) && <button/);
+  assert.match(view, /health\.failedMessages\.some\(\(m\) => !m\.stale\)/);
+  assert.match(view, /typeof d\.info\?\.requeued === "number" && !\("id" in body\)/, "44th review NIT-3: a count only for «all»");
   assert.match(view, /Δεν υπήρχε κάτι για αποστολή/);
-  assert.match(readFileSync("app/pms/automations/automations-manager.tsx", "utf8"), /STALE_QUEUE:STALE_QUEUE_NOTE/, "the history shows the sentence, not the code");
+  assert.match(readFileSync("app/pms/automations/automations-manager.tsx", "utf8"), /STALE_QUEUE:`\$\{STALE_QUEUE_NOTE\} · Left stuck/, "the history shows the sentence, not the code");
   // the journey: alerts reception once over two runs, does not resend; its «Επανάληψη» queues it
   await mark(x.g, STALE_QUEUE);
   const alerts = async () => Number((await q(`SELECT count(*) n FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%Maria P%'`, [o])).rows[0].n);
