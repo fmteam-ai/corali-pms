@@ -133,7 +133,8 @@ export async function registerBaseline(client, { owner, installId, tags, now = D
 /**
  * Owner 16/12/2026 (room 112, a returning guest): a GUEST account that the check-out cleanup removed AND verified gone
  * (REMOVED_VERIFIED, each removal confirmed by this server) gets a REMOVAL TOMBSTONE (gone_at_ms = now,
- * classified_by = «removed:job<id>», absent_at_ms cleared). recordSightings then:
+ * classified_by = «removed:job<id>», absent_at_ms = the removal time: never NULL, so a guest account that comes back
+ * without ever leaving is not «present from its first report» and a baseline re-save cannot make it HOTEL). recordSightings then:
  *   · ignores the tag in any report dated at or before the tombstone (a late-delivered read taken before the removal);
  *   · once a LATER report has been read WITHOUT it (absent_at_ms > gone_at_ms), treats its return as a NEW account —
  *     the same person signing in again in a later stay is judged afresh on that stay's own evidence;
@@ -152,7 +153,7 @@ export async function forgetRemovedGuests(client, { owner, installId, tags, jobI
   await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
   await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId]);
   const r = await client.query(
-    `UPDATE tv_account_registry SET gone_at_ms=$4,absent_at_ms=NULL,classified_by=$5,classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`,
+    `UPDATE tv_account_registry SET gone_at_ms=$4,absent_at_ms=$4,classified_by=$5,classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`,
     [owner, installId, list, now, `removed:job${Math.max(0, Math.trunc(Number(jobId) || 0))}`]);
   return r.rowCount ?? 0;
 }

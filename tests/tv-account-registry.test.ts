@@ -418,6 +418,9 @@ test("R12. (owner 16/12/2026) a returning guest: after the verified removal is f
   const ci4 = co2 + 30 * MIN;
   await see(ci4 + HOUR, [G, H]); await see(ci4 + 2 * HOUR, [G, H]);
   assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 4, ci: ci4, co: ci4 + 3 * HOUR, now: ci4 + 3 * HOUR })).unknown.includes(G), "never seen gone → never auto-GUEST");
+  // re-review (L1): a baseline re-saved with the room empty never makes that failed-removal guest account HOTEL
+  await registerBaseline(client, { ...inst, tags: [G, H], now: ci4 + 3.5 * HOUR });
+  assert.equal((await registryForInstall(client, inst)).find((r) => r.tag === G)!.cls, "UNKNOWN");
   // control (review 5 kept): an account that only went missing from a report is NOT forgotten and comes back UNKNOWN
   const b = ci4 + 4 * HOUR;
   await see(b + HOUR, [G, H]); await see(b + 2 * HOUR, [G, H, U]); await see(b + 3 * HOUR, [G, H]); await see(b + 4 * HOUR, [G, H, U]);
