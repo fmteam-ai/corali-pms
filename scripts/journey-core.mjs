@@ -232,14 +232,22 @@ export function evalInstructions(c) {
     // (71st review LOW-1/LOW-2/LOW-3, NIT-4: «Επανάληψη» resends only the messages switched on — named when not all; it is
     // an alternative to the manual send of those messages, never both (the guest would get it twice); no «Επανάληψη» after
     // the desk hand-over past check-in time — the confirmation hides it and a resend would duplicate the instructions)
-    const retryEvs = evs.filter(on);
+    // (72nd review LOW-1: a message whose other copy is still being sent is waited for, as its part says — not offered)
+    const retryEvs = evs.filter((e) => on(e) && !onWayOf(e));
     const nameAcc = (e) => (e === "checkin" ? "την πρόσκληση" : "τις οδηγίες άφιξης");
-    const forWhat = retryEvs.length < evs.length ? ` για ${retryEvs.map(nameAcc).join(" και ")}` : "";
-    const manualOn = retryEvs.filter((e) => !onWayOf(e) && !autoEv(e));
+    const manualOn = retryEvs.filter((e) => !autoEv(e));
+    // (72nd review NIT-1: not named twice — the manual-send clause already names the same messages)
+    const forWhat = retryEvs.length < evs.length && manualOn.length !== retryEvs.length ? ` για ${retryEvs.map(nameAcc).join(" και ")}` : "";
+    const forLate = retryEvs.length < evs.length ? ` για ${retryEvs.map(nameAcc).join(" και ")}` : "";
+    // (72nd review LOW-2: a message with a copy of unknown result — the alternative only «if the guest did not get it»)
+    const ifNot = manualOn.some((e) => mine.some((d) => d.event === e && d.status === "uncertain"));
+    // (72nd review LOW-3: «not both» said plainly — not a manual send and «Επανάληψη» together)
+    const notBoth = " — μην κάνετε και τα δύο (χειροκίνητη αποστολή και «Επανάληψη»), για να μη λάβει ο πελάτης το ίδιο μήνυμα δύο φορές.";
     let footer = "";
-    if (retryable && !(lateTail && !lateManual)) {
-      if (lateManual) footer = ` Αντί για χειροκίνητη αποστολή μπορείτε να πατήσετε «Επανάληψη»${forWhat} — τότε μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε και αυτή την αποστολή)· το βήμα θα ολοκληρωθεί αυτόματα μετά την αποστολή.`;
-      else if (manualOn.length) footer = ` Αντί να στείλετε χειροκίνητα ${manualOn.map(nameAcc).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη»${forWhat} — όχι και τα δύο, για να μη λάβει ο πελάτης το ίδιο μήνυμα δύο φορές.`;
+    if (retryEvs.length && !(lateTail && !lateManual)) {
+      // (72nd review NIT-2: confirming stops only the instructions)
+      if (lateManual) footer = ` Αντί για χειροκίνητη αποστολή μπορείτε να πατήσετε «Επανάληψη»${forLate} — τότε μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· το βήμα θα ολοκληρωθεί αυτόματα μετά την αποστολή.`;
+      else if (manualOn.length) footer = ` ${ifNot ? "Αν ο πελάτης δεν το έλαβε, αντί" : "Αντί"} να στείλετε χειροκίνητα ${manualOn.map(nameAcc).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη»${forWhat}${notBoth}`;
       else footer = ` Μπορείτε επίσης να πατήσετε «Επανάληψη»${forWhat}.`;
     }
     return { status: "failed", detail: `${parts.join(" ")}${lateTail}${footer}`, next: now + 30 * MIN, alert: "reception" };
