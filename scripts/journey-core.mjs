@@ -94,10 +94,17 @@ export function evalInstructions(c) {
   const mine = deliveries.filter((d) => d.event === "pre_arrival" || d.event === "checkin");
   // (53rd review NIT-4: the first copy sent, email before WhatsApp on a tie — not whichever row came first. Key: (sentAt or
   // +∞, is WhatsApp); two unknown times give NaN, which is falsy, so the channel decides — keep that fall-through)
-  const sent = mine.filter((d) => d.status === "sent").sort((a, b) => (Number(a.sentAt) || Infinity) - (Number(b.sentAt) || Infinity) || (a.channel === "whatsapp") - (b.channel === "whatsapp"))[0];
-  // (58th review LOW-2: with the instructions switched off, a sent invitation is said as what it is)
-  if (sent && sent.event === "checkin" && !(c.preArrivalAutomationOn ?? arrivalAutomationOn)) return { status: "succeeded", detail: `Στάλθηκε η πρόσκληση για online check-in (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""})· οι οδηγίες άφιξης δεν στέλνονται αυτόματα.`, next: null };
-  if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""}).`, next: null };
+  const byFirst = (a, b) => (Number(a.sentAt) || Infinity) - (Number(b.sentAt) || Infinity) || (a.channel === "whatsapp") - (b.channel === "whatsapp");
+  const sentRows = mine.filter((d) => d.status === "sent").sort(byFirst);
+  const via = (d) => `${d.channel === "whatsapp" ? "WhatsApp" : "email"}${d.sentAt ? `, ${hhmm(d.sentAt)}` : ""}`;
+  // (59th review MED-1: an instructions copy sent is shown first, whatever the switch says now — never «not sent» then)
+  const sentPre = sentRows.find((d) => d.event === "pre_arrival");
+  if (sentPre) return { status: "succeeded", detail: `Στάλθηκαν (${via(sentPre)}).`, next: null };
+  const sent = sentRows[0];
+  // (58th/59th review: with the instructions switched off, a sent invitation is said as what it is — as of this check —
+  // with what reception can do)
+  if (sent && !preArrivalOn) return { status: "succeeded", detail: `Στάλθηκε η πρόσκληση για online check-in (${via(sent)})· οι οδηγίες άφιξης δεν είχαν προγραμματιστεί να σταλούν αυτόματα — στείλτε τις χειροκίνητα αν χρειάζονται.`, next: null };
+  if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${via(sent)}).`, next: null };
   // (41st review LOW-1: a message left waiting for days by older code is not retried here — reception decides)
   const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE);
   const stale = mine.filter((d) => d.status === "failed" && d.error === STALE_QUEUE);
@@ -143,7 +150,10 @@ export function evalInstructions(c) {
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
   // (57th review LOW-3: only the invitation is sent automatically — the instructions are not promised)
   // (58th review LOW-1: no promise of an invitation either — it may never be queued, e.g. online check-in already done)
-  if (!preArrivalOn) return { status: "pending", detail: "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το αυτόματο μήνυμα είναι απενεργοποιημένο) — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
+  // (59th review LOW-3: a copy with an unknown result may have reached the guest — settled first, never resent over it)
+  const unsure = mine.find((d) => d.status === "uncertain");
+  if (unsure) return { status: "unconfirmed", detail: `Δεν είναι γνωστό αν στάλθηκ${unsure.event === "checkin" ? "ε η πρόσκληση για online check-in" : "αν οι οδηγίες άφιξης"} — δείτε τη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη).${preArrivalOn ? "" : " Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα."}`, next: now + 30 * MIN };
+  if (!preArrivalOn) return { status: "pending", detail: "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το μήνυμα είναι απενεργοποιημένο στα «Αυτόματα μηνύματα») — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };
 }
 

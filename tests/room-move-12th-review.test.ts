@@ -1645,7 +1645,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(worker, /preArrivalAutomationOn: c\.preArrivalAutomationOn,/);
   // (57th review LOW-3: invitation on, instructions off, nothing queued — no promise of instructions)
   const offEv = evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [] } as never);
-  assert.equal(offEv.detail, "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το αυτόματο μήνυμα είναι απενεργοποιημένο) — στείλτε τις χειροκίνητα αν χρειάζονται.", "58th review LOW-1: no promise of an invitation either");
+  assert.equal(offEv.detail, "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το μήνυμα είναι απενεργοποιημένο στα «Αυτόματα μηνύματα») — στείλτε τις χειροκίνητα αν χρειάζονται.", "58th review LOW-1: no promise of an invitation either");
   assert.equal(offEv.status, "pending");
   // (58th review NIT-1: late on arrival day still fails with an alert, before the «off» text)
   const lateOff = evalInstructions({ ...base, today: "2026-12-20", now: 3_000_000, preArrivalAutomationOn: false, deliveries: [] } as never);
@@ -1653,7 +1653,21 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.equal(lateOff.detail, "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.");
   // (58th review LOW-2: instructions off, only the invitation sent — not «Στάλθηκαν»)
   const inv = { event: "checkin", channel: "email", status: "sent", error: "", sentAt: 900_000 };
-  assert.match(String(evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [inv] } as never).detail), /^Στάλθηκε η πρόσκληση για online check-in \(email, .*\)· οι οδηγίες άφιξης δεν στέλνονται αυτόματα\.$/);
+  assert.match(String(evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [inv] } as never).detail), /^Στάλθηκε η πρόσκληση για online check-in \(email, .*\)· οι οδηγίες άφιξης δεν είχαν προγραμματιστεί να σταλούν αυτόματα — στείλτε τις χειροκίνητα αν χρειάζονται\.$/);
+  // (59th review MED-1: instructions sent too — earlier switched on, or marked «Το έλαβε» without a time — shown as sent)
+  for (const pre of [{ event: "pre_arrival", channel: "email", status: "sent", error: "", sentAt: 1_000_000 }, { event: "pre_arrival", channel: "whatsapp", status: "sent", error: "", sentAt: null }]) {
+    const ev = evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [inv, pre] } as never);
+    assert.match(String(ev.detail), /^Στάλθηκαν \(/, "before the fix: «οι οδηγίες άφιξης δεν στέλνονται» while they were sent");
+    assert.ok(String(ev.detail).includes(pre.channel === "whatsapp" ? "WhatsApp" : "email"), "the instructions' own copy is shown");
+  }
+  // (59th review: the fallback to the overall flag when the instructions' switch is not passed)
+  assert.match(String(evalInstructions({ ...base, arrivalAutomationOn: false, deliveries: [inv] } as never).detail), /^Στάλθηκε η πρόσκληση/);
+  // (59th review LOW-3: a copy with an unknown result — not «send them by hand» over it, nor «Θα σταλούν»)
+  for (const on of [true, false]) {
+    const ev = evalInstructions({ ...base, preArrivalAutomationOn: on, deliveries: [{ event: "pre_arrival", channel: "email", status: "uncertain", error: "", sentAt: null }] } as never);
+    assert.equal(ev.status, "unconfirmed");
+    assert.match(String(ev.detail), /^Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία» \(ή ρωτήστε τον πελάτη\)\./);
+  }
   assert.match(String(evalInstructions({ ...base, deliveries: [inv] } as never).detail), /^Στάλθηκαν \(email/, "instructions on: unchanged");
   assert.equal(String(evalInstructions({ ...base, deliveries: [] } as never).detail), "Θα σταλούν από τα αυτόματα μηνύματα.");
   assert.equal(savedEventFlags([]).pre_arrival, false);
