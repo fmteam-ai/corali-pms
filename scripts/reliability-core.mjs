@@ -9,6 +9,7 @@ const hhmm = (t) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens"
 const worst = (items) => (items.some((i) => i.level === "fail") ? "fail" : items.some((i) => i.level === "warn") ? "warn" : "ok");
 const one = async (pool, sql, params) => (await pool.query(sql, params)).rows;
 import { heartbeatState } from "./job-control-core.mjs";
+import { confirmedArrivalSql } from "./journey-core.mjs";
 import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationState, lastRunFailed, mayAlert, unsealSecrets } from "./integration-state-core.mjs";
 import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import { alertDeliveryIssues } from "./alert-core.mjs";
@@ -431,12 +432,14 @@ export async function recoverReliability({ pool, owner, type, id = null, now = D
   const run = async (sql) => (await pool.query(sql, p)).rowCount ?? 0;
   if (type === "retry_outbox") return run(`UPDATE channel_sync_outbox SET status='pending',next_attempt_at=0,last_error=NULL,updated_at=$2 WHERE owner_id=$1 AND (status IN ('pending','failed') OR (status='processing' AND updated_at<$2::bigint-600000))${by}`);
   // v190: only work that definitely did not go out is taken back; «processing» / «uncertain» never automatically.
-  // (34th review LOW-1: «all» leaves out the arrival messages of a stay whose instructions staff confirmed by hand)
-  if (type === "retry_delivery") return run(`UPDATE message_deliveries d SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 WHERE d.owner_id=$1 AND d.status IN ('failed','pending')${id === null ? " AND NOT (d.event_key IN ('pre_arrival','checkin') AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=d.owner_id AND j.booking_id=d.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))" : " AND d.id=$3"}`);
+  // (34th/35th review: never the pre-arrival message of a stay whose instructions staff confirmed by hand — by id neither:
+  // it would only wait for ever; rows locked in id order)
+  if (type === "retry_delivery") return run(`WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status IN ('failed','pending')${id === null ? "" : " AND d.id=$3"} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
+    UPDATE message_deliveries m SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`);
   if (type === "resend_uncertain" || type === "mark_sent") {
     if (id === null) throw Error("ID_REQUIRED");
     return run(type === "resend_uncertain"
-      ? `UPDATE message_deliveries SET status='pending',scheduled_at=$2,last_error='Νέα αποστολή μετά από έλεγχο (αβέβαιο αποτέλεσμα)',updated_at=$2 WHERE owner_id=$1 AND status='uncertain' AND id=$3`
+      ? `UPDATE message_deliveries d SET status='pending',scheduled_at=$2,last_error='Νέα αποστολή μετά από έλεγχο (αβέβαιο αποτέλεσμα)',updated_at=$2 WHERE d.owner_id=$1 AND d.status='uncertain' AND d.id=$3 AND NOT ${confirmedArrivalSql("d")}`
       : `UPDATE message_deliveries SET status='sent',last_error='Επιβεβαιώθηκε χειροκίνητα ότι στάλθηκε',updated_at=$2 WHERE owner_id=$1 AND status='uncertain' AND id=$3`);
   }
   if (type === "retry_fiscal") return run(`UPDATE fiscal_documents SET status='pending',next_attempt_at=$2,updated_at=$2 WHERE owner_id=$1 AND status IN ('failed','pending')${by}`);

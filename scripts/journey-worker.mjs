@@ -3,7 +3,7 @@
 // journey-core decide each step, perform the recovery actions (retry failed messages, pre-condition the room with
 // the A/C, send the TV welcome — never waking the screen), keep one row per step and every change in the history, and alert
 // staff once when a step fails. Also: the health of every cron step (automation_status).
-import { FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
+import { CONFIRMED_SKIP_NOTE, FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
 import { normalizePowerSettings } from "./tv-power-core.mjs";
 import { athensMs } from "./access-card-core.mjs";
@@ -99,7 +99,8 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       if (row && row.confirmed_by !== null && row.confirmed_by !== undefined && FINAL.includes(String(row.status))) { await c.query("ROLLBACK"); meta.confirmed = String(row.status); return null; }
       let out;
       if (action.type === "retry_deliveries") {
-        await c.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
+        await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE)
+            UPDATE message_deliveries m SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now]);
         out = { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
       } else {
         // The A/C plug follows the override while the room is empty; once the guest is in, the normal rule takes over.
@@ -266,7 +267,9 @@ export async function confirmJourneyStep({ pool, owner, actionId, userId, userNa
   try {
     await c.query("BEGIN");
     await c.query(`UPDATE journey_actions SET status='succeeded',detail=$3,confirmed_at=$4,confirmed_by=$5,next_check_at=$6,updated_at=GREATEST(updated_at+1,$4) WHERE owner_id=$1 AND id=$2`, [owner, actionId, detail, now, userId, now + 365 * 86_400_000]);
-    if (a.step === "msg_instructions") await c.query(`UPDATE message_deliveries SET status='skipped',last_error='Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται',updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status IN ('pending','failed')`, [owner, a.booking_id, now]);
+    // (35th review L2: only the pre-arrival instructions — the online check-in invitation still goes; N3: rows locked in id order)
+    if (a.step === "msg_instructions") await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key='pre_arrival' AND status IN ('pending','failed') ORDER BY id FOR UPDATE)
+        UPDATE message_deliveries m SET status='skipped',last_error=$4,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, a.booking_id, now, CONFIRMED_SKIP_NOTE]);
     await c.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,'succeeded',$5,$6,$7)`, [owner, actionId, a.booking_id, a.step, detail, `user:${userId}`, now]);
     await c.query("COMMIT");
   } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { if (c !== pool) c.release?.(); }

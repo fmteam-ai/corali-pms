@@ -10,6 +10,13 @@ export const STEP_LABELS = {
   tv_welcome: { el: "Corali TV · προσωπικό καλωσόρισμα", en: "Corali TV · personal welcome" },
 };
 export const FINAL = ["succeeded", "skipped"];
+/**
+ * 34th/35th review: a delivery (alias `d`) that is the pre-arrival message of a stay whose arrival instructions staff
+ * confirmed by hand (e.g. the guest was phoned) — never sent or queued again by anyone, staff's own retry by id included.
+ * The online check-in invitation («checkin») is not the instructions and still goes.
+ */
+export const confirmedArrivalSql = (d) => `(${d}.event_key='pre_arrival' AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=${d}.owner_id AND j.booking_id=${d}.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))`;
+export const CONFIRMED_SKIP_NOTE = "Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται";
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
 /** 23:00–08:00 hotel time: the welcome is silent and reception is not alerted (17th/19th review). */

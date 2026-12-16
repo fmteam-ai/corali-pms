@@ -1,4 +1,5 @@
 import { audited } from "@/lib/audit";
+import { confirmedArrivalSql } from "../../../../scripts/journey-core.mjs";
 import { automationSnapshot } from "@/lib/audit-snapshots";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
@@ -72,7 +73,8 @@ async function handlePATCH(request: Request) {
   try {
     assertTrustedOrigin(request);
     const { id } = z.object({ id: z.number().int().positive() }).parse(await request.json());
-    const r = await db().query(`UPDATE message_deliveries SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE owner_id=$2 AND id=$3 AND status='failed' RETURNING id`, [Date.now(), u.ownerId, id]);
+    // (35th review M1: not the pre-arrival message of a stay whose instructions were confirmed by hand — it is never sent)
+    const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
     return Response.json({ ok: Boolean(r.rowCount) }, { status: r.rowCount ? 200 : 404 });
   } catch {
     return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });

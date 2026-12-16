@@ -1,7 +1,7 @@
 // v187 Guest Journey in the PMS: stays with their steps and history, retry / manual confirmation, and the health of
 // every automation (cron steps, failed guest messages) with recovery.
 import { db, withTransaction } from "@/lib/db";
-import { FINAL, JOURNEY_STEPS, STEP_LABELS, journeySummary } from "../scripts/journey-core.mjs";
+import { FINAL, JOURNEY_STEPS, STEP_LABELS, confirmedArrivalSql, journeySummary } from "../scripts/journey-core.mjs";
 import { confirmJourneyStep, runJourney } from "../scripts/journey-worker.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
 import { addDays, hotelToday } from "@/lib/tape-chart";
@@ -62,10 +62,16 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   // failure after staff pressed «Επανάληψη» alerts reception again. 28th/29th review: the reset is keyed on the message
   // read above — a run that sent another one meanwhile keeps it (the forced run below then sees that one instead of
   // sending a third); a run that only re-saved the same state does not stop the retry (29th review LOW-1).
-  let messageId = "";
+  // 35th review L1/N2: the reset compares what was read here exactly — the recorded message as the database reads it from
+  // the JSON (any value), or, for a record that is not JSON, its whole text (never cast: no error on a broken record);
+  // the TV copies are matched by number (34th review NIT-1: the primary key's index)
+  let messageId = "", idText: string | null = null, isJson = true;
   if (a.step === "tv_welcome") {
-    try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown } | null)?.messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
-    if (!/^\d{1,18}$/.test(messageId)) messageId = ""; // (34th review NIT-1: compared as a number — the primary key's index)
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(String(a.result_json)); } catch { isJson = false; }
+    const raw = parsed && typeof parsed === "object" ? (parsed as { messageId?: unknown }).messageId : undefined;
+    idText = raw === undefined || raw === null ? null : typeof raw === "object" ? JSON.stringify(raw) : String(raw);
+    if (idText !== null && /^\d{1,18}$/.test(idText)) messageId = idText;
   }
   const now = Date.now();
   const confirmed = await withTransaction(async (c) => {
@@ -74,7 +80,8 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
     if (a.step === "msg_instructions" && cur && !isConfirmed) {
       // A failed message is queued again before the check, so the retry really re-sends it.
-      await c.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, now]);
+      await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE)
+          UPDATE message_deliveries m SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now]);
     }
     if (a.step === "tv_welcome") {
       // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message
@@ -84,12 +91,12 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       if (cur && !isConfirmed) await c.query(
         `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
                          WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
-                           AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
+                           AND (CASE WHEN $5::text='json' THEN (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM $6::text ELSE result_json=$7::text END)
                            AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id=NULLIF($4,'')::bigint)
                          RETURNING id)
          UPDATE tv_message_rooms t SET expires_at=$3
           WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id=NULLIF($4,'')::bigint`,
-        [ownerId, actionId, now, messageId],
+        [ownerId, actionId, now, messageId, isJson ? "json" : "raw", idText, String(a.result_json)],
       );
       // (29th review LOW-2: whatever happened above — a confirmed welcome too, 33rd review NIT-2 — the unseen copies of
       // that message in rooms the guest is not in go)
@@ -117,9 +124,10 @@ export async function confirmJourney(ownerId: string, actionId: number, user: { 
 /** Failed guest messages (last 7 days, or one) are queued again; the cron sends them within a minute. */
 export async function retryFailedMessages(ownerId: string, deliveryId?: number) {
   const r = await db().query(
-    // 33rd review LOW-2: «all failed» leaves out the arrival messages of a stay whose instructions step staff confirmed
-    // by hand (the guest was told another way) — one message chosen by id is staff's explicit choice
-    `UPDATE message_deliveries d SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : `AND NOT (d.event_key IN ('pre_arrival','checkin') AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=d.owner_id AND j.booking_id=d.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))`}`,
+    // 33rd–35th review: never the pre-arrival message of a stay whose instructions staff confirmed by hand (the guest was
+    // told another way) — by id neither, it would only wait for ever; rows locked in id order
+    `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : ""} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
+     UPDATE message_deliveries m SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
     deliveryId ? [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId] : [ownerId, Date.now(), Date.now() - 7 * 86_400_000],
   );
   return r.rowCount ?? 0;
