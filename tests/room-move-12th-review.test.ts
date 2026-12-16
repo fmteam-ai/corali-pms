@@ -1130,7 +1130,8 @@ test("35th review M1: each cron run stops the pre-arrival messages of a stay con
   await seed(q);
   const sweep = cronSql(/await pool\.query\(`(WITH l AS \(SELECT d\.id FROM message_deliveries d WHERE d\.owner_id=\$1 AND d\.status IN \('pending','failed'\)[^`]*)`/);
   assert.ok(sweep, "the cron's sweep");
-  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
+  const x = await arrivalWithFailedInstructions(q, "X");
+  await arrivalWithFailedInstructions(q, "Y"); // another stay, not confirmed
   await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]); // confirmed before this release
   await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'pre_arrival','whatsapp',$3,'pending',0,'',$3,$3)`, [o, x.g, Date.now()]); // added after it
   await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',$3,'pending',0,'',$3,$3)`, [o, x.g, Date.now()]);
