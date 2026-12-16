@@ -1525,7 +1525,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
   type Row = [event: string, channel: string, status: string, error?: string];
   const S = STALE_QUEUE as string;
   // rows → which become «pending» after «Επανάληψη» (event:channel), and what the step tells reception
-  const table: { name: string; rows: Row[]; goes: string[]; detail?: RegExp; noContact?: boolean }[] = [
+  const table: { name: string; rows: Row[]; goes: string[]; detail?: RegExp; noContact?: boolean; retries?: number }[] = [
     { name: "stale + a copy already sent", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "sent"]], goes: [] },
     { name: "stale + one on its way", rows: [["pre_arrival", "email", "failed", S], ["checkin", "email", "processing"]], goes: [] },
     { name: "stale + same message unknown on another channel", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: [], detail: /δεν είναι γνωστό αν στάλθηκε\. Ρωτήστε τον πελάτη/ },
@@ -1536,21 +1536,24 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     { name: "stale invitation + unknown instructions", rows: [["checkin", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], detail: /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/ },
     { name: "no email or phone", rows: [["pre_arrival", "email", "failed", S]], goes: [], noContact: true },
     // (48th review LOW-4)
-    { name: "unknown instructions + both stuck", rows: [["pre_arrival", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: [], detail: /«Το έλαβε — σημείωση ως σταλμένο»/ },
+    { name: "unknown instructions + both stuck", rows: [["pre_arrival", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: [], detail: /«Το έλαβε — σημείωση ως σταλμένο».*στείλτε το χειροκίνητα και μετά επιβεβαιώστε το βήμα\.$/ },
     { name: "unknown invitation + both stuck", rows: [["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: ["pre_arrival:email"] },
-    { name: "real failure + unknown copy of it", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["pre_arrival:email"], detail: /SMTP 451.*Ένα αντίγραφο του ίδιου μηνύματος σε άλλο κανάλι έχει άγνωστο αποτέλεσμα/ },
+    { name: "real failure + unknown copy of it", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις: SMTP 451.*Ένα άλλο αντίγραφο του ίδιου μηνύματος έχει άγνωστο αποτέλεσμα/ },
+    // (49th review NIT-1/NIT-2/LOW-1: first tries; the unknown copy is of another message — no note; the invitation named)
+    { name: "invitation failed, first try, unknown other message", rows: [["checkin", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], retries: 0, detail: /^Η πρόσκληση για online check-in δεν στάλθηκε \(SMTP 451\) — νέα προσπάθεια 1\/2\.$/ },
+    { name: "invitation failed, retries spent", rows: [["checkin", "email", "failed", "SMTP 451"]], goes: ["checkin:email"], detail: /Στείλτε την πρόσκληση χειροκίνητα/ },
   ];
   const now = Date.now();
   for (const t of table) {
     await q(`DELETE FROM message_deliveries WHERE booking_id=$1`, [x.g]);
     await q(`UPDATE bookings SET guest_email=$2,guest_phone=$3 WHERE id=$1`, [x.g, t.noContact ? "" : "maria@example.com", ""]);
     for (const [event, channel, status, error] of t.rows) await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,$4,1,$5,5,$6,1,$7)`, [o, x.g, event, channel, status, error ?? null, now]);
-    const ev = evalInstructions({ booking: { id: x.g, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: t.noContact ? "" : "m@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: { status: "pending", detail: "", result: { retries: 2 } }, deliveries: t.rows.map(([event, channel, status, error]) => ({ event, channel, status, error: error ?? "", sentAt: null })) } as never);
+    const ev = evalInstructions({ booking: { id: x.g, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: t.noContact ? "" : "m@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: { status: "pending", detail: "", result: { retries: t.retries ?? 2 } }, deliveries: t.rows.map(([event, channel, status, error]) => ({ event, channel, status, error: error ?? "", sentAt: null })) } as never);
     if (t.detail) assert.match(String(ev.detail), t.detail, t.name);
     if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), /Επανάληψη/, `${t.name}: the step offers «Επανάληψη» for what goes`);
     if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /πατήστε «Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
     // what goes is the message the step names
-    if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), t.goes[0].startsWith("pre_arrival") ? /οδηγίες άφιξης|απέτυχε/ : /πρόσκληση για online check-in|απέτυχε/, `${t.name}: named`);
+    if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), t.goes[0].startsWith("pre_arrival") ? /^Το μήνυμα με τις οδηγίες άφιξης/ : /^Η πρόσκληση για online check-in/, `${t.name}: named`);
     const res = await retryJourney(o, x.id, 1) as { requeued?: number };
     const pending = (await q(`SELECT event_key,channel FROM message_deliveries WHERE booking_id=$1 AND status='pending' ORDER BY event_key,channel`, [x.g])).rows.map((r) => `${r.event_key}:${r.channel}`);
     assert.deepEqual(pending, t.goes, `before the fix: ${t.name}`);

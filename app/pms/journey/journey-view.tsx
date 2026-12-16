@@ -30,7 +30,12 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
       setStays(d.stays); setHealth(d.health);
       // (32nd review NIT-3: a step confirmed by hand is left as it is — said so, not «retried»)
       // (43rd review LOW-1: «retry all» says how many it really queued — none is said as none)
-      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : retryResultText(d.info?.requeued, (body as { action?: string }).action === "retry" ? "step" : "id" in body ? "one" : "all", el) ?? ok);
+      // (49th review LOW-3/NIT-4: messages queued and then the step confirmed by a colleague — both said; mode by action)
+      const act = (body as { action?: string }).action, n = d.info?.requeued;
+      const mode = act === "retry" ? "step" : act === "retry_messages" ? ("id" in body ? "one" : "all") : null;
+      setMsg(d.info?.confirmed
+        ? (typeof n === "number" && n > 0 ? (el ? `Μπήκαν ξανά σε αποστολή: ${n} — και στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα.` : `Queued again: ${n} — and meanwhile the step was confirmed by hand.`) : (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done."))
+        : (mode ? retryResultText(n, mode, el) : null) ?? ok);
     } finally { setBusy(false); }
   }
   const failing = stays.filter((s) => s.actions.some((a) => a.status === "failed")).length;

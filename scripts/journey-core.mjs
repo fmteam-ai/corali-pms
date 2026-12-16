@@ -81,9 +81,12 @@ export function evalInstructions(c) {
   const retries = Number(prev?.result?.retries ?? 0);
   if (failed.length) {
     // (48th review LOW-1: each channel is sent on purpose — but reception is told that another copy's result is unknown)
-    const unsure = mine.some((d) => d.status === "uncertain" && failed.some((f) => f.event === d.event)) ? " Ένα αντίγραφο του ίδιου μηνύματος σε άλλο κανάλι έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»." : "";
-    if (retries < 2) return { status: "pending", detail: `Η αποστολή απέτυχε (${failed[0].error || "σφάλμα"}) — νέα προσπάθεια ${retries + 1}/2.${unsure}`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
-    return { status: "failed", detail: `Η αποστολή απέτυχε και μετά από 2 επαναλήψεις: ${failed[0].error || "σφάλμα"}. Στείλτε τις οδηγίες χειροκίνητα ή πατήστε «Επανάληψη».${unsure}`, next: now + 30 * MIN, alert: "reception" };
+    // (49th review LOW-1/NIT-2: the message is named; the note is about that same message's other copy)
+    const isInv = failed[0].event === "checkin";
+    const what = isInv ? "Η πρόσκληση για online check-in" : "Το μήνυμα με τις οδηγίες άφιξης";
+    const unsure = mine.some((d) => d.status === "uncertain" && d.event === failed[0].event) ? ` Ένα άλλο αντίγραφο ${isInv ? "της ίδιας πρόσκλησης" : "του ίδιου μηνύματος"} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία».` : "";
+    if (retries < 2) return { status: "pending", detail: `${what} δεν στάλθηκε (${failed[0].error || "σφάλμα"}) — νέα προσπάθεια ${retries + 1}/2.${unsure}`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
+    return { status: "failed", detail: `${what} δεν στάλθηκε ούτε μετά από 2 επαναλήψεις: ${failed[0].error || "σφάλμα"}. ${isInv ? "Στείλτε την πρόσκληση" : "Στείλτε τις οδηγίες"} χειροκίνητα ή πατήστε «Επανάληψη».${unsure}`, next: now + 30 * MIN, alert: "reception" };
   }
   if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
   // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
@@ -92,7 +95,7 @@ export function evalInstructions(c) {
   // (47th review MED-1: a copy of the same message on another channel with an unknown result may have reached the guest —
   // reception settles that first on «Αξιοπιστία»; «Επανάληψη» does not send it over it)
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν δεν εμφανίζεται εκεί, επιβεβαιώστε το βήμα χειροκίνητα.`, next: now + 30 * MIN, alert: "reception" };
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί και ο πελάτης δεν το έλαβε, στείλτε το χειροκίνητα και μετά επιβεβαιώστε το βήμα.`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
