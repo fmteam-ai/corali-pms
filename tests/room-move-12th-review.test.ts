@@ -993,11 +993,11 @@ async function confirmedMatrix(q: Q) {
   const name: Record<number, string> = { [x.g]: "X", [a.g]: "A", [b.g]: "B" };
   return {
     x, a, b,
-    rows: async () => (await q(`SELECT owner_id,booking_id,event_key,channel,status FROM message_deliveries ORDER BY owner_id DESC,booking_id,event_key,channel`)).rows
-      .map((r) => `${r.owner_id === o ? name[Number(r.booking_id)] : "other"}:${r.event_key}/${r.channel}:${r.status}`),
+    rows: async () => (await q(`SELECT owner_id,booking_id,event_key,channel,status FROM message_deliveries`)).rows
+      .map((r) => `${r.owner_id === o ? name[Number(r.booking_id)] : "other"}:${r.event_key}/${r.channel}:${r.status}`).sort(),
   };
 }
-const MATRIX_BEFORE = ["X:checkin/email:pending", "X:pre_arrival/email:failed", "X:pre_arrival/sms:processing", "X:pre_arrival/viber:uncertain", "X:pre_arrival/whatsapp:pending", "A:pre_arrival/email:failed", "B:pre_arrival/email:failed", "other:pre_arrival/email:pending"];
+const MATRIX_BEFORE = ["X:checkin/email:pending", "X:pre_arrival/email:failed", "X:pre_arrival/sms:processing", "X:pre_arrival/viber:uncertain", "X:pre_arrival/whatsapp:pending", "A:pre_arrival/email:failed", "B:pre_arrival/email:failed", "other:pre_arrival/email:pending"].sort();
 
 test("33rd review LOW-1: a run re-queues no message when staff confirm the step by hand while it runs", async () => {
   const db = await freshDb();
@@ -1128,16 +1128,42 @@ test("36th review NIT-4: «retry all» takes failed and stuck messages — not o
   const now = Date.now();
   for (const [event, at] of [["balance", now + H], ["review", now - H]] as const) // waiting 1h more / stuck an hour
     await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,'pending',0,'UNKNOWN_CARD_CHARGE',$4,$4)`, [o, g, event, at]);
-  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", now }), 1);
-  const at = (await q(`SELECT event_key,scheduled_at FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [g])).rows.map((r) => `${r.event_key}:${Number(r.scheduled_at) - now}`);
-  assert.deepEqual(at, [`balance:${H}`, "review:0"], "before the fix: the deferred message was pulled forward");
+  // (37th review LOW-3: and not a message of a stay long over — failed weeks ago, or stuck for days)
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'welcome','email',$3,'failed',5,'x',$3,$3),($1,$2,'pre_departure','email',$4,'pending',0,'',$4,$4)`, [o, g, now - 30 * 86_400_000, now - 4 * 86_400_000]);
+  await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", now });
+  const at = (await q(`SELECT event_key,status,scheduled_at FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [g])).rows.map((r) => `${r.event_key}:${r.status}:${Number(r.scheduled_at) - now}`);
+  assert.deepEqual(at, [`balance:pending:${H}`, `pre_departure:pending:${-4 * 86_400_000}`, "review:pending:0", `welcome:failed:${-30 * 86_400_000}`], "before the fix: the deferred message was pulled forward / an old one sent");
+});
+
+test("37th review MED: a message that used up its 5 tries is really sent again when staff press «Νέα αποστολή» (any of the three buttons); one stuck is retried by id", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const claim = cronSql(/const row=await client\.query\(`(SELECT d\.\*[^`]*)`/)!;
+  harness.db = db;
+  const { retryFailedMessages } = loadModule("lib/journey.ts");
+  const now = Date.now();
+  const failed = async (event: string) => Number((await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,'failed',5,'x',$4,$4) RETURNING id`, [o, g, event, now - H])).rows[0].id);
+  const a = await failed("balance"), b = await failed("review");
+  const stuck = Number((await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'welcome','email',$3,'pending',5,'',$3,$3) RETURNING id`, [o, g, now - 21 * 60_000])).rows[0].id);
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", id: a }), 1);
+  assert.equal(await retryFailedMessages(o, b), 1);
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", id: stuck }), 1, "the «stuck» item's button (20+ minutes late)");
+  const picked: number[] = [];
+  for (let row; (row = (await q(claim, [o, Date.now(), Date.now()])).rows[0]); picked.push(Number(row.id))) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]);
+  assert.deepEqual(picked.sort((x, y) => x - y), [a, b, stuck].sort((x, y) => x - y), "before the fix: queued, but never picked by the cron (5 tries used)");
 });
 
 test("34th review LOW-2: «Επανάληψη» on a failed welcome with no message recorded (or a record that is not JSON) still resets it and re-arms the alert", async () => {
-  for (const record of ["{}", "not json", "{bad", '{"messageId":""}', ' {"messageId":null}', '{"messageId":1.5}', '{"messageId":{"a":1}}', '{"messageId":"\\u0000"}']) { // (35th review L1: a broken record never throws; N2; 36th review NIT-1/2)
+  for (let record of ["{}", "not json", "{bad", '{"messageId":""}', ' {"messageId":null}', '{"messageId":1.5}', '{"messageId":{"a":1}}', '{"messageId":"\\u0000"}', '{"messageId":[OTHER]}', '{"messageId":[[OTHER]]}', '{"messageId":"OTHER.0"}']) { // (35th review L1: a broken record never throws; N2; 36th review NIT-1/2; 37th review LOW-1)
     const db = await freshDb();
     const q = db.query;
-    const { g } = await seed(q);
+    const { g, b } = await seed(q);
+    // (37th review LOW-1: another live TV message — one in a room the guest is not in — whose number a broken record
+    // only resembles, is left alone)
+    const other = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{}',0,$2) RETURNING id`, [o, Date.now() - H])).rows[0].id);
+    await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [other, o, b, Date.now() + 5 * H]);
+    record = record.replace("OTHER", String(other));
     const id = Number((await q(`INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at,alerted_at) VALUES($1,$2,'tv_welcome','failed','',$3,2,0,1,1,5) RETURNING id`, [o, g, record])).rows[0].id);
     harness.db = db;
     const { retryJourney } = loadModule("lib/journey.ts");
@@ -1145,6 +1171,7 @@ test("34th review LOW-2: «Επανάληψη» on a failed welcome with no mess
     const row = (await q(`SELECT alerted_at,result_json FROM journey_actions WHERE id=$1`, [id])).rows[0];
     assert.equal(row.alerted_at, null, `before the fix: the alert stayed stamped (${record})`);
     assert.ok(Number(JSON.parse(String(row.result_json)).messageId) > 0, "a welcome was sent");
+    assert.ok(await expiry(q, other, b) > Date.now(), `before the fix: another TV message was taken off room 102 (${record})`);
   }
 });
 
@@ -1182,7 +1209,7 @@ test("35th review M1: each cron run stops the pre-arrival messages of a stay con
   await q(sweep!, [o, Date.now(), "skipped by test"]);
   // (36th review LOW-1: only X's waiting / failed pre-arrival rows — not one being sent or uncertain, not the check-in
   // invitation, not stays succeeded on their own or with a failed step, not another hotel's row)
-  assert.deepEqual(await m.rows(), MATRIX_BEFORE.map((r) => r === "X:pre_arrival/email:failed" || r === "X:pre_arrival/whatsapp:pending" ? r.replace(/:[a-z]+$/, ":skipped") : r));
+  assert.deepEqual(await m.rows(), MATRIX_BEFORE.map((r) => r === "X:pre_arrival/email:failed" || r === "X:pre_arrival/whatsapp:pending" ? r.replace(/:[a-z]+$/, ":skipped") : r).sort());
 });
 
 test("35th review M1: the automations page's «retry» of one message refuses the pre-arrival message of a stay confirmed by hand", async () => {
@@ -1193,9 +1220,12 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]);
   harness.db = db; harness.user = ownerUser();
   const route = loadRoute("app/api/pms/automations/route.ts") as { PATCH: (r: Request) => Promise<Response> };
-  const patch = async (id: number) => (await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id }) }))).status;
+  let last: unknown = null;
+  const patch = async (id: number) => { const r = await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id }) })); last = await r.json(); return r.status; };
   const idOf = async (g: number) => Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [g])).rows[0].id);
-  assert.equal(await patch(await idOf(x.g)), 409, "before the fix: queued — and then never sent");
+  assert.equal(await patch(await idOf(x.g)), 200, "37th review LOW-2: answered 200 — the change is in the audit log");
+  assert.deepEqual(last, { ok: false, error: "CONFIRMED_BY_HAND", status: "skipped", stopped: true }, "before the fix: queued — and then never sent");
+  assert.equal(Number((await q(`SELECT count(*) n FROM audit_logs WHERE owner_id=$1`, [o])).rows[0].n) > 0, true, "recorded in the audit log");
   assert.equal(await deliveryStatus(q, x.g), "skipped", "36th review LOW-4: said so, and stopped now");
   assert.equal(await patch(999999), 404);
   assert.equal(await patch(await idOf(y.g)), 200);
@@ -1215,7 +1245,15 @@ test("36th review LOW-4: the failed / stuck message lists leave out the pre-arri
   const keys = new Set([...JSON.stringify(await checkReliability({ pool: { query: q }, owner: o })).matchAll(/"key":"([a-z]+:\d+)"/g)].map((k) => k[1]));
   const ids = async (g: number, event = "pre_arrival") => (await q(`SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key=$3`, [o, g, event])).rows.map((r) => Number(r.id));
   const listed = (id: number) => ["delivery", "stuck", "uncertain"].some((k) => keys.has(`${k}:${id}`));
-  assert.deepEqual((await ids(m.x.g)).filter(listed), [], "before the fix: X's failed / waiting / uncertain pre-arrival rows listed, each with a refused retry");
+  const [viber] = (await q(`SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND channel='viber'`, [o, m.x.g])).rows.map((r) => Number(r.id));
+  const items = JSON.parse(JSON.stringify(await checkReliability({ pool: { query: q }, owner: o }))) as unknown;
+  const findKey = (v: unknown, key: string): Record<string, unknown> | null => { if (!v || typeof v !== "object") return null; const r = v as Record<string, unknown>; if (r.key === key) return r; for (const x of Object.values(r)) { const f = findKey(x, key); if (f) return f; } return null; };
+  const u = findKey(items, `uncertain:${viber}`);
+  // (37th review LOW-4: an uncertain one may have reached the guest — still listed, with «mark as sent» only)
+  assert.deepEqual([u?.action, u?.altAction], [{ type: "mark_sent", id: viber }, undefined], "uncertain: listed, never «send again»");
+  const [sms] = (await q(`SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND channel='sms'`, [o, m.x.g])).rows.map((r) => Number(r.id));
+  assert.equal(findKey(items, `stuck:${sms}`)?.action, undefined, "one being sent: listed (it may go out), no button");
+  assert.deepEqual((await ids(m.x.g)).filter((id) => id !== viber && id !== sms).filter(listed), [], "before the fix: X's failed / waiting pre-arrival rows listed, each with a refused retry");
   for (const id of [...await ids(m.a.g), ...await ids(m.x.g, "checkin")]) assert.ok(listed(id), "others still listed");
 });
 

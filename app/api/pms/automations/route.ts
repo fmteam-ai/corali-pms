@@ -76,11 +76,13 @@ async function handlePATCH(request: Request) {
     // (35th review M1: not the pre-arrival message of a stay whose instructions were confirmed by hand — it is never sent)
     const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
     if (r.rowCount) return Response.json({ ok: true });
-    // (36th review LOW-4: refused because confirmed by hand — said so, not a generic failure; the row is stopped now
-    // instead of at the next cron run)
+    // (36th review LOW-4: refused because confirmed by hand — said so, not a generic failure; a waiting / failed row is
+    // stopped now instead of at the next cron run. 37th review: answered 200 so the change is in the audit log, with the
+    // row's real state for the page. No transaction needed: a confirmed row is never claimed, and the cron's sweep can
+    // only make the same change)
     const stopped = await db().query(`UPDATE message_deliveries d SET status='skipped',last_error=$1,updated_at=$2 WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} RETURNING d.id`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
-    const confirmed = stopped.rowCount || (await db().query(`SELECT 1 FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rowCount;
-    return confirmed ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND" }, { status: 409 }) : Response.json({ ok: false }, { status: 404 });
+    const row = (await db().query(`SELECT d.status FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rows[0];
+    return row ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND", status: String(row.status), stopped: Boolean(stopped.rowCount) }) : Response.json({ ok: false }, { status: 404 });
   } catch {
     return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   }

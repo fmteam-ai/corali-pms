@@ -66,13 +66,17 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   // message recorded (compared as values), or, for a record that is not JSON, the same text. The database never parses
   // it, so no record — broken, or changed meanwhile — can make «Επανάληψη» fail. The TV copies are matched by number
   // (34th review NIT-1: the primary key's index)
+  // (37th review LOW-1/NIT-1: a message number is a whole number, or digits written as text — 5 and "5" the same; an
+  // array or object is no message number, so no TV message is touched for it)
   const recorded = (text: unknown) => {
-    try { const v: unknown = JSON.parse(String(text)); return { json: true, id: JSON.stringify(v && typeof v === "object" ? (v as { messageId?: unknown }).messageId ?? null : null) }; }
-    catch { return { json: false, id: String(text) }; }
+    let v: unknown;
+    try { v = JSON.parse(String(text)); } catch { return { json: false, id: String(text), messageId: "" }; }
+    const raw = v && typeof v === "object" && !Array.isArray(v) ? (v as { messageId?: unknown }).messageId : undefined;
+    const digits = (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) || (typeof raw === "string" && /^\d{1,15}$/.test(raw)) ? String(raw) : "";
+    return { json: true, id: digits || JSON.stringify(raw ?? null), messageId: digits };
   };
-  let messageId = "";
   const before = recorded(a.result_json);
-  if (a.step === "tv_welcome" && before.json && /^\d{1,18}$/.test(String(JSON.parse(before.id) ?? ""))) messageId = String(JSON.parse(before.id));
+  const messageId = a.step === "tv_welcome" ? before.messageId : "";
   const now = Date.now();
   const confirmed = await withTransaction(async (c) => {
     await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 FOR SHARE`, [ownerId, Number(a.booking_id)]);
@@ -126,9 +130,10 @@ export async function confirmJourney(ownerId: string, actionId: number, user: { 
 export async function retryFailedMessages(ownerId: string, deliveryId?: number) {
   const r = await db().query(
     // 33rd–35th review: never the pre-arrival message of a stay whose instructions staff confirmed by hand (the guest was
-    // told another way) — by id neither, it would only wait for ever; rows locked in id order
+    // told another way) — by id neither, it would only wait for ever; rows locked in id order. (37th review MED: a message
+    // that used up its 5 tries starts again from 0 — the cron would never pick it otherwise)
     `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : ""} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
-     UPDATE message_deliveries m SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
+     UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
     deliveryId ? [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId] : [ownerId, Date.now(), Date.now() - 7 * 86_400_000],
   );
   return r.rowCount ?? 0;
