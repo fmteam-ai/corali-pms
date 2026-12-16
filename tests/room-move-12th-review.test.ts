@@ -1294,6 +1294,7 @@ test("38th review M2: a message that used up its 5 tries is really sent again by
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (65th review MED-2: automation on — «Επανάληψη» queues only messages switched on)
   const claim = cronSql(/const row=await client\.query\(`(SELECT d\.\*[^`]*)`/)!;
   harness.db = db;
   const { retryJourney } = loadModule("lib/journey.ts");
@@ -1482,6 +1483,7 @@ test("45th review MED-1/NIT-1: the step's «Επανάληψη» resends what th
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (65th review MED-2: automation on — «Επανάληψη» queues only messages switched on)
   harness.db = db;
   const { retryJourney, automationHealth } = loadModule("lib/journey.ts");
   const x = await arrivalWithFailedInstructions(q, "X");
@@ -1521,6 +1523,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (65th review MED-2: automation on — «Επανάληψη» queues only messages switched on)
   harness.db = db;
   const { retryJourney } = loadModule("lib/journey.ts");
   const x = await arrivalWithFailedInstructions(q, "X");
@@ -1702,6 +1705,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
     fail: `· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — πατήστε «Επανάληψη» στη σελίδα «Αξιοπιστία» ή ${M}`,
     failOff: `· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — ${M}`,
     skip: `· η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις) — ${M}`,
+    skipOff: `· η αποστολή των οδηγιών άφιξης παραλείφθηκε (το αυτόματο μήνυμά τους είναι απενεργοποιημένο) — ${M}`,
   };
   for (const on of [true, false]) {
     const evS = (rows: unknown[], extra = {}) => ev2(rows, { preArrivalAutomationOn: on, prev: { result: { retries: 2 } }, ...extra });
@@ -1714,7 +1718,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
     assert.equal(sTail(evS([inv, preU])), T.unk);
     // (63rd review LOW-1: off — no «Επανάληψη»: a resent copy would be skipped)
     for (const err of ["SMTP 451", STALE_QUEUE]) assert.equal(sTail(evS([inv, { ...preU, status: "failed", error: err }])), on ? T.fail : T.failOff);
-    assert.equal(sTail(evS([inv, { ...preU, status: "skipped" }])), T.skip);
+    assert.equal(sTail(evS([inv, { ...preU, status: "skipped" }])), on ? T.skip : T.skipOff, "65th review NIT-1: switched off — the reason said is the switch");
     // (62nd review: order with mixed instructions rows — unknown > queued > failed > skipped)
     // (64th review MED-1: a queued copy beside an unknown one — open, both said)
     assert.equal(evS([inv, { ...preU, status: "pending" }, preU]).status, "pending");
@@ -1781,6 +1785,31 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   const mix = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
   assert.equal(mix.action?.type, "retry_deliveries");
   assert.equal(mix.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: a). Στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο). Η πρόσκληση για online check-in δεν στάλθηκε (WhatsApp: b). Νέα προσπάθεια 1/2.");
+  // (65th review MED-2: only the invitation is queued again, and reception is alerted for the instructions at once)
+  assert.deepEqual((mix.action as { events?: string[] }).events, ["checkin"], "before the fix: both requeued — the sender skips the instructions, which vanish");
+  assert.equal(mix.status, "failed"); assert.equal(mix.alert, "reception");
+  const allOn = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { prev: { result: { retries: 0 } } });
+  assert.equal(allOn.status, "pending"); assert.equal(allOn.alert, undefined); assert.deepEqual((allOn.action as { events?: string[] }).events, ["pre_arrival", "checkin"]);
+  assert.match(worker, /event_key=ANY\(\$5::text\[\]\) AND status='failed'/);
+  assert.match(worker, /Array\.isArray\(action\.events\) \? action\.events\.map\(String\) : \["pre_arrival", "checkin"\]/);
+  const lib = readFileSync("lib/journey.ts", "utf8");
+  assert.match(lib, /WHERE m\.id=l\.id AND m\.event_key=ANY\(\$5::text\[\]\)/);
+  assert.match(lib, /\[ownerId, a\.booking_id, now, STALE_QUEUE, onEvents\]/);
+  // (65th review MED-1: spent, a copy the cron still resends beside an unknown one — no manual send, no alert)
+  const autoUnk = ev2([fA(3), { ...preU, channel: "whatsapp" }], { prev: { result: { retries: 2 } } });
+  assert.equal(autoUnk.status, "pending"); assert.equal(autoUnk.alert, undefined);
+  assert.equal(autoUnk.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις (email: SMTP 451). Θα ξαναδοκιμαστεί αυτόματα — περιμένετε πριν το στείλετε χειροκίνητα. Ένα άλλο αντίγραφο των οδηγιών άφιξης έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία».", "before the fix: «στείλτε τις οδηγίες χειροκίνητα» over a copy the cron resends");
+  // (65th review LOW-2: the invitation — feminine pronoun)
+  const invAuto = ev2([{ ...invU, status: "failed", error: "x", attempts: 2 }], { prev: { result: { retries: 2 } } });
+  assert.equal(invAuto.detail, "Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις (WhatsApp: x). Θα ξαναδοκιμαστεί αυτόματα — περιμένετε πριν τη στείλετε χειροκίνητα.");
+  // (65th review LOW-1: past check-in, still retried by the cron — reception alerted, with a way out)
+  const lateAuto = ev2([fA(3)], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.equal(lateAuto.status, "failed", "before the fix: pending with no alert while the guest may be at the desk"); assert.equal(lateAuto.alert, "reception");
+  assert.equal(lateAuto.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις (email: SMTP 451). Θα ξαναδοκιμαστεί αυτόματα. Η ώρα check-in πέρασε: ρωτήστε τον πελάτη· αν έλαβε τις οδηγίες, επιβεβαιώστε το βήμα· αν τις χρειάζεται τώρα, στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση σταματά την αυτόματη αποστολή των οδηγιών). Μπορείτε επίσης να πατήσετε «Επανάληψη».");
+  assert.equal(ev2([fA(3)], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 1_000_000 }).status, "pending", "arrival day, before check-in — still waits");
+  // (65th review LOW-3: a copy being sent while its message was switched off — wait for it, not «send by hand»)
+  const procOff = ev2([{ ...preU, status: "failed", error: "SMTP 451" }, { ...preU, channel: "whatsapp", status: "processing" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
+  assert.equal(procOff.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: SMTP 451). Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε να ολοκληρωθεί.", "before the fix: «Στείλτε τις οδηγίες χειροκίνητα» over a copy being sent");
   // (64th review LOW-4: queued copies of messages switched off — not «scheduled»)
   assert.equal(ev2([{ ...preU, status: "pending" }], { preArrivalAutomationOn: false, checkinAutomationOn: false }).detail, "Βρίσκονται ακόμη στην ουρά, αλλά το αυτόματο μήνυμα είναι απενεργοποιημένο — θα ελεγχθεί ξανά.");
   assert.equal(ev2([{ ...preU, status: "pending" }]).detail, "Προγραμματισμένα για αποστολή.");
@@ -2150,4 +2179,25 @@ test("33rd review LOW-4: on real PostgreSQL, «Επανάληψη» and a run re
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("65th review MED-2: a failed message switched off is never queued again — not by the journey, not by «Επανάληψη»", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":false,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]);
+  harness.db = db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  const x = await arrivalWithFailedInstructions(q, "X");
+  const now = Date.now();
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='SMTP 451',updated_at=$2 WHERE booking_id=$1`, [x.g, now]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','whatsapp',1,'failed',5,'WA 131',1,$3)`, [o, x.g, now]);
+  const rows = async () => (await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`);
+  await runJourney({ pool: { query: q }, owner: o, now: Date.now(), bookingId: x.g, force: true, step: "msg_instructions" });
+  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: the instructions were queued too — the sender skips them and they vanish");
+  const step = (await q(`SELECT status,alerted_at FROM journey_actions WHERE id=$1`, [x.id])).rows[0];
+  assert.equal(step.status, "failed"); assert.notEqual(step.alerted_at, null, "reception alerted for the instructions at once");
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='WA 131',updated_at=$2 WHERE booking_id=$1 AND event_key='checkin'`, [x.g, now]);
+  await retryJourney(o, x.id, 1);
+  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: «Επανάληψη» queued the switched-off instructions");
 });

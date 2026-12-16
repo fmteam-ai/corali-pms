@@ -121,8 +121,9 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       if (row && row.confirmed_by !== null && row.confirmed_by !== undefined && FINAL.includes(String(row.status))) { await c.query("ROLLBACK"); meta.confirmed = String(row.status); return null; }
       let out;
       if (action.type === "retry_deliveries") {
-        await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' AND last_error IS DISTINCT FROM $4 ORDER BY id FOR UPDATE)
-            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now, STALE_QUEUE]);
+        await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND event_key=ANY($5::text[]) AND status='failed' AND last_error IS DISTINCT FROM $4 ORDER BY id FOR UPDATE)
+            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now, STALE_QUEUE, Array.isArray(action.events) ? action.events.map(String) : ["pre_arrival", "checkin"]]);
+        // (65th review MED-2: only the messages the step named — switched on; an action saved by older code names none: both)
         // (41st review LOW-1: never a message left waiting for days by older code — reception decides on that one)
         // (38th review M2: one more try each time — a message that used up its 5 is really sent again, never left waiting
         // unseen; bounded: the journey retries at most twice, so at most 2 extra sends. The count (result.retries) is
