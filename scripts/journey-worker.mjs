@@ -63,13 +63,19 @@ async function perform(pool, owner, action, b, now, result) {
   }
   if (action.type === "tv_send") {
     const body = welcomeBody(b.guest_name, b.lang);
-    const m = await pool.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake) VALUES($1,$2,0,NULL,$3,'celebration',1,$4) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
-    // 11th review: only while the guest is still checked in to that room (a move committed meanwhile — the welcome with
-    // their name is never left on the room they just left; the next run sends it to their new room)
-    const placed = await pool.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) SELECT $1,$2,$3,$4
-       WHERE EXISTS (SELECT 1 FROM bookings WHERE owner_id=$2 AND id=$5 AND room_id=$3 AND status='checked_in')`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000, b.id]);
-    if (!placed.rowCount) { await pool.query(`DELETE FROM tv_messages WHERE owner_id=$1 AND id=$2`, [owner, m.rows[0].id]); return result; }
-    return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
+    // 11th/12th review: only while the guest is still checked in to that room. One transaction with the booking row
+    // locked (FOR SHARE): a move not yet committed is waited for and the row re-read after it — the welcome with
+    // their name is never left on the room they just left (the next run sends it to their new room).
+    const c = typeof pool.connect === "function" ? await pool.connect() : pool;
+    try {
+      await c.query("BEGIN");
+      const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND status='checked_in' FOR SHARE`, [owner, b.id, b.room_id]);
+      if (!still.rows.length) { await c.query("ROLLBACK"); return result; }
+      const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake) VALUES($1,$2,0,NULL,$3,'celebration',1,$4) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
+      await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
+      await c.query("COMMIT");
+      return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
+    } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release?.(); }
   }
   return result;
 }

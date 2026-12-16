@@ -197,11 +197,12 @@ test("11th review NIT: the journey never leaves the welcome (with the guest's na
   const { q, room, bk } = await setup();
   const a = await room("101"), b = await room("102");
   const g = await bk("G", "checked_in", a.id, { inAt: Date.now() - H });
-  // the move commits between the journey's read of the booking and its insert of the welcome
+  // the move commits between the journey's read of the booking and its locked re-check before the welcome is stored
+  // (12th review: the re-check takes the row lock, so a move still in progress is waited for — real-PG test in
+  // room-move-12th-review.test.ts)
   const racing = { query: async (s: string, p: unknown[] = []) => {
-    const r = await q(s, p);
-    if (s.startsWith("INSERT INTO tv_messages(")) await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b.id, Date.now()]);
-    return r;
+    if (s.includes("FOR SHARE")) await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b.id, Date.now()]);
+    return q(s, p);
   } };
   await runJourney({ pool: racing, owner: o, now: Date.now(), bookingId: g, force: true });
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [a.id])).rows[0].n), 0, "nothing left on 101");
