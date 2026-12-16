@@ -325,3 +325,9 @@ test("re-review 5: a passed capability whose confirmation was refused says so (n
   assert.equal(r.action?.label, "Ξανά έλεγχος");
   assert.match(r.hint ?? "", /γλώσσα: πέτυχε, αλλά η επιβεβαίωση δεν έγινε δεκτή/);
 });
+
+test("history: a check-out the TV proved clean shows no staff «Ελέγχθηκε» button (owner 16/12/2026, TV 112)", () => {
+  const src = readFileSync("app/pms/tv/privacy-manager.tsx", "utf8");
+  const cell = src.slice(src.indexOf("<td>{j.staff_checked_at_ms ?"), src.indexOf("T.markReviewed}</button>"));
+  assert.match(cell, /canReview && !autoReady\(j\) && \[/, "the review button is offered only when the TV did not prove the room clean");
+});

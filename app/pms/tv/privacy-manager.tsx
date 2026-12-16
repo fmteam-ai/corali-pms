@@ -271,8 +271,9 @@ export function PrivacyManager({ lang, canAdmin, canReview, roomId }: { lang: st
                 if (!u && auto?.status === "REMOVED") return <li key={p}><code>{p}</code> <small className="credit">{T.autoRemoved}</small></li>;
                 return <li key={p}><code>{p}</code> {u ? <small className={u.status === "REMOVED" ? "credit" : u.status.startsWith("BLOCKED") || u.status === "FAILED" ? "debit" : ""}>{tx(`u_${u.status}`)}{u.error_code ? ` · ${u.error_code}` : ""}</small> : canAdmin && <button type="button" className="secondaryButton" disabled={busy} onClick={() => { if (window.confirm(T.removeConfirm.replace("{p}", p).replace("{r}", j.room_code))) void post({ action: "approve_uninstall", jobId: j.id, package: p }); }}>{T.remove}</button>}</li>;
               })}</ul>}</td>
+              {/* owner 16/12/2026: a check-out the TV proved clean (VERIFIED CLEAN) asks nothing of staff — no «Ελέγχθηκε» button */}
               <td>{j.staff_checked_at_ms ? <small className="credit">✓ {at(j.staff_checked_at_ms)}{j.staff_checked_by ? ` · ${j.staff_checked_by}` : ""}</small>
-                : canReview && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
+                : canReview && !autoReady(j) && ["CLEARED_LOCAL_NEEDS_REVIEW", "FAILED", "PARTIAL", "UNVERIFIED", "DRY_RUN", "BLOCKED_NEW_GUEST", "BLOCKED_UNREGISTERED", "BLOCKED_SECURITY", "READY", "QUEUED", "RETRY_PENDING", "NEEDS_STAFF"].includes(j.status) ? <button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "review", jobId: j.id })}>{T.markReviewed}</button> : T.none}</td>
             </tr>
           ))}</tbody>
         </table></div>
