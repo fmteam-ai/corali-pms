@@ -79,8 +79,8 @@ function invitationConfirmTail(pre, late, autoOn) {
   // staff add a contact), so nothing is promised and no one waits for it: a manual send is followed at once by the
   // confirmation, which skips an automatic copy — the only chance of a second copy is one due in between. Always an exit.)
   const close = "· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση.";
-  const send = "στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση ακυρώνει την αυτόματη αποστολή)";
-  if (!autoOn) return ` Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα· οι οδηγίες δεν θα σταλούν από μόνες τους. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
+  const send = "στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση ακυρώνει τυχόν αυτόματη αποστολή)";
+  if (!autoOn) return ` Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· οι οδηγίες άφιξης δεν θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
   if (late) return ` Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, ${send}${close}`;
   return ` Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά και δεν είναι βέβαιο ότι θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, ${send}${close}`;
 }
@@ -88,6 +88,8 @@ function invitationConfirmTail(pre, late, autoOn) {
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
 export function evalInstructions(c) {
   const { booking: b, now, checkInMs, deliveries = [], arrivalAutomationOn, prev } = c;
+  // (56th review LOW-3: the arrival instructions' own switch; older callers pass only the overall flag)
+  const preArrivalOn = c.preArrivalAutomationOn ?? arrivalAutomationOn;
   if (!b.email && !b.phone) return { status: "skipped", detail: "Η κράτηση δεν έχει email ή τηλέφωνο.", next: null };
   const mine = deliveries.filter((d) => d.event === "pre_arrival" || d.event === "checkin");
   // (53rd review NIT-4: the first copy sent, email before WhatsApp on a tie — not whichever row came first. Key: (sentAt or
@@ -131,7 +133,7 @@ export function evalInstructions(c) {
   // (47th review MED-1: a copy of the same message on another channel with an unknown result may have reached the guest —
   // reception settles that first on «Αξιοπιστία»; «Επανάληψη» does not send it over it)
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, arrivalAutomationOn)}`}`, next: now + 30 * MIN, alert: "reception" };
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, preArrivalOn)}`}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };

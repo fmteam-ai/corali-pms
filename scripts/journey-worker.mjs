@@ -39,7 +39,9 @@ async function context(pool, owner, now) {
   const acEnabled = normalizePowerSettings(parse(power.rows[0]?.settings_json, {})).acEnabled;
   const events = parse(auto.rows[0]?.events_json, {});
   const arrivalAutomationOn = arrivalAutomationFlag(auto.rows[0]?.enabled, events);
-  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn };
+  // (56th review LOW-3: the arrival instructions alone — what the messages step says about them)
+  const preArrivalAutomationOn = eventOn("pre_arrival", events, Number(auto.rows[0]?.enabled ?? 0) === 1);
+  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn, preArrivalAutomationOn };
 }
 
 /** Send the journey message again: it was sent to another room (the guest moved since) and seen in none (10th review). */
@@ -215,7 +217,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       let expireOld = 0;
       const tv = c.tvs.find((x) => Number(x.room_id) === booking.roomId);
       const ctx = {
-        booking, now, today: c.today, checkInMs, room: roomInfo, prev, arrivalAutomationOn: c.arrivalAutomationOn,
+        booking, now, today: c.today, checkInMs, room: roomInfo, prev, arrivalAutomationOn: c.arrivalAutomationOn, preArrivalAutomationOn: c.preArrivalAutomationOn,
         deliveries: c.deliveries.filter((d) => Number(d.booking_id) === booking.id).map((d) => ({ event: String(d.event_key), channel: String(d.channel), status: String(d.status), error: String(d.last_error), sentAt: d.sent_at ? Number(d.sent_at) : null })),
         climate: cl ? { temp: cl.temp === null ? null : Number(cl.temp), readAt: cl.read_at ? Number(cl.read_at) : null } : null,
         ac: ac ? { device: true, enabled: c.acEnabled, occupied: Number(ac.occupied ?? 0) === 1 } : null,

@@ -7,6 +7,7 @@ export type JourneyContext = {
   room?: { code: string; state: string; eta: number | null } | null;
   deliveries?: { event: string; channel: string; status: string; error: string; sentAt: number | null }[];
   arrivalAutomationOn?: boolean;
+  preArrivalAutomationOn?: boolean;
   climate?: { temp: number | null; readAt: number | null } | null;
   ac?: { device: boolean; enabled: boolean; occupied: boolean } | null;
   tv?: { lastSeenAt: number | null; seenAt: number | null } | null;

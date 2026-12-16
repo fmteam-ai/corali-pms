@@ -1,6 +1,7 @@
 import { audited, recordAudit } from "@/lib/audit";
 import { CONFIRMED_SKIP_NOTE, confirmedArrivalSql } from "../../../../scripts/journey-core.mjs";
 import { automationSnapshot } from "@/lib/audit-snapshots";
+import { savedEventFlags } from "@/lib/automation-event-flags";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -39,7 +40,7 @@ export async function GET() {
         checkinDaysBefore: Number(s.checkin_days_before), balanceDaysBeforeCheckout: Number(s.balance_days_before_checkout), reviewDaysAfterCheckout: Number(s.review_days_after_checkout),
         sendHour: Number(s.send_hour), preArrivalHour: Number(s.pre_arrival_hour ?? 15), welcomeHour: Number(s.welcome_hour ?? 16), preDepartureHour: Number(s.pre_departure_hour ?? 18),
         reviewUrl: s.review_url, tripadvisorUrl: s.tripadvisor_url ?? "",
-        events: { ...defaultEvents, ...parse(s.events_json, {}) }, templates: withDefaultTemplates(parse(s.templates_json, {})),
+        events: savedEventFlags(parse(s.events_json, {})), templates: withDefaultTemplates(parse(s.templates_json, {})),
       }
     : { enabled: false, emailEnabled: true, whatsappEnabled: false, checkinDaysBefore: 3, balanceDaysBeforeCheckout: 1, reviewDaysAfterCheckout: 2, sendHour: 10, preArrivalHour: 15, welcomeHour: 16, preDepartureHour: 18, reviewUrl: "", tripadvisorUrl: "", events: defaultEvents, templates: withDefaultTemplates({}) };
   return Response.json({ ok: true, settings, history: history.rows });
