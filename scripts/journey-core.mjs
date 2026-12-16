@@ -225,11 +225,24 @@ export function evalInstructions(c) {
     // (70th review LOW-1/NIT-A: «Επανάληψη» is an alternative only to the manual send the first tail advises — and then
     // the step is not confirmed: the confirmation stops the queued instructions)
     const lateManual = late && !preInFlight && autoEv("pre_arrival");
-    if (late && !preInFlight && autoEv("pre_arrival")) lateTail = ` Η ώρα check-in πέρασε: ρωτήστε τον πελάτη· αν έλαβε τις οδηγίες, επιβεβαιώστε το βήμα· αν τις χρειάζεται τώρα, στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση σταματά την αυτόματη αποστολή των οδηγιών${autoEv("checkin") ? ", όχι της πρόσκλησης" : ""}).`;
+    if (lateManual) lateTail = ` Η ώρα check-in πέρασε: ρωτήστε τον πελάτη· αν έλαβε τις οδηγίες, επιβεβαιώστε το βήμα· αν τις χρειάζεται τώρα, στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση σταματά την αυτόματη αποστολή των οδηγιών${autoEv("checkin") ? ", όχι της πρόσκλησης" : ""}).`;
     else if (late && !preInFlight && autoEv("checkin")) lateTail = " Η ώρα check-in πέρασε: ρωτήστε τον πελάτη· αν έλαβε τις οδηγίες, επιβεβαιώστε το βήμα· αν τις χρειάζεται τώρα, δώστε του τις οδηγίες στη ρεσεψιόν και επιβεβαιώστε το βήμα (η πρόσκληση θα συνεχίσει να ξαναδοκιμάζεται αυτόματα).";
     // (66th review LOW-4: every failed message is on its way or retried by the cron — nothing for reception to do yet)
     if (!lateTail && evs.every((e) => onWayOf(e) || autoEv(e))) return { status: "pending", detail: parts.join(" "), next: now + 15 * MIN };
-    return { status: "failed", detail: `${parts.join(" ")}${lateTail}${retryable ? (lateManual ? " Αντί για χειροκίνητη αποστολή μπορείτε να πατήσετε «Επανάληψη» — τότε μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε και αυτή την αποστολή)· θα ολοκληρωθεί μόνο του όταν σταλούν." : " Μπορείτε επίσης να πατήσετε «Επανάληψη».") : ""}`, next: now + 30 * MIN, alert: "reception" };
+    // (71st review LOW-1/LOW-2/LOW-3, NIT-4: «Επανάληψη» resends only the messages switched on — named when not all; it is
+    // an alternative to the manual send of those messages, never both (the guest would get it twice); no «Επανάληψη» after
+    // the desk hand-over past check-in time — the confirmation hides it and a resend would duplicate the instructions)
+    const retryEvs = evs.filter(on);
+    const nameAcc = (e) => (e === "checkin" ? "την πρόσκληση" : "τις οδηγίες άφιξης");
+    const forWhat = retryEvs.length < evs.length ? ` για ${retryEvs.map(nameAcc).join(" και ")}` : "";
+    const manualOn = retryEvs.filter((e) => !onWayOf(e) && !autoEv(e));
+    let footer = "";
+    if (retryable && !(lateTail && !lateManual)) {
+      if (lateManual) footer = ` Αντί για χειροκίνητη αποστολή μπορείτε να πατήσετε «Επανάληψη»${forWhat} — τότε μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε και αυτή την αποστολή)· το βήμα θα ολοκληρωθεί αυτόματα μετά την αποστολή.`;
+      else if (manualOn.length) footer = ` Αντί να στείλετε χειροκίνητα ${manualOn.map(nameAcc).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη»${forWhat} — όχι και τα δύο, για να μη λάβει ο πελάτης το ίδιο μήνυμα δύο φορές.`;
+      else footer = ` Μπορείτε επίσης να πατήσετε «Επανάληψη»${forWhat}.`;
+    }
+    return { status: "failed", detail: `${parts.join(" ")}${lateTail}${footer}`, next: now + 30 * MIN, alert: "reception" };
   }
 
   // (64th review LOW-4: a queued copy of a message switched off is skipped by the next run — not «scheduled»)
