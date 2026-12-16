@@ -27,10 +27,14 @@ export const tvMessageDurations: TvMessageDuration[] = ["1h", "3h", "tonight", "
 /** Epoch ms of a wall-clock time in Athens (handles summer/winter time). */
 export function athensTime(date: string, hhmm: string): number {
   const guess = Date.parse(`${date}T${hhmm}:00Z`);
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
-  const v = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  const shown = Date.parse(`${v("year")}-${v("month")}-${v("day")}T${v("hour")}:${v("minute")}:00Z`);
-  return guess - (shown - guess);
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const offset = (ms: number) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const v = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+    return Date.parse(`${v("year")}-${v("month")}-${v("day")}T${v("hour")}:${v("minute")}:00Z`) - ms;
+  };
+  // 23rd review: offset taken again at the first estimate (exact for 00:00–03:59 on the clock-change days)
+  return guess - offset(guess - offset(guess));
 }
 
 /**

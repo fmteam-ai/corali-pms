@@ -377,6 +377,7 @@ test("22nd review MED: a welcome that expired by itself (36 h, TV never turned o
   const alerts = async () => Number((await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey'`)).rows[0].n);
   const sent = async () => Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n);
   await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, t0 - H]);
+  await q(`UPDATE bookings SET room_assigned_at=$2 WHERE id=$1`, [g, t0 - 30_000]); // 23rd review: the room given at check-in, just before the send
   await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
   await runJourney({ pool, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
   assert.deepEqual([await sent(), await alerts()], [1, 1]);
@@ -386,6 +387,29 @@ test("22nd review MED: a welcome that expired by itself (36 h, TV never turned o
   await q(`UPDATE tv_message_rooms SET expires_at=$1`, [t0 + 75 * H]);
   await runJourney({ pool, owner: o, now: t0 + 76 * H, bookingId: g, force: true, step: "tv_welcome" });
   assert.equal(await sent(), 1);
+});
+
+test("23rd review: a move back into the first room (A→B→A) sends the unseen welcome again there — told by the move, no clocks", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  for (const [from, to] of [[a, b], [b, a]]) {
+    await vacateRoom(db.c, o, from, g, now + 60_000);
+    await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, to, now - 10 * 60_000]); // an app server clock 10′ behind
+  }
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  const live = (await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [now + 2 * 60_000])).rows.map((r) => Number(r.room_id));
+  assert.deepEqual(live, [a], "the welcome is on room A's TV again");
+});
+
+test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
+  const { athensTime } = loadModule("lib/tv-messages-core.ts");
+  assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));
+  assert.equal(athensTime("2026-10-25", "02:00"), Date.UTC(2026, 9, 24, 23, 0));
+  assert.equal(athensTime("2026-12-20", "11:00"), Date.UTC(2026, 11, 20, 9, 0));
 });
 
 test("22nd review NIT: athensMs is right on the clock-change days for times after midnight", () => {

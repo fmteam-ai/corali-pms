@@ -30,6 +30,7 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
              CASE WHEN b.room_id=$2 THEN COALESCE(b.room_assigned_at,0) ELSE 0 END)
          AND COALESCE(m.to_all,CASE WHEN (SELECT count(*) FROM tv_message_rooms t2 WHERE t2.message_id=t.message_id)>1 THEN 1 ELSE 0 END)=0
          AND NOT EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.room_id=$2 AND o.status='checked_in' AND o.id<>$4)))`, [ownerId, roomId, now, bookingId]);
+  await rearmGuestWelcome(client, ownerId, bookingId);
   await client.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,assigned_to,due_at,checklist_json,inspection_status,booking_id)
     SELECT $1,$2,'departure_clean','todo',(SELECT staff_user_id::text FROM housekeeping_staff_room_defaults WHERE owner_id=$1 AND room_id=$2 ORDER BY staff_user_id LIMIT 1),$3,'{}','pending',$4
      WHERE NOT EXISTS (SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned') AND task_type<>'maintenance')`, [ownerId, roomId, now, bookingId]);
@@ -44,6 +45,22 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
 export async function expireGuestWelcome(client, ownerId, roomId, bookingId, now) {
   await client.query(`UPDATE tv_message_rooms t SET expires_at=$3 FROM tv_messages m
      WHERE m.id=t.message_id AND m.owner_id=$1 AND m.booking_id=$4 AND t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3`, [ownerId, roomId, now, bookingId]);
+  await rearmGuestWelcome(client, ownerId, bookingId);
+}
+/**
+ * 23rd review: the move itself — in its own transaction, no clocks compared — tells the journey to send the welcome
+ * again (to the room the guest is in now) when it was not seen yet: its message is forgotten and the alert re-armed.
+ * A copy that expired by itself (36 h, the TV never turned on) or by «Επανάληψη» is therefore never taken for a move.
+ */
+export async function rearmGuestWelcome(client, ownerId, bookingId) {
+  await client.query(
+    `UPDATE journey_actions a SET result_json=((a.result_json::jsonb - 'messageId' - 'sentAt' - 'wokeAt')::text),alerted_at=NULL
+      WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.step='tv_welcome' AND a.result_json LIKE '{%'
+        AND (a.result_json::jsonb ? 'messageId')
+        AND NOT EXISTS (SELECT 1 FROM tv_message_rooms t WHERE t.owner_id=$1 AND t.seen_at IS NOT NULL
+                         AND t.message_id::text=(a.result_json::jsonb->>'messageId'))`,
+    [ownerId, bookingId],
+  );
 }
 /** True when this change takes a checked-in guest out of a room (the old room must then be cleaned). */
 export const leavesRoom = (action, beforeStatus, beforeRoomId, afterRoomId) =>

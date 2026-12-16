@@ -43,16 +43,12 @@ async function context(pool, owner, now) {
 
 /** Send the journey message again: it was sent to another room (the guest moved since) and seen in none (10th review). */
 // 15th review: a copy in this room that already expired (the guest left it and came back, A→B→A) does not count.
-// 22nd review: a copy in this room that expired by itself (36 h, nobody turned the TV on) is not a move either — only
-// a room assignment after the send (2′ allowance for the app server's / cron host's clocks) brings the guest back here.
-async function sentElsewhereUnseen(pool, owner, messageId, roomId, now, bookingId, sentAt) {
-  const r = (await pool.query(
-    `SELECT bool_or(room_id=$3) here_any,bool_or(room_id=$3 AND expires_at>$4) here,bool_or(seen_at IS NOT NULL) seen,
-            (SELECT COALESCE(b.room_assigned_at,0) FROM bookings b WHERE b.owner_id=$1 AND b.id=$5) assigned
-       FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`,
-    [owner, messageId, roomId, now, bookingId],
-  )).rows[0];
-  return r?.here === false && r?.seen !== true && (r?.here_any !== true || Number(r?.assigned ?? 0) > Number(sentAt ?? 0) - 2 * 60_000);
+// 22nd/23rd review: a copy in this room — live or expired — is never a move here: a copy that expired by itself (36 h,
+// nobody turned the TV on) or by «Επανάληψη» must not be sent again. A move back into a room (A→B→A) is told to the
+// journey by the move itself (room-vacate.mjs rearmGuestWelcome); this check is for moves that do not pass there (OTA).
+async function sentElsewhereUnseen(pool, owner, messageId, roomId) {
+  const r = (await pool.query(`SELECT bool_or(room_id=$3) here,bool_or(seen_at IS NOT NULL) seen FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId, roomId])).rows[0];
+  return r?.here === false && r?.seen !== true;
 }
 
 /** Seen-at of the TV welcome message sent for this step (if any). */
@@ -158,7 +154,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       };
       // 9th review (MED-1): a welcome sent to a room the guest was MOVED out of (no row for their room now) is sent
       // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
-      if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId, now, booking.id, prev.result.sentAt))) {
+      if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId))) {
         const rest = { ...prev.result };
         delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
