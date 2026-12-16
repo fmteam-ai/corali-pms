@@ -213,7 +213,7 @@ export async function staffInRoom(client, { owner, screenId, from, to, now = Dat
      UNION ALL SELECT 1 FROM housekeeping_service_done d WHERE d.owner_id=$1 AND d.done_at BETWEEN $3 AND $4
         AND (d.room_id=$2 OR (d.room_id IS NULL AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id
               AND (b.room_id=$2 OR EXISTS (SELECT 1 FROM reservation_audit a WHERE a.owner_id=b.owner_id AND a.booking_id=b.id AND a.action='move'
-                   AND ($2::bigint)::text IN (a.before_json::jsonb->>'room_id',a.after_json::jsonb->>'room_id'))))))
+                   AND ($2::bigint)::text IN ((CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END),(CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)))))))
         -- (9th review NIT: an old row without its room counts for every room the guest was in — staff presence protects)
      UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND reported_at <= $4 AND COALESCE(resolved_at,$5::bigint) >= $3
      LIMIT 1`,
@@ -312,8 +312,8 @@ export const ROOM_OCCUPIED_AT = `
   SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3)
   UNION ALL
   SELECT 1 FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
-   WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND a.before_json::jsonb->>'status'='checked_in'
-     AND a.before_json::jsonb->>'room_id'=($2::bigint)::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM ($2::bigint)::text
+   WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
+     AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=($2::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($2::bigint)::text
      AND b.checked_in_at IS NOT NULL AND b.checked_in_at<=$3
   LIMIT 1`;
 

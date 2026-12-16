@@ -476,8 +476,8 @@ export async function privacyOverview(ownerId: string) {
                       SELECT b.id,b.reference,COALESCE(b.checked_out_at,0) AS out_at FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status='checked_out'
                       UNION ALL
                       SELECT b.id,b.reference,a.created_at FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
-                       WHERE a.owner_id=s.owner_id AND a.action='move' AND a.before_json::jsonb->>'status'='checked_in'
-                         AND a.before_json::jsonb->>'room_id'=s.room_id::text AND (a.after_json::jsonb->>'room_id') IS DISTINCT FROM s.room_id::text) x
+                       WHERE a.owner_id=s.owner_id AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
+                         AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=s.room_id::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM s.room_id::text) x
                       ORDER BY x.out_at DESC, x.id DESC LIMIT 1) d ON true
       WHERE s.owner_id=$1 AND s.active=1 AND r.active=1
         AND NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=s.owner_id AND j.booking_id=d.id AND j.room_id=s.room_id)
