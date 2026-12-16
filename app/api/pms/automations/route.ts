@@ -40,7 +40,7 @@ export async function GET() {
         checkinDaysBefore: Number(s.checkin_days_before), balanceDaysBeforeCheckout: Number(s.balance_days_before_checkout), reviewDaysAfterCheckout: Number(s.review_days_after_checkout),
         sendHour: Number(s.send_hour), preArrivalHour: Number(s.pre_arrival_hour ?? 15), welcomeHour: Number(s.welcome_hour ?? 16), preDepartureHour: Number(s.pre_departure_hour ?? 18),
         reviewUrl: s.review_url, tripadvisorUrl: s.tripadvisor_url ?? "",
-        events: savedEventFlags(parse(s.events_json, {})), templates: withDefaultTemplates(parse(s.templates_json, {})),
+        events: savedEventFlags(parse(s.events_json, {}), Number(s.enabled) === 1, defaultEvents), templates: withDefaultTemplates(parse(s.templates_json, {})),
       }
     : { enabled: false, emailEnabled: true, whatsappEnabled: false, checkinDaysBefore: 3, balanceDaysBeforeCheckout: 1, reviewDaysAfterCheckout: 2, sendHour: 10, preArrivalHour: 15, welcomeHour: 16, preDepartureHour: 18, reviewUrl: "", tripadvisorUrl: "", events: defaultEvents, templates: withDefaultTemplates({}) };
   return Response.json({ ok: true, settings, history: history.rows });

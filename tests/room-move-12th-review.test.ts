@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
-import { arrivalAutomationFlag, confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
+import { arrivalAutomationFlag, confirmJourneyStep, preArrivalFlag, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
 import { checkReliability, recoverReliability } from "../scripts/reliability-core.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
 import { STALE_QUEUE, STALE_QUEUE_NOTE, evalInstructions, evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
@@ -1596,7 +1596,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(tail([unk], { today: "2026-12-20" }), /δεν είναι βέβαιο ότι θα σταλούν αυτόματα/, "54th review NIT-2: arrival day, before check-in — not «late»");
   // (54th review NIT-1: late — always a way forward)
   assert.match(tail([unk], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά \(η επιβεβαίωση ακυρώνει τυχόν αυτόματη αποστολή\)· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/);
-  assert.match(tail([unk], { arrivalAutomationOn: false }), /Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· οι οδηγίες άφιξης δεν θα σταλούν αυτόματα\. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/);
+  assert.match(tail([unk], { arrivalAutomationOn: false }), /Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· δεν θα σταλούν αυτόματα\. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/);
   assert.match(tail([unk, { ...stale, event: "pre_arrival", status: "skipped", error: "" }, { ...stale, event: "pre_arrival", channel: "whatsapp", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές/);
   // (53rd review NIT-4: two copies sent — the first one shown, whatever the row order)
   // (54th review LOW-3: earliest wins whatever the channel; a tie goes to email; a known time beats an unknown one)
@@ -1624,9 +1624,29 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.equal(flags.checkin, true);
   assert.equal(flags.cancellation, true, "triggered messages stay on unless switched off");
   assert.equal(flags.balance, true, "the balance reminder stays on unless switched off");
-  assert.equal(savedEventFlags({ balance: false, cancellation: false }).balance, false);
+  const off = savedEventFlags({ balance: false, cancellation: false });
+  assert.equal(off.balance, false);
+  assert.equal(off.cancellation, false, "57th review NIT-2: a triggered message switched off stays off");
+  // (57th review LOW-1: main switch off — a scheduled message missing from a row made by another page shows its default)
+  const defaults = { pre_arrival: true, welcome: true, instay: false } as const;
+  const first = savedEventFlags({ confirmation: true, checkin: true, balance: true, review: false }, false, defaults);
+  assert.equal(first.pre_arrival, true, "before the fix: unticked on first set-up — the 72-hour instructions never sent");
+  assert.equal(first.welcome, true);
+  assert.equal(first.instay, false);
+  assert.equal(first.review, false, "a saved choice is kept");
+  assert.equal(savedEventFlags({ checkin: true }, true, defaults).pre_arrival, false, "main switch on: as the cron reads it");
+  assert.match(readFileSync("app/api/pms/automations/route.ts", "utf8"), /events: savedEventFlags\(parse\(s\.events_json, \{\}\), Number\(s\.enabled\) === 1, defaultEvents\)/);
+  // (57th review LOW-2: the worker's own switch for the instructions, and its wiring into the evaluator)
+  assert.equal(preArrivalFlag(1, { pre_arrival: false, checkin: true }), false);
+  assert.equal(preArrivalFlag(1, { pre_arrival: true }), true);
+  assert.equal(preArrivalFlag(0, { pre_arrival: true }), false);
+  const worker = readFileSync("scripts/journey-worker.mjs", "utf8");
+  assert.match(worker, /const preArrivalAutomationOn = preArrivalFlag\(auto\.rows\[0\]\?\.enabled, events\);/);
+  assert.match(worker, /preArrivalAutomationOn: c\.preArrivalAutomationOn,/);
+  // (57th review LOW-3: invitation on, instructions off, nothing queued — no promise of instructions)
+  assert.match(String(evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [] } as never).detail), /^Μόνο η πρόσκληση για online check-in στέλνεται αυτόματα· οι οδηγίες άφιξης όχι/);
+  assert.equal(String(evalInstructions({ ...base, deliveries: [] } as never).detail), "Θα σταλούν από τα αυτόματα μηνύματα.");
   assert.equal(savedEventFlags([]).pre_arrival, false);
-  assert.match(readFileSync("app/api/pms/automations/route.ts", "utf8"), /events: savedEventFlags\(parse\(s\.events_json, \{\}\)\)/);
   // (46th review LOW-1: two channels — one skipped, one unknown: never «δεν θα σταλούν»)
   for (const order of [["skipped", "uncertain"], ["uncertain", "skipped"]]) {
     assert.match(tail(order.map((st, i) => ({ ...stale, event: "pre_arrival", channel: i ? "whatsapp" : "email", status: st, error: "" }))), /Δεν είναι γνωστό αν στάλθηκαν/);

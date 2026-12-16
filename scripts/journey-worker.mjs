@@ -40,7 +40,7 @@ async function context(pool, owner, now) {
   const events = parse(auto.rows[0]?.events_json, {});
   const arrivalAutomationOn = arrivalAutomationFlag(auto.rows[0]?.enabled, events);
   // (56th review LOW-3: the arrival instructions alone — what the messages step says about them)
-  const preArrivalAutomationOn = eventOn("pre_arrival", events, Number(auto.rows[0]?.enabled ?? 0) === 1);
+  const preArrivalAutomationOn = preArrivalFlag(auto.rows[0]?.enabled, events);
   return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn, preArrivalAutomationOn };
 }
 
@@ -83,6 +83,11 @@ async function tvSeen(pool, owner, messageId, roomId, bookingId) {
 export function arrivalAutomationFlag(enabled, events) {
   const on = Number(enabled ?? 0) === 1;
   return eventOn("pre_arrival", events, on) || eventOn("checkin", events, on);
+}
+
+/** 56th/57th review: the arrival instructions' own switch (main switch on and pre_arrival switched on), as the cron reads it. */
+export function preArrivalFlag(enabled, events) {
+  return eventOn("pre_arrival", events, Number(enabled ?? 0) === 1);
 }
 
 export function welcomeExpiry(checkOut, checkOutTime, sentAt) {

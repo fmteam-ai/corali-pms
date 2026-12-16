@@ -80,7 +80,7 @@ function invitationConfirmTail(pre, late, autoOn) {
   // confirmation, which skips an automatic copy — the only chance of a second copy is one due in between. Always an exit.)
   const close = "· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση.";
   const send = "στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση ακυρώνει τυχόν αυτόματη αποστολή)";
-  if (!autoOn) return ` Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· οι οδηγίες άφιξης δεν θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
+  if (!autoOn) return ` Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· δεν θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
   if (late) return ` Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, ${send}${close}`;
   return ` Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά και δεν είναι βέβαιο ότι θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, ${send}${close}`;
 }
@@ -139,6 +139,8 @@ export function evalInstructions(c) {
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
   if (!arrivalAutomationOn) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
+  // (57th review LOW-3: only the invitation is sent automatically — the instructions are not promised)
+  if (!preArrivalOn) return { status: "pending", detail: "Μόνο η πρόσκληση για online check-in στέλνεται αυτόματα· οι οδηγίες άφιξης όχι — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };
 }
 
