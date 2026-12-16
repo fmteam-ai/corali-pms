@@ -41,10 +41,13 @@ export async function automationHealth(ownerId: string) {
     // v187: payments, POS room charges and app orders against the folios (30 days).
     reconcile({ pool: db(), owner: ownerId, fromMs: Date.now() - 30 * 86_400_000 }),
   ]);
+  // (45th review NIT-1: whether «retry all» has anything to send — over all it takes, not only the 100 rows listed)
+  const canRetryAll = (await db().query(`SELECT EXISTS(SELECT 1 FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 AND d.last_error IS DISTINCT FROM $3 AND NOT ${confirmedArrivalSql("d")}) AS x`, [ownerId, Date.now() - 7 * 86_400_000, STALE_QUEUE])).rows[0]?.x === true;
   return {
     steps: status.rows.map((s) => ({ name: String(s.name), lastRunAt: Number(s.last_run_at), lastOkAt: s.last_ok_at ? Number(s.last_ok_at) : null, status: String(s.last_status), error: String(s.last_error), ms: Number(s.last_ms), runs: Number(s.runs), failures: Number(s.failures), consecutive: Number(s.consecutive_failures) })),
     failures: failures.rows.map((f) => ({ name: String(f.name), status: String(f.status), error: String(f.error), at: Number(f.created_at) })),
     reconciliation: money,
+    canRetryAll,
     failedMessages: deliveries.rows.map((d) => ({ id: Number(d.id), event: String(d.event_key), channel: String(d.channel), error: d.last_error === STALE_QUEUE ? STALE_QUEUE_NOTE : String(d.last_error), stale: d.last_error === STALE_QUEUE, attempts: Number(d.attempts), at: Number(d.updated_at), reference: String(d.reference), guest: String(d.guest_name) })),
   };
 }
@@ -87,8 +90,11 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
     if (a.step === "msg_instructions" && cur && !isConfirmed) {
       // A failed message is queued again before the check, so the retry really re-sends it.
-      await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE)
-          UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now]); // (38th review M2: tries start again — staff asked)
+      // (45th review MED-1: a message left waiting for days goes only when it is what the step reports — alone; next to a
+      // real failure the step names that one, so only that one is resent)
+      await c.query(`WITH f AS (SELECT id,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
+          l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4 OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4))
+          UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now, STALE_QUEUE]); // (38th review M2: tries start again — staff asked)
     }
     if (a.step === "tv_welcome") {
       // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message
@@ -138,7 +144,7 @@ export async function retryFailedMessages(ownerId: string, deliveryId?: number) 
     // takes a message left waiting for days by older code — that one only on its own, by choice)
     `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : "AND d.last_error IS DISTINCT FROM $4"} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
      UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
-    [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId || STALE_QUEUE],
+    [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId || STALE_QUEUE], // (ids are positive — 0 is never «one»)
   );
   return r.rowCount ?? 0;
 }

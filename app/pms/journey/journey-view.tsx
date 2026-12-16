@@ -1,4 +1,5 @@
 "use client";
+import { retryResultText } from "@/lib/journey-retry-text";
 import Link from "next/link";
 import { useState } from "react";
 import type { JourneyStay, automationHealth } from "@/lib/journey";
@@ -29,7 +30,7 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
       setStays(d.stays); setHealth(d.health);
       // (32nd review NIT-3: a step confirmed by hand is left as it is — said so, not «retried»)
       // (43rd review LOW-1: «retry all» says how many it really queued — none is said as none)
-      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : typeof d.info?.requeued === "number" && !("id" in body) ? (d.info.requeued ? (el ? `Μπήκαν ξανά σε αποστολή: ${d.info.requeued}.` : `Queued again: ${d.info.requeued}.`) : (el ? "Δεν υπήρχε κάτι για αποστολή." : "Nothing to send.")) : ok);
+      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : retryResultText(d.info?.requeued, !("id" in body), el) ?? ok);
     } finally { setBusy(false); }
   }
   const failing = stays.filter((s) => s.actions.some((a) => a.status === "failed")).length;
@@ -85,7 +86,7 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
           <div className="card">
             <h2>{el ? "Αποτυχημένα μηνύματα πελατών (7 μέρες)" : "Failed guest messages (7 days)"}</h2>
             {health.failedMessages.length === 0 ? <p className="muted">{el ? "Κανένα." : "None."}</p> : <>
-              {canAct && health.failedMessages.some((m) => !m.stale) && <button type="button" className="primaryAction" disabled={busy} onClick={() => void post({ action: "retry_messages" }, el ? "Μπήκαν ξανά σε αποστολή." : "Queued again.")}>↻ {el ? "Επανάληψη όλων" : "Retry all"}</button>}
+              {canAct && health.canRetryAll && <button type="button" className="primaryAction" disabled={busy} onClick={() => void post({ action: "retry_messages" }, el ? "Μπήκαν ξανά σε αποστολή." : "Queued again.")}>↻ {el ? "Επανάληψη όλων" : "Retry all"}</button>}
               <div className="tableWrap"><table><tbody>{health.failedMessages.map((m) => <tr key={m.id}><td>{when(m.at)}</td><td>{m.reference} · {m.guest}</td><td>{m.event} · {m.channel}</td><td className="muted">{m.error}</td><td>{canAct && <button type="button" className="linkButton" disabled={busy} onClick={() => void post({ action: "retry_messages", id: m.id }, el ? "Μπήκε ξανά σε αποστολή." : "Queued again.")}>↻</button>}</td></tr>)}</tbody></table></div>
             </>}
           </div>

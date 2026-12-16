@@ -22,7 +22,7 @@ export const confirmedArrivalSql = (d) => `(${d}.event_key='pre_arrival' AND EXI
  * marker, never shown and never to be changed (rows already marked rely on it); never sent on its own (cron, journey) */
 export const STALE_QUEUE = "STALE_QUEUE";
 /** what staff read for it */
-export const STALE_QUEUE_NOTE = "Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά.";
+export const STALE_QUEUE_NOTE = "Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε.";
 export const CONFIRMED_SKIP_NOTE = "Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται";
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
@@ -57,6 +57,14 @@ export function evalHkReady(c) {
   return { status: "failed", detail: `Δεν είναι έτοιμο και δεν έχει οριστεί ώρα ετοιμότητας (check-in ${hhmm(checkInMs)}).`, next: now + 5 * MIN, alert: "housekeeping" };
 }
 
+/** 45th review LOW-1: what is known of the arrival instructions next to a stuck check-in invitation — said as it is */
+function arrivalTail(pre, late) {
+  if (pre?.status === "skipped") return " Οι οδηγίες άφιξης παραλείφθηκαν και δεν θα σταλούν.";
+  if (pre?.status === "uncertain") return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία».";
+  if (pre) return "";
+  return late ? " Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in." : " Οι οδηγίες άφιξης, αν είναι ενεργές, στέλνονται κανονικά στην ώρα τους.";
+}
+
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
 export function evalInstructions(c) {
   const { booking: b, now, checkInMs, deliveries = [], arrivalAutomationOn, prev } = c;
@@ -78,7 +86,7 @@ export function evalInstructions(c) {
   // invitation or the arrival instructions — and decides; no guess about messages not created yet. Rows from older code only)
   if (stale.length) return stale.some((d) => d.event === "pre_arrival")
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
-    : { status: "failed", detail: "Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη». Οι οδηγίες άφιξης, αν είναι ενεργές, στέλνονται κανονικά στην ώρα τους.", next: now + 30 * MIN, alert: "reception" };
+    : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.find((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
   if (!arrivalAutomationOn) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };

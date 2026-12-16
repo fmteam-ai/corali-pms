@@ -1375,7 +1375,7 @@ test("39th review LOW-1 / 40th review MED-1: a message left waiting by older cod
   assert.ok(failed.includes(`cancellation:${STALE_QUEUE_NOTE}`), JSON.stringify(failed));
   // (41st review NIT-3: the reliability page does not count tries that were never sends)
   const text = JSON.stringify(await checkReliability({ pool: { query: q }, owner: o }));
-  assert.match(text, /«cancellation» \(email\) απέτυχε · Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε\. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά\."/);
+  assert.match(text, /«cancellation» \(email\) απέτυχε · Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε\. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε\."/);
 });
 
 test("41st review LOW-1: the guest journey never resends on its own an arrival message left waiting for days by older code — reception decides", async () => {
@@ -1460,11 +1460,11 @@ test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on
   walk(items);
   assert.equal(found.length, 2);
   assert.equal(retryAllType(found), null, "before the fix: «Επανάληψη όλων» offered — and it sent nothing");
-  const view = readFileSync("app/pms/journey/journey-view.tsx", "utf8");
-  assert.match(view, /health\.failedMessages\.some\(\(m\) => !m\.stale\)/);
-  assert.match(view, /typeof d\.info\?\.requeued === "number" && !\("id" in body\)/, "44th review NIT-3: a count only for «all»");
-  assert.match(view, /Δεν υπήρχε κάτι για αποστολή/);
-  assert.match(readFileSync("app/pms/automations/automations-manager.tsx", "utf8"), /STALE_QUEUE:`\$\{STALE_QUEUE_NOTE\} · Left stuck/, "the history shows the sentence, not the code");
+  // (45th review NIT-1/LOW-3: whether «all» has anything to send comes from the server; the texts from helpers)
+  assert.equal((await automationHealth(o)).canRetryAll, false, "only stale ones: no «Επανάληψη όλων»");
+  assert.match(readFileSync("app/pms/journey/journey-view.tsx", "utf8"), /health\.canRetryAll &&/);
+  const { deliveryReason } = loadModule("lib/delivery-reasons.ts");
+  assert.ok(String(deliveryReason(STALE_QUEUE)).startsWith(`${STALE_QUEUE_NOTE} · Left stuck`), "the history shows the sentence, not the code");
   // the journey: alerts reception once over two runs, does not resend; its «Επανάληψη» queues it
   await mark(x.g, STALE_QUEUE);
   const alerts = async () => Number((await q(`SELECT count(*) n FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%Maria P%'`, [o])).rows[0].n);
@@ -1474,6 +1474,54 @@ test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on
   assert.equal(await alerts() - a0, 1, "reception told once");
   await retryJourney(o, x.id, 1);
   assert.equal(await state(x.g), "pending", "«Επανάληψη» — staff decided");
+});
+
+test("45th review MED-1/NIT-1: the step's «Επανάληψη» resends what the alert names — a message left waiting for days goes only when it is the one reported", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  harness.db = db;
+  const { retryJourney, automationHealth } = loadModule("lib/journey.ts");
+  const x = await arrivalWithFailedInstructions(q, "X");
+  const now = Date.now();
+  // a real failure (pre-arrival, named in the alert) next to a stale invitation (not named)
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='SMTP 451',updated_at=$2 WHERE booking_id=$1`, [x.g, now]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'failed',5,$3,1,$4)`, [o, x.g, STALE_QUEUE, now]);
+  assert.equal((await automationHealth(o)).canRetryAll, true, "a real failure: «Επανάληψη όλων» offered");
+  await retryJourney(o, x.id, 1);
+  const rows = async () => (await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`);
+  assert.deepEqual(await rows(), ["checkin:failed", "pre_arrival:pending"], "before the fix: the stale invitation went too, unmentioned");
+  // only the stale one left: the alert names it — «Επανάληψη» sends it
+  await q(`UPDATE message_deliveries SET status='sent' WHERE booking_id=$1 AND event_key='pre_arrival'`, [x.g]);
+  await retryJourney(o, x.id, 1);
+  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:sent"]);
+  // (NIT-1: over all rows «all» would take, not the 100 listed)
+  await q(`UPDATE message_deliveries SET status='failed',last_error=$2,updated_at=$3 WHERE booking_id=$1`, [x.g, STALE_QUEUE, now]);
+  assert.equal((await automationHealth(o)).canRetryAll, false);
+});
+
+test("45th review LOW-1: a stuck check-in invitation says what is known of the arrival instructions", () => {
+  const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
+  const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE as string, sentAt: null };
+  const tail = (deliveries: unknown[], extra = {}) => String(evalInstructions({ ...base, ...extra, deliveries: [stale, ...deliveries] } as never).detail);
+  assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Οι οδηγίες άφιξης παραλείφθηκαν και δεν θα σταλούν\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
+  assert.match(tail([{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/);
+  assert.match(tail([], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in\.$/, "arrival day, past check-in: not «on time»");
+  assert.match(tail([]), /στέλνονται κανονικά στην ώρα τους\.$/);
+});
+
+test("45th review LOW-2/LOW-3/NIT-3: the texts after a resend and in the history are the real ones", () => {
+  const { retryResultText } = loadModule("lib/journey-retry-text.ts");
+  assert.equal(retryResultText(2, true, true), "Μπήκαν ξανά σε αποστολή: 2.");
+  assert.equal(retryResultText(0, true, true), "Δεν υπήρχε κάτι για αποστολή.");
+  assert.equal(retryResultText(1, false, true), "Μπήκε ξανά σε αποστολή.");
+  assert.match(String(retryResultText(0, false, true)), /^Δεν μπήκε σε αποστολή/, "before the fix: a per-message resend that did nothing said «Μπήκαν ξανά σε αποστολή.»");
+  assert.equal(retryResultText(undefined, false, true), null, "other actions keep their own text");
+  const { deliveryReason } = loadModule("lib/delivery-reasons.ts");
+  assert.equal(deliveryReason(null), "—");
+  assert.equal(deliveryReason("SMTP 451"), "SMTP 451");
+  assert.match(String(deliveryReason("PAYMENT_IN_PROGRESS")), /^Σε αναμονή: πληρωμή σε εξέλιξη/);
+  assert.equal(STALE_QUEUE_NOTE, "Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε.", "never sent — so not «ξανά»");
 });
 
 test("39th review LOW-2: the menu badge leaves out the pre-arrival messages of stays confirmed by hand", async () => {
