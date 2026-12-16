@@ -7,6 +7,7 @@ import { CONFIRMED_SKIP_NOTE, FINAL, JOURNEY_STEPS, STALE_QUEUE, STEP_LABELS, au
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
 import { normalizePowerSettings } from "./tv-power-core.mjs";
 import { athensMs } from "./access-card-core.mjs";
+import { eventOn } from "./automation-core.mjs";
 
 const parse = (v, d) => { try { const x = JSON.parse(String(v ?? "")); return x && typeof x === "object" ? x : d; } catch { return d; } };
 const athensDate = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
@@ -37,7 +38,7 @@ async function context(pool, owner, now) {
   const checkOutTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(outSetting) ? outSetting : "11:00";
   const acEnabled = normalizePowerSettings(parse(power.rows[0]?.settings_json, {})).acEnabled;
   const events = parse(auto.rows[0]?.events_json, {});
-  const arrivalAutomationOn = Number(auto.rows[0]?.enabled ?? 0) === 1 && (events.pre_arrival !== false || events.checkin !== false);
+  const arrivalAutomationOn = arrivalAutomationFlag(auto.rows[0]?.enabled, events);
   return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn };
 }
 
@@ -75,6 +76,13 @@ async function tvSeen(pool, owner, messageId, roomId, bookingId) {
  * it was sent — a stay shortened later (OTA / move of dates) with a forgotten check-out never leaves one guest's
  * welcome for the next guest of the room. Each run also brings an unseen welcome forward to the current check-out.
  */
+/** 55th review LOW-1: arrival messages are «on» exactly when the message cron would create one — the same rule (eventOn):
+ * main switch on and the event switched on explicitly (a missing key is off, as the cron reads it). */
+export function arrivalAutomationFlag(enabled, events) {
+  const on = Number(enabled ?? 0) === 1;
+  return eventOn("pre_arrival", events, on) || eventOn("checkin", events, on);
+}
+
 export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
   const day = String(checkOut).slice(0, 10);
   const out = /^\d{4}-\d\d-\d\d$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) ? athensMs(day, checkOutTime) : NaN;

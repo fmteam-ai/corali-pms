@@ -74,13 +74,15 @@ function invitationConfirmTail(pre, late, autoOn) {
   if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη) πριν επιβεβαιώσετε το βήμα.";
   if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν (δεν πληρούσαν τις προϋποθέσεις αποστολής)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
   if (pre.length) return ""; // (guard: sent, failed and on-its-way rows have returned before this branch)
-  // (53rd/54th review: nothing queued. Late or automation off — no automatic copy can come, so sending by hand and then
-  // confirming is safe. Otherwise one may still come later: confirming cancels it, and a manual send is followed by the
-  // confirmation at once, so an automatic copy due in the meantime is the only (small) chance of a second copy)
+  // (53rd–55th review: nothing queued. With automation off none can come. Otherwise it is not known whether one will
+  // (switched off per message, due time passed or before the settings were saved, no usable channel; or a late copy if
+  // staff add a contact), so nothing is promised and no one waits for it: a manual send is followed at once by the
+  // confirmation, which skips an automatic copy — the only chance of a second copy is one due in between. Always an exit.)
   const close = "· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση.";
-  if (late) return ` Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
-  if (!autoOn) return ` Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα, άρα οι οδηγίες άφιξης δεν θα σταλούν αυτόματα. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
-  return " Οι οδηγίες άφιξης δεν έχουν μπει ακόμη στην ουρά και μπορεί να σταλούν αυτόματα αργότερα — η επιβεβαίωση του βήματος ακυρώνει την αυτόματη αποστολή τους. Αν τις στείλετε εσείς, επιβεβαιώστε το βήμα αμέσως μετά· αλλιώς επιβεβαιώστε το αφού σταλούν.";
+  const send = "στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά (η επιβεβαίωση ακυρώνει την αυτόματη αποστολή)";
+  if (!autoOn) return ` Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα· οι οδηγίες δεν θα σταλούν από μόνες τους. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
+  if (late) return ` Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, ${send}${close}`;
+  return ` Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά και δεν είναι βέβαιο ότι θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, ${send}${close}`;
 }
 
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
