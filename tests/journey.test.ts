@@ -77,6 +77,7 @@ test("orchestrator on the real schema: actions, history, one alert, manual confi
     await db.query(`INSERT INTO room_ac_devices(owner_id,room_id,device_id,updated_at) VALUES($1,5,'ac',1)`, [o]);
     await db.query(`INSERT INTO tv_power_settings(owner_id,settings_json,updated_at) VALUES($1,'{"acEnabled":true}',1)`, [o]).catch(async () => db.query(`INSERT INTO tv_power_settings(owner_id,settings_json) VALUES($1,'{"acEnabled":true}')`, [o]));
     await db.query(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,last_error,created_at,updated_at) VALUES($1,1,'checkin','email',1,'failed','SMTP 550',1,1)`, [o]);
+    await db.query(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1)`, [o]); // (63rd review: automation on — with it off a resend is skipped, so no retry)
     const r1 = await runJourney({ pool, owner: o, now, });
     assert.deepEqual(r1.actions.map((a) => a.action).sort(), ["ac_precondition", "retry_deliveries"]);
     const rows = Object.fromEntries((await db.query<{ step: string; status: string }>(`SELECT step,status FROM journey_actions`)).rows.map((r) => [r.step, r.status]));

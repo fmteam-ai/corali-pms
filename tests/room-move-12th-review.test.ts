@@ -1332,6 +1332,7 @@ test("39th review LOW-2: the journey's own retry runs at most twice per stay —
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (63rd review: automation on — with it off a resend is skipped, so no retry)
   const x = await arrivalWithFailedInstructions(q, "X");
   await q(`UPDATE message_deliveries SET attempts=5 WHERE booking_id=$1`, [x.g]);
   let requeued = 0;
@@ -1422,6 +1423,7 @@ test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (63rd review: automation on — with it off a resend is skipped, so no retry)
   harness.db = db;
   const { retryFailedMessages, retryJourney } = loadModule("lib/journey.ts");
   const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
@@ -1550,7 +1552,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     // (51st review L3: for the invitation, confirming would stop the arrival instructions — never advised)
     { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά και δεν είναι βέβαιο ότι θα σταλούν αυτόματα\. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και επιβεβαιώστε το βήμα αμέσως μετά \(η επιβεβαίωση ακυρώνει τυχόν αυτόματη αποστολή\)· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/ },
     // (52nd review LOW-1: instructions skipped — confirming is allowed; instructions unknown — checked first)
-    { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Η αποστολή των οδηγιών άφιξης παραλείφθηκε \(δεν πληρούνταν οι προϋποθέσεις αποστολής\)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
+    { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Η αποστολή των οδηγιών άφιξης παραλείφθηκε \(δεν πληρούνταν οι προϋποθέσεις\)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
     { name: "stale invitation + unknown copy, instructions unknown", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "uncertain"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» \(ή ρωτήστε τον πελάτη\) πριν επιβεβαιώσετε το βήμα\.$/ },
     { name: "mixed: one on its way, one not", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"], ["checkin", "email", "failed", "SMTP 550"]], goes: ["checkin:email", "pre_arrival:email"], detail: /περιμένετε να ολοκληρωθεί\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε/ },
     { name: "two channels, two errors", rows: [["pre_arrival", "whatsapp", "failed", "WA 131047"], ["pre_arrival", "email", "failed", "SMTP 451"]], goes: ["pre_arrival:email", "pre_arrival:whatsapp"], retries: 0, detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: SMTP 451· WhatsApp: WA 131047\)\. Νέα προσπάθεια 1\/2\.$/ },
@@ -1584,7 +1586,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
   const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE as string, sentAt: null };
   const tail = (deliveries: unknown[], extra = {}) => String(evalInstructions({ ...base, ...extra, deliveries: [stale, ...deliveries] } as never).detail);
-  assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Η αποστολή των οδηγιών άφιξης παραλείφθηκε \(δεν πληρούνταν οι προϋποθέσεις αποστολής\)\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
+  assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Η αποστολή των οδηγιών άφιξης παραλείφθηκε \(δεν πληρούνταν οι προϋποθέσεις\)\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
   assert.match(tail([{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/);
   assert.match(tail([], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in\.$/, "arrival day, past check-in: not «on time»");
   assert.match(tail([]), /δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα\.$/, "46th review LOW-2: no promise it will be sent");
@@ -1687,36 +1689,69 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   const M = "στείλτε τις οδηγίες χειροκίνητα αν χρειάζονται.";
   const sTail = (e: { detail?: unknown }) => String(e.detail).replace(/^Στάλθηκε η πρόσκληση για online check-in \((email|WhatsApp), [^)]*\)/, "");
   const T = {
-    unk: `· δεν είναι γνωστό αν στάλθηκαν και οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία»· αν δεν εμφανίζονται εκεί, ρωτήστε τον πελάτη και, αν δεν τις έλαβε, ${M}`,
-    q: "· οι οδηγίες άφιξης ήταν ακόμη στην ουρά αποστολής κατά τον έλεγχο. Αν τελικά δεν σταλούν, θα εμφανιστούν στη σελίδα «Αξιοπιστία».",
+    unk: "· δεν είναι γνωστό αν στάλθηκαν και οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία»· αν δεν εμφανίζονται εκεί, ρωτήστε τον πελάτη και, αν δεν τις έλαβε, στείλτε τις οδηγίες χειροκίνητα.",
+    q: "· οι οδηγίες άφιξης είναι στην ουρά αποστολής.",
+    qOff: `· οι οδηγίες άφιξης είχαν μπει στην ουρά, αλλά το αυτόματο μήνυμά τους είναι πλέον απενεργοποιημένο και δεν θα σταλούν — ${M}`,
     fail: `· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — πατήστε «Επανάληψη» στη σελίδα «Αξιοπιστία» ή ${M}`,
-    skip: `· η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις αποστολής) — ${M}`,
+    failOff: `· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — ${M}`,
+    skip: `· η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις) — ${M}`,
   };
   for (const on of [true, false]) {
-    const evS = (rows: unknown[]) => ev2(rows, { preArrivalAutomationOn: on, prev: { result: { retries: 2 } } });
+    const evS = (rows: unknown[], extra = {}) => ev2(rows, { preArrivalAutomationOn: on, prev: { result: { retries: 2 } }, ...extra });
     for (const st of ["pending", "processing"]) {
       const e = evS([inv, { ...preU, status: st }]);
-      assert.equal(e.status, "succeeded"); assert.equal(e.next, null);
-      assert.equal(sTail(e), T.q);
+      // (63rd review MED-1: on — the step stays open while the copy is queued; off — the sender skips it, said so, final)
+      if (on) { assert.equal(e.status, "pending"); assert.notEqual(e.next, null); assert.equal(sTail(e), T.q); }
+      else { assert.equal(e.status, "succeeded"); assert.equal(e.next, null); assert.equal(sTail(e), T.qOff, "before the fix: «θα εμφανιστούν στη σελίδα «Αξιοπιστία»» — false, a skipped copy is not listed"); }
     }
     assert.equal(sTail(evS([inv, preU])), T.unk);
-    for (const err of ["SMTP 451", STALE_QUEUE]) assert.equal(sTail(evS([inv, { ...preU, status: "failed", error: err }])), T.fail);
+    // (63rd review LOW-1: off — no «Επανάληψη»: a resent copy would be skipped)
+    for (const err of ["SMTP 451", STALE_QUEUE]) assert.equal(sTail(evS([inv, { ...preU, status: "failed", error: err }])), on ? T.fail : T.failOff);
     assert.equal(sTail(evS([inv, { ...preU, status: "skipped" }])), T.skip);
     // (62nd review: order with mixed instructions rows — unknown > queued > failed > skipped)
     assert.equal(sTail(evS([inv, { ...preU, status: "pending" }, preU])), T.unk);
-    assert.equal(sTail(evS([inv, { ...preU, status: "failed", error: "x" }, { ...preU, channel: "whatsapp", status: "pending" }])), T.q);
-    assert.equal(sTail(evS([inv, { ...preU, status: "skipped" }, { ...preU, channel: "whatsapp", status: "failed", error: "x" }])), T.fail);
-    // (MED-1 A/B/C: the invitation sent on one channel, failed / stuck / unknown on another — sent, no alert)
+    assert.equal(sTail(evS([inv, { ...preU, status: "failed", error: "x" }, { ...preU, channel: "whatsapp", status: "pending" }])), on ? T.q : T.qOff);
+    assert.equal(sTail(evS([inv, { ...preU, status: "skipped" }, { ...preU, channel: "whatsapp", status: "failed", error: "x" }])), on ? T.fail : T.failOff);
+    // (MED-1 A/B/C: the invitation sent on one channel, failed / stuck / unknown on another — never «not sent», no alert)
     for (const other of [{ ...invU, status: "failed", error: "x" }, { ...invU, status: "failed", error: STALE_QUEUE }, invU]) {
-      const e = evS([inv, other, { ...preU, status: "pending" }]);
+      const e = evS([inv, other, { ...preU, status: "skipped" }]);
       assert.equal(e.status, "succeeded"); assert.equal(e.alert, undefined);
       assert.ok(String(e.detail).startsWith(head), "before the fix: «Η πρόσκληση … δεν στάλθηκε» although it was sent");
     }
   }
-  // (62nd review MED-1: no instructions row — the invitation is not called «the instructions», on or off)
-  assert.equal(sTail(ev2([inv])), `· για τις οδηγίες άφιξης δεν υπήρχε ακόμη μήνυμα στην ουρά κατά τον έλεγχο — ${M}`);
+  // (62nd review MED-1, 63rd review MED-2: no instructions row. On, before check-in — open, no «send by hand» while an
+  // automatic copy may still go out; on, past check-in (today or an earlier day) — final with the way out; off — final)
+  const noRow = ev2([inv]);
+  assert.equal(noRow.status, "pending"); assert.notEqual(noRow.next, null);
+  assert.equal(sTail(noRow), "· οι οδηγίες άφιξης δεν έχουν μπει ακόμη στην ουρά αποστολής — ο έλεγχος θα επαναληφθεί.");
+  for (const extra of [{ today: "2026-12-20", now: 3_000_000 }, { today: "2026-12-21" }]) {
+    const e = ev2([inv], extra);
+    assert.equal(e.status, "succeeded");
+    assert.equal(sTail(e), `· οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in — ${M}`);
+  }
+  assert.equal(ev2([inv], { today: "2026-12-20", now: 1_000_000 }).status, "pending", "arrival day, before check-in — still open");
   assert.equal(sTail(ev2([inv], { preArrivalAutomationOn: false })), `· οι οδηγίες άφιξης δεν είχαν προγραμματιστεί να σταλούν αυτόματα — ${M}`);
-  assert.match(String(ev2([{ ...inv, channel: "whatsapp" }]).detail), /^Στάλθηκε η πρόσκληση για online check-in \(WhatsApp, /);
+  assert.match(String(ev2([{ ...inv, channel: "whatsapp" }], { preArrivalAutomationOn: false }).detail), /^Στάλθηκε η πρόσκληση για online check-in \(WhatsApp, /);
+  assert.match(String(ev2([{ ...inv, sentAt: null }], { preArrivalAutomationOn: false }).detail), /^Στάλθηκε η πρόσκληση για online check-in \(email\)· /, "no time — channel only");
+  // (63rd review MED-3: automation off — the sender would skip a resend: no automatic retry, no «Επανάληψη», a manual send
+  // instead; reception is still alerted — the guest has no instructions)
+  const offF = { arrivalAutomationOn: false, preArrivalAutomationOn: false };
+  for (const rows of [[{ ...preU, status: "failed", error: STALE_QUEUE }], [{ ...invU, status: "failed", error: STALE_QUEUE }], [{ ...invU, status: "failed", error: STALE_QUEUE }, { ...invU, channel: "email" }]]) {
+    const e = ev2(rows, offF);
+    assert.equal(e.status, "failed"); assert.equal(e.alert, "reception");
+    assert.ok(!String(e.detail).includes("πατήστε «Επανάληψη»") || rows.length === 2);
+  }
+  assert.match(String(ev2([{ ...preU, status: "failed", error: STALE_QUEUE }], offF).detail), /αν ναι, στείλτε τις οδηγίες χειροκίνητα \(το αυτόματο μήνυμα είναι απενεργοποιημένο\)\.$/);
+  assert.match(String(ev2([{ ...invU, status: "failed", error: STALE_QUEUE }], offF).detail), /αν ναι, στείλτε τη χειροκίνητα \(τα αυτόματα μηνύματα είναι απενεργοποιημένα\)\./);
+  const offFail = ev2([{ ...preU, status: "failed", error: "SMTP 451" }], { ...offF, prev: { result: { retries: 0 } } });
+  assert.equal(offFail.status, "failed"); assert.equal(offFail.alert, "reception"); assert.equal(offFail.action, undefined, "before the fix: an automatic retry the sender skips");
+  assert.equal(offFail.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: SMTP 451). Στείλτε τις οδηγίες χειροκίνητα.");
+  // instructions' own message off, overall on: no retry, no «Επανάληψη», an alert stays (reception must act)
+  const preOffFail = ev2([{ ...preU, status: "failed", error: "SMTP 451" }, { ...preU, channel: "whatsapp", status: "pending" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
+  assert.equal(preOffFail.status, "failed"); assert.equal(preOffFail.alert, "reception");
+  assert.equal(preOffFail.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: SMTP 451). Στείλτε τις οδηγίες χειροκίνητα.", "a queued copy whose message is off is not «on its way»");
+  // a pre_arrival row stuck while its message is off — manual only
+  assert.match(String(ev2([{ ...preU, status: "failed", error: STALE_QUEUE }], { preArrivalAutomationOn: false }).detail), /αν ναι, στείλτε τις οδηγίες χειροκίνητα \(το αυτόματο μήνυμα είναι απενεργοποιημένο\)\.$/);
   // (61st review LOW-2: automation off, an unknown copy — named, with the way out; no alert even past check-in)
   assert.equal(ev2([preU], { arrivalAutomationOn: false }).detail, `Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης${exitPre}`);
   assert.equal(ev2([preU], { arrivalAutomationOn: false, today: "2026-12-20", now: 3_000_000 }).status, "unconfirmed");
@@ -1726,7 +1761,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   // (62nd review HIGH-1: an unknown invitation past check-in — named, never «not sent»)
   assert.equal(ev2([invU], { today: "2026-12-20", now: 3_000_000 }).detail, "Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκε η πρόσκληση για online check-in (που περιέχει τις οδηγίες) — ρωτήστε τον πελάτη ή δείτε τη σελίδα «Αξιοπιστία». Αν ο πελάτης την έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις οδηγίες χειροκίνητα και μετά επιβεβαιώστε το.");
   // (62nd review LOW-1: both unknown past check-in — both named; a future arrival never alerts)
-  assert.equal(ev2([invU, preU], { today: "2026-12-20", now: 3_000_000 }).detail, "Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης και η πρόσκληση για online check-in — ρωτήστε τον πελάτη ή δείτε τη σελίδα «Αξιοπιστία». Αν ο πελάτης τις έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις οδηγίες χειροκίνητα και μετά επιβεβαιώστε το.");
+  assert.equal(ev2([invU, preU], { today: "2026-12-20", now: 3_000_000 }).detail, "Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης και η πρόσκληση για online check-in — ρωτήστε τον πελάτη ή δείτε τη σελίδα «Αξιοπιστία». Αν ο πελάτης έλαβε τις οδηγίες ή την πρόσκληση, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις οδηγίες χειροκίνητα και μετά επιβεβαιώστε το.");
   for (const rows of [[invU], [preU], [invU, preU]]) assert.equal(ev2(rows, { today: "2026-12-19", now: 3_000_000 }).status, "unconfirmed");
   // (61st review LOW-4: both unknown — the invitation's exit too)
   assert.ok(String(ev2([invU, preU]).detail).endsWith(" Για την πρόσκληση: αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα."));
