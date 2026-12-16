@@ -84,6 +84,10 @@ export async function otherGuestIn(client, ownerId, roomId, bookingId) {
  * the old room exactly as a move by staff does (reservations route): cleaned, «Do not disturb» cleared, their TV data
  * cleared and their welcome sent again to the new room — or, another guest checked in there, only their own welcome
  * there expired. Inside the caller's transaction (booking row locked). True when the room was left.
+ * 31st review NIT-A: a safeguard — today neither path can change the room of a checked-in guest (the OTA sync keeps
+ * their room; guest self-service allows changes only before arrival). Opening either to checked-in guests also needs
+ * what the staff route does: the left room's advisory lock (ascending ids with the new room), a «move» audit row
+ * before this call (vacateRoom's stay window reads it), the TV-privacy check-in rule and power sync for both rooms.
  */
 export async function leaveRoomByMove(client, ownerId, bookingId, beforeStatus, beforeRoomId, afterRoomId, now) {
   if (!leavesRoom("move", beforeStatus, beforeRoomId, afterRoomId)) return false;

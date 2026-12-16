@@ -1,7 +1,7 @@
 type Q = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>;
 /** A pg Pool: `connect` is required for the welcome's transaction on a real server (without it — PGlite, one connection — the queries run on the pool itself). */
 type Pool = { query: Q; connect?: () => Promise<{ query: Q; release: () => void }> };
-export declare function runJourney(x: { pool: Pool; owner: string; now?: number; bookingId?: number | null; step?: string | null; force?: boolean; actor?: string; overrideConfirmed?: boolean }): Promise<{ counts: Record<string, number>; actions: { bookingId: number; step: string; action: string }[]; bookings: number }>;
+export declare function runJourney(x: { pool: Pool; owner: string; now?: number; bookingId?: number | null; step?: string | null; force?: boolean; actor?: string }): Promise<{ counts: Record<string, number>; actions: { bookingId: number; step: string; action: string }[]; bookings: number }>;
 export declare function confirmJourneyStep(x: { pool: Pool; owner: string; actionId: number; userId: number; userName: string; note: string; now?: number }): Promise<void>;
 export declare function recordAutomation(pool: Pool, owner: string, name: string, status: "ok" | "failed" | "timeout", error: unknown, ms: number, now?: number): Promise<void>;
 export declare function welcomeExpiry(checkOut: string, checkOutTime: string, sentAt: number): number;

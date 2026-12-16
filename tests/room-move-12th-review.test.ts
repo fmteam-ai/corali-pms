@@ -886,6 +886,19 @@ test("30th review LOW-3: «Επανάληψη» does not undo a confirmation sta
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1);
 });
 
+test("31st review LOW-A: «Επανάληψη» pressed on a page loaded before a colleague confirmed the step keeps the confirmation", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "seen in person" });
+  harness.db = db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded", "before the fix: re-run over the confirmation");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1);
+});
+
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
   const { athensTime } = loadModule("lib/tv-messages-core.ts");
   assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));

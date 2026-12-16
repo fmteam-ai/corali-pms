@@ -155,7 +155,7 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
  * One pass. `bookingId` / `step` / `force` let the PMS run one stay or one step at once («Επανάληψη»). Returns counts
  * per status and the actions performed.
  */
-export async function runJourney({ pool, owner, now = Date.now(), bookingId = null, step = null, force = false, actor = "system", overrideConfirmed = false }) {
+export async function runJourney({ pool, owner, now = Date.now(), bookingId = null, step = null, force = false, actor = "system" }) {
   const c = await context(pool, owner, now);
   const counts = { succeeded: 0, failed: 0, unconfirmed: 0, pending: 0, skipped: 0 }, actions = [];
   const checkInMs = hotelMs(c.today, /^([01]\d|2[0-3]):[0-5]\d$/.test(c.checkInTime) ? c.checkInTime : DEFAULT_CHECKIN_TIME);
@@ -167,9 +167,9 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       const prevRow = c.prev.find((p) => Number(p.booking_id) === booking.id && p.step === s) ?? null;
       // (a welcome staff confirmed by hand stays confirmed after a move: a move does not re-arm it either — 27th review NIT-2)
       if (prevRow && !force && Number(prevRow.next_check_at) > now) { counts[prevRow.status] = (counts[prevRow.status] ?? 0) + 1; continue; }
-      // (28th review LOW-3: «Έλεγχος τώρα» leaves a step staff confirmed by hand alone too; only «Επανάληψη» of that very step
-      // — overrideConfirmed — runs it again)
-      if (prevRow && !(force && overrideConfirmed) && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
+      // (28th review LOW-3: «Έλεγχος τώρα» and «Επανάληψη» leave a step staff confirmed by hand alone — 31st review LOW-A:
+      // a retry pressed on a page loaded before a colleague confirmed it never undoes that confirmation)
+      if (prevRow && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
       const prev = prevRow ? { status: String(prevRow.status), detail: String(prevRow.detail), result: parse(prevRow.result_json, {}) } : null;
       const roomTasks = c.tasks.filter((t) => Number(t.room_id) === booking.roomId).map((t) => ({ status: String(t.status), expectedReadyAt: t.expected_ready_at === null ? null : Number(t.expected_ready_at) }));
       const roomInfo = booking.roomId ? { code: String(b.room_code ?? booking.roomId), state: roomState({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }), eta: expectedReadyAt({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }) } : null;

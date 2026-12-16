@@ -51,7 +51,7 @@ export async function automationHealth(ownerId: string) {
 
 /** «Επανάληψη»: the step is checked (and its recovery action performed) now. */
 export async function retryJourney(ownerId: string, actionId: number, userId: number) {
-  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at,confirmed_by FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
+  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
   if (!a) throw Error("NOT_FOUND");
   // A failed message is queued again before the check, so the retry really re-sends it.
   if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
@@ -81,10 +81,8 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       [ownerId, Number(a.booking_id), now, messageId],
     );
   }
-  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}`,
-    // 30th review LOW-3: a step confirmed by hand is re-run only when it was confirmed when staff pressed «Επανάληψη» —
-    // a confirmation made meanwhile is kept
-    overrideConfirmed: a.confirmed_by !== null && a.confirmed_by !== undefined });
+  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
+  // (30th/31st review LOW-3: a step confirmed by hand — before or after staff pressed «Επανάληψη» — stays confirmed)
 }
 
 export async function runJourneyNow(ownerId: string, userId: number) {
