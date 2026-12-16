@@ -238,7 +238,7 @@ export function evalInstructions(c) {
     // (73rd review MED-1/LOW-1/NIT-1/NIT-2: one plain footer — what «Επανάληψη» resends is listed (every message switched
     // on), «not both for the same message» always said beside a manual send, the «if the guest did not get it» condition
     // left to each message's own sentence; past check-in time, after «Επανάληψη» the step is not confirmed)
-    const resend = evs.filter(on);
+    const resend = retryEvs;
     const nameNom = (e) => (e === "checkin" ? "η πρόσκληση" : "οι οδηγίες άφιξης");
     const what = ` θα ${resend.length === 1 && resend[0] === "checkin" ? "ξανασταλεί" : "ξανασταλούν"} ${resend.map(nameNom).join(" και ")}`;
     let footer = "";
