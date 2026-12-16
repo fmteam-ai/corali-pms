@@ -54,11 +54,13 @@ export async function expireGuestWelcome(client, ownerId, roomId, bookingId, now
  */
 export async function rearmGuestWelcome(client, ownerId, bookingId) {
   await client.query(
-    `UPDATE journey_actions a SET result_json=((a.result_json::jsonb - 'messageId' - 'sentAt' - 'wokeAt')::text),alerted_at=NULL
-      WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.step='tv_welcome' AND a.result_json LIKE '{%'
-        AND (a.result_json::jsonb ? 'messageId')
+    // 24th review: CASE guards the jsonb cast (SQL does not promise AND short-circuits); next_check_at=0 so the next
+    // run sends it to the new room at once instead of waiting for the old schedule (up to an hour)
+    `UPDATE journey_actions a SET result_json=((a.result_json::jsonb - 'messageId' - 'sentAt' - 'wokeAt')::text),alerted_at=NULL,next_check_at=0
+      WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.step='tv_welcome'
+        AND (CASE WHEN a.result_json LIKE '{%' THEN (a.result_json::jsonb ? 'messageId') ELSE false END)
         AND NOT EXISTS (SELECT 1 FROM tv_message_rooms t WHERE t.owner_id=$1 AND t.seen_at IS NOT NULL
-                         AND t.message_id::text=(a.result_json::jsonb->>'messageId'))`,
+                         AND t.message_id::text=(CASE WHEN a.result_json LIKE '{%' THEN a.result_json::jsonb->>'messageId' END))`,
     [ownerId, bookingId],
   );
 }

@@ -102,14 +102,17 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
   return result;
 }
 
-async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "system") {
+async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "system", guard = null) {
   const changed = !prevRow || prevRow.status !== ev.status || prevRow.detail !== ev.detail;
   const next = ev.next ?? now + 365 * 86_400_000;
   const r = await pool.query(
     `INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,$8)
-     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+CASE WHEN journey_actions.status='skipped' AND $4='skipped' THEN 0 ELSE 1 END,next_check_at=$7,updated_at=$8 RETURNING id,alerted_at`,
-    [owner, b.id, step, ev.status, ev.detail.slice(0, 600), JSON.stringify(result), next, now],
+     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+CASE WHEN journey_actions.status='skipped' AND $4='skipped' THEN 0 ELSE 1 END,next_check_at=$7,updated_at=$8 WHERE $9::text IS NULL OR journey_actions.result_json=$9 RETURNING id,alerted_at`,
+    [owner, b.id, step, ev.status, ev.detail.slice(0, 600), JSON.stringify(result), next, now, guard],
   );
+  // 24th review LOW-2: a room move re-armed the welcome while this run was evaluating the old state — not saved;
+  // the next run starts from the re-armed state and sends it to the new room
+  if (!r.rows.length) return;
   const id = Number(r.rows[0].id);
   if (changed) await pool.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [owner, id, b.id, step, ev.status, ev.detail.slice(0, 600), actor, now]);
   // Alert once when a step turns failed; a new failure after it recovered alerts again — except the TV welcome (20th
@@ -165,14 +168,16 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         await pool.query(`UPDATE tv_message_rooms SET expires_at=$3 WHERE owner_id=$1 AND message_id=$2 AND seen_at IS NULL AND expires_at>$3`, [owner, Number(prev.result.messageId), Math.max(now, welcomeExpiry(booking.checkOut, c.checkOutTime, now))]);
       }
       const ev = evaluators[s](ctx);
-      let result = ctx.prev?.result ?? {}, saved = ev;
+      let result = ctx.prev?.result ?? {}, saved = ev, performed = false;
       if (ev.action) {
         const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime);
-        if (done) { result = done; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
+        if (done) { result = done; performed = true; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
         // 13th review NIT: not recorded as sent — the guest was moved meanwhile; the next run sends it to their new room
         else saved = { ...ev, detail: "Ο πελάτης άλλαξε δωμάτιο — το καλωσόρισμα θα σταλεί στο νέο δωμάτιο." };
       }
-      await save(pool, owner, { ...b, id: booking.id }, s, prevRow, saved, result, now, actor);
+      // 24th review LOW-2: nothing sent this run → saved only if no move re-armed the welcome meanwhile
+      const guard = s === "tv_welcome" && !performed && prevRow ? String(prevRow.result_json ?? "") : null;
+      await save(pool, owner, { ...b, id: booking.id }, s, prevRow, saved, result, now, actor, guard);
       counts[ev.status]++;
     }
   }

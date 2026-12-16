@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { vacateRoom } from "../scripts/room-vacate.mjs";
+import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
 import { runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
 import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
@@ -403,6 +403,62 @@ test("23rd review: a move back into the first room (A→B→A) sends the unseen 
   await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
   const live = (await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [now + 2 * 60_000])).rows.map((r) => Number(r.room_id));
   assert.deepEqual(live, [a], "the welcome is on room A's TV again");
+});
+
+const liveRooms = async (q: Q, at: number) => (await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1 ORDER BY room_id`, [at])).rows.map((r) => Number(r.room_id));
+
+test("24th review LOW-1/LOW-3: after a move the welcome goes to the new room on the NEXT ordinary run (no waiting for the old schedule) — journey runs between A→B→A", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  let t = now;
+  for (const [from, to] of [[a, b], [b, a]]) {
+    t += 60_000;
+    await vacateRoom(db.c, o, from, g, t);
+    await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, to, t]);
+    assert.equal(Number((await q(`SELECT next_check_at FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].next_check_at), 0, "re-armed for the next run");
+    t += 60_000;
+    await runJourney({ pool, owner: o, now: t, bookingId: g, step: "tv_welcome" }); // an ordinary (not forced) run
+    assert.deepEqual(await liveRooms(q, t), [to], `the welcome is on the TV of the room the guest is in now (${to === a ? "A" : "B"})`);
+  }
+});
+
+test("24th review LOW-3: a welcome expired by expireGuestWelcome (another guest wrongly in the room) is re-armed for the guest's room", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  await expireGuestWelcome(db.c, o, a, g, now + 60_000);
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, now + 60_000]);
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [b]);
+});
+
+test("24th review LOW-2: a run that read the welcome before an A→B→A move does not write the old message back over the re-armed state", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool: { query: q }, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  // the moves commit while the run is between reading the state and saving it
+  let moved = false;
+  const racing = { query: async (sql: string, params?: unknown[]) => {
+    if (!moved && /INSERT INTO journey_actions/.test(sql) && params?.[2] === "tv_welcome") {
+      moved = true;
+      for (const [from, to] of [[a, b], [b, a]]) { await vacateRoom(db.c, o, from, g, now + 60_000); await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, to]); }
+    }
+    return q(sql, params as never);
+  } };
+  await runJourney({ pool: racing, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(moved);
+  await runJourney({ pool: { query: q }, owner: o, now: now + 2 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [a], "before the fix: the old message was saved back — room A never got the welcome again");
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
