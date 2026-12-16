@@ -6,4 +6,4 @@ export function requeueEarlierClearing(client: Q, ownerId: string, bookingId: nu
 export function otherGuestIn(client: Q, ownerId: string, roomId: number, bookingId: number): Promise<boolean>;
 export function clearingPending(client: Q, ownerId: string, roomId: number, now?: number): Promise<boolean>;
 export function expireGuestWelcome(client: Q, ownerId: string, roomId: number, bookingId: number, now: number): Promise<void>;
-export function rearmGuestWelcome(client: Q, ownerId: string, bookingId: number): Promise<void>;
+export function rearmGuestWelcome(client: Q, ownerId: string, bookingId: number, now?: number): Promise<void>;

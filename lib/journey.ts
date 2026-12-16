@@ -65,7 +65,8 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
           AND t.message_id::text=(CASE WHEN a.result_json LIKE '{%' THEN a.result_json::jsonb->>'messageId' END)`,
       [ownerId, actionId, now],
     );
-    await db().query(`UPDATE journey_actions SET result_json='{}',alerted_at=NULL WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')`, [ownerId, actionId]);
+    // (27th review: updated_at moves on — a cron run that read the old state saves nothing over the reset)
+    await db().query(`UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3) WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')`, [ownerId, actionId, now]);
   }
   return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
 }

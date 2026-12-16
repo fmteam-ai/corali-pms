@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
-import { runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
+import { confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
 import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
@@ -115,7 +115,7 @@ test("13th review NIT: a welcome not placed (guest moved meanwhile) is not recor
   assert.deepEqual(r.actions, [], "before the fix: the action was listed as done");
   const row = (await q(`SELECT status,detail,result_json FROM journey_actions WHERE step='tv_welcome'`)).rows[0];
   assert.equal(row.status, "pending");
-  assert.match(String(row.detail), /άλλαξε δωμάτιο/);
+  assert.match(String(row.detail), /δεν είναι πια σε αυτό το δωμάτιο/);
   assert.equal(JSON.parse(String(row.result_json)).messageId, undefined);
   // 14th review NIT-2: one history row for the lost race, no alert
   assert.equal(Number((await q(`SELECT count(*)::int n FROM journey_events WHERE step='tv_welcome'`)).rows[0].n), 1);
@@ -569,6 +569,66 @@ test("26th review NIT-1/NIT-2: the send's own record reads «sent»; an older ru
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1);
 });
 
+const savingWelcome = (sql: string, p?: unknown[]) => /INSERT INTO journey_actions/.test(sql) && p?.[2] === "tv_welcome";
+
+test("27th review LOW-1: two runs at once that send nothing (TV off) alert reception once", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const pool = { query: q }, day = (t: number) => { while (quietHour(t) || quietHour(t + 40 * 60_000)) t -= 30 * 60_000; return t; };
+  const t0 = day(Date.now() - 2 * H);
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [t0 - H]);
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
+  const racing = racingPool(q, savingWelcome, () => runJourney({ pool, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" }));
+  await runJourney({ pool: racing, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey'`)).rows[0].n), 1, "before the fix: reception alerted twice");
+});
+
+test("27th review LOW-2: a move to a room with a TV while a run is evaluating the old room (no TV) — the next run welcomes in the new room", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`DELETE FROM tv_screens WHERE room_id=$1`, [a]);
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  const racing = racingPool(q, savingWelcome, async () => { await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]); await vacateRoom(db.c, o, a, g, now + 60_000); });
+  await runJourney({ pool: racing, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [b], "before the fix: the old room's «no TV» was saved over the move — an hour's wait");
+});
+
+test("27th review LOW-2: staff confirming the welcome by hand while a run is evaluating it — the confirmation stands", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  const id = Number((await q(`SELECT id FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].id);
+  const racing = racingPool(q, savingWelcome, () => confirmJourneyStep({ pool, owner: o, actionId: id, userId: 1, userName: "Reception", note: "", now: now + 60_000 }));
+  await runJourney({ pool: racing, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded", "before the fix: the run overwrote the confirmation");
+});
+
+test("27th review NIT-1: a send stopped by a check-out reads true and does not loop", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  const racing = racingPool(q, (sql) => sql === "BEGIN", async () => { await q(`UPDATE bookings SET status='checked_out' WHERE id=$1`, [g]); await vacateRoom(db.c, o, a, g, now); });
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.match(String((await q(`SELECT detail FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].detail), /δεν είναι πια σε αυτό το δωμάτιο/);
+  const r = await runJourney({ pool, owner: o, now: now + 60_000, bookingId: g, step: "tv_welcome" });
+  assert.equal(r.bookings, 0, "a checked-out stay is no longer run");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 0);
+});
+
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
   const { athensTime } = loadModule("lib/tv-messages-core.ts");
   assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));
@@ -664,3 +724,45 @@ test("12th/13th review coverage: on real PostgreSQL, the journey commits FIRST a
   }
 });
 
+
+test("27th review: on real PostgreSQL, three journey runs released at once put ONE welcome on the TV (first send and after «Επανάληψη»)", { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-journey-race3-"));
+  chmodSync(dir, 0o777);
+  const run = (cmd: string, args: string[]) => execFileSync(asRoot ? "runuser" : cmd, asRoot ? ["-u", "postgres", "--", cmd, ...args] : args, { stdio: "pipe" });
+  const port = String(20000 + Math.floor(Math.random() * 20000));
+  run(join(binDir!, "initdb"), ["-D", join(dir, "data"), "-A", "trust", "-U", "postgres", "--no-sync"]);
+  run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-o", `-k ${dir} -c listen_addresses='' -p ${port} -c fsync=off`, "-w", "-l", join(dir, "log"), "start"]);
+  const pool = new pg.Pool({ host: dir, port: Number(port), user: "postgres", database: "postgres", max: 8 });
+  try {
+    await pool.query(readFileSync("server/postgres-schema.sql", "utf8"));
+    const q: Q = async (s2, p = []) => { const r = await pool.query(s2, p); return { rows: r.rows, rowCount: r.rowCount ?? 0 }; };
+    const { g } = await seed(q);
+    await q(`UPDATE tv_screens SET last_seen_at=$1`, [Date.now() + 10 * 60_000]);
+    const messages = async () => Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n);
+    const together = async (now: number) => {
+      // a holder of the booking row makes all three runs read their state and then wait at the send, then lets them go
+      const holder = await pool.connect();
+      await holder.query("BEGIN");
+      await holder.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o, g]);
+      const runs = [0, 1, 2].map(() => runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" }));
+      let waiting = 0;
+      for (let i = 0; i < 200 && waiting < 3; i++) {
+        waiting = (await pool.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE '%FOR SHARE%'`)).rows[0].n;
+        if (waiting < 3) await new Promise((r) => setTimeout(r, 25));
+      }
+      await holder.query("COMMIT");
+      holder.release();
+      await Promise.all(runs);
+      return waiting;
+    };
+    assert.equal(await together(Date.now()), 3, "the three runs really overlapped");
+    assert.equal(await messages(), 1, "one welcome — the other runs rolled back");
+    await q(`UPDATE journey_actions SET result_json='{}',updated_at=updated_at+1 WHERE booking_id=$1 AND step='tv_welcome'`, [g]); // «Επανάληψη»
+    assert.equal(await together(Date.now() + 60_000), 3);
+    assert.equal(await messages(), 2, "one more — not three");
+  } finally {
+    await pool.end();
+    try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
