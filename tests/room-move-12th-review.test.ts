@@ -1548,15 +1548,15 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     // (51st review M1/M2/L1/L5: mixed — the copy on its way is waited for, only the other is sent by hand; each channel's
     // own error, email first; the «both» form on a first try)
     // (51st review L3: for the invitation, confirming would stop the arrival instructions — never advised)
-    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Αν οι οδηγίες άφιξης πρέπει ακόμη να σταλούν, μην επιβεβαιώσετε το βήμα πριν σταλούν — η επιβεβαίωση σταματά και αυτές· αλλιώς, όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
+    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά\. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/ },
     // (52nd review LOW-1: instructions skipped — confirming is allowed; instructions unknown — checked first)
-    { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Οι οδηγίες άφιξης παραλείφθηκαν· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
-    { name: "stale invitation + unknown copy, instructions unknown", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "uncertain"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε τις κι αυτές στη σελίδα «Αξιοπιστία» πριν επιβεβαιώσετε το βήμα\.$/ },
+    { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Οι οδηγίες άφιξης παραλείφθηκαν \(δεν πληρούσαν τις προϋποθέσεις αποστολής\)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
+    { name: "stale invitation + unknown copy, instructions unknown", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "uncertain"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» \(ή ρωτήστε τον πελάτη\) πριν επιβεβαιώσετε το βήμα\.$/ },
     { name: "mixed: one on its way, one not", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"], ["checkin", "email", "failed", "SMTP 550"]], goes: ["checkin:email", "pre_arrival:email"], detail: /περιμένετε να ολοκληρωθεί\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε/ },
     { name: "two channels, two errors", rows: [["pre_arrival", "whatsapp", "failed", "WA 131047"], ["pre_arrival", "email", "failed", "SMTP 451"]], goes: ["pre_arrival:email", "pre_arrival:whatsapp"], retries: 0, detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: SMTP 451· WhatsApp: WA 131047\)\. Νέα προσπάθεια 1\/2\.$/ },
     { name: "invitation failed, retries spent", rows: [["checkin", "email", "failed", "SMTP 451"]], goes: ["checkin:email"], detail: /Στείλτε την πρόσκληση χειροκίνητα/ },
   ];
-  // (52nd review NIT-3: the text sorts by message and channel itself, so row order is no longer asserted on the source)
+  // (52nd/53rd review NIT: every text picks its rows by message, channel and time itself, so row order is not asserted)
   const now = Date.now();
   for (const t of table) {
     await q(`DELETE FROM message_deliveries WHERE booking_id=$1`, [x.g]);
@@ -1588,6 +1588,16 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(tail([{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/);
   assert.match(tail([], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in\.$/, "arrival day, past check-in: not «on time»");
   assert.match(tail([]), /δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα\.$/, "46th review LOW-2: no promise it will be sent");
+  // (53rd review LOW-1/LOW-2/NIT-5: a stuck invitation with an unknown copy — no queued instructions, on time or late;
+  // instructions skipped on one channel and unknown on another — always a way to close the step, never a wait for nothing)
+  const unk = { ...stale, channel: "whatsapp", status: "uncertain", error: "" };
+  assert.match(tail([unk]), /Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά\. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα/, "before the fix: «μην επιβεβαιώσετε … πριν σταλούν» with nothing to send them");
+  assert.match(tail([unk], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα\.$/);
+  assert.match(tail([unk, { ...stale, event: "pre_arrival", status: "skipped", error: "" }, { ...stale, event: "pre_arrival", channel: "whatsapp", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές/);
+  // (53rd review NIT-4: two copies sent — the first one shown, whatever the row order)
+  for (const rows of [[["whatsapp", 1_500_000], ["email", 900_000]], [["email", 900_000], ["whatsapp", 1_500_000]]]) {
+    assert.match(String(evalInstructions({ ...base, deliveries: rows.map(([channel, sentAt]) => ({ event: "pre_arrival", channel, status: "sent", error: "", sentAt })) } as never).detail), /^Στάλθηκαν \(email, /);
+  }
   // (46th review LOW-1: two channels — one skipped, one unknown: never «δεν θα σταλούν»)
   for (const order of [["skipped", "uncertain"], ["uncertain", "skipped"]]) {
     assert.match(tail(order.map((st, i) => ({ ...stale, event: "pre_arrival", channel: i ? "whatsapp" : "email", status: st, error: "" }))), /Δεν είναι γνωστό αν στάλθηκαν/);

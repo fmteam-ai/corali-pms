@@ -70,11 +70,14 @@ function arrivalTail(pre, late) {
 
 /** 52nd review LOW-1: a stuck invitation whose other copy has an unknown result — when reception may confirm the step.
  * Confirming stops the arrival instructions not yet being sent, so it is held back only while they may still be needed. */
-function invitationConfirmTail(pre) {
-  if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε τις κι αυτές στη σελίδα «Αξιοπιστία» πριν επιβεβαιώσετε το βήμα.";
-  if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
+function invitationConfirmTail(pre, late) {
+  if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη) πριν επιβεβαιώσετε το βήμα.";
+  if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν (δεν πληρούσαν τις προϋποθέσεις αποστολής)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
   if (pre.length) return ""; // (guard: sent, failed and on-its-way rows have returned before this branch)
-  return " Αν οι οδηγίες άφιξης πρέπει ακόμη να σταλούν, μην επιβεβαιώσετε το βήμα πριν σταλούν — η επιβεβαίωση σταματά και αυτές· αλλιώς, όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
+  // (53rd review LOW-1/LOW-2: no queued message may never come (switched off, settings saved after its time, arrival day) —
+  // reception sends by hand and then confirms; that loses nothing and never sends twice, as confirming skips an automatic copy)
+  if (late) return " Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα.";
+  return " Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση.";
 }
 
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
@@ -82,7 +85,8 @@ export function evalInstructions(c) {
   const { booking: b, now, checkInMs, deliveries = [], arrivalAutomationOn, prev } = c;
   if (!b.email && !b.phone) return { status: "skipped", detail: "Η κράτηση δεν έχει email ή τηλέφωνο.", next: null };
   const mine = deliveries.filter((d) => d.event === "pre_arrival" || d.event === "checkin");
-  const sent = mine.find((d) => d.status === "sent");
+  // (53rd review NIT-4: the first copy sent, email before WhatsApp on a tie — not whichever row came first)
+  const sent = mine.filter((d) => d.status === "sent").sort((a, b) => (Number(a.sentAt) || Infinity) - (Number(b.sentAt) || Infinity) || (a.channel === "whatsapp") - (b.channel === "whatsapp"))[0];
   if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""}).`, next: null };
   // (41st review LOW-1: a message left waiting for days by older code is not retried here — reception decides)
   const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE);
@@ -121,7 +125,7 @@ export function evalInstructions(c) {
   // (47th review MED-1: a copy of the same message on another channel with an unknown result may have reached the guest —
   // reception settles that first on «Αξιοπιστία»; «Επανάληψη» does not send it over it)
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"))}`}`, next: now + 30 * MIN, alert: "reception" };
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
