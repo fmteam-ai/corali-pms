@@ -125,10 +125,10 @@ test("X5. off-device only: the tool runs no adb / process and never edits the sh
   const prop = readFileSync("docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim();
   assert.ok(sel.includes(prop), "Selectors.java carries the v6 proposal line verbatim");
   // 2026-12-12: every real-device pack (Xiaomi 113 el/en, HORIZON 112 el/en) is a stored generator proposal, verbatim
-  const props = ["docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-el.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-en.txt"]
+  const props = ["docs/qa/xiaomi113/selector-pack-proposal-20261204-v6.txt", "docs/qa/xiaomi113/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-el.txt", "docs/qa/horizon112/selector-pack-proposal-20261212-en.txt", "docs/qa/horizon112/selector-pack-proposal-20261216-en.txt"]
     .map((f) => readFileSync(f, "utf8").split("\n").find((l) => l.includes("new Pack("))!.trim());
   const shipped = sel.split("\n").map((l) => l.trim()).filter((l) => /^new Pack\("(xiaomi|horizon)/.test(l));
-  assert.deepEqual(shipped.sort(), props.sort(), "exactly the four reviewed proposals, nothing hand-edited, nothing extra");
+  assert.deepEqual(shipped.sort(), props.sort(), "exactly the reviewed proposals (16/12: HORIZON new build «en», from on-screen dumps), nothing extra");
 });
 
 test("X6. the 113's real account page: the remove row reads «Κατάργηση προφίλ» (a launcherx string) next to a preview that says «θα διαγραφούν… δεδομένα» — accepted only as an exact firmware string", () => {

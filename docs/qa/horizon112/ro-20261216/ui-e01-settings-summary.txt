@@ -1,0 +1,63 @@
+screen=e01-settings
+fingerprint=HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys
+mCurrentFocus=null
+mFocusedApp=ActivityRecord{6bd8d8f u0 com.google.android.apps.tv.launcherx/.home.HomeActivity t647}
+mCurrentFocus=Window{85b2a6c u0 com.google.android.apps.tv.launcherx/com.google.android.apps.tv.launcherx.dashboard.DashboardHandler}
+mFocusedApp=ActivityRecord{ed4a4e6 u0 com.google.android.apps.tv.launcherx/.dashboard.DashboardHandler t702}
+topResumedActivity=ActivityRecord{ed4a4e6 u0 com.google.android.apps.tv.launcherx/.dashboard.DashboardHandler t702}
+ResumedActivity: ActivityRecord{ed4a4e6 u0 com.google.android.apps.tv.launcherx/.dashboard.DashboardHandler t702}
+packages on screen: com.google.android.apps.tv.launcherx
+--- resource-id | class | text | content-desc | focused (redacted)
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+android:id/content | android.widget.FrameLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.support.v7.widget.RecyclerView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Wed, Dec 16 |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | 8:25 PM |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  | Open Settings | true
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  | Open profile selector | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | All settings |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.GridView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Screensaver | Start Screensaver | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Inputs |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Display |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Sound |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Wi-Fi |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Google Home |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Bluetooth |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Sleep timer |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Info Annonces personnalisées |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Sélectionner pour les annonces TV personnalisées |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.LinearLayout |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Developer options enabled |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.TextView | Advanced system settings available |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.view.ViewGroup |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  |  | false
+com.google.android.apps.tv.launcherx:id/0_resource_name_obfuscated | android.widget.ImageView |  | Help & feedback | false

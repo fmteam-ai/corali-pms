@@ -1,0 +1,36 @@
+screen=e03-hotel
+fingerprint=HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys
+mCurrentFocus=null
+mFocusedApp=ActivityRecord{6bd8d8f u0 com.google.android.apps.tv.launcherx/.home.HomeActivity t647}
+mCurrentFocus=Window{42a78da u0 com.android.tv.settings/com.android.tv.settings.MainSettings}
+mFocusedApp=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+topResumedActivity=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+ResumedActivity: ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+packages on screen: com.android.tv.settings
+--- resource-id | class | text | content-desc | focused (redacted)
+android:id/content | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/two_panel_fragment_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/scrollview | android.widget.HorizontalScrollView |  |  | false
+com.android.tv.settings:id/linearlayout | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/frame2 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/frame3 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/decor_title_container | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/decor_title | android.widget.TextView | name#1fad3e78 |  | false
+com.android.tv.settings:id/decor_subtitle | android.widget.TextView | acct#27b291d8 |  | false
+com.android.tv.settings:id/decor_icon | android.widget.ImageView |  |  | false
+android:id/list_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/list | android.widget.GridView |  |  | false
+ | android.widget.LinearLayout |  | Switch account, To manage settings of this account, you will need to switch the active account to this account. | true
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Switch account |  | false
+android:id/summary | android.widget.TextView | To manage name#1fad3e78’s settings |  | false
+ | android.widget.LinearLayout |  | Remove profile, Remove account?, Removing this account will delete all the related data from your device including associated kids accounts. | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Remove profile |  | false
+com.android.tv.settings:id/frame4 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame1 | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/info_title | android.widget.TextView | Switch account |  | false
+com.android.tv.settings:id/info_summary | android.widget.TextView | To manage settings of this account, you will need to switch the active account to this account. |  | false

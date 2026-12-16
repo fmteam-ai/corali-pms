@@ -75,6 +75,12 @@ final class Selectors {
         // derived by make-selector-pack.mjs --derive-lang en — confirmed on screen at the supervised pilot
         new Pack("horizon-HORIZON4KRATV3-34-15128738-el", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys", 34, "el", ACC, RM, CT, OK, new String[]{"Κατάργηση προφίλ"}, new String[]{"Κατάργηση"}, new String[]{"Εναλλαγή λογαριασμού"}, new String[]{"Να καταργηθεί ο λογαριασμός;"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
         new Pack("horizon-HORIZON4KRATV3-34-15128738-en", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
+        // HORIZON 112 after the manufacturer's update to UKRE.260524.089 (16/12/2026): read-only dumps e01–e04 in English
+        // (docs/qa/horizon112/ui-evidence-20261216.md) show the same words: «Accounts & Profiles», «Switch account» (non-active
+        // pane only), «Remove profile» with the preview «Remove account?». English only: at check-out the TV is in English (a
+        // Greek TV gets LANGUAGE_NOT_PACKED here, no revoke). Dialog button «Remove» not yet seen on this build — the supervised
+        // trial confirms it (exact text, or abort).
+        new Pack("horizon-HORIZON4KRATV3-34-16573712-en", true, "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys", 34, "en", ACC, RM, CT, OK, new String[]{"Remove profile"}, new String[]{"Remove"}, new String[]{"Switch account"}, new String[]{"Remove account?"}, ".accounts.sliceprovider.removal.AccountRemovalActivity"),
     };
 
     /** Words that must never be on a screen whose button is pressed: whole-DEVICE changes. */

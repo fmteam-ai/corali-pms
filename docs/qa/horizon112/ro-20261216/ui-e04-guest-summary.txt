@@ -1,0 +1,73 @@
+screen=e04-guest
+fingerprint=HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys
+mCurrentFocus=null
+mFocusedApp=ActivityRecord{6bd8d8f u0 com.google.android.apps.tv.launcherx/.home.HomeActivity t647}
+mCurrentFocus=Window{42a78da u0 com.android.tv.settings/com.android.tv.settings.MainSettings}
+mFocusedApp=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+topResumedActivity=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+ResumedActivity: ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+packages on screen: com.android.tv.settings
+--- resource-id | class | text | content-desc | focused (redacted)
+android:id/content | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/two_panel_fragment_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/scrollview | android.widget.HorizontalScrollView |  |  | false
+com.android.tv.settings:id/linearlayout | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/frame2 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/frame3 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/decor_title_container | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/decor_title | android.widget.TextView | name#a4fef43a |  | false
+com.android.tv.settings:id/decor_subtitle | android.widget.TextView | acct#76777fcc |  | false
+com.android.tv.settings:id/decor_icon | android.widget.ImageView |  |  | false
+android:id/list_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/list | android.widget.GridView |  |  | false
+android:id/title | android.widget.TextView | PROFILE SETTINGS |  | false
+ | android.widget.LinearLayout |  | Content preferences | true
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Content preferences |  | false
+ | android.widget.LinearLayout |  | Voice assistant | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Voice assistant |  | false
+ | android.widget.LinearLayout |  | AI usage | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | AI usage |  | false
+ | android.widget.LinearLayout |  | Autoplay video, Applies to videos like trailers, Freeplay channels, and some ads, ON, Switch | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Autoplay video |  | false
+android:id/widget_frame | android.widget.LinearLayout |  |  | false
+android:id/switch_widget | android.widget.Switch |  |  | false
+android:id/title | android.widget.TextView | APP SETTINGS |  | false
+ | android.widget.LinearLayout |  | Google Home | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Google Home |  | false
+com.android.tv.settings:id/frame4 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/decor_title_container | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/decor_title | android.widget.TextView | Content preferences |  | false
+com.android.tv.settings:id/decor_subtitle | android.widget.TextView | Customize the movie & show recommendations you see |  | false
+android:id/list_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/list | android.widget.GridView |  |  | false
+android:id/title | android.widget.TextView | PREFERRED CONTENT |  | false
+ | android.widget.LinearLayout |  | Apps & services | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Apps & services |  | false
+ | android.widget.LinearLayout |  | Rate movies & shows, Swipe left or right on movies and shows to give us a better sense of what you like to watch | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Rate movies & shows |  | false
+android:id/title | android.widget.TextView | RESTRICTED CONTENT |  | false
+ | android.widget.LinearLayout |  | Hidden purchases & rentals | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Hidden purchases & rentals |  | false
+ | android.widget.LinearLayout |  | Report history | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Report history |  | false
+!!! WHOLE-DEVICE WORDING ON THIS SCREEN: press BACK only.

@@ -36,7 +36,7 @@ param(
   [switch]$WithApkPull
 )
 $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1: 'Stop' turns adb stderr into a crash; checks are explicit
-$KnownFingerprint = 'HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRC.260302.020/15128738'   # owner read-out 12/12/2026 (Corali TV 1.20 -> 1.28)
+$KnownFingerprint = 'HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712'   # manufacturer update seen 16/12/2026 (was UKRC.260302.020/15128738 on 12/12)
 $SettingsPkg = 'com.android.tv.settings'
 $LauncherPkg = 'com.google.android.apps.tv.launcherx'
 
@@ -184,7 +184,7 @@ if ($WithUiDump) {
     $rid = $n.GetAttribute('resource-id'); $t = $n.GetAttribute('text'); $d = $n.GetAttribute('content-desc')
     if ($rid -or $t -or $d) { $sum += "$rid | $($n.GetAttribute('class')) | $t | $d | $($n.GetAttribute('focused'))" }
   }
-  $deny = @($nodes | Where-Object { ($_.GetAttribute('text') + ' ' + $_.GetAttribute('content-desc')) -match '(?i)reset|erase|factory|wipe|offline|basic|\u03b5\u03c0\u03b1\u03bd\u03b1\u03c6\u03bf\u03c1|\u03b4\u03b9\u03b1\u03b3\u03c1\u03b1\u03c6|\u03b5\u03c1\u03b3\u03bf\u03c3\u03c4\u03b1\u03c3|\u03b5\u03ba\u03c4\u03cc\u03c2|\u03b2\u03b1\u03c3\u03b9\u03ba' })   # Greek: epanafor, diagraf, ergostas, ektos, vasik
+  $deny = @($nodes | Where-Object { ($_.GetAttribute('text') + ' ' + $_.GetAttribute('content-desc')) -match '(?i)reset|erase|factory|\bwipe|offline|basic|\u03b5\u03c0\u03b1\u03bd\u03b1\u03c6\u03bf\u03c1|\u03b4\u03b9\u03b1\u03b3\u03c1\u03b1\u03c6|\u03b5\u03c1\u03b3\u03bf\u03c3\u03c4\u03b1\u03c3|\u03b5\u03ba\u03c4\u03cc\u03c2|\u03b2\u03b1\u03c3\u03b9\u03ba' })   # Greek: epanafor, diagraf, ergostas, ektos, vasik
   if ($deny.Count -gt 0) { $sum += "!!! WHOLE-DEVICE WORDING ON THIS SCREEN: press BACK only." }
   Save "ui-$Screen-summary.txt" $sum | Out-Null
   if ($WithScreenshot) {

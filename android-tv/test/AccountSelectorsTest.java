@@ -39,6 +39,11 @@ public class AccountSelectorsTest {
     check(!Selectors.uiMismatch("ABORT LANGUAGE_NOT_PACKED de"), "LANGUAGE_NOT_PACKED is not a UI mismatch → the capability is not revoked");
     check(!Selectors.hasPackForFirmware(H112.replace("15128738", "15128739"), 34, true, true) && !Selectors.hasPackForFirmware(H112, 34, false, true) && !Selectors.hasPackForFirmware(null, 34, true, true), "another HORIZON build / not Google TV / null → firmware unknown → UNSUPPORTED_UI as before");
     check(Selectors.select(H112.replace("15128738", "15128739"), 34, "el", true, true) == null, "HORIZON after a firmware update → no pack (exact build only)");
+    String H112B = "HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys";
+    Selectors.Pack hb = Selectors.select(H112B, 34, "en", true, true);
+    check(hb != null && hb.id.equals("horizon-HORIZON4KRATV3-34-16573712-en") && hb.devicePinsComplete() && hb.gRemove[0].equals("Remove profile") && hb.gSwitch[0].equals("Switch account") && hb.lTitle[0].equals("Remove account?") && hb.lOk[0].equals("Remove"), "HORIZON 112 after the 16/12 update (UKRE.260524.089) in English → its pack, same words");
+    check(Selectors.select(H112B, 34, "el", true, true) == null && Selectors.hasPackForFirmware(H112B, 34, true, true), "HORIZON 112 new build in Greek → no pack yet, firmware known → LANGUAGE_NOT_PACKED (no revoke)");
+    check(Selectors.select(H112B.replace("16573712", "16573713"), 34, "en", true, true) == null && Selectors.select(H112B, 34, "en", false, true) == null, "a later build / no Google TV screens → still no pack");
     check(Selectors.denied("Delete and format as device storage") && Selectors.deniedLauncher("Delete and format") && !Selectors.denied("Payment information"), "English «… and format …» is whole-device wording; «information» is not");
     String PREV = "Removing this account will delete all the related data from your device including associated kids accounts.";
     check(!Selectors.denied(PREV) && !Selectors.deniedLauncher(PREV) && !Selectors.denied("Remove profile, Remove account?, " + PREV), "HORIZON 112 en pilot: the account's own removal preview («delete all the related data») is not whole-device wording");

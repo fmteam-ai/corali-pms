@@ -1,0 +1,70 @@
+screen=e02-accounts
+fingerprint=HORIZON/HORIZON_4K_RATV3/cottongreen:14/UKRE.260524.089/16573712:user/release-keys
+mCurrentFocus=null
+mFocusedApp=ActivityRecord{6bd8d8f u0 com.google.android.apps.tv.launcherx/.home.HomeActivity t647}
+mCurrentFocus=Window{42a78da u0 com.android.tv.settings/com.android.tv.settings.MainSettings}
+mFocusedApp=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+topResumedActivity=ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+ResumedActivity: ActivityRecord{e64c4b8 u0 com.android.tv.settings/.MainSettings t704}
+packages on screen: com.android.tv.settings
+--- resource-id | class | text | content-desc | focused (redacted)
+android:id/content | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/two_panel_fragment_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/scrollview | android.widget.HorizontalScrollView |  |  | false
+com.android.tv.settings:id/linearlayout | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/frame1 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/decor_title_container | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/decor_title | android.widget.TextView | Settings |  | false
+android:id/list_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/list | android.widget.GridView |  |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Channels & Inputs |  | false
+android:id/summary | android.widget.TextView | Channels, external inputs |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Display & Sound |  | false
+android:id/summary | android.widget.TextView | Picture, screen, sound |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Network & Internet |  | false
+android:id/summary | android.widget.TextView | HomeGP |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Accounts & Profiles |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Privacy |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Apps |  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | System |  | false
+com.android.tv.settings:id/frame2 | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/main_frame | android.widget.LinearLayout |  |  | false
+com.android.tv.settings:id/decor_title_container | android.widget.RelativeLayout |  |  | false
+com.android.tv.settings:id/decor_title | android.widget.TextView | Accounts & Profiles |  | false
+android:id/list_container | android.widget.FrameLayout |  |  | false
+com.android.tv.settings:id/list | android.widget.GridView |  |  | false
+android:id/title | android.widget.TextView | GOOGLE TV ACCOUNTS |  | false
+ | android.widget.LinearLayout |  | name#1fad3e78  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | name#1fad3e78  |  | false
+android:id/summary | android.widget.TextView | acct#27b291d8 |  | false
+ | android.widget.LinearLayout |  | name#a4fef43a  | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | name#a4fef43a  |  | false
+android:id/summary | android.widget.TextView | acct#76777fcc |  | false
+ | android.widget.LinearLayout |  | Add an account | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Add an account |  | false
+android:id/title | android.widget.TextView | KIDS ACCOUNTS |  | false
+ | android.widget.LinearLayout |  | Add a kid | false
+com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
+android:id/icon | android.widget.ImageView |  |  | false
+android:id/title | android.widget.TextView | Add a kid |  | false
