@@ -11,6 +11,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { vacateRoom } from "../scripts/room-vacate.mjs";
 import { runJourney } from "../scripts/journey-worker.mjs";
+import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
 
 const H = 3_600_000;
@@ -204,12 +205,38 @@ test("16th review LOW 2: a guest in a room with no TV is checked again hourly â€
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [b])).rows[0].n), 1);
 });
 
-test("16th review NIT 3: a move audit row whose after_json is not JSON never breaks the check-out", async () => {
+test("16th review NIT 3: a move audit row whose after_json is not JSON never breaks vacateRoom's message expiry", async () => {
   const db = await freshDb();
   const q = db.query;
   const { a, g } = await seed(q);
   await q(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move','x','not json',$3)`, [o, g, Date.now() - 1000]);
   await vacateRoom(db.c, o, a, g, Date.now());
+});
+
+test("17th review LOW 1: at night (23:00â€“08:00 hotel time) the welcome is silent and the screen is never woken; by day as before", async () => {
+  const night = Date.UTC(2026, 11, 16, 0, 30), day = Date.UTC(2026, 11, 16, 9, 0); // 02:30 and 11:00 in Athens (UTC+2)
+  assert.equal(quietHour(night), true);
+  assert.equal(quietHour(day), false);
+  const b = { id: 1, status: "checked_in", checkIn: "2026-12-16", checkOut: "2026-12-18", guestName: "John", lang: "en", roomId: 1, email: "", phone: "" };
+  const offline = (now: number) => evalTvWelcome({ booking: b, now, today: "2026-12-16", checkInMs: 0, room: null, prev: { status: "pending", detail: "", result: { messageId: 5, sentAt: now - 20 * 60_000 } }, deliveries: [], climate: null, ac: null, tv: { lastSeenAt: now - 60 * 60_000, seenAt: null }, arrivalAutomationOn: true } as never);
+  assert.equal(offline(night).action, undefined, "before the fix: a wake (screen switched on at 02:30)");
+  assert.equal(offline(night).status, "pending");
+  assert.deepEqual(offline(day).action, { type: "tv_send", wake: true });
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  await runJourney({ pool: { query: q }, owner: o, now: night, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(Number((await q(`SELECT sound FROM tv_messages`)).rows[0].sound), 0, "silent at night");
+});
+
+test("17th review LOW 2: an hourly re-check of a skipped step (no TV) does not add to its check count", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  await q(`DELETE FROM tv_screens WHERE room_id=$1`, [a]);
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i++) await runJourney({ pool: { query: q }, owner: o, now: t0 + i * 61 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.equal(Number((await q(`SELECT attempts FROM journey_actions WHERE step='tv_welcome'`)).rows[0].attempts), 1, "before the fix: 3");
 });
 
 const binDir = (() => {
@@ -293,6 +320,3 @@ test("12th/13th review coverage: on real PostgreSQL, the journey commits FIRST a
   }
 });
 
-test("16th review LOW 1: the paid upgrade (confirmOrder) expires the guest's welcome in a room another guest is in, like the reservation route", () => {
-  assert.match(readFileSync("lib/guest-orders.ts", "utf8"), /vacatedOld = true;\s*\} else await expireGuestWelcome\(c, ownerId, oldRoom, Number\(b\.id\), now\);/);
-});

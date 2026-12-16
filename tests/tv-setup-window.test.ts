@@ -831,3 +831,25 @@ test("16th review LOW 1: moving a guest out of a room another guest is (wrongly)
   assert.equal(await live(note), true);
   assert.equal((await db.query(`SELECT operational_status FROM rooms WHERE id=$1`, [a.id])).rows[0].operational_status, "clean", "the room is not «left»");
 });
+
+test("16th/17th review: the paid upgrade (confirmOrder) of a guest out of a room another guest is in expires the moving guest's welcome there only", async () => {
+  const db = await setup();
+  const orders = loadModule("lib/guest-orders.ts");
+  const a = await appRoom(db, "430");
+  const b = await room(db.query, "431");
+  await db.query(`UPDATE rooms SET room_type='suite' WHERE id=$1`, [b.id]);
+  const guest = await stay(db, a.id), other = await stay(db, a.id);
+  const now = Date.now();
+  const msg = async (bookingId: number) => {
+    const m = Number((await db.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,0,$3) RETURNING id`, [OWNER, now - 60_000, bookingId])).rows[0].id);
+    await db.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, OWNER, a.id, now + 12 * 3_600_000]);
+    return m;
+  };
+  const mine = await msg(guest), theirs = await msg(other);
+  const order = Number((await db.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,room_type,title_el,title_guest,amount_cents,created_at) VALUES($1,$2,'upgrade','suite','Αναβάθμιση','Upgrade',5000,$3) RETURNING id`, [OWNER, guest, now])).rows[0].id);
+  await orders.confirmOrder(OWNER, order, 1);
+  assert.equal(Number((await db.query(`SELECT room_id FROM bookings WHERE id=$1`, [guest])).rows[0].room_id), b.id, "moved to the suite");
+  const live = async (m: number) => Number((await db.query(`SELECT expires_at FROM tv_message_rooms WHERE message_id=$1`, [m])).rows[0].expires_at) > Date.now();
+  assert.equal(await live(mine), false, "before the fix: «Welcome, <name>» stayed on the other guest's TV");
+  assert.equal(await live(theirs), true);
+});

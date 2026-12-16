@@ -12,6 +12,8 @@ export const STEP_LABELS = {
 export const FINAL = ["succeeded", "skipped"];
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
+/** 23:00–08:00 hotel time: no sound, no screen wake (17th review). */
+export const quietHour = (ms) => { const h = Number(hhmm(ms).slice(0, 2)); return h >= 23 || h < 8; };
 const hhmm = (ms) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
 
 /**
@@ -85,6 +87,9 @@ export function evalTvWelcome(c) {
   if (tv.seenAt) return { status: "succeeded", detail: `Προβλήθηκε στην τηλεόραση στις ${hhmm(tv.seenAt)}.`, next: null };
   const online = tv.lastSeenAt && now - tv.lastSeenAt < 10 * MIN;
   if (!online) {
+    // 17th review: the screen is never woken at night (23:00–08:00 hotel time): the welcome waits on the TV until it is
+    // turned on; the wake is tried in the morning
+    if (!r.wokeAt && quietHour(now)) return { status: "pending", detail: "Στάλθηκε· η τηλεόραση είναι κλειστή — δεν την ανοίγουμε τη νύχτα.", next: now + 30 * MIN };
     if (!r.wokeAt) return { status: "pending", detail: "Η τηλεόραση δεν απαντά — νέα αποστολή με αφύπνιση της οθόνης.", next: now + 10 * MIN, action: { type: "tv_send", wake: true } };
     return { status: "failed", detail: `Η τηλεόραση δεν είναι συνδεδεμένη${tv.lastSeenAt ? ` (τελευταία επαφή ${hhmm(tv.lastSeenAt)})` : ""}.`, next: now + 15 * MIN, alert: "reception" };
   }

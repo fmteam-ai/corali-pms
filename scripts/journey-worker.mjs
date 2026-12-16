@@ -3,7 +3,7 @@
 // journey-core decide each step, perform the recovery actions (retry failed messages, pre-condition the room with
 // the A/C, send / re-send the TV welcome with wake), keep one row per step and every change in the history, and alert
 // staff once when a step fails. Also: the health of every cron step (automation_status).
-import { FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, stepsFor, welcomeBody } from "./journey-core.mjs";
+import { FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
 import { normalizePowerSettings } from "./tv-power-core.mjs";
 
@@ -76,7 +76,7 @@ async function perform(pool, owner, action, b, now, result) {
       // 13th/14th review: bound to the booking (vacateRoom expires that guest's welcome by booking, whatever the clocks of
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
-         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',1,$4,0,$5) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0, b.id]);
+         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$6,$4,0,$5) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
       await c.query("COMMIT");
       return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
@@ -90,7 +90,7 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
   const next = ev.next ?? now + 365 * 86_400_000;
   const r = await pool.query(
     `INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,$8)
-     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+1,next_check_at=$7,updated_at=$8 RETURNING id,alerted_at`,
+     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+CASE WHEN journey_actions.status='skipped' AND $4='skipped' THEN 0 ELSE 1 END,next_check_at=$7,updated_at=$8 RETURNING id,alerted_at`,
     [owner, b.id, step, ev.status, ev.detail.slice(0, 600), JSON.stringify(result), next, now],
   );
   const id = Number(r.rows[0].id);
