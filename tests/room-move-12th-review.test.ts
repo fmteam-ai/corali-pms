@@ -1548,7 +1548,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     // (51st review M1/M2/L1/L5: mixed — the copy on its way is waited for, only the other is sent by hand; each channel's
     // own error, email first; the «both» form on a first try)
     // (51st review L3: for the invitation, confirming would stop the arrival instructions — never advised)
-    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά\. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/ },
+    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Οι οδηγίες άφιξης δεν έχουν μπει ακόμη στην ουρά και μπορεί να σταλούν αυτόματα αργότερα — η επιβεβαίωση του βήματος ακυρώνει την αυτόματη αποστολή τους\. Αν τις στείλετε εσείς, επιβεβαιώστε το βήμα αμέσως μετά· αλλιώς επιβεβαιώστε το αφού σταλούν\.$/ },
     // (52nd review LOW-1: instructions skipped — confirming is allowed; instructions unknown — checked first)
     { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Οι οδηγίες άφιξης παραλείφθηκαν \(δεν πληρούσαν τις προϋποθέσεις αποστολής\)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
     { name: "stale invitation + unknown copy, instructions unknown", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "uncertain"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» \(ή ρωτήστε τον πελάτη\) πριν επιβεβαιώσετε το βήμα\.$/ },
@@ -1591,13 +1591,20 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   // (53rd review LOW-1/LOW-2/NIT-5: a stuck invitation with an unknown copy — no queued instructions, on time or late;
   // instructions skipped on one channel and unknown on another — always a way to close the step, never a wait for nothing)
   const unk = { ...stale, channel: "whatsapp", status: "uncertain", error: "" };
-  assert.match(tail([unk]), /Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά\. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα/, "before the fix: «μην επιβεβαιώσετε … πριν σταλούν» with nothing to send them");
-  assert.match(tail([unk], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα\.$/);
+  // (54th review LOW-1: automation on, nothing queued yet — confirming cancels the automatic copy, and that is said)
+  assert.match(tail([unk]), /μπορεί να σταλούν αυτόματα αργότερα — η επιβεβαίωση του βήματος ακυρώνει την αυτόματη αποστολή τους\. Αν τις στείλετε εσείς, επιβεβαιώστε το βήμα αμέσως μετά· αλλιώς επιβεβαιώστε το αφού σταλούν\.$/, "before the fix: «μην επιβεβαιώσετε … πριν σταλούν» with nothing to send them");
+  assert.match(tail([unk], { today: "2026-12-20" }), /μπορεί να σταλούν αυτόματα αργότερα/, "54th review NIT-2: arrival day, before check-in — not «late»");
+  // (54th review NIT-1: late — always a way forward)
+  assert.match(tail([unk], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/);
+  assert.match(tail([unk], { arrivalAutomationOn: false }), /απενεργοποιημένα, άρα οι οδηγίες άφιξης δεν θα σταλούν αυτόματα\. Αν πρέπει να σταλούν, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα· αλλιώς επιβεβαιώστε το όταν ο πελάτης έχει την πρόσκληση\.$/);
   assert.match(tail([unk, { ...stale, event: "pre_arrival", status: "skipped", error: "" }, { ...stale, event: "pre_arrival", channel: "whatsapp", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές/);
   // (53rd review NIT-4: two copies sent — the first one shown, whatever the row order)
-  for (const rows of [[["whatsapp", 1_500_000], ["email", 900_000]], [["email", 900_000], ["whatsapp", 1_500_000]]]) {
-    assert.match(String(evalInstructions({ ...base, deliveries: rows.map(([channel, sentAt]) => ({ event: "pre_arrival", channel, status: "sent", error: "", sentAt })) } as never).detail), /^Στάλθηκαν \(email, /);
-  }
+  // (54th review LOW-3: earliest wins whatever the channel; a tie goes to email; a known time beats an unknown one)
+  const shown = (rows: [string, number | null][]) => String(evalInstructions({ ...base, deliveries: rows.map(([channel, sentAt]) => ({ event: "pre_arrival", channel, status: "sent", error: "", sentAt })) } as never).detail);
+  for (const rows of [[["whatsapp", 1_500_000], ["email", 900_000]], [["email", 900_000], ["whatsapp", 1_500_000]]] as [string, number][][]) assert.match(shown(rows), /^Στάλθηκαν \(email, /);
+  for (const rows of [[["email", 1_500_000], ["whatsapp", 900_000]], [["whatsapp", 900_000], ["email", 1_500_000]]] as [string, number][][]) assert.match(shown(rows), /^Στάλθηκαν \(WhatsApp, /);
+  assert.match(shown([["whatsapp", 900_000], ["email", 900_000]]), /^Στάλθηκαν \(email, /);
+  assert.match(shown([["email", null], ["whatsapp", 900_000]]), /^Στάλθηκαν \(WhatsApp, /);
   // (46th review LOW-1: two channels — one skipped, one unknown: never «δεν θα σταλούν»)
   for (const order of [["skipped", "uncertain"], ["uncertain", "skipped"]]) {
     assert.match(tail(order.map((st, i) => ({ ...stale, event: "pre_arrival", channel: i ? "whatsapp" : "email", status: st, error: "" }))), /Δεν είναι γνωστό αν στάλθηκαν/);
