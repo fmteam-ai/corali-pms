@@ -67,7 +67,7 @@ export async function rearmGuestWelcome(client, ownerId, bookingId, now = Date.n
     [ownerId, bookingId, now],
   );
   // 26th review LOW-2: a welcome not sent yet (the old room had no TV: «skipped» for an hour) is checked at once too
-  await client.query(`UPDATE journey_actions SET next_check_at=0,updated_at=GREATEST(updated_at+1,$3) WHERE owner_id=$1 AND booking_id=$2 AND step='tv_welcome' AND status<>'succeeded' AND next_check_at<>0`, [ownerId, bookingId, now]);
+  await client.query(`UPDATE journey_actions SET next_check_at=0,updated_at=GREATEST(updated_at+1,$3) WHERE owner_id=$1 AND booking_id=$2 AND step='tv_welcome' AND status<>'succeeded'`, [ownerId, bookingId, now]); // (28th review LOW-1: every move moves the version on)
 }
 /** True when this change takes a checked-in guest out of a room (the old room must then be cleaned). */
 export const leavesRoom = (action, beforeStatus, beforeRoomId, afterRoomId) =>

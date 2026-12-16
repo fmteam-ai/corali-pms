@@ -51,24 +51,27 @@ export async function automationHealth(ownerId: string) {
 
 /** «Επανάληψη»: the step is checked (and its recovery action performed) now. */
 export async function retryJourney(ownerId: string, actionId: number, userId: number) {
-  const a = (await db().query(`SELECT booking_id,step FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
+  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
   if (!a) throw Error("NOT_FOUND");
   // A failed message is queued again before the check, so the retry really re-sends it.
   if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
   if (a.step === "tv_welcome") {
     // 21st review: the unseen first welcome goes before the new one is sent (the guest never has to dismiss two), and a
-    // failure after staff pressed «Επανάληψη» alerts reception again
+    // failure after staff pressed «Επανάληψη» alerts reception again. 28th review LOW-2: one statement, on the version
+    // read here — the message expired is the one the reset forgets; a run that sent another one meanwhile (new version)
+    // keeps it, and the forced run below then sees that one instead of sending a third
+    let messageId = "";
+    try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown }).messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
     const now = Date.now();
     await db().query(
-      `UPDATE tv_message_rooms t SET expires_at=$3 FROM journey_actions a
-        WHERE a.owner_id=$1 AND a.id=$2 AND a.status IN ('failed','unconfirmed') AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3
-          AND t.message_id::text=(CASE WHEN a.result_json LIKE '{%' THEN a.result_json::jsonb->>'messageId' END)`,
-      [ownerId, actionId, now],
+      `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
+                       WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed') AND updated_at=$4 RETURNING id)
+       UPDATE tv_message_rooms t SET expires_at=$3
+        WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$5`,
+      [ownerId, actionId, now, String(a.updated_at), messageId],
     );
-    // (27th review: updated_at moves on — a cron run that read the old state saves nothing over the reset)
-    await db().query(`UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3) WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')`, [ownerId, actionId, now]);
   }
-  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
+  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}`, overrideConfirmed: true });
 }
 
 export async function runJourneyNow(ownerId: string, userId: number) {

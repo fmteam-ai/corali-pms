@@ -144,7 +144,7 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
  * One pass. `bookingId` / `step` / `force` let the PMS run one stay or one step at once («Επανάληψη»). Returns counts
  * per status and the actions performed.
  */
-export async function runJourney({ pool, owner, now = Date.now(), bookingId = null, step = null, force = false, actor = "system" }) {
+export async function runJourney({ pool, owner, now = Date.now(), bookingId = null, step = null, force = false, actor = "system", overrideConfirmed = false }) {
   const c = await context(pool, owner, now);
   const counts = { succeeded: 0, failed: 0, unconfirmed: 0, pending: 0, skipped: 0 }, actions = [];
   const checkInMs = hotelMs(c.today, /^([01]\d|2[0-3]):[0-5]\d$/.test(c.checkInTime) ? c.checkInTime : DEFAULT_CHECKIN_TIME);
@@ -156,7 +156,9 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       const prevRow = c.prev.find((p) => Number(p.booking_id) === booking.id && p.step === s) ?? null;
       // (a welcome staff confirmed by hand stays confirmed after a move: a move does not re-arm it either — 27th review NIT-2)
       if (prevRow && !force && Number(prevRow.next_check_at) > now) { counts[prevRow.status] = (counts[prevRow.status] ?? 0) + 1; continue; }
-      if (prevRow && !force && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
+      // (28th review LOW-3: «Τρέξε τώρα» leaves a step staff confirmed by hand alone too; only «Επανάληψη» of that very step
+      // — overrideConfirmed — runs it again)
+      if (prevRow && !(force && overrideConfirmed) && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
       const prev = prevRow ? { status: String(prevRow.status), detail: String(prevRow.detail), result: parse(prevRow.result_json, {}) } : null;
       const roomTasks = c.tasks.filter((t) => Number(t.room_id) === booking.roomId).map((t) => ({ status: String(t.status), expectedReadyAt: t.expected_ready_at === null ? null : Number(t.expected_ready_at) }));
       const roomInfo = booking.roomId ? { code: String(b.room_code ?? booking.roomId), state: roomState({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }), eta: expectedReadyAt({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }) } : null;
@@ -177,7 +179,8 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
         // 21st review: the new room's TV is a new device — its failure alerts reception again
-        if (prevRow?.alerted_at) { await pool.query(`UPDATE journey_actions SET alerted_at=NULL WHERE id=$1`, [prevRow.id]); prevRow.alerted_at = null; }
+        // (28th review NIT-1: only on the version this run read)
+        if (prevRow?.alerted_at) { await pool.query(`UPDATE journey_actions SET alerted_at=NULL WHERE id=$1 AND updated_at=$2`, [prevRow.id, String(prevRow.updated_at)]); prevRow.alerted_at = null; }
       } else if (s === "tv_welcome" && Number(prev?.result?.messageId ?? 0) > 0) {
         // 21st review: a stay shortened since the welcome was sent — it goes with the new check-out time
         await pool.query(`UPDATE tv_message_rooms SET expires_at=$3 WHERE owner_id=$1 AND message_id=$2 AND seen_at IS NULL AND expires_at>$3`, [owner, Number(prev.result.messageId), Math.max(now, welcomeExpiry(booking.checkOut, c.checkOutTime, now))]);

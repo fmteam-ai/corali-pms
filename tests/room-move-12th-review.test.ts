@@ -629,6 +629,95 @@ test("27th review NIT-1: a send stopped by a check-out reads true and does not l
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 0);
 });
 
+test("28th review LOW-1: a second move (A→B→C, the first two rooms without TV) while a run evaluates B — C is welcomed on the next run", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const cRoom = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'103','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const pool = { query: q }, now = Date.now();
+  await q(`DELETE FROM tv_screens`);
+  await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,last_seen_at) VALUES($1,$2,'tok-103-abcdefghijklmnop',1,1,$3)`, [o, cRoom, now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
+  await vacateRoom(db.c, o, a, g, now + 30_000);
+  const racing = racingPool(q, savingWelcome, async () => { await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, cRoom]); await vacateRoom(db.c, o, b, g, now + 60_000); });
+  await runJourney({ pool: racing, owner: o, now: now + 60_000, bookingId: g, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [cRoom], "before the fix: room B's «no TV» was saved over the second move — an hour's wait");
+});
+
+/** A guest moved by an OTA change (no vacateRoom: the welcome is not re-armed) after a welcome that failed in room A. */
+async function failedThenOtaMove(q: Q, a: number, b: number, g: number) {
+  const pool = { query: q }, day = (t: number) => { while (quietHour(t) || quietHour(t + 40 * 60_000)) t -= 30 * 60_000; return t; };
+  const t0 = day(Date.now() - 3 * H);
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, t0 - H]);
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
+  await runJourney({ pool, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  const row = (await q(`SELECT id,status,alerted_at FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0];
+  assert.equal(row.status, "failed");
+  assert.ok(row.alerted_at);
+  await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [b, Date.now() + 10 * 60_000]);
+  return { id: Number(row.id), t: t0 + 60 * 60_000 };
+}
+
+test("28th review LOW-2: «Επανάληψη» racing a run that just sent the welcome to the new room leaves ONE welcome on the TV", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  harness.db = db;
+  let fired = false;
+  harness.db = { ...db, pool: { ...db.pool, query: async (sql: string, params?: unknown[]) => {
+    if (!fired && /WITH reset AS/.test(sql)) { fired = true; await runJourney({ pool: { query: q }, owner: o, bookingId: g, force: true, step: "tv_welcome" }); }
+    return q(sql, params as never);
+  } } } as typeof db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.ok(fired);
+  assert.equal((await liveRooms(q, Date.now())).filter((r) => r === b).length, 1, "before the fix: two welcomes on room B's TV");
+});
+
+test("28th review NIT-2: «Επανάληψη» (real code) replaces the unseen failed welcome with one new welcome", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  harness.db = db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.deepEqual(await liveRooms(q, Date.now()), [b]);
+  assert.equal((await q(`SELECT alerted_at FROM journey_actions WHERE id=$1`, [id])).rows[0].alerted_at, null, "a new failure alerts again");
+});
+
+test("28th review LOW-3: «Τρέξε τώρα» leaves a welcome staff confirmed by hand alone, even after a move", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  const id = Number((await q(`SELECT id FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].id);
+  await confirmJourneyStep({ pool, owner: o, actionId: id, userId: 1, userName: "Reception", note: "", now: now + 30_000 });
+  await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
+  await vacateRoom(db.c, o, a, g, now + 60_000);
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, force: true }); // what «Τρέξε τώρα» runs
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1, "before the fix: sent again over the confirmation");
+});
+
+test("28th review NIT-1: a run that read an older version does not clear the alert stamp of a newer one", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id, t } = await failedThenOtaMove(q, a, b, g);
+  const racing = racingPool(q, (sql) => /SET alerted_at=NULL WHERE id=/.test(sql), () => q(`UPDATE journey_actions SET updated_at=updated_at+1 WHERE id=$1`, [id]));
+  await runJourney({ pool: racing, owner: o, now: t, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.ok((await q(`SELECT alerted_at FROM journey_actions WHERE id=$1`, [id])).rows[0].alerted_at, "before the fix: cleared");
+});
+
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
   const { athensTime } = loadModule("lib/tv-messages-core.ts");
   assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));
