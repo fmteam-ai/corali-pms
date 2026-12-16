@@ -62,7 +62,7 @@ function arrivalTail(pre, late) {
   // (46th review LOW-1: every channel's copy — one whose result is unknown may have reached the guest)
   if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία».";
   // (47th review LOW-2: said as it stands now, with the reason — no promise either way)
-  if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν (δεν πληρούσαν τις προϋποθέσεις αποστολής).";
+  if (pre.length && pre.every((d) => d.status === "skipped")) return " Η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις αποστολής).";
   if (pre.length) return ""; // (guard: sent, failed and on-its-way rows have returned before this branch)
   // (46th review LOW-2: no queued message is no promise — it may never be created, e.g. a booking made inside the window)
   return late ? " Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in." : " Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα.";
@@ -72,7 +72,7 @@ function arrivalTail(pre, late) {
  * Confirming stops the arrival instructions not yet being sent, so it is held back only while they may still be needed. */
 function invitationConfirmTail(pre, late, autoOn) {
   if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε κι αυτές στη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη) πριν επιβεβαιώσετε το βήμα.";
-  if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν (δεν πληρούσαν τις προϋποθέσεις αποστολής)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
+  if (pre.length && pre.every((d) => d.status === "skipped")) return " Η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις αποστολής)· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
   if (pre.length) return ""; // (guard: sent, failed and on-its-way rows have returned before this branch)
   // (53rd–55th review: nothing queued. With automation off none can come. Otherwise it is not known whether one will
   // (switched off per message, due time passed or before the settings were saved, no usable channel; or a late copy if
@@ -83,6 +83,17 @@ function invitationConfirmTail(pre, late, autoOn) {
   if (!autoOn) return ` Το αυτόματο μήνυμα με τις οδηγίες άφιξης είναι απενεργοποιημένο· δεν θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα${close}`;
   if (late) return ` Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in· αν ο πελάτης τις χρειάζεται, ${send}${close}`;
   return ` Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά και δεν είναι βέβαιο ότι θα σταλούν αυτόματα. Αν ο πελάτης τις χρειάζεται, ${send}${close}`;
+}
+
+/** 62nd review HIGH-1/LOW-1/LOW-3: past check-in time — every copy whose result is unknown named (the invitation carries
+ * the check-in instructions, so an unknown one may have reached the guest), never «not sent» over it; always a way out */
+function lateText(preUnsure, invUnsure) {
+  const exit = "Αν ο πελάτης τις έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις οδηγίες χειροκίνητα και μετά επιβεβαιώστε το.";
+  const ask = "— ρωτήστε τον πελάτη ή δείτε τη σελίδα «Αξιοπιστία».";
+  if (preUnsure && invUnsure) return `Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης και η πρόσκληση για online check-in ${ask} ${exit}`;
+  if (preUnsure) return `Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης ${ask} ${exit}`;
+  if (invUnsure) return `Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκε η πρόσκληση για online check-in (που περιέχει τις οδηγίες) ${ask} Αν ο πελάτης την έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις οδηγίες χειροκίνητα και μετά επιβεβαιώστε το.`;
+  return "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in. Αν ο πελάτης τις χρειάζεται, στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το βήμα.";
 }
 
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
@@ -110,13 +121,15 @@ export function evalInstructions(c) {
     const pre = mine.filter((d) => d.event === "pre_arrival");
     const has = (...st) => pre.some((d) => st.includes(d.status));
     const head = `Στάλθηκε η πρόσκληση για online check-in (${via(sent)})`;
-    const manual = "στείλτε τις χειροκίνητα αν χρειάζονται.";
+    const manual = "στείλτε τις οδηγίες χειροκίνητα αν χρειάζονται.";
     let detail;
-    if (has("uncertain")) detail = `${head}· δεν είναι γνωστό αν στάλθηκαν και οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη).`;
-    else if (has("pending", "processing")) detail = `${head}· οι οδηγίες άφιξης ήταν ακόμη στην ουρά αποστολής κατά τον έλεγχο.`;
-    else if (has("failed")) detail = `${head}· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — ${manual}`;
-    else if (pre.length) detail = `${head}· οι οδηγίες άφιξης παραλείφθηκαν (δεν πληρούσαν τις προϋποθέσεις αποστολής) — ${manual}`;
-    else if (preArrivalOn) detail = `Στάλθηκαν (${via(sent)}).`;
+    // (62nd review LOW-2/LOW-4/NIT-1/MED-1: this text is final — each case says where a later change shows, and the
+    // invitation is never called «the instructions»)
+    if (has("uncertain")) detail = `${head}· δεν είναι γνωστό αν στάλθηκαν και οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία»· αν δεν εμφανίζονται εκεί, ρωτήστε τον πελάτη και, αν δεν τις έλαβε, ${manual}`;
+    else if (has("pending", "processing")) detail = `${head}· οι οδηγίες άφιξης ήταν ακόμη στην ουρά αποστολής κατά τον έλεγχο. Αν τελικά δεν σταλούν, θα εμφανιστούν στη σελίδα «Αξιοπιστία».`;
+    else if (has("failed")) detail = `${head}· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — πατήστε «Επανάληψη» στη σελίδα «Αξιοπιστία» ή ${manual}`;
+    else if (pre.length) detail = `${head}· η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις αποστολής) — ${manual}`;
+    else if (preArrivalOn) detail = `${head}· για τις οδηγίες άφιξης δεν υπήρχε ακόμη μήνυμα στην ουρά κατά τον έλεγχο — ${manual}`;
     else detail = `${head}· οι οδηγίες άφιξης δεν είχαν προγραμματιστεί να σταλούν αυτόματα — ${manual}`;
     return { status: "succeeded", detail, next: null };
   }
@@ -167,7 +180,7 @@ export function evalInstructions(c) {
   if (!arrivalAutomationOn && !preUnsure && !invUnsure) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   // (60th review MED-3, 61st review LOW-1: past check-in reception is told — truthfully, when a copy may have arrived —
   // with an exit. Not with automation off: that case never alerted)
-  if (arrivalAutomationOn && b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: preUnsure ? "Η ώρα check-in πέρασε και δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ρωτήστε τον πελάτη ή δείτε τη σελίδα «Αξιοπιστία». Αν ο πελάτης τις έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το." : "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
+  if (arrivalAutomationOn && b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: lateText(preUnsure, invUnsure), next: now + 30 * MIN, alert: "reception" };
   // (57th review LOW-3: only the invitation is sent automatically — the instructions are not promised)
   // (58th review LOW-1: no promise of an invitation either — it may never be queued, e.g. online check-in already done)
   // (59th review LOW-3: a copy with an unknown result may have reached the guest — settled first, never resent over it)
@@ -176,7 +189,7 @@ export function evalInstructions(c) {
   // instructions and when the step may be confirmed)
   // (61st review LOW-4: both unknown — the invitation's own exit too)
   if (preUnsure) return { status: "unconfirmed", detail: `${invUnsure ? "Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης και η πρόσκληση για online check-in" : "Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης"} — δείτε τη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη). Αν οι οδηγίες δεν εμφανίζονται εκεί: αν ο πελάτης τις έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε τις χειροκίνητα και μετά επιβεβαιώστε το.${invUnsure ? " Για την πρόσκληση: αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα." : ""}`, next: now + 30 * MIN };
-  if (invUnsure) return { status: "unconfirmed", detail: `Δεν είναι γνωστό αν στάλθηκε η πρόσκληση για online check-in — δείτε τη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη).${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), false, preArrivalOn)}`, next: now + 30 * MIN };
+  if (invUnsure) return { status: "unconfirmed", detail: `Δεν είναι γνωστό αν στάλθηκε η πρόσκληση για online check-in — δείτε τη σελίδα «Αξιοπιστία» (ή ρωτήστε τον πελάτη).${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, preArrivalOn)}`, next: now + 30 * MIN };
   if (!preArrivalOn) return { status: "pending", detail: "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το μήνυμα είναι απενεργοποιημένο στα «Αυτόματα μηνύματα») — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };
 }
