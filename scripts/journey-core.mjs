@@ -249,15 +249,17 @@ export function evalInstructions(c) {
     // (76th review LOW/NIT: two messages resent — no mix of a manual send and «Επανάληψη»; a manual send advised only «if the
     // guest did not get it» keeps that condition; the step completes once the messages are sent)
     const two = resend.length > 1;
-    const cond = instead.some((e) => mine.some((d) => d.event === e && d.status === "uncertain"));
+    // (77th review LOW: the condition on the message it belongs to; with two, «already has one» counts like «sent one»)
+    const unc = (e) => mine.some((d) => d.event === e && d.status === "uncertain");
+    const insteadName = (e) => `${nameAcc(e)}${unc(e) ? ` (μόνο αν ο πελάτης δεν ${e === "checkin" ? "την" : "τις"} έλαβε)` : ""}`;
     let footer = "";
     if (retryEvs.length && !(lateTail && !lateManual)) {
       footer = instead.length
-        ? ` Αντί να στείλετε χειροκίνητα ${instead.map(nameAcc).join(" και ")}${cond ? " (με την ίδια προϋπόθεση)" : ""}, μπορείτε να πατήσετε «Επανάληψη» σε αυτό το βήμα${same ? "" : ` —${what}`}.${two ? " Η «Επανάληψη» ξαναστέλνει και τα δύο μηνύματα· αν έχετε ήδη στείλει χειροκίνητα κάποιο από αυτά, μην την πατήσετε — ο πελάτης θα το λάμβανε δύο φορές." : " Μην κάνετε και τα δύο για το ίδιο μήνυμα· ο πελάτης θα το λάμβανε δύο φορές."}`
+        ? ` Αντί να στείλετε χειροκίνητα ${instead.map(insteadName).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη» σε αυτό το βήμα${same ? "" : ` —${what}`}.${two ? " Η «Επανάληψη» ξαναστέλνει και τα δύο μηνύματα· αν ο πελάτης έχει ήδη κάποιο από αυτά ή το στείλατε χειροκίνητα, μην την πατήσετε — στείλτε χειροκίνητα μόνο όποιο λείπει (αλλιώς ο πελάτης θα λάμβανε το άλλο δύο φορές)." : " Μην κάνετε και τα δύο για το ίδιο μήνυμα· ο πελάτης θα το λάμβανε δύο φορές."}`
         : ` Μπορείτε επίσης να πατήσετε «Επανάληψη» σε αυτό το βήμα —${what}.`;
       // (72nd review NIT-2: confirming stops only the instructions; 75th review LOW-1/NIT-3: «if you press «Επανάληψη»» — never
       // read as the manual send, which is confirmed at once)
-      if (lateManual) footer += ` Αν πατήσετε «Επανάληψη», μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μόλις σταλ${two ? "ούν τα μηνύματα" : "εί το μήνυμα"}.`;
+      if (lateManual) footer += ` Αν πατήσετε «Επανάληψη», μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μόλις σταλούν οι οδηγίες.`;
     }
     return { status: "failed", detail: `${parts.join(" ")}${lateTail}${footer}`, next: now + 30 * MIN, alert: "reception" };
   }
