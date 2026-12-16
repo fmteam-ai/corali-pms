@@ -56,6 +56,7 @@ export async function rearmGuestWelcome(client, ownerId, bookingId) {
   await client.query(
     // 24th review: CASE guards the jsonb cast (SQL does not promise AND short-circuits); next_check_at=0 so the next
     // run sends it to the new room at once instead of waiting for the old schedule (up to an hour)
+    // (at check-out too: harmless — a checked-out stay is no longer run — the journey page then shows no message id)
     `UPDATE journey_actions a SET result_json=((a.result_json::jsonb - 'messageId' - 'sentAt' - 'wokeAt')::text),alerted_at=NULL,next_check_at=0
       WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.step='tv_welcome'
         AND (CASE WHEN a.result_json LIKE '{%' THEN (a.result_json::jsonb ? 'messageId') ELSE false END)

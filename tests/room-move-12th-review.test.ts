@@ -461,6 +461,66 @@ test("24th review LOW-2: a run that read the welcome before an A→B→A move do
   assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [a], "before the fix: the old message was saved back — room A never got the welcome again");
 });
 
+/** A pool that runs `hook` once, just before the first query that `when` matches (another transaction committing then). */
+const racingPool = (q: Q, when: (sql: string, params?: unknown[]) => boolean, hook: () => Promise<unknown>) => {
+  let fired = false;
+  const pool = { fired: () => fired, query: async (sql: string, params?: unknown[]) => {
+    if (!fired && when(sql, params)) { fired = true; await hook(); }
+    return q(sql, params as never);
+  } };
+  return pool;
+};
+
+test("25th review LOW-1: an A→B→A move between the send's commit and the run's save still gets the welcome again in A", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  const racing = racingPool(q, (sql, p) => /INSERT INTO journey_actions/.test(sql) && p?.[2] === "tv_welcome", async () => {
+    for (const [from, to] of [[a, b], [b, a]]) { await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, to]); await vacateRoom(db.c, o, from, g, now + 30_000); }
+  });
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.deepEqual(await liveRooms(q, now + 30_000), [], "the copy sent before the moves expired with them");
+  await runJourney({ pool: { query: q }, owner: o, now: now + 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 60_000), [a], "before the fix: the save wrote the expired message back — never sent again");
+});
+
+test("25th review LOW-2: a move while the first welcome is being sent — the next ordinary run sends it to the new room", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { b, g } = await seed(q);
+  const now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  const racing = racingPool(q, (sql) => sql === "BEGIN", () => q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]));
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 0);
+  await runJourney({ pool: { query: q }, owner: o, now: now + 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 60_000), [b], "before the fix: waited 5′ more");
+});
+
+test("25th review LOW-3: two runs at once (cron + «Τρέξε τώρα») put ONE welcome on the TV; the skipped save writes no event or alert", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool: { query: q }, owner: o, now: now - 60_000, bookingId: g, force: true, step: "ac_precondition" }); // any other step: the welcome row does not exist yet
+  const racing = racingPool(q, (sql) => sql === "BEGIN", () => runJourney({ pool: { query: q }, owner: o, now, bookingId: g, force: true, step: "tv_welcome" }));
+  const events = async () => Number((await q(`SELECT count(*)::int n FROM journey_events WHERE step='tv_welcome'`)).rows[0].n);
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1, "before the fix: two welcomes");
+  assert.equal(await events(), 1);
+  // and once the welcome exists: a second overlapping pair after «Επανάληψη» still sends one
+  await q(`UPDATE journey_actions SET result_json='{}' WHERE booking_id=$1 AND step='tv_welcome'`, [g]);
+  const again = racingPool(q, (sql) => sql === "BEGIN", () => runJourney({ pool: { query: q }, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" }));
+  await runJourney({ pool: again, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 2);
+});
+
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
   const { athensTime } = loadModule("lib/tv-messages-core.ts");
   assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));
