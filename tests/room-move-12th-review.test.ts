@@ -1229,6 +1229,8 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   // (37th/38th review LOW: in the audit log as what it is — a refused retry, the row stopped — never as a retry)
   const audit = async () => (await q(`SELECT action,entity_name,entity_id FROM audit_logs WHERE owner_id=$1 ORDER BY id`, [o])).rows.map((r) => `${r.action}:${r.entity_name}:${r.entity_id}`);
   assert.deepEqual(await audit(), [`retry_refused_confirmed_by_hand:message_deliveries:${dx}`]);
+  const logged = (await q(`SELECT payload_before,payload_after FROM audit_logs WHERE owner_id=$1`, [o])).rows[0];
+  assert.match(JSON.stringify(logged.payload_before), /"status":"failed"/, "39th review NIT-3: the state it was stopped from");
   assert.equal(await patch(dx), 409, "again: nothing left to stop");
   assert.deepEqual(last, { ok: false, error: "CONFIRMED_BY_HAND", status: "skipped", stopped: false });
   assert.equal((await audit()).length, 1, "a refusal that changes nothing is not logged");
@@ -1236,6 +1238,8 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   assert.equal(await patch(999999), 404);
   assert.equal(await patch(await idOf(y.g)), 200);
   assert.equal(await deliveryStatus(q, y.g), "pending");
+  assert.equal(await patch(await idOf(y.g)), 409, "39th review NIT-4: no longer failed (queued already) — said so");
+  assert.deepEqual(last, { ok: false, error: "NOT_FAILED", status: "pending" });
 });
 
 test("36th review LOW-4: the failed / stuck message lists leave out the pre-arrival messages of stays confirmed by hand (their retry is refused)", async () => {
@@ -1280,10 +1284,11 @@ test("38th review M2: a message that used up its 5 tries is really sent again by
   const dy = Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [y.g])).rows[0].id);
   // the journey's «Επανάληψη»: the instructions are queued again — and with their tries reset, the cron sends them
   const sent: number[] = [];
-  const cron = async () => { for (let row; (row = (await q(claim, [o, Date.now(), Date.now()])).rows[0]); sent.push(Number(row.booking_id))) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]); };
-  await q(`UPDATE message_deliveries SET status='failed' WHERE booking_id=$1`, [x.g]);
-  await retryJourney(o, x.id, 1).catch(() => null);
-  assert.equal(Number((await q(`SELECT attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows[0].attempts) < 5, true, "before the fix: queued with 5 tries used — the cron never picks it");
+  // (39th review: the cron's own backoff, as it runs it)
+  const cron = async () => { for (let row; (row = (await q(claim, [o, Date.now(), Date.now() - 15 * 60_000])).rows[0]); sent.push(Number(row.booking_id))) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]); };
+  await q(`UPDATE message_deliveries SET status='failed',updated_at=$2 WHERE booking_id=$1`, [x.g, Date.now()]);
+  await retryJourney(o, x.id, 1);
+  assert.deepEqual((await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows.map((r) => `${r.status}:${r.attempts}`), ["pending:0"], "before the fix: queued with 5 tries used — the cron never picks it");
   assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "resend_uncertain", id: dy }), 1);
   await cron();
   assert.deepEqual([...new Set(sent)].sort(), [x.g, y.g].sort(), "before the fix: both waited for ever");
@@ -1302,6 +1307,50 @@ test("38th review M2: the journey's own retry of failed arrival messages gives e
   assert.deepEqual((await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows.map((r) => `${r.status}:${r.attempts}`), ["pending:4"], "before the fix: pending with 5 tries — never sent");
 });
 
+test("39th review LOW-2: the journey's own retry runs at most twice per stay — then the step fails and reception is told", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const x = await arrivalWithFailedInstructions(q, "X");
+  await q(`UPDATE message_deliveries SET attempts=5 WHERE booking_id=$1`, [x.g]);
+  let requeued = 0;
+  for (let run = 0; run < 4; run++) {
+    await runJourney({ pool: { query: q }, owner: o, now: Date.now(), bookingId: x.g, force: true, step: "msg_instructions" });
+    const d = (await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows[0];
+    if (d.status === "pending") { requeued++; assert.equal(Number(d.attempts), 4, "one more try — not left waiting with 5 used"); }
+    await q(`UPDATE message_deliveries SET status='failed',attempts=5 WHERE booking_id=$1`, [x.g]); // the try failed again
+  }
+  assert.equal(requeued, 2, "bounded: twice, however often the step is checked");
+  assert.equal(String((await q(`SELECT status FROM journey_actions WHERE id=$1`, [x.id])).rows[0].status), "failed");
+});
+
+test("39th review LOW-1: a message left waiting by older code with its 5 tries used gets one more try at the next cron run", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const repair = cronSql(/await pool\.query\(`(UPDATE message_deliveries SET attempts=4,updated_at=\$2 WHERE owner_id=\$1 AND status='pending' AND attempts>=5)`/);
+  assert.ok(repair, "the cron's repair");
+  for (const [event, status, attempts] of [["balance", "pending", 5], ["review", "failed", 5], ["welcome", "pending", 2]] as const)
+    await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',1,$4,$5,'',1,1)`, [o, g, event, status, attempts]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES('another-hotel',$1,'balance','email',1,'pending',5,'',1,1)`, [g]);
+  await q(repair!, [o, Date.now()]);
+  const rows = (await q(`SELECT owner_id,event_key,status,attempts FROM message_deliveries ORDER BY owner_id,event_key`)).rows.map((r) => `${r.owner_id === o ? "" : "other:"}${r.event_key}:${r.status}:${r.attempts}`);
+  assert.deepEqual(rows, ["other:balance:pending:5", "balance:pending:4", "review:failed:5", "welcome:pending:2"].sort((a, b) => (a.startsWith("other") ? -1 : b.startsWith("other") ? 1 : a.localeCompare(b))), "only a waiting one of this hotel; a failed one used up stays failed");
+});
+
+test("39th review LOW-2: the menu badge leaves out the pre-arrival messages of stays confirmed by hand", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const m = await confirmedMatrix(q);
+  await q(`UPDATE message_deliveries SET updated_at=$1`, [Date.now() - H]);
+  harness.db = db;
+  const { reliabilityBadge } = loadModule("lib/reliability.ts");
+  const n0 = Number(await reliabilityBadge(o));
+  await q(`UPDATE journey_actions SET confirmed_by=NULL WHERE id=$1`, [m.x.id]);
+  assert.equal(Number(await reliabilityBadge(o)) - n0, 1, "before the fix: X's failed pre-arrival counted although no list shows it");
+});
+
 test("38th review M1: «Επανάληψη όλων» on the reliability page is only for retries — never a choice made for one item", async () => {
   const { retryAllType } = loadModule("lib/reliability-retry-all.ts");
   const mark = { altAction: { type: "mark_sent", id: 7 } }, uncertain = { action: { type: "resend_uncertain", id: 8 }, altAction: { type: "mark_sent", id: 8 } };
@@ -1310,6 +1359,10 @@ test("38th review M1: «Επανάληψη όλων» on the reliability page is
   assert.equal(retryAllType([{ action: { type: "mark_sent", id: 1 } }, { action: { type: "mark_sent", id: 2 } }, stuck(3)]), null, "before the fix: «all» sent mark_sent with no id — failed");
   assert.equal(retryAllType([mark, uncertain, stuck(3), stuck(4)]), "retry_delivery");
   assert.equal(retryAllType([stuck(3)]), null, "one alone: its own button");
+  // (39th review: every other area keeps its «all» — and actions with no id never count)
+  for (const t of ["retry_outbox", "retry_fiscal", "retry_webhook", "retry_alert"]) assert.equal(retryAllType([{ action: { type: t, id: 1 } }, { action: { type: t, id: 2 } }]), t);
+  assert.equal(retryAllType([{ action: { type: "resync_ota" } }, { action: { type: "reconcile_now" } }, { action: { type: "retry_outbox", id: 1 } }]), null);
+  assert.match(readFileSync("app/pms/reliability/reliability-view.tsx", "utf8"), /retryAllType\(a\.items\)/, "the page uses it");
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {

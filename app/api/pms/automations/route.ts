@@ -70,9 +70,15 @@ async function handlePUT(request: Request) {
 async function handlePATCH(request: Request) {
   const u = await requireApiUser("integrations.write");
   if (u instanceof Response) return u;
+  let id: number;
   try {
     assertTrustedOrigin(request);
-    const { id } = z.object({ id: z.number().int().positive() }).parse(await request.json());
+    ({ id } = z.object({ id: z.number().int().positive() }).parse(await request.json()));
+  } catch {
+    return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
+  }
+  // (39th review NIT-4: a database error is a server error, never «invalid input»)
+  try {
     // (35th review M1: not the pre-arrival message of a stay whose instructions were confirmed by hand — it is never sent)
     const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
     if (r.rowCount) return Response.json({ ok: true });
@@ -81,12 +87,17 @@ async function handlePATCH(request: Request) {
     // here is written to the audit log as what it is — a refused retry — never as a retry; a refusal that changes nothing
     // is not logged. No transaction needed: a confirmed row is never claimed, and the cron's sweep can only make the same
     // change)
-    const stopped = await db().query(`UPDATE message_deliveries d SET status='skipped',last_error=$1,updated_at=$2 WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} RETURNING d.id`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
+    // (39th review NIT-3: the state it was stopped from, for the audit log)
+    const stopped = await db().query(`WITH o AS (SELECT d.id,d.status FROM message_deliveries d WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} FOR UPDATE)
+      UPDATE message_deliveries m SET status='skipped',last_error=$1,updated_at=$2 FROM o WHERE m.id=o.id RETURNING m.id,o.status AS was`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
     const row = (await db().query(`SELECT d.status FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rows[0];
-    if (stopped.rowCount) await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "retry_refused_confirmed_by_hand", entity: "message_deliveries", entityId: id, before: null, after: { id, status: "skipped" } });
-    return row ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND", status: String(row.status), stopped: Boolean(stopped.rowCount) }, { status: 409 }) : Response.json({ ok: false }, { status: 404 });
+    if (stopped.rowCount) await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "retry_refused_confirmed_by_hand", entity: "message_deliveries", entityId: id, before: { id, status: String(stopped.rows[0].was) }, after: { id, status: "skipped" } });
+    if (row) return Response.json({ ok: false, error: "CONFIRMED_BY_HAND", status: String(row.status), stopped: Boolean(stopped.rowCount) }, { status: 409 });
+    // (39th review NIT-4: not failed any more — e.g. a colleague already queued it again — said so, with its state)
+    const now = (await db().query(`SELECT status FROM message_deliveries WHERE owner_id=$1 AND id=$2`, [u.ownerId, id])).rows[0];
+    return now ? Response.json({ ok: false, error: "NOT_FAILED", status: String(now.status) }, { status: 409 }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
   } catch {
-    return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
+    return Response.json({ ok: false, error: "RETRY_FAILED" }, { status: 500 });
   }
 }
 
