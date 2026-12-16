@@ -18,6 +18,8 @@ export const FINAL = ["succeeded", "skipped"];
  * The online check-in invitation («checkin») is not the instructions and still goes.
  */
 export const confirmedArrivalSql = (d) => `(${d}.event_key='pre_arrival' AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=${d}.owner_id AND j.booking_id=${d}.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))`;
+/** 40th/41st review: a message left waiting too long by older code — never sent on its own, staff decide (cron, journey) */
+export const STALE_QUEUE_NOTE = "Έμεινε κολλημένο στην ουρά πάνω από 3 ημέρες και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά.";
 export const CONFIRMED_SKIP_NOTE = "Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται";
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
@@ -59,8 +61,11 @@ export function evalInstructions(c) {
   const mine = deliveries.filter((d) => d.event === "pre_arrival" || d.event === "checkin");
   const sent = mine.find((d) => d.status === "sent");
   if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""}).`, next: null };
-  const failed = mine.filter((d) => d.status === "failed");
+  // (41st review LOW-1: a message left waiting for days by older code is not retried here — reception decides)
+  const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE_NOTE);
+  const stale = mine.filter((d) => d.status === "failed" && d.error === STALE_QUEUE_NOTE);
   const retries = Number(prev?.result?.retries ?? 0);
+  if (!failed.length && stale.length) return { status: "failed", detail: `${STALE_QUEUE_NOTE} Αν χρειάζεται, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.`, next: now + 30 * MIN, alert: "reception" };
   if (failed.length) {
     if (retries < 2) return { status: "pending", detail: `Η αποστολή απέτυχε (${failed[0].error || "σφάλμα"}) — νέα προσπάθεια ${retries + 1}/2.`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
     return { status: "failed", detail: `Η αποστολή απέτυχε και μετά από 2 επαναλήψεις: ${failed[0].error || "σφάλμα"}. Στείλτε τις οδηγίες χειροκίνητα ή πατήστε «Επανάληψη».`, next: now + 30 * MIN, alert: "reception" };

@@ -19,7 +19,7 @@ import {runSecurityCheck} from "./security-worker.mjs";
 import {runCampaigns} from "./campaign-worker.mjs";
 import {advisorDue,runSalesAdvisor} from "./sales-advisor-worker.mjs";
 import {recordAutomation,runJourney} from "./journey-worker.mjs";
-import {CONFIRMED_SKIP_NOTE,confirmedArrivalSql} from "./journey-core.mjs";
+import {CONFIRMED_SKIP_NOTE,STALE_QUEUE_NOTE,confirmedArrivalSql} from "./journey-core.mjs";
 import {moneyReconcileGate,runReliabilityAlerts} from "./reliability-core.mjs";
 import {assertCurrentLease,createStepRunner,cronFinish,cronStart,guardedPool,hardDeadline} from "./job-control-core.mjs";
 import {deliverAlerts} from "./alert-core.mjs";
@@ -86,9 +86,12 @@ async function run(){const r=await pool.query(`SELECT * FROM message_automation_
  // waited for ever while the guest journey showed it as «scheduled». It gets one more try; nothing current queues one
  // so (a deferred message gives its try back), so this only frees rows left by older code.
  // 40th review MED-1: only a recent one (due in the last 3 days) gets that try. An older one is never sent days or weeks
- // late on its own: it goes to the «failed» list, saying why, and staff decide (its «retry» there sends it).
- await pool.query(`UPDATE message_deliveries SET status='failed',last_error=$3,updated_at=$2 WHERE owner_id=$1 AND status='pending' AND attempts>=5 AND scheduled_at<=$2::bigint-259200000`,[owner,Date.now(),"Έμεινε σε αναμονή από παλαιότερη έκδοση πάνω από 3 ημέρες — δεν στάλθηκε αυτόματα. Ελέγξτε αν χρειάζεται ακόμη πριν το ξαναστείλετε."]);
- await pool.query(`UPDATE message_deliveries SET attempts=4,updated_at=$2 WHERE owner_id=$1 AND status='pending' AND attempts>=5 AND scheduled_at>$2::bigint-259200000`,[owner,Date.now()]);
+ // late on its own — not by the cron, not by the guest journey: it goes to the «failed» list, saying why, and staff
+ // decide (its «retry» there sends it).
+ // (41st review NIT-1: one clock for both, so no row falls between them)
+ const repairAt=Date.now();
+ await pool.query(`UPDATE message_deliveries SET status='failed',last_error=$3,updated_at=$2 WHERE owner_id=$1 AND status='pending' AND attempts>=5 AND scheduled_at<=$2::bigint-259200000`,[owner,repairAt,STALE_QUEUE_NOTE]);
+ await pool.query(`UPDATE message_deliveries SET attempts=4,updated_at=$2 WHERE owner_id=$1 AND status='pending' AND attempts>=5 AND scheduled_at>$2::bigint-259200000`,[owner,repairAt]);
  for(let count=0;count<200;count++){const client=await pool.connect();let delivery;try{await client.query("BEGIN");const row=await client.query(`SELECT d.*,b.reference,b.guest_name,b.guest_email,b.guest_phone,b.guest_language,b.check_in,b.check_out,b.status AS booking_status,b.balance_cents,b.whatsapp_opt_in,b.email_marketing_opt_in,EXISTS(SELECT 1 FROM guest_checkins g WHERE g.owner_id=b.owner_id AND g.booking_id=b.id AND g.status='submitted') AS checkin_submitted,(SELECT g.arrival_mode FROM guest_checkins g WHERE g.owner_id=b.owner_id AND g.booking_id=b.id ORDER BY g.submitted_at DESC LIMIT 1) AS arrival_mode,(SELECT g.arrival_hub FROM guest_checkins g WHERE g.owner_id=b.owner_id AND g.booking_id=b.id ORDER BY g.submitted_at DESC LIMIT 1) AS arrival_hub FROM message_deliveries d JOIN bookings b ON b.id=d.booking_id AND b.owner_id=d.owner_id WHERE d.owner_id=$1 AND d.scheduled_at<=$2 AND d.attempts<5 AND (d.status='pending' OR d.status='failed' AND d.updated_at<$3) AND NOT ${confirmedArrivalSql("d")} ORDER BY d.scheduled_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED`,[owner,now,now-15*60000]);delivery=row.rows[0];if(delivery)await client.query(`UPDATE message_deliveries SET status='processing',attempts=attempts+1,updated_at=$1 WHERE id=$2`,[Date.now(),delivery.id]);await client.query("COMMIT")}catch(e){await client.query("ROLLBACK");throw e}finally{client.release()}if(!delivery)break;
  try{const event=delivery.event_key,triggered=triggeredEvents.includes(event),payload=parse(delivery.payload_json,{}),b={...delivery,id:delivery.booking_id,status:delivery.booking_status};if(!triggered&&!isOn(event))throw Error("SKIPPED_NOT_ELIGIBLE");if(!isOn(event)||!eligible(event,b,new Date(now))||event==="review"&&!settings.review_url&&!settings.tripadvisor_url||event==="balance"&&Number(b.balance_cents)<=0)throw Error("SKIPPED_NOT_ELIGIBLE");
  // a payment_failed message deferred (unknown card charge) past its own deadline is never sent with a deadline in the past

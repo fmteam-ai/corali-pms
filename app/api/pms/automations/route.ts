@@ -82,8 +82,9 @@ async function handlePATCH(request: Request) {
   }
   // (39th review NIT-4: a database error is a server error, never «invalid input»)
   try {
+    // (41st review LOW-2: sent now — as every other «retry» — never queued with its old date)
     // (35th review M1: not the pre-arrival message of a stay whose instructions were confirmed by hand — it is never sent)
-    const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
+    const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,scheduled_at=$1,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
     if (r.rowCount) return Response.json({ ok: true });
     // (36th review LOW-4: refused because confirmed by hand — said so, not a generic failure; a waiting / failed row is
     // stopped now instead of at the next cron run, with the row's real state for the page. 37th/38th review: a row stopped

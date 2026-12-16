@@ -9,7 +9,7 @@ const hhmm = (t) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens"
 const worst = (items) => (items.some((i) => i.level === "fail") ? "fail" : items.some((i) => i.level === "warn") ? "warn" : "ok");
 const one = async (pool, sql, params) => (await pool.query(sql, params)).rows;
 import { heartbeatState } from "./job-control-core.mjs";
-import { confirmedArrivalSql } from "./journey-core.mjs";
+import { STALE_QUEUE_NOTE, confirmedArrivalSql } from "./journey-core.mjs";
 import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationState, lastRunFailed, mayAlert, unsealSecrets } from "./integration-state-core.mjs";
 import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import { alertDeliveryIssues } from "./alert-core.mjs";
@@ -228,7 +228,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   if (channelOn && st?.last_ok_at) info("channel", `Τελευταίος συγχρονισμός επιβεβαιωμένος ${hhmm(st.last_ok_at)}`);
 
   // Guest messaging: a failed or stuck message, failed campaign messages.
-  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err.slice(0, 140) || "σφάλμα"} · ${d.attempts} προσπάθειες`, action: { type: "retry_delivery", id: Number(d.id) }, at: Number(d.updated_at) });
+  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err.slice(0, 140) || "σφάλμα"} · ${d.err === STALE_QUEUE_NOTE ? "δεν έγινε αποστολή" : `${d.attempts} προσπάθειες`}`, action: { type: "retry_delivery", id: Number(d.id) }, at: Number(d.updated_at) });
   for (const d of stuckDeliveries) {
     // v190: «uncertain» = the send started but was never confirmed; it may have reached the guest, so it is never
     // retried automatically — a person checks and decides (send again / mark as sent).

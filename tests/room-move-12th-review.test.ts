@@ -13,7 +13,7 @@ import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
 import { confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
 import { checkReliability, recoverReliability } from "../scripts/reliability-core.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
-import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
+import { STALE_QUEUE_NOTE, evalInstructions, evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, loadRoute, owner as ownerUser, ORIGIN, OWNER as o, type Q } from "./helpers/route-harness.ts";
 import { confirmedArrivalSql } from "../scripts/journey-core.mjs";
 
@@ -1236,8 +1236,12 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   assert.equal((await audit()).length, 1, "a refusal that changes nothing is not logged");
   assert.equal(await deliveryStatus(q, x.g), "skipped", "36th review LOW-4: said so, and stopped now");
   assert.equal(await patch(999999), 404);
+  await q(`UPDATE message_deliveries SET scheduled_at=1 WHERE booking_id=$1`, [y.g]);
+  const t0 = Date.now();
   assert.equal(await patch(await idOf(y.g)), 200);
   assert.equal(await deliveryStatus(q, y.g), "pending");
+  // (41st review LOW-2: sent now, as every other «retry» — not queued with its old date)
+  assert.ok(Number((await q(`SELECT scheduled_at FROM message_deliveries WHERE booking_id=$1`, [y.g])).rows[0].scheduled_at) >= t0, "before the fix: kept its old date");
   assert.equal(await patch(await idOf(y.g)), 409, "39th review NIT-4: no longer failed (queued already) — said so");
   assert.deepEqual(last, { ok: false, error: "NOT_FAILED", status: "pending" });
   // (40th review LOW-3: a waiting row stopped is logged as stopped from «pending»)
@@ -1247,7 +1251,7 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   await q(`UPDATE message_deliveries SET status='pending' WHERE id=$1`, [dz]);
   assert.equal(await patch(dz), 409);
   assert.deepEqual(last, { ok: false, error: "CONFIRMED_BY_HAND", status: "skipped", stopped: true });
-  const before = (await q(`SELECT payload_before FROM audit_logs WHERE owner_id=$1 AND entity_id=$2`, [o, String(dz)])).rows[0];
+  const before = (await q(`SELECT payload_before FROM audit_logs WHERE owner_id=$1 AND entity_name='message_deliveries' AND action='retry_refused_confirmed_by_hand' AND entity_id=$2`, [o, String(dz)])).rows[0];
   assert.match(JSON.stringify(before?.payload_before), /"status":"pending"/);
   // (40th review NIT-3: a request from another site — 403, as on every other page, not «invalid input»)
   const cross = await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" }, body: JSON.stringify({ id: dz }) }));
@@ -1256,7 +1260,7 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   // (40th review NIT-4: the page says what happened to it, by its real state)
   const page = readFileSync("app/pms/automations/automations-manager.tsx", "utf8");
   assert.match(page, /setMessage\(notFailedText\(String\(j\.status/);
-  for (const t of ["ήδη στην ουρά", "έχει ήδη σταλεί", "στέλνεται αυτή τη στιγμή", "Δεν είναι γνωστό αν στάλθηκε"]) assert.ok(page.includes(t), t);
+  for (const t of ["ήδη στην ουρά", "έχει ήδη σταλεί", "στέλνεται αυτή τη στιγμή", "Δεν είναι γνωστό αν στάλθηκε", "παραλείφθηκε — δεν θα σταλεί"]) assert.ok(page.includes(t), t);
 });
 
 test("36th review LOW-4: the failed / stuck message lists leave out the pre-arrival messages of stays confirmed by hand (their retry is refused)", async () => {
@@ -1320,7 +1324,7 @@ test("38th review M2: the journey's own retry of failed arrival messages gives e
   await q(`UPDATE message_deliveries SET attempts=$2 WHERE booking_id=$1`, [x.g, 5]);
   const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(src)?.[1];
   assert.ok(sql, "the worker's retry");
-  await q(sql!, [o, x.g, Date.now()]);
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE_NOTE]);
   assert.deepEqual((await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows.map((r) => `${r.status}:${r.attempts}`), ["pending:4"], "before the fix: pending with 5 tries — never sent");
 });
 
@@ -1349,23 +1353,51 @@ test("39th review LOW-1 / 40th review MED-1: a message left waiting by older cod
   const repair = cronSql(/await pool\.query\(`(UPDATE message_deliveries SET attempts=4,updated_at=\$2 WHERE owner_id=\$1 AND status='pending' AND attempts>=5 AND scheduled_at>\$2::bigint-259200000)`/);
   assert.ok(old && repair, "the cron's repair, in two parts");
   const now = Date.now();
-  for (const [event, status, attempts, at] of [["balance", "pending", 5, now - H], ["cancellation", "pending", 5, now - 20 * 24 * H], ["review", "failed", 5, now - H], ["welcome", "pending", 2, now - H]] as const)
+  for (const [event, status, attempts, at] of [["balance", "pending", 5, now - H], ["cancellation", "pending", 5, now - 20 * 24 * H], ["review", "failed", 5, now - H], ["welcome", "pending", 2, now - H], ["instay", "pending", 5, now - 72 * H], ["pre_departure", "pending", 5, now - 72 * H + 1]] as const)
     await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,$5,$6,'',1,1)`, [o, g, event, at, status, attempts]);
   await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES('another-hotel',$1,'balance','email',$2,'pending',5,'',1,1)`, [g, now - H]);
-  await q(old!, [o, now, "left by older code"]);
+  await q(old!, [o, now, STALE_QUEUE_NOTE]);
   await q(repair!, [o, now]);
   const rows = (await q(`SELECT owner_id,event_key,status,attempts FROM message_deliveries ORDER BY owner_id,event_key`)).rows.map((r) => `${r.owner_id === o ? "" : "other:"}${r.event_key}:${r.status}:${r.attempts}`);
-  assert.deepEqual(rows.sort(), ["balance:pending:4", "cancellation:failed:5", "other:balance:pending:5", "review:failed:5", "welcome:pending:2"], "before the fix: the 20-day-old cancellation was queued to be sent now");
+  // (41st review NIT-2: exactly 3 days old → failed; a millisecond younger → one more try)
+  assert.deepEqual(rows.sort(), ["balance:pending:4", "cancellation:failed:5", "instay:failed:5", "other:balance:pending:5", "pre_departure:pending:4", "review:failed:5", "welcome:pending:2"], "before the fix: the 20-day-old cancellation was queued to be sent now");
   // (40th review LOW-2: the recent one is really picked by the cron's claim — and only it, of the used-up ones)
   const claim = cronSql(/const row=await client\.query\(`(SELECT d\.\*[^`]*)`/)!;
   const picked: string[] = [];
   for (let row; (row = (await q(claim, [o, Date.now(), Date.now() - 15 * 60_000])).rows[0]); picked.push(String(row.event_key))) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]);
-  assert.deepEqual(picked.sort(), ["balance", "welcome"]);
+  assert.deepEqual(picked.sort(), ["balance", "pre_departure", "welcome"]);
+  // (41st review NIT-2: never picked later either — its tries are used up, however long it has been failed)
+  assert.equal((await q(claim, [o, Date.now() + H, Date.now() + H])).rows.length, 0);
   // the old one is in the failed list for staff, with why
   harness.db = db;
   const { automationHealth } = loadModule("lib/journey.ts");
   const failed = (await automationHealth(o)).failedMessages.map((d: { event: string; error: string }) => `${d.event}:${d.error}`);
-  assert.ok(failed.includes("cancellation:left by older code"), JSON.stringify(failed));
+  assert.ok(failed.includes(`cancellation:${STALE_QUEUE_NOTE}`), JSON.stringify(failed));
+  // (41st review NIT-3: the reliability page does not count tries that were never sends)
+  const text = JSON.stringify(await checkReliability({ pool: { query: q }, owner: o }));
+  assert.match(text, /«cancellation» \(email\) απέτυχε · Έμεινε κολλημένο[^"]*· δεν έγινε αποστολή/);
+});
+
+test("41st review LOW-1: the guest journey never resends on its own an arrival message left waiting for days by older code — reception decides", async () => {
+  const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
+  const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE_NOTE as string, sentAt: null };
+  const only = evalInstructions({ ...base, deliveries: [stale] });
+  assert.equal(only.action, undefined, "before the fix: queued again (retry_deliveries) — sent days late with nobody deciding");
+  assert.equal(only.status, "failed");
+  assert.equal(only.alert, "reception");
+  assert.match(only.detail, /Επανάληψη/);
+  // a real failure next to it is still retried — but only that one
+  const mixed = evalInstructions({ ...base, deliveries: [stale, { ...stale, event: "pre_arrival", error: "SMTP 451" }] });
+  assert.equal(mixed.action?.type, "retry_deliveries");
+  assert.match(mixed.detail, /SMTP 451/);
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const x = await arrivalWithFailedInstructions(q, "X");
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'failed',5,$3,1,1)`, [o, x.g, STALE_QUEUE_NOTE]);
+  const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(readFileSync("scripts/journey-worker.mjs", "utf8"))?.[1];
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE_NOTE]);
+  assert.deepEqual((await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`), ["checkin:failed", "pre_arrival:pending"], "only the real failure is queued again");
 });
 
 test("39th review LOW-2: the menu badge leaves out the pre-arrival messages of stays confirmed by hand", async () => {
