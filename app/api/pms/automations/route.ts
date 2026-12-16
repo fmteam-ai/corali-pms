@@ -74,7 +74,10 @@ async function handlePATCH(request: Request) {
   try {
     assertTrustedOrigin(request);
     ({ id } = z.object({ id: z.number().int().positive() }).parse(await request.json()));
-  } catch {
+  } catch (e) {
+    // (40th review NIT-3: a request from another site is refused as such — 403, as on every other page)
+    const m = e instanceof Error ? e.message : "";
+    if (/^(UNTRUSTED_ORIGIN|NON_CANONICAL_ORIGIN)$/.test(m)) return Response.json({ ok: false, error: m }, { status: 403 });
     return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   }
   // (39th review NIT-4: a database error is a server error, never «invalid input»)
@@ -87,7 +90,8 @@ async function handlePATCH(request: Request) {
     // here is written to the audit log as what it is — a refused retry — never as a retry; a refusal that changes nothing
     // is not logged. No transaction needed: a confirmed row is never claimed, and the cron's sweep can only make the same
     // change)
-    // (39th review NIT-3: the state it was stopped from, for the audit log)
+    // (39th review NIT-3: the state it was stopped from, for the audit log. 40th review LOW-1: recordAudit never throws —
+    // a failed log write still answers 409 with the row stopped, which the cron's sweep would do anyway)
     const stopped = await db().query(`WITH o AS (SELECT d.id,d.status FROM message_deliveries d WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} FOR UPDATE)
       UPDATE message_deliveries m SET status='skipped',last_error=$1,updated_at=$2 FROM o WHERE m.id=o.id RETURNING m.id,o.status AS was`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
     const row = (await db().query(`SELECT d.status FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rows[0];

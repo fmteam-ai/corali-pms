@@ -1240,6 +1240,23 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   assert.equal(await deliveryStatus(q, y.g), "pending");
   assert.equal(await patch(await idOf(y.g)), 409, "39th review NIT-4: no longer failed (queued already) — said so");
   assert.deepEqual(last, { ok: false, error: "NOT_FAILED", status: "pending" });
+  // (40th review LOW-3: a waiting row stopped is logged as stopped from «pending»)
+  const z = await arrivalWithFailedInstructions(q, "Z");
+  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [z.id]);
+  const dz = await idOf(z.g);
+  await q(`UPDATE message_deliveries SET status='pending' WHERE id=$1`, [dz]);
+  assert.equal(await patch(dz), 409);
+  assert.deepEqual(last, { ok: false, error: "CONFIRMED_BY_HAND", status: "skipped", stopped: true });
+  const before = (await q(`SELECT payload_before FROM audit_logs WHERE owner_id=$1 AND entity_id=$2`, [o, String(dz)])).rows[0];
+  assert.match(JSON.stringify(before?.payload_before), /"status":"pending"/);
+  // (40th review NIT-3: a request from another site — 403, as on every other page, not «invalid input»)
+  const cross = await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" }, body: JSON.stringify({ id: dz }) }));
+  assert.equal(cross.status, 403);
+  assert.equal((await cross.json()).error, "UNTRUSTED_ORIGIN");
+  // (40th review NIT-4: the page says what happened to it, by its real state)
+  const page = readFileSync("app/pms/automations/automations-manager.tsx", "utf8");
+  assert.match(page, /setMessage\(notFailedText\(String\(j\.status/);
+  for (const t of ["ήδη στην ουρά", "έχει ήδη σταλεί", "στέλνεται αυτή τη στιγμή", "Δεν είναι γνωστό αν στάλθηκε"]) assert.ok(page.includes(t), t);
 });
 
 test("36th review LOW-4: the failed / stuck message lists leave out the pre-arrival messages of stays confirmed by hand (their retry is refused)", async () => {
@@ -1324,18 +1341,31 @@ test("39th review LOW-2: the journey's own retry runs at most twice per stay —
   assert.equal(String((await q(`SELECT status FROM journey_actions WHERE id=$1`, [x.id])).rows[0].status), "failed");
 });
 
-test("39th review LOW-1: a message left waiting by older code with its 5 tries used gets one more try at the next cron run", async () => {
+test("39th review LOW-1 / 40th review MED-1: a message left waiting by older code with its 5 tries used — a recent one gets one more try and is sent; an older one goes to the failed list, never sent weeks late", async () => {
   const db = await freshDb();
   const q = db.query;
   const { g } = await seed(q);
-  const repair = cronSql(/await pool\.query\(`(UPDATE message_deliveries SET attempts=4,updated_at=\$2 WHERE owner_id=\$1 AND status='pending' AND attempts>=5)`/);
-  assert.ok(repair, "the cron's repair");
-  for (const [event, status, attempts] of [["balance", "pending", 5], ["review", "failed", 5], ["welcome", "pending", 2]] as const)
-    await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',1,$4,$5,'',1,1)`, [o, g, event, status, attempts]);
-  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES('another-hotel',$1,'balance','email',1,'pending',5,'',1,1)`, [g]);
-  await q(repair!, [o, Date.now()]);
+  const old = cronSql(/await pool\.query\(`(UPDATE message_deliveries SET status='failed',last_error=\$3,updated_at=\$2 WHERE owner_id=\$1 AND status='pending' AND attempts>=5 AND scheduled_at<=\$2::bigint-259200000)`/);
+  const repair = cronSql(/await pool\.query\(`(UPDATE message_deliveries SET attempts=4,updated_at=\$2 WHERE owner_id=\$1 AND status='pending' AND attempts>=5 AND scheduled_at>\$2::bigint-259200000)`/);
+  assert.ok(old && repair, "the cron's repair, in two parts");
+  const now = Date.now();
+  for (const [event, status, attempts, at] of [["balance", "pending", 5, now - H], ["cancellation", "pending", 5, now - 20 * 24 * H], ["review", "failed", 5, now - H], ["welcome", "pending", 2, now - H]] as const)
+    await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,$5,$6,'',1,1)`, [o, g, event, at, status, attempts]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES('another-hotel',$1,'balance','email',$2,'pending',5,'',1,1)`, [g, now - H]);
+  await q(old!, [o, now, "left by older code"]);
+  await q(repair!, [o, now]);
   const rows = (await q(`SELECT owner_id,event_key,status,attempts FROM message_deliveries ORDER BY owner_id,event_key`)).rows.map((r) => `${r.owner_id === o ? "" : "other:"}${r.event_key}:${r.status}:${r.attempts}`);
-  assert.deepEqual(rows, ["other:balance:pending:5", "balance:pending:4", "review:failed:5", "welcome:pending:2"].sort((a, b) => (a.startsWith("other") ? -1 : b.startsWith("other") ? 1 : a.localeCompare(b))), "only a waiting one of this hotel; a failed one used up stays failed");
+  assert.deepEqual(rows.sort(), ["balance:pending:4", "cancellation:failed:5", "other:balance:pending:5", "review:failed:5", "welcome:pending:2"], "before the fix: the 20-day-old cancellation was queued to be sent now");
+  // (40th review LOW-2: the recent one is really picked by the cron's claim — and only it, of the used-up ones)
+  const claim = cronSql(/const row=await client\.query\(`(SELECT d\.\*[^`]*)`/)!;
+  const picked: string[] = [];
+  for (let row; (row = (await q(claim, [o, Date.now(), Date.now() - 15 * 60_000])).rows[0]); picked.push(String(row.event_key))) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]);
+  assert.deepEqual(picked.sort(), ["balance", "welcome"]);
+  // the old one is in the failed list for staff, with why
+  harness.db = db;
+  const { automationHealth } = loadModule("lib/journey.ts");
+  const failed = (await automationHealth(o)).failedMessages.map((d: { event: string; error: string }) => `${d.event}:${d.error}`);
+  assert.ok(failed.includes("cancellation:left by older code"), JSON.stringify(failed));
 });
 
 test("39th review LOW-2: the menu badge leaves out the pre-arrival messages of stays confirmed by hand", async () => {
@@ -1362,7 +1392,7 @@ test("38th review M1: «Επανάληψη όλων» on the reliability page is
   // (39th review: every other area keeps its «all» — and actions with no id never count)
   for (const t of ["retry_outbox", "retry_fiscal", "retry_webhook", "retry_alert"]) assert.equal(retryAllType([{ action: { type: t, id: 1 } }, { action: { type: t, id: 2 } }]), t);
   assert.equal(retryAllType([{ action: { type: "resync_ota" } }, { action: { type: "reconcile_now" } }, { action: { type: "retry_outbox", id: 1 } }]), null);
-  assert.match(readFileSync("app/pms/reliability/reliability-view.tsx", "utf8"), /retryAllType\(a\.items\)/, "the page uses it");
+  assert.match(readFileSync("app/pms/reliability/reliability-view.tsx", "utf8"), /const t = retryAllType\(a\.items\); if \(!t\) return null/, "the page uses it, once");
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
