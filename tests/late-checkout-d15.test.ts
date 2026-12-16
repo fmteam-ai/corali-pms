@@ -56,7 +56,9 @@ test("T24 / review #6a: a pending online payment holding the room for the depart
 test("red team M5 + review 6 Dec: room upgrade locks each candidate (shared per-room lock) and re-checks it with the shared rule incl. late check-out", () => {
   const src = readFileSync("lib/guest-orders.ts", "utf8");
   assert.doesNotMatch(src, /hashtext\('rooms:'/);
-  assert.match(src, /await lockRooms\(c, \[Number\(cand\.id\)\]\);\s*if \(await roomBooked\(c, ownerId, Number\(cand\.id\).*\) continue;\s*if \(await roomHeld\(c, ownerId, Number\(cand\.id\).*\) continue;/);
+  // (3rd review LOW-1: every candidate and the room being left are locked together, in one ascending-id call, before any
+  // check — no deadlock with a staff move; then each candidate is re-checked with the shared rule)
+  assert.match(src, /await lockRooms\(c, \[\.\.\.cands\.map\(\(x\) => Number\(x\.id\)\), \.\.\.leaving\]\);\s*for \(const cand of cands\) \{\s*if \(await roomBooked\(c, ownerId, Number\(cand\.id\).*\) continue;\s*if \(await roomHeld\(c, ownerId, Number\(cand\.id\).*\) continue;/);
   const core = readFileSync("scripts/room-hold-core.mjs", "utf8");
   assert.match(core, /export async function assignOtaRoom[\s\S]*?await lockRooms\(client, rooms\.map\(\(r\) => r\.id\)\);/, "OTA: all candidates locked in ascending id order first");
 });
