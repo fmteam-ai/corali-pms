@@ -45,7 +45,8 @@ async function context(pool, owner, now) {
 // 15th review: a copy in this room that already expired (the guest left it and came back, A→B→A) does not count.
 // 22nd/23rd review: a copy in this room — live or expired — is never a move here: a copy that expired by itself (36 h,
 // nobody turned the TV on) or by «Επανάληψη» must not be sent again. A move back into a room (A→B→A) is told to the
-// journey by the move itself (room-vacate.mjs rearmGuestWelcome); this check is for moves that do not pass there (OTA).
+// journey by the move itself (room-vacate.mjs rearmGuestWelcome / leaveRoomByMove); this check is a safeguard for rows
+// written before that (32nd review NIT-1).
 async function sentElsewhereUnseen(pool, owner, messageId, roomId) {
   // (30th review LOW-1: «not seen» is decided by tvSeen before this is asked — a view in the old room after the guest
   // left it is the next guest's and does not stop their welcome)
@@ -100,7 +101,6 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       await c.query("BEGIN");
       const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND status='checked_in' FOR SHARE`, [owner, b.id, b.room_id]);
       if (!still.rows.length) { await c.query("ROLLBACK"); return null; }
-      if (meta.expireOld) await c.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, meta.expireOld, b.room_id, now]);
       // 13th/14th review: bound to the booking (vacateRoom expires that guest's welcome by booking, whatever the clocks of
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
@@ -116,6 +116,9 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
         ? await c.query(`INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at) VALUES($1,$2,'tv_welcome','pending','Στάλθηκε το καλωσόρισμα.',$3,0,0,$4,$4) ON CONFLICT(owner_id,booking_id,step) DO NOTHING RETURNING updated_at`, [owner, b.id, JSON.stringify(done), now])
         : await c.query(`UPDATE journey_actions SET result_json=$4,updated_at=GREATEST(updated_at+1,$5) WHERE owner_id=$1 AND booking_id=$2 AND step='tv_welcome' AND updated_at=$3 RETURNING updated_at`, [owner, b.id, readVersion, JSON.stringify(done), now]);
       if (!rec.rows.length) { await c.query("ROLLBACK"); return null; }
+      // (30th review LOW-2: the old room's copy goes in this transaction; 32nd review LOW-3: after the welcome row, the
+      // order «Επανάληψη» and a move lock them in)
+      if (meta.expireOld) await c.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, meta.expireOld, b.room_id, now]);
       await c.query("COMMIT");
       meta.version = String(rec.rows[0].updated_at); // (29th review NIT: handed back beside the result, never inside it)
       return done;
@@ -129,11 +132,12 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
   const next = ev.next ?? now + 365 * 86_400_000;
   const r = await pool.query(
     `INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,$8)
-     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+CASE WHEN journey_actions.status='skipped' AND $4='skipped' THEN 0 ELSE 1 END,next_check_at=$7,updated_at=GREATEST(journey_actions.updated_at+1,$8) WHERE $9::bigint IS NULL OR journey_actions.updated_at=$9 RETURNING id,alerted_at,updated_at`,
+     ON CONFLICT(owner_id,booking_id,step) DO UPDATE SET status=$4,detail=$5,result_json=$6,attempts=journey_actions.attempts+CASE WHEN journey_actions.status='skipped' AND $4='skipped' THEN 0 ELSE 1 END,next_check_at=$7,updated_at=GREATEST(journey_actions.updated_at+1,$8) WHERE ($9::bigint IS NULL OR journey_actions.updated_at=$9) AND NOT (journey_actions.confirmed_by IS NOT NULL AND journey_actions.status IN ('succeeded','skipped')) RETURNING id,alerted_at,updated_at`,
     [owner, b.id, step, ev.status, ev.detail.slice(0, 600), JSON.stringify(result), next, now, version],
   );
   // 24th–27th review: the welcome row changed since this run read it (a move re-armed it, staff confirmed it, another
   // run saved a newer state) — not saved; the next run starts from what is there now
+  // (32nd review LOW-1: and no step staff confirmed by hand meanwhile is overwritten — every step, not only the welcome)
   if (!r.rows.length) return false;
   const id = Number(r.rows[0].id);
   if (changed) await pool.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [owner, id, b.id, step, ev.status, ev.detail.slice(0, 600), actor, now]);
@@ -185,7 +189,8 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         tv: tv ? { lastSeenAt: tv.last_seen_at ? Number(tv.last_seen_at) : null, seenAt: await tvSeen(pool, owner, Number(prev?.result?.messageId ?? 0), booking.roomId, booking.id) } : null,
       };
       // 9th review (MED-1): a welcome sent to a room the guest was MOVED out of (no row for their room now) is sent
-      // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
+      // again to the room they are in — it was never shown to them; the old room's copy is expired below (this move did
+      // not pass through vacateRoom)
       if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId))) {
         // (29th review LOW-2: the copies of that welcome in rooms the guest is no longer in go — not left for the next guest;
         // 30th review LOW-2: in the send's own transaction, so a send that loses its compare-and-swap expires nothing)

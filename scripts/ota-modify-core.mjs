@@ -1,4 +1,3 @@
-import { leaveRoomByMove } from "./room-vacate.mjs";
 // D-17 (commercial 2027, Κύμα 0): an OTA modification must not overwrite the folio.
 // Before: total_cents/balance_cents were replaced by the revision's room amount (extras, taxes and payments vanished from
 // the totals, the balance was zeroed or wrong) and booking_nightly_rates kept the old nights.
@@ -6,6 +5,7 @@ import { leaveRoomByMove } from "./room-vacate.mjs";
 // stay as they are; total and balance are recomputed from the ledger (same rules as lib/folio.ts summarizeFolio);
 // an OTA-collected difference is recorded as an OTA payment / refund line; every change is audited.
 // A booking with no ledger yet keeps the simple behaviour (its stored total is the room price).
+import { leaveRoomByMove } from "./room-vacate.mjs";
 
 const DAY = 86_400_000;
 

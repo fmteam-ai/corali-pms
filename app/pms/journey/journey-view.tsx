@@ -26,7 +26,9 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
       const r = await fetch("/api/pms/journey", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { setMsg(el ? "Δεν ολοκληρώθηκε. Δοκιμάστε ξανά." : "Not done. Please try again."); return; }
-      setStays(d.stays); setHealth(d.health); setMsg(ok);
+      setStays(d.stays); setHealth(d.health);
+      // (32nd review NIT-3: a step confirmed by hand is left as it is — said so, not «retried»)
+      setMsg(d.info?.confirmed ? (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done.") : ok);
     } finally { setBusy(false); }
   }
   const failing = stays.filter((s) => s.actions.some((a) => a.status === "failed")).length;

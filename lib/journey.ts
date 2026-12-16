@@ -1,7 +1,7 @@
 // v187 Guest Journey in the PMS: stays with their steps and history, retry / manual confirmation, and the health of
 // every automation (cron steps, failed guest messages) with recovery.
-import { db } from "@/lib/db";
-import { JOURNEY_STEPS, STEP_LABELS, journeySummary } from "../scripts/journey-core.mjs";
+import { db, withTransaction } from "@/lib/db";
+import { FINAL, JOURNEY_STEPS, STEP_LABELS, journeySummary } from "../scripts/journey-core.mjs";
 import { confirmJourneyStep, runJourney } from "../scripts/journey-worker.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
 import { addDays, hotelToday } from "@/lib/tape-chart";
@@ -51,38 +51,48 @@ export async function automationHealth(ownerId: string) {
 
 /** «Επανάληψη»: the step is checked (and its recovery action performed) now. */
 export async function retryJourney(ownerId: string, actionId: number, userId: number) {
-  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
+  const a = (await db().query(`SELECT booking_id,step,status,confirmed_by,result_json FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
   if (!a) throw Error("NOT_FOUND");
-  // A failed message is queued again before the check, so the retry really re-sends it.
-  if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
+  // 32nd review LOW-2/NIT-3: a step staff confirmed by hand (e.g. the guest was phoned) is left as it is — no message
+  // re-sent over it; the page says so instead of «retried»
+  if ((FINAL as readonly string[]).includes(String(a.status)) && a.confirmed_by !== null && a.confirmed_by !== undefined) return { counts: {}, actions: [], bookings: 0, confirmed: true };
+  // A failed message is queued again before the check, so the retry really re-sends it (not when the step was
+  // confirmed by hand meanwhile — 32nd review LOW-2).
+  if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'
+      AND NOT EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=$1 AND j.id=$4 AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped'))`, [ownerId, a.booking_id, Date.now(), actionId]);
   if (a.step === "tv_welcome") {
     // 21st review: the unseen first welcome goes before the new one is sent (the guest never has to dismiss two), and a
     // failure after staff pressed «Επανάληψη» alerts reception again. 28th/29th review: the reset is keyed on the message
     // read here — a run that sent another one meanwhile keeps it (the forced run below then sees that one instead of
-    // sending a third); a run that only re-saved the same state does not stop the retry (29th review LOW-1)
+    // sending a third); a run that only re-saved the same state does not stop the retry (29th review LOW-1).
+    // 32nd review LOW-3: one transaction that first takes the booking row (FOR SHARE) — a move holding it is waited for,
+    // and the welcome row is then locked before its TV copies, in the order a send and a move use (no deadlock)
     let messageId = "";
     try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown } | null)?.messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
     const now = Date.now();
-    await db().query(
-      `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
-                       WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
-                         AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
-                         AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id::text=$4)
-                       RETURNING id)
-       UPDATE tv_message_rooms t SET expires_at=$3
-        WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4`,
-      [ownerId, actionId, now, messageId],
-    );
-    // (30th review MED-1: a welcome the guest has already seen is not reset — no second welcome on their TV)
-    // (29th review LOW-2: whatever happened above, the unseen copies of that message in rooms the guest is not in go)
-    await db().query(
-      `UPDATE tv_message_rooms t SET expires_at=$3 FROM bookings b
-        WHERE b.owner_id=$1 AND b.id=$2 AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4 AND t.room_id IS DISTINCT FROM b.room_id`,
-      [ownerId, Number(a.booking_id), now, messageId],
-    );
+    await withTransaction(async (c) => {
+      await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 FOR SHARE`, [ownerId, Number(a.booking_id)]);
+      await c.query(
+        `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
+                         WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
+                           AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
+                           AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id::text=$4)
+                         RETURNING id)
+         UPDATE tv_message_rooms t SET expires_at=$3
+          WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4`,
+        [ownerId, actionId, now, messageId],
+      );
+      // (30th review MED-1: a welcome the guest has already seen is not reset — no second welcome on their TV)
+      // (29th review LOW-2: whatever happened above, the unseen copies of that message in rooms the guest is not in go)
+      await c.query(
+        `UPDATE tv_message_rooms t SET expires_at=$3 FROM bookings b
+          WHERE b.owner_id=$1 AND b.id=$2 AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4 AND t.room_id IS DISTINCT FROM b.room_id`,
+        [ownerId, Number(a.booking_id), now, messageId],
+      );
+    });
   }
-  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
   // (30th/31st review LOW-3: a step confirmed by hand — before or after staff pressed «Επανάληψη» — stays confirmed)
+  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
 }
 
 export async function runJourneyNow(ownerId: string, userId: number) {
