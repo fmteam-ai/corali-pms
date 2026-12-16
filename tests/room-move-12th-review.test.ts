@@ -136,10 +136,56 @@ test("14th review LOW-1: the journey welcome is expired at vacate whatever the c
   assert.equal(await expiry(q, ahead, a), now, "before the fix: created_at > both bounds — left 12 h");
   assert.equal(await expiry(q, behind, a), now, "before the fix: created_at < checked_in_at — left 12 h");
   // another booking's welcome (a previous guest's, already handled at their departure) is not this guest's
-  const other = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,0,$3) RETURNING id`, [o, now + 30_000, g + 1000])).rows[0].id);
+  const other = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,0,$3) RETURNING id`, [o, now - 1000, g + 1000])).rows[0].id); // inside the stay window: only booking_id tells it is not theirs
   await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [other, o, a, now + 12 * H]);
   await vacateRoom(db.c, o, a, g, now + 1);
   assert.equal(await expiry(q, other, a), now + 12 * H);
+});
+
+test("15th review LOW-1: the guest's welcome is expired at check-out even with another guest wrongly checked in to the room; a staff note stays", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'Y','Yannis',$2,$3,'checked_in',$4,1,0,1,$5)`, [o, athens(Date.now()), athens(Date.now() + 24 * H), a, Date.now() - H]);
+  const now = Date.now();
+  const mk = async (bookingId: number | null) => {
+    const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,$3,0,$4) RETURNING id`, [o, bookingId ? null : 1, now - 30 * 60_000, bookingId])).rows[0].id);
+    await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, a, now + 12 * H]);
+    return m;
+  };
+  const welcome = await mk(g), note = await mk(null);
+  await vacateRoom(db.c, o, a, g, now);
+  assert.equal(await expiry(q, welcome, a), now, "before the fix: «Welcome, John» stayed on Yannis's TV");
+  assert.equal(await expiry(q, note, a), now + 12 * H, "a staff note in a shared room is not touched (who it is for is unknown)");
+});
+
+test("15th review LOW-3: a welcome written before booking_id existed (no sender, no booking) committed just before the move is still expired", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const journeyNow = Date.now(), moveNow = journeyNow - 5000;
+  const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{}',0,$2) RETURNING id`, [o, journeyNow])).rows[0].id);
+  await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, a, journeyNow + 12 * H]);
+  await vacateRoom(db.c, o, a, g, moveNow);
+  assert.equal(await expiry(q, m, a), moveNow);
+});
+
+test("15th review LOW-2: a guest moved A→B→A with no journey pass in B gets the welcome again in A (the expired copy does not count)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q };
+  await runJourney({ pool, owner: o, now: Date.now(), bookingId: g, force: true, step: "tv_welcome" });
+  const live = async (room: number) => Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1 AND expires_at>$2 AND seen_at IS NULL`, [room, Date.now()])).rows[0].n);
+  assert.equal(await live(a), 1);
+  const t1 = Date.now();
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, t1]);
+  await vacateRoom(db.c, o, a, g, t1);
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, a, t1 + 1]);
+  await vacateRoom(db.c, o, b, g, t1 + 1);
+  assert.equal(await live(a), 0);
+  await runJourney({ pool, owner: o, now: Date.now() + 10, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(await live(a), 1, "before the fix: the old expired copy in A counted as «here» — no welcome ever shown");
 });
 
 const binDir = (() => {
