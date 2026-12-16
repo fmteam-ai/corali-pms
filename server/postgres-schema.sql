@@ -1487,9 +1487,6 @@ ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS sound BIGINT NOT NULL DEFAULT 1
 
 -- v84: urgent messages can turn the TV on (Corali TV app wakes the screen; a Shelly plug powers / power-cycles a TV in standby).
 ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS wake BIGINT NOT NULL DEFAULT 0;
--- 11th review 16/12/2026: a notice sent to ALL rooms is the hotel's (kept when a guest leaves a room); a message sent
--- to chosen rooms (even several: a family's rooms) is for the guests in them and expires when they leave.
-ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS to_all SMALLINT NOT NULL DEFAULT 0;
 
 -- v85: requests from the guest's TV to reception (Corali TV → "Requests"): do not disturb, cleaning, towels, call me…
 -- Do not disturb is also a room state (tv_screens.dnd_since), shown in Housekeeping and cleared at check-out.
@@ -4352,3 +4349,7 @@ ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS system_locale_at BIGINT;
 -- time of the first room). One nullable column on the existing bookings, written by the PMS wherever it changes a
 -- booking's room; NULL for a booking never moved (its check-in time is used). Nothing else changes.
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS room_assigned_at BIGINT;
+-- 11th review 16/12/2026: a reception notice sent to ALL rooms is the hotel's (kept when a guest leaves a room); a
+-- message sent to chosen rooms (even several: a family's rooms) is for the guests in them and expires when they leave.
+-- (nullable, no default: older rows = NULL = treated as not «all», i.e. the guests')
+ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS to_all BIGINT;
