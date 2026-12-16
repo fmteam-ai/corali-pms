@@ -5,10 +5,16 @@
 /** Epoch ms of a wall-clock time in Athens (handles summer/winter time). */
 export function athensMs(date, hhmm) {
   const guess = Date.parse(`${date}T${hhmm}:00Z`);
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
-  const v = (t) => parts.find((p) => p.type === t)?.value ?? "00";
-  const shown = Date.parse(`${v("year")}-${v("month")}-${v("day")}T${v("hour")}:${v("minute")}:00Z`);
-  return guess - (shown - guess);
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const offset = (ms) => {
+    const parts = fmt.formatToParts(new Date(ms));
+    const v = (t) => parts.find((p) => p.type === t)?.value ?? "00";
+    return Date.parse(`${v("year")}-${v("month")}-${v("day")}T${v("hour")}:${v("minute")}:00Z`) - ms;
+  };
+  // 22nd review: the offset is taken again at the first estimate — on the two clock-change days a time between 00:00
+  // and 03:59 was an hour off when only the offset at the (UTC) guess was used
+  const first = guess - offset(guess);
+  return guess - offset(first);
 }
 
 const isTime = (t) => typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);

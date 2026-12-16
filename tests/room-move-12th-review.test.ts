@@ -366,6 +366,35 @@ test("20th review MED-2: a TV going off and on (key-card power) alerts reception
   assert.equal(await alerts(), 1, "before the fix: 2");
 });
 
+// 22nd independent review (16/12/2026)
+test("22nd review MED: a welcome that expired by itself (36 h, TV never turned on) is not sent again, nor reception alerted again", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  await q(`UPDATE bookings SET check_out=$2 WHERE id=$1`, [g, athens(Date.now() + 120 * H)]);
+  const pool = { query: q }, day = (t: number) => { while (quietHour(t) || quietHour(t + 40 * 60_000)) t -= 30 * 60_000; return t; };
+  const t0 = day(Date.now() - 2 * H);
+  const alerts = async () => Number((await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey'`)).rows[0].n);
+  const sent = async () => Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n);
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, t0 - H]);
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
+  await runJourney({ pool, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual([await sent(), await alerts()], [1, 1]);
+  for (const h of [37, 38, 74]) await runJourney({ pool, owner: o, now: t0 + h * H, bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual([await sent(), await alerts()], [1, 1], "before the fix: sent again and reception alerted every 36 h");
+  // a copy expired by hand (e.g. «Επανάληψη» racing a cron run that read the old state) is not a move either
+  await q(`UPDATE tv_message_rooms SET expires_at=$1`, [t0 + 75 * H]);
+  await runJourney({ pool, owner: o, now: t0 + 76 * H, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(await sent(), 1);
+});
+
+test("22nd review NIT: athensMs is right on the clock-change days for times after midnight", () => {
+  assert.equal(athensMs("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30), "spring: 02:30 EET (before the fix: 01:30)");
+  assert.equal(athensMs("2026-10-25", "02:00"), Date.UTC(2026, 9, 24, 23, 0), "autumn: 02:00 EEST (before the fix: 03:00)");
+  assert.equal(athensMs("2026-12-20", "11:00"), Date.UTC(2026, 11, 20, 9, 0));
+  assert.equal(athensMs("2026-07-20", "11:00"), Date.UTC(2026, 6, 20, 8, 0));
+});
+
 const binDir = (() => {
   const base = "/usr/lib/postgresql";
   if (!existsSync(base)) return null;
