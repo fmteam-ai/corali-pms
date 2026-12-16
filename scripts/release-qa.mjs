@@ -238,21 +238,29 @@ try {
 
   await flow("F08", "Guest Journey: έλεγχος πριν την άφιξη, ειδοποίηση μία φορά, ανάκτηση, ιστορικό, επιβεβαίωση", async () => {
     const { runJourney } = await import(path.join(pmsDir, "scripts/journey-worker.mjs"));
-    const r1 = await runJourney({ pool: db, owner, now: Date.now() });
-    const hk = (await q(`SELECT id,status,detail FROM journey_actions WHERE booking_id=$1 AND step='hk_ready'`, [arrival])).rows[0];
-    must(hk?.status === "failed", `hk_ready ${hk?.status}: ${hk?.detail}`);
-    must(r1.actions.some((a) => a.action === "retry_deliveries"), "δεν έγινε επανάληψη του αποτυχημένου email");
-    must((await q(`SELECT status FROM message_deliveries WHERE booking_id=$1`, [arrival])).rows[0].status === "pending", "το email δεν μπήκε ξανά σε αποστολή");
-    await runJourney({ pool: db, owner, now: Date.now() + 6 * 60_000 });
-    const alerts = (await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey' AND title_el LIKE '%Anna QA%'`)).rows[0].n;
-    must(alerts === 1, `${alerts} ειδοποιήσεις (αναμένεται 1)`);
-    // Housekeeping approves the room → the next check confirms readiness.
-    await q(`UPDATE housekeeping_tasks SET status='ready' WHERE room_id=$1`, [R.dirty]); await q(`UPDATE rooms SET operational_status='clean' WHERE id=$1`, [R.dirty]);
-    await runJourney({ pool: db, owner, now: Date.now() + 12 * 60_000, force: true });
-    const after = (await q(`SELECT status FROM journey_actions WHERE id=$1`, [hk.id])).rows[0].status;
-    const hist = (await q(`SELECT status FROM journey_events WHERE action_id=$1 ORDER BY id`, [hk.id])).rows.map((x) => x.status);
-    must(after === "succeeded" && hist.join(",") === "failed,succeeded", `κατάσταση ${after}, ιστορικό ${hist}`);
-    return "δωμάτιο μη έτοιμο → αποτυχία + 1 ειδοποίηση → έγκριση → επιτυχία · αποτυχημένο email → αυτόματη επανάληψη";
+    // The invitation is resent only while its automatic message is switched on — the sender skips a resend of a message
+    // switched off (65th review), so the journey then alerts reception instead. Switched on for this flow only and removed
+    // after it, so F09 starts from no settings, as before.
+    await q(`INSERT INTO message_automation_settings(owner_id,enabled,updated_at) VALUES($1,1,0)`, [owner]);
+    try {
+      const r1 = await runJourney({ pool: db, owner, now: Date.now() });
+      const hk = (await q(`SELECT id,status,detail FROM journey_actions WHERE booking_id=$1 AND step='hk_ready'`, [arrival])).rows[0];
+      must(hk?.status === "failed", `hk_ready ${hk?.status}: ${hk?.detail}`);
+      must(r1.actions.some((a) => a.action === "retry_deliveries"), "δεν έγινε επανάληψη του αποτυχημένου email");
+      must((await q(`SELECT status FROM message_deliveries WHERE booking_id=$1`, [arrival])).rows[0].status === "pending", "το email δεν μπήκε ξανά σε αποστολή");
+      await runJourney({ pool: db, owner, now: Date.now() + 6 * 60_000 });
+      const alerts = (await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey' AND title_el LIKE '%Anna QA%'`)).rows[0].n;
+      must(alerts === 1, `${alerts} ειδοποιήσεις (αναμένεται 1)`);
+      // Housekeeping approves the room → the next check confirms readiness.
+      await q(`UPDATE housekeeping_tasks SET status='ready' WHERE room_id=$1`, [R.dirty]); await q(`UPDATE rooms SET operational_status='clean' WHERE id=$1`, [R.dirty]);
+      await runJourney({ pool: db, owner, now: Date.now() + 12 * 60_000, force: true });
+      const after = (await q(`SELECT status FROM journey_actions WHERE id=$1`, [hk.id])).rows[0].status;
+      const hist = (await q(`SELECT status FROM journey_events WHERE action_id=$1 ORDER BY id`, [hk.id])).rows.map((x) => x.status);
+      must(after === "succeeded" && hist.join(",") === "failed,succeeded", `κατάσταση ${after}, ιστορικό ${hist}`);
+      return "δωμάτιο μη έτοιμο → αποτυχία + 1 ειδοποίηση → έγκριση → επιτυχία · αποτυχημένο email (αυτόματο μήνυμα ενεργό) → αυτόματη επανάληψη";
+    } finally {
+      await q(`DELETE FROM message_automation_settings WHERE owner_id=$1`, [owner]);
+    }
   });
 
   // Send hour 00:00 (and settings older than the reminder) so the balance reminder is due whatever the time of the run.
