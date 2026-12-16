@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { vacateRoom } from "../scripts/room-vacate.mjs";
-import { runJourney } from "../scripts/journey-worker.mjs";
+import { runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
+import { athensMs } from "../scripts/access-card-core.mjs";
 import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
 
@@ -286,7 +287,64 @@ test("19th/20th review: the welcome is stored with wake=0 and kept until the mor
   assert.equal(rows.length, 1, "before the 19th review: a second copy re-sent with wake=1");
   assert.deepEqual([Number(rows[0].sound), Number(rows[0].wake), Number(rows[0].urgent)], [1, 0, 0]);
   const out = String((await q(`SELECT check_out FROM bookings WHERE id=$1`, [g])).rows[0].check_out);
-  assert.equal(Number((await q(`SELECT expires_at FROM tv_message_rooms`)).rows[0].expires_at), Date.parse(`${out}T08:00:00Z`), "before the fix: 12 h after sending");
+  assert.equal(Number((await q(`SELECT expires_at FROM tv_message_rooms`)).rows[0].expires_at), welcomeExpiry(out, "11:00", day), "before the 20th review: 12 h after sending");
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE step='tv_welcome'`)).rows[0].status, "failed");
+});
+
+// 21st independent review (16/12/2026)
+test("21st review: the welcome lasts until the hotel's check-out time, at most 36 h after sending", () => {
+  const sent = athensAt(16, 12);
+  assert.equal(welcomeExpiry("2026-12-20", "11:00", sent), sent + 36 * 3_600_000, "a long stay: 36 h, not until the 20th");
+  const late = athensAt(19, 20);
+  assert.equal(welcomeExpiry("2026-12-20", "11:00", late), athensMs("2026-12-20", "11:00"), "the night before departure: until 11:00");
+  assert.equal(welcomeExpiry("2026-07-20", "09:00", Date.UTC(2026, 6, 19, 18)), Date.UTC(2026, 6, 20, 6), "summer, check-out 09:00 = 06:00 UTC (before the fix: 08:00 UTC, after check-out)");
+  assert.equal(welcomeExpiry("bad", "11:00", sent), sent + 12 * 3_600_000);
+});
+
+test("21st review MED: a stay shortened after the welcome was sent takes the welcome with it (no «Welcome, John» for the next guest)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const now = Date.now(), pool = { query: q };
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, now]);
+  await q(`UPDATE bookings SET check_out=$2 WHERE id=$1`, [g, athens(now + 72 * H)]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  const first = Number((await q(`SELECT expires_at FROM tv_message_rooms`)).rows[0].expires_at);
+  const tomorrow = athens(now + 24 * H);
+  await q(`UPDATE bookings SET check_out=$2 WHERE id=$1`, [g, tomorrow]); // OTA modification: leaves tomorrow
+  await runJourney({ pool, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  const after = Number((await q(`SELECT expires_at FROM tv_message_rooms`)).rows[0].expires_at);
+  assert.equal(after, Math.min(first, athensMs(tomorrow, "11:00")), "before the fix: unchanged");
+});
+
+test("21st review LOW: «Επανάληψη» removes the unseen first welcome and alerts again; a move to a room with another TV alerts again", async () => {
+  const db = await freshDb();
+  harness.db = db;
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, day = (t: number, step: number) => { while (quietHour(t) || quietHour(t + 40 * 60_000)) t += step; return t; }; // daytime, whatever the clock
+  const t0 = day(Date.now() - 2 * H, -30 * 60_000);
+  const alerts = async () => Number((await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey'`)).rows[0].n);
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [t0 - H]);
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
+  await runJourney({ pool, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(await alerts(), 1);
+  const first = Number(JSON.parse(String((await q(`SELECT result_json FROM journey_actions WHERE step='tv_welcome'`)).rows[0].result_json)).messageId);
+  const id = Number((await q(`SELECT id FROM journey_actions WHERE step='tv_welcome'`)).rows[0].id);
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.ok(Number((await q(`SELECT expires_at FROM tv_message_rooms WHERE message_id=$1`, [first])).rows[0].expires_at) <= Date.now(), "before the fix: still on the TV next to the new one");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1 AND seen_at IS NULL AND expires_at>$2`, [a, Date.now()])).rows[0].n), 1, "one welcome on the TV");
+  await runJourney({ pool, owner: o, now: day(Date.now() + 31 * 60_000, 30 * 60_000), bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(await alerts(), 2, "before the fix: 1 (alerted_at never reset)");
+  // a move to room b (another TV, also off): its failure is reported too
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, Date.now()]);
+  await q(`UPDATE tv_message_rooms SET expires_at=$1 WHERE room_id=$2`, [Date.now(), a]);
+  const t1 = day(Date.now() + 12 * H, 30 * 60_000);
+  await runJourney({ pool, owner: o, now: t1, bookingId: g, force: true, step: "tv_welcome" });
+  await runJourney({ pool, owner: o, now: t1 + 31 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [b])).rows[0].n), 1, "sent to room b");
+  assert.equal(await alerts(), 3, "before the fix: 2");
 });
 
 test("20th review MED-2: a TV going off and on (key-card power) alerts reception once per stay, not on every cycle", async () => {

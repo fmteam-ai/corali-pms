@@ -55,7 +55,18 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   if (!a) throw Error("NOT_FOUND");
   // A failed message is queued again before the check, so the retry really re-sends it.
   if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
-  if (a.step === "tv_welcome") await db().query(`UPDATE journey_actions SET result_json='{}' WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')`, [ownerId, actionId]);
+  if (a.step === "tv_welcome") {
+    // 21st review: the unseen first welcome goes before the new one is sent (the guest never has to dismiss two), and a
+    // failure after staff pressed «Επανάληψη» alerts reception again
+    const now = Date.now();
+    await db().query(
+      `UPDATE tv_message_rooms t SET expires_at=$3 FROM journey_actions a
+        WHERE a.owner_id=$1 AND a.id=$2 AND a.status IN ('failed','unconfirmed') AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3
+          AND t.message_id::text=(CASE WHEN a.result_json LIKE '{%' THEN a.result_json::jsonb->>'messageId' END)`,
+      [ownerId, actionId, now],
+    );
+    await db().query(`UPDATE journey_actions SET result_json='{}',alerted_at=NULL WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')`, [ownerId, actionId]);
+  }
   return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
 }
 

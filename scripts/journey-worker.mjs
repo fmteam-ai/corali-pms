@@ -6,6 +6,7 @@
 import { FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
 import { normalizePowerSettings } from "./tv-power-core.mjs";
+import { athensMs } from "./access-card-core.mjs";
 
 const parse = (v, d) => { try { const x = JSON.parse(String(v ?? "")); return x && typeof x === "object" ? x : d; } catch { return d; } };
 const athensDate = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
@@ -32,10 +33,12 @@ async function context(pool, owner, now) {
     pool.query(`SELECT enabled,events_json FROM message_automation_settings WHERE owner_id=$1`, [owner]),
   ]);
   const checkInTime = String(parse(tvSettings.rows[0]?.settings_json, {}).checkInTime ?? DEFAULT_CHECKIN_TIME);
+  const outSetting = String(parse(tvSettings.rows[0]?.settings_json, {}).checkOutTime ?? "");
+  const checkOutTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(outSetting) ? outSetting : "11:00";
   const acEnabled = normalizePowerSettings(parse(power.rows[0]?.settings_json, {})).acEnabled;
   const events = parse(auto.rows[0]?.events_json, {});
   const arrivalAutomationOn = Number(auto.rows[0]?.enabled ?? 0) === 1 && (events.pre_arrival !== false || events.checkin !== false);
-  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, acEnabled, arrivalAutomationOn };
+  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn };
 }
 
 /** Send the journey message again: it was sent to another room (the guest moved since) and seen in none (10th review). */
@@ -53,7 +56,18 @@ async function tvSeen(pool, owner, messageId, roomId) {
 }
 
 /** Runs a step's action; null when it was not done (tv_send: the guest is no longer checked in to that room). */
-async function perform(pool, owner, action, b, now, result) {
+/**
+ * 21st review: the welcome stays until the guest's check-out time (the hotel's setting), but never more than 36 h after
+ * it was sent — a stay shortened later (OTA / move of dates) with a forgotten check-out never leaves one guest's
+ * welcome for the next guest of the room. Each run also brings an unseen welcome forward to the current check-out.
+ */
+export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
+  const day = String(checkOut).slice(0, 10);
+  const out = /^\d{4}-\d\d-\d\d$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) ? athensMs(day, checkOutTime) : NaN;
+  return Math.min(Number.isFinite(out) && out > sentAt ? out : sentAt + 12 * 3_600_000, sentAt + 36 * 3_600_000);
+}
+
+async function perform(pool, owner, action, b, now, result, checkOutTime = "11:00") {
   if (action.type === "retry_deliveries") {
     await pool.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
     return { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
@@ -77,10 +91,7 @@ async function perform(pool, owner, action, b, now, result) {
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
          VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$5,0,0,$4) RETURNING id`, [owner, JSON.stringify(body), now, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
-      // 20th review: kept until the morning of departure (08:00 UTC — before any check-out time), not 12 h: the screen is
-      // never woken, so a guest who first turns the TV on the next afternoon still sees it; check-out expires it at once
-      const departure = Date.parse(`${String(b.check_out).slice(0, 10)}T08:00:00Z`);
-      await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, Number.isFinite(departure) && departure > now ? departure : now + 12 * 3_600_000]);
+      await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, welcomeExpiry(b.check_out, checkOutTime, now)]);
       await c.query("COMMIT");
       return { ...result, messageId: Number(m.rows[0].id), sentAt: now };
     } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release?.(); }
@@ -144,11 +155,16 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         const rest = { ...prev.result };
         delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
+        // 21st review: the new room's TV is a new device — its failure alerts reception again
+        if (prevRow?.alerted_at) { await pool.query(`UPDATE journey_actions SET alerted_at=NULL WHERE id=$1`, [prevRow.id]); prevRow.alerted_at = null; }
+      } else if (s === "tv_welcome" && Number(prev?.result?.messageId ?? 0) > 0) {
+        // 21st review: a stay shortened since the welcome was sent — it goes with the new check-out time
+        await pool.query(`UPDATE tv_message_rooms SET expires_at=$3 WHERE owner_id=$1 AND message_id=$2 AND seen_at IS NULL AND expires_at>$3`, [owner, Number(prev.result.messageId), Math.max(now, welcomeExpiry(booking.checkOut, c.checkOutTime, now))]);
       }
       const ev = evaluators[s](ctx);
       let result = ctx.prev?.result ?? {}, saved = ev;
       if (ev.action) {
-        const done = await perform(pool, owner, ev.action, b, now, result);
+        const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime);
         if (done) { result = done; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
         // 13th review NIT: not recorded as sent — the guest was moved meanwhile; the next run sends it to their new room
         else saved = { ...ev, detail: "Ο πελάτης άλλαξε δωμάτιο — το καλωσόρισμα θα σταλεί στο νέο δωμάτιο." };
