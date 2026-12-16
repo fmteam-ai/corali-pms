@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Reliability, ReliabilityItem } from "../../../scripts/reliability-core.mjs";
 import { pmsLocale, type PmsLang } from "@/lib/pms-i18n";
+import { retryAllType } from "@/lib/reliability-retry-all";
 
 const ICON = { ok: "✓", warn: "!", fail: "✕", inactive: "–" } as const;
 const ACTION: Record<string, { el: string; en: string }> = {
@@ -67,7 +68,7 @@ export function ReliabilityView({ lang, initial, canAct }: { lang: PmsLang; init
           {(a.items.length > 0 ? a.info : a.info.slice(1)).length > 0 && <small className="muted">{(a.items.length > 0 ? a.info : a.info.slice(1)).join(" · ")}</small>}
           {a.items.length > 0 && <ul className="rcItems">{a.items.slice(0, 20).map(item)}</ul>}
           {a.items.length > 20 && <small className="muted">+{a.items.length - 20}</small>}
-          {canAct && a.items.filter((i) => i.action?.id && !i.altAction).length > 1 && (() => { const t = a.items.find((i) => i.action?.id && !i.altAction)!.action!.type; return <button type="button" className="primaryAction" disabled={busy} onClick={() => void act(t)}>↻ {el ? "Επανάληψη όλων" : "Retry all"}</button>; })()}
+          {canAct && retryAllType(a.items) && (() => { const t = retryAllType(a.items)!; return <button type="button" className="primaryAction" disabled={busy} onClick={() => void act(t)}>↻ {el ? "Επανάληψη όλων" : "Retry all"}</button>; })()}
         </article>
       ))}</div>
       {(state.alerts?.length ?? 0) > 0 && (

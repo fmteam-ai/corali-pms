@@ -72,7 +72,10 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
     let v: unknown;
     try { v = JSON.parse(String(text)); } catch { return { json: false, id: String(text), messageId: "" }; }
     const raw = v && typeof v === "object" && !Array.isArray(v) ? (v as { messageId?: unknown }).messageId : undefined;
-    const digits = (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) || (typeof raw === "string" && /^\d{1,15}$/.test(raw)) ? String(raw) : "";
+    // (38th review NIT-1: "007" and 7 the same; "0" no message, as 0; the worker reads the record the same way for any
+    // record this code writes — a whole number)
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d{1,15}$/.test(raw) ? Number(raw) : NaN;
+    const digits = Number.isSafeInteger(n) && n > 0 ? String(n) : "";
     return { json: true, id: digits || JSON.stringify(raw ?? null), messageId: digits };
   };
   const before = recorded(a.result_json);
@@ -85,7 +88,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
     if (a.step === "msg_instructions" && cur && !isConfirmed) {
       // A failed message is queued again before the check, so the retry really re-sends it.
       await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE)
-          UPDATE message_deliveries m SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now]);
+          UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now]); // (38th review M2: tries start again — staff asked)
     }
     if (a.step === "tv_welcome") {
       // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message

@@ -100,7 +100,9 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       let out;
       if (action.type === "retry_deliveries") {
         await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE)
-            UPDATE message_deliveries m SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now]);
+            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now]);
+        // (38th review M2: one more try each time — a message that used up its 5 is really sent again, never left waiting
+        // unseen; bounded: the journey retries at most twice, so at most 2 extra sends)
         out = { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
       } else {
         // The A/C plug follows the override while the room is empty; once the guest is in, the normal rule takes over.

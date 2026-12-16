@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { db } from "@/lib/db";
+import { confirmedArrivalSql } from "../scripts/journey-core.mjs";
 import { checkReliability, recoverReliability, stripeReconcileKeyAt } from "../scripts/reliability-core.mjs";
 import { withLease } from "../scripts/job-control-core.mjs";
 import { saveReconciliation, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
@@ -65,7 +66,7 @@ export async function reliabilityBadge(ownerId: string): Promise<number> {
   void cronWatchdog(ownerId);
   const r = await db().query(
     `SELECT (SELECT count(*) FROM channel_sync_outbox WHERE owner_id=$1 AND status IN ('pending','failed','processing') AND created_at<$2::bigint-30*60000)
-          + (SELECT count(*) FROM message_deliveries WHERE owner_id=$1 AND status='failed' AND updated_at>$2::bigint-86400000)
+          + (SELECT count(*) FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2::bigint-86400000 AND NOT ${confirmedArrivalSql("d")})
           + (SELECT count(*) FROM fiscal_documents WHERE owner_id=$1 AND status='failed')
           + (SELECT count(*) FROM automation_status WHERE owner_id=$1 AND (consecutive_failures>=3 OR (name='Guest messages' AND last_run_at<$2::bigint-10*60000)))
           + (SELECT count(*) FROM alerts WHERE owner_id=$1 AND severity='fail' AND acknowledged_at IS NULL AND resolved_at IS NULL AND alert_key NOT LIKE 'rel:step:%') AS n`,

@@ -234,7 +234,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     // retried automatically — a person checks and decides (send again / mark as sent).
     // (37th review LOW-4: one of a stay whose arrival instructions staff confirmed by hand stays listed — it may have
     // reached the guest — with «mark as sent» only: it is never sent again)
-    if (d.status === "uncertain" && d.confirmed) add("messaging", { key: `uncertain:${d.id}`, level: "warn", text: `${d.reference}: «${d.event_key}» (${d.channel}) — αβέβαιο αν στάλθηκε · οι οδηγίες άφιξης επιβεβαιώθηκαν χειροκίνητα, δεν ξαναστέλνεται.`, action: { type: "mark_sent", id: Number(d.id) }, at: Number(d.updated_at) });
+    if (d.status === "uncertain" && d.confirmed) add("messaging", { key: `uncertain:${d.id}`, level: "warn", text: `${d.reference}: «${d.event_key}» (${d.channel}) — αβέβαιο αν στάλθηκε · οι οδηγίες άφιξης επιβεβαιώθηκαν χειροκίνητα, δεν ξαναστέλνεται.`, altAction: { type: "mark_sent", id: Number(d.id) }, at: Number(d.updated_at) }); // (38th review M1: as the «✓» choice only — never in «Επανάληψη όλων»)
     else if (d.status === "uncertain") add("messaging", { key: `uncertain:${d.id}`, level: "warn", text: `${d.reference}: «${d.event_key}» (${d.channel}) — αβέβαιο αν στάλθηκε (η αποστολή διακόπηκε). Ελέγξτε με τον πελάτη πριν την ξαναστείλετε.`, action: { type: "resend_uncertain", id: Number(d.id) }, altAction: { type: "mark_sent", id: Number(d.id) }, at: Number(d.updated_at) });
     else add("messaging", { key: `stuck:${d.id}`, level: d.status === "processing" ? "fail" : "warn", text: `${d.reference}: «${d.event_key}» (${d.channel}) ${d.status === "processing" ? "η αποστολή δεν έχει επιβεβαιωθεί" : "δεν στάλθηκε ενώ έπρεπε"} εδώ και ${ago(now, d.status === "processing" ? d.updated_at : d.scheduled_at)}`, action: d.status === "pending" ? { type: "retry_delivery", id: Number(d.id) } : undefined, at: Number(d.scheduled_at) });
   }
@@ -446,7 +446,7 @@ export async function recoverReliability({ pool, owner, type, id = null, now = D
   if (type === "resend_uncertain" || type === "mark_sent") {
     if (id === null) throw Error("ID_REQUIRED");
     return run(type === "resend_uncertain"
-      ? `UPDATE message_deliveries d SET status='pending',scheduled_at=$2,last_error='Νέα αποστολή μετά από έλεγχο (αβέβαιο αποτέλεσμα)',updated_at=$2 WHERE d.owner_id=$1 AND d.status='uncertain' AND d.id=$3 AND NOT ${confirmedArrivalSql("d")}`
+      ? `UPDATE message_deliveries d SET status='pending',attempts=0,scheduled_at=$2,last_error='Νέα αποστολή μετά από έλεγχο (αβέβαιο αποτέλεσμα)',updated_at=$2 WHERE d.owner_id=$1 AND d.status='uncertain' AND d.id=$3 AND NOT ${confirmedArrivalSql("d")}`
       : `UPDATE message_deliveries SET status='sent',last_error='Επιβεβαιώθηκε χειροκίνητα ότι στάλθηκε',updated_at=$2 WHERE owner_id=$1 AND status='uncertain' AND id=$3`);
   }
   if (type === "retry_fiscal") return run(`UPDATE fiscal_documents SET status='pending',next_attempt_at=$2,updated_at=$2 WHERE owner_id=$1 AND status IN ('failed','pending')${by}`);

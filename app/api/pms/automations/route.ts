@@ -1,4 +1,4 @@
-import { audited } from "@/lib/audit";
+import { audited, recordAudit } from "@/lib/audit";
 import { CONFIRMED_SKIP_NOTE, confirmedArrivalSql } from "../../../../scripts/journey-core.mjs";
 import { automationSnapshot } from "@/lib/audit-snapshots";
 import { z } from "zod";
@@ -77,12 +77,14 @@ async function handlePATCH(request: Request) {
     const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
     if (r.rowCount) return Response.json({ ok: true });
     // (36th review LOW-4: refused because confirmed by hand — said so, not a generic failure; a waiting / failed row is
-    // stopped now instead of at the next cron run. 37th review: answered 200 so the change is in the audit log, with the
-    // row's real state for the page. No transaction needed: a confirmed row is never claimed, and the cron's sweep can
-    // only make the same change)
+    // stopped now instead of at the next cron run, with the row's real state for the page. 37th/38th review: a row stopped
+    // here is written to the audit log as what it is — a refused retry — never as a retry; a refusal that changes nothing
+    // is not logged. No transaction needed: a confirmed row is never claimed, and the cron's sweep can only make the same
+    // change)
     const stopped = await db().query(`UPDATE message_deliveries d SET status='skipped',last_error=$1,updated_at=$2 WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} RETURNING d.id`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
     const row = (await db().query(`SELECT d.status FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rows[0];
-    return row ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND", status: String(row.status), stopped: Boolean(stopped.rowCount) }) : Response.json({ ok: false }, { status: 404 });
+    if (stopped.rowCount) await recordAudit({ ownerId: u.ownerId, userId: u.id, action: "retry_refused_confirmed_by_hand", entity: "message_deliveries", entityId: id, before: null, after: { id, status: "skipped" } });
+    return row ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND", status: String(row.status), stopped: Boolean(stopped.rowCount) }, { status: 409 }) : Response.json({ ok: false }, { status: 404 });
   } catch {
     return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   }
