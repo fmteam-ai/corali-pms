@@ -521,6 +521,54 @@ test("25th review LOW-3: two runs at once (cron + «Τρέξε τώρα») put O
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 2);
 });
 
+test("26th review LOW-1: a move landing between the failed save and the alert stamp leaves the new room's alert armed", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, day = (t: number) => { while (quietHour(t) || quietHour(t + 40 * 60_000)) t -= 30 * 60_000; return t; };
+  const t0 = day(Date.now() - 2 * H);
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [t0 - H]); // both TVs off
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, force: true, step: "tv_welcome" });
+  const racing = racingPool(q, (sql) => /SET alerted_at=\$2/.test(sql), async () => { await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]); await vacateRoom(db.c, o, a, g, t0 + 40 * 60_000); });
+  await runJourney({ pool: racing, owner: o, now: t0 + 40 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.ok(racing.fired());
+  assert.equal((await q(`SELECT alerted_at FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].alerted_at, null, "before the fix: stamped — room B's TV would never alert reception");
+});
+
+test("26th review LOW-2: a guest moved from a room with no TV is welcomed in the new room on the next run (not after the hour)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`DELETE FROM tv_screens WHERE room_id=$1`, [a]);
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].status, "skipped");
+  await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
+  await vacateRoom(db.c, o, a, g, now + 60_000);
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, now + 2 * 60_000), [b]);
+});
+
+test("26th review NIT-1/NIT-2: the send's own record reads «sent»; an older run's save never overwrites a newer run's evaluation", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  const row = async () => (await q(`SELECT detail,updated_at FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0];
+  let mid: Record<string, unknown> | undefined, newer: Record<string, unknown> | undefined;
+  const racing = racingPool(q, (sql, p) => /INSERT INTO journey_actions/.test(sql) && p?.[2] === "tv_welcome", async () => {
+    mid = await row();
+    await runJourney({ pool: { query: q }, owner: o, now: now + 60_000, bookingId: g, force: true, step: "tv_welcome" });
+    newer = await row();
+  });
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(mid?.detail, "Στάλθηκε το καλωσόρισμα.");
+  assert.deepEqual(await row(), newer, "before the fix: the older «Αποστολή…» overwrote the newer evaluation");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1);
+});
+
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
   const { athensTime } = loadModule("lib/tv-messages-core.ts");
   assert.equal(athensTime("2026-03-29", "02:30"), Date.UTC(2026, 2, 29, 0, 30));

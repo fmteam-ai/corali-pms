@@ -64,6 +64,8 @@ export async function rearmGuestWelcome(client, ownerId, bookingId) {
                          AND t.message_id::text=(CASE WHEN a.result_json LIKE '{%' THEN a.result_json::jsonb->>'messageId' END))`,
     [ownerId, bookingId],
   );
+  // 26th review LOW-2: a welcome not sent yet (the old room had no TV: «skipped» for an hour) is checked at once too
+  await client.query(`UPDATE journey_actions SET next_check_at=0 WHERE owner_id=$1 AND booking_id=$2 AND step='tv_welcome' AND status<>'succeeded'`, [ownerId, bookingId]);
 }
 /** True when this change takes a checked-in guest out of a room (the old room must then be cleaned). */
 export const leavesRoom = (action, beforeStatus, beforeRoomId, afterRoomId) =>
