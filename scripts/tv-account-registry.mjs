@@ -68,6 +68,17 @@ export async function recordSightings(client, { owner, installId, tags, now = Da
   // review 5: the FIRST report of an installation (fresh install, or after the binding's registry was wiped) never counts
   // as locked evidence — it may be a not-yet-ready, empty read of AccountManager
   const lockedNow = locked && prevAt !== null;
+  // removal tombstones (forgetRemovedGuests) of the reported tags
+  const tomb = new Map((await client.query(
+    `SELECT acct,gone_at_ms,absent_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct = ANY($3::text[]) AND gone_at_ms IS NOT NULL AND classified_by LIKE 'removed:%'`,
+    [owner, installId, tags])).rows.map((r) => [String(r.acct), { gone: Number(r.gone_at_ms), absent: r.absent_at_ms === null ? null : Number(r.absent_at_ms) }]));
+  for (const [t, x] of tomb) {
+    // read before the removal, delivered late: never brings the removed account back
+    if (now <= x.gone) tags = tags.filter((y) => y !== t);
+    // read without it after the removal, now back: a NEW account (judged on this stay's evidence)
+    else if (x.absent !== null && x.absent > x.gone) await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND acct=$3`, [owner, installId, t]);
+    // else: never seen gone — the ordinary «came back» path below (UNKNOWN, no proof)
+  }
   for (const t of tags) {
     await client.query(
       `INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,absent_at_ms,last_seen_ms,appear_locked) VALUES($1,$2,$3,'UNKNOWN',$4,$5,$4,$6)
@@ -83,6 +94,11 @@ export async function recordSightings(client, { owner, installId, tags, now = Da
   }
   await client.query(
     `UPDATE tv_account_registry SET gone_at_ms=$3 WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NULL AND NOT (acct = ANY($4::text[]))`,
+    [owner, installId, now, tags],
+  );
+  // a removal tombstone read absent AFTER its removal: its return will count as a new account
+  await client.query(
+    `UPDATE tv_account_registry SET absent_at_ms=$3 WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3 AND classified_by LIKE 'removed:%' AND NOT (acct = ANY($4::text[]))`,
     [owner, installId, now, tags],
   );
   await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND gone_at_ms IS NOT NULL AND gone_at_ms<$3 AND class<>'HOTEL'`, [owner, installId, now - GONE_RETENTION_MS]);
@@ -116,19 +132,28 @@ export async function registerBaseline(client, { owner, installId, tags, now = D
 
 /**
  * Owner 16/12/2026 (room 112, a returning guest): a GUEST account that the check-out cleanup removed AND verified gone
- * (REMOVED_VERIFIED, each removal confirmed by this server) is forgotten, so the same person signing in again during a
- * LATER stay is judged afresh on that stay's own evidence (absent at a locked report ≥ check-in, then present at a
- * locked one, no staff in the room …) — like any new account. An account that only went missing from a report (a
- * partial read, TV off) is NOT forgotten: it keeps its first appearance and comes back UNKNOWN (review 5). HOTEL and
- * UNKNOWN rows are never touched here. Takes the installation's report lock first (same order as recordSightings).
+ * (REMOVED_VERIFIED, each removal confirmed by this server) gets a REMOVAL TOMBSTONE (gone_at_ms = now,
+ * classified_by = «removed:job<id>», absent_at_ms cleared). recordSightings then:
+ *   · ignores the tag in any report dated at or before the tombstone (a late-delivered read taken before the removal);
+ *   · once a LATER report has been read WITHOUT it (absent_at_ms > gone_at_ms), treats its return as a NEW account —
+ *     the same person signing in again in a later stay is judged afresh on that stay's own evidence;
+ *   · if it is reported again before any report without it (the TV's «verified» was wrong: it never left), it is the
+ *     review-5 case — UNKNOWN, first appearance kept, no proof — never auto-GUEST.
+ * An account that only went missing from a report (no tombstone) is unchanged: it comes back UNKNOWN (review 5).
+ * Residual (documented): a still-present account wrongly reported REMOVED_VERIFIED, then a PARTIAL read missing it
+ * before any full read, then a full read — it would count as new; it was GUEST already (never a HOTEL account).
+ * HOTEL / UNKNOWN rows are never touched. The row stays (audit) and is purged with the other gone rows.
+ * Takes the installation's report lock first (same order as recordSightings).
  */
-export async function forgetRemovedGuests(client, { owner, installId, tags }) {
+export async function forgetRemovedGuests(client, { owner, installId, tags, jobId = 0, now = Date.now() }) {
   if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return 0;
   const list = [...new Set(tags.filter((t) => typeof t === "string" && TAG.test(t)))];
   if (list.length === 0) return 0;
   await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
   await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId]);
-  const r = await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`, [owner, installId, list]);
+  const r = await client.query(
+    `UPDATE tv_account_registry SET gone_at_ms=$4,absent_at_ms=NULL,classified_by=$5,classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`,
+    [owner, installId, list, now, `removed:job${Math.max(0, Math.trunc(Number(jobId) || 0))}`]);
   return r.rowCount ?? 0;
 }
 

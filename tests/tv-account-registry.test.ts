@@ -401,15 +401,26 @@ test("R12. (owner 16/12/2026) a returning guest: after the verified removal is f
   await registerBaseline(client, { ...inst, tags: [H], now: ci1 - DAY });
   await see(ci1 - DAY, [H]); await see(ci1 + HOUR, [H]); await see(ci1 + 2 * HOUR, [G, H]);
   assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 1, ci: ci1, co: co1, now: co1 })).guest, [G]);
-  // the cleanup removed G and the TV verified it → forgotten
-  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [G, H, "bad"] }), 1);
-  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [H] }), 0, "HOTEL never forgotten");
+  // the cleanup removed G and the TV verified it → removal tombstone
+  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [G, H, "bad"], jobId: 7, now: co1 + 10 * MIN }), 1);
+  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [H], now: co1 + 10 * MIN }), 0, "HOTEL never forgotten");
+  // review (M1): a read taken BEFORE the removal and delivered late never brings G back
+  await see(co1 + 5 * MIN, [G, H]);
+  await see(co1 + 9 * MIN, [G, H]);
+  assert.equal((await registryForInstall(client, inst)).find((r) => r.tag === G)!.gone, true, "late pre-removal reads ignored");
   await see(co1 + HOUR, [H]);
   // the same guest comes back next stay and signs in again with Settings locked
   await see(ci2 + HOUR, [H]); await see(ci2 + 2 * HOUR, [G, H]);
   assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 2, ci: ci2, co: co2, now: co2 })).guest, [G], "judged afresh → GUEST");
+  // review (L1): the TV said «verified» but G never left (reported again before any report without it) → UNKNOWN, no proof
+  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [G], jobId: 8, now: co2 + 10 * MIN }), 1);
+  await see(co2 + 20 * MIN, [G, H]);
+  const ci4 = co2 + 30 * MIN;
+  await see(ci4 + HOUR, [G, H]); await see(ci4 + 2 * HOUR, [G, H]);
+  assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 4, ci: ci4, co: ci4 + 3 * HOUR, now: ci4 + 3 * HOUR })).unknown.includes(G), "never seen gone → never auto-GUEST");
   // control (review 5 kept): an account that only went missing from a report is NOT forgotten and comes back UNKNOWN
-  await see(co2 + HOUR, [H]); await see(co2 + 2 * HOUR, [H, U]); await see(co2 + 3 * HOUR, [H]); await see(co2 + 4 * HOUR, [H, U]);
-  const ci3 = co2 + 2.5 * HOUR;
-  assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 3, ci: ci3, co: co2 + 5 * HOUR, now: co2 + 5 * HOUR })).unknown.includes(U));
+  const b = ci4 + 4 * HOUR;
+  await see(b + HOUR, [G, H]); await see(b + 2 * HOUR, [G, H, U]); await see(b + 3 * HOUR, [G, H]); await see(b + 4 * HOUR, [G, H, U]);
+  const ci3 = b + 2.5 * HOUR;
+  assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 3, ci: ci3, co: b + 5 * HOUR, now: b + 5 * HOUR })).unknown.includes(U));
 });

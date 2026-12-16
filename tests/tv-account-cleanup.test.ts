@@ -324,7 +324,7 @@ test("A12. (review 16/12/2026, MEDIUM-2) guest-account removal on: the job waits
 
 test("A13. (owner 16/12/2026, returning guest) a GUEST account removed AND verified gone is forgotten by the registry; HOTEL / UNKNOWN rows and an unconfirmed removal are kept", async () => {
   const H = "a00000000000000a", U = "a00000000000000b", T2 = "a00000000000000c";
-  const run = async (claimed: number) => {
+  const run = async (claimed: number, removal = "REMOVED_VERIFIED", twice = false) => {
     const { query, client } = await fresh();
     const now = Date.now();
     const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q13','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
@@ -339,14 +339,29 @@ test("A13. (owner 16/12/2026, returning guest) a GUEST account removed AND verif
     const auth = (x: Record<string, unknown>) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...d, ...x }, identity, now: now + 1000 });
     assert.equal((await auth({ step: "account-first", target: T, run: "a".repeat(32) })).allowed, true);
     assert.equal((await auth({ step: "account-confirm", target: T, run: "a".repeat(32) })).allowed, true);
-    const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accounts: 0, accountRemoval: "REMOVED_VERIFIED", accountsDetected: claimed, accountsRemoved: claimed }), ...d }, identity, now: now + 2000 });
-    return { status: r.status, rows: (await query(`SELECT acct FROM tv_account_registry WHERE owner_id=$1 AND install_id='tv2:dev13' ORDER BY acct`, [o])).rows.map((x) => String(x.acct)) };
+    if (twice) {
+      assert.equal((await auth({ step: "account-first", target: T, run: "b".repeat(32) })).allowed, true);
+      assert.equal((await auth({ step: "account-confirm", target: T, run: "b".repeat(32) })).allowed, true);
+    }
+    const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accounts: 0, accountRemoval: removal, accountsDetected: claimed, accountsRemoved: claimed }), ...d }, identity, now: now + 2000 });
+    const live = (await query(`SELECT acct FROM tv_account_registry WHERE owner_id=$1 AND install_id='tv2:dev13' AND gone_at_ms IS NULL ORDER BY acct`, [o])).rows.map((x) => String(x.acct));
+    const tomb = (await query(`SELECT acct,classified_by,gone_at_ms FROM tv_account_registry WHERE owner_id=$1 AND install_id='tv2:dev13' AND classified_by LIKE 'removed:%'`, [o])).rows.map((x) => [String(x.acct), String(x.classified_by), Number(x.gone_at_ms)]);
+    const code = String((await query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [task!.id])).rows[0].error_code ?? "");
+    return { status: r.status, code, rows: live, tomb, job: task!.id, at: now + 2000 };
   };
   // the TV claims 2 removals, the PMS confirmed only T → staff; nothing forgotten
   const bad = await run(2);
-  assert.equal(bad.status, "NEEDS_STAFF");
-  assert.deepEqual(bad.rows, [H, U, T2, T].sort(), "unconfirmed evidence: the registry is untouched");
-  // T confirmed and verified removed → T forgotten; T2 (GUEST, not this run's), HOTEL, UNKNOWN kept
+  assert.equal(bad.code, "ACCOUNT_REMOVAL_UNAUTHORIZED");
+  assert.deepEqual([bad.rows, bad.tomb], [[H, U, T2, T].sort(), []], "unconfirmed evidence: the registry is untouched");
+  // review (L4): the SAME account confirmed in two runs is one confirmed removal, not two
+  const dup = await run(2, "REMOVED_VERIFIED", true);
+  assert.equal(dup.code, "ACCOUNT_REMOVAL_UNAUTHORIZED");
+  assert.deepEqual(dup.tomb, [], "two runs for one account never cover a claim of two removals");
+  // a removal that was not verified (PARTIAL / FAILED / UNVERIFIED) keeps the registry as it is
+  for (const st of ["PARTIAL", "FAILED", "UNVERIFIED"]) assert.deepEqual((await run(1, st)).tomb, [], st);
+  // T confirmed and verified removed → removal tombstone for T (audit kept); T2 (GUEST, not this run's), HOTEL, UNKNOWN untouched
   const ok = await run(1);
-  assert.deepEqual(ok.rows, [H, U, T2].sort(), "only the verified-removed GUEST account is forgotten");
+  assert.notEqual(ok.code, "ACCOUNT_REMOVAL_UNAUTHORIZED");
+  assert.deepEqual(ok.rows, [H, U, T2].sort());
+  assert.deepEqual(ok.tomb, [[T, `removed:job${ok.job}`, ok.at]], "only the verified-removed GUEST account gets the tombstone");
 });

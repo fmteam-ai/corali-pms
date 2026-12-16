@@ -355,13 +355,15 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     // v207 review: an account removal the PMS never confirmed (no «account-confirm» per removed account) is reported to
     // staff, whatever the TV says — the evidence must match what this server authorized.
     if (Number(out.checks.accountsRemoved ?? 0) > 0 || out.checks.accountRemoval === "REMOVED_VERIFIED") {
-      const confirmed = Number((await client.query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C'`, [owner, j.id])).rows[0].n);
+      const confirmed = Number((await client.query(`SELECT count(DISTINCT target)::int AS n FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C'`, [owner, j.id])).rows[0].n);
       if (confirmed < Math.max(1, Number(out.checks.accountsRemoved ?? 0))) out = { ...out, status: "NEEDS_STAFF", code: "ACCOUNT_REMOVAL_UNAUTHORIZED", pending: [...(out.pending ?? []).filter((x) => x !== "ACCOUNT_REMOVAL_UNAUTHORIZED"), "ACCOUNT_REMOVAL_UNAUTHORIZED"] };
     }
     // owner 16/12/2026: guest accounts removed and verified gone are forgotten — a returning guest is judged afresh
-    if (out.checks.accountRemoval === "REMOVED_VERIFIED" && out.code !== "ACCOUNT_REMOVAL_UNAUTHORIZED" && screen?.install_id) {
-      const gone = (await client.query(`SELECT target FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C' AND target IS NOT NULL`, [owner, j.id])).rows.map((r) => String(r.target));
-      await forgetRemovedGuests(client, { owner, installId: String(screen.install_id), tags: gone });
+    // (a supervised trial's result counts too: REMOVED_VERIFIED is the TV's own fresh read of every user, and the
+    // owner reviews that result before the capability is certified)
+    if (out.checks.accountRemoval === "REMOVED_VERIFIED" && out.code !== "ACCOUNT_REMOVAL_UNAUTHORIZED" && j.install_id) {
+      const gone = (await client.query(`SELECT DISTINCT target FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C' AND target IS NOT NULL`, [owner, j.id])).rows.map((r) => String(r.target));
+      await forgetRemovedGuests(client, { owner, installId: String(j.install_id), tags: gone, jobId: Number(j.id), now });
     }
     const attempts = Number(j.attempt_count) || 1;
     const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;
