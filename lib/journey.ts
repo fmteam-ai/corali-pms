@@ -65,6 +65,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   let messageId = "";
   if (a.step === "tv_welcome") {
     try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown } | null)?.messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
+    if (!/^\d{1,18}$/.test(messageId)) messageId = ""; // (34th review NIT-1: compared as a number — the primary key's index)
   }
   const now = Date.now();
   const confirmed = await withTransaction(async (c) => {
@@ -75,25 +76,26 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       // A failed message is queued again before the check, so the retry really re-sends it.
       await c.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, now]);
     }
-    if (a.step === "tv_welcome" && messageId) {
-      // (33rd review NIT-3: the copies of that message locked in room order)
-      await c.query(`SELECT 1 FROM tv_message_rooms WHERE owner_id=$1 AND message_id::text=$2 ORDER BY room_id FOR UPDATE`, [ownerId, messageId]);
+    if (a.step === "tv_welcome") {
+      // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message
+      // recorded — or a record that is not JSON — is still reset, its alert re-armed)
+      if (messageId) await c.query(`SELECT 1 FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2::bigint ORDER BY room_id FOR UPDATE`, [ownerId, messageId]);
       // (30th review MED-1: a welcome the guest has already seen is not reset — no second welcome on their TV)
       if (cur && !isConfirmed) await c.query(
         `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
                          WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
                            AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
-                           AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id::text=$4)
+                           AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id=NULLIF($4,'')::bigint)
                          RETURNING id)
          UPDATE tv_message_rooms t SET expires_at=$3
-          WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4`,
+          WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id=NULLIF($4,'')::bigint`,
         [ownerId, actionId, now, messageId],
       );
       // (29th review LOW-2: whatever happened above — a confirmed welcome too, 33rd review NIT-2 — the unseen copies of
       // that message in rooms the guest is not in go)
-      await c.query(
+      if (messageId) await c.query(
         `UPDATE tv_message_rooms t SET expires_at=$3 FROM bookings b
-          WHERE b.owner_id=$1 AND b.id=$2 AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4 AND t.room_id IS DISTINCT FROM b.room_id`,
+          WHERE b.owner_id=$1 AND b.id=$2 AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id=$4::bigint AND t.room_id IS DISTINCT FROM b.room_id`,
         [ownerId, Number(a.booking_id), now, messageId],
       );
     }

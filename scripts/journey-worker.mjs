@@ -82,7 +82,7 @@ export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
 }
 
 /**
- * 33rd review NIT-3: the TV copies of one message ($1 owner, $2 message) are locked in room order before a multi-row
+ * 33rd review NIT-3 (defensive — a journey welcome has one copy today, the guest's room): the TV copies of one message ($1 owner, $2 message) are locked in room order before a multi-row
  * update — two updates of the same message's copies never lock them in opposite orders (no deadlock).
  */
 export const LOCK_COPIES = "WITH l AS (SELECT room_id FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 ORDER BY room_id FOR UPDATE)";
@@ -259,8 +259,17 @@ export async function confirmJourneyStep({ pool, owner, actionId, userId, userNa
   const a = (await pool.query(`SELECT * FROM journey_actions WHERE owner_id=$1 AND id=$2`, [owner, actionId])).rows[0];
   if (!a) throw Error("NOT_FOUND");
   const detail = `Επιβεβαιώθηκε χειροκίνητα από ${userName}${note ? `: ${note}` : ""}.`.slice(0, 600);
-  await pool.query(`UPDATE journey_actions SET status='succeeded',detail=$3,confirmed_at=$4,confirmed_by=$5,next_check_at=$6,updated_at=GREATEST(updated_at+1,$4) WHERE owner_id=$1 AND id=$2`, [owner, actionId, detail, now, userId, now + 365 * 86_400_000]);
-  await pool.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,'succeeded',$5,$6,$7)`, [owner, actionId, a.booking_id, a.step, detail, `user:${userId}`, now]);
+  // 34th review MED-1: one transaction — the step's row first, then (arrival instructions confirmed by hand, e.g. the
+  // guest was phoned) its arrival messages still waiting or failed are stopped, so the message cron never sends them
+  // after the confirmation; the order a run's retry uses (step row, then deliveries: no deadlock)
+  const c = typeof pool.connect === "function" ? await pool.connect() : pool;
+  try {
+    await c.query("BEGIN");
+    await c.query(`UPDATE journey_actions SET status='succeeded',detail=$3,confirmed_at=$4,confirmed_by=$5,next_check_at=$6,updated_at=GREATEST(updated_at+1,$4) WHERE owner_id=$1 AND id=$2`, [owner, actionId, detail, now, userId, now + 365 * 86_400_000]);
+    if (a.step === "msg_instructions") await c.query(`UPDATE message_deliveries SET status='skipped',last_error='Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται',updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status IN ('pending','failed')`, [owner, a.booking_id, now]);
+    await c.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,'succeeded',$5,$6,$7)`, [owner, actionId, a.booking_id, a.step, detail, `user:${userId}`, now]);
+    await c.query("COMMIT");
+  } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { if (c !== pool) c.release?.(); }
 }
 
 // ───────────────────────────── cron step health ─────────────────────────────

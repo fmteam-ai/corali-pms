@@ -11,6 +11,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
 import { confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
+import { recoverReliability } from "../scripts/reliability-core.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
 import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
@@ -958,7 +959,7 @@ test("32nd review LOW-2: … also when a colleague confirms it while «Επαν�
   const { retryJourney } = loadModule("lib/journey.ts");
   await retryJourney(o, id, 1);
   assert.ok(h.fired());
-  assert.equal(await deliveryStatus(q, g), "failed", "before the fix: queued again over the confirmation");
+  assert.notEqual(await deliveryStatus(q, g), "pending", "before the fix: queued again over the confirmation"); // (34th review: the confirmation stops it — «skipped»)
   assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
 });
 
@@ -981,7 +982,7 @@ test("33rd review LOW-1: a run re-queues no message when staff confirm the step 
   const racing = racingPool(q, (sql) => sql === "BEGIN" || /UPDATE message_deliveries/.test(sql), confirm);
   const r = await runJourney({ pool: racing, owner: o, bookingId: g, force: true, step: "msg_instructions" }) as { confirmed?: boolean };
   assert.ok(racing.fired());
-  assert.equal(await deliveryStatus(q, g), "failed", "before the fix: the instructions were queued to the guest again over the confirmation");
+  assert.notEqual(await deliveryStatus(q, g), "pending", "before the fix: the instructions were queued to the guest again over the confirmation"); // (stopped by the confirmation since the 34th review)
   assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
   assert.equal(r.confirmed, true, "«Επανάληψη» is told nothing was done");
 });
@@ -1000,7 +1001,8 @@ test("33rd review LOW-2: «retry all failed messages» skips the arrival message
   const q = db.query;
   await seed(q);
   const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
-  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: x.id, userId: 2, userName: "Reception", note: "phoned the guest" });
+  // (confirmed before the 34th review: its messages were left failed — since then the confirmation stops them itself)
+  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]);
   harness.db = db;
   const { retryFailedMessages } = loadModule("lib/journey.ts");
   assert.equal(await retryFailedMessages(o), 1);
@@ -1036,6 +1038,85 @@ test("33rd review NIT-2: «Επανάληψη» on a welcome confirmed by hand s
   assert.equal(info.confirmed, true);
   assert.deepEqual(await liveRooms(q, Date.now()), [], "before the fix: the old room kept the confirmed guest's welcome");
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1, "nothing new sent");
+});
+
+test("34th review MED-1: confirming the arrival instructions by hand stops their failed / waiting messages — the cron never sends them after", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const { g, id } = await arrivalWithFailedInstructions(q);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'pre_arrival','whatsapp',$3,'pending',0,'',$3,$3)`, [o, g, Date.now()]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'confirmation','email',$3,'failed',1,'x',$3,$3)`, [o, g, Date.now()]);
+  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "phoned the guest" });
+  const rows = (await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [g])).rows.map((r) => `${r.event_key}:${r.status}`);
+  assert.deepEqual(rows, ["checkin:skipped", "confirmation:failed", "pre_arrival:skipped"], "before the fix: the cron would still send the instructions (failed, attempts < 5) after the confirmation");
+});
+
+test("34th review MED-1: the message cron does not pick the arrival messages of a stay confirmed by hand (confirmations from before this release)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const src = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  const claim = /const row=await client\.query\(`(SELECT d\.\*[^`]*)`/.exec(src)?.[1];
+  assert.ok(claim, "the cron's claim query");
+  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
+  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]); // confirmed, deliveries left as they were
+  const now = Date.now();
+  const picked = (await q(claim, [o, now, now])).rows.map((r) => Number(r.booking_id));
+  assert.deepEqual(picked, [y.g], "before the fix: the confirmed stay's instructions were picked to be sent again");
+});
+
+test("34th review LOW-1: the reliability page's «retry all» leaves the arrival messages of a stay confirmed by hand; by id it retries", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
+  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]);
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery" }), 1);
+  assert.equal(await deliveryStatus(q, x.g), "failed", "before the fix: re-queued over the confirmation");
+  assert.equal(await deliveryStatus(q, y.g), "pending");
+  const dx = Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows[0].id);
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", id: dx }), 1);
+  assert.equal(await deliveryStatus(q, x.g), "pending");
+});
+
+test("34th review LOW-2: «Επανάληψη» on a failed welcome with no message recorded (or a record that is not JSON) still resets it and re-arms the alert", async () => {
+  for (const record of ["{}", "not json"]) {
+    const db = await freshDb();
+    const q = db.query;
+    const { g } = await seed(q);
+    const id = Number((await q(`INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at,alerted_at) VALUES($1,$2,'tv_welcome','failed','',$3,2,0,1,1,5) RETURNING id`, [o, g, record])).rows[0].id);
+    harness.db = db;
+    const { retryJourney } = loadModule("lib/journey.ts");
+    await retryJourney(o, id, 1);
+    const row = (await q(`SELECT alerted_at,result_json FROM journey_actions WHERE id=$1`, [id])).rows[0];
+    assert.equal(row.alerted_at, null, `before the fix: the alert stayed stamped (${record})`);
+    assert.ok(Number(JSON.parse(String(row.result_json)).messageId) > 0, "a welcome was sent");
+  }
+});
+
+test("34th review LOW-3: the A/C is not started when staff confirm the comfort step by hand while the run is on it", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { b } = await seed(q);
+  const now = Date.now();
+  await q(`INSERT INTO tv_settings(owner_id,settings_json,updated_at) VALUES($1,$2,1)`, [o, JSON.stringify({ checkInTime: "00:00" })]);
+  await q(`INSERT INTO tv_power_settings(owner_id,settings_json,updated_at) VALUES($1,$2,1)`, [o, JSON.stringify({ acEnabled: true })]);
+  await q(`INSERT INTO room_climate(owner_id,room_id,device_id,temp,read_at,updated_at) VALUES($1,$2,'s1',31.5,$3,$3)`, [o, b, now - 60_000]);
+  await q(`INSERT INTO room_ac_devices(owner_id,room_id,device_id,occupied,updated_at) VALUES($1,$2,'ac1',0,1)`, [o, b]);
+  const g = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at) VALUES($1,'A','Maria P',$2,$3,'confirmed',$4,1,0,1) RETURNING id`,
+    [o, athens(now), athens(now + 48 * H), b])).rows[0].id);
+  const id = Number((await q(`INSERT INTO journey_actions(owner_id,booking_id,step,status,detail,result_json,attempts,next_check_at,created_at,updated_at) VALUES($1,$2,'climate_comfort','pending','','{}',1,0,1,1) RETURNING id`, [o, g])).rows[0].id);
+  const racing = racingPool(q, (sql) => sql === "BEGIN" || /UPDATE room_ac_devices/.test(sql),
+    () => confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "room checked" }));
+  await runJourney({ pool: racing, owner: o, now, bookingId: g, force: true, step: "climate_comfort" });
+  assert.ok(racing.fired());
+  assert.equal((await q(`SELECT override_on FROM room_ac_devices WHERE room_id=$1`, [b])).rows[0].override_on, null, "before the fix: the A/C was started over the confirmation");
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
+  // (guard: unconfirmed, the A/C is started)
+  await q(`UPDATE journey_actions SET status='pending',confirmed_by=NULL WHERE id=$1`, [id]);
+  await runJourney({ pool: { query: q }, owner: o, now, bookingId: g, force: true, step: "climate_comfort" });
+  assert.equal(Number((await q(`SELECT override_on FROM room_ac_devices WHERE room_id=$1`, [b])).rows[0].override_on), 1);
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
@@ -1172,6 +1253,7 @@ test("27th/29th review: on real PostgreSQL, journey runs released at once put ON
     };
     assert.equal(await together(Date.now()), 3, "the three runs really overlapped");
     assert.equal(await messages(), 1, "one welcome — the other runs rolled back");
+    // (a retry racing a run that SENDS: «33rd review LOW-4» below; runs that all send: the part above)
     // «Επανάληψη» (the real code) on a failed welcome, racing two journey runs. 33rd review LOW-3: deterministic — the TV
     // is off, so the runs (2 h later) re-save the same failed welcome and send nothing, while «Επανάληψη» waits for the
     // booking row; once it goes, it resets that welcome and sends exactly one new one
@@ -1313,8 +1395,10 @@ test("33rd review LOW-4: on real PostgreSQL, «Επανάληψη» and a run re
     const ran = await runJourney({ pool: hooked as never, owner: o, bookingId: g, force: true, step: "tv_welcome" }).then(() => "ok", (e: Error) => e);
     assert.ok(retry, "«Επανάληψη» ran during the send");
     const retried = await retry;
-    assert.equal(String(ran), "ok", "before the fix: one of the two was aborted (deadlock detected)");
-    assert.equal(String(retried), "ok", "before the fix: one of the two was aborted (deadlock detected)");
+    // (34th review LOW-3: this guards the 32nd review's order in the send — the old room's copies expired AFTER the
+    // compare-and-swap; with them expired before it, as up to 24f0a01, this deadlocks)
+    assert.equal(String(ran), "ok", "with the send's old order: one of the two was aborted (deadlock detected)");
+    assert.equal(String(retried), "ok", "with the send's old order: one of the two was aborted (deadlock detected)");
     const live = (await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows.map((r) => Number(r.room_id));
     assert.deepEqual(live, [b], "one welcome live, in the guest's room — nothing left on room A");
   } finally {

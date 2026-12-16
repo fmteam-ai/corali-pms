@@ -431,7 +431,8 @@ export async function recoverReliability({ pool, owner, type, id = null, now = D
   const run = async (sql) => (await pool.query(sql, p)).rowCount ?? 0;
   if (type === "retry_outbox") return run(`UPDATE channel_sync_outbox SET status='pending',next_attempt_at=0,last_error=NULL,updated_at=$2 WHERE owner_id=$1 AND (status IN ('pending','failed') OR (status='processing' AND updated_at<$2::bigint-600000))${by}`);
   // v190: only work that definitely did not go out is taken back; «processing» / «uncertain» never automatically.
-  if (type === "retry_delivery") return run(`UPDATE message_deliveries SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 WHERE owner_id=$1 AND status IN ('failed','pending')${by}`);
+  // (34th review LOW-1: «all» leaves out the arrival messages of a stay whose instructions staff confirmed by hand)
+  if (type === "retry_delivery") return run(`UPDATE message_deliveries d SET status='pending',scheduled_at=$2,last_error=NULL,updated_at=$2 WHERE d.owner_id=$1 AND d.status IN ('failed','pending')${id === null ? " AND NOT (d.event_key IN ('pre_arrival','checkin') AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=d.owner_id AND j.booking_id=d.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))" : " AND d.id=$3"}`);
   if (type === "resend_uncertain" || type === "mark_sent") {
     if (id === null) throw Error("ID_REQUIRED");
     return run(type === "resend_uncertain"
