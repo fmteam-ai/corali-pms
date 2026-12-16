@@ -1,4 +1,5 @@
 "use client";
+import { STALE_QUEUE_NOTE } from "../../../scripts/journey-core.mjs";
 import {useEffect,useState} from "react";
 import {bookingLanguages,type BookingLanguage} from "@/lib/booking-i18n";
 import {defaultTemplates,messageEvents,type MessageEvent,type MessageTemplates} from "@/lib/message-templates";
@@ -8,7 +9,7 @@ type Settings={enabled:boolean;emailEnabled:boolean;whatsappEnabled:boolean;chec
 const deferredReasons:Record<string,string>={
  STALE_PAYMENT_LINK:"Σε αναμονή: σελίδα πληρωμής υπολοίπου που έληξε χωρίς επιβεβαίωση από το Stripe — «Αποδέσμευση συνδέσμου πληρωμής» στην κράτηση · Waiting: a stale balance payment page Stripe has not confirmed expired — «Release payment link» on the reservation",
  PAYMENT_IN_PROGRESS:"Σε αναμονή: πληρωμή σε εξέλιξη (σελίδα πληρωμής ανοιχτή ή τραπεζική πληρωμή σε επεξεργασία) — στέλνεται όταν ολοκληρωθεί ή αποτύχει · Waiting: payment in progress (payment page open or bank payment processing) — sent once it completes or fails",
- STALE_QUEUE:"Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε — ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά · Left stuck in the queue for 3+ days and not sent — check it is still needed before resending",
+ STALE_QUEUE:STALE_QUEUE_NOTE,
  UNKNOWN_CARD_CHARGE:"Σε αναμονή: χρέωση κάρτας με άγνωστο αποτέλεσμα — ελέγξτε την κράτηση · Waiting: card charge with an unknown result — check the reservation",
 };
 type Delivery={id:number;event_key:string;channel:string;scheduled_at:number;status:string;attempts:number;last_error:string|null;sent_at:number|null;reference:string};

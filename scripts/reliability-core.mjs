@@ -228,7 +228,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   if (channelOn && st?.last_ok_at) info("channel", `Τελευταίος συγχρονισμός επιβεβαιωμένος ${hhmm(st.last_ok_at)}`);
 
   // Guest messaging: a failed or stuck message, failed campaign messages.
-  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err === STALE_QUEUE ? STALE_QUEUE_NOTE : `${d.err.slice(0, 140) || "σφάλμα"} · ${d.attempts} προσπάθειες`}`, action: { type: "retry_delivery", id: Number(d.id) }, at: Number(d.updated_at) });
+  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err === STALE_QUEUE ? STALE_QUEUE_NOTE : `${d.err.slice(0, 140) || "σφάλμα"} · ${d.attempts} προσπάθειες`}`, action: { type: "retry_delivery", id: Number(d.id) }, ...(d.err === STALE_QUEUE ? { noAll: true } : {}), at: Number(d.updated_at) });
   for (const d of stuckDeliveries) {
     // v190: «uncertain» = the send started but was never confirmed; it may have reached the guest, so it is never
     // retried automatically — a person checks and decides (send again / mark as sent).

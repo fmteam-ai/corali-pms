@@ -74,7 +74,10 @@ export function evalInstructions(c) {
   }
   if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
   // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
-  if (stale.length) return { status: "failed", detail: `${STALE_QUEUE_NOTE} Πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.`, next: now + 30 * MIN, alert: "reception" };
+  // (43rd review LOW-2: a stuck check-in invitation alone, the pre-arrival message not due yet — that one still goes on
+  // its own, so no alarm; the stuck one stays in the failed list for a decision)
+  const preArrivalDue = mine.some((d) => d.event === "pre_arrival");
+  if (stale.length && (preArrivalDue || stale.some((d) => d.event === "pre_arrival"))) return { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" };
   if (!arrivalAutomationOn) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };

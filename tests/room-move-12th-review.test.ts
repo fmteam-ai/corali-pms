@@ -1381,7 +1381,7 @@ test("39th review LOW-1 / 40th review MED-1: a message left waiting by older cod
 test("41st review LOW-1: the guest journey never resends on its own an arrival message left waiting for days by older code — reception decides", async () => {
   const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
   const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE as string, sentAt: null };
-  const only = evalInstructions({ ...base, deliveries: [stale] });
+  const only = evalInstructions({ ...base, deliveries: [{ ...stale, event: "pre_arrival" }] });
   assert.equal(only.action, undefined, "before the fix: queued again (retry_deliveries) — sent days late with nobody deciding");
   assert.equal(only.status, "failed");
   assert.equal(only.alert, "reception");
@@ -1394,6 +1394,16 @@ test("41st review LOW-1: the guest journey never resends on its own an arrival m
   const resent = evalInstructions({ ...base, deliveries: [stale, { ...stale, channel: "whatsapp", status: "pending", error: "" }] });
   assert.equal(resent.status, "pending");
   assert.equal(resent.alert, undefined);
+  // (43rd review LOW-2: a stuck check-in invitation alone while the pre-arrival message is not due yet — that one still
+  // goes on its own: no alarm)
+  const early = evalInstructions({ ...base, deliveries: [stale] });
+  assert.equal(early.status, "pending");
+  assert.equal(early.alert, undefined);
+  // (43rd review LOW-3: sent beats stuck; a real failure past its 2 retries is reported with its own error)
+  assert.equal(evalInstructions({ ...base, deliveries: [stale, { ...stale, event: "pre_arrival", status: "sent", error: "" }] }).status, "succeeded");
+  const spent = evalInstructions({ ...base, prev: { status: "pending", detail: "", result: { retries: 2 } }, deliveries: [stale, { ...stale, event: "pre_arrival", error: "SMTP 451" }] });
+  assert.equal(spent.status, "failed");
+  assert.match(spent.detail, /SMTP 451/);
   const db = await freshDb();
   const q = db.query;
   await seed(q);
@@ -1427,6 +1437,29 @@ test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on
     await one();
     assert.deepEqual((await q(`SELECT status,attempts,last_error FROM message_deliveries WHERE id=$1`, [dx])).rows.map((r) => `${r.status}:${r.attempts}:${r.last_error}`), ["pending:0:null"]);
   }
+  // (43rd review LOW-3: the automations page's «retry» of that one message sends it too)
+  await mark(x.g, STALE_QUEUE);
+  harness.user = ownerUser();
+  const route = loadRoute("app/api/pms/automations/route.ts") as { PATCH: (r: Request) => Promise<Response> };
+  const r = await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id: dx }) }));
+  assert.equal(r.status, 200);
+  assert.equal(await state(x.g), "pending");
+  // (43rd review LOW-1: listed with its note and marked, so no «all» button offers it)
+  await mark(x.g, STALE_QUEUE); await mark(y.g, STALE_QUEUE);
+  const { automationHealth } = loadModule("lib/journey.ts");
+  const listed = (await automationHealth(o)).failedMessages as { stale: boolean; error: string }[];
+  assert.deepEqual(listed.map((m) => [m.stale, m.error]), [[true, STALE_QUEUE_NOTE], [true, STALE_QUEUE_NOTE]]);
+  const { retryAllType } = loadModule("lib/reliability-retry-all.ts");
+  const items = JSON.parse(JSON.stringify(await checkReliability({ pool: { query: q }, owner: o }))) as unknown;
+  const found: { action?: { type: string; id?: number }; noAll?: boolean }[] = [];
+  const walk = (v: unknown) => { if (!v || typeof v !== "object") return; const o2 = v as Record<string, unknown>; if (typeof o2.key === "string" && o2.key.startsWith("delivery:")) found.push(o2 as never); Object.values(o2).forEach(walk); };
+  walk(items);
+  assert.equal(found.length, 2);
+  assert.equal(retryAllType(found), null, "before the fix: «Επανάληψη όλων» offered — and it sent nothing");
+  const view = readFileSync("app/pms/journey/journey-view.tsx", "utf8");
+  assert.match(view, /canAct && health\.failedMessages\.some\(\(m\) => !m\.stale\) && <button/);
+  assert.match(view, /Δεν υπήρχε κάτι για αποστολή/);
+  assert.match(readFileSync("app/pms/automations/automations-manager.tsx", "utf8"), /STALE_QUEUE:STALE_QUEUE_NOTE/, "the history shows the sentence, not the code");
   // the journey: alerts reception once over two runs, does not resend; its «Επανάληψη» queues it
   await mark(x.g, STALE_QUEUE);
   const alerts = async () => Number((await q(`SELECT count(*) n FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%Maria P%'`, [o])).rows[0].n);
