@@ -27,4 +27,3 @@ export declare function welcomeBody(name: string, lang: string): Record<string, 
 export declare function journeySummary(actions: { status: string }[]): JourneyStatus;
 export declare function automationAlert(row: { consecutive_failures: number; alerted_at: number | null }): boolean;
 export declare function quietHour(ms: number): boolean;
-export declare function nightBetween(from: number, to: number): boolean;

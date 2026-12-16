@@ -12,14 +12,8 @@ export const STEP_LABELS = {
 export const FINAL = ["succeeded", "skipped"];
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
-/** 23:00–08:00 hotel time: no sound, no screen wake (17th review). */
+/** 23:00–08:00 hotel time: the welcome is silent and reception is not alerted (17th/19th review). */
 export const quietHour = (ms) => { const h = Number(hhmm(ms).slice(0, 2)); return h >= 23 || h < 8; };
-/** Did any part of 23:00–08:00 fall between two moments (18th review: a wake sent before the night is tried again in the morning)? */
-export const nightBetween = (from, to) => {
-  if (to - from >= 24 * 60 * MIN) return true;
-  for (let t = from; t < to; t += 15 * MIN) if (quietHour(t)) return true;
-  return quietHour(to);
-};
 const hhmm = (ms) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
 
 /**
@@ -93,11 +87,11 @@ export function evalTvWelcome(c) {
   if (tv.seenAt) return { status: "succeeded", detail: `Προβλήθηκε στην τηλεόραση στις ${hhmm(tv.seenAt)}.`, next: null };
   const online = tv.lastSeenAt && now - tv.lastSeenAt < 10 * MIN;
   if (!online) {
-    // 17th review: the screen is never woken at night (23:00–08:00 hotel time): the welcome waits on the TV until it is
-    // turned on; the wake is tried in the morning
-    // 18th review: also when a wake was already sent before 23:00 — no «failed» alert at night; the morning check wakes again
-    if (quietHour(now)) return { status: "pending", detail: "Στάλθηκε· η τηλεόραση είναι κλειστή — δεν την ανοίγουμε τη νύχτα.", next: now + 30 * MIN };
-    if (!r.wokeAt || nightBetween(Number(r.wokeAt), now)) return { status: "pending", detail: "Η τηλεόραση δεν απαντά — νέα αποστολή με αφύπνιση της οθόνης.", next: now + 10 * MIN, action: { type: "tv_send", wake: true } };
+    // 19th review: the screen is never woken for the welcome — a wake could light the screen up at night or pull the
+    // guest out of what they watch. The welcome waits on the TV and appears when it is turned on (TV 112, 15/12/2026).
+    // Reception is told once if the TV stays disconnected; at night (23:00–08:00) not before the morning.
+    if (now - Number(r.sentAt ?? now) < 30 * MIN) return { status: "pending", detail: "Στάλθηκε· θα εμφανιστεί μόλις ανοίξει η τηλεόραση.", next: now + 10 * MIN };
+    if (quietHour(now) && prev?.status !== "failed") return { status: "pending", detail: "Στάλθηκε· η τηλεόραση είναι κλειστή — θα εμφανιστεί μόλις ανοίξει.", next: now + 30 * MIN };
     return { status: "failed", detail: `Η τηλεόραση δεν είναι συνδεδεμένη${tv.lastSeenAt ? ` (τελευταία επαφή ${hhmm(tv.lastSeenAt)})` : ""}.`, next: now + 15 * MIN, alert: "reception" };
   }
   if (now - Number(r.sentAt ?? now) > 4 * 60 * MIN) return { status: "unconfirmed", detail: "Η τηλεόραση είναι συνδεδεμένη αλλά δεν ανέφερε προβολή του καλωσορίσματος.", next: now + 60 * MIN };

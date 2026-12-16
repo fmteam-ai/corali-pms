@@ -97,13 +97,13 @@ export async function markTvMessageSeen(token: string, messageId: number): Promi
   return Boolean(r.rowCount);
 }
 
-/** Newest unseen urgent message — or the journey welcome re-sent with a screen wake (18th review: stored with urgent=0, so its wake never reached the TV) — for the TV app's background check (null when none) and whether to wake the screen; undefined for an unknown link. */
+/** Newest unseen urgent message for the TV app's background check (null when none) and whether to wake the screen; undefined for an unknown link. */
 export async function pendingUrgent(token: string): Promise<{ id: number; wake: boolean } | null | undefined> {
   const s = await screenRoom(token);
   if (!s) return undefined;
   const r = await db().query(
     `SELECT m.id,m.wake FROM tv_message_rooms t JOIN tv_messages m ON m.id=t.message_id
-     WHERE t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3 AND m.cancelled_at IS NULL AND (m.urgent=1 OR m.wake=1) ORDER BY m.created_at DESC LIMIT 1`,
+     WHERE t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3 AND m.cancelled_at IS NULL AND m.urgent=1 ORDER BY m.created_at DESC LIMIT 1`,
     [s.ownerId, s.roomId, Date.now()],
   );
   return r.rows[0] ? { id: Number(r.rows[0].id), wake: Number(r.rows[0].wake) === 1 } : null;

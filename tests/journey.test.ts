@@ -50,14 +50,17 @@ test("climate: no sensor → unconfirmed; hot room → A/C pre-conditioning → 
   assert.equal(evalClimate({ ...base, now: checkInMs - 3 * 3_600_000, climate: { temp: 29, readAt: checkInMs - 3 * 3_600_000 } }).status, "pending", "before the window");
 });
 
-test("TV welcome: send → seen = succeeded; TV offline → wake → failed; online but never shown → unconfirmed", () => {
+test("TV welcome: send → seen = succeeded; TV offline → wait (no screen wake) → failed after 30′; online but never shown → unconfirmed", () => {
   const now = checkInMs + 3_600_000, base = { booking: b({ status: "checked_in" }), now, today, checkInMs };
   assert.equal(evalTvWelcome({ ...base, tv: null }).status, "skipped");
   assert.equal(evalTvWelcome({ ...base, tv: { lastSeenAt: now, seenAt: null } }).action?.type, "tv_send");
   assert.equal(evalTvWelcome({ ...base, tv: { lastSeenAt: now, seenAt: now }, prev: { status: "pending", detail: "", result: { messageId: 9, sentAt: now } } }).status, "succeeded");
   const off = evalTvWelcome({ ...base, tv: { lastSeenAt: now - 3_600_000, seenAt: null }, prev: { status: "pending", detail: "", result: { messageId: 9, sentAt: now } } });
-  assert.equal(off.action?.wake, true);
-  assert.equal(evalTvWelcome({ ...base, tv: { lastSeenAt: now - 3_600_000, seenAt: null }, prev: { status: "pending", detail: "", result: { messageId: 9, sentAt: now, wokeAt: now } } }).status, "failed");
+  assert.equal(off.action, undefined, "19th review: the screen is never woken for the welcome");
+  assert.equal(off.status, "pending");
+  const offLong = evalTvWelcome({ ...base, tv: { lastSeenAt: now - 3_600_000, seenAt: null }, prev: { status: "pending", detail: "", result: { messageId: 9, sentAt: now - 31 * 60_000 } } });
+  assert.equal(offLong.status, "failed");
+  assert.equal(offLong.alert, "reception");
   assert.equal(evalTvWelcome({ ...base, tv: { lastSeenAt: now, seenAt: null }, prev: { status: "pending", detail: "", result: { messageId: 9, sentAt: now - 5 * 3_600_000 } } }).status, "unconfirmed");
 });
 

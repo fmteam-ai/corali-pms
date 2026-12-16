@@ -1,7 +1,7 @@
 // v187 Guest Journey Orchestrator (cron every 2 minutes; the PMS can run it at once): for each stay — arrivals in the
 // next two days and guests in house — read the real state (room readiness, sensor, A/C, message deliveries, TV), let
 // journey-core decide each step, perform the recovery actions (retry failed messages, pre-condition the room with
-// the A/C, send / re-send the TV welcome with wake), keep one row per step and every change in the history, and alert
+// the A/C, send the TV welcome — never waking the screen), keep one row per step and every change in the history, and alert
 // staff once when a step fails. Also: the health of every cron step (automation_status).
 import { FINAL, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
@@ -76,10 +76,10 @@ async function perform(pool, owner, action, b, now, result) {
       // 13th/14th review: bound to the booking (vacateRoom expires that guest's welcome by booking, whatever the clocks of
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
-         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$6,$4,0,$5) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
+         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$5,0,0,$4) RETURNING id`, [owner, JSON.stringify(body), now, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
       await c.query("COMMIT");
-      return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
+      return { ...result, messageId: Number(m.rows[0].id), sentAt: now };
     } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release?.(); }
   }
   return result;
