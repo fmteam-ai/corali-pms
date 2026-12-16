@@ -47,17 +47,24 @@ async function context(pool, owner, now) {
 // nobody turned the TV on) or by «Επανάληψη» must not be sent again. A move back into a room (A→B→A) is told to the
 // journey by the move itself (room-vacate.mjs rearmGuestWelcome); this check is for moves that do not pass there (OTA).
 async function sentElsewhereUnseen(pool, owner, messageId, roomId) {
-  const r = (await pool.query(`SELECT bool_or(room_id=$3) here,bool_or(seen_at IS NOT NULL) seen FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId, roomId])).rows[0];
-  return r?.here === false && r?.seen !== true;
+  // (30th review LOW-1: «not seen» is decided by tvSeen before this is asked — a view in the old room after the guest
+  // left it is the next guest's and does not stop their welcome)
+  const r = (await pool.query(`SELECT bool_or(room_id=$3) here FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId, roomId])).rows[0];
+  return r?.here === false;
 }
 
 /** Seen-at of the TV welcome message sent for this step (if any). */
-async function tvSeen(pool, owner, messageId, roomId) {
+async function tvSeen(pool, owner, messageId, roomId, bookingId) {
   if (!messageId) return null;
   // 29th review LOW-3: seen in ANY room counts — after a move the copy the guest saw is in the old room, and a forced
-  // check must not turn a welcome they saw back into «pending/unconfirmed» (nor offer a retry that sends a second one)
-  void roomId;
-  const r = (await pool.query(`SELECT max(seen_at) seen_at FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId])).rows[0];
+  // check must not turn a welcome they saw back into «pending/unconfirmed» (nor offer a retry that sends a second one).
+  // 30th review LOW-1: in another room only when seen before the guest was given their current room — a view there
+  // later is the next guest's, not theirs
+  const r = (await pool.query(
+    `SELECT max(t.seen_at) seen_at FROM tv_message_rooms t LEFT JOIN bookings b ON b.owner_id=$1 AND b.id=$4
+      WHERE t.owner_id=$1 AND t.message_id=$2 AND t.seen_at IS NOT NULL
+        AND (t.room_id=$3 OR b.room_assigned_at IS NULL OR t.seen_at<=b.room_assigned_at)`,
+    [owner, messageId, roomId, bookingId])).rows[0];
   return r?.seen_at ? Number(r.seen_at) : null;
 }
 
@@ -93,6 +100,7 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       await c.query("BEGIN");
       const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND status='checked_in' FOR SHARE`, [owner, b.id, b.room_id]);
       if (!still.rows.length) { await c.query("ROLLBACK"); return null; }
+      if (meta.expireOld) await c.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, meta.expireOld, b.room_id, now]);
       // 13th/14th review: bound to the booking (vacateRoom expires that guest's welcome by booking, whatever the clocks of
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
@@ -167,19 +175,21 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       const roomInfo = booking.roomId ? { code: String(b.room_code ?? booking.roomId), state: roomState({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }), eta: expectedReadyAt({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }) } : null;
       const cl = c.climate.find((x) => Number(x.room_id) === booking.roomId);
       const ac = c.ac.find((x) => Number(x.room_id) === booking.roomId);
+      let expireOld = 0;
       const tv = c.tvs.find((x) => Number(x.room_id) === booking.roomId);
       const ctx = {
         booking, now, today: c.today, checkInMs, room: roomInfo, prev, arrivalAutomationOn: c.arrivalAutomationOn,
         deliveries: c.deliveries.filter((d) => Number(d.booking_id) === booking.id).map((d) => ({ event: String(d.event_key), channel: String(d.channel), status: String(d.status), error: String(d.last_error), sentAt: d.sent_at ? Number(d.sent_at) : null })),
         climate: cl ? { temp: cl.temp === null ? null : Number(cl.temp), readAt: cl.read_at ? Number(cl.read_at) : null } : null,
         ac: ac ? { device: true, enabled: c.acEnabled, occupied: Number(ac.occupied ?? 0) === 1 } : null,
-        tv: tv ? { lastSeenAt: tv.last_seen_at ? Number(tv.last_seen_at) : null, seenAt: await tvSeen(pool, owner, Number(prev?.result?.messageId ?? 0), booking.roomId) } : null,
+        tv: tv ? { lastSeenAt: tv.last_seen_at ? Number(tv.last_seen_at) : null, seenAt: await tvSeen(pool, owner, Number(prev?.result?.messageId ?? 0), booking.roomId, booking.id) } : null,
       };
       // 9th review (MED-1): a welcome sent to a room the guest was MOVED out of (no row for their room now) is sent
       // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
       if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId))) {
-        // (29th review LOW-2: the copies of that welcome in rooms the guest is no longer in go — not left for the next guest)
-        await pool.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, Number(prev.result.messageId), booking.roomId, now]);
+        // (29th review LOW-2: the copies of that welcome in rooms the guest is no longer in go — not left for the next guest;
+        // 30th review LOW-2: in the send's own transaction, so a send that loses its compare-and-swap expires nothing)
+        expireOld = Number(prev.result.messageId);
         const rest = { ...prev.result };
         delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
@@ -192,7 +202,12 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       }
       const ev = evaluators[s](ctx);
       let result = ctx.prev?.result ?? {}, saved = ev, performed = false;
-      const meta = {};
+      const meta = expireOld ? { expireOld } : {};
+      if (expireOld && ev.action?.type !== "tv_send") {
+        // (no send this run: the old copies go now, measured against the room the booking is in at this moment)
+        await pool.query(`UPDATE tv_message_rooms t SET expires_at=$4 WHERE t.owner_id=$1 AND t.message_id=$2 AND t.seen_at IS NULL AND t.expires_at>$4
+            AND t.room_id IS DISTINCT FROM (SELECT b.room_id FROM bookings b WHERE b.owner_id=$1 AND b.id=$3 AND b.status='checked_in')`, [owner, expireOld, booking.id, now]);
+      }
       if (ev.action) {
         const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime, prevRow ? String(prevRow.updated_at) : null, meta);
         if (done) { result = done; performed = true; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }

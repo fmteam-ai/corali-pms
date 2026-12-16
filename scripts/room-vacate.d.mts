@@ -7,3 +7,4 @@ export function otherGuestIn(client: Q, ownerId: string, roomId: number, booking
 export function clearingPending(client: Q, ownerId: string, roomId: number, now?: number): Promise<boolean>;
 export function expireGuestWelcome(client: Q, ownerId: string, roomId: number, bookingId: number, now: number): Promise<void>;
 export function rearmGuestWelcome(client: Q, ownerId: string, bookingId: number, now?: number): Promise<void>;
+export function leaveRoomByMove(client: Q, ownerId: string, bookingId: number, beforeStatus: unknown, beforeRoomId: unknown, afterRoomId: unknown, now: number): Promise<boolean>;

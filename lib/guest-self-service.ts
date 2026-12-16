@@ -18,6 +18,7 @@ import { chargeMode, chargeValidOn, isClimateFee } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
+import { leaveRoomByMove } from "../scripts/room-vacate.mjs";
 import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
 import type { BookingLanguage } from "@/lib/booking-i18n";
 import type { CheckoutPageState } from "@/lib/balance-payment";
@@ -409,6 +410,8 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     // Each line is paid by whoever pays the lines it corrects (linesByPayer: company-paid lines stay company).
     for (const line of quote.chargeLines) await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,$6,'guest-change',$7)`, [owner, b.id, line.category, line.description.slice(0, 300), line.amountCents, line.payer, now]);
     await c.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $3 THEN $6 ELSE room_assigned_at END,check_in=$1,check_out=$2,room_id=$3,version=version+1 WHERE owner_id=$4 AND id=$5`, [checkIn, checkOut, quote.roomId, owner, b.id, now]);
+    // 30th review MED-2: a checked-in guest whose change puts them in another room leaves the old one as a staff move does
+    if (await leaveRoomByMove(c, owner, Number(b.id), String(b.status), b.room_id, quote.roomId, now)) { const today = hotelToday(); await enqueueAvailability(c, owner, today, today, "room_ready"); }
     await recalcBooking(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];
     await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_change_dates',$3,$4,$5)`, [owner, b.id, JSON.stringify(before), JSON.stringify(after), now]);

@@ -51,7 +51,7 @@ export async function automationHealth(ownerId: string) {
 
 /** «Επανάληψη»: the step is checked (and its recovery action performed) now. */
 export async function retryJourney(ownerId: string, actionId: number, userId: number) {
-  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
+  const a = (await db().query(`SELECT booking_id,step,result_json,updated_at,confirmed_by FROM journey_actions WHERE owner_id=$1 AND id=$2`, [ownerId, actionId])).rows[0];
   if (!a) throw Error("NOT_FOUND");
   // A failed message is queued again before the check, so the retry really re-sends it.
   if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
@@ -67,11 +67,13 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
                        WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
                          AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
+                         AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id::text=$4)
                        RETURNING id)
        UPDATE tv_message_rooms t SET expires_at=$3
         WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4`,
       [ownerId, actionId, now, messageId],
     );
+    // (30th review MED-1: a welcome the guest has already seen is not reset — no second welcome on their TV)
     // (29th review LOW-2: whatever happened above, the unseen copies of that message in rooms the guest is not in go)
     await db().query(
       `UPDATE tv_message_rooms t SET expires_at=$3 FROM bookings b
@@ -79,7 +81,10 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       [ownerId, Number(a.booking_id), now, messageId],
     );
   }
-  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}`, overrideConfirmed: true });
+  return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}`,
+    // 30th review LOW-3: a step confirmed by hand is re-run only when it was confirmed when staff pressed «Επανάληψη» —
+    // a confirmation made meanwhile is kept
+    overrideConfirmed: a.confirmed_by !== null && a.confirmed_by !== undefined });
 }
 
 export async function runJourneyNow(ownerId: string, userId: number) {

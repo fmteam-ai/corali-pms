@@ -1,3 +1,4 @@
+import { leaveRoomByMove } from "./room-vacate.mjs";
 // D-17 (commercial 2027, Κύμα 0): an OTA modification must not overwrite the folio.
 // Before: total_cents/balance_cents were replaced by the revision's room amount (extras, taxes and payments vanished from
 // the totals, the balance was zeroed or wrong) and booking_nightly_rates kept the old nights.
@@ -117,6 +118,8 @@ export async function applyOtaStayChange(client, { owner, booking: b, room, rev,
     const t = folioTotals(next, entries);
     await client.query(`UPDATE bookings SET total_cents=$1,balance_cents=GREATEST(0,$2) WHERE id=$3`, [t.charges, t.balance, b.id]);
   }
+  // 30th review MED-2: a checked-in guest the OTA moved to another room leaves the old one as a staff move does
+  await leaveRoomByMove(client, owner, Number(b.id), String(b.status), b.room_id, stay.roomId, now);
   const after = (await client.query(`SELECT * FROM bookings WHERE id=$1`, [b.id])).rows[0];
   await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'channex','ota_modify',$3,$4,$5)`, [owner, b.id, JSON.stringify({ ...b, revision: rev.revisionId }), JSON.stringify({ ...after, droppedAdjustmentCents }), now]);
   return { ledger, after, droppedAdjustmentCents };

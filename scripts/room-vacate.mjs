@@ -79,6 +79,21 @@ export async function otherGuestIn(client, ownerId, roomId, bookingId) {
   return r.rows.length > 0;
 }
 
+/**
+ * 30th review MED-2: a checked-in guest given another room by an OTA modification or by their own change of stay leaves
+ * the old room exactly as a move by staff does (reservations route): cleaned, «Do not disturb» cleared, their TV data
+ * cleared and their welcome sent again to the new room — or, another guest checked in there, only their own welcome
+ * there expired. Inside the caller's transaction (booking row locked). True when the room was left.
+ */
+export async function leaveRoomByMove(client, ownerId, bookingId, beforeStatus, beforeRoomId, afterRoomId, now) {
+  if (!leavesRoom("move", beforeStatus, beforeRoomId, afterRoomId)) return false;
+  const roomId = Number(beforeRoomId);
+  if (await otherGuestIn(client, ownerId, roomId, bookingId)) { await expireGuestWelcome(client, ownerId, roomId, bookingId, now); return false; }
+  await vacateRoom(client, ownerId, roomId, bookingId, now);
+  await enqueueMoveOutClearing(client, ownerId, bookingId, roomId, now);
+  return true;
+}
+
 // Fields of a clearing job that describe one run — reset when the same (booking, room) clearing is queued again.
 const FRESH_JOB = `status='QUEUED',attempt_count=0,claim_hash=NULL,lease_until_ms=NULL,package_results='[]'::jsonb,error_code='',
   started_at_ms=NULL,finished_at_ms=NULL,staff_checked_at_ms=NULL,staff_checked_by=NULL,added_packages='[]'::jsonb,checks='{}'::jsonb,
