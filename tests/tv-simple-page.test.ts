@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { controlReason, privacyLine, roomStatus, feedback, actionError, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
+import { controlReason, privacyLine, NEW_APP_CLEANUP, roomStatus, feedback, actionError, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
 
 const JARGON = /UNKNOWN|VERIFIED|DRIFT|SECURITY DEGRADED|UNSUPPORTED|fingerprint|mechanism/;
 const MAIN = ["app/pms/tv/room-tv-simple.tsx", "app/pms/tv/tv-check-wizard.tsx"];
@@ -61,6 +61,13 @@ test("check-out cleaning: one line, one button only when staff must check", () =
   const need = privacyLine({ d: device(), enabled: true, verdict: { state: "failed", code: "FAILED" }, canReview: true });
   assert.equal(need.review, true); assert.doesNotMatch(need.text, JARGON);
   assert.equal(privacyLine({ d: device(), enabled: true, verdict: { state: "pending", code: "RUNNING" }, canReview: true }).review, false);
+  // owner 16/12/2026: after an app update the last «done» was the old version's — the new one is not certified → never «✓»
+  const updated = device({ caps: [...device().caps, { name: "privacy_cleanup", state: "NEEDS_STAFF", reason: "επαληθευμένο με άλλη έκδοση Corali TV — νέα δοκιμή", reported: ["self_adb"] } as never] });
+  const line = privacyLine({ d: updated, enabled: true, verdict: { state: "done", code: "READY" }, canReview: true });
+  assert.equal(line.tone, "warn"); assert.equal(line.text, NEW_APP_CLEANUP); assert.equal(line.review, false); assert.doesNotMatch(line.text, JARGON);
+  // certified for this version → ✓ as before
+  const certified = device({ caps: [...device().caps, { name: "privacy_cleanup", state: "SUPPORTED_VERIFIED", reason: "PASS", reported: ["self_adb"] } as never] });
+  assert.equal(privacyLine({ d: certified, enabled: true, verdict: { state: "done", code: "READY" }, canReview: true }).tone, "ok");
 });
 
 test("page: simple cards on top; ONE collapsed technician section holds every technical part (nothing removed)", () => {

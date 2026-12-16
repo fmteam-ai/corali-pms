@@ -269,11 +269,15 @@ export function feedback(c: SCommand | null | undefined): { tone: "ok" | "wait" 
   return { tone: "bad", text: `✗ Δεν έγινε: ${plainError(c.error, c.status)}` };
 }
 
+export const NEW_APP_CLEANUP = "Καθαρισμός στο check-out: ⚠ η εφαρμογή της τηλεόρασης ενημερώθηκε — ο ιδιοκτήτης κάνει μία δοκιμή καθαρισμού μετά το επόμενο check-out (Δοκιμές σε αυτή την TV)· μέχρι τότε ελέγχει το προσωπικό";
 /** Check-out cleaning in one line + at most one button. `verdict` is the shared privacy verdict of the room's latest job. */
 export function privacyLine(x: { d: SDevice | null; enabled: boolean; verdict: { state: string; code: string } | null; canReview: boolean }): { tone: "ok" | "warn" | "wait" | "muted"; text: string; review: boolean } {
   const auto = proven(x.d, "privacy_cleanup");
   if (!x.enabled) return { tone: "muted", text: "Καθαρισμός στο check-out: δεν είναι ενεργός σε αυτό το δωμάτιο", review: false };
   if (!x.verdict) return { tone: "muted", text: auto ? "Καθαρισμός στο check-out: γίνεται αυτόματα στο επόμενο check-out" : "Καθαρισμός στο check-out: στο επόμενο check-out ελέγχει το προσωπικό", review: false };
+  // owner 16/12/2026 (TV 112, Corali TV 1.32): the last clearing was done by the PREVIOUS app version — the new one is
+  // not certified yet, so the next check-out would NOT clear by itself. Never «✓ ready» then: say what is needed.
+  if (x.verdict.state === "done" && needsCheck(x.d, "privacy_cleanup")) return { tone: "warn", text: NEW_APP_CLEANUP, review: false };
   if (x.verdict.state === "done") return { tone: "ok", text: "Καθαρισμός στο check-out: ✓ έτοιμη για τον επόμενο επισκέπτη", review: false };
   if (["QUEUED", "RUNNING", "RETRY_PENDING"].includes(x.verdict.code)) return { tone: "wait", text: "Καθαρισμός στο check-out: ⏳ γίνεται τώρα…", review: false };
   return { tone: "warn", text: "Καθαρισμός στο check-out: ⚠ χρειάζεται έλεγχος — δείτε ότι οι εφαρμογές (YouTube, Netflix…) είναι αποσυνδεδεμένες και πατήστε Ελέγχθηκε", review: x.canReview };
