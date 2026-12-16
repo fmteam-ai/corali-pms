@@ -1,5 +1,5 @@
 import { audited } from "@/lib/audit";
-import { confirmedArrivalSql } from "../../../../scripts/journey-core.mjs";
+import { CONFIRMED_SKIP_NOTE, confirmedArrivalSql } from "../../../../scripts/journey-core.mjs";
 import { automationSnapshot } from "@/lib/audit-snapshots";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
@@ -75,7 +75,12 @@ async function handlePATCH(request: Request) {
     const { id } = z.object({ id: z.number().int().positive() }).parse(await request.json());
     // (35th review M1: not the pre-arrival message of a stay whose instructions were confirmed by hand — it is never sent)
     const r = await db().query(`UPDATE message_deliveries d SET status='pending',attempts=0,updated_at=$1,last_error=NULL WHERE d.owner_id=$2 AND d.id=$3 AND d.status='failed' AND NOT ${confirmedArrivalSql("d")} RETURNING d.id`, [Date.now(), u.ownerId, id]);
-    return Response.json({ ok: Boolean(r.rowCount) }, { status: r.rowCount ? 200 : 404 });
+    if (r.rowCount) return Response.json({ ok: true });
+    // (36th review LOW-4: refused because confirmed by hand — said so, not a generic failure; the row is stopped now
+    // instead of at the next cron run)
+    const stopped = await db().query(`UPDATE message_deliveries d SET status='skipped',last_error=$1,updated_at=$2 WHERE d.owner_id=$3 AND d.id=$4 AND d.status IN ('pending','failed') AND ${confirmedArrivalSql("d")} RETURNING d.id`, [CONFIRMED_SKIP_NOTE, Date.now(), u.ownerId, id]);
+    const confirmed = stopped.rowCount || (await db().query(`SELECT 1 FROM message_deliveries d WHERE d.owner_id=$1 AND d.id=$2 AND ${confirmedArrivalSql("d")}`, [u.ownerId, id])).rowCount;
+    return confirmed ? Response.json({ ok: false, error: "CONFIRMED_BY_HAND" }, { status: 409 }) : Response.json({ ok: false }, { status: 404 });
   } catch {
     return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
   }

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
 import { confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
-import { recoverReliability } from "../scripts/reliability-core.mjs";
+import { checkReliability, recoverReliability } from "../scripts/reliability-core.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
 import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, loadRoute, owner as ownerUser, ORIGIN, OWNER as o, type Q } from "./helpers/route-harness.ts";
@@ -975,6 +975,30 @@ async function arrivalWithFailedInstructions(q: Q, ref = "A") {
   return { g, id: await instructionsStep(q, g, "pending", null, "pre_arrival") };
 }
 
+/** 36th review LOW-1: what «confirmed by hand» must and must not cover. X: confirmed (its pre-arrival rows in every
+ * state, its check-in invitation). A: succeeded by itself (no one confirmed it). B: confirmed_by set but the step failed.
+ * And a row of another hotel carrying X's booking number. Returns a reader of «label:status» for each row. */
+async function confirmedMatrix(q: Q) {
+  const ins = (owner: string, g: number, event: string, channel: string, status: string, at = Date.now() - 2 * H) =>
+    q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,'x',$5,$5)`, [owner, g, event, channel, at, status]);
+  const x = await arrivalWithFailedInstructions(q, "X"), a = await arrivalWithFailedInstructions(q, "A"), b = await arrivalWithFailedInstructions(q, "B");
+  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]);
+  await q(`UPDATE journey_actions SET status='succeeded' WHERE id=$1`, [a.id]);
+  await q(`UPDATE journey_actions SET status='failed',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [b.id]);
+  await ins(o, x.g, "pre_arrival", "whatsapp", "pending");
+  await ins(o, x.g, "pre_arrival", "sms", "processing");
+  await ins(o, x.g, "pre_arrival", "viber", "uncertain");
+  await ins(o, x.g, "checkin", "email", "pending");
+  await ins("another-hotel", x.g, "pre_arrival", "email", "pending");
+  const name: Record<number, string> = { [x.g]: "X", [a.g]: "A", [b.g]: "B" };
+  return {
+    x, a, b,
+    rows: async () => (await q(`SELECT owner_id,booking_id,event_key,channel,status FROM message_deliveries ORDER BY owner_id DESC,booking_id,event_key,channel`)).rows
+      .map((r) => `${r.owner_id === o ? name[Number(r.booking_id)] : "other"}:${r.event_key}/${r.channel}:${r.status}`),
+  };
+}
+const MATRIX_BEFORE = ["X:checkin/email:pending", "X:pre_arrival/email:failed", "X:pre_arrival/sms:processing", "X:pre_arrival/viber:uncertain", "X:pre_arrival/whatsapp:pending", "A:pre_arrival/email:failed", "B:pre_arrival/email:failed", "other:pre_arrival/email:pending"];
+
 test("33rd review LOW-1: a run re-queues no message when staff confirm the step by hand while it runs", async () => {
   const db = await freshDb();
   const q = db.query;
@@ -1064,11 +1088,11 @@ test("34th review MED-1: the message cron does not pick the arrival messages of 
   await seed(q);
   const claim = cronSql(/const row=await client\.query\(`(SELECT d\.\*[^`]*)`/);
   assert.ok(claim, "the cron's claim query");
-  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
-  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]); // confirmed, deliveries left as they were
-  const now = Date.now();
-  const picked = (await q(claim, [o, now, now])).rows.map((r) => Number(r.booking_id));
-  assert.deepEqual(picked, [y.g], "before the fix: the confirmed stay's instructions were picked to be sent again");
+  const m = await confirmedMatrix(q); // confirmed, deliveries left as they were
+  const now = Date.now(), picked: string[] = [];
+  for (let row; (row = (await q(claim, [o, now, now])).rows[0]); picked.push(`${row.booking_id}/${row.event_key}/${row.channel}`)) await q(`UPDATE message_deliveries SET status='sent' WHERE id=$1`, [row.id]);
+  // (36th review LOW-1: X's check-in invitation, and the stays not confirmed by hand — A, B — are still sent)
+  assert.deepEqual(picked.sort(), [`${m.a.g}/pre_arrival/email`, `${m.b.g}/pre_arrival/email`, `${m.x.g}/checkin/email`].sort(), "before the fix: the confirmed stay's instructions were picked to be sent again");
 });
 
 test("34th/35th review: the reliability page's retries (all, or by id) leave the pre-arrival message of a stay confirmed by hand", async () => {
@@ -1085,8 +1109,32 @@ test("34th/35th review: the reliability page's retries (all, or by id) leave the
   assert.equal(await deliveryStatus(q, x.g), "failed");
 });
 
+test("36th review LOW-2: «resend» of an uncertain message refuses the pre-arrival message of a stay confirmed by hand", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const m = await confirmedMatrix(q);
+  const id = (channel: string) => q(`SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND channel=$3`, [o, m.x.g, channel]).then((r) => Number(r.rows[0].id));
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "resend_uncertain", id: await id("viber") }), 0, "before the fix: queued again — after the guest was told another way");
+  assert.deepEqual(await m.rows(), MATRIX_BEFORE);
+  await q(`UPDATE journey_actions SET confirmed_by=NULL WHERE id=$1`, [m.x.id]); // the same row, no confirmation: resent
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "resend_uncertain", id: await id("viber") }), 1);
+});
+
+test("36th review NIT-4: «retry all» takes failed and stuck messages — not one deliberately waiting (e.g. a card charge with an unknown result)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { g } = await seed(q);
+  const now = Date.now();
+  for (const [event, at] of [["balance", now + H], ["review", now - H]] as const) // waiting 1h more / stuck an hour
+    await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,'pending',0,'UNKNOWN_CARD_CHARGE',$4,$4)`, [o, g, event, at]);
+  assert.equal(await recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", now }), 1);
+  const at = (await q(`SELECT event_key,scheduled_at FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [g])).rows.map((r) => `${r.event_key}:${Number(r.scheduled_at) - now}`);
+  assert.deepEqual(at, [`balance:${H}`, "review:0"], "before the fix: the deferred message was pulled forward");
+});
+
 test("34th review LOW-2: «Επανάληψη» on a failed welcome with no message recorded (or a record that is not JSON) still resets it and re-arms the alert", async () => {
-  for (const record of ["{}", "not json", "{bad", '{"messageId":""}']) { // (35th review L1: a broken record never throws; N2)
+  for (const record of ["{}", "not json", "{bad", '{"messageId":""}', ' {"messageId":null}', '{"messageId":1.5}', '{"messageId":{"a":1}}', '{"messageId":"\\u0000"}']) { // (35th review L1: a broken record never throws; N2; 36th review NIT-1/2)
     const db = await freshDb();
     const q = db.query;
     const { g } = await seed(q);
@@ -1130,14 +1178,11 @@ test("35th review M1: each cron run stops the pre-arrival messages of a stay con
   await seed(q);
   const sweep = cronSql(/await pool\.query\(`(WITH l AS \(SELECT d\.id FROM message_deliveries d WHERE d\.owner_id=\$1 AND d\.status IN \('pending','failed'\)[^`]*)`/);
   assert.ok(sweep, "the cron's sweep");
-  const x = await arrivalWithFailedInstructions(q, "X");
-  await arrivalWithFailedInstructions(q, "Y"); // another stay, not confirmed
-  await q(`UPDATE journey_actions SET status='succeeded',confirmed_by=2,confirmed_at=1 WHERE id=$1`, [x.id]); // confirmed before this release
-  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'pre_arrival','whatsapp',$3,'pending',0,'',$3,$3)`, [o, x.g, Date.now()]); // added after it
-  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',$3,'pending',0,'',$3,$3)`, [o, x.g, Date.now()]);
+  const m = await confirmedMatrix(q); // confirmed before this release; rows added after it
   await q(sweep!, [o, Date.now(), "skipped by test"]);
-  const rows = (await q(`SELECT booking_id,event_key,channel,status FROM message_deliveries ORDER BY booking_id,event_key,channel`)).rows.map((r) => `${Number(r.booking_id) === x.g ? "X" : "Y"}:${r.event_key}/${r.channel}:${r.status}`);
-  assert.deepEqual(rows, ["X:checkin/email:pending", "X:pre_arrival/email:skipped", "X:pre_arrival/whatsapp:skipped", "Y:pre_arrival/email:failed"]);
+  // (36th review LOW-1: only X's waiting / failed pre-arrival rows — not one being sent or uncertain, not the check-in
+  // invitation, not stays succeeded on their own or with a failed step, not another hotel's row)
+  assert.deepEqual(await m.rows(), MATRIX_BEFORE.map((r) => r === "X:pre_arrival/email:failed" || r === "X:pre_arrival/whatsapp:pending" ? r.replace(/:[a-z]+$/, ":skipped") : r));
 });
 
 test("35th review M1: the automations page's «retry» of one message refuses the pre-arrival message of a stay confirmed by hand", async () => {
@@ -1150,10 +1195,28 @@ test("35th review M1: the automations page's «retry» of one message refuses th
   const route = loadRoute("app/api/pms/automations/route.ts") as { PATCH: (r: Request) => Promise<Response> };
   const patch = async (id: number) => (await route.PATCH(new Request(`${ORIGIN}/api/pms/automations`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id }) }))).status;
   const idOf = async (g: number) => Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [g])).rows[0].id);
-  assert.equal(await patch(await idOf(x.g)), 404, "before the fix: queued — and then never sent");
-  assert.equal(await deliveryStatus(q, x.g), "failed");
+  assert.equal(await patch(await idOf(x.g)), 409, "before the fix: queued — and then never sent");
+  assert.equal(await deliveryStatus(q, x.g), "skipped", "36th review LOW-4: said so, and stopped now");
+  assert.equal(await patch(999999), 404);
   assert.equal(await patch(await idOf(y.g)), 200);
   assert.equal(await deliveryStatus(q, y.g), "pending");
+});
+
+test("36th review LOW-4: the failed / stuck message lists leave out the pre-arrival messages of stays confirmed by hand (their retry is refused)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const m = await confirmedMatrix(q);
+  await q(`UPDATE message_deliveries SET scheduled_at=$1 WHERE status='pending'`, [Date.now() - 2 * H]);
+  harness.db = db;
+  const { automationHealth } = loadModule("lib/journey.ts");
+  const failed = (await automationHealth(o)).failedMessages.map((d: { reference: string; event: string }) => `${d.reference}:${d.event}`).sort();
+  assert.deepEqual(failed, ["A:pre_arrival", "B:pre_arrival"], "before the fix: X listed, with a retry that is refused");
+  const keys = new Set([...JSON.stringify(await checkReliability({ pool: { query: q }, owner: o })).matchAll(/"key":"([a-z]+:\d+)"/g)].map((k) => k[1]));
+  const ids = async (g: number, event = "pre_arrival") => (await q(`SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key=$3`, [o, g, event])).rows.map((r) => Number(r.id));
+  const listed = (id: number) => ["delivery", "stuck", "uncertain"].some((k) => keys.has(`${k}:${id}`));
+  assert.deepEqual((await ids(m.x.g)).filter(listed), [], "before the fix: X's failed / waiting / uncertain pre-arrival rows listed, each with a refused retry");
+  for (const id of [...await ids(m.a.g), ...await ids(m.x.g, "checkin")]) assert.ok(listed(id), "others still listed");
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {

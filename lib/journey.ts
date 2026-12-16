@@ -37,7 +37,7 @@ export async function automationHealth(ownerId: string) {
   const [status, failures, deliveries, money] = await Promise.all([
     db().query(`SELECT * FROM automation_status WHERE owner_id=$1 ORDER BY name`, [ownerId]),
     db().query(`SELECT name,status,error,created_at FROM automation_failures WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 60`, [ownerId]),
-    db().query(`SELECT d.id,d.event_key,d.channel,d.status,COALESCE(d.last_error,'') last_error,d.attempts,d.updated_at,b.reference,b.guest_name FROM message_deliveries d JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 ORDER BY d.updated_at DESC LIMIT 100`, [ownerId, Date.now() - 7 * 86_400_000]),
+    db().query(`SELECT d.id,d.event_key,d.channel,d.status,COALESCE(d.last_error,'') last_error,d.attempts,d.updated_at,b.reference,b.guest_name FROM message_deliveries d JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 AND NOT ${confirmedArrivalSql("d")} ORDER BY d.updated_at DESC LIMIT 100`, [ownerId, Date.now() - 7 * 86_400_000]),
     // v187: payments, POS room charges and app orders against the folios (30 days).
     reconcile({ pool: db(), owner: ownerId, fromMs: Date.now() - 30 * 86_400_000 }),
   ]);
@@ -62,21 +62,21 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   // failure after staff pressed «Επανάληψη» alerts reception again. 28th/29th review: the reset is keyed on the message
   // read above — a run that sent another one meanwhile keeps it (the forced run below then sees that one instead of
   // sending a third); a run that only re-saved the same state does not stop the retry (29th review LOW-1).
-  // 35th review L1/N2: the reset compares what was read here exactly — the recorded message as the database reads it from
-  // the JSON (any value), or, for a record that is not JSON, its whole text (never cast: no error on a broken record);
-  // the TV copies are matched by number (34th review NIT-1: the primary key's index)
-  let messageId = "", idText: string | null = null, isJson = true;
-  if (a.step === "tv_welcome") {
-    let parsed: unknown = null;
-    try { parsed = JSON.parse(String(a.result_json)); } catch { isJson = false; }
-    const raw = parsed && typeof parsed === "object" ? (parsed as { messageId?: unknown }).messageId : undefined;
-    idText = raw === undefined || raw === null ? null : typeof raw === "object" ? JSON.stringify(raw) : String(raw);
-    if (idText !== null && /^\d{1,18}$/.test(idText)) messageId = idText;
-  }
+  // 35th/36th review: the reset is decided here, in code, on the record read again under the step's lock — the same
+  // message recorded (compared as values), or, for a record that is not JSON, the same text. The database never parses
+  // it, so no record — broken, or changed meanwhile — can make «Επανάληψη» fail. The TV copies are matched by number
+  // (34th review NIT-1: the primary key's index)
+  const recorded = (text: unknown) => {
+    try { const v: unknown = JSON.parse(String(text)); return { json: true, id: JSON.stringify(v && typeof v === "object" ? (v as { messageId?: unknown }).messageId ?? null : null) }; }
+    catch { return { json: false, id: String(text) }; }
+  };
+  let messageId = "";
+  const before = recorded(a.result_json);
+  if (a.step === "tv_welcome" && before.json && /^\d{1,18}$/.test(String(JSON.parse(before.id) ?? ""))) messageId = String(JSON.parse(before.id));
   const now = Date.now();
   const confirmed = await withTransaction(async (c) => {
     await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 FOR SHARE`, [ownerId, Number(a.booking_id)]);
-    const cur = (await c.query(`SELECT status,confirmed_by FROM journey_actions WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, actionId])).rows[0];
+    const cur = (await c.query(`SELECT status,confirmed_by,result_json FROM journey_actions WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, actionId])).rows[0];
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
     if (a.step === "msg_instructions" && cur && !isConfirmed) {
       // A failed message is queued again before the check, so the retry really re-sends it.
@@ -88,15 +88,16 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       // recorded — or a record that is not JSON — is still reset, its alert re-armed)
       if (messageId) await c.query(`SELECT 1 FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2::bigint ORDER BY room_id FOR UPDATE`, [ownerId, messageId]);
       // (30th review MED-1: a welcome the guest has already seen is not reset — no second welcome on their TV)
-      if (cur && !isConfirmed) await c.query(
+      const now2 = cur ? recorded(cur.result_json) : null;
+      const same = !!now2 && now2.json === before.json && now2.id === before.id;
+      if (cur && !isConfirmed && same) await c.query(
         `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
                          WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
-                           AND (CASE WHEN $5::text='json' THEN (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM $6::text ELSE result_json=$7::text END)
                            AND NOT EXISTS (SELECT 1 FROM tv_message_rooms s WHERE s.owner_id=$1 AND s.seen_at IS NOT NULL AND s.message_id=NULLIF($4,'')::bigint)
                          RETURNING id)
          UPDATE tv_message_rooms t SET expires_at=$3
           WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id=NULLIF($4,'')::bigint`,
-        [ownerId, actionId, now, messageId, isJson ? "json" : "raw", idText, String(a.result_json)],
+        [ownerId, actionId, now, messageId],
       );
       // (29th review LOW-2: whatever happened above — a confirmed welcome too, 33rd review NIT-2 — the unseen copies of
       // that message in rooms the guest is not in go)

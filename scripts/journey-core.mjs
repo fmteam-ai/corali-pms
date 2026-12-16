@@ -12,7 +12,9 @@ export const STEP_LABELS = {
 export const FINAL = ["succeeded", "skipped"];
 /**
  * 34th/35th review: a delivery (alias `d`) that is the pre-arrival message of a stay whose arrival instructions staff
- * confirmed by hand (e.g. the guest was phoned) — never sent or queued again by anyone, staff's own retry by id included.
+ * confirmed by hand (e.g. the guest was phoned) — never claimed or queued again by anyone, staff's own retry by id
+ * included; waiting or failed ones are stopped at the next cron run. Only one already being sent at the moment of the
+ * confirmation can still go (36th review NIT-3).
  * The online check-in invitation («checkin») is not the instructions and still goes.
  */
 export const confirmedArrivalSql = (d) => `(${d}.event_key='pre_arrival' AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=${d}.owner_id AND j.booking_id=${d}.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))`;
