@@ -14,12 +14,13 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
   // for the arriving guest; a note to chosen rooms, e.g. a family's two rooms, IS theirs), sent during their stay in
   // this room (from their arrival here: check-in, the move INTO the room, or — booking still in this room, a check-out —
   // the room assignment), and never while another guest is checked in to the room (a forgotten check-out corrected).
-  // 12th review: «sent during the stay» is bounded by the DB clock too (a journey welcome committed just before this move
-  // with its own, later, «now» is still that guest's); messages from before to_all existed (NULL) keep the old rule:
+  // 12th/13th review: a journey welcome (no sender) committed just before this move, stored at the DB clock — later than
+  // this move's «now», read before it waited for its locks — is still that guest's: bounded by the DB clock. A staff
+  // message after «now» (e.g. to the next guest) is not. Messages from before to_all existed (NULL) keep the old rule:
   // sent to more than one room = the hotel's.
   await client.query(`UPDATE tv_message_rooms t SET expires_at=$3 FROM tv_messages m, bookings b
      WHERE m.id=t.message_id AND t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3
-       AND m.created_at<=GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint)
+       AND (m.created_at<=$3 OR (m.created_by IS NULL AND m.created_at<=(extract(epoch from clock_timestamp())*1000)::bigint))
        AND b.owner_id=$1 AND b.id=$4
        AND m.created_at>=GREATEST(COALESCE(b.checked_in_at,0),COALESCE((SELECT max(a.created_at) FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$4
              AND a.action='move' AND a.after_json::jsonb->>'room_id'=($2::bigint)::text AND a.created_at<=$3),0),

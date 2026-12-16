@@ -51,6 +51,7 @@ async function tvSeen(pool, owner, messageId, roomId) {
   return r?.seen_at ? Number(r.seen_at) : null;
 }
 
+/** Runs a step's action; null when it was not done (tv_send: the guest is no longer checked in to that room). */
 async function perform(pool, owner, action, b, now, result) {
   if (action.type === "retry_deliveries") {
     await pool.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
@@ -70,8 +71,11 @@ async function perform(pool, owner, action, b, now, result) {
     try {
       await c.query("BEGIN");
       const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND status='checked_in' FOR SHARE`, [owner, b.id, b.room_id]);
-      if (!still.rows.length) { await c.query("ROLLBACK"); return result; }
-      const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake) VALUES($1,$2,0,NULL,$3,'celebration',1,$4) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
+      if (!still.rows.length) { await c.query("ROLLBACK"); return null; }
+      // 13th review: stored at the DB clock (never before a check-in / move committed after this pass started, never
+      // ahead of the clock a later vacateRoom compares with — cron host and app server may disagree); to_all=0: the guest's
+      const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all)
+         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',1,$4,0) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
       await c.query("COMMIT");
       return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
@@ -137,9 +141,14 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         ctx.prev = { ...prev, result: rest };
       }
       const ev = evaluators[s](ctx);
-      let result = ctx.prev?.result ?? {};
-      if (ev.action) { result = await perform(pool, owner, ev.action, b, now, result); actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
-      await save(pool, owner, { ...b, id: booking.id }, s, prevRow, ev, result, now, actor);
+      let result = ctx.prev?.result ?? {}, saved = ev;
+      if (ev.action) {
+        const done = await perform(pool, owner, ev.action, b, now, result);
+        if (done) { result = done; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
+        // 13th review NIT: not recorded as sent — the guest was moved meanwhile; the next run sends it to their new room
+        else saved = { ...ev, detail: "Ο πελάτης άλλαξε δωμάτιο — το καλωσόρισμα θα σταλεί στο νέο δωμάτιο." };
+      }
+      await save(pool, owner, { ...b, id: booking.id }, s, prevRow, saved, result, now, actor);
       counts[ev.status]++;
     }
   }

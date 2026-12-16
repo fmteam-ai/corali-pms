@@ -73,6 +73,49 @@ test("12th review MED (2nd form): a welcome committed just before the move, with
   assert.equal(await expiry(q, m, a), moveNow, "before the fix: m.created_at<=now skipped it — the welcome with the name stayed 12 h");
 });
 
+test("13th review LOW-1: a welcome from a journey pass that started before the check-in committed is still that guest's at vacate", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const passNow = Date.now() - 60_000; // the pass read its clock, then the check-in committed, then it read the booking
+  await q(`UPDATE bookings SET checked_in_at=$2 WHERE id=$1`, [g, Date.now() - 30_000]);
+  const r = await runJourney({ pool: { query: q }, owner: o, now: passNow, bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual(r.actions.map((x: { action: string }) => x.action), ["tv_send"]);
+  const m = (await q(`SELECT id,created_at,to_all FROM tv_messages`)).rows[0];
+  assert.equal(Number(m.to_all), 0, "13th review NIT: the journey's welcome is stored as the guest's (to_all=0)");
+  assert.ok(Number(m.created_at) >= Date.now() - 30_000, "stored at the DB clock, not the pass's earlier «now»");
+  const now = Date.now() + 1000;
+  await vacateRoom(db.c, o, a, g, now);
+  assert.equal(await expiry(q, Number(m.id), a), now, "before the fix: created_at < checked_in_at — the welcome stayed 12 h");
+});
+
+test("13th review LOW-3: a STAFF message sent after the move's «now» (e.g. to the next guest) is not expired by the DB-clock bound", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const moveNow = Date.now() - 5000;
+  const staff = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at) VALUES($1,'{}',0,1,$2) RETURNING id`, [o, Date.now() - 1000])).rows[0].id);
+  await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [staff, o, a, Date.now() + 5 * H]);
+  await vacateRoom(db.c, o, a, g, moveNow);
+  assert.ok(await expiry(q, staff, a) > Date.now(), "the note for the next guest stays");
+});
+
+test("13th review NIT: a welcome not placed (guest moved meanwhile) is not recorded as sent", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { b, g } = await seed(q);
+  const racing = { query: async (s: string, p: unknown[] = []) => {
+    if (s.includes("FOR SHARE")) await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, Date.now()]);
+    return q(s, p);
+  } };
+  const r = await runJourney({ pool: racing, owner: o, now: Date.now(), bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual(r.actions, [], "before the fix: the action was listed as done");
+  const row = (await q(`SELECT status,detail,result_json FROM journey_actions WHERE step='tv_welcome'`)).rows[0];
+  assert.equal(row.status, "pending");
+  assert.match(String(row.detail), /άλλαξε δωμάτιο/);
+  assert.equal(JSON.parse(String(row.result_json)).messageId, undefined);
+});
+
 const binDir = (() => {
   const base = "/usr/lib/postgresql";
   if (!existsSync(base)) return null;
@@ -97,6 +140,7 @@ test("12th review MED: on real PostgreSQL, the journey welcome racing an UNCOMMI
     // reception's move: booking updated and the old room vacated — not yet committed
     const mover = await pool.connect();
     await mover.query("BEGIN");
+    await mover.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o, g]); // like the reservations route
     await mover.query(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, Date.now()]);
     const journey = runJourney({ pool, owner: o, now: Date.now(), bookingId: g, force: true });
     // wait until the journey is blocked on the booking row
@@ -113,6 +157,39 @@ test("12th review MED: on real PostgreSQL, the journey welcome racing an UNCOMMI
     const left = Number((await pool.query(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1 AND expires_at>$2`, [a, Date.now()])).rows[0].n);
     assert.equal(left, 0, "no live welcome with the guest's name on 101");
     assert.equal(Number((await pool.query(`SELECT count(*)::int n FROM tv_messages m WHERE NOT EXISTS (SELECT 1 FROM tv_message_rooms t WHERE t.message_id=m.id)`)).rows[0].n), 0, "no orphan message");
+  } finally {
+    await pool.end();
+    try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("13th review LOW-4: on real PostgreSQL, the journey commits FIRST and the move (older «now») still expires its welcome", { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-journey-race2-"));
+  chmodSync(dir, 0o777);
+  const run = (cmd: string, args: string[]) => execFileSync(asRoot ? "runuser" : cmd, asRoot ? ["-u", "postgres", "--", cmd, ...args] : args, { stdio: "pipe" });
+  const port = String(20000 + Math.floor(Math.random() * 20000));
+  run(join(binDir!, "initdb"), ["-D", join(dir, "data"), "-A", "trust", "-U", "postgres", "--no-sync"]);
+  run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-o", `-k ${dir} -c listen_addresses='' -p ${port} -c fsync=off`, "-w", "-l", join(dir, "log"), "start"]);
+  const pool = new pg.Pool({ host: dir, port: Number(port), user: "postgres", database: "postgres", max: 5 });
+  try {
+    await pool.query(readFileSync("server/postgres-schema.sql", "utf8"));
+    const q: Q = async (s, p = []) => { const r = await pool.query(s, p); return { rows: r.rows, rowCount: r.rowCount ?? 0 }; };
+    const { a, b, g } = await seed(q);
+    // the move read its «now», then waited; meanwhile the journey stored and committed the welcome (DB clock, later)
+    const moveNow = Date.now();
+    await new Promise((r) => setTimeout(r, 30));
+    await runJourney({ pool, owner: o, now: Date.now(), bookingId: g, force: true, step: "tv_welcome" });
+    assert.equal(Number((await pool.query(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [a])).rows[0].n), 1, "welcome placed on 101");
+    const mover = await pool.connect();
+    await mover.query("BEGIN");
+    await mover.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o, g]);
+    await mover.query(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, moveNow]);
+    await vacateRoom(mover, o, a, g, moveNow);
+    await mover.query("COMMIT");
+    mover.release();
+    const left = Number((await pool.query(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1 AND expires_at>$2`, [a, Date.now()])).rows[0].n);
+    assert.equal(left, 0, "the welcome committed first, with a later «now», is expired with the move");
   } finally {
     await pool.end();
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
