@@ -952,13 +952,90 @@ test("32nd review LOW-2: … also when a colleague confirms it while «Επαν�
   const q = db.query;
   const { g } = await seed(q);
   const id = await instructionsStep(q, g, "failed", null);
-  const h = hookedDb(db, (sql) => /UPDATE message_deliveries/.test(sql), () => confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "phoned the guest" }));
+  // (33rd review LOW-1: the confirmation lands after «Επανάληψη» read the step — its locked re-read sees it)
+  const h = hookedDb(db, retryRead, () => confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "phoned the guest" }), true);
   harness.db = h.db;
   const { retryJourney } = loadModule("lib/journey.ts");
   await retryJourney(o, id, 1);
   assert.ok(h.fired());
   assert.equal(await deliveryStatus(q, g), "failed", "before the fix: queued again over the confirmation");
   assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
+});
+
+/** An arrival tomorrow with an email whose instructions failed to send — the journey's «retry» step is due. */
+async function arrivalWithFailedInstructions(q: Q, ref = "A") {
+  const now = Date.now();
+  const g = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES($1,$2,'Maria P','maria@example.com',$3,$4,'confirmed',1,0,1) RETURNING id`,
+    [o, ref, athens(now + 24 * H), athens(now + 72 * H)])).rows[0].id);
+  return { g, id: await instructionsStep(q, g, "pending", null) };
+}
+
+test("33rd review LOW-1: a run re-queues no message when staff confirm the step by hand while it runs", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const { g, id } = await arrivalWithFailedInstructions(q);
+  const confirm = () => confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "phoned the guest" });
+  // the confirmation lands after the run read the step — just before its action's transaction (PGlite has one connection:
+  // it must commit before that transaction starts; the old code had no transaction: then just before the re-queue)
+  const racing = racingPool(q, (sql) => sql === "BEGIN" || /UPDATE message_deliveries/.test(sql), confirm);
+  const r = await runJourney({ pool: racing, owner: o, bookingId: g, force: true, step: "msg_instructions" }) as { confirmed?: boolean };
+  assert.ok(racing.fired());
+  assert.equal(await deliveryStatus(q, g), "failed", "before the fix: the instructions were queued to the guest again over the confirmation");
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
+  assert.equal(r.confirmed, true, "«Επανάληψη» is told nothing was done");
+});
+
+test("33rd review LOW-1 (guard): an unconfirmed failed message is still re-queued by the run", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const { g } = await arrivalWithFailedInstructions(q);
+  await runJourney({ pool: { query: q }, owner: o, bookingId: g, force: true, step: "msg_instructions" });
+  assert.equal(await deliveryStatus(q, g), "pending");
+});
+
+test("33rd review LOW-2: «retry all failed messages» skips the arrival messages of a stay confirmed by hand; one chosen by id is sent", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
+  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: x.id, userId: 2, userName: "Reception", note: "phoned the guest" });
+  harness.db = db;
+  const { retryFailedMessages } = loadModule("lib/journey.ts");
+  assert.equal(await retryFailedMessages(o), 1);
+  assert.equal(await deliveryStatus(q, x.g), "failed", "before the fix: the confirmed guest got the instructions again");
+  assert.equal(await deliveryStatus(q, y.g), "pending");
+  const dx = Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows[0].id);
+  assert.equal(await retryFailedMessages(o, dx), 1, "staff's explicit choice of that message");
+  assert.equal(await deliveryStatus(q, x.g), "pending");
+});
+
+test("33rd review NIT-1: a single step asked for that is confirmed by hand is reported as such (not «retried»)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "seen in person" });
+  const r = await runJourney({ pool: { query: q }, owner: o, bookingId: g, force: true, step: "tv_welcome" }) as { confirmed?: boolean };
+  assert.equal(r.confirmed, true, "before the fix: no flag — the page said «retried»");
+  const all = await runJourney({ pool: { query: q }, owner: o, force: true }) as { confirmed?: boolean };
+  assert.equal(all.confirmed, undefined, "«Έλεγχος τώρα» of everything is not one confirmed step");
+});
+
+test("33rd review NIT-2: «Επανάληψη» on a welcome confirmed by hand still takes its unseen copy off the room the guest left", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  await confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "seen in person" });
+  assert.deepEqual(await liveRooms(q, Date.now()), [a], "the copy in the old room is live");
+  harness.db = db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  const info = await retryJourney(o, id, 1) as { confirmed?: boolean };
+  assert.equal(info.confirmed, true);
+  assert.deepEqual(await liveRooms(q, Date.now()), [], "before the fix: the old room kept the confirmed guest's welcome");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1, "nothing new sent");
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
@@ -1095,7 +1172,10 @@ test("27th/29th review: on real PostgreSQL, journey runs released at once put ON
     };
     assert.equal(await together(Date.now()), 3, "the three runs really overlapped");
     assert.equal(await messages(), 1, "one welcome — the other runs rolled back");
-    // «Επανάληψη» (the real code) on a failed welcome, racing two journey runs released at the same moment
+    // «Επανάληψη» (the real code) on a failed welcome, racing two journey runs. 33rd review LOW-3: deterministic — the TV
+    // is off, so the runs (2 h later) re-save the same failed welcome and send nothing, while «Επανάληψη» waits for the
+    // booking row; once it goes, it resets that welcome and sends exactly one new one
+    await q(`UPDATE tv_screens SET last_seen_at=$1`, [Date.now() - 3 * H]);
     await q(`UPDATE journey_actions SET status='failed' WHERE booking_id=$1 AND step='tv_welcome'`, [g]);
     const id = Number((await q(`SELECT id FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].id);
     harness.db = realDb(pool);
@@ -1110,25 +1190,25 @@ test("27th/29th review: on real PostgreSQL, journey runs released at once put ON
       }
       return false;
     };
-    // (30th review NIT: really overlapping — «Επανάληψη» is under way, waiting for the booking row, while both runs go;
-    // 32nd review LOW-3: it now waits BEFORE its reset, so the runs read the failed welcome, find nothing to send and
-    // save — then the retry resets it and sends the one new welcome)
     const all = [retryJourney(o, id, 1)];
     let released = false;
     try {
       assert.ok(await blocked(1), "«Επανάληψη» waits for the booking row");
-      const runs = [runJourney({ pool, owner: o, bookingId: g, force: true, step: "tv_welcome" }), runJourney({ pool, owner: o, bookingId: g, force: true, step: "tv_welcome" })];
+      const later = Date.now() + 2 * H;
+      const runs = [runJourney({ pool, owner: o, now: later, bookingId: g, force: true, step: "tv_welcome" }), runJourney({ pool, owner: o, now: later, bookingId: g, force: true, step: "tv_welcome" })];
       all.push(...runs);
-      await Promise.race([Promise.all(runs), blocked(3)]);
+      await Promise.all(runs);
+      assert.ok(await blocked(1), "the two runs finished while «Επανάληψη» was still under way (really overlapping)");
+      assert.equal(String((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status), "failed", "the runs re-saved the failed welcome");
       await holder.query("COMMIT");
       released = true;
     } finally { if (!released) await holder.query("ROLLBACK").catch(() => undefined); }
     holder.release();
     await Promise.all(all);
-    // (the runs may have re-checked the welcome first — the TV is on, so it is «waiting to be seen», no longer failed — and
-    // then «Επανάληψη» rightly has nothing to redo; either way never two new welcomes, and one copy live)
-    assert.ok(await messages() <= 2, "at most one new welcome — not two or three");
-    assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows[0].n), 1, "and one copy live");
+    assert.equal(await messages(), 2, "exactly one new welcome — not none (retry did nothing) and not two or three");
+    assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows[0].n), 1, "and only the new copy live");
+    const newest = Number((await q(`SELECT max(id)::int m FROM tv_messages`)).rows[0].m);
+    assert.equal(Number((await q(`SELECT message_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows[0].message_id), newest);
   } finally {
     await pool.end();
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
@@ -1184,6 +1264,59 @@ test("32nd review LOW-3: on real PostgreSQL, a staff move and «Επανάληψ
     assert.equal(String(moved), "ok", "before the fix: one of the two was aborted (deadlock detected)");
     assert.equal(String(retried), "ok", "before the fix: one of the two was aborted (deadlock detected)");
     assert.deepEqual((await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows.map((r) => Number(r.room_id)).filter((r) => r === a), [], "nothing left on room A's TV");
+  } finally {
+    await pool.end();
+    try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("33rd review LOW-4: on real PostgreSQL, «Επανάληψη» and a run re-sending the same welcome to the new room (old copy expired) do not deadlock", { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "corali-journey-dl2-"));
+  chmodSync(dir, 0o777);
+  const run = (cmd: string, args: string[]) => execFileSync(asRoot ? "runuser" : cmd, asRoot ? ["-u", "postgres", "--", cmd, ...args] : args, { stdio: "pipe" });
+  const port = String(20000 + Math.floor(Math.random() * 20000));
+  run(join(binDir!, "initdb"), ["-D", join(dir, "data"), "-A", "trust", "-U", "postgres", "--no-sync"]);
+  run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-o", `-k ${dir} -c listen_addresses='' -p ${port} -c fsync=off -c deadlock_timeout=200ms`, "-w", "-l", join(dir, "log"), "start"]);
+  const pool = new pg.Pool({ host: dir, port: Number(port), user: "postgres", database: "postgres", max: 8 });
+  try {
+    await pool.query(readFileSync("server/postgres-schema.sql", "utf8"));
+    const q: Q = async (s2, p = []) => { const r = await pool.query(s2, p); return { rows: r.rows, rowCount: r.rowCount ?? 0 }; };
+    const { a, b, g } = await seed(q);
+    // a welcome that failed in room A (TV off); the guest moved to B by an OTA change (copy in A still live)
+    const { id } = await failedThenOtaMove(q, a, b, g);
+    harness.db = realDb(pool);
+    const { retryJourney } = loadModule("lib/journey.ts");
+    // the run sends the welcome to B and expires A's copy in its transaction; «Επανάληψη» starts just before its
+    // compare-and-swap and is let run until it finishes or waits for a lock
+    let retry: Promise<unknown> | null = null;
+    const hooked = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const c = await pool.connect();
+        return {
+          release: () => c.release(),
+          query: async (sql: string, p?: unknown[]) => {
+            if (!retry && /UPDATE journey_actions SET result_json=\$4/.test(sql)) {
+              let settled = false;
+              retry = retryJourney(o, id, 1).then(() => "ok", (e: Error) => e).finally(() => { settled = true; });
+              for (let i = 0; i < 200 && !settled; i++) {
+                if ((await pool.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE wait_event_type='Lock'`)).rows[0].n >= 1) break;
+                await new Promise((r) => setTimeout(r, 25));
+              }
+            }
+            return c.query(sql, p);
+          },
+        };
+      },
+    };
+    const ran = await runJourney({ pool: hooked as never, owner: o, bookingId: g, force: true, step: "tv_welcome" }).then(() => "ok", (e: Error) => e);
+    assert.ok(retry, "«Επανάληψη» ran during the send");
+    const retried = await retry;
+    assert.equal(String(ran), "ok", "before the fix: one of the two was aborted (deadlock detected)");
+    assert.equal(String(retried), "ok", "before the fix: one of the two was aborted (deadlock detected)");
+    const live = (await q(`SELECT room_id FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows.map((r) => Number(r.room_id));
+    assert.deepEqual(live, [b], "one welcome live, in the guest's room — nothing left on room A");
   } finally {
     await pool.end();
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }

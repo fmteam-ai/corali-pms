@@ -81,15 +81,34 @@ export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
   return Math.min(Number.isFinite(out) && out > sentAt ? out : sentAt + 12 * 3_600_000, sentAt + 36 * 3_600_000);
 }
 
+/**
+ * 33rd review NIT-3: the TV copies of one message ($1 owner, $2 message) are locked in room order before a multi-row
+ * update — two updates of the same message's copies never lock them in opposite orders (no deadlock).
+ */
+export const LOCK_COPIES = "WITH l AS (SELECT room_id FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 ORDER BY room_id FOR UPDATE)";
+
 async function perform(pool, owner, action, b, now, result, checkOutTime = "11:00", readVersion = null, meta = {}) {
-  if (action.type === "retry_deliveries") {
-    await pool.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
-    return { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
-  }
-  if (action.type === "ac_precondition") {
-    // The A/C plug follows the override while the room is empty; once the guest is in, the normal rule takes over.
-    const r = await pool.query(`UPDATE room_ac_devices SET override_on=1,override_occupied=0,override_until=$3,override_by='journey',updated_at=$4 WHERE owner_id=$1 AND room_id=$2 AND COALESCE(occupied,0)=0`, [owner, b.room_id, action.until, now]);
-    return { ...result, acStartedAt: r.rowCount ? now : null, acError: r.rowCount ? "" : "occupied" };
+  if (action.type === "retry_deliveries" || action.type === "ac_precondition") {
+    // 33rd review LOW-1: the step's row is locked first and read again — a step staff confirmed by hand after this run
+    // read it (e.g. the guest was phoned) is left alone: nothing re-sent, no A/C started. A confirmation still in
+    // flight waits for this transaction (and then stands: the save below never overwrites it).
+    const c = typeof pool.connect === "function" ? await pool.connect() : pool;
+    try {
+      await c.query("BEGIN");
+      const row = (await c.query(`SELECT status,confirmed_by FROM journey_actions WHERE owner_id=$1 AND booking_id=$2 AND step=$3 FOR UPDATE`, [owner, b.id, meta.step ?? ""])).rows[0];
+      if (row && row.confirmed_by !== null && row.confirmed_by !== undefined && FINAL.includes(String(row.status))) { await c.query("ROLLBACK"); meta.confirmed = String(row.status); return null; }
+      let out;
+      if (action.type === "retry_deliveries") {
+        await c.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
+        out = { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
+      } else {
+        // The A/C plug follows the override while the room is empty; once the guest is in, the normal rule takes over.
+        const r = await c.query(`UPDATE room_ac_devices SET override_on=1,override_occupied=0,override_until=$3,override_by='journey',updated_at=$4 WHERE owner_id=$1 AND room_id=$2 AND COALESCE(occupied,0)=0`, [owner, b.room_id, action.until, now]);
+        out = { ...result, acStartedAt: r.rowCount ? now : null, acError: r.rowCount ? "" : "occupied" };
+      }
+      await c.query("COMMIT");
+      return out;
+    } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { if (c !== pool) c.release?.(); }
   }
   if (action.type === "tv_send") {
     const body = welcomeBody(b.guest_name, b.lang);
@@ -118,7 +137,7 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       if (!rec.rows.length) { await c.query("ROLLBACK"); return null; }
       // (30th review LOW-2: the old room's copy goes in this transaction; 32nd review LOW-3: after the welcome row, the
       // order «Επανάληψη» and a move lock them in)
-      if (meta.expireOld) await c.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, meta.expireOld, b.room_id, now]);
+      if (meta.expireOld) await c.query(`${LOCK_COPIES} UPDATE tv_message_rooms t SET expires_at=$4 FROM l WHERE t.owner_id=$1 AND t.message_id=$2 AND t.room_id=l.room_id AND t.room_id<>$3 AND t.seen_at IS NULL AND t.expires_at>$4`, [owner, meta.expireOld, b.room_id, now]);
       await c.query("COMMIT");
       meta.version = String(rec.rows[0].updated_at); // (29th review NIT: handed back beside the result, never inside it)
       return done;
@@ -162,6 +181,7 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
 export async function runJourney({ pool, owner, now = Date.now(), bookingId = null, step = null, force = false, actor = "system" }) {
   const c = await context(pool, owner, now);
   const counts = { succeeded: 0, failed: 0, unconfirmed: 0, pending: 0, skipped: 0 }, actions = [];
+  let confirmedSeen = false;
   const checkInMs = hotelMs(c.today, /^([01]\d|2[0-3]):[0-5]\d$/.test(c.checkInTime) ? c.checkInTime : DEFAULT_CHECKIN_TIME);
   for (const b of c.bookings) {
     if (bookingId !== null && Number(b.id) !== Number(bookingId)) continue;
@@ -173,7 +193,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       if (prevRow && !force && Number(prevRow.next_check_at) > now) { counts[prevRow.status] = (counts[prevRow.status] ?? 0) + 1; continue; }
       // (28th review LOW-3: «Έλεγχος τώρα» and «Επανάληψη» leave a step staff confirmed by hand alone — 31st review LOW-A:
       // a retry pressed on a page loaded before a colleague confirmed it never undoes that confirmation)
-      if (prevRow && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
+      if (prevRow && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; confirmedSeen = true; continue; }
       const prev = prevRow ? { status: String(prevRow.status), detail: String(prevRow.detail), result: parse(prevRow.result_json, {}) } : null;
       const roomTasks = c.tasks.filter((t) => Number(t.room_id) === booking.roomId).map((t) => ({ status: String(t.status), expectedReadyAt: t.expected_ready_at === null ? null : Number(t.expected_ready_at) }));
       const roomInfo = booking.roomId ? { code: String(b.room_code ?? booking.roomId), state: roomState({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }), eta: expectedReadyAt({ operationalStatus: String(b.operational_status ?? ""), openTasks: roomTasks }) } : null;
@@ -203,18 +223,20 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
         if (prevRow?.alerted_at) { await pool.query(`UPDATE journey_actions SET alerted_at=NULL WHERE id=$1 AND updated_at=$2`, [prevRow.id, String(prevRow.updated_at)]); prevRow.alerted_at = null; }
       } else if (s === "tv_welcome" && Number(prev?.result?.messageId ?? 0) > 0) {
         // 21st review: a stay shortened since the welcome was sent — it goes with the new check-out time
-        await pool.query(`UPDATE tv_message_rooms SET expires_at=$3 WHERE owner_id=$1 AND message_id=$2 AND seen_at IS NULL AND expires_at>$3`, [owner, Number(prev.result.messageId), Math.max(now, welcomeExpiry(booking.checkOut, c.checkOutTime, now))]);
+        await pool.query(`${LOCK_COPIES} UPDATE tv_message_rooms t SET expires_at=$3 FROM l WHERE t.owner_id=$1 AND t.message_id=$2 AND t.room_id=l.room_id AND t.seen_at IS NULL AND t.expires_at>$3`, [owner, Number(prev.result.messageId), Math.max(now, welcomeExpiry(booking.checkOut, c.checkOutTime, now))]);
       }
       const ev = evaluators[s](ctx);
       let result = ctx.prev?.result ?? {}, saved = ev, performed = false;
-      const meta = expireOld ? { expireOld } : {};
+      const meta = expireOld ? { expireOld, step: s } : { step: s };
       if (expireOld && ev.action?.type !== "tv_send") {
         // (no send this run: the old copies go now, measured against the room the booking is in at this moment)
-        await pool.query(`UPDATE tv_message_rooms t SET expires_at=$4 WHERE t.owner_id=$1 AND t.message_id=$2 AND t.seen_at IS NULL AND t.expires_at>$4
+        await pool.query(`${LOCK_COPIES} UPDATE tv_message_rooms t SET expires_at=$4 FROM l WHERE t.owner_id=$1 AND t.message_id=$2 AND t.room_id=l.room_id AND t.seen_at IS NULL AND t.expires_at>$4
             AND t.room_id IS DISTINCT FROM (SELECT b.room_id FROM bookings b WHERE b.owner_id=$1 AND b.id=$3 AND b.status='checked_in')`, [owner, expireOld, booking.id, now]);
       }
       if (ev.action) {
         const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime, prevRow ? String(prevRow.updated_at) : null, meta);
+        // (33rd review LOW-1: confirmed by hand after this run read it — nothing done, nothing saved over it)
+        if (meta.confirmed) { counts[meta.confirmed] = (counts[meta.confirmed] ?? 0) + 1; confirmedSeen = true; continue; }
         if (done) { result = done; performed = true; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
         // 13th review NIT: not recorded as sent — the guest left that room meanwhile (moved, or checked out); checked again
         // on the next run (25th review LOW-2). null also when another run sent it first — then this save is skipped by
@@ -228,7 +250,8 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       if (await save(pool, owner, { ...b, id: booking.id }, s, prevRow, saved, result, now, actor, version)) counts[ev.status]++;
     }
   }
-  return { counts, actions, bookings: c.bookings.length };
+  // (33rd review NIT-1: one step asked for — «Επανάληψη» — and it was confirmed by hand: the page says so, not «retried»)
+  return { counts, actions, bookings: c.bookings.length, ...(confirmedSeen && bookingId !== null && step ? { confirmed: true } : {}) };
 }
 
 /** Staff «Επιβεβαίωση χειροκίνητα»: the step is marked succeeded with who and why. */
