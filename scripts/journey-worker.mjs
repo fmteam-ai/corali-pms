@@ -77,7 +77,10 @@ async function perform(pool, owner, action, b, now, result) {
       // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
       const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
          VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$5,0,0,$4) RETURNING id`, [owner, JSON.stringify(body), now, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
-      await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
+      // 20th review: kept until the morning of departure (08:00 UTC — before any check-out time), not 12 h: the screen is
+      // never woken, so a guest who first turns the TV on the next afternoon still sees it; check-out expires it at once
+      const departure = Date.parse(`${String(b.check_out).slice(0, 10)}T08:00:00Z`);
+      await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, Number.isFinite(departure) && departure > now ? departure : now + 12 * 3_600_000]);
       await c.query("COMMIT");
       return { ...result, messageId: Number(m.rows[0].id), sentAt: now };
     } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release?.(); }
@@ -95,8 +98,9 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
   );
   const id = Number(r.rows[0].id);
   if (changed) await pool.query(`INSERT INTO journey_events(owner_id,action_id,booking_id,step,status,detail,actor,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [owner, id, b.id, step, ev.status, ev.detail.slice(0, 600), actor, now]);
-  // Alert once when a step turns failed; a new failure after it recovered alerts again.
-  if (ev.status === "failed" && ev.alert && (!prevRow || prevRow.status !== "failed")) {
+  // Alert once when a step turns failed; a new failure after it recovered alerts again — except the TV welcome (20th
+  // review): a TV that goes on and off with the room's key card would alert reception on every cycle; once per stay.
+  if (ev.status === "failed" && ev.alert && (!prevRow || prevRow.status !== "failed") && !(step === "tv_welcome" && prevRow?.alerted_at)) {
     const label = STEP_LABELS[step];
     const title = `⚠️ ${b.room_code ? `Δωμ. ${b.room_code}` : "Κράτηση"} · ${b.guest_name}: ${label.el} — ${ev.detail}`;
     await pool.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'system',$2,$3,'/pms/journey',$4)`, [owner, title.slice(0, 300), `⚠️ ${b.room_code ? `Room ${b.room_code}` : "Booking"} · ${b.guest_name}: ${label.en} failed`.slice(0, 300), now]);
@@ -138,7 +142,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
       if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId, now))) {
         const rest = { ...prev.result };
-        delete rest.messageId; delete rest.wokeAt; delete rest.sentAt;
+        delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
       }
       const ev = evaluators[s](ctx);

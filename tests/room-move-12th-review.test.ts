@@ -273,9 +273,8 @@ test("18th/19th review: a TV off since 22:40 never wakes and never alerts at nig
   assert.equal(offlineAt(athensAt(16, 12, 20), athensAt(16, 12)).status, "pending", "by day: waits 30′ first");
 });
 
-test("19th review: the welcome is stored with wake=0 (the TV's background check never wakes the screen or jumps over a film for it); sound by day", async () => {
+test("19th/20th review: the welcome is stored with wake=0 and kept until the morning of departure; sound by day", async () => {
   const db = await freshDb();
-  harness.db = db;
   const q = db.query;
   const { a, g } = await seed(q);
   const day = athensAt(16, 12), pool = { query: q };
@@ -284,11 +283,29 @@ test("19th review: the welcome is stored with wake=0 (the TV's background check 
   await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, day - 60 * 60_000]);
   for (const m of [20, 40]) await runJourney({ pool, owner: o, now: day + m * 60_000, bookingId: g, force: true, step: "tv_welcome" });
   const rows = (await q(`SELECT sound,wake,urgent FROM tv_messages`)).rows;
-  assert.equal(rows.length, 1, "before the fix: a second copy re-sent with wake=1");
+  assert.equal(rows.length, 1, "before the 19th review: a second copy re-sent with wake=1");
   assert.deepEqual([Number(rows[0].sound), Number(rows[0].wake), Number(rows[0].urgent)], [1, 0, 0]);
-  assert.equal((await q(`SELECT status FROM journey_actions WHERE step='tv_welcome'`)).rows[0].status, "failed");
-  const { pendingUrgent } = loadModule("lib/tv-messages.ts");
-  assert.equal(await pendingUrgent("tok-101-abcdefghijklmnop"), null, "nothing for the background check");
+  const out = String((await q(`SELECT check_out FROM bookings WHERE id=$1`, [g])).rows[0].check_out);
+  assert.equal(Number((await q(`SELECT expires_at FROM tv_message_rooms`)).rows[0].expires_at), Date.parse(`${out}T08:00:00Z`), "before the fix: 12 h after sending");
+});
+
+test("20th review MED-2: a TV going off and on (key-card power) alerts reception once per stay, not on every cycle", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const d = athensAt(16, 12), pool = { query: q };
+  const at = async (seen: number, now: number) => {
+    await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, seen]);
+    await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+    return String((await q(`SELECT status FROM journey_actions WHERE step='tv_welcome'`)).rows[0].status);
+  };
+  const alerts = async () => Number((await q(`SELECT count(*)::int n FROM pms_notifications WHERE link='/pms/journey'`)).rows[0].n);
+  assert.equal(await at(d, d), "pending");
+  assert.equal(await at(d - 60 * 60_000, d + 40 * 60_000), "failed");
+  assert.equal(await alerts(), 1);
+  assert.equal(await at(d + 50 * 60_000, d + 55 * 60_000), "pending", "the TV is back");
+  assert.equal(await at(d + 50 * 60_000, d + 80 * 60_000), "failed", "off again");
+  assert.equal(await alerts(), 1, "before the fix: 2");
 });
 
 const binDir = (() => {
