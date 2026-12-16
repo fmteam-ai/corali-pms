@@ -26,7 +26,7 @@ export async function sendTvMessage(ownerId: string, userId: number, body: TvMes
       [ownerId, today, roomIds === "all" ? null : roomIds],
     )).rows;
     if (!rooms.length) throw new Error("NO_ROOMS");
-    const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,image_mime,image_base64,theme,sound,wake) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [ownerId, JSON.stringify(body), urgent ? 1 : 0, userId, now, photo?.mime ?? null, photo?.base64 ?? null, theme, sound ? 1 : 0, urgent && wake ? 1 : 0]);
+    const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,image_mime,image_base64,theme,sound,wake,to_all) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [ownerId, JSON.stringify(body), urgent ? 1 : 0, userId, now, photo?.mime ?? null, photo?.base64 ?? null, theme, sound ? 1 : 0, urgent && wake ? 1 : 0, roomIds === "all" ? 1 : 0]);
     const id = Number(m.rows[0].id);
     for (const r of rooms) {
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [id, ownerId, r.id, messageExpiry(duration, now, today, r.stay_out ? String(r.stay_out) : null, settings.checkOutTime)]);

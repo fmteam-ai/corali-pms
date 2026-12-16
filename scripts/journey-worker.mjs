@@ -38,13 +38,13 @@ async function context(pool, owner, now) {
   return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, acEnabled, arrivalAutomationOn };
 }
 
-/** Seen-at of the TV welcome message sent for this step (if any). */
 /** Send the journey message again: it was sent to another room (the guest moved since) and seen in none (10th review). */
 async function sentElsewhereUnseen(pool, owner, messageId, roomId) {
   const r = (await pool.query(`SELECT bool_or(room_id=$3) here,bool_or(seen_at IS NOT NULL) seen FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId, roomId])).rows[0];
   return r?.here === false && r?.seen !== true;
 }
 
+/** Seen-at of the TV welcome message sent for this step (if any). */
 async function tvSeen(pool, owner, messageId, roomId) {
   if (!messageId) return null;
   const r = (await pool.query(`SELECT seen_at FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 AND room_id=$3`, [owner, messageId, roomId])).rows[0];
@@ -64,7 +64,11 @@ async function perform(pool, owner, action, b, now, result) {
   if (action.type === "tv_send") {
     const body = welcomeBody(b.guest_name, b.lang);
     const m = await pool.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake) VALUES($1,$2,0,NULL,$3,'celebration',1,$4) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
-    await pool.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
+    // 11th review: only while the guest is still checked in to that room (a move committed meanwhile — the welcome with
+    // their name is never left on the room they just left; the next run sends it to their new room)
+    const placed = await pool.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) SELECT $1,$2,$3,$4
+       WHERE EXISTS (SELECT 1 FROM bookings WHERE owner_id=$2 AND id=$5 AND room_id=$3 AND status='checked_in')`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000, b.id]);
+    if (!placed.rowCount) { await pool.query(`DELETE FROM tv_messages WHERE owner_id=$1 AND id=$2`, [owner, m.rows[0].id]); return result; }
     return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };
   }
   return result;

@@ -804,8 +804,9 @@ test("9th review LOW-3: a move of a checked-in guest runs the IR A/C stay hook f
   const guest = await stay(db, a.id);
   const moved = await patch(guest, { version: 1, action: "move", roomId: b.id });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
-  await new Promise((r) => setTimeout(r, 300)); // the hooks run after the answer (never delay it)
   const lim = async (r: number) => Number((await db.query(`SELECT limit_count FROM room_ir WHERE room_id=$1`, [r])).rows[0].limit_count);
+  // the hooks run after the answer (never delay it): wait for them, up to 5 s (11th review: no fixed sleep)
+  for (let i = 0; i < 100 && ((await lim(a.id)) !== 0 || (await lim(b.id)) !== 0); i++) await new Promise((r) => setTimeout(r, 50));
   // before the fix: irAutoOnStay ran only on check-in / check-out — both rooms kept the old stay's state
   assert.equal(await lim(a.id), 0, "the room left: a new (empty) stay state");
   assert.equal(await lim(b.id), 0, "the new room: the guest's stay starts");

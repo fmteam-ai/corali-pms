@@ -10,15 +10,17 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
   // 9th review 15/12/2026 (MED-1): TV messages sent to the room for the guest who is leaving (a welcome with their
   // name, reception notes «until check-out» that run to the BOOKING's check-out) — not yet seen, they are expired now,
   // so the next guest's TV never shows them (after a move the old expiry could be days away).
-  // 10th review: only that guest's — sent to THIS room alone (a notice to several rooms is the hotel's, e.g. «pool
-  // closed today», kept for the arriving guest), during their stay in this room (from their arrival here: check-in, or
-  // the move INTO the room), and never while another guest is checked in to the room (a forgotten check-out corrected).
+  // 10th/11th review: only that guest's — not a notice sent to ALL rooms (the hotel's, e.g. «pool closed today», kept
+  // for the arriving guest; a note to chosen rooms, e.g. a family's two rooms, IS theirs), sent during their stay in
+  // this room (from their arrival here: check-in, the move INTO the room, or — booking still in this room, a check-out —
+  // the room assignment), and never while another guest is checked in to the room (a forgotten check-out corrected).
   await client.query(`UPDATE tv_message_rooms t SET expires_at=$3 FROM tv_messages m, bookings b
      WHERE m.id=t.message_id AND t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3 AND m.created_at<=$3
        AND b.owner_id=$1 AND b.id=$4
        AND m.created_at>=GREATEST(COALESCE(b.checked_in_at,0),COALESCE((SELECT max(a.created_at) FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$4
-             AND a.action='move' AND a.after_json::jsonb->>'room_id'=($2::bigint)::text AND a.created_at<=$3),0))
-       AND (SELECT count(*) FROM tv_message_rooms t2 WHERE t2.message_id=t.message_id)=1
+             AND a.action='move' AND a.after_json::jsonb->>'room_id'=($2::bigint)::text AND a.created_at<=$3),0),
+             CASE WHEN b.room_id=$2 THEN COALESCE(b.room_assigned_at,0) ELSE 0 END)
+       AND COALESCE(m.to_all,0)=0
        AND NOT EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.room_id=$2 AND o.status='checked_in' AND o.id<>$4)`, [ownerId, roomId, now, bookingId]);
   await client.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,assigned_to,due_at,checklist_json,inspection_status,booking_id)
     SELECT $1,$2,'departure_clean','todo',(SELECT staff_user_id::text FROM housekeeping_staff_room_defaults WHERE owner_id=$1 AND room_id=$2 ORDER BY staff_user_id LIMIT 1),$3,'{}','pending',$4

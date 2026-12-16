@@ -131,8 +131,8 @@ test("10th review MED-1/2: check-out keeps another checked-in guest's messages, 
   const { q, room, bk, move } = await setup();
   const a = await room("101"), b = await room("102"), c = await room("103");
   const now = Date.now();
-  const send = async (createdAt: number, rooms: number[]) => {
-    const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{}',0,$2) RETURNING id`, [o, createdAt])).rows[0].id);
+  const send = async (createdAt: number, rooms: number[], toAll = 0) => {
+    const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all) VALUES($1,'{}',0,$2,$3) RETURNING id`, [o, createdAt, toAll])).rows[0].id);
     for (const r of rooms) await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, r, now + 5 * H]);
     return m;
   };
@@ -140,11 +140,13 @@ test("10th review MED-1/2: check-out keeps another checked-in guest's messages, 
   // X leaves 101 (checked in 10 h ago); a message for X, a notice to all rooms, one sent before X arrived
   const x = await bk("X", "checked_out", a.id, { inAt: now - 10 * H, outAt: now });
   const forX = await send(now - 2 * H, [a.id]);
-  const pool = await send(now - H, [a.id, b.id, c.id]);
+  const pool = await send(now - H, [a.id, b.id, c.id], 1); // sent to ALL rooms
+  const family = await send(now - H, [a.id, b.id]);          // «taxi at 10:00» to the family's two rooms (11th review)
   const before = await send(now - 12 * H, [a.id]);
   await vacateRoom({ query: q }, o, a.id, x, now);
   assert.equal(await exp(forX, a.id), now, "X's own message expires");
-  assert.equal(await exp(pool, a.id), now + 5 * H, "a notice to several rooms is the hotel's — kept for the arriving guest");
+  assert.equal(await exp(pool, a.id), now + 5 * H, "a notice to ALL rooms is the hotel's — kept for the arriving guest");
+  assert.equal(await exp(family, a.id), now, "a note to the family's chosen rooms is theirs — it leaves with them");
   assert.equal(await exp(before, a.id), now + 5 * H, "sent before X was in the room — not X's");
   // a forgotten check-out corrected: Z is still checked in to 102 when W (who stayed past their date) is checked out
   const w = await bk("W", "checked_out", b.id, { inAt: now - 40 * H, outAt: now });
@@ -154,7 +156,8 @@ test("10th review MED-1/2: check-out keeps another checked-in guest's messages, 
   assert.equal(await exp(forZ, b.id), now + 5 * H, "Z (in the room now) keeps their messages");
   // a guest moved INTO 103 an hour ago and out now: only what was sent since they came in
   const y = await bk("Y", "checked_in", a.id, { inAt: now - 20 * H });
-  await move(y, b.id, c.id, now - H);
+  await move(y, b.id, c.id, now - H); // into 103 an hour ago …
+  await move(y, c.id, a.id, now);     // … and out of 103 to 101 now
   const toY = await send(now - 30 * 60_000, [c.id]), older = await send(now - 2 * H, [c.id]);
   await vacateRoom({ query: q }, o, c.id, y, now);
   assert.equal(await exp(toY, c.id), now);
@@ -188,4 +191,23 @@ test("10th review NIT: a forced journey re-run never re-sends a welcome the gues
   await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b.id, now + 120_000]);
   await runJourney({ pool, owner: o, now: now + 6 * 60_000, bookingId: g, force: true });
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages WHERE owner_id=$1`, [o])).rows[0].n), 1);
+});
+
+test("11th review NIT: the journey never leaves the welcome (with the guest's name) on a room the guest was moved out of meanwhile", async () => {
+  const { q, room, bk } = await setup();
+  const a = await room("101"), b = await room("102");
+  const g = await bk("G", "checked_in", a.id, { inAt: Date.now() - H });
+  // the move commits between the journey's read of the booking and its insert of the welcome
+  const racing = { query: async (s: string, p: unknown[] = []) => {
+    const r = await q(s, p);
+    if (s.startsWith("INSERT INTO tv_messages(")) await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b.id, Date.now()]);
+    return r;
+  } };
+  await runJourney({ pool: racing, owner: o, now: Date.now(), bookingId: g, force: true });
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [a.id])).rows[0].n), 0, "nothing left on 101");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 0, "no orphan message");
+});
+
+test("11th review: a reception message to ALL rooms is stored as the hotel's (to_all), to chosen rooms as the guests'", () => {
+  assert.match(readFileSync("lib/tv-messages.ts", "utf8"), /wake,to_all\) VALUES\([^)]*\$11\) RETURNING id`, \[[^\]]*roomIds === "all" \? 1 : 0\]/);
 });
