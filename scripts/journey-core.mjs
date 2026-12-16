@@ -80,22 +80,31 @@ export function evalInstructions(c) {
   const stale = mine.filter((d) => d.status === "failed" && d.error === STALE_QUEUE);
   const retries = Number(prev?.result?.retries ?? 0);
   if (failed.length) {
-    // (48th–50th review: every failed message is named — both are resent; channel and error said; a copy still on its way
-    // or with an unknown result is told before the advice; pre_arrival's error first, so the text is stable)
+    // (48th–51st review: one sentence per failed message — both are resent — with each channel's own error; the other
+    // channel's copy (one per channel) said; the advice per message: wait for a copy on its way, «if the guest did not get
+    // it» for a copy with an unknown result, else send by hand)
     const evs = ["pre_arrival", "checkin"].filter((e) => failed.some((f) => f.event === e));
-    const both = evs.length === 2;
-    const what = both ? "Η πρόσκληση για online check-in και το μήνυμα με τις οδηγίες άφιξης" : evs[0] === "checkin" ? "Η πρόσκληση για online check-in" : "Το μήνυμα με τις οδηγίες άφιξης";
-    const first = failed.filter((f) => f.event === evs[0]).sort((a, b) => String(a.channel).localeCompare(String(b.channel)))[0];
-    const chans = [...new Set(failed.map((f) => (f.channel === "whatsapp" ? "WhatsApp" : "email")))].sort().join(" και ");
-    const why = `${chans}: ${first.error || "σφάλμα"}`;
-    const of = (e) => (e === "checkin" ? "της πρόσκλησης" : "των οδηγιών άφιξης");
-    const onWay = evs.filter((e) => mine.some((d) => d.event === e && (d.status === "pending" || d.status === "processing")));
-    const notes = evs.map((e) => (onWay.includes(e) ? ` Ένα άλλο αντίγραφο ${of(e)} βρίσκεται ακόμη σε αποστολή.` : mine.some((d) => d.event === e && d.status === "uncertain") ? ` Ένα άλλο αντίγραφο ${of(e)} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία».` : "")).join("");
-    const verb = both ? "δεν στάλθηκαν" : "δεν στάλθηκε";
-    if (retries < 2) return { status: "pending", detail: `${what} ${verb} (${why}) — νέα προσπάθεια ${retries + 1}/2.${notes}`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
-    const advice = onWay.length === evs.length ? "Περιμένετε την αποστολή από το άλλο κανάλι ή πατήστε «Επανάληψη»." : `Στείλτε ${both ? "τα" : evs[0] === "checkin" ? "την πρόσκληση" : "τις οδηγίες"} χειροκίνητα ή πατήστε «Επανάληψη».`;
-    return { status: "failed", detail: `${what} ${verb} ούτε μετά από 2 επαναλήψεις (${why}).${notes} ${advice}`, next: now + 30 * MIN, alert: "reception" };
+    const order = (c) => (c === "whatsapp" ? 1 : 0);
+    const label = (c) => (c === "whatsapp" ? "WhatsApp" : "email");
+    const spent = retries >= 2;
+    const parts = evs.map((e) => {
+      const inv = e === "checkin";
+      const rows = failed.filter((f) => f.event === e).sort((a, b) => order(a.channel) - order(b.channel));
+      const why = rows.map((f) => `${label(f.channel)}: ${f.error || "σφάλμα"}`).join("· ");
+      const onWay = mine.some((d) => d.event === e && (d.status === "pending" || d.status === "processing"));
+      const unknown = mine.some((d) => d.event === e && d.status === "uncertain");
+      const of = inv ? "της πρόσκλησης" : "των οδηγιών άφιξης";
+      const it = inv ? "την πρόσκληση" : "τις οδηγίες";
+      let t = `${inv ? "Η πρόσκληση για online check-in" : "Το μήνυμα με τις οδηγίες άφιξης"} δεν στάλθηκε${spent ? " ούτε μετά από 2 επαναλήψεις" : ""} (${why}).`;
+      if (onWay) t += ` Ένα άλλο αντίγραφο ${of} βρίσκεται ακόμη σε αποστολή${spent ? " — περιμένετε αυτό" : ""}.`;
+      else if (unknown) t += ` Ένα άλλο αντίγραφο ${of} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»${spent ? `· αν ο πελάτης δεν το έλαβε, στείλτε ${it} χειροκίνητα` : ""}.`;
+      else if (spent) t += ` Στείλτε ${it} χειροκίνητα.`;
+      return t;
+    });
+    if (!spent) return { status: "pending", detail: `${parts.join(" ")} Νέα προσπάθεια ${retries + 1}/2.`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
+    return { status: "failed", detail: `${parts.join(" ")} Μπορείτε επίσης να πατήσετε «Επανάληψη».`, next: now + 30 * MIN, alert: "reception" };
   }
+
 
   if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
   // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
@@ -104,7 +113,7 @@ export function evalInstructions(c) {
   // (47th review MED-1: a copy of the same message on another channel with an unknown result may have reached the guest —
   // reception settles that first on «Αξιοπιστία»; «Επανάληψη» does not send it over it)
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το.`, next: now + 30 * MIN, alert: "reception" };
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : "αν ο πελάτης δεν την έλαβε, στείλτε την χειροκίνητα. Μην επιβεβαιώσετε το βήμα πριν σταλούν οι οδηγίες άφιξης — η επιβεβαίωση σταματά και αυτές."}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };

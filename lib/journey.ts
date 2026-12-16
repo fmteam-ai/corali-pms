@@ -86,8 +86,8 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   const messageId = a.step === "tv_welcome" ? before.messageId : "";
   const now = Date.now();
   // (48th review NIT-2: what «Επανάληψη» of the messages step really queued — returned by the transaction, 49th NIT-3)
-  const { isConfirmed: confirmed, requeued } = await withTransaction(async (c): Promise<{ isConfirmed: boolean; requeued?: number }> => {
-    let count: number | undefined;
+  const { isConfirmed: confirmed, requeued } = await withTransaction(async (c): Promise<{ isConfirmed: boolean; requeued?: string[] }> => {
+    let count: string[] | undefined;
     await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 FOR SHARE`, [ownerId, Number(a.booking_id)]);
     const cur = (await c.query(`SELECT status,confirmed_by,result_json FROM journey_actions WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, actionId])).rows[0];
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
@@ -107,7 +107,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
               AND (f.event_key='pre_arrival' OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error=$4 AND g.event_key='pre_arrival')))
           UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id
             AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status='sent')
-            AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.id=$2 AND (COALESCE(b.guest_email,'')<>'' OR COALESCE(b.guest_phone,'')<>''))`, [ownerId, a.booking_id, now, STALE_QUEUE])).rowCount ?? 0; // (38th review M2: tries start again — staff asked)
+            AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.id=$2 AND (COALESCE(b.guest_email,'')<>'' OR COALESCE(b.guest_phone,'')<>'')) RETURNING m.event_key`, [ownerId, a.booking_id, now, STALE_QUEUE])).rows.map((r) => String(r.event_key)); // (38th review M2: tries start again — staff asked)
     }
     if (a.step === "tv_welcome") {
       // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message
@@ -138,7 +138,8 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   if (confirmed) return { counts: {}, actions: [], bookings: 0, confirmed: true };
   // (30th/31st review LOW-3: a step confirmed by hand — before or after staff pressed «Επανάληψη» — stays confirmed)
   const res = await runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}` });
-  return requeued === undefined ? res : { ...res, requeued };
+  // (51st review LOW-2: how many, and how many were invitations — a colleague's confirmation stops only the instructions)
+  return requeued === undefined ? res : { ...res, requeued: requeued.length, requeuedInvites: requeued.filter((e) => e === "checkin").length };
 }
 
 export async function runJourneyNow(ownerId: string, userId: number) {
