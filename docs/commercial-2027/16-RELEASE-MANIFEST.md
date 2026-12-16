@@ -104,6 +104,17 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 568bbb0c (16/12/2026, commit 40e54eb)
+
+- Αντικαθιστά το `415e1558` (εγκατεστημένο στο pms-test 16/12 16:02 UTC).
+- Αλλαγές από `0ab16d7` (`git log 0ab16d7..40e54eb`, 30 commits): (1) η αφαίρεση λογαριασμού επισκέπτη περιμένει ώσπου να τελειώσει η αυτόματη αλλαγή γλώσσας της TV (≤15′)· (2) ίδιος λογαριασμός επισκέπτη που ξαναμπαίνει σε επόμενη διαμονή αφαιρείται ξανά αυτόματα στο check-out (σημάδι «αφαιρέθηκε» μετά από επιβεβαιωμένη αφαίρεση· ο λογαριασμός ξανακρίνεται από την αρχή)· (3) όλες οι αναγνώσεις `before_json/after_json::jsonb` προστατεύονται με `LIKE '{%}'` (σημείωση του ανεξάρτητου ελέγχου)· (4) οδηγίες/πακέτο `accountcleanup` c5 για το νέο firmware της HORIZON 112· (5) διατυπώσεις κάρτας TV.
+- Ανεξάρτητος έλεγχος κώδικα: 3 γύροι στο `0ab16d7..40e54eb`· ο τελευταίος CLEAN· 2 αιτιολογημένες απορρίψεις (NIT) αποδεκτές από τον ελεγκτή.
+- Βάση: **καμία αλλαγή σχήματος**.
+- Τεστ: 1721 · pass 1721 · fail 0 · cancelled 0 · skipped 0 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings) · rehearsal 36 PASS / 0 FAIL.
+- Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τον ανεξάρτητο έλεγχο του ιδιοκτήτη και τις δοκιμές Stripe (test mode) στο pms-test.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `bf28017ea4257cbe81a7a8b417ec07f7d28efa5641d2ba67749fcdc24e384201` — αλλαγή μόνο στο `PKG_SHA`.
+
+
 ### Πακέτο 415e1558 (16/12/2026, commit 0ab16d7)
 
 - Αντικαθιστά το `84d6d815` (εγκατεστημένο στο pms-test 15/12).
