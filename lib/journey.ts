@@ -98,6 +98,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       // the arrival instructions)
       // (47th review: like the step — nothing goes once a copy was sent, nor for a booking with no email or phone, nor a
       // stuck one whose copy on another channel has an unknown result)
+      // (66th review LOW-5: of two stuck messages, the one switched on — the step names it too)
       // (65th review MED-2: a message switched off is not queued again — the sender would skip it and it would vanish from
       // the step and from «Αξιοπιστία»; reception sends it by hand, as the step says)
       const st = (await c.query(`SELECT enabled,events_json FROM message_automation_settings WHERE owner_id=$1`, [ownerId])).rows[0];
@@ -106,11 +107,11 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       const onEvents = [preArrivalFlag(st?.enabled, evj) ? "pre_arrival" : "", checkinFlag(st?.enabled, evj) ? "checkin" : ""].filter(Boolean);
       count = (await c.query(`WITH f AS (SELECT id,event_key,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
           l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4
-            UNION ALL SELECT id FROM f WHERE f.last_error=$4
+            UNION ALL SELECT id FROM f WHERE f.last_error=$4 AND f.event_key=ANY($5::text[])
               AND NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4)
               AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status IN ('pending','processing'))
               AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key=f.event_key AND p.status='uncertain')
-              AND (f.event_key='pre_arrival' OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error=$4 AND g.event_key='pre_arrival')))
+              AND (f.event_key='pre_arrival' OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error=$4 AND g.event_key='pre_arrival' AND g.event_key=ANY($5::text[]))))
           UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id AND m.event_key=ANY($5::text[])
             AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status='sent')
             AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.id=$2 AND (COALESCE(b.guest_email,'')<>'' OR COALESCE(b.guest_phone,'')<>'')) RETURNING m.event_key`, [ownerId, a.booking_id, now, STALE_QUEUE, onEvents])).rows.map((r) => String(r.event_key)); // (38th review M2: tries start again — staff asked)

@@ -1,7 +1,7 @@
 export type JourneyStatus = "succeeded" | "failed" | "unconfirmed" | "pending" | "skipped";
 export type JourneyStep = "hk_ready" | "msg_instructions" | "climate_comfort" | "tv_welcome";
 export type JourneyBooking = { id: number; status: string; checkIn: string; checkOut: string; guestName: string; lang: string; roomId: number | null; email: string; phone: string };
-export type JourneyEval = { status: JourneyStatus; detail: string; next: number | null; alert?: "reception" | "housekeeping"; action?: { type: "retry_deliveries" | "ac_precondition" | "tv_send"; until?: number } };
+export type JourneyEval = { status: JourneyStatus; detail: string; next: number | null; alert?: "reception" | "housekeeping"; action?: { type: "retry_deliveries" | "ac_precondition" | "tv_send"; until?: number; events?: string[] } };
 export type JourneyContext = {
   booking: JourneyBooking; now: number; today: string; checkInMs: number;
   room?: { code: string; state: string; eta: number | null } | null;

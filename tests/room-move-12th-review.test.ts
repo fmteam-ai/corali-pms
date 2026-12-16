@@ -1003,6 +1003,7 @@ test("33rd review LOW-1: a run re-queues no message when staff confirm the step 
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (63rd/65th review: automation on — with a message switched off no resend is queued)
   const { g, id } = await arrivalWithFailedInstructions(q);
   const confirm = () => confirmJourneyStep({ pool: { query: q }, owner: o, actionId: id, userId: 2, userName: "Reception", note: "phoned the guest" });
   // the confirmation lands after the run read the step — just before its action's transaction (PGlite has one connection:
@@ -1019,6 +1020,7 @@ test("33rd review LOW-1 (guard): an unconfirmed failed message is still re-queue
   const db = await freshDb();
   const q = db.query;
   await seed(q);
+  await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,'{"pre_arrival":true,"checkin":true}',1) ON CONFLICT (owner_id) DO UPDATE SET enabled=1,events_json=EXCLUDED.events_json`, [o]); // (63rd/65th review: automation on — with a message switched off no resend is queued)
   const { g } = await arrivalWithFailedInstructions(q);
   await runJourney({ pool: { query: q }, owner: o, bookingId: g, force: true, step: "msg_instructions" });
   assert.equal(await deliveryStatus(q, g), "pending");
@@ -1323,9 +1325,9 @@ test("38th review M2: the journey's own retry of failed arrival messages gives e
   await seed(q);
   const x = await arrivalWithFailedInstructions(q, "X");
   await q(`UPDATE message_deliveries SET attempts=$2 WHERE booking_id=$1`, [x.g, 5]);
-  const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(src)?.[1];
+  const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND event_key=ANY\(\$5::text\[\]\) AND status='failed'[^`]*)`/.exec(src)?.[1];
   assert.ok(sql, "the worker's retry");
-  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE]);
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE, ["pre_arrival", "checkin"]]);
   assert.deepEqual((await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows.map((r) => `${r.status}:${r.attempts}`), ["pending:4"], "before the fix: pending with 5 tries — never sent");
 });
 
@@ -1415,8 +1417,8 @@ test("41st review LOW-1: the guest journey never resends on its own an arrival m
   await seed(q);
   const x = await arrivalWithFailedInstructions(q, "X");
   await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'failed',5,$3,1,1)`, [o, x.g, STALE_QUEUE]);
-  const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(readFileSync("scripts/journey-worker.mjs", "utf8"))?.[1];
-  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE]);
+  const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND event_key=ANY\(\$5::text\[\]\) AND status='failed'[^`]*)`/.exec(readFileSync("scripts/journey-worker.mjs", "utf8"))?.[1];
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE, ["pre_arrival", "checkin"]]);
   assert.deepEqual((await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`), ["checkin:failed", "pre_arrival:pending"], "only the real failure is queued again");
 });
 
@@ -1530,7 +1532,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
   type Row = [event: string, channel: string, status: string, error?: string];
   const S = STALE_QUEUE as string;
   // rows → which become «pending» after «Επανάληψη» (event:channel), and what the step tells reception
-  const table: { name: string; rows: Row[]; goes: string[]; detail?: RegExp; noContact?: boolean; retries?: number }[] = [
+  const table: { name: string; rows: Row[]; goes: string[]; detail?: RegExp; noContact?: boolean; retries?: number; waits?: boolean }[] = [
     { name: "stale + a copy already sent", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "sent"]], goes: [] },
     { name: "stale + one on its way", rows: [["pre_arrival", "email", "failed", S], ["checkin", "email", "processing"]], goes: [] },
     { name: "stale + same message unknown on another channel", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: [], detail: /δεν είναι γνωστό αν στάλθηκε\. Ρωτήστε τον πελάτη/ },
@@ -1549,7 +1551,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     // (50th review MED-1/LOW-1/LOW-3/LOW-5: both failed — both named, both go; the note belongs to the invitation's copy;
     // a copy still on its way is said, and no manual send is advised over it)
     { name: "both failed, unknown invitation copy", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["checkin", "email", "failed", "SMTP 550"], ["checkin", "whatsapp", "uncertain"]], goes: ["checkin:email", "pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Στείλτε τις οδηγίες χειροκίνητα\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Ένα άλλο αντίγραφο της πρόσκλησης έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»· αν ο πελάτης δεν το έλαβε, στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε επίσης να πατήσετε «Επανάληψη»\.$/ },
-    { name: "failed with a copy still on its way", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε να ολοκληρωθεί\. Μπορείτε επίσης να πατήσετε «Επανάληψη»\.$/ },
+    { name: "failed with a copy still on its way", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε να ολοκληρωθεί\.$/, waits: true },
     // (51st review M1/M2/L1/L5: mixed — the copy on its way is waited for, only the other is sent by hand; each channel's
     // own error, email first; the «both» form on a first try)
     // (51st review L3: for the invitation, confirming would stop the arrival instructions — never advised)
@@ -1569,6 +1571,7 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     for (const [event, channel, status, error] of t.rows) await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,$4,1,$5,5,$6,1,$7)`, [o, x.g, event, channel, status, error ?? null, now]);
     const ev = evalInstructions({ booking: { id: x.g, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: t.noContact ? "" : "m@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: { status: "pending", detail: "", result: { retries: t.retries ?? 2 } }, deliveries: t.rows.map(([event, channel, status, error]) => ({ event, channel, status, error: error ?? "", sentAt: null })) } as never);
     if (t.detail) assert.match(String(ev.detail), t.detail, t.name);
+    if (t.waits) assert.equal(ev.status, "pending", `${t.name}: 66th review LOW-4 — waited for, no alert that only says «wait»`);
     if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), /Επανάληψη/, `${t.name}: the step offers «Επανάληψη» for what goes`);
     if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /«Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
     // what goes is the message the step names
@@ -1713,7 +1716,7 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
       const e = evS([inv, { ...preU, status: st }]);
       // (63rd review MED-1: on — the step stays open while the copy is queued; off — the sender skips it, said so, final)
       // (63rd/64th review: a queued or in-flight copy keeps the step open, on or off — off, the next run skips it and closes it)
-      assert.equal(e.status, "pending"); assert.notEqual(e.next, null); assert.equal(sTail(e), on ? T.q : T.qOff);
+      assert.equal(e.status, "pending"); assert.notEqual(e.next, null); assert.equal(sTail(e), on || st === "processing" ? T.q : T.qOff, "66th review NIT-6: a copy being sent goes out whatever the switch");
     }
     assert.equal(sTail(evS([inv, preU])), T.unk);
     // (63rd review LOW-1: off — no «Επανάληψη»: a resent copy would be skipped)
@@ -1784,12 +1787,12 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   // (64th review LOW-1: both failed, instructions off, invitation on — retried, the instructions' part told to send by hand)
   const mix = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
   assert.equal(mix.action?.type, "retry_deliveries");
-  assert.equal(mix.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: a). Στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο). Η πρόσκληση για online check-in δεν στάλθηκε (WhatsApp: b). Νέα προσπάθεια 1/2.");
+  assert.equal(mix.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: a). Στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο). Η πρόσκληση για online check-in δεν στάλθηκε (WhatsApp: b). Νέα προσπάθεια 1/2 για την πρόσκληση.");
   // (65th review MED-2: only the invitation is queued again, and reception is alerted for the instructions at once)
-  assert.deepEqual((mix.action as { events?: string[] }).events, ["checkin"], "before the fix: both requeued — the sender skips the instructions, which vanish");
+  assert.deepEqual(mix.action?.events, ["checkin"], "before the fix: both requeued — the sender skips the instructions, which vanish");
   assert.equal(mix.status, "failed"); assert.equal(mix.alert, "reception");
   const allOn = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { prev: { result: { retries: 0 } } });
-  assert.equal(allOn.status, "pending"); assert.equal(allOn.alert, undefined); assert.deepEqual((allOn.action as { events?: string[] }).events, ["pre_arrival", "checkin"]);
+  assert.equal(allOn.status, "pending"); assert.equal(allOn.alert, undefined); assert.deepEqual(allOn.action?.events, ["pre_arrival", "checkin"]);
   assert.match(worker, /event_key=ANY\(\$5::text\[\]\) AND status='failed'/);
   assert.match(worker, /Array\.isArray\(action\.events\) \? action\.events\.map\(String\) : \["pre_arrival", "checkin"\]/);
   const lib = readFileSync("lib/journey.ts", "utf8");
@@ -1810,6 +1813,28 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   // (65th review LOW-3: a copy being sent while its message was switched off — wait for it, not «send by hand»)
   const procOff = ev2([{ ...preU, status: "failed", error: "SMTP 451" }, { ...preU, channel: "whatsapp", status: "processing" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
   assert.equal(procOff.detail, "Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε (email: SMTP 451). Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε να ολοκληρωθεί.", "before the fix: «Στείλτε τις οδηγίες χειροκίνητα» over a copy being sent");
+  // (66th review LOW-4: waited for — no alert that only says «wait»; once it settles failed, the alert comes with the advice)
+  assert.equal(procOff.status, "pending"); assert.equal(procOff.alert, undefined);
+  const procOffDone = ev2([{ ...preU, status: "failed", error: "SMTP 451" }, { ...preU, channel: "whatsapp", status: "failed", error: "WA 131" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
+  assert.equal(procOffDone.status, "failed"); assert.equal(procOffDone.alert, "reception"); assert.match(String(procOffDone.detail), /Στείλτε τις οδηγίες χειροκίνητα \(το αυτόματο μήνυμα είναι απενεργοποιημένο\)\.$/);
+  // (66th review MED-1: past check-in, only the invitation retried by the cron — confirming does not stop it, so no such promise)
+  const lateInv = ev2([{ ...invU, status: "failed", error: "x", attempts: 2 }], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.equal(lateInv.status, "failed"); assert.equal(lateInv.alert, "reception");
+  assert.equal(lateInv.detail, "Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις (WhatsApp: x). Θα ξαναδοκιμαστεί αυτόματα. Η ώρα check-in πέρασε: ρωτήστε τον πελάτη· αν έλαβε τις οδηγίες, επιβεβαιώστε το βήμα· αν τις χρειάζεται τώρα, δώστε του τις οδηγίες στη ρεσεψιόν και επιβεβαιώστε το βήμα (η πρόσκληση θα συνεχίσει να ξαναδοκιμάζεται αυτόματα). Μπορείτε επίσης να πατήσετε «Επανάληψη».", "before the fix: «η επιβεβαίωση σταματά την αυτόματη αποστολή» while the invitation goes on");
+  const lateBoth = ev2([fA(3), { ...invU, status: "failed", error: "x", attempts: 2 }], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.match(String(lateBoth.detail), /\(η επιβεβαίωση σταματά την αυτόματη αποστολή των οδηγιών, όχι της πρόσκλησης\)\./);
+  // (66th review MED-2: an instructions copy being sent — no «send by hand» tail over it; waited for)
+  const lateFlight = ev2([{ ...preU, channel: "whatsapp", status: "processing" }, fA(3), { ...invU, status: "failed", error: "x", attempts: 2 }], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.ok(!String(lateFlight.detail).includes("Η ώρα check-in πέρασε"), "before the fix: «στείλτε τις χειροκίνητα» beside «περιμένετε να ολοκληρωθεί»");
+  assert.equal(lateFlight.status, "pending");
+  // (66th review LOW-3: a message switched off was never retried — not «ούτε μετά από 2 επαναλήψεις»)
+  const mix2 = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 2 } } });
+  assert.match(String(mix2.detail), /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: a\)\. Στείλτε τις οδηγίες χειροκίνητα/, "before the fix: «ούτε μετά από 2 επαναλήψεις» for a message never retried");
+  assert.match(String(mix2.detail), /Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις/);
+  // (66th review LOW-5: the instructions off and stuck, the invitation stuck too — named, «Επανάληψη» for it)
+  const stuck2 = ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...invU, status: "failed", error: STALE_QUEUE }], { preArrivalAutomationOn: false });
+  assert.match(String(stuck2.detail), /στείλτε τις οδηγίες χειροκίνητα \(το αυτόματο μήνυμα είναι απενεργοποιημένο\)\. Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· αν χρειάζεται ακόμη, πατήστε «Επανάληψη»\.$/);
+  assert.match(String(ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...invU, status: "failed", error: STALE_QUEUE }]).detail), /πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα\.$/, "instructions on — the invitation waits, as before");
   // (64th review LOW-4: queued copies of messages switched off — not «scheduled»)
   assert.equal(ev2([{ ...preU, status: "pending" }], { preArrivalAutomationOn: false, checkinAutomationOn: false }).detail, "Βρίσκονται ακόμη στην ουρά, αλλά το αυτόματο μήνυμα είναι απενεργοποιημένο — θα ελεγχθεί ξανά.");
   assert.equal(ev2([{ ...preU, status: "pending" }]).detail, "Προγραμματισμένα για αποστολή.");
@@ -2198,6 +2223,24 @@ test("65th review MED-2: a failed message switched off is never queued again —
   const step = (await q(`SELECT status,alerted_at FROM journey_actions WHERE id=$1`, [x.id])).rows[0];
   assert.equal(step.status, "failed"); assert.notEqual(step.alerted_at, null, "reception alerted for the instructions at once");
   await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='WA 131',updated_at=$2 WHERE booking_id=$1 AND event_key='checkin'`, [x.g, now]);
-  await retryJourney(o, x.id, 1);
+  const res = await retryJourney(o, x.id, 1) as { requeued?: number };
   assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: «Επανάληψη» queued the switched-off instructions");
+  assert.equal(res.requeued, 1);
+  // a second run: still failed, reception told once, the journey's count goes up
+  const notes = async () => Number((await q(`SELECT count(*) n FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%Maria P%'`, [o])).rows[0].n);
+  const n0 = await notes();
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='WA 131',updated_at=$2 WHERE booking_id=$1 AND event_key='checkin'`, [x.g, now]);
+  await runJourney({ pool: { query: q }, owner: o, now: Date.now(), bookingId: x.g, force: true, step: "msg_instructions" });
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [x.id])).rows[0].status, "failed");
+  assert.equal(await notes(), n0, "no second alert");
+  // (66th review LOW-5: both stuck, the instructions off — «Επανάληψη» sends the stuck invitation, which the step names)
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error=$2,updated_at=$3 WHERE booking_id=$1`, [x.g, STALE_QUEUE, now]);
+  const res2 = await retryJourney(o, x.id, 1) as { requeued?: number };
+  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: nothing requeued — the stuck invitation could never be retried");
+  assert.equal(res2.requeued, 1);
+  // no settings saved (automation off): nothing queued — a resend would be skipped
+  await q(`DELETE FROM message_automation_settings WHERE owner_id=$1`, [o]);
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='SMTP 451',updated_at=$2 WHERE booking_id=$1`, [x.g, now]);
+  const res3 = await retryJourney(o, x.id, 1) as { requeued?: number };
+  assert.deepEqual(await rows(), ["checkin:failed", "pre_arrival:failed"]); assert.equal(res3.requeued ?? 0, 0);
 });
