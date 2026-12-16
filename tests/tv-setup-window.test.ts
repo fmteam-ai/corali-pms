@@ -2,7 +2,7 @@
 // their own server. The PMS opens a short set-up window (SETUP_WINDOW, ≤ 15′) for one TV — owner only (like the
 // emergency unlock; independent review 14/12, finding 4), password + 2FA, a written reason, audit + notification, rate limit, only to an app that knows the command (≥ 1.30). Real route
 // + real schema (PGlite) + the sources of the app / page parts that close the hole.
-import { test, after } from "node:test";
+import { test, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { freshDb, harness, loadRoute, loadModule, owner, admin, post, OWNER, type DB, type TestUser } from "./helpers/route-harness.ts";
@@ -12,7 +12,14 @@ import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
 const src = (p: string) => readFileSync(p, "utf8");
 const dbs: DB[] = [];
-after(async () => { for (const d of dbs) await d.pg.close(); });
+// Each test's databases are closed when it ends (a short wait first for the hooks a route runs after its answer): kept
+// open to the end of the file, the 40-odd PGlite instances grew past the memory limit and the file was killed (SIGKILL)
+// under a full test run.
+afterEach(async () => {
+  await new Promise((r) => setTimeout(r, 100));
+  for (const d of dbs.splice(0)) await d.pg.close();
+});
+after(async () => { for (const d of dbs.splice(0)) await d.pg.close(); });
 async function setup(user: TestUser = owner()) {
   const db = await freshDb(); dbs.push(db);
   harness.db = db; harness.user = user; harness.stepUpCalls.length = 0;
