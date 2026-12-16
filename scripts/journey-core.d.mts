@@ -17,6 +17,7 @@ export declare const STEP_LABELS: Record<JourneyStep, { el: string; en: string }
 export declare const FINAL: string[];
 export declare function confirmedArrivalSql(alias: string): string;
 export declare const CONFIRMED_SKIP_NOTE: string;
+export declare const STALE_QUEUE: string;
 export declare const STALE_QUEUE_NOTE: string;
 export declare const COMFORT: { min: number; max: number };
 export declare function stepsFor(b: JourneyBooking, today: string): JourneyStep[];

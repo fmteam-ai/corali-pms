@@ -1,7 +1,7 @@
 // v187 Guest Journey in the PMS: stays with their steps and history, retry / manual confirmation, and the health of
 // every automation (cron steps, failed guest messages) with recovery.
 import { db, withTransaction } from "@/lib/db";
-import { FINAL, JOURNEY_STEPS, STEP_LABELS, confirmedArrivalSql, journeySummary } from "../scripts/journey-core.mjs";
+import { FINAL, JOURNEY_STEPS, STALE_QUEUE, STALE_QUEUE_NOTE, STEP_LABELS, confirmedArrivalSql, journeySummary } from "../scripts/journey-core.mjs";
 import { confirmJourneyStep, runJourney } from "../scripts/journey-worker.mjs";
 import { reconcile } from "../scripts/reconcile-core.mjs";
 import { addDays, hotelToday } from "@/lib/tape-chart";
@@ -45,7 +45,7 @@ export async function automationHealth(ownerId: string) {
     steps: status.rows.map((s) => ({ name: String(s.name), lastRunAt: Number(s.last_run_at), lastOkAt: s.last_ok_at ? Number(s.last_ok_at) : null, status: String(s.last_status), error: String(s.last_error), ms: Number(s.last_ms), runs: Number(s.runs), failures: Number(s.failures), consecutive: Number(s.consecutive_failures) })),
     failures: failures.rows.map((f) => ({ name: String(f.name), status: String(f.status), error: String(f.error), at: Number(f.created_at) })),
     reconciliation: money,
-    failedMessages: deliveries.rows.map((d) => ({ id: Number(d.id), event: String(d.event_key), channel: String(d.channel), error: String(d.last_error), attempts: Number(d.attempts), at: Number(d.updated_at), reference: String(d.reference), guest: String(d.guest_name) })),
+    failedMessages: deliveries.rows.map((d) => ({ id: Number(d.id), event: String(d.event_key), channel: String(d.channel), error: d.last_error === STALE_QUEUE ? STALE_QUEUE_NOTE : String(d.last_error), attempts: Number(d.attempts), at: Number(d.updated_at), reference: String(d.reference), guest: String(d.guest_name) })),
   };
 }
 
@@ -134,8 +134,9 @@ export async function retryFailedMessages(ownerId: string, deliveryId?: number) 
   const r = await db().query(
     // 33rd–35th review: never the pre-arrival message of a stay whose instructions staff confirmed by hand (the guest was
     // told another way) — by id neither, it would only wait for ever; rows locked in id order. (37th review MED: a message
-    // that used up its 5 tries starts again from 0 — the cron would never pick it otherwise)
-    `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : ""} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
+    // that used up its 5 tries starts again from 0 — the cron would never pick it otherwise. 42nd review LOW-1: «all» never
+    // takes a message left waiting for days by older code — that one only on its own, by choice)
+    `WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$3 ${deliveryId ? "AND d.id=$4" : `AND d.last_error IS DISTINCT FROM '${STALE_QUEUE}'`} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
      UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`,
     deliveryId ? [ownerId, Date.now(), Date.now() - 7 * 86_400_000, deliveryId] : [ownerId, Date.now(), Date.now() - 7 * 86_400_000],
   );

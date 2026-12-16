@@ -18,8 +18,11 @@ export const FINAL = ["succeeded", "skipped"];
  * The online check-in invitation («checkin») is not the instructions and still goes.
  */
 export const confirmedArrivalSql = (d) => `(${d}.event_key='pre_arrival' AND EXISTS (SELECT 1 FROM journey_actions j WHERE j.owner_id=${d}.owner_id AND j.booking_id=${d}.booking_id AND j.step='msg_instructions' AND j.confirmed_by IS NOT NULL AND j.status IN ('succeeded','skipped')))`;
-/** 40th/41st review: a message left waiting too long by older code — never sent on its own, staff decide (cron, journey) */
-export const STALE_QUEUE_NOTE = "Έμεινε κολλημένο στην ουρά πάνω από 3 ημέρες και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά.";
+/** 40th–42nd review: a message left waiting too long by older code is marked with this code in last_error — a stable
+ * marker, never shown and never to be changed (rows already marked rely on it); never sent on its own (cron, journey) */
+export const STALE_QUEUE = "STALE_QUEUE";
+/** what staff read for it */
+export const STALE_QUEUE_NOTE = "Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά.";
 export const CONFIRMED_SKIP_NOTE = "Επιβεβαιώθηκε χειροκίνητα (Ταξίδι πελάτη) — δεν στέλνεται";
 export const COMFORT = { min: 20, max: 26 };
 const MIN = 60_000;
@@ -62,15 +65,16 @@ export function evalInstructions(c) {
   const sent = mine.find((d) => d.status === "sent");
   if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""}).`, next: null };
   // (41st review LOW-1: a message left waiting for days by older code is not retried here — reception decides)
-  const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE_NOTE);
-  const stale = mine.filter((d) => d.status === "failed" && d.error === STALE_QUEUE_NOTE);
+  const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE);
+  const stale = mine.filter((d) => d.status === "failed" && d.error === STALE_QUEUE);
   const retries = Number(prev?.result?.retries ?? 0);
-  if (!failed.length && stale.length) return { status: "failed", detail: `${STALE_QUEUE_NOTE} Αν χρειάζεται, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.`, next: now + 30 * MIN, alert: "reception" };
   if (failed.length) {
     if (retries < 2) return { status: "pending", detail: `Η αποστολή απέτυχε (${failed[0].error || "σφάλμα"}) — νέα προσπάθεια ${retries + 1}/2.`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
     return { status: "failed", detail: `Η αποστολή απέτυχε και μετά από 2 επαναλήψεις: ${failed[0].error || "σφάλμα"}. Στείλτε τις οδηγίες χειροκίνητα ή πατήστε «Επανάληψη».`, next: now + 30 * MIN, alert: "reception" };
   }
   if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
+  // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
+  if (stale.length) return { status: "failed", detail: `${STALE_QUEUE_NOTE} Πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.`, next: now + 30 * MIN, alert: "reception" };
   if (!arrivalAutomationOn) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };

@@ -3,7 +3,7 @@
 // journey-core decide each step, perform the recovery actions (retry failed messages, pre-condition the room with
 // the A/C, send the TV welcome — never waking the screen), keep one row per step and every change in the history, and alert
 // staff once when a step fails. Also: the health of every cron step (automation_status).
-import { CONFIRMED_SKIP_NOTE, FINAL, STALE_QUEUE_NOTE, JOURNEY_STEPS, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
+import { CONFIRMED_SKIP_NOTE, FINAL, JOURNEY_STEPS, STALE_QUEUE, STEP_LABELS, automationAlert, evaluators, quietHour, stepsFor, welcomeBody } from "./journey-core.mjs";
 import { expectedReadyAt, hotelMs, roomState, DEFAULT_CHECKIN_TIME } from "./room-ready-core.mjs";
 import { normalizePowerSettings } from "./tv-power-core.mjs";
 import { athensMs } from "./access-card-core.mjs";
@@ -100,7 +100,7 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       let out;
       if (action.type === "retry_deliveries") {
         await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' AND last_error IS DISTINCT FROM $4 ORDER BY id FOR UPDATE)
-            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now, STALE_QUEUE_NOTE]);
+            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now, STALE_QUEUE]);
         // (41st review LOW-1: never a message left waiting for days by older code — reception decides on that one)
         // (38th review M2: one more try each time — a message that used up its 5 is really sent again, never left waiting
         // unseen; bounded: the journey retries at most twice, so at most 2 extra sends. The count (result.retries) is

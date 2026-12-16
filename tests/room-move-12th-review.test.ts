@@ -13,7 +13,7 @@ import { expireGuestWelcome, vacateRoom } from "../scripts/room-vacate.mjs";
 import { confirmJourneyStep, runJourney, welcomeExpiry } from "../scripts/journey-worker.mjs";
 import { checkReliability, recoverReliability } from "../scripts/reliability-core.mjs";
 import { athensMs } from "../scripts/access-card-core.mjs";
-import { STALE_QUEUE_NOTE, evalInstructions, evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
+import { STALE_QUEUE, STALE_QUEUE_NOTE, evalInstructions, evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, loadRoute, owner as ownerUser, ORIGIN, OWNER as o, type Q } from "./helpers/route-harness.ts";
 import { confirmedArrivalSql } from "../scripts/journey-core.mjs";
 
@@ -1324,7 +1324,7 @@ test("38th review M2: the journey's own retry of failed arrival messages gives e
   await q(`UPDATE message_deliveries SET attempts=$2 WHERE booking_id=$1`, [x.g, 5]);
   const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(src)?.[1];
   assert.ok(sql, "the worker's retry");
-  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE_NOTE]);
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE]);
   assert.deepEqual((await q(`SELECT status,attempts FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows.map((r) => `${r.status}:${r.attempts}`), ["pending:4"], "before the fix: pending with 5 tries — never sent");
 });
 
@@ -1356,7 +1356,7 @@ test("39th review LOW-1 / 40th review MED-1: a message left waiting by older cod
   for (const [event, status, attempts, at] of [["balance", "pending", 5, now - H], ["cancellation", "pending", 5, now - 20 * 24 * H], ["review", "failed", 5, now - H], ["welcome", "pending", 2, now - H], ["instay", "pending", 5, now - 72 * H], ["pre_departure", "pending", 5, now - 72 * H + 1]] as const)
     await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',$4,$5,$6,'',1,1)`, [o, g, event, at, status, attempts]);
   await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES('another-hotel',$1,'balance','email',$2,'pending',5,'',1,1)`, [g, now - H]);
-  await q(old!, [o, now, STALE_QUEUE_NOTE]);
+  await q(old!, [o, now, STALE_QUEUE]);
   await q(repair!, [o, now]);
   const rows = (await q(`SELECT owner_id,event_key,status,attempts FROM message_deliveries ORDER BY owner_id,event_key`)).rows.map((r) => `${r.owner_id === o ? "" : "other:"}${r.event_key}:${r.status}:${r.attempts}`);
   // (41st review NIT-2: exactly 3 days old → failed; a millisecond younger → one more try)
@@ -1375,12 +1375,12 @@ test("39th review LOW-1 / 40th review MED-1: a message left waiting by older cod
   assert.ok(failed.includes(`cancellation:${STALE_QUEUE_NOTE}`), JSON.stringify(failed));
   // (41st review NIT-3: the reliability page does not count tries that were never sends)
   const text = JSON.stringify(await checkReliability({ pool: { query: q }, owner: o }));
-  assert.match(text, /«cancellation» \(email\) απέτυχε · Έμεινε κολλημένο[^"]*· δεν έγινε αποστολή/);
+  assert.match(text, /«cancellation» \(email\) απέτυχε · Έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε\. Ελέγξτε αν χρειάζεται ακόμη πριν το στείλετε ξανά\."/);
 });
 
 test("41st review LOW-1: the guest journey never resends on its own an arrival message left waiting for days by older code — reception decides", async () => {
   const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
-  const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE_NOTE as string, sentAt: null };
+  const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE as string, sentAt: null };
   const only = evalInstructions({ ...base, deliveries: [stale] });
   assert.equal(only.action, undefined, "before the fix: queued again (retry_deliveries) — sent days late with nobody deciding");
   assert.equal(only.status, "failed");
@@ -1390,14 +1390,52 @@ test("41st review LOW-1: the guest journey never resends on its own an arrival m
   const mixed = evalInstructions({ ...base, deliveries: [stale, { ...stale, event: "pre_arrival", error: "SMTP 451" }] });
   assert.equal(mixed.action?.type, "retry_deliveries");
   assert.match(mixed.detail, /SMTP 451/);
+  // (42nd review LOW-2: one of them resent and on its way — handled, no alarm)
+  const resent = evalInstructions({ ...base, deliveries: [stale, { ...stale, channel: "whatsapp", status: "pending", error: "" }] });
+  assert.equal(resent.status, "pending");
+  assert.equal(resent.alert, undefined);
   const db = await freshDb();
   const q = db.query;
   await seed(q);
   const x = await arrivalWithFailedInstructions(q, "X");
-  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'failed',5,$3,1,1)`, [o, x.g, STALE_QUEUE_NOTE]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'failed',5,$3,1,1)`, [o, x.g, STALE_QUEUE]);
   const sql = /await c\.query\(`(WITH l AS \(SELECT id FROM message_deliveries WHERE owner_id=\$1 AND booking_id=\$2 AND event_key IN \('pre_arrival','checkin'\) AND status='failed'[^`]*)`/.exec(readFileSync("scripts/journey-worker.mjs", "utf8"))?.[1];
-  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE_NOTE]);
+  await q(sql!, [o, x.g, Date.now(), STALE_QUEUE]);
   assert.deepEqual((await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`), ["checkin:failed", "pre_arrival:pending"], "only the real failure is queued again");
+});
+
+test("42nd review LOW-1/LOW-4: a message left waiting for days is resent only on its own, by choice — never by «all»; the journey alerts once and its «Επανάληψη» sends it", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  harness.db = db;
+  const { retryFailedMessages, retryJourney } = loadModule("lib/journey.ts");
+  const x = await arrivalWithFailedInstructions(q, "X"), y = await arrivalWithFailedInstructions(q, "Y");
+  const now = Date.now();
+  const mark = async (g: number, error: string) => q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error=$2,updated_at=$3 WHERE booking_id=$1`, [g, error, now]);
+  const state = async (g: number) => String((await q(`SELECT status FROM message_deliveries WHERE booking_id=$1`, [g])).rows[0].status);
+  // the two «all» buttons: the real failure goes, the stale one stays for a decision
+  for (const all of [() => retryFailedMessages(o), () => recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", id: null })]) {
+    await mark(x.g, STALE_QUEUE); await mark(y.g, "SMTP 451");
+    await all();
+    assert.deepEqual([await state(x.g), await state(y.g)], ["failed", "pending"], "before the fix: the stale one was sent with the rest");
+  }
+  // one by one, by choice: sent
+  const dx = Number((await q(`SELECT id FROM message_deliveries WHERE booking_id=$1`, [x.g])).rows[0].id);
+  for (const one of [() => retryFailedMessages(o, dx), () => recoverReliability({ pool: { query: q }, owner: o, type: "retry_delivery", id: dx })]) {
+    await mark(x.g, STALE_QUEUE);
+    await one();
+    assert.deepEqual((await q(`SELECT status,attempts,last_error FROM message_deliveries WHERE id=$1`, [dx])).rows.map((r) => `${r.status}:${r.attempts}:${r.last_error}`), ["pending:0:null"]);
+  }
+  // the journey: alerts reception once over two runs, does not resend; its «Επανάληψη» queues it
+  await mark(x.g, STALE_QUEUE);
+  const alerts = async () => Number((await q(`SELECT count(*) n FROM pms_notifications WHERE owner_id=$1 AND title_el LIKE '%Maria P%'`, [o])).rows[0].n);
+  const a0 = await alerts();
+  for (let i = 0; i < 2; i++) await runJourney({ pool: { query: q }, owner: o, now: Date.now(), bookingId: x.g, force: true, step: "msg_instructions" });
+  assert.equal(await state(x.g), "failed", "not resent by the journey");
+  assert.equal(await alerts() - a0, 1, "reception told once");
+  await retryJourney(o, x.id, 1);
+  assert.equal(await state(x.g), "pending", "«Επανάληψη» — staff decided");
 });
 
 test("39th review LOW-2: the menu badge leaves out the pre-arrival messages of stays confirmed by hand", async () => {

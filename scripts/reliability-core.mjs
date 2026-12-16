@@ -9,7 +9,7 @@ const hhmm = (t) => new Intl.DateTimeFormat("el-GR", { timeZone: "Europe/Athens"
 const worst = (items) => (items.some((i) => i.level === "fail") ? "fail" : items.some((i) => i.level === "warn") ? "warn" : "ok");
 const one = async (pool, sql, params) => (await pool.query(sql, params)).rows;
 import { heartbeatState } from "./job-control-core.mjs";
-import { STALE_QUEUE_NOTE, confirmedArrivalSql } from "./journey-core.mjs";
+import { STALE_QUEUE, STALE_QUEUE_NOTE, confirmedArrivalSql } from "./journey-core.mjs";
 import { SYNC_FAIL_GRACE_MS, channelSyncHealthy, credentialsStatus, integrationState, lastRunFailed, mayAlert, unsealSecrets } from "./integration-state-core.mjs";
 import { stripeKeyAllowed, testEnvironmentAt } from "./stripe-mode-core.mjs";
 import { alertDeliveryIssues } from "./alert-core.mjs";
@@ -228,7 +228,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   if (channelOn && st?.last_ok_at) info("channel", `Τελευταίος συγχρονισμός επιβεβαιωμένος ${hhmm(st.last_ok_at)}`);
 
   // Guest messaging: a failed or stuck message, failed campaign messages.
-  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err.slice(0, 140) || "σφάλμα"} · ${d.err === STALE_QUEUE_NOTE ? "δεν έγινε αποστολή" : `${d.attempts} προσπάθειες`}`, action: { type: "retry_delivery", id: Number(d.id) }, at: Number(d.updated_at) });
+  for (const d of deliveries) add("messaging", { key: `delivery:${d.id}`, level: "fail", text: `${d.reference} · ${d.guest_name}: «${d.event_key}» (${d.channel}) απέτυχε · ${d.err === STALE_QUEUE ? STALE_QUEUE_NOTE : `${d.err.slice(0, 140) || "σφάλμα"} · ${d.attempts} προσπάθειες`}`, action: { type: "retry_delivery", id: Number(d.id) }, at: Number(d.updated_at) });
   for (const d of stuckDeliveries) {
     // v190: «uncertain» = the send started but was never confirmed; it may have reached the guest, so it is never
     // retried automatically — a person checks and decides (send again / mark as sent).
@@ -440,8 +440,9 @@ export async function recoverReliability({ pool, owner, type, id = null, now = D
   // (36th review NIT-4: «pending» only when stuck — waiting 20+ minutes past its time; a message deliberately deferred,
   // e.g. for a card charge with an unknown result, is not pulled forward. 37th review LOW-3: «all» takes only what the
   // page lists — failed in the last 7 days, stuck in the last 3 — never a message of a stay long over. MED: a message
-  // that used up its 5 tries starts again from 0, or the cron would never pick it)
-  if (type === "retry_delivery") return run(`WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND ((d.status='failed'${id === null ? " AND d.updated_at>$2::bigint-7*86400000" : ""}) OR (d.status='pending' AND d.scheduled_at<$2::bigint-20*60000${id === null ? " AND d.scheduled_at>$2::bigint-3*86400000" : ""}))${id === null ? "" : " AND d.id=$3"} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
+  // that used up its 5 tries starts again from 0, or the cron would never pick it. 42nd review LOW-1: «all» never
+  // takes a message left waiting for days by older code — that one is resent only on its own, by choice)
+  if (type === "retry_delivery") return run(`WITH l AS (SELECT d.id FROM message_deliveries d WHERE d.owner_id=$1 AND ((d.status='failed'${id === null ? ` AND d.updated_at>$2::bigint-7*86400000 AND d.last_error IS DISTINCT FROM '${STALE_QUEUE}'` : ""}) OR (d.status='pending' AND d.scheduled_at<$2::bigint-20*60000${id === null ? " AND d.scheduled_at>$2::bigint-3*86400000" : ""}))${id === null ? "" : " AND d.id=$3"} AND NOT ${confirmedArrivalSql("d")} ORDER BY d.id FOR UPDATE)
     UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$2,last_error=NULL,updated_at=$2 FROM l WHERE m.id=l.id`);
   if (type === "resend_uncertain" || type === "mark_sent") {
     if (id === null) throw Error("ID_REQUIRED");
