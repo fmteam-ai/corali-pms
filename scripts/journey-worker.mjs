@@ -72,10 +72,10 @@ async function perform(pool, owner, action, b, now, result) {
       await c.query("BEGIN");
       const still = await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND room_id=$3 AND status='checked_in' FOR SHARE`, [owner, b.id, b.room_id]);
       if (!still.rows.length) { await c.query("ROLLBACK"); return null; }
-      // 13th review: stored at the DB clock (never before a check-in / move committed after this pass started, never
-      // ahead of the clock a later vacateRoom compares with — cron host and app server may disagree); to_all=0: the guest's
-      const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all)
-         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',1,$4,0) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0]);
+      // 13th/14th review: bound to the booking (vacateRoom expires that guest's welcome by booking, whatever the clocks of
+      // the cron host, app server and DB say); stored no earlier than the DB clock; to_all=0: the guest's
+      const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,theme,sound,wake,to_all,booking_id)
+         VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',1,$4,0,$5) RETURNING id`, [owner, JSON.stringify(body), now, action.wake ? 1 : 0, b.id]);
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, now + 12 * 3_600_000]);
       await c.query("COMMIT");
       return { ...result, messageId: Number(m.rows[0].id), sentAt: now, ...(action.wake ? { wokeAt: now } : {}) };

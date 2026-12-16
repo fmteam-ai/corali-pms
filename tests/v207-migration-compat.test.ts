@@ -78,7 +78,7 @@ const C0_COLUMNS: Record<string, string[]> = {
   // owner 15/12/2026: the TV's current language and when it reported it (nullable, no default)
   tv_screens: ["system_locale", "system_locale_at"],
   // 11th review 16/12/2026: a reception notice sent to ALL rooms (nullable, no default)
-  tv_messages: ["to_all"],
+  tv_messages: ["to_all", "booking_id"],
 };
 const C0_EXISTING = [
   "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
@@ -108,6 +108,7 @@ const C0_EXISTING = [
   "tv_screens.system_locale:text:YES:", "tv_screens.system_locale_at:bigint:YES:", "bookings.room_assigned_at:bigint:YES:",
   // 11th review: a reception notice sent to ALL rooms.
   "tv_messages.to_all:bigint:YES:",
+  "tv_messages.booking_id:bigint:YES:",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
@@ -298,8 +299,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 120 = 119 + the index on each reservation's checkout session (idx_bookings_session, review 13)
   // 121 = 120 + when a card hold capture was sent (payment_transactions.capture_sent_at, review 14)
   // 124 = 121 + the TV's current language (tv_screens.system_locale, system_locale_at) + when a booking got its room (bookings.room_assigned_at)
-  // 125 = 124 + a reception notice sent to ALL rooms (tv_messages.to_all, 11th review)
-  assert.equal(c0Statements.length, 125, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 125 = 124 + a reception notice sent to ALL rooms (tv_messages.to_all, 11th review); 126 = + the journey welcome's booking (14th review)
+  assert.equal(c0Statements.length, 126, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

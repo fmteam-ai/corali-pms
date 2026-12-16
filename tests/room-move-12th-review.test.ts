@@ -67,7 +67,7 @@ test("12th review MED (2nd form): a welcome committed just before the move, with
   const q = db.query;
   const { a, g } = await seed(q);
   const journeyNow = Date.now(), moveNow = journeyNow - 5000; // the move read its clock first, then waited for the lock
-  const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{}',0,$2) RETURNING id`, [o, journeyNow])).rows[0].id);
+  const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,0,$3) RETURNING id`, [o, journeyNow, g])).rows[0].id);
   await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, a, journeyNow + 12 * H]);
   await vacateRoom(db.c, o, a, g, moveNow);
   assert.equal(await expiry(q, m, a), moveNow, "before the fix: m.created_at<=now skipped it — the welcome with the name stayed 12 h");
@@ -83,6 +83,7 @@ test("13th review LOW-1: a welcome from a journey pass that started before the c
   assert.deepEqual(r.actions.map((x: { action: string }) => x.action), ["tv_send"]);
   const m = (await q(`SELECT id,created_at,to_all FROM tv_messages`)).rows[0];
   assert.equal(Number(m.to_all), 0, "13th review NIT: the journey's welcome is stored as the guest's (to_all=0)");
+  assert.equal(Number((await q(`SELECT booking_id FROM tv_messages WHERE id=$1`, [m.id])).rows[0].booking_id), g, "14th review: bound to the booking");
   assert.ok(Number(m.created_at) >= Date.now() - 30_000, "stored at the DB clock, not the pass's earlier «now»");
   const now = Date.now() + 1000;
   await vacateRoom(db.c, o, a, g, now);
@@ -114,6 +115,31 @@ test("13th review NIT: a welcome not placed (guest moved meanwhile) is not recor
   assert.equal(row.status, "pending");
   assert.match(String(row.detail), /άλλαξε δωμάτιο/);
   assert.equal(JSON.parse(String(row.result_json)).messageId, undefined);
+  // 14th review NIT-2: one history row for the lost race, no alert
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM journey_events WHERE step='tv_welcome'`)).rows[0].n), 1);
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM pms_notifications`)).rows[0].n), 0);
+});
+
+test("14th review LOW-1: the journey welcome is expired at vacate whatever the clocks say (cron host ahead, or behind the check-in)", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  const now = Date.now();
+  const welcome = async (createdAt: number) => {
+    const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,to_all,booking_id) VALUES($1,'{}',0,NULL,$2,0,$3) RETURNING id`, [o, createdAt, g])).rows[0].id);
+    await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, a, now + 12 * H]);
+    return m;
+  };
+  const ahead = await welcome(now + 30_000);      // cron host 30 s ahead of the DB and the app server
+  const behind = await welcome(now - 3 * H);      // stamped before the check-in (app server ahead)
+  await vacateRoom(db.c, o, a, g, now);
+  assert.equal(await expiry(q, ahead, a), now, "before the fix: created_at > both bounds — left 12 h");
+  assert.equal(await expiry(q, behind, a), now, "before the fix: created_at < checked_in_at — left 12 h");
+  // another booking's welcome (a previous guest's, already handled at their departure) is not this guest's
+  const other = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,0,$3) RETURNING id`, [o, now + 30_000, g + 1000])).rows[0].id);
+  await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [other, o, a, now + 12 * H]);
+  await vacateRoom(db.c, o, a, g, now + 1);
+  assert.equal(await expiry(q, other, a), now + 12 * H);
 });
 
 const binDir = (() => {
@@ -164,7 +190,7 @@ test("12th review MED: on real PostgreSQL, the journey welcome racing an UNCOMMI
   }
 });
 
-test("13th review LOW-4: on real PostgreSQL, the journey commits FIRST and the move (older «now») still expires its welcome", { skip }, async () => {
+test("12th/13th review coverage: on real PostgreSQL, the journey commits FIRST and the move (older «now») still expires its welcome", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "corali-journey-race2-"));
   chmodSync(dir, 0o777);
   const run = (cmd: string, args: string[]) => execFileSync(asRoot ? "runuser" : cmd, asRoot ? ["-u", "postgres", "--", cmd, ...args] : args, { stdio: "pipe" });

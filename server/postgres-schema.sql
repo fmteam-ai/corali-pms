@@ -4353,3 +4353,4 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS room_assigned_at BIGINT;
 -- message sent to chosen rooms (even several: a family's rooms) is for the guests in them and expires when they leave.
 -- (nullable, no default: older rows = NULL = treated as not «all», i.e. the guests')
 ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS to_all BIGINT;
+ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS booking_id BIGINT;
