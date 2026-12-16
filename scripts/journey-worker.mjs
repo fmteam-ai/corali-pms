@@ -122,16 +122,19 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
       let out;
       if (action.type === "retry_deliveries") {
         const evs = Array.isArray(action.events) ? action.events.map(String) : ["pre_arrival", "checkin"];
-        await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND event_key=ANY($5::text[]) AND status='failed' AND last_error IS DISTINCT FROM $4 ORDER BY id FOR UPDATE)
-            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [owner, b.id, now, STALE_QUEUE, evs]);
+        const requeued = (await c.query(`WITH l AS (SELECT id FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND event_key=ANY($5::text[]) AND status='failed' AND last_error IS DISTINCT FROM $4 ORDER BY id FOR UPDATE)
+            UPDATE message_deliveries m SET status='pending',attempts=LEAST(attempts,4),scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id RETURNING m.event_key`, [owner, b.id, now, STALE_QUEUE, evs])).rows.map((r) => String(r.event_key));
         // (65th review MED-2: only the messages the step named — switched on; an action saved by older code names none: both)
         // (41st review LOW-1: never a message left waiting for days by older code — reception decides on that one)
         // (38th review M2: one more try each time — a message that used up its 5 is really sent again, never left waiting
         // unseen; bounded: the journey retries at most twice, so at most 2 extra sends. The count (result.retries) is
         // deliberately never reset for this step — not by «Επανάληψη», not by a forced run — or the bound would go)
         // (67th review LOW-4: which messages each retry included — the step says «after 2 retries» only for those)
-        const counts = { ...(result.retriedCounts && typeof result.retriedCounts === "object" ? result.retriedCounts : {}) };
-        for (const e of evs) counts[e] = Number(counts[e] ?? 0) + 1;
+        // (68th review NIT-2/NIT-3: only what this retry really queued; a step saved by older code mid-retry is seeded as
+        // the step reads it — its earlier retries counted for the messages retried now)
+        const had = result.retriedCounts && typeof result.retriedCounts === "object" && !Array.isArray(result.retriedCounts);
+        const counts = had ? { ...result.retriedCounts } : Object.fromEntries(evs.map((e) => [e, Number(result.retries ?? 0)]));
+        for (const e of new Set(requeued)) counts[e] = Number(counts[e] ?? 0) + 1;
         out = { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now, retriedCounts: counts };
       } else {
         // The A/C plug follows the override while the room is empty; once the guest is in, the normal rule takes over.

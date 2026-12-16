@@ -176,7 +176,7 @@ export function evalInstructions(c) {
     const autoEv = (e) => on(e) && failed.some((f) => f.event === e && autoRetry(f));
     // (67th review LOW-4: how many journey retries really included each message — kept by the worker; a result saved by
     // older code has no count: then every message switched on is taken as retried, as before)
-    const counts = prev?.result?.retriedCounts && typeof prev.result.retriedCounts === "object" ? prev.result.retriedCounts : null;
+    const counts = prev?.result?.retriedCounts && typeof prev.result.retriedCounts === "object" && !Array.isArray(prev.result.retriedCounts) ? prev.result.retriedCounts : null;
     const triedText = (e, evOn) => {
       const n = counts ? Number(counts[e] ?? 0) : retries >= 2 && evOn ? 2 : 0;
       return n >= 2 ? " ούτε μετά από 2 επαναλήψεις" : n === 1 ? " ούτε μετά από 1 επανάληψη" : "";
@@ -243,11 +243,13 @@ export function evalInstructions(c) {
   // (which then picks it) offered when its message is on)
   // (67th review MED-1: with a copy of the invitation of unknown result «Επανάληψη» sends nothing — that copy is said instead)
   const invUnknown = mine.some((d) => d.event === "checkin" && d.status === "uncertain");
-  const staleInvToo = !on("pre_arrival") && stale.some((d) => d.event === "checkin")
+  // (68th review LOW-1: beside advice to confirm the step, «Επανάληψη» comes first — a confirmed step no longer shows it)
+  const staleInv = (beforeConfirm) => !on("pre_arrival") && stale.some((d) => d.event === "checkin")
     ? (invUnknown ? " Η πρόσκληση για online check-in έμεινε επίσης κολλημένη σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε — δείτε τη σελίδα «Αξιοπιστία»· αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα."
-      : ` Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· ${on("checkin") ? "αν χρειάζεται ακόμη, πατήστε «Επανάληψη»." : "αν χρειάζεται ακόμη, στείλτε τη χειροκίνητα."}`)
+      : ` Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· ${on("checkin") ? `αν χρειάζεται ακόμη, πατήστε «Επανάληψη»${beforeConfirm ? " πριν επιβεβαιώσετε το βήμα (μετά την επιβεβαίωση το κουμπί δεν εμφανίζεται)" : ""}.` : "αν χρειάζεται ακόμη, στείλτε τη χειροκίνητα."}`)
     : "";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? `αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το.${staleInvToo}` : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, preArrivalOn)}`}`, next: now + 30 * MIN, alert: "reception" };
+  const staleInvToo = staleInv(false);
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? `αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το.${staleInv(true)}` : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, preArrivalOn)}`}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, " + (on("pre_arrival") ? "πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα." : "στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο).") + staleInvToo, next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, ${on("checkin") ? "πατήστε «Επανάληψη»." : "στείλτε τη χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο)."}${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, on("pre_arrival"))}`, next: now + 30 * MIN, alert: "reception" };

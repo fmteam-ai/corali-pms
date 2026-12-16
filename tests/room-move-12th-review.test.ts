@@ -1835,7 +1835,9 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(String(invFirst.detail), /^Η πρόσκληση για online check-in δεν στάλθηκε \(WhatsApp: x\)\./, "before the fix: «ούτε μετά από 2 επαναλήψεις» for a message never retried");
   assert.match(String(ev2([{ ...invU, status: "failed", error: "x", attempts: 5 }], { prev: { result: { retries: 2, retriedCounts: { pre_arrival: 2, checkin: 1 } } } }).detail), /δεν στάλθηκε ούτε μετά από 1 επανάληψη \(WhatsApp: x\)/);
   assert.match(String(ev2([fA(5)], { prev: { result: { retries: 2, retriedCounts: { pre_arrival: 2 } } } }).detail), /δεν στάλθηκε ούτε μετά από 2 επαναλήψεις/);
-  assert.match(worker, /for \(const e of evs\) counts\[e\] = Number\(counts\[e\] \?\? 0\) \+ 1;/);
+  assert.match(worker, /for \(const e of new Set\(requeued\)\) counts\[e\] = Number\(counts\[e\] \?\? 0\) \+ 1;/);
+  assert.match(worker, /WHERE m\.id=l\.id RETURNING m\.event_key`/);
+  assert.match(worker, /: Object\.fromEntries\(evs\.map\(\(e\) => \[e, Number\(result\.retries \?\? 0\)\]\)\);/);
   assert.match(worker, /retriedAt: now, retriedCounts: counts \}/);
   // (67th review NIT-5: the switched-off message waits for a copy on its way — the retried one is still named)
   const nameIt = ev2([{ ...preU, status: "failed", error: "a" }, { ...preU, channel: "whatsapp", status: "processing" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
@@ -1846,7 +1848,14 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.ok(!String(stuckU.detail).includes("«Επανάληψη»"));
   // the instructions stuck with an unknown copy, the invitation stuck — named, «Επανάληψη» for it (what the button sends)
   const stuckP = ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...preU, channel: "whatsapp" }, { ...invU, status: "failed", error: STALE_QUEUE }], { preArrivalAutomationOn: false });
-  assert.match(String(stuckP.detail), /επιβεβαιώστε το\. Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· αν χρειάζεται ακόμη, πατήστε «Επανάληψη»\.$/, "before the fix: the stuck invitation the button sends was not named");
+  assert.match(String(stuckP.detail), /επιβεβαιώστε το\. Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· αν χρειάζεται ακόμη, πατήστε «Επανάληψη» πριν επιβεβαιώσετε το βήμα \(μετά την επιβεβαίωση το κουμπί δεν εμφανίζεται\)\.$/, "68th review LOW-1: before the confirmation, which hides the button");
+  // (68th review: the invitation off too — sent by hand, no button)
+  assert.match(String(ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...preU, channel: "whatsapp" }, { ...invU, status: "failed", error: STALE_QUEUE }], { preArrivalAutomationOn: false, checkinAutomationOn: false }).detail), /Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· αν χρειάζεται ακόμη, στείλτε τη χειροκίνητα\.$/);
+  // (68th review: retry counts that are not an object — the old reading, no throw)
+  for (const bad of [null, [1, 2], "2", 7]) assert.match(String(ev2([fA(5)], { prev: { result: { retries: 2, retriedCounts: bad } } }).detail), /ούτε μετά από 2 επαναλήψεις/);
+  // (68th review: past check-in, instructions queued, invitation out of tries — reception alerted to send it, no late tail)
+  const lateInv5 = ev2([{ ...preU, channel: "whatsapp", status: "pending" }, { ...invU, status: "failed", error: "x", attempts: 5 }], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.equal(lateInv5.status, "failed"); assert.equal(lateInv5.alert, "reception"); assert.ok(!String(lateInv5.detail).includes("Η ώρα check-in πέρασε")); assert.match(String(lateInv5.detail), /Στείλτε την πρόσκληση χειροκίνητα/);
   // (66th review LOW-3: a message switched off was never retried — not «ούτε μετά από 2 επαναλήψεις»)
   const mix2 = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 2 } } });
   assert.match(String(mix2.detail), /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: a\)\. Στείλτε τις οδηγίες χειροκίνητα/, "before the fix: «ούτε μετά από 2 επαναλήψεις» for a message never retried");
