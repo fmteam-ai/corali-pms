@@ -241,7 +241,7 @@ try {
     // The invitation is resent only while its automatic message is switched on — the sender skips a resend of a message
     // switched off (65th review), so the journey then alerts reception instead. Switched on for this flow only and removed
     // after it, so F09 starts from no settings, as before.
-    await q(`INSERT INTO message_automation_settings(owner_id,enabled,updated_at) VALUES($1,1,0)`, [owner]);
+    await q(`INSERT INTO message_automation_settings(owner_id,enabled,events_json,updated_at) VALUES($1,1,$2,0)`, [owner, JSON.stringify({ checkin: true })]);
     try {
       const r1 = await runJourney({ pool: db, owner, now: Date.now() });
       const hk = (await q(`SELECT id,status,detail FROM journey_actions WHERE booking_id=$1 AND step='hk_ready'`, [arrival])).rows[0];
