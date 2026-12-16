@@ -1,5 +1,5 @@
 "use client";
-import { retryResultText } from "@/lib/journey-retry-text";
+import { journeyActionText } from "@/lib/journey-retry-text";
 import Link from "next/link";
 import { useState } from "react";
 import type { JourneyStay, automationHealth } from "@/lib/journey";
@@ -30,12 +30,7 @@ export function JourneyView({ lang, initialStays, initialHealth, initialTab, can
       setStays(d.stays); setHealth(d.health);
       // (32nd review NIT-3: a step confirmed by hand is left as it is — said so, not «retried»)
       // (43rd review LOW-1: «retry all» says how many it really queued — none is said as none)
-      // (49th review LOW-3/NIT-4: messages queued and then the step confirmed by a colleague — both said; mode by action)
-      const act = (body as { action?: string }).action, n = d.info?.requeued;
-      const mode = act === "retry" ? "step" : act === "retry_messages" ? ("id" in body ? "one" : "all") : null;
-      setMsg(d.info?.confirmed
-        ? (typeof n === "number" && n > 0 ? (el ? `Μπήκαν ξανά σε αποστολή: ${n} — και στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα.` : `Queued again: ${n} — and meanwhile the step was confirmed by hand.`) : (el ? "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα." : "This step was already confirmed by hand — nothing was done."))
-        : (mode ? retryResultText(n, mode, el) : null) ?? ok);
+      setMsg(journeyActionText(d.info, (body as { action?: string }).action, "id" in body, el) ?? ok); // (49th/50th review)
     } finally { setBusy(false); }
   }
   const failing = stays.filter((s) => s.actions.some((a) => a.status === "failed")).length;

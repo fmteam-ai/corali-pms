@@ -87,7 +87,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   const now = Date.now();
   // (48th review NIT-2: what «Επανάληψη» of the messages step really queued — returned by the transaction, 49th NIT-3)
   const { isConfirmed: confirmed, requeued } = await withTransaction(async (c): Promise<{ isConfirmed: boolean; requeued?: number }> => {
-    let requeued: number | undefined;
+    let count: number | undefined;
     await c.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 FOR SHARE`, [ownerId, Number(a.booking_id)]);
     const cur = (await c.query(`SELECT status,confirmed_by,result_json FROM journey_actions WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, actionId])).rows[0];
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
@@ -98,7 +98,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       // the arrival instructions)
       // (47th review: like the step — nothing goes once a copy was sent, nor for a booking with no email or phone, nor a
       // stuck one whose copy on another channel has an unknown result)
-      requeued = (await c.query(`WITH f AS (SELECT id,event_key,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
+      count = (await c.query(`WITH f AS (SELECT id,event_key,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
           l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4
             UNION ALL SELECT id FROM f WHERE f.last_error=$4
               AND NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4)
@@ -133,7 +133,7 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
         [ownerId, Number(a.booking_id), now, messageId],
       );
     }
-    return { isConfirmed, requeued };
+    return { isConfirmed, requeued: count };
   });
   if (confirmed) return { counts: {}, actions: [], bookings: 0, confirmed: true };
   // (30th/31st review LOW-3: a step confirmed by hand — before or after staff pressed «Επανάληψη» — stays confirmed)

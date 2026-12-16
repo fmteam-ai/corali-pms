@@ -1536,11 +1536,15 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     { name: "stale invitation + unknown instructions", rows: [["checkin", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], detail: /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/ },
     { name: "no email or phone", rows: [["pre_arrival", "email", "failed", S]], goes: [], noContact: true },
     // (48th review LOW-4)
-    { name: "unknown instructions + both stuck", rows: [["pre_arrival", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: [], detail: /«Το έλαβε — σημείωση ως σταλμένο».*στείλτε το χειροκίνητα και μετά επιβεβαιώστε το βήμα\.$/ },
+    { name: "unknown instructions + both stuck", rows: [["pre_arrival", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: [], detail: /«Το έλαβε — σημείωση ως σταλμένο».*αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το\.$/ },
     { name: "unknown invitation + both stuck", rows: [["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "failed", S], ["checkin", "email", "failed", S]], goes: ["pre_arrival:email"] },
-    { name: "real failure + unknown copy of it", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις: SMTP 451.*Ένα άλλο αντίγραφο του ίδιου μηνύματος έχει άγνωστο αποτέλεσμα/ },
+    { name: "real failure + unknown copy of it", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο των οδηγιών άφιξης έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»\. Στείλτε τις οδηγίες/ },
     // (49th review NIT-1/NIT-2/LOW-1: first tries; the unknown copy is of another message — no note; the invitation named)
-    { name: "invitation failed, first try, unknown other message", rows: [["checkin", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], retries: 0, detail: /^Η πρόσκληση για online check-in δεν στάλθηκε \(SMTP 451\) — νέα προσπάθεια 1\/2\.$/ },
+    { name: "invitation failed, first try, unknown other message", rows: [["checkin", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], retries: 0, detail: /^Η πρόσκληση για online check-in δεν στάλθηκε \(email: SMTP 451\) — νέα προσπάθεια 1\/2\.$/ },
+    // (50th review MED-1/LOW-1/LOW-3/LOW-5: both failed — both named, both go; the note belongs to the invitation's copy;
+    // a copy still on its way is said, and no manual send is advised over it)
+    { name: "both failed, unknown invitation copy", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["checkin", "email", "failed", "SMTP 550"], ["checkin", "whatsapp", "uncertain"]], goes: ["checkin:email", "pre_arrival:email"], detail: /^Η πρόσκληση για online check-in και το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκαν ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο της πρόσκλησης έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»\. Στείλτε τα χειροκίνητα ή πατήστε «Επανάληψη»\.$/ },
+    { name: "failed with a copy still on its way", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"]], goes: ["pre_arrival:email"], detail: /Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή\. Περιμένετε την αποστολή από το άλλο κανάλι ή πατήστε «Επανάληψη»\.$/ },
     { name: "invitation failed, retries spent", rows: [["checkin", "email", "failed", "SMTP 451"]], goes: ["checkin:email"], detail: /Στείλτε την πρόσκληση χειροκίνητα/ },
   ];
   const now = Date.now();
@@ -1553,7 +1557,10 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), /Επανάληψη/, `${t.name}: the step offers «Επανάληψη» for what goes`);
     if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /πατήστε «Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
     // what goes is the message the step names
-    if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), t.goes[0].startsWith("pre_arrival") ? /^Το μήνυμα με τις οδηγίες άφιξης/ : /^Η πρόσκληση για online check-in/, `${t.name}: named`);
+    if (t.goes.length && ev.status === "failed") {
+      const named = (e: string) => e === "checkin" ? "πρόσκληση για online check-in" : "μήνυμα με τις οδηγίες άφιξης";
+      for (const e of new Set(t.goes.map((g) => g.split(":")[0]))) assert.ok(String(ev.detail).includes(named(e)), `${t.name}: «${e}» named`);
+    }
     const res = await retryJourney(o, x.id, 1) as { requeued?: number };
     const pending = (await q(`SELECT event_key,channel FROM message_deliveries WHERE booking_id=$1 AND status='pending' ORDER BY event_key,channel`, [x.g])).rows.map((r) => `${r.event_key}:${r.channel}`);
     assert.deepEqual(pending, t.goes, `before the fix: ${t.name}`);
@@ -1585,6 +1592,14 @@ test("45th review LOW-2/LOW-3/NIT-3: the texts after a resend and in the history
   // (48th review NIT-2: the step's «Επανάληψη» that queued nothing says so — not «Έγινε νέα προσπάθεια.»)
   assert.match(String(retryResultText(0, "step", true)), /^Έγινε νέος έλεγχος — δεν μπήκε κάτι σε αποστολή/);
   assert.equal(retryResultText(2, "step", true), "Έγινε νέα προσπάθεια — μπήκαν ξανά σε αποστολή: 2.");
+  // (50th review LOW-2/LOW-5: the page's whole message, tested)
+  const { journeyActionText } = loadModule("lib/journey-retry-text.ts");
+  assert.match(String(journeyActionText({ confirmed: true, requeued: 2 }, "retry", true, true)), /οι οδηγίες άφιξης που δεν έχουν φύγει ακόμη δεν θα σταλούν/, "before the fix: «queued» although the confirmation cancels them");
+  assert.equal(journeyActionText({ confirmed: true }, "retry", true, true), "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα.");
+  assert.equal(journeyActionText({ requeued: 1 }, "retry_messages", true, true), "Μπήκε ξανά σε αποστολή.");
+  assert.equal(journeyActionText({ requeued: 3 }, "retry_messages", false, true), "Μπήκαν ξανά σε αποστολή: 3.");
+  assert.equal(journeyActionText(null, "confirm", true, true), null, "confirm keeps its own text");
+  assert.equal(journeyActionText({ counts: {} } as never, "run", false, true), null);
   const { deliveryReason } = loadModule("lib/delivery-reasons.ts");
   assert.equal(deliveryReason(null), "—");
   assert.equal(deliveryReason("SMTP 451"), "SMTP 451");

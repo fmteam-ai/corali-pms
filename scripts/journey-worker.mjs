@@ -26,7 +26,7 @@ async function context(pool, owner, now) {
     pool.query(`SELECT room_id,temp,read_at FROM room_climate WHERE owner_id=$1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
     pool.query(`SELECT room_id,device_id,occupied FROM room_ac_devices WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND device_id<>''`, [owner, roomIds]),
     pool.query(`SELECT room_id,last_seen_at FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
-    pool.query(`SELECT booking_id,event_key,channel,status,COALESCE(last_error,'') last_error,sent_at FROM message_deliveries WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, ids]),
+    pool.query(`SELECT booking_id,event_key,channel,status,COALESCE(last_error,'') last_error,sent_at FROM message_deliveries WHERE owner_id=$1 AND booking_id=ANY($2::bigint[]) ORDER BY id`, [owner, ids]), // (50th review: a stable order)
     pool.query(`SELECT * FROM journey_actions WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, ids]),
     pool.query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [owner]),
     pool.query(`SELECT settings_json FROM tv_power_settings WHERE owner_id=$1`, [owner]),
