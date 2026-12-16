@@ -95,6 +95,8 @@ export function evalInstructions(c) {
   // (53rd review NIT-4: the first copy sent, email before WhatsApp on a tie — not whichever row came first. Key: (sentAt or
   // +∞, is WhatsApp); two unknown times give NaN, which is falsy, so the channel decides — keep that fall-through)
   const sent = mine.filter((d) => d.status === "sent").sort((a, b) => (Number(a.sentAt) || Infinity) - (Number(b.sentAt) || Infinity) || (a.channel === "whatsapp") - (b.channel === "whatsapp"))[0];
+  // (58th review LOW-2: with the instructions switched off, a sent invitation is said as what it is)
+  if (sent && sent.event === "checkin" && !(c.preArrivalAutomationOn ?? arrivalAutomationOn)) return { status: "succeeded", detail: `Στάλθηκε η πρόσκληση για online check-in (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""})· οι οδηγίες άφιξης δεν στέλνονται αυτόματα.`, next: null };
   if (sent) return { status: "succeeded", detail: `Στάλθηκαν (${sent.channel === "whatsapp" ? "WhatsApp" : "email"}${sent.sentAt ? `, ${hhmm(sent.sentAt)}` : ""}).`, next: null };
   // (41st review LOW-1: a message left waiting for days by older code is not retried here — reception decides)
   const failed = mine.filter((d) => d.status === "failed" && d.error !== STALE_QUEUE);
@@ -140,7 +142,8 @@ export function evalInstructions(c) {
   if (!arrivalAutomationOn) return { status: "unconfirmed", detail: "Τα αυτόματα μηνύματα άφιξης είναι απενεργοποιημένα — δεν υπάρχει επιβεβαίωση ότι ο πελάτης έλαβε οδηγίες.", next: now + 60 * MIN };
   if (b.checkIn === c.today && now > checkInMs) return { status: "failed", detail: "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.", next: now + 30 * MIN, alert: "reception" };
   // (57th review LOW-3: only the invitation is sent automatically — the instructions are not promised)
-  if (!preArrivalOn) return { status: "pending", detail: "Μόνο η πρόσκληση για online check-in στέλνεται αυτόματα· οι οδηγίες άφιξης όχι — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
+  // (58th review LOW-1: no promise of an invitation either — it may never be queued, e.g. online check-in already done)
+  if (!preArrivalOn) return { status: "pending", detail: "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το αυτόματο μήνυμα είναι απενεργοποιημένο) — στείλτε τις χειροκίνητα αν χρειάζονται.", next: now + 30 * MIN };
   return { status: "pending", detail: "Θα σταλούν από τα αυτόματα μηνύματα.", next: now + 30 * MIN };
 }
 

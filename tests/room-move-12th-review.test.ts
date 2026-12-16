@@ -1644,7 +1644,17 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(worker, /const preArrivalAutomationOn = preArrivalFlag\(auto\.rows\[0\]\?\.enabled, events\);/);
   assert.match(worker, /preArrivalAutomationOn: c\.preArrivalAutomationOn,/);
   // (57th review LOW-3: invitation on, instructions off, nothing queued — no promise of instructions)
-  assert.match(String(evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [] } as never).detail), /^Μόνο η πρόσκληση για online check-in στέλνεται αυτόματα· οι οδηγίες άφιξης όχι/);
+  const offEv = evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [] } as never);
+  assert.equal(offEv.detail, "Οι οδηγίες άφιξης δεν στέλνονται αυτόματα (το αυτόματο μήνυμα είναι απενεργοποιημένο) — στείλτε τις χειροκίνητα αν χρειάζονται.", "58th review LOW-1: no promise of an invitation either");
+  assert.equal(offEv.status, "pending");
+  // (58th review NIT-1: late on arrival day still fails with an alert, before the «off» text)
+  const lateOff = evalInstructions({ ...base, today: "2026-12-20", now: 3_000_000, preArrivalAutomationOn: false, deliveries: [] } as never);
+  assert.equal(lateOff.status, "failed");
+  assert.equal(lateOff.detail, "Δεν στάλθηκαν οδηγίες άφιξης πριν την ώρα check-in.");
+  // (58th review LOW-2: instructions off, only the invitation sent — not «Στάλθηκαν»)
+  const inv = { event: "checkin", channel: "email", status: "sent", error: "", sentAt: 900_000 };
+  assert.match(String(evalInstructions({ ...base, preArrivalAutomationOn: false, deliveries: [inv] } as never).detail), /^Στάλθηκε η πρόσκληση για online check-in \(email, .*\)· οι οδηγίες άφιξης δεν στέλνονται αυτόματα\.$/);
+  assert.match(String(evalInstructions({ ...base, deliveries: [inv] } as never).detail), /^Στάλθηκαν \(email/, "instructions on: unchanged");
   assert.equal(String(evalInstructions({ ...base, deliveries: [] } as never).detail), "Θα σταλούν από τα αυτόματα μηνύματα.");
   assert.equal(savedEventFlags([]).pre_arrival, false);
   // (46th review LOW-1: two channels — one skipped, one unknown: never «δεν θα σταλούν»)
