@@ -4327,10 +4327,11 @@ test("R21A MED (a) + R21B LOW-5: the balance message never reuses or makes a lin
   assert.match(worker, /if\(typeof link==="object"\)throw Error\(link\.deferred\);/);
   assert.match(worker, /\["UNKNOWN_CARD_CHARGE","STALE_PAYMENT_LINK","PAYMENT_IN_PROGRESS"\]\.includes\(e\.message\)\)\{await pool\.query\(`UPDATE message_deliveries SET status='pending',attempts=GREATEST\(attempts-1,0\),scheduled_at=\$1,last_error=\$4,/);
   assert.ok(worker.indexOf("balanceLinkDeferral(client,owner,booking.id)") < worker.indexOf("SELECT id,token_encrypted,expires_at,status FROM balance_payment_links"), "checked before any link is reused or made");
-  const ui = readFileSync("app/pms/automations/automations-manager.tsx", "utf8");
-  assert.match(ui, /STALE_PAYMENT_LINK:"[^"]*«Αποδέσμευση συνδέσμου πληρωμής»[^"]*«Release payment link»/);
-  assert.match(ui, /PAYMENT_IN_PROGRESS:"[^"]*πληρωμή σε εξέλιξη[^"]*payment in progress/);
-  assert.match(ui, /deferredReasons\[x\.last_error\]\?\?x\.last_error/);
+  // (46th review: the words live in lib/delivery-reasons.ts, used by the history table)
+  const reasons = readFileSync("lib/delivery-reasons.ts", "utf8");
+  assert.match(reasons, /STALE_PAYMENT_LINK:"[^"]*«Αποδέσμευση συνδέσμου πληρωμής»[^"]*«Release payment link»/);
+  assert.match(reasons, /PAYMENT_IN_PROGRESS:"[^"]*πληρωμή σε εξέλιξη[^"]*payment in progress/);
+  assert.match(readFileSync("app/pms/automations/automations-manager.tsx", "utf8"), /\{deliveryReason\(x\.last_error\)\}/);
 });
 
 test("R21A MED (b): the guest's «Pay» on link B is refused (PAYMENT_IN_PROGRESS, no Stripe page) while another link's page is in progress — SEPA pending or stale", async () => {

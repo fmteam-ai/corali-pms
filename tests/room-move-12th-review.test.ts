@@ -1492,12 +1492,27 @@ test("45th review MED-1/NIT-1: the step's «Επανάληψη» resends what th
   const rows = async () => (await q(`SELECT event_key,status FROM message_deliveries WHERE booking_id=$1 ORDER BY event_key`, [x.g])).rows.map((r) => `${r.event_key}:${r.status}`);
   assert.deepEqual(await rows(), ["checkin:failed", "pre_arrival:pending"], "before the fix: the stale invitation went too, unmentioned");
   // only the stale one left: the alert names it — «Επανάληψη» sends it
-  await q(`UPDATE message_deliveries SET status='sent' WHERE booking_id=$1 AND event_key='pre_arrival'`, [x.g]);
+  // (46th review: the instructions skipped — the step reports the stuck invitation; sent would mean «succeeded», no retry)
+  await q(`UPDATE message_deliveries SET status='skipped' WHERE booking_id=$1 AND event_key='pre_arrival'`, [x.g]);
   await retryJourney(o, x.id, 1);
-  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:sent"]);
-  // (NIT-1: over all rows «all» would take, not the 100 listed)
+  assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:skipped"]);
+  // (46th review MED-1: a stale one next to a message on its way — the step says «on its way», so nothing stale goes)
+  await q(`UPDATE message_deliveries SET status='failed',last_error=$2,updated_at=$3 WHERE booking_id=$1 AND event_key='checkin'`, [x.g, STALE_QUEUE, now]);
+  await q(`UPDATE message_deliveries SET status='pending',last_error=NULL WHERE booking_id=$1 AND event_key='pre_arrival'`, [x.g]);
+  await retryJourney(o, x.id, 1);
+  assert.deepEqual(await rows(), ["checkin:failed", "pre_arrival:pending"], "before the fix: the stale invitation went while the step said «Προγραμματισμένα»");
+  // (46th review MED-2: both stuck — the step names the arrival instructions; only that one goes)
+  await q(`UPDATE message_deliveries SET status='failed',last_error=$2,updated_at=$3 WHERE booking_id=$1`, [x.g, STALE_QUEUE, now]);
+  await retryJourney(o, x.id, 1);
+  assert.deepEqual(await rows(), ["checkin:failed", "pre_arrival:pending"], "before the fix: the unmentioned invitation went too");
+  // (NIT-1: over all rows «all» would take, not the 100 listed — 100 newer stale rows above one real failure)
   await q(`UPDATE message_deliveries SET status='failed',last_error=$2,updated_at=$3 WHERE booking_id=$1`, [x.g, STALE_QUEUE, now]);
   assert.equal((await automationHealth(o)).canRetryAll, false);
+  await q(`UPDATE message_deliveries SET last_error='SMTP 451',updated_at=$2 WHERE booking_id=$1 AND event_key='pre_arrival'`, [x.g, now - 60_000]);
+  for (let i = 0; i < 100; i++) await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,'email',1,'failed',5,$4,1,$5)`, [o, x.g, `filler_${i}`, STALE_QUEUE, now]);
+  const h = await automationHealth(o);
+  assert.equal((h.failedMessages as { stale: boolean }[]).every((m) => m.stale), true, "the list shows only stale ones");
+  assert.equal(h.canRetryAll, true, "before the fix: the button hid — the real failure was past the 100 listed");
 });
 
 test("45th review LOW-1: a stuck check-in invitation says what is known of the arrival instructions", () => {
@@ -1507,7 +1522,11 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Οι οδηγίες άφιξης παραλείφθηκαν και δεν θα σταλούν\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
   assert.match(tail([{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/);
   assert.match(tail([], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in\.$/, "arrival day, past check-in: not «on time»");
-  assert.match(tail([]), /στέλνονται κανονικά στην ώρα τους\.$/);
+  assert.match(tail([]), /δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα\.$/, "46th review LOW-2: no promise it will be sent");
+  // (46th review LOW-1: two channels — one skipped, one unknown: never «δεν θα σταλούν»)
+  for (const order of [["skipped", "uncertain"], ["uncertain", "skipped"]]) {
+    assert.match(tail(order.map((st, i) => ({ ...stale, event: "pre_arrival", channel: i ? "whatsapp" : "email", status: st, error: "" }))), /Δεν είναι γνωστό αν στάλθηκαν/);
+  }
 });
 
 test("45th review LOW-2/LOW-3/NIT-3: the texts after a resend and in the history are the real ones", () => {

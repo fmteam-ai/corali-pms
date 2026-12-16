@@ -34,15 +34,16 @@ export async function journeyOverview(ownerId: string, lang: "el" | "en" = "el")
 }
 
 export async function automationHealth(ownerId: string) {
-  const [status, failures, deliveries, money] = await Promise.all([
+  const [status, failures, deliveries, money, retryAll] = await Promise.all([
     db().query(`SELECT * FROM automation_status WHERE owner_id=$1 ORDER BY name`, [ownerId]),
     db().query(`SELECT name,status,error,created_at FROM automation_failures WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 60`, [ownerId]),
     db().query(`SELECT d.id,d.event_key,d.channel,d.status,COALESCE(d.last_error,'') last_error,d.attempts,d.updated_at,b.reference,b.guest_name FROM message_deliveries d JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 AND NOT ${confirmedArrivalSql("d")} ORDER BY d.updated_at DESC LIMIT 100`, [ownerId, Date.now() - 7 * 86_400_000]),
     // v187: payments, POS room charges and app orders against the folios (30 days).
     reconcile({ pool: db(), owner: ownerId, fromMs: Date.now() - 30 * 86_400_000 }),
+    // (45th review NIT-1: whether «retry all» has anything to send — over all it takes, not only the 100 rows listed)
+    db().query(`SELECT EXISTS(SELECT 1 FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 AND d.last_error IS DISTINCT FROM $3 AND NOT ${confirmedArrivalSql("d")}) AS x`, [ownerId, Date.now() - 7 * 86_400_000, STALE_QUEUE]),
   ]);
-  // (45th review NIT-1: whether «retry all» has anything to send — over all it takes, not only the 100 rows listed)
-  const canRetryAll = (await db().query(`SELECT EXISTS(SELECT 1 FROM message_deliveries d WHERE d.owner_id=$1 AND d.status='failed' AND d.updated_at>$2 AND d.last_error IS DISTINCT FROM $3 AND NOT ${confirmedArrivalSql("d")}) AS x`, [ownerId, Date.now() - 7 * 86_400_000, STALE_QUEUE])).rows[0]?.x === true;
+  const canRetryAll = retryAll.rows[0]?.x === true;
   return {
     steps: status.rows.map((s) => ({ name: String(s.name), lastRunAt: Number(s.last_run_at), lastOkAt: s.last_ok_at ? Number(s.last_ok_at) : null, status: String(s.last_status), error: String(s.last_error), ms: Number(s.last_ms), runs: Number(s.runs), failures: Number(s.failures), consecutive: Number(s.consecutive_failures) })),
     failures: failures.rows.map((f) => ({ name: String(f.name), status: String(f.status), error: String(f.error), at: Number(f.created_at) })),
@@ -90,10 +91,15 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
     const isConfirmed = !!cur && (FINAL as readonly string[]).includes(String(cur.status)) && cur.confirmed_by !== null && cur.confirmed_by !== undefined;
     if (a.step === "msg_instructions" && cur && !isConfirmed) {
       // A failed message is queued again before the check, so the retry really re-sends it.
-      // (45th review MED-1: a message left waiting for days goes only when it is what the step reports — alone; next to a
-      // real failure the step names that one, so only that one is resent)
-      await c.query(`WITH f AS (SELECT id,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
-          l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4 OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4))
+      // (45th review MED-1, 46th review MED-1/2: the same rule as evalInstructions — a message left waiting for days goes
+      // only when it is the one the step reports: no real failure, nothing sent or on its way, and of two stuck ones
+      // the arrival instructions)
+      await c.query(`WITH f AS (SELECT id,event_key,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
+          l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4
+            UNION ALL SELECT id FROM f WHERE f.last_error=$4
+              AND NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4)
+              AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status IN ('pending','processing','sent'))
+              AND (f.event_key='pre_arrival' OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error=$4 AND g.event_key='pre_arrival')))
           UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now, STALE_QUEUE]); // (38th review M2: tries start again — staff asked)
     }
     if (a.step === "tv_welcome") {
