@@ -1515,11 +1515,47 @@ test("45th review MED-1/NIT-1: the step's «Επανάληψη» resends what th
   assert.equal(h.canRetryAll, true, "before the fix: the button hid — the real failure was past the 100 listed");
 });
 
+test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sends exactly what the step reports — table over channels and states", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  await seed(q);
+  harness.db = db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  const x = await arrivalWithFailedInstructions(q, "X");
+  type Row = [event: string, channel: string, status: string, error?: string];
+  const S = STALE_QUEUE as string;
+  // rows → which become «pending» after «Επανάληψη» (event:channel), and what the step tells reception
+  const table: { name: string; rows: Row[]; goes: string[]; detail?: RegExp; noContact?: boolean }[] = [
+    { name: "stale + a copy already sent", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "sent"]], goes: [] },
+    { name: "stale + one on its way", rows: [["pre_arrival", "email", "failed", S], ["checkin", "email", "processing"]], goes: [] },
+    { name: "stale + same message unknown on another channel", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: [], detail: /δεν είναι γνωστό αν στάλθηκε\. Ελέγξτε στη σελίδα «Αξιοπιστία»/ },
+    { name: "stale on two channels", rows: [["pre_arrival", "email", "failed", S], ["pre_arrival", "whatsapp", "failed", S]], goes: ["pre_arrival:email", "pre_arrival:whatsapp"] },
+    { name: "stale invitation + skipped copy", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "skipped"]], goes: ["checkin:email"] },
+    { name: "real failure + stale other message", rows: [["checkin", "email", "failed", "SMTP 451"], ["pre_arrival", "email", "failed", S]], goes: ["checkin:email"] },
+    { name: "real failure but a copy sent", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "sent"]], goes: [] },
+    { name: "stale invitation + unknown instructions", rows: [["checkin", "email", "failed", S], ["pre_arrival", "whatsapp", "uncertain"]], goes: ["checkin:email"], detail: /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/ },
+    { name: "no email or phone", rows: [["pre_arrival", "email", "failed", S]], goes: [], noContact: true },
+  ];
+  const now = Date.now();
+  for (const t of table) {
+    await q(`DELETE FROM message_deliveries WHERE booking_id=$1`, [x.g]);
+    await q(`UPDATE bookings SET guest_email=$2,guest_phone=$3 WHERE id=$1`, [x.g, t.noContact ? "" : "maria@example.com", ""]);
+    for (const [event, channel, status, error] of t.rows) await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,$3,$4,1,$5,5,$6,1,$7)`, [o, x.g, event, channel, status, error ?? null, now]);
+    const ev = evalInstructions({ booking: { id: x.g, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: t.noContact ? "" : "m@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null, deliveries: t.rows.map(([event, channel, status, error]) => ({ event, channel, status, error: error ?? "", sentAt: null })) } as never);
+    if (t.detail) assert.match(String(ev.detail), t.detail, t.name);
+    if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), /Επανάληψη/, `${t.name}: the step offers «Επανάληψη» for what goes`);
+    if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /πατήστε «Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
+    await retryJourney(o, x.id, 1);
+    const pending = (await q(`SELECT event_key,channel FROM message_deliveries WHERE booking_id=$1 AND status='pending' ORDER BY event_key,channel`, [x.g])).rows.map((r) => `${r.event_key}:${r.channel}`);
+    assert.deepEqual(pending, t.goes, `before the fix: ${t.name}`);
+  }
+});
+
 test("45th review LOW-1: a stuck check-in invitation says what is known of the arrival instructions", () => {
   const base = { booking: { id: 1, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: "g@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: null };
   const stale = { event: "checkin", channel: "email", status: "failed", error: STALE_QUEUE as string, sentAt: null };
   const tail = (deliveries: unknown[], extra = {}) => String(evalInstructions({ ...base, ...extra, deliveries: [stale, ...deliveries] } as never).detail);
-  assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Οι οδηγίες άφιξης παραλείφθηκαν και δεν θα σταλούν\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
+  assert.match(tail([{ ...stale, event: "pre_arrival", status: "skipped", error: "" }]), /Οι οδηγίες άφιξης παραλείφθηκαν \(δεν πληρούσαν τις προϋποθέσεις αποστολής\)\.$/, "before the fix: «στέλνονται κανονικά» — they never will");
   assert.match(tail([{ ...stale, event: "pre_arrival", status: "uncertain", error: "" }]), /Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης/);
   assert.match(tail([], { today: "2026-12-20", now: 3_000_000 }), /Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in\.$/, "arrival day, past check-in: not «on time»");
   assert.match(tail([]), /δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα\.$/, "46th review LOW-2: no promise it will be sent");

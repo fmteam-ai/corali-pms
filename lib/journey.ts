@@ -94,13 +94,18 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
       // (45th review MED-1, 46th review MED-1/2: the same rule as evalInstructions — a message left waiting for days goes
       // only when it is the one the step reports: no real failure, nothing sent or on its way, and of two stuck ones
       // the arrival instructions)
+      // (47th review: like the step — nothing goes once a copy was sent, nor for a booking with no email or phone, nor a
+      // stuck one whose copy on another channel has an unknown result)
       await c.query(`WITH f AS (SELECT id,event_key,last_error FROM message_deliveries WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed' ORDER BY id FOR UPDATE),
           l AS (SELECT id FROM f WHERE f.last_error IS DISTINCT FROM $4
             UNION ALL SELECT id FROM f WHERE f.last_error=$4
               AND NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error IS DISTINCT FROM $4)
-              AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status IN ('pending','processing','sent'))
+              AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status IN ('pending','processing'))
+              AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key=f.event_key AND p.status='uncertain')
               AND (f.event_key='pre_arrival' OR NOT EXISTS (SELECT 1 FROM f g WHERE g.last_error=$4 AND g.event_key='pre_arrival')))
-          UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id`, [ownerId, a.booking_id, now, STALE_QUEUE]); // (38th review M2: tries start again — staff asked)
+          UPDATE message_deliveries m SET status='pending',attempts=0,scheduled_at=$3,last_error=NULL,updated_at=$3 FROM l WHERE m.id=l.id
+            AND NOT EXISTS (SELECT 1 FROM message_deliveries p WHERE p.owner_id=$1 AND p.booking_id=$2 AND p.event_key IN ('pre_arrival','checkin') AND p.status='sent')
+            AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$1 AND b.id=$2 AND (COALESCE(b.guest_email,'')<>'' OR COALESCE(b.guest_phone,'')<>''))`, [ownerId, a.booking_id, now, STALE_QUEUE]); // (38th review M2: tries start again — staff asked)
     }
     if (a.step === "tv_welcome") {
       // (33rd review NIT-3: the copies of that message locked in room order; 34th review LOW-2: a welcome with no message
