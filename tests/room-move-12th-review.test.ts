@@ -11,7 +11,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { vacateRoom } from "../scripts/room-vacate.mjs";
 import { runJourney } from "../scripts/journey-worker.mjs";
-import { evalTvWelcome, quietHour } from "../scripts/journey-core.mjs";
+import { evalTvWelcome, nightBetween, quietHour } from "../scripts/journey-core.mjs";
 import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
 
 const H = 3_600_000;
@@ -236,7 +236,60 @@ test("17th review LOW 2: an hourly re-check of a skipped step (no TV) does not a
   await q(`DELETE FROM tv_screens WHERE room_id=$1`, [a]);
   const t0 = Date.now();
   for (let i = 0; i < 3; i++) await runJourney({ pool: { query: q }, owner: o, now: t0 + i * 61 * 60_000, bookingId: g, step: "tv_welcome" });
-  assert.equal(Number((await q(`SELECT attempts FROM journey_actions WHERE step='tv_welcome'`)).rows[0].attempts), 1, "before the fix: 3");
+  const row = (await q(`SELECT attempts,updated_at FROM journey_actions WHERE step='tv_welcome'`)).rows[0];
+  assert.equal(Number(row.updated_at), t0 + 122 * 60_000, "all three re-checks really ran");
+  assert.equal(Number(row.attempts), 1, "before the fix: 3");
+});
+
+// 18th independent review (16/12/2026)
+const athensAt = (d: number, h: number, m = 0) => Date.UTC(2026, 11, d, h - 2, m); // December: Athens = UTC+2
+const tvB = { id: 1, status: "checked_in", checkIn: "2026-12-16", checkOut: "2026-12-18", guestName: "John", lang: "en", roomId: 1, email: "", phone: "" };
+const offlineAt = (now: number, result: Record<string, number>) => evalTvWelcome({ booking: tvB, now, today: "2026-12-16", checkInMs: 0, room: null, prev: { status: "pending", detail: "", result: { messageId: 5, ...result } }, deliveries: [], climate: null, ac: null, tv: { lastSeenAt: now - 60 * 60_000, seenAt: null }, arrivalAutomationOn: true } as never);
+
+test("18th review NIT: the night starts at 23:00 and ends at 08:00 hotel time, exactly", () => {
+  assert.equal(quietHour(athensAt(16, 22, 59)), false);
+  assert.equal(quietHour(athensAt(16, 23, 0)), true);
+  assert.equal(quietHour(athensAt(17, 7, 59)), true);
+  assert.equal(quietHour(athensAt(17, 8, 0)), false);
+  assert.equal(quietHour(Date.UTC(2026, 6, 16, 20, 0)), true, "summer: 23:00 in Athens is 20:00 UTC");
+  assert.equal(nightBetween(athensAt(16, 10), athensAt(16, 18)), false);
+  assert.equal(nightBetween(athensAt(16, 22, 55), athensAt(17, 8, 5)), true);
+});
+
+test("18th review LOW 1: a wake sent at 22:55 never raises a «failed» alert at night; the morning check wakes the screen again, then alerts", () => {
+  const woke = athensAt(16, 22, 55);
+  const night = offlineAt(athensAt(16, 23, 5), { sentAt: woke, wokeAt: woke });
+  assert.equal(night.status, "pending", "before the fix: failed + reception alert at 23:05");
+  assert.equal(night.alert, undefined);
+  assert.equal(night.action, undefined);
+  const morning = offlineAt(athensAt(17, 8, 0), { sentAt: woke, wokeAt: woke });
+  assert.deepEqual(morning.action, { type: "tv_send", wake: true }, "the morning wake is tried again");
+  const after = offlineAt(athensAt(17, 8, 10), { sentAt: athensAt(17, 8), wokeAt: athensAt(17, 8) });
+  assert.equal(after.status, "failed");
+  assert.equal(after.alert, "reception");
+  const dayFail = offlineAt(athensAt(16, 12, 10), { sentAt: athensAt(16, 12), wokeAt: athensAt(16, 12) });
+  assert.equal(dayFail.status, "failed", "by day unchanged");
+});
+
+test("18th review LOW 2: the welcome re-sent with a screen wake reaches the TV's background check with wake=true; by day it has sound", async () => {
+  const db = await freshDb();
+  harness.db = db;
+  const q = db.query;
+  const { a, g } = await seed(q);
+  let day = Date.now();
+  while (quietHour(day)) day += 30 * 60_000;
+  const pool = { query: q };
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, day]);
+  await runJourney({ pool, owner: o, now: day, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal(Number((await q(`SELECT sound FROM tv_messages`)).rows[0].sound), 1, "with sound by day");
+  await q(`UPDATE tv_screens SET last_seen_at=$2 WHERE room_id=$1`, [a, day - 60 * 60_000]);
+  const r = await runJourney({ pool, owner: o, now: day + 20 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual(r.actions.map((x: { action: string }) => x.action), ["tv_send"]);
+  const woken = (await q(`SELECT id FROM tv_messages WHERE wake=1`)).rows;
+  assert.equal(woken.length, 1);
+  const { pendingUrgent } = loadModule("lib/tv-messages.ts");
+  const p = await pendingUrgent("tok-101-abcdefghijklmnop");
+  assert.deepEqual(p, { id: Number(woken[0].id), wake: true }, "before the fix: null (stored with urgent=0)");
 });
 
 const binDir = (() => {
