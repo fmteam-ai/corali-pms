@@ -114,6 +114,24 @@ export async function registerBaseline(client, { owner, installId, tags, now = D
   }
 }
 
+/**
+ * Owner 16/12/2026 (room 112, a returning guest): a GUEST account that the check-out cleanup removed AND verified gone
+ * (REMOVED_VERIFIED, each removal confirmed by this server) is forgotten, so the same person signing in again during a
+ * LATER stay is judged afresh on that stay's own evidence (absent at a locked report ≥ check-in, then present at a
+ * locked one, no staff in the room …) — like any new account. An account that only went missing from a report (a
+ * partial read, TV off) is NOT forgotten: it keeps its first appearance and comes back UNKNOWN (review 5). HOTEL and
+ * UNKNOWN rows are never touched here. Takes the installation's report lock first (same order as recordSightings).
+ */
+export async function forgetRemovedGuests(client, { owner, installId, tags }) {
+  if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return 0;
+  const list = [...new Set(tags.filter((t) => typeof t === "string" && TAG.test(t)))];
+  if (list.length === 0) return 0;
+  await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
+  await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId]);
+  const r = await client.query(`DELETE FROM tv_account_registry WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`, [owner, installId, list]);
+  return r.rowCount ?? 0;
+}
+
 /** Staff classify one account of the room's TV (PMS). Only HOTEL or GUEST; returns rows changed. */
 export async function staffClassify(client, { owner, installId, tag, cls, by, now = Date.now() }) {
   if (!TAG.test(String(tag)) || !["HOTEL", "GUEST"].includes(cls) || typeof installId !== "string" || !installId) return 0;

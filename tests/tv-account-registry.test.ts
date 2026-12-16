@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { ROOM_OCCUPIED_AT, addProtectedIdentity, classifyForCheckout, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { ROOM_OCCUPIED_AT, addProtectedIdentity, classifyForCheckout, forgetRemovedGuests, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
@@ -388,4 +388,28 @@ test("R1b. 12th review: an unlock that never reached the TV (timed out while the
   await see(ci + 5 * HOUR, [H]);
   await see(ci + 6 * HOUR, [G, H]);
   assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 2, ci, co, now })).guest, [], "one the TV received does");
+});
+
+test("R12. (owner 16/12/2026) a returning guest: after the verified removal is forgotten, the same account added during a LATER stay is GUEST on that stay's own evidence; one only missing from a report is not", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R12','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding,privacy_baseline_at) VALUES($1,$2,'tok-r12-abcdefghijklmno',$3,1,1,'tv_agent','tv2:dev12',3,3,$3) RETURNING id`, [o, room, now - 30 * DAY])).rows[0].id);
+  const inst = { owner: o, installId: "tv2:dev12" };
+  const see = (t: number, tags: string[], locked = true) => recordSightings(client, { ...inst, tags, now: t, locked });
+  const ci1 = now - 10 * DAY, co1 = now - 8 * DAY, ci2 = now - 3 * DAY, co2 = now - 1 * DAY;
+  await registerBaseline(client, { ...inst, tags: [H], now: ci1 - DAY });
+  await see(ci1 - DAY, [H]); await see(ci1 + HOUR, [H]); await see(ci1 + 2 * HOUR, [G, H]);
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 1, ci: ci1, co: co1, now: co1 })).guest, [G]);
+  // the cleanup removed G and the TV verified it → forgotten
+  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [G, H, "bad"] }), 1);
+  assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [H] }), 0, "HOTEL never forgotten");
+  await see(co1 + HOUR, [H]);
+  // the same guest comes back next stay and signs in again with Settings locked
+  await see(ci2 + HOUR, [H]); await see(ci2 + 2 * HOUR, [G, H]);
+  assert.deepEqual((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 2, ci: ci2, co: co2, now: co2 })).guest, [G], "judged afresh → GUEST");
+  // control (review 5 kept): an account that only went missing from a report is NOT forgotten and comes back UNKNOWN
+  await see(co2 + HOUR, [H]); await see(co2 + 2 * HOUR, [H, U]); await see(co2 + 3 * HOUR, [H]); await see(co2 + 4 * HOUR, [H, U]);
+  const ci3 = co2 + 2.5 * HOUR;
+  assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 3, ci: ci3, co: co2 + 5 * HOUR, now: co2 + 5 * HOUR })).unknown.includes(U));
 });

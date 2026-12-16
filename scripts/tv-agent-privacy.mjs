@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AGENT_LEASE_MS, AGENT_MIN_VERSION, agentOutcome, agentRetryDelayMs, APPROVED_PACKAGES, isRemovableGuestPackage, normalizeUninstallResult, STAFF_RECHECK_MS } from "./tv-privacy-core.mjs";
 import { baselineState, mayClear } from "./tv-identity-core.mjs";
 import { menuLockState } from "./tv-command-core.mjs";
-import { classifyForCheckout, identityCount, identityPepper, isGuest, MAX_IDENTS, learnBaselineIdentities, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
+import { classifyForCheckout, identityCount, identityPepper, isGuest, MAX_IDENTS, learnBaselineIdentities, forgetRemovedGuests, markIdentityHotel, parseTags, protectedIdentities, recordSightings, TAG } from "./tv-account-registry.mjs";
 import { componentKey, COMPONENT_REPORT_MIN_VERSION, parseReportedCaps } from "./tv2-core.mjs";
 
 /** v207 review: the longest an account step may keep a claimed job's lease alive (counted from the claim). */
@@ -357,6 +357,11 @@ export async function reportAgentJob(client, { owner, roomId, data, identity, po
     if (Number(out.checks.accountsRemoved ?? 0) > 0 || out.checks.accountRemoval === "REMOVED_VERIFIED") {
       const confirmed = Number((await client.query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C'`, [owner, j.id])).rows[0].n);
       if (confirmed < Math.max(1, Number(out.checks.accountsRemoved ?? 0))) out = { ...out, status: "NEEDS_STAFF", code: "ACCOUNT_REMOVAL_UNAUTHORIZED", pending: [...(out.pending ?? []).filter((x) => x !== "ACCOUNT_REMOVAL_UNAUTHORIZED"), "ACCOUNT_REMOVAL_UNAUTHORIZED"] };
+    }
+    // owner 16/12/2026: guest accounts removed and verified gone are forgotten — a returning guest is judged afresh
+    if (out.checks.accountRemoval === "REMOVED_VERIFIED" && out.code !== "ACCOUNT_REMOVAL_UNAUTHORIZED" && screen?.install_id) {
+      const gone = (await client.query(`SELECT target FROM tv_privacy_account_runs WHERE owner_id=$1 AND job_id=$2 AND state='C' AND target IS NOT NULL`, [owner, j.id])).rows.map((r) => String(r.target));
+      await forgetRemovedGuests(client, { owner, installId: String(screen.install_id), tags: gone });
     }
     const attempts = Number(j.attempt_count) || 1;
     const next = out.status === "RETRY_PENDING" ? now + agentRetryDelayMs(attempts) : out.status === "NEEDS_STAFF" ? now + STAFF_RECHECK_MS : null;

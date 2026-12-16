@@ -321,3 +321,32 @@ test("A12. (review 16/12/2026, MEDIUM-2) guest-account removal on: the job waits
   assert.equal(await claim(now + 2000), null);
   assert.equal((await query(`SELECT error_code FROM tv_privacy_jobs`)).rows[0].error_code, "NEW_GUEST");
 });
+
+test("A13. (owner 16/12/2026, returning guest) a GUEST account removed AND verified gone is forgotten by the registry; HOTEL / UNKNOWN rows and an unconfirmed removal are kept", async () => {
+  const H = "a00000000000000a", U = "a00000000000000b", T2 = "a00000000000000c";
+  const run = async (claimed: number) => {
+    const { query, client } = await fresh();
+    const now = Date.now();
+    const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q13','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+    const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q13-abcdefghijklmno',$3,1,1,'tv_agent','tv2:dev13',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+    await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev13','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
+    const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev13", binding: 3, roomCode: "Q13" };
+    for (const [acct, cls] of [[T, "GUEST"], [T2, "GUEST"], [H, "HOTEL"], [U, "UNKNOWN"]]) await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev13',$2,$3,$4,$4,'staff:test')`, [o, acct, cls, now]);
+    const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'Q13','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
+    await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+    const task = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now });
+    const d = { jobId: task!.id, leaseToken: task!.leaseToken, installId: "tv2:dev13", bindingVersion: 3 };
+    const auth = (x: Record<string, unknown>) => authorizeAgentJob(client, { owner: o, roomId: room, data: { ...d, ...x }, identity, now: now + 1000 });
+    assert.equal((await auth({ step: "account-first", target: T, run: "a".repeat(32) })).allowed, true);
+    assert.equal((await auth({ step: "account-confirm", target: T, run: "a".repeat(32) })).allowed, true);
+    const r = await reportAgentJob(client, { owner: o, roomId: room, data: { ...report({ accounts: 0, accountRemoval: "REMOVED_VERIFIED", accountsDetected: claimed, accountsRemoved: claimed }), ...d }, identity, now: now + 2000 });
+    return { status: r.status, rows: (await query(`SELECT acct FROM tv_account_registry WHERE owner_id=$1 AND install_id='tv2:dev13' ORDER BY acct`, [o])).rows.map((x) => String(x.acct)) };
+  };
+  // the TV claims 2 removals, the PMS confirmed only T → staff; nothing forgotten
+  const bad = await run(2);
+  assert.equal(bad.status, "NEEDS_STAFF");
+  assert.deepEqual(bad.rows, [H, U, T2, T].sort(), "unconfirmed evidence: the registry is untouched");
+  // T confirmed and verified removed → T forgotten; T2 (GUEST, not this run's), HOTEL, UNKNOWN kept
+  const ok = await run(1);
+  assert.deepEqual(ok.rows, [H, U, T2].sort(), "only the verified-removed GUEST account is forgotten");
+});
