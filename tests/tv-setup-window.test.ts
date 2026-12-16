@@ -811,3 +811,23 @@ test("9th review LOW-3: a move of a checked-in guest runs the IR A/C stay hook f
   assert.equal(await lim(a.id), 0, "the room left: a new (empty) stay state");
   assert.equal(await lim(b.id), 0, "the new room: the guest's stay starts");
 });
+
+test("16th review LOW 1: moving a guest out of a room another guest is (wrongly) checked in to still expires «Welcome, <name>» there — nothing else of that room is touched", async () => {
+  const db = await setup();
+  const a = await appRoom(db, "420"), b = await appRoom(db, "421");
+  const guest = await stay(db, a.id), other = await stay(db, a.id);
+  const now = Date.now();
+  const msg = async (bookingId: number | null) => {
+    const m = Number((await db.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,to_all,booking_id) VALUES($1,'{}',0,$2,$3,0,$4) RETURNING id`, [OWNER, bookingId ? null : 1, now - 60_000, bookingId])).rows[0].id);
+    await db.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, OWNER, a.id, now + 12 * 3_600_000]);
+    return m;
+  };
+  const mine = await msg(guest), theirs = await msg(other), note = await msg(null);
+  const res = await patch(guest, { version: 1, action: "move", roomId: b.id });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const live = async (m: number) => Number((await db.query(`SELECT expires_at FROM tv_message_rooms WHERE message_id=$1`, [m])).rows[0].expires_at) > Date.now();
+  assert.equal(await live(mine), false, "before the fix: the moved guest's welcome stayed on the other guest's TV");
+  assert.equal(await live(theirs), true);
+  assert.equal(await live(note), true);
+  assert.equal((await db.query(`SELECT operational_status FROM rooms WHERE id=$1`, [a.id])).rows[0].operational_status, "clean", "the room is not «left»");
+});

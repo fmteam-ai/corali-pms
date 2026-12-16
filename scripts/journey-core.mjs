@@ -78,7 +78,8 @@ export function evalClimate(c) {
 /** Corali TV: a personal welcome on the room TV, confirmed when the TV reports that it was shown. */
 export function evalTvWelcome(c) {
   const { now, tv, prev, booking: b } = c;
-  if (!tv) return { status: "skipped", detail: "Δεν υπάρχει Corali TV στο δωμάτιο.", next: null };
+  // 16th review: checked again hourly — a guest moved into a room with a TV is welcomed there
+  if (!tv) return { status: "skipped", detail: "Δεν υπάρχει Corali TV στο δωμάτιο.", next: now + 60 * MIN };
   const r = prev?.result ?? {};
   if (!r.messageId) return { status: "pending", detail: `Αποστολή προσωπικού καλωσορίσματος (${firstName(b.guestName) || "πελάτης"}).`, next: now + 5 * MIN, action: { type: "tv_send" } };
   if (tv.seenAt) return { status: "succeeded", detail: `Προβλήθηκε στην τηλεόραση στις ${hhmm(tv.seenAt)}.`, next: null };

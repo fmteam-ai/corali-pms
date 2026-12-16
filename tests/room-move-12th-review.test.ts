@@ -62,7 +62,7 @@ test("12th review LOW: a message from before to_all existed (NULL) keeps the old
   assert.equal(await expiry(q, one, a), now);
 });
 
-test("12th review MED (2nd form): a welcome committed just before the move, with a «now» later than the move's, is still expired", async () => {
+test("12th review MED (2nd form): a welcome committed just before the move, with a «now» later than the move's, is still expired (by its booking, 14th review)", async () => {
   const db = await freshDb();
   const q = db.query;
   const { a, g } = await seed(q);
@@ -73,7 +73,7 @@ test("12th review MED (2nd form): a welcome committed just before the move, with
   assert.equal(await expiry(q, m, a), moveNow, "before the fix: m.created_at<=now skipped it — the welcome with the name stayed 12 h");
 });
 
-test("13th review LOW-1: a welcome from a journey pass that started before the check-in committed is still that guest's at vacate", async () => {
+test("13th review LOW-1: a welcome from a journey pass that started before the check-in committed is still that guest's at vacate (stored at the DB clock, expired by its booking)", async () => {
   const db = await freshDb();
   const q = db.query;
   const { a, g } = await seed(q);
@@ -188,6 +188,30 @@ test("15th review LOW-2: a guest moved A→B→A with no journey pass in B gets 
   assert.equal(await live(a), 1, "before the fix: the old expired copy in A counted as «here» — no welcome ever shown");
 });
 
+test("16th review LOW 2: a guest in a room with no TV is checked again hourly — moved into a room with a TV, they are welcomed there", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  await q(`DELETE FROM tv_screens WHERE room_id=$1`, [a]);
+  const pool = { query: q }, t0 = Date.now();
+  await runJourney({ pool, owner: o, now: t0, bookingId: g, step: "tv_welcome" });
+  const row = (await q(`SELECT status,next_check_at FROM journey_actions WHERE step='tv_welcome'`)).rows[0];
+  assert.equal(row.status, "skipped");
+  assert.ok(Number(row.next_check_at) <= t0 + 61 * 60_000, "before the fix: next check in a year");
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b, t0 + 1]);
+  const r = await runJourney({ pool, owner: o, now: t0 + 61 * 60_000, bookingId: g, step: "tv_welcome" });
+  assert.deepEqual(r.actions.map((x: { action: string }) => x.action), ["tv_send"]);
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE room_id=$1`, [b])).rows[0].n), 1);
+});
+
+test("16th review NIT 3: a move audit row whose after_json is not JSON never breaks the check-out", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, g } = await seed(q);
+  await q(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move','x','not json',$3)`, [o, g, Date.now() - 1000]);
+  await vacateRoom(db.c, o, a, g, Date.now());
+});
+
 const binDir = (() => {
   const base = "/usr/lib/postgresql";
   if (!existsSync(base)) return null;
@@ -267,4 +291,8 @@ test("12th/13th review coverage: on real PostgreSQL, the journey commits FIRST a
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("16th review LOW 1: the paid upgrade (confirmOrder) expires the guest's welcome in a room another guest is in, like the reservation route", () => {
+  assert.match(readFileSync("lib/guest-orders.ts", "utf8"), /vacatedOld = true;\s*\} else await expireGuestWelcome\(c, ownerId, oldRoom, Number\(b\.id\), now\);/);
 });

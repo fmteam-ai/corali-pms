@@ -26,7 +26,7 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
        AND (m.booking_id=$4 OR (m.booking_id IS NULL
          AND (m.created_at<=$3 OR (m.created_by IS NULL AND m.created_at<=(extract(epoch from clock_timestamp())*1000)::bigint))
          AND m.created_at>=GREATEST(COALESCE(b.checked_in_at,0),COALESCE((SELECT max(a.created_at) FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$4
-             AND a.action='move' AND a.after_json::jsonb->>'room_id'=($2::bigint)::text AND a.created_at<=$3),0),
+             AND a.action='move' AND (CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)=($2::bigint)::text AND a.created_at<=$3),0),
              CASE WHEN b.room_id=$2 THEN COALESCE(b.room_assigned_at,0) ELSE 0 END)
          AND COALESCE(m.to_all,CASE WHEN (SELECT count(*) FROM tv_message_rooms t2 WHERE t2.message_id=t.message_id)>1 THEN 1 ELSE 0 END)=0
          AND NOT EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.room_id=$2 AND o.status='checked_in' AND o.id<>$4)))`, [ownerId, roomId, now, bookingId]);
@@ -35,6 +35,15 @@ export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
      WHERE NOT EXISTS (SELECT 1 FROM housekeeping_tasks WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned') AND task_type<>'maintenance')`, [ownerId, roomId, now, bookingId]);
   // (review LOW-3: a maintenance job in the room is neither the departure clean nor bound to the stay)
   await client.query(`UPDATE housekeeping_tasks SET booking_id=$3 WHERE owner_id=$1 AND room_id=$2 AND status IN ('todo','in_progress','cleaned') AND task_type<>'maintenance' AND booking_id IS NULL`, [ownerId, roomId, bookingId]);
+}
+/**
+ * 16th review: the guest's own journey welcome (by booking) in a room they leave, unseen — expired even when the room is
+ * not «left» (another guest wrongly checked in there: its tasks, «Do not disturb» and TV stay as they are, but «Welcome,
+ * <name>» is certainly this guest's). vacateRoom does the same as part of its expiry.
+ */
+export async function expireGuestWelcome(client, ownerId, roomId, bookingId, now) {
+  await client.query(`UPDATE tv_message_rooms t SET expires_at=$3 FROM tv_messages m
+     WHERE m.id=t.message_id AND m.owner_id=$1 AND m.booking_id=$4 AND t.owner_id=$1 AND t.room_id=$2 AND t.seen_at IS NULL AND t.expires_at>$3`, [ownerId, roomId, now, bookingId]);
 }
 /** True when this change takes a checked-in guest out of a room (the old room must then be cleaned). */
 export const leavesRoom = (action, beforeStatus, beforeRoomId, afterRoomId) =>

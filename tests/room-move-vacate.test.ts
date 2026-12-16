@@ -36,7 +36,7 @@ test("reservation route: check-out and a checked-in room move both vacate the ol
   const src = readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8");
   assert.match(src, /await vacateRoom\(client,user\.ownerId,next\.roomId,id,now\)/);
   // (review 15/12/2026: only without another guest in the old room; its TV is not switched off — tests/room-move-privacy.test.ts)
-  assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)&&!\(await otherGuestIn\(client,user\.ownerId,Number\(before\.room_id\),id\)\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\)/);
+  assert.match(src, /if\(leavesRoom\(input\.action,before\.status,before\.room_id,next\.roomId\)\)\{\s*if\(!\(await otherGuestIn\(client,user\.ownerId,Number\(before\.room_id\),id\)\)\)\{\s*await vacateRoom\(client,user\.ownerId,Number\(before\.room_id\),id,now\)/);
   assert.match(src, /for\(const r of \[Number\(prevRoomId\),Number\(updated\.room_id\|\|0\)\]\.filter\(\(x\)=>x>0\)\)\{\s*void syncRoomPower\(user\.ownerId,r\)[^}]*void syncAc\(user\.ownerId,\[r\]\)/);
   assert.doesNotMatch(src, /UPDATE rooms SET operational_status='dirty'/); // one implementation only
 });
