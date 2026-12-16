@@ -404,6 +404,8 @@ test("R12. (owner 16/12/2026) a returning guest: after the verified removal is f
   // the cleanup removed G and the TV verified it → removal tombstone
   assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [G, H, "bad"], jobId: 7, now: co1 + 10 * MIN }), 1);
   assert.equal(await forgetRemovedGuests(client, { ...inst, tags: [H], now: co1 + 10 * MIN }), 0, "HOTEL never forgotten");
+  assert.equal(await forgetRemovedGuests(client, { owner: o, installId: "tv2:never-reported", tags: [G], now: co1 + 10 * MIN }), 0);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM tv_account_sight WHERE install_id='tv2:never-reported'`)).rows[0].n, 0, "no orphan sight row");
   // review (M1): a read taken BEFORE the removal and delivered late never brings G back
   await see(co1 + 5 * MIN, [G, H]);
   await see(co1 + 9 * MIN, [G, H]);

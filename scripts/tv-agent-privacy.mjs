@@ -54,8 +54,8 @@ export async function stillRegistered(client, j) {
   if (here) return b.status === "checked_out";
   if (b.status !== "checked_in" && b.status !== "checked_out") return false;
   const moved = await client.query(
-    `SELECT 1 FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
-        AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=($3::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($3::bigint)::text LIMIT 1`,
+    `SELECT 1 FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'status' END)='checked_in'
+        AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END)=($3::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($3::bigint)::text LIMIT 1`,
     [j.owner_id, j.booking_id, j.room_id],
   );
   return moved.rows.length > 0;
@@ -77,8 +77,8 @@ export async function stayWindow(client, owner, j) {
   if (!(to > 0) || !(checkedIn > 0) || to < checkedIn) return { from: 0, to: 0 };
   const m = (await client.query(
     // (review 16/12/2026 LOW: a row whose before_json is not JSON is not taken as a move into the room — it would narrow the window)
-    `SELECT max(a.created_at) AS t FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND a.before_json LIKE '{%'
-        AND (CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)=($3::bigint)::text AND ((CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($3::bigint)::text
+    `SELECT max(a.created_at) AS t FROM reservation_audit a WHERE a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND a.before_json LIKE '{%}'
+        AND (CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)=($3::bigint)::text AND ((CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($3::bigint)::text
         AND a.created_at<=$4`,
     [owner, j.booking_id, j.room_id, to],
   )).rows[0];

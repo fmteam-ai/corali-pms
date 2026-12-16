@@ -670,7 +670,7 @@ const leftRoom = async (db: DB, guest: number, roomId: number) => ({
   status: String((await db.query(`SELECT operational_status FROM rooms WHERE id=$1`, [roomId])).rows[0].operational_status),
   clean: (await db.query(`SELECT 1 FROM housekeeping_tasks WHERE room_id=$1 AND task_type='departure_clean' AND booking_id=$2`, [roomId, guest])).rows.length,
   job: (await db.query(`SELECT status FROM tv_privacy_jobs WHERE booking_id=$1 AND room_id=$2`, [guest, roomId])).rows.map((x) => String(x.status)),
-  moves: (await db.query(`SELECT 1 FROM reservation_audit WHERE booking_id=$1 AND action='move' AND (CASE WHEN before_json LIKE '{%' THEN before_json::jsonb->>'room_id' END)=($2::bigint)::text`, [guest, roomId])).rows.length,
+  moves: (await db.query(`SELECT 1 FROM reservation_audit WHERE booking_id=$1 AND action='move' AND (CASE WHEN before_json LIKE '{%}' THEN before_json::jsonb->>'room_id' END)=($2::bigint)::text`, [guest, roomId])).rows.length,
 });
 
 test("room move (route): a checked-in guest moved to another room — or to «no room» — leaves the old room dirty, cleaned and its TV cleared", async () => {

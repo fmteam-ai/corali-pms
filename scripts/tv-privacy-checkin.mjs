@@ -9,10 +9,12 @@ const job = (r) => (r && r.status ? { status: String(r.status), checks: r.checks
 // room is what matters, whenever the current guest arrived.
 // Review 15/12/2026 (HIGH-2): a checked-in guest MOVED OUT of the room (reservation_audit «move», before: this room and
 // checked in; after: another room) is a departure of the room too, with the clearing of this room for that booking.
+// Full review 16/12/2026 (LOW-2): an unreadable «after» (not a JSON object) counts as leaving the room — on purpose,
+// the safe side (a clearing to settle / the room shown occupied); stillRegistered never clears while the guest is in it.
 export const MOVE_OUTS = `
   SELECT a.booking_id,a.created_at AS out_at FROM reservation_audit a
-   WHERE a.owner_id=$1 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
-     AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=($2::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($2::bigint)::text`;
+   WHERE a.owner_id=$1 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'status' END)='checked_in'
+     AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END)=($2::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($2::bigint)::text`;
 const LAST_DEPARTURE = `
   SELECT d.booking_id,d.out_at,j.id AS job_id,j.status,j.checks,j.ready_at_ms,j.staff_checked_at_ms,j.error_code
     FROM (SELECT b.id AS booking_id,COALESCE(b.checked_out_at,0) AS out_at FROM bookings b

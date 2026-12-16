@@ -304,6 +304,11 @@ test("A12. (review 16/12/2026, MEDIUM-2) guest-account removal on: the job waits
   assert.ok(await claim(), "a staff language command does not hold the job");
   await cmd("PENDING", now, "auto", "MENU_LOCK");
   assert.ok(await claim(), "another automatic command does not hold the job");
+  // full review (test gap): another room's automatic language command does not hold this room's job
+  const other = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q2','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  await query(`DELETE FROM tv_screen_commands`);
+  await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at) VALUES($1,$2,'SET_LANGUAGE','auto','PENDING',$3,$4)`, [o, other, now, now + 3_600_000]);
+  assert.ok(await claim(), "another room's language command does not hold the job");
   await cmd("PENDING", now - 16 * 60_000);
   assert.ok(await claim(), "never more than 15′: an old command no longer holds the job");
   // an expired command never holds the job; a wait leaves the job untouched (no attempt counted, no run row)
@@ -331,6 +336,7 @@ test("A13. (owner 16/12/2026, returning guest) a GUEST account removed AND verif
     const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q13-abcdefghijklmno',$3,1,1,'tv_agent','tv2:dev13',3,3) RETURNING id`, [o, room, now])).rows[0].id);
     await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at,privacy_remove_accounts) VALUES($1,'dev13','k','ACTIVE',$2,3,$3,$3,1)`, [o, screen, now]);
     const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev13", binding: 3, roomCode: "Q13" };
+    await query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,'tv2:dev13',$2,1)`, [o, now - 60_000]); // the TV has reported (registry rows exist)
     for (const [acct, cls] of [[T, "GUEST"], [T2, "GUEST"], [H, "HOTEL"], [U, "UNKNOWN"]]) await query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms,classified_by) VALUES($1,'tv2:dev13',$2,$3,$4,$4,'staff:test')`, [o, acct, cls, now]);
     const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'Q13','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
     await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
@@ -364,4 +370,11 @@ test("A13. (owner 16/12/2026, returning guest) a GUEST account removed AND verif
   assert.notEqual(ok.code, "ACCOUNT_REMOVAL_UNAUTHORIZED");
   assert.deepEqual(ok.rows, [H, U, T2].sort());
   assert.deepEqual(ok.tomb, [[T, `removed:job${ok.job}`, ok.at]], "only the verified-removed GUEST account gets the tombstone");
+});
+
+test("A14. (full review 16/12/2026, test gap) the TV poll queues and delivers the automatic language BEFORE it claims the clearing — the wait applies from the first poll after check-out", () => {
+  const route = readFileSync("app/api/public/tv/[token]/urgent/route.ts", "utf8");
+  const lang = route.indexOf("await tvAutoLanguage("), deliver = route.indexOf("await agentCheck("), claim = route.indexOf("await agentPrivacyClaim(");
+  assert.ok(lang > 0 && claim > 0 && lang < claim, `${lang} ${claim}`);
+  assert.ok(deliver > 0 && deliver < claim, `${deliver} ${claim}`);
 });

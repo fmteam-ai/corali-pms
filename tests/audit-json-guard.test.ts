@@ -1,7 +1,7 @@
 // Owner's independent review 16/12/2026 (note 1): every read of reservation_audit.before_json / after_json as JSON
 // must survive a row that is not JSON (an old, hand-edited or empty audit row). Before the fix a single such «move»
 // row made the query throw — which, under the «block» check-in rule, could stop check-ins in rooms with a TV and
-// break the TV-privacy page. Pattern (as in scripts/room-vacate.mjs): CASE WHEN x LIKE '{%' THEN x::jsonb->>'k' END.
+// break the TV-privacy page. Pattern (as in scripts/room-vacate.mjs): CASE WHEN x LIKE '{%}' THEN x::jsonb->>'k' END.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -44,6 +44,9 @@ test("a non-JSON «move» audit row does not break check-in privacy, the privacy
   await audit(a, "", "<b>x</b>", 6500);
   await audit(a, JSON.stringify({ status: "checked_in", room_id: r112.id }), "garbage", 7000);
   await audit(a, "x", JSON.stringify({ room_id: r113.id }), 8000); // (a broken «from» must not count as a move into 113)
+  // full review 16/12/2026 (LOW-1): truncated JSON that starts with «{» (the old guard let it reach the ::jsonb cast)
+  await audit(a, `{"status":"checked_in","room_id":${r112.id}`, `{"room_id":${r113.id}`, 8500);
+  await audit(a, "{oops", "{", 8600);
 
   // MOVE_OUTS (check-in rule) and the privacy page's risk list
   // 112's last departure is the move-out at 5000 with no clearing proof → a risk is reported (the bad rows did not hide it)
@@ -82,7 +85,7 @@ test("no unguarded reservation_audit JSON read is left in the code", () => {
       // any cast of these columns to json/jsonb, with or without an alias, quoted, parenthesised or via CAST(... AS ...)
       for (const m of line.matchAll(/(?:\b(\w+)\.)?"?(before|after)_json"?\)?\s*(?:::\s*jsonb?\b|\s+AS\s+jsonb?\b)/gi)) {
         const col = `${m[1] ? m[1] + "." : ""}${m[2]}_json`;
-        const guard = `CASE WHEN ${col} LIKE '{%' THEN ${col}::jsonb`;
+        const guard = `CASE WHEN ${col} LIKE '{%}' THEN ${col}::jsonb`;
         if (!line.slice(0, m.index! + m[0].length).endsWith(guard)) bad.push(`${f}:${i + 1}`);
       }
     });
@@ -104,6 +107,7 @@ test("the TV-privacy page and the «review_departure» action survive a non-JSON
     await q(ins, [o, b, JSON.stringify({ room_id: rid, status: "checked_in" }), JSON.stringify({ room_id: other }), 5000]);
     await q(ins, [o, b, "not json", "", 6000]);
     await q(ins, [o, b, JSON.stringify({ room_id: rid, status: "checked_in" }), "garbage", 7000]);
+    await q(ins, [o, b, `{"room_id":${rid},"status":"checked_in"`, `{"room_id":${other}`, 7500]);
     const { privacyOverview } = loadModule("lib/tv-privacy.ts");
     await privacyOverview(o); // threw «invalid input syntax for type json» before the fix
     const route = readFileSync("app/api/pms/tv-privacy/route.ts", "utf8");

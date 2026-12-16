@@ -150,8 +150,8 @@ export async function forgetRemovedGuests(client, { owner, installId, tags, jobI
   if (typeof installId !== "string" || !installId || !Array.isArray(tags)) return 0;
   const list = [...new Set(tags.filter((t) => typeof t === "string" && TAG.test(t)))];
   if (list.length === 0) return 0;
-  await client.query(`INSERT INTO tv_account_sight(owner_id,install_id,last_report_ms,last_locked) VALUES($1,$2,0,0) ON CONFLICT (owner_id,install_id) DO NOTHING`, [owner, installId]);
-  await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId]);
+  // (full review NIT-3: no sight row is created here — an installation that never reported has no registry rows)
+  if ((await client.query(`SELECT 1 FROM tv_account_sight WHERE owner_id=$1 AND install_id=$2 FOR UPDATE`, [owner, installId])).rows.length === 0) return 0;
   const r = await client.query(
     `UPDATE tv_account_registry SET gone_at_ms=$4,absent_at_ms=$4,classified_by=$5,classified_at_ms=$4 WHERE owner_id=$1 AND install_id=$2 AND class='GUEST' AND acct = ANY($3::text[])`,
     [owner, installId, list, now, `removed:job${Math.max(0, Math.trunc(Number(jobId) || 0))}`]);
@@ -257,7 +257,7 @@ export async function staffInRoom(client, { owner, screenId, from, to, now = Dat
      UNION ALL SELECT 1 FROM housekeeping_service_done d WHERE d.owner_id=$1 AND d.done_at BETWEEN $3 AND $4
         AND (d.room_id=$2 OR (d.room_id IS NULL AND EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=d.owner_id AND b.id=d.booking_id
               AND (b.room_id=$2 OR EXISTS (SELECT 1 FROM reservation_audit a WHERE a.owner_id=b.owner_id AND a.booking_id=b.id AND a.action='move'
-                   AND ($2::bigint)::text IN ((CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END),(CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)))))))
+                   AND ($2::bigint)::text IN ((CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END),(CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)))))))
         -- (9th review NIT: an old row without its room counts for every room the guest was in — staff presence protects)
      UNION ALL SELECT 1 FROM maintenance_notices WHERE owner_id=$1 AND room_id=$2 AND reported_at <= $4 AND COALESCE(resolved_at,$5::bigint) >= $3
      LIMIT 1`,
@@ -356,8 +356,8 @@ export const ROOM_OCCUPIED_AT = `
   SELECT 1 FROM bookings WHERE owner_id=$1 AND room_id=$2 AND checked_in_at IS NOT NULL AND checked_in_at<=$3 AND (checked_out_at IS NULL OR checked_out_at>$3)
   UNION ALL
   SELECT 1 FROM reservation_audit a JOIN bookings b ON b.owner_id=a.owner_id AND b.id=a.booking_id
-   WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
-     AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=($2::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($2::bigint)::text
+   WHERE a.owner_id=$1 AND a.action='move' AND a.created_at>$3 AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'status' END)='checked_in'
+     AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END)=($2::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($2::bigint)::text
      AND b.checked_in_at IS NOT NULL AND b.checked_in_at<=$3
   LIMIT 1`;
 

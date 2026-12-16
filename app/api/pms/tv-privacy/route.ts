@@ -136,8 +136,8 @@ async function handlePOST(request: Request) {
                 WHERE b.owner_id=$1 AND b.id=$2 AND b.status='checked_out' AND ($5::bigint IS NULL OR b.room_id=$5::bigint)
                UNION ALL
                SELECT a.owner_id,a.booking_id,$5::bigint,max(a.created_at) FROM reservation_audit a
-                WHERE $5::bigint IS NOT NULL AND a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'status' END)='checked_in'
-                  AND (CASE WHEN a.before_json LIKE '{%' THEN a.before_json::jsonb->>'room_id' END)=($5::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($5::bigint)::text
+                WHERE $5::bigint IS NOT NULL AND a.owner_id=$1 AND a.booking_id=$2 AND a.action='move' AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'status' END)='checked_in'
+                  AND (CASE WHEN a.before_json LIKE '{%}' THEN a.before_json::jsonb->>'room_id' END)=($5::bigint)::text AND ((CASE WHEN a.after_json LIKE '{%}' THEN a.after_json::jsonb->>'room_id' END)) IS DISTINCT FROM ($5::bigint)::text
                 GROUP BY a.owner_id,a.booking_id) d
          JOIN tv_screens s ON s.owner_id=d.owner_id AND s.room_id=d.room_id AND s.active=1
         WHERE NOT EXISTS (SELECT 1 FROM tv_privacy_jobs j WHERE j.owner_id=d.owner_id AND j.booking_id=d.id AND j.room_id=d.room_id)
