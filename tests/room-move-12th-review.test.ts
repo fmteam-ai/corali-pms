@@ -1827,6 +1827,26 @@ test("45th review LOW-1: a stuck check-in invitation says what is known of the a
   const lateFlight = ev2([{ ...preU, channel: "whatsapp", status: "processing" }, fA(3), { ...invU, status: "failed", error: "x", attempts: 2 }], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
   assert.ok(!String(lateFlight.detail).includes("Η ώρα check-in πέρασε"), "before the fix: «στείλτε τις χειροκίνητα» beside «περιμένετε να ολοκληρωθεί»");
   assert.equal(lateFlight.status, "pending");
+  // (67th review LOW-3: a queued instructions copy too — claimed within a minute, so no «send by hand» tail over it)
+  const lateQueued = ev2([{ ...preU, channel: "whatsapp", status: "pending" }, fA(2)], { prev: { result: { retries: 2 } }, today: "2026-12-20", now: 3_000_000 });
+  assert.ok(!String(lateQueued.detail).includes("Η ώρα check-in πέρασε"), "before the fix: «στείλτε τις χειροκίνητα» beside «περιμένετε να ολοκληρωθεί»"); assert.equal(lateQueued.status, "pending");
+  // (67th review LOW-4: «after 2 retries» only for a message the retries included — counted by the worker)
+  const invFirst = ev2([{ ...invU, status: "failed", error: "x", attempts: 5 }], { prev: { result: { retries: 2, retriedCounts: { pre_arrival: 2 } } } });
+  assert.match(String(invFirst.detail), /^Η πρόσκληση για online check-in δεν στάλθηκε \(WhatsApp: x\)\./, "before the fix: «ούτε μετά από 2 επαναλήψεις» for a message never retried");
+  assert.match(String(ev2([{ ...invU, status: "failed", error: "x", attempts: 5 }], { prev: { result: { retries: 2, retriedCounts: { pre_arrival: 2, checkin: 1 } } } }).detail), /δεν στάλθηκε ούτε μετά από 1 επανάληψη \(WhatsApp: x\)/);
+  assert.match(String(ev2([fA(5)], { prev: { result: { retries: 2, retriedCounts: { pre_arrival: 2 } } } }).detail), /δεν στάλθηκε ούτε μετά από 2 επαναλήψεις/);
+  assert.match(worker, /for \(const e of evs\) counts\[e\] = Number\(counts\[e\] \?\? 0\) \+ 1;/);
+  assert.match(worker, /retriedAt: now, retriedCounts: counts \}/);
+  // (67th review NIT-5: the switched-off message waits for a copy on its way — the retried one is still named)
+  const nameIt = ev2([{ ...preU, status: "failed", error: "a" }, { ...preU, channel: "whatsapp", status: "processing" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 0 } } });
+  assert.match(String(nameIt.detail), /Νέα προσπάθεια 1\/2 για την πρόσκληση\.$/);
+  // (67th review MED-1/LOW-2: an invitation copy of unknown result — no «Επανάληψη» (it would send nothing), the copy said)
+  const stuckU = ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...invU, channel: "email", status: "failed", error: STALE_QUEUE }, invU], { preArrivalAutomationOn: false });
+  assert.match(String(stuckU.detail), /Η πρόσκληση για online check-in έμεινε επίσης κολλημένη σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε — δείτε τη σελίδα «Αξιοπιστία»· αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\.$/);
+  assert.ok(!String(stuckU.detail).includes("«Επανάληψη»"));
+  // the instructions stuck with an unknown copy, the invitation stuck — named, «Επανάληψη» for it (what the button sends)
+  const stuckP = ev2([{ ...preU, status: "failed", error: STALE_QUEUE }, { ...preU, channel: "whatsapp" }, { ...invU, status: "failed", error: STALE_QUEUE }], { preArrivalAutomationOn: false });
+  assert.match(String(stuckP.detail), /επιβεβαιώστε το\. Η πρόσκληση για online check-in έμεινε επίσης κολλημένη· αν χρειάζεται ακόμη, πατήστε «Επανάληψη»\.$/, "before the fix: the stuck invitation the button sends was not named");
   // (66th review LOW-3: a message switched off was never retried — not «ούτε μετά από 2 επαναλήψεις»)
   const mix2 = ev2([{ ...preU, status: "failed", error: "a" }, { ...invU, status: "failed", error: "b" }], { preArrivalAutomationOn: false, prev: { result: { retries: 2 } } });
   assert.match(String(mix2.detail), /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: a\)\. Στείλτε τις οδηγίες χειροκίνητα/, "before the fix: «ούτε μετά από 2 επαναλήψεις» for a message never retried");
@@ -2222,6 +2242,8 @@ test("65th review MED-2: a failed message switched off is never queued again —
   assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: the instructions were queued too — the sender skips them and they vanish");
   const step = (await q(`SELECT status,alerted_at FROM journey_actions WHERE id=$1`, [x.id])).rows[0];
   assert.equal(step.status, "failed"); assert.notEqual(step.alerted_at, null, "reception alerted for the instructions at once");
+  // (67th review LOW-4: the worker counts which messages the retry included)
+  assert.deepEqual(JSON.parse(String((await q(`SELECT result_json FROM journey_actions WHERE id=$1`, [x.id])).rows[0].result_json)).retriedCounts, { checkin: 1 });
   await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='WA 131',updated_at=$2 WHERE booking_id=$1 AND event_key='checkin'`, [x.g, now]);
   const res = await retryJourney(o, x.id, 1) as { requeued?: number };
   assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: «Επανάληψη» queued the switched-off instructions");
@@ -2238,6 +2260,12 @@ test("65th review MED-2: a failed message switched off is never queued again —
   const res2 = await retryJourney(o, x.id, 1) as { requeued?: number };
   assert.deepEqual(await rows(), ["checkin:pending", "pre_arrival:failed"], "before the fix: nothing requeued — the stuck invitation could never be retried");
   assert.equal(res2.requeued, 1);
+  // (67th review MED-1: a copy of the invitation of unknown result — «Επανάληψη» sends nothing, as the step says)
+  await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error=$2,updated_at=$3 WHERE booking_id=$1`, [x.g, STALE_QUEUE, now]);
+  await q(`INSERT INTO message_deliveries(owner_id,booking_id,event_key,channel,scheduled_at,status,attempts,last_error,created_at,updated_at) VALUES($1,$2,'checkin','email',1,'uncertain',1,NULL,1,$3)`, [o, x.g, now]);
+  const res4 = await retryJourney(o, x.id, 1) as { requeued?: number };
+  assert.equal(res4.requeued ?? 0, 0);
+  await q(`DELETE FROM message_deliveries WHERE booking_id=$1 AND status='uncertain'`, [x.g]);
   // no settings saved (automation off): nothing queued — a resend would be skipped
   await q(`DELETE FROM message_automation_settings WHERE owner_id=$1`, [o]);
   await q(`UPDATE message_deliveries SET status='failed',attempts=5,last_error='SMTP 451',updated_at=$2 WHERE booking_id=$1`, [x.g, now]);
