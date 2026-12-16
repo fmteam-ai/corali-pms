@@ -126,3 +126,66 @@ test("NIT: root causes attribute a maintenance notice to the guest in the room W
 test("NIT: room climate «A/C on since» starts when the guest got THIS room", () => {
   assert.match(readFileSync("scripts/room-climate-worker.mjs", "utf8"), /SELECT GREATEST\(b\.checked_in_at,COALESCE\(b\.room_assigned_at,0\)\) FROM bookings b WHERE b\.owner_id=c\.owner_id AND b\.room_id=c\.room_id AND b\.status='checked_in'/);
 });
+
+test("10th review MED-1/2: check-out keeps another checked-in guest's messages, hotel-wide notices, and messages from before the leaving guest arrived", async () => {
+  const { q, room, bk, move } = await setup();
+  const a = await room("101"), b = await room("102"), c = await room("103");
+  const now = Date.now();
+  const send = async (createdAt: number, rooms: number[]) => {
+    const m = Number((await q(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_at) VALUES($1,'{}',0,$2) RETURNING id`, [o, createdAt])).rows[0].id);
+    for (const r of rooms) await q(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m, o, r, now + 5 * H]);
+    return m;
+  };
+  const exp = async (m: number, r: number) => Number((await q(`SELECT expires_at FROM tv_message_rooms WHERE message_id=$1 AND room_id=$2`, [m, r])).rows[0].expires_at);
+  // X leaves 101 (checked in 10 h ago); a message for X, a notice to all rooms, one sent before X arrived
+  const x = await bk("X", "checked_out", a.id, { inAt: now - 10 * H, outAt: now });
+  const forX = await send(now - 2 * H, [a.id]);
+  const pool = await send(now - H, [a.id, b.id, c.id]);
+  const before = await send(now - 12 * H, [a.id]);
+  await vacateRoom({ query: q }, o, a.id, x, now);
+  assert.equal(await exp(forX, a.id), now, "X's own message expires");
+  assert.equal(await exp(pool, a.id), now + 5 * H, "a notice to several rooms is the hotel's — kept for the arriving guest");
+  assert.equal(await exp(before, a.id), now + 5 * H, "sent before X was in the room — not X's");
+  // a forgotten check-out corrected: Z is still checked in to 102 when W (who stayed past their date) is checked out
+  const w = await bk("W", "checked_out", b.id, { inAt: now - 40 * H, outAt: now });
+  await bk("Z", "checked_in", b.id, { inAt: now - 3 * H });
+  const forZ = await send(now - H, [b.id]);
+  await vacateRoom({ query: q }, o, b.id, w, now);
+  assert.equal(await exp(forZ, b.id), now + 5 * H, "Z (in the room now) keeps their messages");
+  // a guest moved INTO 103 an hour ago and out now: only what was sent since they came in
+  const y = await bk("Y", "checked_in", a.id, { inAt: now - 20 * H });
+  await move(y, b.id, c.id, now - H);
+  const toY = await send(now - 30 * 60_000, [c.id]), older = await send(now - 2 * H, [c.id]);
+  await vacateRoom({ query: q }, o, c.id, y, now);
+  assert.equal(await exp(toY, c.id), now);
+  assert.equal(await exp(older, c.id), now + 5 * H, "before Y moved in");
+});
+
+test("10th review LOW-1: a notice is not blamed on a guest who moved into the room only after it was reported", async () => {
+  const { q, room, bk, move } = await setup();
+  const src = readFileSync("scripts/root-cause-core.mjs", "utf8");
+  const sql = /soft\("maintenance", `(SELECT m\.id[\s\S]*?)`/.exec(src)![1];
+  const s = await room("201"), r = await room("202"), t = await room("203");
+  const now = Date.now();
+  // in S from 50 h ago, moved into R 30 h ago, out of R to T 5 h ago
+  const g = await bk("G", "checked_in", t.id, { inAt: now - 50 * H });
+  await move(g, s.id, r.id, now - 30 * H);
+  await q(`UPDATE reservation_audit SET created_at=$2 WHERE booking_id=$1`, [g, now - 30 * H]);
+  await q(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'1','move',$3,$4,$5)`, [o, g, JSON.stringify({ status: "checked_in", room_id: r.id, room_assigned_at: now - 30 * H }), JSON.stringify({ status: "checked_in", room_id: t.id }), now - 5 * H]);
+  await q(`INSERT INTO maintenance_notices(owner_id,room_id,description,reported_at) VALUES($1,$2,'AC noisy',$3)`, [o, r.id, now - 40 * H]); // before G was in R
+  await q(`INSERT INTO maintenance_notices(owner_id,room_id,description,reported_at) VALUES($1,$2,'TV broken',$3)`, [o, r.id, now - 10 * H]); // while G was in R
+  const rows = (await q(sql + " ORDER BY m.reported_at", [o, now - 72 * H])).rows.map((x) => x.booking_id === null ? null : Number(x.booking_id));
+  assert.deepEqual(rows, [null, g]);
+});
+
+test("10th review NIT: a forced journey re-run never re-sends a welcome the guest already saw in their old room", async () => {
+  const { q, pool, room, bk } = await setup();
+  const a = await room("101"), b = await room("102");
+  const g = await bk("G", "checked_in", a.id, { inAt: Date.now() - H });
+  const now = Date.now();
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true });
+  await q(`UPDATE tv_message_rooms SET seen_at=$1`, [now + 60_000]); // seen in 101
+  await q(`UPDATE bookings SET room_id=$2,room_assigned_at=$3 WHERE id=$1`, [g, b.id, now + 120_000]);
+  await runJourney({ pool, owner: o, now: now + 6 * 60_000, bookingId: g, force: true });
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages WHERE owner_id=$1`, [o])).rows[0].n), 1);
+});
