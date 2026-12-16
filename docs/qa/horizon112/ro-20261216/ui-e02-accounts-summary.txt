@@ -29,7 +29,7 @@ android:id/summary | android.widget.TextView | Picture, screen, sound |  | false
 com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
 android:id/icon | android.widget.ImageView |  |  | false
 android:id/title | android.widget.TextView | Network & Internet |  | false
-android:id/summary | android.widget.TextView | HomeGP |  | false
+android:id/summary | android.widget.TextView | [wifi-name] |  | false
 com.android.tv.settings:id/icon_frame | android.widget.FrameLayout |  |  | false
 android:id/icon | android.widget.ImageView |  |  | false
 android:id/title | android.widget.TextView | Accounts & Profiles |  | false

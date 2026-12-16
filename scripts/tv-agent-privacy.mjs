@@ -139,6 +139,16 @@ export function lockComparison(p) {
  * From the TV's 20-second check: the room's pending clearing (once per lease), or null.
  * identity: checkIdentity(…) of this request — only a VERIFIED installation gets a run.
  */
+/** How long a job with guest-account removal waits for the automatic language command to reach the TV. */
+export const LANGUAGE_WAIT_MS = 15 * 60_000;
+/** An automatic SET_LANGUAGE for this room still waiting or delivered (not reported), queued less than LANGUAGE_WAIT_MS ago. */
+export async function autoLanguagePending(c, owner, roomId, now = Date.now()) {
+  return (await c.query(
+    `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SET_LANGUAGE' AND source='auto'
+      AND status IN ('PENDING','DELIVERED') AND created_at>$3 AND expires_at>$4 LIMIT 1`,
+    [owner, roomId, now - LANGUAGE_WAIT_MS, now])).rows.length > 0;
+}
+
 export async function claimAgentJob(client, { owner, roomId, version, identity, onlyJobId = null, now = Date.now() }) {
   if (version === null || version === undefined || version < AGENT_MIN_VERSION || !mayClear(identity)) return null;
   await client.query("BEGIN");
@@ -158,6 +168,9 @@ export async function claimAgentJob(client, { owner, roomId, version, identity, 
       [owner, roomId, now, identity.screenId, identity.installId, identity.binding, onlyJobId],
     )).rows[0];
     if (!j) { await client.query("COMMIT"); return null; }
+    // 16/12/2026 review (MEDIUM-2): the account screens are read in English. With guest-account removal on, the job waits
+    // (at most LANGUAGE_WAIT_MS) while the automatic check-out language (SET_LANGUAGE → English) is still on its way to the TV.
+    if (Number(j.remove_accounts) === 1 && await autoLanguagePending(client, owner, roomId, now)) { await client.query("COMMIT"); return null; }
     if (await newGuestInRoom(client, j)) { await blockJob(client, j, "NEW_GUEST"); await client.query("COMMIT"); return null; }
     if (!(await stillRegistered(client, j))) { await blockJob(client, j, "TV_OR_CHECKOUT_NOT_VALID"); await client.query("COMMIT"); return null; }
     const leaseToken = randomBytes(32).toString("hex");

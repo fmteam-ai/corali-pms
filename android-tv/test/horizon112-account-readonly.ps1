@@ -112,7 +112,7 @@ $fp = (Sh 'getprop ro.build.fingerprint' | Select-Object -First 1).Trim()
 if ($manu -ne 'Expressluck' -or -not $fp.StartsWith('HORIZON/')) { Stop-Run "not the HORIZON 112 (manufacturer '$manu', fingerprint '$fp')" }
 "Device: $manu  $fp"
 if (-not $fp.StartsWith($KnownFingerprint + ':')) {   # the full fingerprint ends with :user/release-keys
-  "WARNING: fingerprint differs from the 12/12/2026 read-out ($KnownFingerprint). Firmware changed? Note it; a pack is per firmware." }
+  "WARNING: fingerprint differs from the last known build ($KnownFingerprint, seen 16/12/2026). Firmware changed? Note it; a pack is per firmware." }
 $cur = (Sh 'am get-current-user' | Select-Object -First 1).Trim()
 if ($cur -ne '0') { Stop-Run "foreground Android user is '$cur', not 0" }
 

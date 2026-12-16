@@ -277,3 +277,33 @@ test("A5c. a NEW check-in between «account-first» and «account-confirm» → 
   assert.match(String(j.status), /BLOCKED/, String(j.status));
   assert.equal(Number((await query(`SELECT count(*)::int AS n FROM tv_privacy_account_runs WHERE job_id=$1`, [task!.id])).rows[0].n), 0, "runs dropped");
 });
+
+test("A12. (review 16/12/2026, MEDIUM-2) guest-account removal on: the job waits while the automatic check-out language is still on its way to the TV (≤ 15′); switch off or no such command → claimed at once", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'Q1','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,privacy_clear,privacy_executor,install_id,binding_version,privacy_baseline_binding) VALUES($1,$2,'tok-q1-abcdefghijklmnop',$3,1,1,'tv_agent','tv2:dev1',3,3) RETURNING id`, [o, room, now])).rows[0].id);
+  await query(`INSERT INTO tv_devices(owner_id,device_id,public_key_spki,status,tv_screen_id,binding_version,created_at,last_seen_at) VALUES($1,'dev1','k','ACTIVE',$2,3,$3,$3)`, [o, screen, now]);
+  const b = Number((await query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P','QA','2026-07-01','2026-07-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, room, now - 86_400_000])).rows[0].id);
+  await query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, now]);
+  const identity = { state: "VERIFIED" as const, code: "", screenId: screen, installId: "tv2:dev1", binding: 3, roomCode: "Q1" };
+  const cmd = async (status: string, createdAt: number, source = "auto", command = "SET_LANGUAGE") => {
+    await query(`DELETE FROM tv_screen_commands`);
+    await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, [o, room, command, source, status, createdAt, createdAt + 3_600_000]);
+  };
+  const claim = async (t = now) => { const r = await claimAgentJob(client, { owner: o, roomId: room, version: 29, identity, now: t }); if (r) await query(`UPDATE tv_privacy_jobs SET status='QUEUED',lease_until_ms=NULL,claim_hash=NULL`); return r; };
+  // switch off: the language does not matter (no account step)
+  await cmd("PENDING", now);
+  assert.ok(await claim(), "switch off → claimed");
+  await query(`UPDATE tv_devices SET privacy_remove_accounts=1`);
+  assert.equal(await claim(), null, "switch on + automatic language waiting → wait");
+  await cmd("DELIVERED", now);
+  assert.equal(await claim(), null, "delivered, not yet reported → wait");
+  for (const st of ["EXECUTED", "FAILED", "CANCELLED", "UNVERIFIED"]) { await cmd(st, now); assert.ok(await claim(), `${st} → claimed`); }
+  await cmd("PENDING", now, "manual");
+  assert.ok(await claim(), "a staff language command does not hold the job");
+  await cmd("PENDING", now, "auto", "MENU_LOCK");
+  assert.ok(await claim(), "another automatic command does not hold the job");
+  await cmd("PENDING", now - 16 * 60_000);
+  assert.ok(await claim(), "never more than 15′: an old command no longer holds the job");
+});
