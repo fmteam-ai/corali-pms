@@ -501,7 +501,7 @@ test("25th review LOW-2: a move while the first welcome is being sent — the ne
   assert.deepEqual(await liveRooms(q, now + 60_000), [b], "before the fix: waited 5′ more");
 });
 
-test("25th review LOW-3: two runs at once (cron + «Τρέξε τώρα») put ONE welcome on the TV; the skipped save writes no event or alert", async () => {
+test("25th review LOW-3: two runs at once (cron + «Έλεγχος τώρα») put ONE welcome on the TV; the skipped save writes no event or alert", async () => {
   const db = await freshDb();
   const q = db.query;
   const { g } = await seed(q);
@@ -691,7 +691,7 @@ test("28th review NIT-2: «Επανάληψη» (real code) replaces the unseen 
   assert.equal((await q(`SELECT alerted_at FROM journey_actions WHERE id=$1`, [id])).rows[0].alerted_at, null, "a new failure alerts again");
 });
 
-test("28th review LOW-3: «Τρέξε τώρα» leaves a welcome staff confirmed by hand alone, even after a move", async () => {
+test("28th review LOW-3: «Έλεγχος τώρα» leaves a welcome staff confirmed by hand alone, even after a move", async () => {
   const db = await freshDb();
   const q = db.query;
   const { a, b, g } = await seed(q);
@@ -702,7 +702,7 @@ test("28th review LOW-3: «Τρέξε τώρα» leaves a welcome staff confirme
   await confirmJourneyStep({ pool, owner: o, actionId: id, userId: 1, userName: "Reception", note: "", now: now + 30_000 });
   await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
   await vacateRoom(db.c, o, a, g, now + 60_000);
-  await runJourney({ pool, owner: o, now: now + 2 * 60_000, force: true }); // what «Τρέξε τώρα» runs
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, force: true }); // what «Έλεγχος τώρα» runs
   assert.equal((await q(`SELECT status FROM journey_actions WHERE id=$1`, [id])).rows[0].status, "succeeded");
   assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1, "before the fix: sent again over the confirmation");
 });
@@ -716,6 +716,71 @@ test("28th review NIT-1: a run that read an older version does not clear the ale
   await runJourney({ pool: racing, owner: o, now: t, bookingId: g, force: true, step: "tv_welcome" });
   assert.ok(racing.fired());
   assert.ok((await q(`SELECT alerted_at FROM journey_actions WHERE id=$1`, [id])).rows[0].alerted_at, "before the fix: cleared");
+});
+
+test("29th review LOW-1: «Επανάληψη» still works when a run only re-saved the same failed state meanwhile", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  let fired = false;
+  harness.db = { ...db, pool: { ...db.pool, query: async (sql: string, params?: unknown[]) => {
+    if (!fired && /WITH reset AS/.test(sql)) { fired = true; await q(`UPDATE journey_actions SET updated_at=updated_at+1 WHERE id=$1`, [id]); }
+    return q(sql, params as never);
+  } } } as typeof db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.ok(fired);
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 2, "before the fix: the retry did nothing");
+  assert.deepEqual(await liveRooms(q, Date.now()), [b]);
+});
+
+test("29th review LOW-2: a welcome re-sent after an OTA move (no re-arm) takes the old room's unseen copy away", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { t } = await failedThenOtaMove(q, a, b, g);
+  await runJourney({ pool: { query: q }, owner: o, now: t, bookingId: g, force: true, step: "tv_welcome" });
+  assert.deepEqual(await liveRooms(q, t), [b], "before the fix: «Welcome, John» still live on room A's TV for the next guest");
+});
+
+test("29th review LOW-2: «Επανάληψη» losing to a run that re-sent meanwhile still takes the old room's copy away", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const { id } = await failedThenOtaMove(q, a, b, g);
+  // the run that re-sends meanwhile is the pre-fix one: it leaves room A's copy live
+  await q(`UPDATE tv_message_rooms SET expires_at=$1`, [Date.now() + 10 * H]);
+  let fired = false;
+  harness.db = { ...db, pool: { ...db.pool, query: async (sql: string, params?: unknown[]) => {
+    if (!fired && /WITH reset AS/.test(sql)) {
+      fired = true;
+      await runJourney({ pool: { query: q }, owner: o, bookingId: g, force: true, step: "tv_welcome" });
+      await q(`UPDATE tv_message_rooms SET expires_at=$2 WHERE room_id=$1`, [a, Date.now() + 10 * H]);
+    }
+    return q(sql, params as never);
+  } } } as typeof db;
+  const { retryJourney } = loadModule("lib/journey.ts");
+  await retryJourney(o, id, 1);
+  assert.ok(fired);
+  assert.deepEqual(await liveRooms(q, Date.now()), [b], "before the fix: room A's copy stayed live");
+});
+
+test("29th review LOW-3: a welcome the guest SAW stays succeeded after a move, even with «Έλεγχος τώρα»", async () => {
+  const db = await freshDb();
+  const q = db.query;
+  const { a, b, g } = await seed(q);
+  const pool = { query: q }, now = Date.now();
+  await q(`UPDATE tv_screens SET last_seen_at=$1`, [now + 10 * 60_000]);
+  await runJourney({ pool, owner: o, now, bookingId: g, force: true, step: "tv_welcome" });
+  await q(`UPDATE tv_message_rooms SET seen_at=$1`, [now + 60_000]);
+  await runJourney({ pool, owner: o, now: now + 2 * 60_000, bookingId: g, force: true, step: "tv_welcome" });
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].status, "succeeded");
+  await q(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [g, b]);
+  await vacateRoom(db.c, o, a, g, now + 3 * 60_000);
+  await runJourney({ pool, owner: o, now: now + 4 * 60_000, force: true });
+  assert.equal((await q(`SELECT status FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].status, "succeeded", "before the fix: back to pending");
+  assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_messages`)).rows[0].n), 1);
 });
 
 test("23rd review NIT: athensTime (TV messages) is right on the clock-change days too", () => {
@@ -814,7 +879,7 @@ test("12th/13th review coverage: on real PostgreSQL, the journey commits FIRST a
 });
 
 
-test("27th review: on real PostgreSQL, three journey runs released at once put ONE welcome on the TV (first send and after «Επανάληψη»)", { skip }, async () => {
+test("27th/29th review: on real PostgreSQL, journey runs released at once put ONE welcome on the TV (first send, again, and «Επανάληψη» racing runs)", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "corali-journey-race3-"));
   chmodSync(dir, 0o777);
   const run = (cmd: string, args: string[]) => execFileSync(asRoot ? "runuser" : cmd, asRoot ? ["-u", "postgres", "--", cmd, ...args] : args, { stdio: "pipe" });
@@ -846,9 +911,25 @@ test("27th review: on real PostgreSQL, three journey runs released at once put O
     };
     assert.equal(await together(Date.now()), 3, "the three runs really overlapped");
     assert.equal(await messages(), 1, "one welcome — the other runs rolled back");
-    await q(`UPDATE journey_actions SET result_json='{}',updated_at=updated_at+1 WHERE booking_id=$1 AND step='tv_welcome'`, [g]); // «Επανάληψη»
-    assert.equal(await together(Date.now() + 60_000), 3);
-    assert.equal(await messages(), 2, "one more — not three");
+    // «Επανάληψη» (the real code) on a failed welcome, racing two journey runs released at the same moment
+    await q(`UPDATE journey_actions SET status='failed' WHERE booking_id=$1 AND step='tv_welcome'`, [g]);
+    const id = Number((await q(`SELECT id FROM journey_actions WHERE booking_id=$1 AND step='tv_welcome'`, [g])).rows[0].id);
+    harness.db = { pool } as never;
+    const { retryJourney } = loadModule("lib/journey.ts");
+    const holder = await pool.connect();
+    await holder.query("BEGIN");
+    await holder.query(`SELECT id FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o, g]);
+    const all = [retryJourney(o, id, 1), runJourney({ pool, owner: o, bookingId: g, force: true, step: "tv_welcome" }), runJourney({ pool, owner: o, bookingId: g, force: true, step: "tv_welcome" })];
+    for (let i = 0; i < 200; i++) {
+      if ((await pool.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE '%FOR SHARE%'`)).rows[0].n >= 1) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    await holder.query("COMMIT");
+    holder.release();
+    await Promise.all(all);
+    assert.equal(await messages(), 2, "one new welcome — not two or three");
+    assert.equal(Number((await q(`SELECT count(*)::int n FROM tv_message_rooms WHERE seen_at IS NULL AND expires_at>$1`, [Date.now()])).rows[0].n), 1, "and only it is live");
   } finally {
     await pool.end();
     try { run(join(binDir!, "pg_ctl"), ["-D", join(dir, "data"), "-m", "immediate", "-w", "stop"]); } catch { /* already stopped */ }

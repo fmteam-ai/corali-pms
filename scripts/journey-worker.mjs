@@ -54,7 +54,10 @@ async function sentElsewhereUnseen(pool, owner, messageId, roomId) {
 /** Seen-at of the TV welcome message sent for this step (if any). */
 async function tvSeen(pool, owner, messageId, roomId) {
   if (!messageId) return null;
-  const r = (await pool.query(`SELECT seen_at FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2 AND room_id=$3`, [owner, messageId, roomId])).rows[0];
+  // 29th review LOW-3: seen in ANY room counts — after a move the copy the guest saw is in the old room, and a forced
+  // check must not turn a welcome they saw back into «pending/unconfirmed» (nor offer a retry that sends a second one)
+  void roomId;
+  const r = (await pool.query(`SELECT max(seen_at) seen_at FROM tv_message_rooms WHERE owner_id=$1 AND message_id=$2`, [owner, messageId])).rows[0];
   return r?.seen_at ? Number(r.seen_at) : null;
 }
 
@@ -70,7 +73,7 @@ export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
   return Math.min(Number.isFinite(out) && out > sentAt ? out : sentAt + 12 * 3_600_000, sentAt + 36 * 3_600_000);
 }
 
-async function perform(pool, owner, action, b, now, result, checkOutTime = "11:00", readVersion = null) {
+async function perform(pool, owner, action, b, now, result, checkOutTime = "11:00", readVersion = null, meta = {}) {
   if (action.type === "retry_deliveries") {
     await pool.query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [owner, b.id, now]);
     return { ...result, retries: Number(result.retries ?? 0) + 1, retriedAt: now };
@@ -96,7 +99,7 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
          VALUES($1,$2,0,NULL,GREATEST($3,(extract(epoch from clock_timestamp())*1000)::bigint),'celebration',$5,0,0,$4) RETURNING id`, [owner, JSON.stringify(body), now, b.id, quietHour(now) ? 0 : 1]); // (17th review: silent at night)
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [m.rows[0].id, owner, b.room_id, welcomeExpiry(b.check_out, checkOutTime, now)]);
       // 25th review: the message is recorded in the same transaction, from the state this run read — a move waits for
-      // it (booking FOR SHARE) and its re-arm sees it; a run overlapping another (cron + «Τρέξε τώρα») that already
+      // it (booking FOR SHARE) and its re-arm sees it; a run overlapping another (cron + «Έλεγχος τώρα») that already
       // sent or reset it sends nothing (rolled back: no second welcome on the TV)
       // 27th review: the row's version is its updated_at — every writer of a welcome row moves it on (a move, a manual
       // confirmation, «Επανάληψη», a run's save), so «the state this run read» is exact, whatever changed in it
@@ -106,7 +109,7 @@ async function perform(pool, owner, action, b, now, result, checkOutTime = "11:0
         : await c.query(`UPDATE journey_actions SET result_json=$4,updated_at=GREATEST(updated_at+1,$5) WHERE owner_id=$1 AND booking_id=$2 AND step='tv_welcome' AND updated_at=$3 RETURNING updated_at`, [owner, b.id, readVersion, JSON.stringify(done), now]);
       if (!rec.rows.length) { await c.query("ROLLBACK"); return null; }
       await c.query("COMMIT");
-      Object.defineProperty(done, "version", { value: String(rec.rows[0].updated_at), enumerable: false }); // (not stored in the JSON)
+      meta.version = String(rec.rows[0].updated_at); // (29th review NIT: handed back beside the result, never inside it)
       return done;
     } catch (e) { await c.query("ROLLBACK").catch(() => undefined); throw e; } finally { c.release?.(); }
   }
@@ -129,7 +132,7 @@ async function save(pool, owner, b, step, prevRow, ev, result, now, actor = "sys
   // Alert once when a step turns failed; a new failure after it recovered alerts again — except the TV welcome (20th
   // review): a TV that goes on and off with the room's key card would alert reception on every cycle; once per stay.
   if (ev.status === "failed" && ev.alert && (!prevRow || prevRow.status !== "failed") && !(step === "tv_welcome" && prevRow?.alerted_at)) {
-    // 27th review: the welcome's stamp comes first and decides — two runs at once (cron + «Τρέξε τώρα») alert once, and
+    // 27th review: the welcome's stamp comes first and decides — two runs at once (cron + «Έλεγχος τώρα») alert once, and
     // a move that re-armed the row in between (new version) is not stamped: the new room's TV alerts again
     if (step === "tv_welcome" && !(await pool.query(`UPDATE journey_actions SET alerted_at=$2 WHERE id=$1 AND updated_at=$3 AND alerted_at IS NULL RETURNING id`, [id, now, r.rows[0].updated_at])).rows.length) return { id, changed };
     const label = STEP_LABELS[step];
@@ -156,7 +159,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       const prevRow = c.prev.find((p) => Number(p.booking_id) === booking.id && p.step === s) ?? null;
       // (a welcome staff confirmed by hand stays confirmed after a move: a move does not re-arm it either — 27th review NIT-2)
       if (prevRow && !force && Number(prevRow.next_check_at) > now) { counts[prevRow.status] = (counts[prevRow.status] ?? 0) + 1; continue; }
-      // (28th review LOW-3: «Τρέξε τώρα» leaves a step staff confirmed by hand alone too; only «Επανάληψη» of that very step
+      // (28th review LOW-3: «Έλεγχος τώρα» leaves a step staff confirmed by hand alone too; only «Επανάληψη» of that very step
       // — overrideConfirmed — runs it again)
       if (prevRow && !(force && overrideConfirmed) && FINAL.includes(prevRow.status) && prevRow.confirmed_by) { counts[prevRow.status]++; continue; }
       const prev = prevRow ? { status: String(prevRow.status), detail: String(prevRow.detail), result: parse(prevRow.result_json, {}) } : null;
@@ -175,6 +178,8 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       // 9th review (MED-1): a welcome sent to a room the guest was MOVED out of (no row for their room now) is sent
       // again to the room they are in — it was never shown to them, and the old room's copy expired with the move
       if (s === "tv_welcome" && ctx.tv && !ctx.tv.seenAt && Number(prev?.result?.messageId ?? 0) > 0 && (await sentElsewhereUnseen(pool, owner, Number(prev.result.messageId), booking.roomId))) {
+        // (29th review LOW-2: the copies of that welcome in rooms the guest is no longer in go — not left for the next guest)
+        await pool.query(`UPDATE tv_message_rooms SET expires_at=$4 WHERE owner_id=$1 AND message_id=$2 AND room_id<>$3 AND seen_at IS NULL AND expires_at>$4`, [owner, Number(prev.result.messageId), booking.roomId, now]);
         const rest = { ...prev.result };
         delete rest.messageId; delete rest.wokeAt; delete rest.sentAt; // (wokeAt: rows from before the 19th review)
         ctx.prev = { ...prev, result: rest };
@@ -187,8 +192,9 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       }
       const ev = evaluators[s](ctx);
       let result = ctx.prev?.result ?? {}, saved = ev, performed = false;
+      const meta = {};
       if (ev.action) {
-        const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime, prevRow ? String(prevRow.updated_at) : null);
+        const done = await perform(pool, owner, ev.action, b, now, result, c.checkOutTime, prevRow ? String(prevRow.updated_at) : null, meta);
         if (done) { result = done; performed = true; actions.push({ bookingId: booking.id, step: s, action: ev.action.type }); }
         // 13th review NIT: not recorded as sent — the guest left that room meanwhile (moved, or checked out); checked again
         // on the next run (25th review LOW-2). null also when another run sent it first — then this save is skipped by
@@ -197,7 +203,7 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       }
       // 24th–27th review: the welcome is saved only over the version this run read — or, after a send, the version the
       // send recorded in its own transaction. No row read: -1 matches no row, so the save only creates it.
-      const version = s !== "tv_welcome" ? null : performed && result.version ? result.version : prevRow ? String(prevRow.updated_at) : "-1";
+      const version = s !== "tv_welcome" ? null : performed && meta.version ? meta.version : prevRow ? String(prevRow.updated_at) : "-1";
       // (25th review NIT: a save skipped for that reason is not counted)
       if (await save(pool, owner, { ...b, id: booking.id }, s, prevRow, saved, result, now, actor, version)) counts[ev.status]++;
     }

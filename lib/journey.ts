@@ -57,18 +57,26 @@ export async function retryJourney(ownerId: string, actionId: number, userId: nu
   if (a.step === "msg_instructions") await db().query(`UPDATE message_deliveries SET status='pending',scheduled_at=$3,last_error=NULL,updated_at=$3 WHERE owner_id=$1 AND booking_id=$2 AND event_key IN ('pre_arrival','checkin') AND status='failed'`, [ownerId, a.booking_id, Date.now()]);
   if (a.step === "tv_welcome") {
     // 21st review: the unseen first welcome goes before the new one is sent (the guest never has to dismiss two), and a
-    // failure after staff pressed «Επανάληψη» alerts reception again. 28th review LOW-2: one statement, on the version
-    // read here — the message expired is the one the reset forgets; a run that sent another one meanwhile (new version)
-    // keeps it, and the forced run below then sees that one instead of sending a third
+    // failure after staff pressed «Επανάληψη» alerts reception again. 28th/29th review: the reset is keyed on the message
+    // read here — a run that sent another one meanwhile keeps it (the forced run below then sees that one instead of
+    // sending a third); a run that only re-saved the same state does not stop the retry (29th review LOW-1)
     let messageId = "";
-    try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown }).messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
+    try { messageId = String((JSON.parse(String(a.result_json)) as { messageId?: unknown } | null)?.messageId ?? ""); } catch { /* not JSON: nothing to expire */ }
     const now = Date.now();
     await db().query(
       `WITH reset AS (UPDATE journey_actions SET result_json='{}',alerted_at=NULL,updated_at=GREATEST(updated_at+1,$3)
-                       WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed') AND updated_at=$4 RETURNING id)
+                       WHERE owner_id=$1 AND id=$2 AND status IN ('failed','unconfirmed')
+                         AND (CASE WHEN result_json LIKE '{%' THEN result_json::jsonb->>'messageId' END) IS NOT DISTINCT FROM NULLIF($4,'')
+                       RETURNING id)
        UPDATE tv_message_rooms t SET expires_at=$3
-        WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$5`,
-      [ownerId, actionId, now, String(a.updated_at), messageId],
+        WHERE EXISTS (SELECT 1 FROM reset) AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4`,
+      [ownerId, actionId, now, messageId],
+    );
+    // (29th review LOW-2: whatever happened above, the unseen copies of that message in rooms the guest is not in go)
+    await db().query(
+      `UPDATE tv_message_rooms t SET expires_at=$3 FROM bookings b
+        WHERE b.owner_id=$1 AND b.id=$2 AND t.owner_id=$1 AND t.seen_at IS NULL AND t.expires_at>$3 AND t.message_id::text=$4 AND t.room_id IS DISTINCT FROM b.room_id`,
+      [ownerId, Number(a.booking_id), now, messageId],
     );
   }
   return runJourney({ pool: db(), owner: ownerId, bookingId: Number(a.booking_id), step: String(a.step), force: true, actor: `user:${userId}`, overrideConfirmed: true });
