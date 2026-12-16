@@ -68,6 +68,15 @@ function arrivalTail(pre, late) {
   return late ? " Οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in." : " Για τις οδηγίες άφιξης δεν υπάρχει μήνυμα στην ουρά — ελέγξτε αν χρειάζεται να σταλούν χειροκίνητα.";
 }
 
+/** 52nd review LOW-1: a stuck invitation whose other copy has an unknown result — when reception may confirm the step.
+ * Confirming stops the arrival instructions not yet being sent, so it is held back only while they may still be needed. */
+function invitationConfirmTail(pre) {
+  if (pre.some((d) => d.status === "uncertain")) return " Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε τις κι αυτές στη σελίδα «Αξιοπιστία» πριν επιβεβαιώσετε το βήμα.";
+  if (pre.length && pre.every((d) => d.status === "skipped")) return " Οι οδηγίες άφιξης παραλείφθηκαν· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
+  if (pre.length) return ""; // (guard: sent, failed and on-its-way rows have returned before this branch)
+  return " Αν οι οδηγίες άφιξης πρέπει ακόμη να σταλούν, μην επιβεβαιώσετε το βήμα πριν σταλούν — η επιβεβαίωση σταματά και αυτές· αλλιώς, όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα.";
+}
+
 /** Messaging: did the arrival instructions (pre-arrival / check-in message) reach the guest? */
 export function evalInstructions(c) {
   const { booking: b, now, checkInMs, deliveries = [], arrivalAutomationOn, prev } = c;
@@ -96,7 +105,7 @@ export function evalInstructions(c) {
       const of = inv ? "της πρόσκλησης" : "των οδηγιών άφιξης";
       const it = inv ? "την πρόσκληση" : "τις οδηγίες";
       let t = `${inv ? "Η πρόσκληση για online check-in" : "Το μήνυμα με τις οδηγίες άφιξης"} δεν στάλθηκε${spent ? " ούτε μετά από 2 επαναλήψεις" : ""} (${why}).`;
-      if (onWay) t += ` Ένα άλλο αντίγραφο ${of} βρίσκεται ακόμη σε αποστολή${spent ? " — περιμένετε αυτό" : ""}.`;
+      if (onWay) t += ` Ένα άλλο αντίγραφο ${of} βρίσκεται ακόμη σε αποστολή${spent ? " — περιμένετε να ολοκληρωθεί" : ""}.`;
       else if (unknown) t += ` Ένα άλλο αντίγραφο ${of} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»${spent ? `· αν ο πελάτης δεν το έλαβε, στείλτε ${it} χειροκίνητα` : ""}.`;
       else if (spent) t += ` Στείλτε ${it} χειροκίνητα.`;
       return t;
@@ -105,7 +114,6 @@ export function evalInstructions(c) {
     return { status: "failed", detail: `${parts.join(" ")} Μπορείτε επίσης να πατήσετε «Επανάληψη».`, next: now + 30 * MIN, alert: "reception" };
   }
 
-
   if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
   // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
   // (42nd–44th review: only when nothing else is on its way. Reception is told which message is stuck — the check-in
@@ -113,7 +121,7 @@ export function evalInstructions(c) {
   // (47th review MED-1: a copy of the same message on another channel with an unknown result may have reached the guest —
   // reception settles that first on «Αξιοπιστία»; «Επανάληψη» does not send it over it)
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
-  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : "αν ο πελάτης δεν την έλαβε, στείλτε την χειροκίνητα. Μην επιβεβαιώσετε το βήμα πριν σταλούν οι οδηγίες άφιξης — η επιβεβαίωση σταματά και αυτές."}`, next: now + 30 * MIN, alert: "reception" };
+  if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"))}`}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
     ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα.", next: now + 30 * MIN, alert: "reception" }
     : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, πατήστε «Επανάληψη».${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };

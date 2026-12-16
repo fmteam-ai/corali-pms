@@ -19,9 +19,9 @@ export function journeyActionText(info: { confirmed?: boolean; requeued?: unknow
     // (51st review LOW-2: the confirmation stops only arrival instructions not yet being sent; invitations still go)
     const inv = typeof info.requeuedInvites === "number" ? info.requeuedInvites : 0, pre = n - inv;
     const said: string[] = [];
-    if (inv) said.push(el ? "η πρόσκληση για online check-in θα σταλεί" : "the online check-in invitation will be sent");
+    if (inv) said.push(el ? "η πρόσκληση για online check-in μπήκε κανονικά σε αποστολή" : "the online check-in invitation was queued as usual");
     if (pre) said.push(el ? "οι οδηγίες άφιξης που δεν έχουν αρχίσει να στέλνονται δεν θα σταλούν" : "arrival instructions not already being sent will not be sent");
-    return el ? `Μπήκαν σε αποστολή: ${n}. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — ${said.join(", ")}.` : `Queued: ${n}. Meanwhile the step was confirmed by hand — ${said.join(", ")}.`;
+    return el ? `Μπήκαν σε αποστολή: ${n}. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — ${said.join("· ")}.` : `Queued: ${n}. Meanwhile the step was confirmed by hand — ${said.join("; ")}.`;
   }
   const mode: RetryMode | null = action === "retry" ? "step" : action === "retry_messages" ? (hasId ? "one" : "all") : null;
   return mode ? retryResultText(n, mode, el) : null;

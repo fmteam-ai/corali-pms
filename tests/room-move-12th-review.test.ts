@@ -1544,17 +1544,19 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     // (50th review MED-1/LOW-1/LOW-3/LOW-5: both failed — both named, both go; the note belongs to the invitation's copy;
     // a copy still on its way is said, and no manual send is advised over it)
     { name: "both failed, unknown invitation copy", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["checkin", "email", "failed", "SMTP 550"], ["checkin", "whatsapp", "uncertain"]], goes: ["checkin:email", "pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Στείλτε τις οδηγίες χειροκίνητα\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Ένα άλλο αντίγραφο της πρόσκλησης έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»· αν ο πελάτης δεν το έλαβε, στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε επίσης να πατήσετε «Επανάληψη»\.$/ },
-    { name: "failed with a copy still on its way", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε αυτό\. Μπορείτε επίσης να πατήσετε «Επανάληψη»\.$/ },
+    { name: "failed with a copy still on its way", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"]], goes: ["pre_arrival:email"], detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 451\)\. Ένα άλλο αντίγραφο των οδηγιών άφιξης βρίσκεται ακόμη σε αποστολή — περιμένετε να ολοκληρωθεί\. Μπορείτε επίσης να πατήσετε «Επανάληψη»\.$/ },
     // (51st review M1/M2/L1/L5: mixed — the copy on its way is waited for, only the other is sent by hand; each channel's
     // own error, email first; the «both» form on a first try)
     // (51st review L3: for the invitation, confirming would stop the arrival instructions — never advised)
-    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε την χειροκίνητα\. Μην επιβεβαιώσετε το βήμα πριν σταλούν οι οδηγίες άφιξης — η επιβεβαίωση σταματά και αυτές\.$/ },
-    { name: "mixed: one on its way, one not", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"], ["checkin", "email", "failed", "SMTP 550"]], goes: ["checkin:email", "pre_arrival:email"], detail: /περιμένετε αυτό\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε/ },
+    { name: "stale invitation + unknown copy of it", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"]], goes: [], detail: /αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα\. Αν οι οδηγίες άφιξης πρέπει ακόμη να σταλούν, μην επιβεβαιώσετε το βήμα πριν σταλούν — η επιβεβαίωση σταματά και αυτές· αλλιώς, όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
+    // (52nd review LOW-1: instructions skipped — confirming is allowed; instructions unknown — checked first)
+    { name: "stale invitation + unknown copy, instructions skipped", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "skipped"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Οι οδηγίες άφιξης παραλείφθηκαν· όταν ο πελάτης έχει την πρόσκληση, επιβεβαιώστε το βήμα\.$/ },
+    { name: "stale invitation + unknown copy, instructions unknown", rows: [["checkin", "email", "failed", S], ["checkin", "whatsapp", "uncertain"], ["pre_arrival", "email", "uncertain"]], goes: [], detail: /στείλτε τη χειροκίνητα\. Δεν είναι γνωστό αν στάλθηκαν οι οδηγίες άφιξης — ελέγξτε τις κι αυτές στη σελίδα «Αξιοπιστία» πριν επιβεβαιώσετε το βήμα\.$/ },
+    { name: "mixed: one on its way, one not", rows: [["pre_arrival", "email", "failed", "SMTP 451"], ["pre_arrival", "whatsapp", "processing"], ["checkin", "email", "failed", "SMTP 550"]], goes: ["checkin:email", "pre_arrival:email"], detail: /περιμένετε να ολοκληρωθεί\. Η πρόσκληση για online check-in δεν στάλθηκε ούτε μετά από 2 επαναλήψεις \(email: SMTP 550\)\. Στείλτε την πρόσκληση χειροκίνητα\. Μπορείτε/ },
     { name: "two channels, two errors", rows: [["pre_arrival", "whatsapp", "failed", "WA 131047"], ["pre_arrival", "email", "failed", "SMTP 451"]], goes: ["pre_arrival:email", "pre_arrival:whatsapp"], retries: 0, detail: /^Το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε \(email: SMTP 451· WhatsApp: WA 131047\)\. Νέα προσπάθεια 1\/2\.$/ },
     { name: "invitation failed, retries spent", rows: [["checkin", "email", "failed", "SMTP 451"]], goes: ["checkin:email"], detail: /Στείλτε την πρόσκληση χειροκίνητα/ },
   ];
-  // (50th review: the worker reads the rows in a stable order, so the step's text does not flip between runs)
-  assert.match(readFileSync("scripts/journey-worker.mjs", "utf8"), /FROM message_deliveries WHERE owner_id=\$1 AND booking_id=ANY\(\$2::bigint\[\]\) ORDER BY id`/);
+  // (52nd review NIT-3: the text sorts by message and channel itself, so row order is no longer asserted on the source)
   const now = Date.now();
   for (const t of table) {
     await q(`DELETE FROM message_deliveries WHERE booking_id=$1`, [x.g]);
@@ -1563,16 +1565,18 @@ test("47th review MED-1/LOW-1/LOW-3/NIT-1: the step's «Επανάληψη» sen
     const ev = evalInstructions({ booking: { id: x.g, status: "confirmed", checkIn: "2026-12-20", checkOut: "2026-12-22", guestName: "G", lang: "en", roomId: null, email: t.noContact ? "" : "m@example.com", phone: "" }, now: 1_000_000, checkInMs: 2_000_000, today: "2026-12-18", arrivalAutomationOn: true, prev: { status: "pending", detail: "", result: { retries: t.retries ?? 2 } }, deliveries: t.rows.map(([event, channel, status, error]) => ({ event, channel, status, error: error ?? "", sentAt: null })) } as never);
     if (t.detail) assert.match(String(ev.detail), t.detail, t.name);
     if (t.goes.length && ev.status === "failed") assert.match(String(ev.detail), /Επανάληψη/, `${t.name}: the step offers «Επανάληψη» for what goes`);
-    if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /πατήστε «Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
+    if (!t.goes.length && ev.status === "failed") assert.doesNotMatch(String(ev.detail), /«Επανάληψη»/, `${t.name}: no «Επανάληψη» offered when it sends nothing`);
     // what goes is the message the step names
     if (t.goes.length && ev.status === "failed") {
       const named = (e: string) => e === "checkin" ? "πρόσκληση για online check-in" : "μήνυμα με τις οδηγίες άφιξης";
       for (const e of new Set(t.goes.map((g) => g.split(":")[0]))) assert.ok(String(ev.detail).includes(named(e)), `${t.name}: «${e}» named`);
     }
-    const res = await retryJourney(o, x.id, 1) as { requeued?: number };
+    const res = await retryJourney(o, x.id, 1) as { requeued?: number; requeuedInvites?: number };
     const pending = (await q(`SELECT event_key,channel FROM message_deliveries WHERE booking_id=$1 AND status='pending' ORDER BY event_key,channel`, [x.g])).rows.map((r) => `${r.event_key}:${r.channel}`);
     assert.deepEqual(pending, t.goes, `before the fix: ${t.name}`);
     assert.equal(res.requeued, t.goes.length, `${t.name}: the count shown is the real one`);
+    // (52nd review LOW-2: the invitations among them, counted from the database)
+    assert.equal(res.requeuedInvites, t.goes.filter((g) => g.startsWith("checkin")).length, `${t.name}: invitations counted`);
   }
 });
 
@@ -1604,7 +1608,9 @@ test("45th review LOW-2/LOW-3/NIT-3: the texts after a resend and in the history
   const { journeyActionText } = loadModule("lib/journey-retry-text.ts");
   assert.equal(journeyActionText({ confirmed: true, requeued: 2, requeuedInvites: 0 }, "retry", true, true), "Μπήκαν σε αποστολή: 2. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — οι οδηγίες άφιξης που δεν έχουν αρχίσει να στέλνονται δεν θα σταλούν.", "before the fix: «queued» although the confirmation cancels them");
   // (51st review LOW-2: an invitation still goes)
-  assert.equal(journeyActionText({ confirmed: true, requeued: 1, requeuedInvites: 1 }, "retry", true, true), "Μπήκαν σε αποστολή: 1. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — η πρόσκληση για online check-in θα σταλεί.");
+  assert.equal(journeyActionText({ confirmed: true, requeued: 1, requeuedInvites: 1 }, "retry", true, true), "Μπήκαν σε αποστολή: 1. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — η πρόσκληση για online check-in μπήκε κανονικά σε αποστολή.");
+  // (52nd review NIT-2: both — no comma splice)
+  assert.equal(journeyActionText({ confirmed: true, requeued: 2, requeuedInvites: 1 }, "retry", true, true), "Μπήκαν σε αποστολή: 2. Στο μεταξύ το βήμα επιβεβαιώθηκε χειροκίνητα — η πρόσκληση για online check-in μπήκε κανονικά σε αποστολή· οι οδηγίες άφιξης που δεν έχουν αρχίσει να στέλνονται δεν θα σταλούν.");
   assert.equal(journeyActionText({ confirmed: true }, "retry", true, true), "Το βήμα έχει ήδη επιβεβαιωθεί χειροκίνητα — δεν έγινε τίποτα.");
   assert.equal(journeyActionText({ requeued: 1 }, "retry_messages", true, true), "Μπήκε ξανά σε αποστολή.");
   assert.equal(journeyActionText({ requeued: 3 }, "retry_messages", false, true), "Μπήκαν ξανά σε αποστολή: 3.");
