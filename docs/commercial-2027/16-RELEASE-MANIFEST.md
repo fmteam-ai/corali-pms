@@ -104,6 +104,16 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 415e1558 (16/12/2026, commit 0ab16d7)
+
+- Αντικαθιστά το `84d6d815` (εγκατεστημένο στο pms-test 15/12).
+- Αλλαγές από `84d6d815` (`git log 2d43ad6..0ab16d7`, 107 commits): αλλαγή δωματίου επισκέπτη με check-in — το κενό δωμάτιο ακάθαρτο με καθαρισμό αναχώρησης, εκκαθάριση της TV του, το «Καλώς ήρθατε» ακολουθεί τον επισκέπτη (μόνο ο δικός του, με έκδοση/CAS, χωρίς νυχτερινό άναμμα οθόνης)· πλάνο δωματίων ανά επίπεδο· καρτέλες/ανακοινώσεις TV σε 6 γλώσσες· καθαρισμός λογαριασμού TV fr/de/it/es μέσω Αγγλικών· ιστορικό εκκαθάρισης 5 πιο πρόσφατα· Corali TV 1.32 (αφαίρεση εφαρμογών επισκέπτη στο check-out — εγκαθίσταται χωριστά, μετά από υπογραφή)· διαδρομή επισκέπτη: ειλικρινή κείμενα βήματος μηνυμάτων, «Επανάληψη» μόνο για ενεργά μηνύματα χωρίς αντίγραφο σε αποστολή· Release QA F08 με ενεργό αυτοματισμό· tests: tv-setup-window κλείνει κάθε βάση PGlite (μνήμη 9,5 GB → 1,2 GB).
+- Ανεξάρτητος έλεγχος κώδικα: γύροι 2–79· ο 79ος CLEAN (2 NIT διορθώθηκαν)· ξεχωριστοί καθαροί έλεγχοι για τη διόρθωση του QA F08 και των tests μνήμης.
+- Βάση: **μόνο προσθετικές** αλλαγές — `tv_messages.to_all BIGINT`, `tv_messages.booking_id BIGINT` (nullable, χωρίς DEFAULT/trigger, στο μπλοκ C0).
+- Τεστ: 1713 · pass 1712 · fail 0 · cancelled 0 · skipped 1 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 (στο `fb64844d`· μετά μόνο αρχεία δοκιμών/QA) · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings) · QA PASS (24/24) · rehearsal 36 PASS / 0 FAIL · RELEASE HASH OK.
+- Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τον ανεξάρτητο έλεγχο του ιδιοκτήτη και τις δοκιμές Stripe (test mode) στο pms-test.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `03162a4d9885923b9331ff27106828f5cbda2fc04310f1f8f2c31bcc828350a3` — αλλαγή μόνο στο `PKG_SHA`.
+
 ### Πακέτο 84d6d815 (15/12/2026, commit 2d43ad6)
 
 - Αντικαθιστά το `9d8926d3`.
