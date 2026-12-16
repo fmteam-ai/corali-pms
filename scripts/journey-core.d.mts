@@ -5,9 +5,10 @@ export type JourneyEval = { status: JourneyStatus; detail: string; next: number 
 export type JourneyContext = {
   booking: JourneyBooking; now: number; today: string; checkInMs: number;
   room?: { code: string; state: string; eta: number | null } | null;
-  deliveries?: { event: string; channel: string; status: string; error: string; sentAt: number | null }[];
+  deliveries?: { event: string; channel: string; status: string; error: string; sentAt: number | null; attempts?: number | null }[];
   arrivalAutomationOn?: boolean;
   preArrivalAutomationOn?: boolean;
+  checkinAutomationOn?: boolean;
   climate?: { temp: number | null; readAt: number | null } | null;
   ac?: { device: boolean; enabled: boolean; occupied: boolean } | null;
   tv?: { lastSeenAt: number | null; seenAt: number | null } | null;

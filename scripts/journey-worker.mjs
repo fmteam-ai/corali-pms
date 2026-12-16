@@ -27,7 +27,7 @@ async function context(pool, owner, now) {
     pool.query(`SELECT room_id,temp,read_at FROM room_climate WHERE owner_id=$1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
     pool.query(`SELECT room_id,device_id,occupied FROM room_ac_devices WHERE owner_id=$1 AND room_id=ANY($2::bigint[]) AND device_id<>''`, [owner, roomIds]),
     pool.query(`SELECT room_id,last_seen_at FROM tv_screens WHERE owner_id=$1 AND active=1 AND room_id=ANY($2::bigint[])`, [owner, roomIds]),
-    pool.query(`SELECT booking_id,event_key,channel,status,COALESCE(last_error,'') last_error,sent_at FROM message_deliveries WHERE owner_id=$1 AND booking_id=ANY($2::bigint[]) ORDER BY id`, [owner, ids]), // (50th review: a stable order)
+    pool.query(`SELECT booking_id,event_key,channel,status,COALESCE(last_error,'') last_error,sent_at,attempts FROM message_deliveries WHERE owner_id=$1 AND booking_id=ANY($2::bigint[]) ORDER BY id`, [owner, ids]), // (50th review: a stable order)
     pool.query(`SELECT * FROM journey_actions WHERE owner_id=$1 AND booking_id=ANY($2::bigint[])`, [owner, ids]),
     pool.query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [owner]),
     pool.query(`SELECT settings_json FROM tv_power_settings WHERE owner_id=$1`, [owner]),
@@ -41,7 +41,9 @@ async function context(pool, owner, now) {
   const arrivalAutomationOn = arrivalAutomationFlag(auto.rows[0]?.enabled, events);
   // (56th review LOW-3: the arrival instructions alone — what the messages step says about them)
   const preArrivalAutomationOn = preArrivalFlag(auto.rows[0]?.enabled, events);
-  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn, preArrivalAutomationOn };
+  // (64th review MED-3: the invitation's own switch — a resend of a switched-off message is skipped by the sender)
+  const checkinAutomationOn = checkinFlag(auto.rows[0]?.enabled, events);
+  return { today, bookings, tasks: tasks.rows, climate: climate.rows, ac: ac.rows, tvs: tvs.rows, deliveries: deliveries.rows, prev: prev.rows, checkInTime, checkOutTime, acEnabled, arrivalAutomationOn, preArrivalAutomationOn, checkinAutomationOn };
 }
 
 /** Send the journey message again: it was sent to another room (the guest moved since) and seen in none (10th review). */
@@ -88,6 +90,11 @@ export function arrivalAutomationFlag(enabled, events) {
 /** 56th/57th review: the arrival instructions' own switch (main switch on and pre_arrival switched on), as the cron reads it. */
 export function preArrivalFlag(enabled, events) {
   return eventOn("pre_arrival", events, Number(enabled ?? 0) === 1);
+}
+
+/** 64th review MED-3: the check-in invitation's own switch, as the cron reads it. */
+export function checkinFlag(enabled, events) {
+  return eventOn("checkin", events, Number(enabled ?? 0) === 1);
 }
 
 export function welcomeExpiry(checkOut, checkOutTime, sentAt) {
@@ -222,8 +229,8 @@ export async function runJourney({ pool, owner, now = Date.now(), bookingId = nu
       let expireOld = 0;
       const tv = c.tvs.find((x) => Number(x.room_id) === booking.roomId);
       const ctx = {
-        booking, now, today: c.today, checkInMs, room: roomInfo, prev, arrivalAutomationOn: c.arrivalAutomationOn, preArrivalAutomationOn: c.preArrivalAutomationOn,
-        deliveries: c.deliveries.filter((d) => Number(d.booking_id) === booking.id).map((d) => ({ event: String(d.event_key), channel: String(d.channel), status: String(d.status), error: String(d.last_error), sentAt: d.sent_at ? Number(d.sent_at) : null })),
+        booking, now, today: c.today, checkInMs, room: roomInfo, prev, arrivalAutomationOn: c.arrivalAutomationOn, preArrivalAutomationOn: c.preArrivalAutomationOn, checkinAutomationOn: c.checkinAutomationOn,
+        deliveries: c.deliveries.filter((d) => Number(d.booking_id) === booking.id).map((d) => ({ event: String(d.event_key), channel: String(d.channel), status: String(d.status), error: String(d.last_error), sentAt: d.sent_at ? Number(d.sent_at) : null, attempts: d.attempts == null ? null : Number(d.attempts) })),
         climate: cl ? { temp: cl.temp === null ? null : Number(cl.temp), readAt: cl.read_at ? Number(cl.read_at) : null } : null,
         ac: ac ? { device: true, enabled: c.acEnabled, occupied: Number(ac.occupied ?? 0) === 1 } : null,
         tv: tv ? { lastSeenAt: tv.last_seen_at ? Number(tv.last_seen_at) : null, seenAt: await tvSeen(pool, owner, Number(prev?.result?.messageId ?? 0), booking.roomId, booking.id) } : null,

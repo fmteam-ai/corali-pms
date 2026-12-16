@@ -102,6 +102,12 @@ export function evalInstructions(c) {
   const { booking: b, now, checkInMs, deliveries = [], arrivalAutomationOn, prev } = c;
   // (56th review LOW-3: the arrival instructions' own switch; older callers pass only the overall flag)
   const preArrivalOn = c.preArrivalAutomationOn ?? arrivalAutomationOn;
+  // (64th review MED-3: each message's own switch — the sender skips a copy of a message switched off; older callers pass
+  // only the overall flag)
+  const on = (e) => Boolean(arrivalAutomationOn) && (e === "checkin" ? (c.checkinAutomationOn ?? true) : Boolean(preArrivalOn));
+  // (64th review MED-2: a failed copy the message cron claims again by itself — not stuck, tries left, message on)
+  const autoRetry = (d) => d.status === "failed" && d.error !== STALE_QUEUE && d.attempts != null && Number(d.attempts) < 5 && on(d.event);
+  const queuedRow = (d) => d.status === "pending" || d.status === "processing";
   if (!b.email && !b.phone) return { status: "skipped", detail: "Η κράτηση δεν έχει email ή τηλέφωνο.", next: null };
   const mine = deliveries.filter((d) => d.event === "pre_arrival" || d.event === "checkin");
   // (53rd review NIT-4: the first copy sent, email before WhatsApp on a tie — not whichever row came first. Key: (sentAt or
@@ -129,11 +135,17 @@ export function evalInstructions(c) {
     // queued or not created yet, the step stays open — no final «send by hand» while an automatic copy may still go out;
     // with it off, a queued or resent copy is skipped by the sender, so neither «they will show» nor «Επανάληψη» is offered)
     const late = b.checkIn < c.today || (b.checkIn === c.today && now > checkInMs);
+    // (64th review MED-1/MED-2/LOW-2: a copy that may still go out — queued, being sent, or failed and claimed again by the
+    // cron — keeps the step open whatever else is known, so no final «send by hand» stands over it; a queued copy of a
+    // message switched off is skipped by the next run, which closes the step then)
+    if (pre.some((d) => queuedRow(d) || autoRetry(d))) {
+      const what = pre.some(queuedRow)
+        ? (on("pre_arrival") ? "οι οδηγίες άφιξης είναι στην ουρά αποστολής." : "οι οδηγίες άφιξης είναι ακόμη στην ουρά, αν και το αυτόματο μήνυμά τους είναι απενεργοποιημένο — θα ελεγχθεί ξανά.")
+        : "το μήνυμα με τις οδηγίες άφιξης απέτυχε και θα ξαναδοκιμαστεί αυτόματα.";
+      return { status: "pending", detail: `${head}· ${what}${has("uncertain") ? " Ένα άλλο αντίγραφό τους έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»." : ""}`, next: now + 10 * MIN };
+    }
     if (has("uncertain")) detail = `${head}· δεν είναι γνωστό αν στάλθηκαν και οι οδηγίες άφιξης — δείτε τη σελίδα «Αξιοπιστία»· αν δεν εμφανίζονται εκεί, ρωτήστε τον πελάτη και, αν δεν τις έλαβε, στείλτε τις οδηγίες χειροκίνητα.`;
-    else if (has("pending", "processing")) {
-      if (preArrivalOn) return { status: "pending", detail: `${head}· οι οδηγίες άφιξης είναι στην ουρά αποστολής.`, next: now + 10 * MIN };
-      detail = `${head}· οι οδηγίες άφιξης είχαν μπει στην ουρά, αλλά το αυτόματο μήνυμά τους είναι πλέον απενεργοποιημένο και δεν θα σταλούν — ${manual}`;
-    } else if (has("failed")) detail = `${head}· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — ${preArrivalOn ? "πατήστε «Επανάληψη» στη σελίδα «Αξιοπιστία» ή " : ""}${manual}`;
+    else if (has("failed")) detail = `${head}· το μήνυμα με τις οδηγίες άφιξης δεν στάλθηκε — ${on("pre_arrival") ? "πατήστε «Επανάληψη» στη σελίδα «Αξιοπιστία» ή " : ""}${manual}`;
     else if (pre.length) detail = `${head}· η αποστολή των οδηγιών άφιξης παραλείφθηκε (δεν πληρούνταν οι προϋποθέσεις) — ${manual}`;
     else if (preArrivalOn && !late) return { status: "pending", detail: `${head}· οι οδηγίες άφιξης δεν έχουν μπει ακόμη στην ουρά αποστολής — ο έλεγχος θα επαναληφθεί.`, next: now + 30 * MIN };
     else if (preArrivalOn) detail = `${head}· οι οδηγίες άφιξης δεν στάλθηκαν πριν την ώρα check-in — ${manual}`;
@@ -153,28 +165,36 @@ export function evalInstructions(c) {
     const label = (c) => (c === "whatsapp" ? "WhatsApp" : "email");
     // (63rd review MED-3: with automation off — or only the instructions failed and their message is off — a resend is
     // skipped by the sender: no automatic retry and no «Επανάληψη»; reception is alerted and told to send by hand)
-    const retryable = arrivalAutomationOn && !(evs.every((e) => e === "pre_arrival") && !preArrivalOn);
+    // (64th review MED-3/LOW-1: per message — the part of a message switched off is told to send by hand, always)
+    const retryable = evs.some(on);
     const spent = retries >= 2 || !retryable;
     const parts = evs.map((e) => {
       const inv = e === "checkin";
       const rows = failed.filter((f) => f.event === e).sort((a, b) => order(a.channel) - order(b.channel));
       const why = rows.map((f) => `${label(f.channel)}: ${f.error || "σφάλμα"}`).join("· ");
       // (63rd review MED-3: a copy queued while its message is switched off is skipped by the sender — not «wait for it»)
-      const onWay = (inv ? arrivalAutomationOn : preArrivalOn && arrivalAutomationOn) && mine.some((d) => d.event === e && (d.status === "pending" || d.status === "processing"));
+      const evOn = on(e);
+      const onWay = evOn && mine.some((d) => d.event === e && queuedRow(d));
+      // (64th review MED-2: journey retries spent, the cron's own not yet — wait for it, no manual send over it)
+      const auto = spent && evOn && rows.some(autoRetry);
       const unknown = mine.some((d) => d.event === e && d.status === "uncertain");
       const of = inv ? "της πρόσκλησης" : "των οδηγιών άφιξης";
       const it = inv ? "την πρόσκληση" : "τις οδηγίες";
       let t = `${inv ? "Η πρόσκληση για online check-in" : "Το μήνυμα με τις οδηγίες άφιξης"} δεν στάλθηκε${retries >= 2 ? " ούτε μετά από 2 επαναλήψεις" : ""} (${why}).`;
-      if (onWay) t += ` Ένα άλλο αντίγραφο ${of} βρίσκεται ακόμη σε αποστολή${spent ? " — περιμένετε να ολοκληρωθεί" : ""}.`;
+      if (!evOn) t += unknown ? ` Ένα άλλο αντίγραφο ${of} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»· αν ο πελάτης δεν το έλαβε, στείλτε ${it} χειροκίνητα.` : ` Στείλτε ${it} χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο).`;
+      else if (onWay) t += ` Ένα άλλο αντίγραφο ${of} βρίσκεται ακόμη σε αποστολή${spent ? " — περιμένετε να ολοκληρωθεί" : ""}.`;
       else if (unknown) t += ` Ένα άλλο αντίγραφο ${of} έχει άγνωστο αποτέλεσμα — δείτε τη σελίδα «Αξιοπιστία»${spent ? `· αν ο πελάτης δεν το έλαβε, στείλτε ${it} χειροκίνητα` : ""}.`;
+      else if (auto) t += " Θα ξαναδοκιμαστεί αυτόματα — περιμένετε πριν το στείλετε χειροκίνητα.";
       else if (spent) t += ` Στείλτε ${it} χειροκίνητα.`;
       return t;
     });
     if (!spent) return { status: "pending", detail: `${parts.join(" ")} Νέα προσπάθεια ${retries + 1}/2.`, next: now + 15 * MIN, action: { type: "retry_deliveries" } };
+    if (evs.every((e) => on(e) && failed.some((f) => f.event === e && autoRetry(f)))) return { status: "pending", detail: parts.join(" "), next: now + 15 * MIN };
     return { status: "failed", detail: `${parts.join(" ")}${retryable ? " Μπορείτε επίσης να πατήσετε «Επανάληψη»." : ""}`, next: now + 30 * MIN, alert: "reception" };
   }
 
-  if (mine.some((d) => d.status === "pending" || d.status === "processing")) return { status: "pending", detail: "Προγραμματισμένα για αποστολή.", next: now + 10 * MIN };
+  // (64th review LOW-4: a queued copy of a message switched off is skipped by the next run — not «scheduled»)
+  if (mine.some(queuedRow)) return { status: "pending", detail: mine.some((d) => queuedRow(d) && on(d.event)) ? "Προγραμματισμένα για αποστολή." : "Βρίσκονται ακόμη στην ουρά, αλλά το αυτόματο μήνυμα είναι απενεργοποιημένο — θα ελεγχθεί ξανά.", next: now + 10 * MIN };
   // (42nd review LOW-2: only when nothing else is on its way — a resent one waiting means it is being handled)
   // (42nd–44th review: only when nothing else is on its way. Reception is told which message is stuck — the check-in
   // invitation or the arrival instructions — and decides; no guess about messages not created yet. Rows from older code only)
@@ -184,8 +204,8 @@ export function evalInstructions(c) {
   const named = stale.some((d) => d.event === "pre_arrival") ? "pre_arrival" : "checkin";
   if (stale.length && mine.some((d) => d.event === named && d.status === "uncertain")) return { status: "failed", detail: `${named === "pre_arrival" ? "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο" : "Η πρόσκληση για online check-in έμεινε κολλημένη"} στην ουρά 3 ημέρες ή περισσότερο σε ένα κανάλι, ενώ σε άλλο κανάλι δεν είναι γνωστό αν στάλθηκε. Ρωτήστε τον πελάτη και στη σελίδα «Αξιοπιστία» επιλέξτε «Το έλαβε — σημείωση ως σταλμένο» ή «Δεν το έλαβε — νέα αποστολή»· αν το μήνυμα δεν εμφανίζεται εκεί: ${named === "pre_arrival" ? "αν ο πελάτης το έλαβε, επιβεβαιώστε το βήμα· αλλιώς στείλτε το χειροκίνητα και μετά επιβεβαιώστε το." : `αν ο πελάτης δεν την έλαβε, στείλτε τη χειροκίνητα.${invitationConfirmTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs, preArrivalOn)}`}`, next: now + 30 * MIN, alert: "reception" };
   if (stale.length) return named === "pre_arrival"
-    ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, " + (preArrivalOn ? "πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα." : "στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο)."), next: now + 30 * MIN, alert: "reception" }
-    : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, ${arrivalAutomationOn ? "πατήστε «Επανάληψη»." : "στείλτε τη χειροκίνητα (τα αυτόματα μηνύματα είναι απενεργοποιημένα)."}${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
+    ? { status: "failed", detail: "Το μήνυμα με τις οδηγίες άφιξης έμεινε κολλημένο στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, " + (on("pre_arrival") ? "πατήστε «Επανάληψη» ή στείλτε τις οδηγίες χειροκίνητα." : "στείλτε τις οδηγίες χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο)."), next: now + 30 * MIN, alert: "reception" }
+    : { status: "failed", detail: `Η πρόσκληση για online check-in έμεινε κολλημένη στην ουρά 3 ημέρες ή περισσότερο και δεν στάλθηκε. Ελέγξτε αν χρειάζεται ακόμη· αν ναι, ${on("checkin") ? "πατήστε «Επανάληψη»." : "στείλτε τη χειροκίνητα (το αυτόματο μήνυμα είναι απενεργοποιημένο)."}${arrivalTail(mine.filter((d) => d.event === "pre_arrival"), b.checkIn === c.today && now > checkInMs)}`, next: now + 30 * MIN, alert: "reception" };
   const preUnsure = mine.some((d) => d.event === "pre_arrival" && d.status === "uncertain");
   const invUnsure = mine.some((d) => d.event === "checkin" && d.status === "uncertain");
   // (61st review LOW-2: with automation off, a copy with an unknown result is still named — below — not hidden)

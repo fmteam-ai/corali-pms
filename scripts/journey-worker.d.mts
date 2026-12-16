@@ -6,6 +6,7 @@ export declare function confirmJourneyStep(x: { pool: Pool; owner: string; actio
 export declare function recordAutomation(pool: Pool, owner: string, name: string, status: "ok" | "failed" | "timeout", error: unknown, ms: number, now?: number): Promise<void>;
 export declare const LOCK_COPIES: string;
 export declare function welcomeExpiry(checkOut: string, checkOutTime: string, sentAt: number): number;
+export declare function checkinFlag(enabled: unknown, events: Record<string, unknown> | null | undefined): boolean;
 export declare function preArrivalFlag(enabled: unknown, events: Record<string, unknown> | null | undefined): boolean;
 export declare function arrivalAutomationFlag(enabled: unknown, events: Record<string, unknown> | null | undefined): boolean;
 export declare const JOURNEY_STEPS: string[];
