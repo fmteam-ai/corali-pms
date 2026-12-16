@@ -12,12 +12,17 @@ import { COMMAND_CAPABILITY, commandAllowed } from "../scripts/tv2-core.mjs";
 
 const src = (p: string) => readFileSync(p, "utf8");
 const dbs: DB[] = [];
-// Each test's databases are closed when it ends (a short wait first for the hooks a route runs after its answer): kept
-// open to the end of the file, the 40-odd PGlite instances grew past the memory limit and the file was killed (SIGKILL)
-// under a full test run.
+// Each test's databases are closed when it ends: kept open to the end of the file, the 40-odd PGlite instances grew past
+// the memory limit and the file was killed (SIGKILL) under a full test run. A short wait first for the hooks a route runs
+// after its answer, then one query that queues behind PGlite's lock (no query is running when the close starts), and
+// harness.db cleared so stray work fails clearly («harness.db not set», caught). The staff push timer (1.5 s,
+// lib/staff-push.ts) may still fire after this — it reads harness.db at that time and is caught; it only touches
+// push_subscriptions, which these tests never fill.
 afterEach(async () => {
+  if (!dbs.length) return;
   await new Promise((r) => setTimeout(r, 100));
-  for (const d of dbs.splice(0)) await d.pg.close();
+  for (const d of dbs.splice(0)) { await d.pg.query("SELECT 1"); await d.pg.close(); }
+  harness.db = null;
 });
 after(async () => { for (const d of dbs.splice(0)) await d.pg.close(); });
 async function setup(user: TestUser = owner()) {
