@@ -251,8 +251,9 @@ export function evalInstructions(c) {
       footer = instead.length
         ? ` Αντί να στείλετε χειροκίνητα ${instead.map(nameAcc).join(" και ")}, μπορείτε να πατήσετε «Επανάληψη» σε αυτό το βήμα${same ? "" : ` —${what}`}. Μην κάνετε και τα δύο για το ίδιο μήνυμα· ο πελάτης θα το λάμβανε δύο φορές.`
         : ` Μπορείτε επίσης να πατήσετε «Επανάληψη» σε αυτό το βήμα —${what}.`;
-      // (72nd review NIT-2: confirming stops only the instructions)
-      if (lateManual) footer += " Σε αυτή την περίπτωση μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μόλις σταλούν οι οδηγίες.";
+      // (72nd review NIT-2: confirming stops only the instructions; 75th review LOW-1/NIT-3: «if you press «Επανάληψη»» — never
+      // read as the manual send, which is confirmed at once)
+      if (lateManual) footer += " Αν πατήσετε «Επανάληψη», μην επιβεβαιώσετε το βήμα (η επιβεβαίωση θα σταματούσε την αποστολή των οδηγιών)· θα ολοκληρωθεί αυτόματα μόλις σταλεί το μήνυμα.";
     }
     return { status: "failed", detail: `${parts.join(" ")}${lateTail}${footer}`, next: now + 30 * MIN, alert: "reception" };
   }
