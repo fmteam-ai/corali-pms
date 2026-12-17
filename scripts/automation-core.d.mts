@@ -6,7 +6,7 @@ export declare function scheduleFor(event: string, booking: { check_in: string; 
 export declare function interpolate(text: string, values: Record<string, string>): string;
 export declare function athensToday(now: Date): string;
 export declare function eligible(event: string, booking: { status: string; check_in: string; check_out: string; balance_cents: number; checkin_submitted?: boolean }, now: Date): boolean;
-export declare function whatsappVariables(event: string, values: Record<string, string>): string[];
+export declare function whatsappVariables(event: string, values: Record<string, string>, template?: string): string[];
 export declare function reviewRoute(rating: unknown): "public" | "private" | null;
 export declare const triggeredEvents: string[];
 export declare function guestMessaging(channel: unknown): boolean;

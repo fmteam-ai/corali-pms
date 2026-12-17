@@ -54,7 +54,7 @@ async function handlePOST(request: Request) {
     if (!access || !phoneId || !/^v\d+\.\d+$/.test(api)) return Response.json({ ok: false, error: "WHATSAPP_NOT_CONFIGURED", hint: "not_configured" }, { status: 400 });
     const name = x.mode === "hello_world" ? "hello_world" : templates[x.event][x.lang].whatsappTemplate;
     if (!name) return Response.json({ ok: false, error: "WHATSAPP_NO_TEMPLATE", hint: "no_template" }, { status: 400 });
-    const template = x.mode === "hello_world" ? { name, language: { code: "en_US" } } : { name, language: { code: x.lang }, components: [{ type: "body", parameters: whatsappVariables(x.event, values).map((text) => ({ type: "text", text })) }] };
+    const template = x.mode === "hello_world" ? { name, language: { code: "en_US" } } : { name, language: { code: x.lang }, components: [{ type: "body", parameters: whatsappVariables(x.event, values, name).map((text) => ({ type: "text", text })) }] };
     const response = await fetch(`https://graph.facebook.com/${api}/${phoneId}/messages`, { method: "POST", headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" }, body: JSON.stringify({ messaging_product: "whatsapp", to, type: "template", template }), signal: AbortSignal.timeout(12_000) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {

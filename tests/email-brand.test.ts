@@ -45,7 +45,7 @@ test("WhatsApp templates for Meta: six languages, Meta's rules, same variable co
   for (const s of t) {
     assert.match(s.name, /^[a-z0-9_]+$/);
     assert.equal(s.headerText, "Hotel Corali");
-    const sent = whatsappVariables(s.event, { name: "a", reference: "b", checkIn: "c", checkOut: "d", amount: "e", link: "f", deadline: "g", reason: "h", refund: "i" });
+    const sent = whatsappVariables(s.event, { name: "a", reference: "b", checkIn: "c", checkOut: "d", amount: "e", link: "f", deadline: "g", reason: "h", refund: "i", room: "j" }, s.name);
     assert.equal(s.samples.length, sent.length, s.event);
     for (const lang of WHATSAPP_TEMPLATE_LANGS) {
       assert.deepEqual(whatsappTemplateProblems(s.texts[lang], s.samples.length), [], `${s.name} ${lang}`);

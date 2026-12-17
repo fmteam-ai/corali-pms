@@ -7,7 +7,7 @@ import { messageEvents, withDefaultTemplates, type MessageEvent } from "@/lib/me
 import { providerCredentials } from "@/lib/provider-connections";
 import { allowAttempt } from "@/lib/request-limit";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { WHATSAPP_TEMPLATE_LANGS, whatsappTemplatePayload, whatsappTemplateSuggestions, type WhatsAppTemplateLang, type WhatsAppTemplateSuggestion } from "../../../../scripts/email-brand-core.mjs";
+import { LEGACY_WHATSAPP_TEMPLATE_NAMES, WHATSAPP_TEMPLATE_LANGS, whatsappTemplatePayload, whatsappTemplateSuggestions, type WhatsAppTemplateLang, type WhatsAppTemplateSuggestion } from "../../../../scripts/email-brand-core.mjs";
 
 type GraphError = { message?: string; error_user_title?: string; error_user_msg?: string; code?: number; error_subcode?: number };
 type MetaTemplate = { id: string; name: string; language: string; status: string; rejected_reason?: string; category?: string };
@@ -54,7 +54,7 @@ export async function GET() {
   const conn = await connection(u.ownerId);
   if (!conn) return Response.json({ ok: true, connected: false });
   try {
-    const names = new Set(whatsappTemplateSuggestions({}).map((s) => s.name));
+    const names = new Set([...whatsappTemplateSuggestions({}).map((s) => s.name), ...LEGACY_WHATSAPP_TEMPLATE_NAMES]);
     const templates = (await metaTemplates(conn)).filter((t) => names.has(t.name)).map((t) => ({ name: t.name, language: t.language, status: t.status, rejectedReason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null, category: t.category ?? null }));
     return Response.json({ ok: true, connected: true, templates });
   } catch (e) {
@@ -111,7 +111,10 @@ async function handlePOST(request: Request) {
 
   // Template names into PMS → Automations, where empty (or already one of these names), for every language that made it.
   const usable = new Set(outcomes.filter((o) => o.result !== "failed").map((o) => key(o.name, o.language)));
-  const ours = new Set(suggestions.map((s) => s.name));
+  // A template the PMS submitted before (e.g. booking_confirmation without the room type) is replaced only once Meta
+  // has APPROVED the new one: until then the messages keep going out with the approved older one.
+  const approved = new Set(outcomes.filter((o) => o.result !== "failed" && o.status === "APPROVED").map((o) => key(o.name, o.language)));
+  const ours = new Set([...suggestions.map((s) => s.name), ...LEGACY_WHATSAPP_TEMPLATE_NAMES]);
   const row = await db().query(`SELECT templates_json FROM message_automation_settings WHERE owner_id=$1`, [u.ownerId]);
   let stored: unknown = {};
   try { stored = JSON.parse(String(row.rows[0]?.templates_json ?? "{}")); } catch { stored = {}; }
@@ -122,7 +125,7 @@ async function handlePOST(request: Request) {
     const event = s.event as MessageEvent;
     for (const lang of WHATSAPP_TEMPLATE_LANGS) {
       const current = templates[event][lang].whatsappTemplate;
-      if (usable.has(key(s.name, lang)) && (!current || (ours.has(current) && current !== s.name))) { templates[event][lang] = { ...templates[event][lang], whatsappTemplate: s.name }; filled++; }
+      if (usable.has(key(s.name, lang)) && (!current || (ours.has(current) && current !== s.name && approved.has(key(s.name, lang))))) { templates[event][lang] = { ...templates[event][lang], whatsappTemplate: s.name }; filled++; }
     }
   }
   if (filled) await db().query(

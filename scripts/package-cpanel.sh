@@ -18,6 +18,9 @@ bash tests/backup-postgres.integration.sh
 cp -a .next/standalone/. "$stage/"
 mkdir -p "$stage/.next" "$stage/scripts"
 cp -a .next/static "$stage/.next/static"
+# v207.1: the tracing excludes in next.config.ts dropped the marketing routes' own server chunks from the standalone
+# copy (every /pms/marketing page answered 500); add every chunk a page or route loads from the build, then verify.
+node scripts/complete-server-chunks.mjs .next "$stage/.next"
 mkdir -p "$stage/public" && cp -a public/. "$stage/public/"   # (into the folder the standalone output made: no public/public)
 cp -a server "$stage/server"
 cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs scripts/create-admin.sh \
@@ -26,7 +29,7 @@ cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs s
   scripts/database-config.mjs scripts/backup-postgres.mjs scripts/prepare-runtime-env.mjs \
   scripts/load-runtime-env.mjs scripts/admin-recovery-core.mjs scripts/recover-admin.mjs scripts/has-active-owner.mjs \
   scripts/fix-cpanel-permissions.sh scripts/smoke-runtime.sh scripts/rehearse-upgrade.sh \
-  scripts/verify-package.sh "$stage/scripts/"
+  scripts/verify-package.sh scripts/complete-server-chunks.mjs "$stage/scripts/"
 # Cron scripts import packages at run time; Next's standalone output bundles some of them (nodemailer) into its own
 # chunks, so copy every package a packaged script imports and the standalone tree lacks (dependency-free ones only).
 for pkg in nodemailer; do

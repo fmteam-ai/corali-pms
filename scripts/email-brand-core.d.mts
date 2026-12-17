@@ -11,6 +11,7 @@ export declare function stayDate(value: unknown, lang: string): string;
 export type WhatsAppTemplateLang = "el" | "en" | "fr" | "de" | "it" | "es";
 export type WhatsAppTemplateSuggestion = { event: string; name: string; header: string; headerText: string; el: string; en: string; texts: Record<WhatsAppTemplateLang, string>; samples: string[]; footer: string };
 export declare const WHATSAPP_TEMPLATE_LANGS: WhatsAppTemplateLang[];
+export declare const LEGACY_WHATSAPP_TEMPLATE_NAMES: string[];
 export declare function whatsappTemplateSuggestions(raw: unknown): WhatsAppTemplateSuggestion[];
 export declare function whatsappTemplateProblems(text: unknown, sampleCount?: number): string[];
 export declare function whatsappTemplatePayload(suggestion: WhatsAppTemplateSuggestion, lang: WhatsAppTemplateLang): { name: string; language: string; category: "UTILITY"; components: Record<string, unknown>[] };

@@ -130,13 +130,15 @@ export function stayDate(value, lang) {
  * name and website as footer. No text starts or ends with a variable: Meta rejects those.
  */
 const WA_TEXTS = {
-  confirmation: { name: "booking_confirmation", samples: ["CRL-1234", "10 Jun 2027", "14 Jun 2027"], text: {
-    el: "✅ Η κράτησή σας *{{1}}* επιβεβαιώθηκε!\n\n📅 Άφιξη: {{2}}\n📅 Αναχώρηση: {{3}}\n\nΑνυπομονούμε να σας καλωσορίσουμε στην Πάρο.",
-    en: "✅ Your booking *{{1}}* is confirmed!\n\n📅 Arrival: {{2}}\n📅 Departure: {{3}}\n\nWe look forward to welcoming you to Paros.",
-    fr: "✅ Votre réservation *{{1}}* est confirmée !\n\n📅 Arrivée : {{2}}\n📅 Départ : {{3}}\n\nNous avons hâte de vous accueillir à Paros.",
-    de: "✅ Ihre Buchung *{{1}}* ist bestätigt!\n\n📅 Anreise: {{2}}\n📅 Abreise: {{3}}\n\nWir freuen uns, Sie auf Paros begrüßen zu dürfen.",
-    it: "✅ La tua prenotazione *{{1}}* è confermata!\n\n📅 Arrivo: {{2}}\n📅 Partenza: {{3}}\n\nNon vediamo l’ora di accoglierti a Paros.",
-    es: "✅ ¡Tu reserva *{{1}}* está confirmada!\n\n📅 Llegada: {{2}}\n📅 Salida: {{3}}\n\nTe esperamos con ilusión en Paros." } },
+  // v207.1: the room type too ({{2}}). Sent only once Meta has approved this name (scripts/automation-core.mjs →
+  // whatsappVariables); the older 3-variable `booking_confirmation` keeps working until then.
+  confirmation: { name: "booking_confirmation_room", samples: ["CRL-1234", "Double Room Sea View", "10 Jun 2027", "14 Jun 2027"], text: {
+    el: "✅ Η κράτησή σας *{{1}}* επιβεβαιώθηκε!\n\n🛏️ Δωμάτιο: {{2}}\n📅 Άφιξη: {{3}}\n📅 Αναχώρηση: {{4}}\n\nΑνυπομονούμε να σας καλωσορίσουμε στην Πάρο.",
+    en: "✅ Your booking *{{1}}* is confirmed!\n\n🛏️ Room: {{2}}\n📅 Arrival: {{3}}\n📅 Departure: {{4}}\n\nWe look forward to welcoming you to Paros.",
+    fr: "✅ Votre réservation *{{1}}* est confirmée !\n\n🛏️ Chambre : {{2}}\n📅 Arrivée : {{3}}\n📅 Départ : {{4}}\n\nNous avons hâte de vous accueillir à Paros.",
+    de: "✅ Ihre Buchung *{{1}}* ist bestätigt!\n\n🛏️ Zimmer: {{2}}\n📅 Anreise: {{3}}\n📅 Abreise: {{4}}\n\nWir freuen uns, Sie auf Paros begrüßen zu dürfen.",
+    it: "✅ La tua prenotazione *{{1}}* è confermata!\n\n🛏️ Camera: {{2}}\n📅 Arrivo: {{3}}\n📅 Partenza: {{4}}\n\nNon vediamo l’ora di accoglierti a Paros.",
+    es: "✅ ¡Tu reserva *{{1}}* está confirmada!\n\n🛏️ Habitación: {{2}}\n📅 Llegada: {{3}}\n📅 Salida: {{4}}\n\nTe esperamos con ilusión en Paros." } },
   pre_arrival: { name: "pre_arrival", samples: ["Maria", "10 Jun 2027", "https://booking.hotelcorali.gr/checkin/abc123"], text: {
     el: "Γεια σας {{1}} 👋\n\nΣας περιμένουμε στις *{{2}}*. Ολοκληρώστε το online check-in για γρήγορη άφιξη:\n{{3}}\n\nΤα λέμε σύντομα!",
     en: "Hello {{1}} 👋\n\nWe look forward to seeing you on *{{2}}*. Complete your online check-in for a quick arrival:\n{{3}}\n\nSee you soon!",
@@ -202,6 +204,8 @@ const WA_TEXTS = {
     es: "Hola {{1}} 🙏\n\nEsperamos que hayas disfrutado de tu estancia. ¿Nos dejas tu opinión?\n{{2}}\n\n¡Gracias por elegirnos!" } },
 };
 export const WHATSAPP_TEMPLATE_LANGS = ["el", "en", "fr", "de", "it", "es"];
+/** Names the PMS submitted before (still ours: their status is shown and they are replaced once the new one is approved). */
+export const LEGACY_WHATSAPP_TEMPLATE_NAMES = ["booking_confirmation"];
 
 export function whatsappTemplateSuggestions(raw) {
   const brand = normalizeBrand(raw);

@@ -77,10 +77,14 @@ export function eligible(event, booking, now) {
   }
 }
 
-/** WhatsApp approved-template body parameters per event (the template must declare the same number, in this order). */
-export function whatsappVariables(event, values) {
+/**
+ * WhatsApp approved-template body parameters per event (the template must declare the same number, in this order).
+ * `template`: the template's name — `booking_confirmation_room` also carries the room type ({{2}}); any other
+ * confirmation template (the older `booking_confirmation`, or one the hotel named itself) gets the three it declares.
+ */
+export function whatsappVariables(event, values, template = "") {
   switch (event) {
-    case "confirmation": return [values.reference, values.checkIn, values.checkOut];
+    case "confirmation": return template === "booking_confirmation_room" ? [values.reference, String(values.room ?? "").trim() || "-", values.checkIn, values.checkOut] : [values.reference, values.checkIn, values.checkOut];
     case "balance": return [values.name, values.amount, values.link];
     case "pre_arrival": return [values.name, values.checkIn, values.link || "-"];
     case "welcome": return [values.name];

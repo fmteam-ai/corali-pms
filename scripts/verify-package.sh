@@ -20,10 +20,14 @@ required=(
   scripts/database-config.mjs scripts/backup-postgres.mjs scripts/prepare-runtime-env.mjs \
   scripts/load-runtime-env.mjs scripts/admin-recovery-core.mjs scripts/recover-admin.mjs scripts/has-active-owner.mjs
   scripts/fix-cpanel-permissions.sh scripts/smoke-runtime.sh scripts/rehearse-upgrade.sh scripts/verify-package.sh
+  scripts/complete-server-chunks.mjs
 )
 for file in "${required[@]}"; do
   [[ -f "$root/$file" ]] || { echo "Missing required file: $file" >&2; exit 1; }
 done
+
+# v207.1: every server chunk a page or API route loads is present (in v207 the marketing pages' chunks were not: 500).
+node "$root/scripts/complete-server-chunks.mjs" - "$root/.next" --check >/dev/null || { echo "Missing server chunks (a page would answer 500): node scripts/complete-server-chunks.mjs - .next --check" >&2; exit 1; }
 
 for forbidden in .env .env.production Passengerfile.json; do
   [[ ! -e "$root/$forbidden" ]] || { echo "Forbidden file: $forbidden" >&2; exit 1; }
