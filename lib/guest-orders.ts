@@ -4,7 +4,7 @@ import { pushHotelMessageAfter } from "@/lib/guest-push";
 import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { enqueueMoveOutClearing, expireGuestWelcome, otherGuestIn, releaseRoomDnd, vacateRoom } from "../scripts/room-vacate.mjs";
+import { enqueueMoveOutClearing, expireGuestWelcome, otherGuestIn, releaseOwnDnd, releaseRoomDnd, vacateRoom } from "../scripts/room-vacate.mjs";
 import { checkinPrivacy, checkinRule } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
 import { afterGuestMove } from "@/lib/room-free";
@@ -204,7 +204,10 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
             await vacateRoom(c, ownerId, oldRoom, Number(b.id), now);
             await enqueueMoveOutClearing(c, ownerId, Number(b.id), oldRoom, now);
             vacatedOld = true;
-          } else await expireGuestWelcome(c, ownerId, oldRoom, Number(b.id), now); // 16th review: «Welcome, <name>» is theirs
+          } else { // 16th review: «Welcome, <name>» is theirs; 4th review 17/12/2026: so is their own «Do not disturb»
+            await releaseOwnDnd(c, ownerId, oldRoom, Number(b.id));
+            await expireGuestWelcome(c, ownerId, oldRoom, Number(b.id), now);
+          }
         }
       }
       await enqueueAvailability(c, ownerId, String(b.check_in), String(b.check_out), "move");

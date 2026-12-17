@@ -9,7 +9,6 @@ import { initialStatus, requestDetailsSummary, transferProblem, tvRequestLabels,
 
 export type TvRequestRow = { id: number; roomId: number; roomCode: string; guestName: string | null; kind: TvRequestRecordKind; status: string; createdAt: number; handledAt: number | null; handledBy: string; details: TransferDetails | ProblemDetails | null };
 
-
 async function screen(token: string) {
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
   const today = hotelToday();
@@ -43,7 +42,12 @@ export async function createTvRequest(token: string, kind: TvRequestKind | "dnd"
   return withTransaction(async (c) => {
     if (kind === "dnd") {
       if (Boolean(dndOn) === s.dnd) return { recorded: false, dnd: s.dnd };
-      await c.query(`UPDATE tv_screens SET dnd_since=$1,dnd_booking_id=$4 WHERE owner_id=$2 AND room_id=$3`, [dndOn ? now : null, s.ownerId, s.roomId, dndOn ? s.bookingId : null]);
+      // 4th review 17/12/2026 (LOW): switched on only while that guest is still checked in to the room — a press that
+      // crosses their check-out never records a guest who has left
+      const set = await c.query(`UPDATE tv_screens SET dnd_since=$1,dnd_booking_id=$4 WHERE owner_id=$2 AND room_id=$3
+         AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=$2 AND b.id=$4 AND b.room_id=$3 AND b.status='checked_in'))`,
+        [dndOn ? now : null, s.ownerId, s.roomId, dndOn ? s.bookingId : null]);
+      if (!set.rowCount) return { recorded: false, dnd: s.dnd };
     } else {
       const dup = await c.query(`SELECT 1 FROM tv_requests WHERE owner_id=$1 AND room_id=$2 AND kind=$3 AND status='open' AND created_at>$4 AND details_json IS NOT DISTINCT FROM $5`, [s.ownerId, s.roomId, kind, now - 10 * 60_000, details]);
       if (dup.rowCount) return { recorded: false, dnd: s.dnd };

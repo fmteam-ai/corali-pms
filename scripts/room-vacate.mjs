@@ -7,13 +7,23 @@
 /**
  * 3rd review 17/12/2026: a guest's «Do not disturb» belongs to the booking that switched it on (tv_screens.dnd_booking_id).
  * When a guest leaves a room, checks in or is moved into it, the room's DND is cleared unless it is ANOTHER guest's who is
- * still checked in to that room — so a late check-out never leaves its DND to the next guest, a new arrival never wipes
- * the departing guest's, and a stale (forgotten) check-in never pins it. A DND from before the column (no owner) is cleared.
+ * still in house in that room (checked in, check-out today or later) — so a late check-out never leaves its DND to the
+ * next guest, a new arrival never wipes the departing guest's, and a stale check-in (forgotten check-out, its date past)
+ * never pins its DND on the next guest. A DND from before the column (no owner) is cleared.
  */
+const hotelDay = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens" }).format(new Date());
 export async function releaseRoomDnd(client, ownerId, roomId, bookingId) {
   await client.query(`UPDATE tv_screens s SET dnd_since=NULL,dnd_booking_id=NULL WHERE s.owner_id=$1 AND s.room_id=$2
      AND NOT (s.dnd_since IS NOT NULL AND s.dnd_booking_id IS NOT NULL AND s.dnd_booking_id<>$3
-       AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in'))`, [ownerId, roomId, bookingId]);
+       AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in'
+         AND o.check_out>=$4))`, [ownerId, roomId, bookingId, hotelDay()]);
+}
+/**
+ * 4th review 17/12/2026 (MEDIUM): a guest moved out of a room another guest is still checked in to takes their own
+ * «Do not disturb» with them — only theirs is cleared there; the other guest's stays.
+ */
+export async function releaseOwnDnd(client, ownerId, roomId, bookingId) {
+  await client.query(`UPDATE tv_screens SET dnd_since=NULL,dnd_booking_id=NULL WHERE owner_id=$1 AND room_id=$2 AND dnd_booking_id=$3`, [ownerId, roomId, bookingId]);
 }
 
 export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
@@ -106,7 +116,7 @@ export async function leaveRoomByMove(client, ownerId, bookingId, beforeStatus, 
   // 3rd review 17/12/2026: the guest arrives in the new room without a previous guest's «Do not disturb»
   if (Number(afterRoomId) > 0) await releaseRoomDnd(client, ownerId, Number(afterRoomId), bookingId);
   const roomId = Number(beforeRoomId);
-  if (await otherGuestIn(client, ownerId, roomId, bookingId)) { await expireGuestWelcome(client, ownerId, roomId, bookingId, now); return false; }
+  if (await otherGuestIn(client, ownerId, roomId, bookingId)) { await releaseOwnDnd(client, ownerId, roomId, bookingId); await expireGuestWelcome(client, ownerId, roomId, bookingId, now); return false; }
   await vacateRoom(client, ownerId, roomId, bookingId, now);
   await enqueueMoveOutClearing(client, ownerId, bookingId, roomId, now);
   return true;

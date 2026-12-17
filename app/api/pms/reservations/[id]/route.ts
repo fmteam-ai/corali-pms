@@ -14,7 +14,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
 import { syncRoomPower } from "@/lib/tv-power";
-import { enqueueMoveOutClearing, expireGuestWelcome, leavesRoom, otherGuestIn, releaseRoomDnd, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
+import { enqueueMoveOutClearing, expireGuestWelcome, leavesRoom, otherGuestIn, releaseOwnDnd, releaseRoomDnd, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
 import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
@@ -118,14 +118,18 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       }
       // owner 15/12/2026: a checked-in guest moved to another room — the room left behind needs cleaning, as at check-out
       // review 15/12/2026: … its TV is cleared like at a check-out (HIGH-2) — unless another guest is checked in there
-      // (a forgotten check-out being corrected): that room, its «Do not disturb», its tasks and its TV stay as they are (MED-3)
+      // (a forgotten check-out being corrected): that room, the other guest's «Do not disturb», its tasks and its TV stay as
+      // they are (MED-3)
       if(leavesRoom(input.action,before.status,before.room_id,next.roomId)){
         if(!(await otherGuestIn(client,user.ownerId,Number(before.room_id),id))){
           await vacateRoom(client,user.ownerId,Number(before.room_id),id,now);
           await enqueueMoveOutClearing(client,user.ownerId,id,Number(before.room_id),now);
           vacatedOld = true;
           const today=hotelToday(); await enqueueAvailability(client,user.ownerId,today,today,"room_ready");
-        } else await expireGuestWelcome(client,user.ownerId,Number(before.room_id),id,now); // 16th review: «Welcome, <name>» is theirs
+        } else { // 16th review: «Welcome, <name>» is theirs; 4th review 17/12/2026: so is their own «Do not disturb»
+          await releaseOwnDnd(client,user.ownerId,Number(before.room_id),id);
+          await expireGuestWelcome(client,user.ownerId,Number(before.room_id),id,now);
+        }
       }
       return { saved, prevRoomId: before.room_id as number | null };
     });

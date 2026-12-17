@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { roomStay, roomsStay, screenStay } from "../lib/tv-stay.ts";
-import { vacateRoom } from "../scripts/room-vacate.mjs";
+import { leaveRoomByMove, vacateRoom } from "../scripts/room-vacate.mjs";
 import { messageExpiry } from "../lib/tv-messages-core.ts";
 import { freshDb, harness, loadModule, loadRoute, owner, ORIGIN, OWNER as o, type DB, type Q } from "./helpers/route-harness.ts";
 
@@ -160,13 +160,18 @@ test("«Do not disturb»: a late check-out keeps the DND of the guest already ch
   await db.query(`UPDATE tv_screens SET dnd_since=123,dnd_booking_id=$2 WHERE room_id=$1`, [room, B]); // B's
   await vacateRoom(db.c, o, room, A, Date.now()); // A's check-out processed late
   assert.equal(Number((await dnd(db, room)).dnd_booking_id), B, "B's DND stays");
-  // a stale checked-in booking (forgotten check-out last week) in the same room: B leaves — B's DND is cleared
+  // a stale checked-in booking (forgotten check-out, due yesterday) in the same room: B leaves — B's DND is cleared
   const X = await bk("X", "checked_in", earlier, yesterday);
   await db.query(`UPDATE bookings SET status='checked_out' WHERE id IN ($1,$2)`, [A, B]);
   await vacateRoom(db.c, o, room, B, Date.now());
   assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, "the empty room carries no DND");
+  // … and a DND switched on by that stale guest is not pinned on the next guest (their check-out date is past)
+  await db.query(`UPDATE tv_screens SET dnd_since=321,dnd_booking_id=$2 WHERE room_id=$1`, [room, X]);
+  const M = await bk("M", "checked_in", today, later);
+  await vacateRoom(db.c, o, room, M, Date.now());
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, "a stale guest's DND is not kept");
   // a DND from before ownership existed (no booking): cleared when a guest checks in
-  await db.query(`UPDATE bookings SET status='checked_out' WHERE id=$1`, [X]);
+  await db.query(`UPDATE bookings SET status='checked_out' WHERE id IN ($1,$2)`, [X, M]);
   await db.query(`UPDATE tv_screens SET dnd_since=456,dnd_booking_id=NULL WHERE room_id=$1`, [room]);
   await db.query(`UPDATE rooms SET operational_status='clean' WHERE id=$1`, [room]); // cleaned and inspected after B's departure
   await db.query(`UPDATE housekeeping_tasks SET status='ready',inspection_status='approved' WHERE room_id=$1`, [room]);
@@ -190,6 +195,31 @@ test("«Do not disturb» on a room move: the guest moved in arrives without a pr
   await db.pg.close();
 });
 
+test("«Do not disturb» when a guest is moved out of a room another guest is still checked in to: the moved guest's own DND goes, the other guest's stays (reception move and self-service/OTA move)", async () => {
+  clock(AT_12);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const a = await seed(db.query, "301"), b = await seed(db.query, "302"), c = await seed(db.query, "303");
+  const A = await a.bk("A", "checked_in", yesterday, later), K = await a.bk("K", "checked_in", yesterday, later);
+  // 1) reception moves A (whose DND it is) out of 301 while K is still checked in there: A's DND is cleared
+  await db.query(`UPDATE tv_screens SET dnd_since=111,dnd_booking_id=$2 WHERE room_id=$1`, [a.room, A]);
+  const mv = await patch(A, { version: await version(db, A), action: "move", roomId: b.room });
+  assert.equal(mv.status, 200, JSON.stringify(mv.body));
+  assert.deepEqual(await dnd(db, a.room), { dnd_since: null, dnd_booking_id: null }, "A's DND does not stay with K");
+  // 2) K's own DND stays when another guest is moved out (leaveRoomByMove: self-service / OTA path)
+  const L = await a.bk("L", "checked_in", yesterday, later);
+  await db.query(`UPDATE tv_screens SET dnd_since=222,dnd_booking_id=$2 WHERE room_id=$1`, [a.room, K]);
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [L, c.room]);
+  assert.equal(await leaveRoomByMove(db.c, o, L, "checked_in", a.room, c.room, Date.now()), false);
+  assert.equal(Number((await dnd(db, a.room)).dnd_booking_id), K, "K's DND stays");
+  // 3) and the guest leaving by that path takes theirs with them
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [L, a.room]);
+  await db.query(`UPDATE tv_screens SET dnd_since=333,dnd_booking_id=$2 WHERE room_id=$1`, [a.room, L]);
+  await db.query(`UPDATE bookings SET room_id=$2 WHERE id=$1`, [L, c.room]);
+  assert.equal(await leaveRoomByMove(db.c, o, L, "checked_in", a.room, c.room, Date.now()), false);
+  assert.deepEqual(await dnd(db, a.room), { dnd_since: null, dnd_booking_id: null }, "L's DND left with L");
+  await db.pg.close();
+});
+
 test("source contract: every TV guest path uses the one rule (lib/tv-stay); none reads not-yet-arrived bookings; every DND writer records its owner", () => {
   const src = (f: string) => readFileSync(f, "utf8");
   for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx", "app/api/public/tv/[token]/instay/route.ts"]) {
@@ -199,5 +229,14 @@ test("source contract: every TV guest path uses the one rule (lib/tv-stay); none
   }
   for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts"]) {
     for (const m of src(f).matchAll(/SET dnd_since=\$1[^`]*`/g)) assert.match(m[0], /dnd_booking_id=/, `${f}: a DND write records whose it is`);
+  }
+  // 4th review: the TV records a DND only for a guest still checked in to the room (a press crossing their check-out)
+  assert.match(src("lib/tv-requests.ts"), /SET dnd_since=\$1,dnd_booking_id=\$4[^`]*status='checked_in'/);
+  // every «moved out, another guest still in» branch takes the moved guest's own DND with them (upgrade included)
+  for (const f of ["lib/guest-orders.ts", "app/api/pms/reservations/[id]/route.ts", "scripts/room-vacate.mjs"]) {
+    for (const m of src(f).matchAll(/await expireGuestWelcome\((?:client|c),/g)) {
+      const before = src(f).slice(Math.max(0, (m.index ?? 0) - 200), m.index);
+      assert.match(before, /releaseOwnDnd\(/, `${f}: releaseOwnDnd before expireGuestWelcome`);
+    }
   }
 });
