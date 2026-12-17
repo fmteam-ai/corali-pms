@@ -55,7 +55,7 @@ const notes: { titleEl: string; link?: string }[] = [];
 const commands = load("lib/tv-commands.ts", { ...commonDeps, "@/lib/pms-notifications": { pushNotification: async (_c: unknown, _o: string, n: { titleEl: string; link?: string }) => { notes.push(n); } }, "@/lib/tv-pilot": { pilotAvailable: async () => false, pilotRoomTaken: async () => null }, "@/lib/tv-power": { loadPowerSettings: async () => ({ settings: { enabled: false } }), POWER_METHOD_SQL: "COALESCE(power_method, CASE WHEN power_device_id<>'' THEN 'shelly' ELSE 'manual' END)" } });
 let pilotOn = false; // v207: the physical-pilot switch (TEST db + hotel-signed file) as lib/tv-pilot.ts would answer
 const privacy = load("lib/tv-privacy.ts", { "@/lib/db": dbDep, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/tv-commands": commands, "@/lib/tv-pilot": { pilotAvailable: async () => pilotOn } });
-const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
+const messages = load("lib/tv-messages.ts", { ...commonDeps, "@/lib/tv-stay": load("lib/tv-stay.ts", { "./tv-core.ts": load("lib/tv-core.ts") }), "@/lib/tv-messages-core": load("lib/tv-messages-core.ts") });
 const urgentRoute = load("app/api/public/tv/[token]/urgent/route.ts", { "@/lib/tv-commands": commands, "@/lib/tv-messages": messages, "@/lib/tv-privacy": privacy });
 
 // ─────────────────────────────── fixtures ───────────────────────────────
