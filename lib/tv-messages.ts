@@ -3,7 +3,7 @@
 import { db, withTransaction } from "@/lib/db";
 import { hotelToday } from "@/lib/tape-chart";
 import { loadTvSettings } from "@/lib/tv";
-import { hotelTime, roomStay } from "@/lib/tv-stay";
+import { hotelTime, roomsStay } from "@/lib/tv-stay";
 import { messageExpiry, messageText, personalize, tvMessageTheme, type TvMessageBody, type TvMessageDuration, type TvMessageTheme } from "@/lib/tv-messages-core";
 
 export type TvMessageRoom = { roomId: number; roomCode: string; expiresAt: number; seenAt: number | null };
@@ -28,10 +28,10 @@ export async function sendTvMessage(ownerId: string, userId: number, body: TvMes
     if (!rooms.length) throw new Error("NO_ROOMS");
     const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,image_mime,image_base64,theme,sound,wake,to_all) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [ownerId, JSON.stringify(body), urgent ? 1 : 0, userId, now, photo?.mime ?? null, photo?.base64 ?? null, theme, sound ? 1 : 0, urgent && wake ? 1 : 0, roomIds === "all" ? 1 : 0]);
     const id = Number(m.rows[0].id);
-    const nowTime = hotelTime();
+    // owner 17/12/2026 (review LOW-1): «until check-out» = the check-out of the guest the room's TV shows now (lib/tv-stay)
+    const stays = await roomsStay(c, ownerId, rooms.map((r) => Number(r.id)), today, hotelTime(), settings.checkOutTime);
     for (const r of rooms) {
-      // owner 17/12/2026 (review LOW-1): «until check-out» = the check-out of the guest the room's TV shows now (lib/tv-stay)
-      const stay = await roomStay(c, ownerId, Number(r.id), today, nowTime, settings.checkOutTime);
+      const stay = stays.get(Number(r.id)) ?? null;
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [id, ownerId, r.id, messageExpiry(duration, now, today, stay ? String(stay.check_out) : null, settings.checkOutTime)]);
     }
     return { id, roomIds: rooms.map((r) => Number(r.id)) };

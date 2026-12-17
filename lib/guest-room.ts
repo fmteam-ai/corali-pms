@@ -39,7 +39,7 @@ export async function guestRoomRequest(ownerId: string, b: Booking, kind: "clean
     let record: "cleaning" | "dnd_on" | "dnd_off";
     if (kind === "dnd") {
       if (on === dnd) return;
-      await c.query(`UPDATE tv_screens SET dnd_since=$1 WHERE owner_id=$2 AND room_id=$3`, [on ? now : null, ownerId, roomId]);
+      await c.query(`UPDATE tv_screens SET dnd_since=$1,dnd_booking_id=$4 WHERE owner_id=$2 AND room_id=$3`, [on ? now : null, ownerId, roomId, on ? bookingId : null]);
       record = on ? "dnd_on" : "dnd_off";
     } else {
       const dup = await c.query(`SELECT 1 FROM tv_requests WHERE owner_id=$1 AND room_id=$2 AND booking_id=$3 AND kind='cleaning' AND status='open'`, [ownerId, roomId, bookingId]);

@@ -4,7 +4,7 @@ import { getPmsT } from "@/lib/pms-lang";
 import { can } from "@/lib/security/permissions";
 import { hotelToday } from "@/lib/tape-chart";
 import { loadTvSettings } from "@/lib/tv";
-import { hotelTime, roomStay } from "@/lib/tv-stay";
+import { hotelTime, roomsStay } from "@/lib/tv-stay";
 import { listTvMessages } from "@/lib/tv-messages";
 import { TvMessages } from "./tv-messages";
 
@@ -18,7 +18,8 @@ export default async function TvMessagesPage() {
     db().query(`SELECT r.id,r.code FROM rooms r JOIN tv_screens s ON s.owner_id=r.owner_id AND s.room_id=r.id AND s.active=1 WHERE r.owner_id=$1 AND r.active=1 ORDER BY r.code`, [u.ownerId]),
     listTvMessages(u.ownerId),
   ]);
-  const rooms = await Promise.all(roomRows.rows.map(async (r) => ({ id: Number(r.id), code: String(r.code), guest: (await roomStay(db(), u.ownerId, Number(r.id), today, nowTime, settings.checkOutTime))?.guest_name ?? null })));
+  const stays = await roomsStay(db(), u.ownerId, roomRows.rows.map((r) => Number(r.id)), today, nowTime, settings.checkOutTime);
+  const rooms = roomRows.rows.map((r) => ({ id: Number(r.id), code: String(r.code), guest: stays.get(Number(r.id))?.guest_name ?? null }));
   return (
     <section>
       <div className="pageTitle"><div><h1>{t("tvm.title")}</h1><p>{t("tvm.subtitle")}</p></div></div>

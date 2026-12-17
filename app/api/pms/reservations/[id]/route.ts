@@ -14,7 +14,7 @@ import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { hotelToday } from "@/lib/tape-chart";
 import { syncRoomPower } from "@/lib/tv-power";
-import { enqueueMoveOutClearing, expireGuestWelcome, leavesRoom, otherGuestIn, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
+import { enqueueMoveOutClearing, expireGuestWelcome, leavesRoom, otherGuestIn, releaseRoomDnd, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
 import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
@@ -105,8 +105,9 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if(['move','cancel','no_show','confirm'].includes(input.action)){await enqueueAvailability(client,user.ownerId,String(before.check_in),String(before.check_out),input.action);if(input.action==='move')await enqueueAvailability(client,user.ownerId,next.checkIn,next.checkOut,'move');}
       if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
       await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
-      // review 17/12/2026: a new guest starts without the previous guest's «Do not disturb» (it was per room)
-      if(input.action==="check_in" && next.roomId) await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2`,[user.ownerId,next.roomId]);
+      // 3rd review 17/12/2026: a guest arriving in a room (check-in, or a checked-in guest moved into it) starts without a
+      // previous guest's «Do not disturb» — unless it is that of a guest still checked in there (scripts/room-vacate.mjs)
+      if(next.roomId && (input.action==="check_in" || (input.action==="move" && before.status==="checked_in" && Number(before.room_id)!==Number(next.roomId)))) await releaseRoomDnd(client,user.ownerId,Number(next.roomId),id);
       if(input.action==="check_out" && next.roomId){
         // Departure: the room becomes dirty, «Do not disturb» is cleared and a departure clean is opened (scripts/room-vacate.mjs).
         await vacateRoom(client,user.ownerId,next.roomId,id,now);

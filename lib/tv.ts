@@ -164,8 +164,7 @@ export async function tvScreenData(token: string, langOverride?: string | null) 
     } : null,
     // v176: «Is everything all right?» on the second day of the stay (until answered on the TV or the phone).
     instay: state.mode === "stay" ? await (async () => {
-      const id = (await db().query(`SELECT id FROM bookings WHERE owner_id=$1 AND reference=$2`, [ownerId, state.stay.reference])).rows[0]?.id;
-      return id && (await instayAsk(ownerId, Number(id), { status: String(state.stay.status), check_in: String(state.stay.check_in), check_out: String(state.stay.check_out) })) ? { texts: instayTexts[lang], topics: instayTopics } : null;
+      return stayId && (await instayAsk(ownerId, Number(stayId), { status: String(state.stay.status), check_in: String(state.stay.check_in), check_out: String(state.stay.check_out) })) ? { texts: instayTexts[lang], topics: instayTopics } : null;
     })() : null,
     // Live channels the hotel added (PMS → Corali TV): only the ones that can play.
     channels: settings.channels.flatMap((c) => { const source = channelSource(c.url); return source ? [{ name: c.name, logo: c.logo, category: c.category, source }] : []; }),

@@ -4,12 +4,21 @@
  * opened for the default housekeeper of the room, bound to the booking it follows (v194 turnover evidence). An open
  * task already in the room becomes this departure's clean. Runs inside the caller's transaction.
  */
+/**
+ * 3rd review 17/12/2026: a guest's «Do not disturb» belongs to the booking that switched it on (tv_screens.dnd_booking_id).
+ * When a guest leaves a room, checks in or is moved into it, the room's DND is cleared unless it is ANOTHER guest's who is
+ * still checked in to that room — so a late check-out never leaves its DND to the next guest, a new arrival never wipes
+ * the departing guest's, and a stale (forgotten) check-in never pins it. A DND from before the column (no owner) is cleared.
+ */
+export async function releaseRoomDnd(client, ownerId, roomId, bookingId) {
+  await client.query(`UPDATE tv_screens s SET dnd_since=NULL,dnd_booking_id=NULL WHERE s.owner_id=$1 AND s.room_id=$2
+     AND NOT (s.dnd_since IS NOT NULL AND s.dnd_booking_id IS NOT NULL AND s.dnd_booking_id<>$3
+       AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in'))`, [ownerId, roomId, bookingId]);
+}
+
 export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
   await client.query(`UPDATE rooms SET operational_status='dirty' WHERE owner_id=$1 AND id=$2 AND operational_status<>'out_of_order'`, [ownerId, roomId]);
-  // review 17/12/2026 (pre-existing): not the «Do not disturb» of another guest already checked in to the room (a late check-out
-  // processed after the next guest's check-in) — that one is theirs; check-in clears the previous guest's (reservations route).
-  await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2
-     AND NOT EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.room_id=$2 AND o.status='checked_in' AND o.id<>$3)`, [ownerId, roomId, bookingId]);
+  await releaseRoomDnd(client, ownerId, roomId, bookingId);
   // 9th review 15/12/2026 (MED-1): TV messages sent to the room for the guest who is leaving (a welcome with their
   // name, reception notes «until check-out» that run to the BOOKING's check-out) — not yet seen, they are expired now,
   // so the next guest's TV never shows them (after a move the old expiry could be days away).
@@ -94,6 +103,8 @@ export async function otherGuestIn(client, ownerId, roomId, bookingId) {
  */
 export async function leaveRoomByMove(client, ownerId, bookingId, beforeStatus, beforeRoomId, afterRoomId, now) {
   if (!leavesRoom("move", beforeStatus, beforeRoomId, afterRoomId)) return false;
+  // 3rd review 17/12/2026: the guest arrives in the new room without a previous guest's «Do not disturb»
+  if (Number(afterRoomId) > 0) await releaseRoomDnd(client, ownerId, Number(afterRoomId), bookingId);
   const roomId = Number(beforeRoomId);
   if (await otherGuestIn(client, ownerId, roomId, bookingId)) { await expireGuestWelcome(client, ownerId, roomId, bookingId, now); return false; }
   await vacateRoom(client, ownerId, roomId, bookingId, now);

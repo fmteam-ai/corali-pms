@@ -43,7 +43,7 @@ export async function createTvRequest(token: string, kind: TvRequestKind | "dnd"
   return withTransaction(async (c) => {
     if (kind === "dnd") {
       if (Boolean(dndOn) === s.dnd) return { recorded: false, dnd: s.dnd };
-      await c.query(`UPDATE tv_screens SET dnd_since=$1 WHERE owner_id=$2 AND room_id=$3`, [dndOn ? now : null, s.ownerId, s.roomId]);
+      await c.query(`UPDATE tv_screens SET dnd_since=$1,dnd_booking_id=$4 WHERE owner_id=$2 AND room_id=$3`, [dndOn ? now : null, s.ownerId, s.roomId, dndOn ? s.bookingId : null]);
     } else {
       const dup = await c.query(`SELECT 1 FROM tv_requests WHERE owner_id=$1 AND room_id=$2 AND kind=$3 AND status='open' AND created_at>$4 AND details_json IS NOT DISTINCT FROM $5`, [s.ownerId, s.roomId, kind, now - 10 * 60_000, details]);
       if (dup.rowCount) return { recorded: false, dnd: s.dnd };
@@ -93,7 +93,7 @@ export async function completeTvRequest(ownerId: string, id: number, userId: num
 
 /** Staff switch do not disturb off (e.g. the guest asked at reception). */
 export async function clearDnd(ownerId: string, roomId: number): Promise<void> {
-  await db().query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId]);
+  await db().query(`UPDATE tv_screens SET dnd_since=NULL,dnd_booking_id=NULL WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId]);
 }
 
 export type GuestTvRequest = { id: number; kind: TvRequestRecordKind; status: string; createdAt: number; handledAt: number | null };

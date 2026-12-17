@@ -4354,3 +4354,7 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS room_assigned_at BIGINT;
 -- (nullable, no default: older rows = NULL = treated as not «all», i.e. the guests')
 ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS to_all BIGINT;
 ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS booking_id BIGINT;
+-- 3rd review 17/12/2026: whose «Do not disturb» it is (the booking that switched it on, from the TV or the guest's phone):
+-- a departure or a check-in clears only the DND that is not another in-house guest's. One nullable column on the
+-- existing tv_screens; NULL for a DND set before it existed (cleared as before). Nothing else changes.
+ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS dnd_booking_id BIGINT;

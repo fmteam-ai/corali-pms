@@ -1,101 +1,203 @@
 // Owner 17/12/2026: «αυτό το βγάζει χωρίς check in, το βγάζει μόλις γίνει η κράτηση» — the room TV serves a guest only
-// once checked in. One rule (lib/tv-stay) for the screen, requests, in-stay answers, messages to rooms and the staff
-// room picker; at a same-day turnover the departing checked-in guest until check-out time, never the arriving guest
-// who is only booked. Real schema (PGlite) + the shipped modules.
-import { test } from "node:test";
+// once checked in. One rule (lib/tv-stay) for the screen, requests, in-stay answers, the assistant, messages to rooms
+// and the staff room picker; at a same-day turnover the departing checked-in guest until check-out time, never the
+// arriving guest who is only booked. «Do not disturb» belongs to the booking that switched it on (3rd review).
+// Real schema (PGlite) + the shipped modules and routes, on a FIXED hotel clock (no time-of-day flakiness).
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { roomStay } from "../lib/tv-stay.ts";
+import { roomStay, roomsStay, screenStay } from "../lib/tv-stay.ts";
 import { vacateRoom } from "../scripts/room-vacate.mjs";
 import { messageExpiry } from "../lib/tv-messages-core.ts";
-import { freshDb, harness, loadModule, OWNER as o, type Q } from "./helpers/route-harness.ts";
+import { freshDb, harness, loadModule, loadRoute, owner, ORIGIN, OWNER as o, type DB, type Q } from "./helpers/route-harness.ts";
 
-const D = 86_400_000;
-const athens = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
-const today = athens(Date.now()), yesterday = athens(Date.now() - D), tomorrow = athens(Date.now() + D), later = athens(Date.now() + 3 * D);
+// 5 May 2027, Europe/Athens (EEST, UTC+3): 10:00 = before check-out time (11:00), 12:00 = after.
+const AT_10 = Date.UTC(2027, 4, 5, 7, 0), AT_12 = Date.UTC(2027, 4, 5, 9, 0);
+const today = "2027-05-05", yesterday = "2027-05-04", tomorrow = "2027-05-06", later = "2027-05-08", earlier = "2027-04-28";
+const clock = (at: number) => { mock.timers.reset(); mock.timers.enable({ apis: ["Date"], now: at }); };
+test.afterEach(() => mock.timers.reset());
 
-async function seed(q: Q, checkOutTime = "11:00") {
-  const room = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'112','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
-  const token = "tok-112-abcdefghijklmnopqrst";
+async function seed(q: Q, code = "112") {
+  const room = Number((await q(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,'qa',2,1,10000,'clean') RETURNING id`, [o, code])).rows[0].id);
+  const token = `tok-${code}-abcdefghijklmnopqrst`;
   await q(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,last_seen_at) VALUES($1,$2,$3,1,1,$4)`, [o, room, token, Date.now()]);
-  await q(`INSERT INTO tv_settings(owner_id,settings_json,updated_at) VALUES($1,$2,1)`, [o, JSON.stringify({ checkOutTime })]);
-  const bk = async (ref: string, status: string, ci: string, co: string, email: string) => Number((await q(
-    `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,0,1,$9) RETURNING id`,
-    [o, ref, `Guest ${ref}`, email, ci, co, status, room, status === "checked_in" ? Date.now() - D : null])).rows[0].id);
-  const A = await bk("A", "checked_in", yesterday, today, "a@example.test"); // leaving today
-  const B = await bk("B", "confirmed", today, later, "b@example.test"); // arriving today, not checked in yet
-  return { room, token, A, B };
+  await q(`INSERT INTO tv_settings(owner_id,settings_json,updated_at) VALUES($1,$2,1) ON CONFLICT (owner_id) DO NOTHING`, [o, JSON.stringify({ checkOutTime: "11:00", showWeather: false })]);
+  const bk = async (ref: string, status: string, ci: string, co: string) => Number((await q(
+    `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_language,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,version,adults) VALUES($1,$2,$3,$4,'de',$5,$6,$7,$8,1,0,1,$9,1,2) RETURNING id`,
+    [o, `${code}-${ref}`, `Guest${ref} Family`, `${ref.toLowerCase()}${code}@example.test`, ci, co, status, room, status === "checked_in" ? Date.now() - 86_400_000 : null])).rows[0].id);
+  return { room, token, bk };
 }
+/** A departing guest A (checked in, leaves today) and an arriving guest B (booked, not checked in). */
+async function turnover(q: Q, code = "112") {
+  const s = await seed(q, code);
+  return { ...s, A: await s.bk("A", "checked_in", yesterday, today), B: await s.bk("B", "confirmed", today, later) };
+}
+const dnd = async (db: DB, room: number) => (await db.query(`SELECT dnd_since,dnd_booking_id FROM tv_screens WHERE room_id=$1`, [room])).rows[0];
+const patch = async (id: number, body: unknown) => {
+  const route = loadRoute("app/api/pms/reservations/[id]/route.ts") as unknown as { PATCH: (req: Request, ctx: unknown) => Promise<Response> };
+  const res = await route.PATCH(new Request(`${ORIGIN}/api/pms/reservations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: String(id) }) });
+  return { status: res.status, body: await res.json() as Record<string, unknown> };
+};
+const version = async (db: DB, id: number) => Number((await db.query(`SELECT version FROM bookings WHERE id=$1`, [id])).rows[0].version);
 
-test("roomStay: the departing checked-in guest until check-out time; then nobody while the next guest is only booked; then the next guest once checked in", async () => {
+test("roomStay / roomsStay: the departing checked-in guest until check-out time; then nobody while the next guest is only booked; then the next guest once checked in", async () => {
   const db = await freshDb();
-  const { room, A, B } = await seed(db.query);
-  assert.equal(Number((await roomStay(db.c, o, room, today, "09:30"))?.id), A);
-  assert.equal(await roomStay(db.c, o, room, today, "11:30"), null, "a confirmed booking is not welcomed");
+  const { room, A, B } = await turnover(db.query);
+  const other = await seed(db.query, "113");
+  const C = await other.bk("C", "confirmed", earlier, later);
+  assert.equal(Number((await roomStay(db.c, o, room, today, "10:00"))?.id), A);
+  assert.equal(await roomStay(db.c, o, room, today, "12:00"), null, "a confirmed booking is not welcomed");
   assert.equal(await roomStay(db.c, o, room, tomorrow, "15:00"), null, "not mid-stay either, until check-in");
-  await db.query(`UPDATE bookings SET status='checked_in' WHERE id=$1`, [B]);
-  assert.equal(Number((await roomStay(db.c, o, room, today, "11:30"))?.id), B);
-  assert.equal(Number((await roomStay(db.c, o, room, today, "09:30"))?.id), A, "both checked in: the departing guest first, until check-out time");
+  const many = await roomsStay(db.c, o, [room, other.room], today, "10:00", "11:00");
+  assert.deepEqual([Number(many.get(room)?.id), many.get(other.room)], [A, null], "batched: per room, the same rule");
+  await db.query(`UPDATE bookings SET status='checked_in' WHERE id IN ($1,$2)`, [B, C]);
+  assert.equal(Number((await roomStay(db.c, o, room, today, "12:00"))?.id), B);
+  assert.equal(Number((await roomStay(db.c, o, room, today, "10:00"))?.id), A, "both checked in: the departing guest first, until check-out time");
+  assert.equal(Number((await roomsStay(db.c, o, [other.room], today, "12:00", "11:00")).get(other.room)?.id), C);
   await db.pg.close();
 });
 
-test("TV request at a same-day turnover belongs to the departing checked-in guest, never to the booked arriving guest (name, booking, guest preferences)", async () => {
+test("the TV screen: a booked guest who has not checked in gets the idle hotel screen in English; after check-in the welcome in the guest's language", async () => {
+  clock(AT_12);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("offline in tests"); }) as typeof fetch;
+  try {
+    const db = await freshDb(); harness.db = db;
+    const { token, B } = await turnover(db.query);
+    const { tvScreenData } = loadModule("lib/tv.ts");
+    const idle = await tvScreenData(token);
+    assert.equal(idle.guest, null, "no «Welcome, GuestB» before check-in");
+    assert.equal(idle.lang, "en");
+    assert.equal(idle.requests, null);
+    assert.equal(idle.instay, null);
+    await db.query(`UPDATE bookings SET status='checked_in' WHERE id=$1`, [B]);
+    const stay = await tvScreenData(token);
+    assert.equal(stay.guest?.firstName, "GuestB");
+    assert.equal(stay.lang, "de");
+    assert.ok(stay.requests, "requests open to the checked-in guest");
+    await db.pg.close();
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test("TV request at a same-day turnover belongs to the departing checked-in guest, never to the booked arriving guest (booking, notification name, guest preferences)", async () => {
+  clock(AT_10);
   const db = await freshDb(); harness.db = db;
-  const { token, A, B } = await seed(db.query, "23:59"); // before check-out time all day: A is shown
+  const { token, A } = await turnover(db.query);
   const { createTvRequest } = loadModule("lib/tv-requests.ts");
   assert.deepEqual(await createTvRequest(token, "pillows"), { recorded: true, dnd: false });
-  const r = (await db.query(`SELECT booking_id FROM tv_requests WHERE owner_id=$1`, [o])).rows;
-  assert.deepEqual(r.map((x) => Number(x.booking_id)), [A]);
+  assert.deepEqual((await db.query(`SELECT booking_id FROM tv_requests WHERE owner_id=$1`, [o])).rows.map((x) => Number(x.booking_id)), [A]);
   const note = String((await db.query(`SELECT title_el FROM pms_notifications WHERE owner_id=$1 ORDER BY id DESC LIMIT 1`, [o])).rows[0]?.title_el ?? "");
-  assert.match(note, /Guest A/); assert.doesNotMatch(note, /Guest B/);
+  assert.match(note, /GuestA/); assert.doesNotMatch(note, /GuestB/);
   const prefs = (await db.query(`SELECT email FROM guest_preferences WHERE owner_id=$1 ORDER BY email`, [o])).rows.map((x) => String(x.email));
-  assert.deepEqual(prefs, ["a@example.test"], "the pillows go to the departing guest's profile, not the arriving guest's");
-  void B;
+  assert.deepEqual(prefs, ["a112@example.test"], "the pillows go to the departing guest's profile, not the arriving guest's");
   await db.pg.close();
 });
 
 test("after check-out time with the next guest only booked, the TV accepts no request (nobody is in house)", async () => {
+  clock(AT_12);
   const db = await freshDb(); harness.db = db;
-  const { token } = await seed(db.query, "00:00"); // check-out time already passed today
+  const { token } = await turnover(db.query);
   const { createTvRequest } = loadModule("lib/tv-requests.ts");
   assert.equal(await createTvRequest(token, "towels"), null);
   assert.equal((await db.query(`SELECT count(*)::int n FROM tv_requests WHERE owner_id=$1`, [o])).rows[0].n, 0);
   await db.pg.close();
 });
 
+test("in-stay answer from the TV: the guest the TV shows (screenStay); a booked guest (not checked in) mid-dates is nobody; an inactive screen or room is nobody", async () => {
+  const db = await freshDb();
+  const s = await seed(db.query);
+  const G = await s.bk("G", "confirmed", earlier, later);
+  assert.equal(await screenStay(db.c, s.token, today, "12:00"), null, "a confirmed booking is nobody");
+  await db.query(`UPDATE bookings SET status='checked_in' WHERE id=$1`, [G]);
+  const got = await screenStay(db.c, s.token, today, "12:00");
+  assert.deepEqual([got?.ownerId, Number(got?.stay.id)], [o, G]);
+  await db.query(`UPDATE rooms SET active=0 WHERE id=$1`, [s.room]);
+  assert.equal(await screenStay(db.c, s.token, today, "12:00"), null, "an inactive room");
+  await db.query(`UPDATE rooms SET active=1 WHERE id=$1`, [s.room]);
+  await db.query(`UPDATE tv_screens SET active=0 WHERE room_id=$1`, [s.room]);
+  assert.equal(await screenStay(db.c, s.token, today, "12:00"), null, "an inactive screen");
+  assert.match(readFileSync("app/api/public/tv/[token]/instay/route.ts", "utf8"), /await screenStay\(db\(\), token, today\)/, "the route answers for exactly this guest");
+  await db.pg.close();
+});
+
 test("«until check-out» message to a room: the check-out of the guest the TV shows (departing guest), not of another checked-in or booked guest", async () => {
+  clock(AT_10);
   const db = await freshDb(); harness.db = db;
-  const { room, B } = await seed(db.query, "23:59");
+  const { room, B } = await turnover(db.query);
   await db.query(`UPDATE bookings SET status='checked_in' WHERE id=$1`, [B]); // the next guest checked in early
   const { sendTvMessage } = loadModule("lib/tv-messages.ts");
-  const before = Date.now();
   const m = await sendTvMessage(o, 1, { el: "Σημείωμα" }, [room], "checkout", false);
   const exp = Number((await db.query(`SELECT expires_at FROM tv_message_rooms WHERE message_id=$1`, [m.id])).rows[0].expires_at);
-  const wantA = messageExpiry("checkout", before, today, today, "23:59"), wantB = messageExpiry("checkout", before, today, later, "23:59");
-  assert.ok(Math.abs(exp - wantA) < 5_000, `expires at the departing guest's check-out (${exp} vs ${wantA})`);
-  assert.ok(exp < wantB, "never runs into the next guest's stay");
+  assert.equal(exp, messageExpiry("checkout", AT_10, today, today, "11:00"), "expires at the departing guest's check-out today");
+  assert.ok(exp < messageExpiry("checkout", AT_10, today, later, "11:00"), "never runs into the next guest's stay");
   await db.pg.close();
 });
 
-test("«Do not disturb»: a late check-out of the previous guest keeps the DND of the guest already checked in; a room left empty is cleared", async () => {
-  const db = await freshDb();
-  const { room, A, B } = await seed(db.query);
+test("«Do not disturb» belongs to the booking that switched it on: a new arrival keeps the departing guest's, the departure clears its own, a late departure keeps the new guest's", async () => {
+  clock(AT_10);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const { room, token, A, B } = await turnover(db.query);
+  const { createTvRequest } = loadModule("lib/tv-requests.ts");
+  // 1) A (departing, still shown on the TV) switches DND on
+  assert.deepEqual(await createTvRequest(token, "dnd", true), { recorded: true, dnd: true });
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), A);
+  // 2) B checks in early: A is still in the room — A's DND stays
+  const ci = await patch(B, { version: await version(db, B), action: "check_in" });
+  assert.equal(ci.status, 200, JSON.stringify(ci.body));
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), A, "the arrival does not wipe the departing guest's DND");
+  // 3) A checks out: A's DND is A's — cleared, B starts without it
+  const co = await patch(A, { version: await version(db, A), action: "check_out" });
+  assert.equal(co.status, 200, JSON.stringify(co.body));
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, "never passed to the next guest");
+  await db.pg.close();
+});
+
+test("«Do not disturb»: a late check-out keeps the DND of the guest already checked in; a stale forgotten check-in never pins it on an empty room; a DND without owner is cleared at check-in", async () => {
+  clock(AT_12);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const { room, A, B, bk } = await turnover(db.query);
   await db.query(`UPDATE bookings SET status='checked_in' WHERE id=$1`, [B]);
-  await db.query(`UPDATE tv_screens SET dnd_since=123 WHERE owner_id=$1 AND room_id=$2`, [o, room]);
-  await vacateRoom(db.c, o, room, A, Date.now());
-  assert.equal(Number((await db.query(`SELECT dnd_since FROM tv_screens WHERE room_id=$1`, [room])).rows[0].dnd_since), 123, "B's DND stays");
+  await db.query(`UPDATE tv_screens SET dnd_since=123,dnd_booking_id=$2 WHERE room_id=$1`, [room, B]); // B's
+  await vacateRoom(db.c, o, room, A, Date.now()); // A's check-out processed late
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), B, "B's DND stays");
+  // a stale checked-in booking (forgotten check-out last week) in the same room: B leaves — B's DND is cleared
+  const X = await bk("X", "checked_in", earlier, yesterday);
   await db.query(`UPDATE bookings SET status='checked_out' WHERE id IN ($1,$2)`, [A, B]);
   await vacateRoom(db.c, o, room, B, Date.now());
-  assert.equal((await db.query(`SELECT dnd_since FROM tv_screens WHERE room_id=$1`, [room])).rows[0].dnd_since, null);
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, "the empty room carries no DND");
+  // a DND from before ownership existed (no booking): cleared when a guest checks in
+  await db.query(`UPDATE bookings SET status='checked_out' WHERE id=$1`, [X]);
+  await db.query(`UPDATE tv_screens SET dnd_since=456,dnd_booking_id=NULL WHERE room_id=$1`, [room]);
+  await db.query(`UPDATE rooms SET operational_status='clean' WHERE id=$1`, [room]); // cleaned and inspected after B's departure
+  await db.query(`UPDATE housekeeping_tasks SET status='ready',inspection_status='approved' WHERE room_id=$1`, [room]);
+  const N = await bk("N", "confirmed", today, later);
+  const ci = await patch(N, { version: await version(db, N), action: "check_in" });
+  assert.equal(ci.status, 200, JSON.stringify(ci.body));
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null });
   await db.pg.close();
 });
 
-test("source contract: every TV guest path uses the one rule (lib/tv-stay); none reads not-yet-arrived bookings; check-in clears the previous DND", () => {
+test("«Do not disturb» on a room move: the guest moved in arrives without a previous guest's DND (theirs, if any, is not carried)", async () => {
+  clock(AT_12);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const a = await seed(db.query, "201"), b = await seed(db.query, "202");
+  const G = await a.bk("G", "checked_in", yesterday, later);
+  const P = await b.bk("P", "checked_out", earlier, today);
+  await db.query(`UPDATE tv_screens SET dnd_since=789,dnd_booking_id=$2 WHERE room_id=$1`, [b.room, P]); // the previous guest's, left behind
+  const mv = await patch(G, { version: await version(db, G), action: "move", roomId: b.room });
+  assert.equal(mv.status, 200, JSON.stringify(mv.body));
+  assert.deepEqual(await dnd(db, b.room), { dnd_since: null, dnd_booking_id: null });
+  await db.pg.close();
+});
+
+test("source contract: every TV guest path uses the one rule (lib/tv-stay); none reads not-yet-arrived bookings; every DND writer records its owner", () => {
   const src = (f: string) => readFileSync(f, "utf8");
-  for (const f of ["lib/tv.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx", "app/api/public/tv/[token]/instay/route.ts"]) {
-    assert.match(src(f), /roomStays?\(/, `${f} uses lib/tv-stay`);
+  for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx", "app/api/public/tv/[token]/instay/route.ts"]) {
+    assert.match(src(f), /(rooms?|screen)Stays?\(/, `${f} uses lib/tv-stay`);
     assert.ok(!/'confirmed'/.test(src(f)), `${f} reads confirmed bookings`);
+    assert.ok(!/currentStay\(/.test(src(f)) || f === "lib/tv.ts", `${f} decides with lib/tv-stay, not its own copy`);
   }
-  assert.ok(!/status IN \(/.test(src("lib/tv-assistant.ts")) || !/'confirmed'/.test(src("lib/tv-assistant.ts")), "assistant: checked-in only");
-  assert.match(src("app/api/pms/reservations/[id]/route.ts"), /input\.action==="check_in" && next\.roomId\) await client\.query\(`UPDATE tv_screens SET dnd_since=NULL/);
+  for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts"]) {
+    for (const m of src(f).matchAll(/SET dnd_since=\$1[^`]*`/g)) assert.match(m[0], /dnd_booking_id=/, `${f}: a DND write records whose it is`);
+  }
 });

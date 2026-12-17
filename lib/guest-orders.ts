@@ -4,7 +4,7 @@ import { pushHotelMessageAfter } from "@/lib/guest-push";
 import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
-import { enqueueMoveOutClearing, expireGuestWelcome, otherGuestIn, vacateRoom } from "../scripts/room-vacate.mjs";
+import { enqueueMoveOutClearing, expireGuestWelcome, otherGuestIn, releaseRoomDnd, vacateRoom } from "../scripts/room-vacate.mjs";
 import { checkinPrivacy, checkinRule } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
 import { afterGuestMove } from "@/lib/room-free";
@@ -191,6 +191,7 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       // 5th independent review (LOW 1): only a real room change — the upgrade may land in the room the guest is in already
       if (String(b.status) === "checked_in" && Number(free.id) !== Number(b.room_id)) {
         movedInto = Number(free.id);
+        await releaseRoomDnd(c, ownerId, movedInto, Number(b.id)); // 3rd review 17/12/2026: no previous guest's «Do not disturb»
         // 2nd review 15/12/2026 (M4): an upgrade of a checked-in guest is a room move like one made at reception — the
         // move is recorded (it is the old room's last departure), the old room is vacated and its TV cleared, unless
         // another guest is checked in there.

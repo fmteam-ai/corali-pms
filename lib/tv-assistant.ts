@@ -9,8 +9,9 @@ import { db } from "@/lib/db";
 import { anthropicApiKey } from "@/lib/provider-connections";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime, loadTvSettings } from "@/lib/tv";
+import { roomStay } from "@/lib/tv-stay";
 import { MAX_QUESTION, proposeTvActionTool, trimHistory, tvActionSchema, tvAssistantTexts, type TvAction } from "@/lib/tv-assistant-core";
-import { beaufort, currentStay, firstName, pickText, stayScreenLanguage, tvLanguage, type TvLanguage, type TvStay } from "@/lib/tv-core";
+import { beaufort, firstName, pickText, stayScreenLanguage, tvLanguage, type TvLanguage } from "@/lib/tv-core";
 import { createTvRequest } from "@/lib/tv-requests";
 import { tvRequestTexts } from "@/lib/tv-requests-core";
 import { webSearchTool } from "@/lib/web-research";
@@ -77,10 +78,11 @@ async function screenStay(token: string, langOverride?: string | null): Promise<
   const s = (await db().query(`SELECT s.owner_id,s.room_id,r.code room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`, [token])).rows[0];
   if (!s) return null;
   const ownerId = String(s.owner_id), today = hotelToday(), settings = await loadTvSettings(ownerId);
-  const rows = (await db().query(`SELECT * FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows;
-  const state = currentStay(rows as unknown as TvStay[], today, hotelTime(), settings.checkOutTime);
-  if (state.mode !== "stay") return "NO_STAY";
-  const booking = rows.find((b) => b.reference === state.stay.reference)!;
+  // owner 17/12/2026: the one rule of lib/tv-stay (checked in; the departing guest until check-out time)
+  const stay = await roomStay(db(), ownerId, Number(s.room_id), today, hotelTime(), settings.checkOutTime);
+  if (!stay) return "NO_STAY";
+  const booking = (await db().query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, stay.id])).rows[0];
+  if (!booking) return "NO_STAY";
   return { ownerId, roomId: Number(s.room_id), roomCode: String(s.room_code), booking, lang: langOverride ? tvLanguage(langOverride) : stayScreenLanguage(booking.guest_language as string | null, booking.guest_country as string | null), dailyLimit: settings.assistantDailyLimit, enabled: settings.assistant };
 }
 

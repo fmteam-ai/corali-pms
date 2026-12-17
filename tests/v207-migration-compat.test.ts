@@ -76,7 +76,7 @@ const C0_COLUMNS: Record<string, string[]> = {
   // review 14: when a card hold capture was sent (nullable, no default)
   payment_transactions: ["capture_sent_at"],
   // owner 15/12/2026: the TV's current language and when it reported it (nullable, no default)
-  tv_screens: ["system_locale", "system_locale_at"],
+  tv_screens: ["system_locale", "system_locale_at", "dnd_booking_id"],
   // 11th review 16/12/2026: a reception notice sent to ALL rooms (nullable, no default)
   tv_messages: ["to_all", "booking_id"],
 };
@@ -109,6 +109,8 @@ const C0_EXISTING = [
   // 11th review: a reception notice sent to ALL rooms.
   "tv_messages.to_all:bigint:YES:",
   "tv_messages.booking_id:bigint:YES:",
+  // 3rd review 17/12/2026: whose «Do not disturb» it is.
+  "tv_screens.dnd_booking_id:bigint:YES:",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
@@ -300,7 +302,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 121 = 120 + when a card hold capture was sent (payment_transactions.capture_sent_at, review 14)
   // 124 = 121 + the TV's current language (tv_screens.system_locale, system_locale_at) + when a booking got its room (bookings.room_assigned_at)
   // 125 = 124 + a reception notice sent to ALL rooms (tv_messages.to_all, 11th review); 126 = + the journey welcome's booking (14th review)
-  assert.equal(c0Statements.length, 126, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 127 = 126 + whose «Do not disturb» it is (tv_screens.dnd_booking_id, 3rd review 17/12/2026)
+  assert.equal(c0Statements.length, 127, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
