@@ -6,7 +6,10 @@
  */
 export async function vacateRoom(client, ownerId, roomId, bookingId, now) {
   await client.query(`UPDATE rooms SET operational_status='dirty' WHERE owner_id=$1 AND id=$2 AND operational_status<>'out_of_order'`, [ownerId, roomId]);
-  await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId]);
+  // review 17/12/2026 (pre-existing): not the «Do not disturb» of another guest already checked in to the room (a late check-out
+  // processed after the next guest's check-in) — that one is theirs; check-in clears the previous guest's (reservations route).
+  await client.query(`UPDATE tv_screens SET dnd_since=NULL WHERE owner_id=$1 AND room_id=$2
+     AND NOT EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.room_id=$2 AND o.status='checked_in' AND o.id<>$3)`, [ownerId, roomId, bookingId]);
   // 9th review 15/12/2026 (MED-1): TV messages sent to the room for the guest who is leaving (a welcome with their
   // name, reception notes «until check-out» that run to the BOOKING's check-out) — not yet seen, they are expired now,
   // so the next guest's TV never shows them (after a move the old expiry could be days away).

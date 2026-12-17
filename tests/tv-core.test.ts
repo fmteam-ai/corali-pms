@@ -103,8 +103,9 @@ test("owner 17/12/2026 (review): a TV request belongs to the guest the screen sh
 
 test("owner 17/12/2026 (review): every TV path that names or serves a guest uses checked-in stays only", () => {
   const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
-  for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx"]) {
+  for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx", "app/api/public/tv/[token]/instay/route.ts", "lib/tv-stay.ts"]) {
     assert.ok(!/status IN \('confirmed','checked_in'\)/.test(src(f)), `${f} still reads not-yet-arrived bookings`);
   }
-  assert.match(src("lib/tv-requests.ts"), /requestStay\(/, "requests pick the booking with the screen's own rule");
+  assert.match(src("lib/tv-requests.ts"), /roomStay\(/, "requests pick the booking with the screen's own rule (lib/tv-stay)");
+  assert.match(src("lib/tv-stay.ts"), /requestStay\(/, "lib/tv-stay chooses with currentStay");
 });

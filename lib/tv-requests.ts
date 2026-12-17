@@ -4,12 +4,11 @@ import { db, withTransaction } from "@/lib/db";
 import { capturePrefs } from "@/lib/guest-prefs";
 import { pushNotification } from "@/lib/pms-notifications";
 import { hotelToday } from "@/lib/tape-chart";
-import { normalizeTvSettings, requestStay, type TvStay } from "@/lib/tv-core";
+import { hotelTime, roomStay } from "@/lib/tv-stay";
 import { initialStatus, requestDetailsSummary, transferProblem, tvRequestLabels, type ProblemDetails, type TransferDetails, type TvRequestKind, type TvRequestRecordKind } from "@/lib/tv-requests-core";
 
 export type TvRequestRow = { id: number; roomId: number; roomCode: string; guestName: string | null; kind: TvRequestRecordKind; status: string; createdAt: number; handledAt: number | null; handledBy: string; details: TransferDetails | ProblemDetails | null };
 
-const hotelTime = () => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
 
 async function screen(token: string) {
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
@@ -19,16 +18,9 @@ async function screen(token: string) {
     [token],
   )).rows[0];
   if (!s) return null;
-  // Owner 17/12/2026 (review of the welcome fix): a request belongs to the guest the TV shows — the same choice as the
-  // screen (currentStay: checked in, the departing guest until check-out time), never a booking not yet arrived.
-  const stays = (await db().query(
-    `SELECT id,reference,guest_name,guest_language,guest_country,check_in,check_out,status,adults,children FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`,
-    [s.owner_id, s.room_id, today],
-  )).rows as unknown as (TvStay & { id: number })[];
-  const st = await db().query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [s.owner_id]);
-  let raw: unknown = null;
-  try { raw = st.rows[0] ? JSON.parse(String(st.rows[0].settings_json)) : null; } catch { raw = null; }
-  const b = requestStay(stays, today, hotelTime(), normalizeTvSettings(raw).checkOutTime);
+  // Owner 17/12/2026 (review of the welcome fix): a request belongs to the guest the TV shows — the same rule as the
+  // screen (lib/tv-stay: checked in, the departing guest until check-out time), never a booking not yet arrived.
+  const b = await roomStay(db(), String(s.owner_id), Number(s.room_id), today);
   return { ownerId: String(s.owner_id), roomId: Number(s.room_id), roomCode: String(s.code), bookingId: b ? Number(b.id) : null, guestName: b ? String(b.guest_name) : null, checkOut: b ? String(b.check_out) : null, today, dnd: s.dnd_since !== null };
 }
 

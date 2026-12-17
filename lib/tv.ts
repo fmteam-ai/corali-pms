@@ -8,6 +8,7 @@ import { env } from "@/lib/env";
 import { translatedText } from "@/lib/public-rate";
 import { newOpaqueToken } from "@/lib/security/tokens";
 import { hotelToday } from "@/lib/tape-chart";
+import { hotelTime, roomStays, tvSettingsWith, type RoomStay } from "@/lib/tv-stay";
 import { fillInfo } from "@/lib/tv-info";
 import { screenMessages } from "@/lib/tv-messages";
 import { guestTvRequests, screenDnd } from "@/lib/tv-requests";
@@ -20,13 +21,10 @@ import { channelSource, tvChannelTexts } from "@/lib/tv-channels-core";
 import { tvAppTexts } from "@/lib/tv-apps-core";
 import { speechLocale, tvAssistantTexts } from "@/lib/tv-assistant-core";
 import { questionsFor } from "@/lib/tv-questions";
-import { beaufort, currentStay, whatsappLink, firstName, normalizeTvSettings, pickText, stayScreenLanguage, tvLanguage, tvTexts, weatherIcon, wifiQrPayload, type TvLanguage, type TvSettings, type TvStay } from "@/lib/tv-core";
+import { beaufort, currentStay, whatsappLink, firstName, pickText, stayScreenLanguage, tvLanguage, tvTexts, weatherIcon, wifiQrPayload, type TvLanguage, type TvSettings } from "@/lib/tv-core";
 
 export async function loadTvSettings(ownerId: string): Promise<TvSettings> {
-  const r = await db().query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [ownerId]);
-  let raw: unknown = null;
-  try { raw = r.rows[0] ? JSON.parse(String(r.rows[0].settings_json)) : null; } catch { raw = null; }
-  return normalizeTvSettings(raw);
+  return tvSettingsWith(db(), ownerId);
 }
 
 /** Every active room gets a screen with its own secret link (created on first use). */
@@ -82,7 +80,7 @@ export async function redeemSetupCode(code: string, installId: unknown = null, v
 
 export const tvUrl = (token: string) => `${env().BOOKING_ORIGIN}/tv/${token}`;
 
-export const hotelTime = (now = new Date()) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
+export { hotelTime };
 
 // Weather for Piso Livadi from Open-Meteo (free, no key), cached for 30 minutes; null when unreachable.
 let weatherCache: { at: number; value: TvWeather | null } | null = null;
@@ -125,11 +123,12 @@ export async function tvScreenData(token: string, langOverride?: string | null) 
   // v189: the room TVs poll all day, independently of the cron: they also watch the cron's heartbeat (throttled).
   void cronWatchdog(ownerId, now);
   const settings = await loadTvSettings(ownerId);
-  const stays = (await db().query(`SELECT reference,guest_name,guest_language,guest_country,check_in,check_out,status,adults,children FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows as TvStay[];
+  // owner 17/12/2026: the one rule of lib/tv-stay — only a checked-in guest is welcomed
+  const stays = await roomStays(db(), ownerId, Number(s.room_id), today);
   const state = currentStay(stays, today, hotelTime(), settings.checkOutTime);
   const lang: TvLanguage = langOverride ? tvLanguage(langOverride) : state.mode === "stay" ? stayScreenLanguage(state.stay.guest_language, state.stay.guest_country) : "en";
   // v177: during a stay with its own Wi-Fi password (Omada PPSK), that network and password; otherwise the hotel's.
-  const stayId = state.mode === "stay" ? (await db().query(`SELECT id FROM bookings WHERE owner_id=$1 AND reference=$2`, [ownerId, state.stay.reference])).rows[0]?.id : null;
+  const stayId = state.mode === "stay" ? (state.stay as RoomStay).id : null;
   const own = stayId ? await guestWifiFor(ownerId, Number(stayId)) : null;
   const ssid = own ? own.ssid : String(s.wifi_ssid || settings.wifiSsid), password = own ? own.password : String(s.wifi_ssid ? s.wifi_password : settings.wifiPassword);
   const [extras, wx] = await Promise.all([
