@@ -5,13 +5,25 @@ import { beaufort, currentStay, defaultTvSettings, firstName, httpsUrl, normaliz
 const stay = (ref: string, checkIn: string, checkOut: string, status = "confirmed"): TvStay => ({ reference: ref, guest_name: `Maria ${ref} Papadopoulou`, guest_language: "el", check_in: checkIn, check_out: checkOut, status, adults: 2, children: 0 });
 
 test("a room shows the guest in house, the departing guest until check-out time, then the arriving guest", () => {
-  const leaving = stay("A", "2027-05-01", "2027-05-05", "checked_in"), arriving = stay("B", "2027-05-05", "2027-05-09");
+  const leaving = stay("A", "2027-05-01", "2027-05-05", "checked_in"), arriving = stay("B", "2027-05-05", "2027-05-09", "checked_in");
   assert.deepEqual(currentStay([leaving], "2027-05-03", "20:00", "11:00"), { mode: "stay", stay: leaving, departureToday: false });
   assert.deepEqual(currentStay([leaving, arriving], "2027-05-05", "09:30", "11:00"), { mode: "stay", stay: leaving, departureToday: true });
   assert.deepEqual(currentStay([leaving, arriving], "2027-05-05", "11:00", "11:00"), { mode: "stay", stay: arriving, departureToday: false });
   assert.deepEqual(currentStay([leaving], "2027-05-05", "12:00", "11:00"), { mode: "idle" });
   assert.deepEqual(currentStay([stay("C", "2027-05-01", "2027-05-05", "cancelled")], "2027-05-03", "12:00", "11:00"), { mode: "idle" });
   assert.deepEqual(currentStay([stay("D", "2027-05-04", "2027-05-06")], "2027-05-03", "23:00", "11:00"), { mode: "idle" });
+});
+
+test("owner 17/12/2026: a confirmed booking that has not checked in is never welcomed (the room stays idle until the check-in)", () => {
+  const booked = stay("E", "2027-05-05", "2027-05-09", "confirmed");
+  assert.deepEqual(currentStay([booked], "2027-05-05", "15:00", "11:00"), { mode: "idle" });
+  assert.deepEqual(currentStay([booked], "2027-05-07", "15:00", "11:00"), { mode: "idle" }, "even mid-stay, until the check-in");
+  const inHouse = { ...booked, status: "checked_in" };
+  assert.deepEqual(currentStay([inHouse], "2027-05-05", "15:00", "11:00"), { mode: "stay", stay: inHouse, departureToday: false });
+  // the departing guest until check-out time, then idle while the next guest is only booked
+  const leaving = stay("A", "2027-05-01", "2027-05-05", "checked_in");
+  assert.deepEqual(currentStay([leaving, booked], "2027-05-05", "09:00", "11:00"), { mode: "stay", stay: leaving, departureToday: true });
+  assert.deepEqual(currentStay([leaving, booked], "2027-05-05", "11:30", "11:00"), { mode: "idle" });
 });
 
 test("only the first name is shown", () => {

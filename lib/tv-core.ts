@@ -189,10 +189,11 @@ export type TvState = { mode: "idle" } | { mode: "stay"; stay: TvStay; departure
 
 /** The stay a room's screen shows now: in house (arrival day onwards, until check-out time on the departure day). */
 export function currentStay(stays: TvStay[], today: string, nowTime: string, checkOutTime: string): TvState {
-  const live = stays.filter((s) => (s.status === "confirmed" || s.status === "checked_in") && s.check_in <= today && (today < s.check_out || (today === s.check_out && nowTime < checkOutTime)));
+  // owner 17/12/2026: only a guest who has CHECKED IN is welcomed — a confirmed booking (not yet arrived) leaves the room idle
+  const live = stays.filter((s) => s.status === "checked_in" && s.check_in <= today && (today < s.check_out || (today === s.check_out && nowTime < checkOutTime)));
   if (!live.length) return { mode: "idle" };
   // A guest leaving today stays on screen until check-out time; then the arriving guest takes over.
-  const pick = live.find((s) => s.check_out === today) ?? live.find((s) => s.status === "checked_in") ?? live[0];
+  const pick = live.find((s) => s.check_out === today) ?? live[0];
   return { mode: "stay", stay: pick, departureToday: pick.check_out === today };
 }
 
