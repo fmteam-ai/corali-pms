@@ -113,6 +113,7 @@ or touches the TVs, air conditioners or myDATA.
 - Τεστ: 1721 · pass 1721 · fail 0 · cancelled 0 · skipped 0 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings) · rehearsal 36 PASS / 0 FAIL.
 - Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τον ανεξάρτητο έλεγχο του ιδιοκτήτη και τις δοκιμές Stripe (test mode) στο pms-test.
 - Helper `deploy/corali-v207-test-install.sh` SHA-256 `bf28017ea4257cbe81a7a8b417ec07f7d28efa5641d2ba67749fcdc24e384201` — αλλαγή μόνο στο `PKG_SHA`.
+- Εγκαταστάθηκε στο pms-test 17/12/2026 07:08 UTC (log `/root/corali-v207-test-install-20261217T070841Z.log`): «ΟΛΑ ΕΝΤΑΞΕΙ» 9/9, παραγωγή v206 ανέγγιχτη.
 
 
 ### Πακέτο 415e1558 (16/12/2026, commit 0ab16d7)
