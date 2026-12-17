@@ -11,7 +11,7 @@ import { TvMessages } from "./tv-messages";
 export default async function TvMessagesPage() {
   const u = await requireUser("reservations.read");
   const { lang, t } = await getPmsT();
-  const today = hotelToday(), nowTime = hotelTime(), settings = await loadTvSettings(u.ownerId);
+  const at = new Date(), today = hotelToday(at), nowTime = hotelTime(at), settings = await loadTvSettings(u.ownerId);
   // Owner 17/12/2026: a room is «occupied» (and named) exactly when its TV shows a guest — the TV's own rule
   // (lib/tv-stay: checked in, the departing guest until check-out time) — never a booking that has not arrived yet.
   const [roomRows, messages] = await Promise.all([

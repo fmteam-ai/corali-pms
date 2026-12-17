@@ -18,7 +18,7 @@ const parseBody = (v: unknown): TvMessageBody => {
 /** Send to the given rooms (all active screens when roomIds is "all"). Returns the new message id. */
 export async function sendTvMessage(ownerId: string, userId: number, body: TvMessageBody, roomIds: number[] | "all", duration: TvMessageDuration, urgent: boolean, photo: TvMessagePhoto | null = null, theme: TvMessageTheme = "standard", sound = true, wake = false): Promise<{ id: number; roomIds: number[] }> {
   const settings = await loadTvSettings(ownerId);
-  const today = hotelToday(), now = Date.now();
+  const at = new Date(), today = hotelToday(at), now = at.getTime(); // (one clock reading)
   return withTransaction(async (c) => {
     const rooms = (await c.query(
       `SELECT r.id FROM rooms r JOIN tv_screens s ON s.owner_id=r.owner_id AND s.room_id=r.id AND s.active=1
@@ -29,7 +29,7 @@ export async function sendTvMessage(ownerId: string, userId: number, body: TvMes
     const m = await c.query(`INSERT INTO tv_messages(owner_id,body_json,urgent,created_by,created_at,image_mime,image_base64,theme,sound,wake,to_all) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [ownerId, JSON.stringify(body), urgent ? 1 : 0, userId, now, photo?.mime ?? null, photo?.base64 ?? null, theme, sound ? 1 : 0, urgent && wake ? 1 : 0, roomIds === "all" ? 1 : 0]);
     const id = Number(m.rows[0].id);
     // owner 17/12/2026 (review LOW-1): «until check-out» = the check-out of the guest the room's TV shows now (lib/tv-stay)
-    const stays = await roomsStay(c, ownerId, rooms.map((r) => Number(r.id)), today, hotelTime(), settings.checkOutTime);
+    const stays = await roomsStay(c, ownerId, rooms.map((r) => Number(r.id)), today, hotelTime(at), settings.checkOutTime);
     for (const r of rooms) {
       const stay = stays.get(Number(r.id)) ?? null;
       await c.query(`INSERT INTO tv_message_rooms(message_id,owner_id,room_id,expires_at) VALUES($1,$2,$3,$4)`, [id, ownerId, r.id, messageExpiry(duration, now, today, stay ? String(stay.check_out) : null, settings.checkOutTime)]);

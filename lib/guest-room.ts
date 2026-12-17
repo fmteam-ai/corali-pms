@@ -8,6 +8,7 @@ import { instayTexts, instayTopics } from "@/lib/instay-core";
 import type { GuestLang } from "@/lib/guest-portal-core";
 import { pushNotification } from "@/lib/pms-notifications";
 import { tvRequestLabels } from "@/lib/tv-requests-core";
+import { settleRoomDnd } from "../scripts/room-vacate.mjs";
 
 type Booking = Record<string, unknown>;
 
@@ -15,6 +16,7 @@ type Booking = Record<string, unknown>;
 export async function guestRoomState(ownerId: string, b: Booking, lang: GuestLang) {
   const inHouse = canUseRoom(b);
   const roomId = Number(b.room_id);
+  if (inHouse) await settleRoomDnd(db(), ownerId, roomId); // 7th review: a departed guest's DND is not this guest's
   const s = inHouse ? (await db().query(`SELECT dnd_since FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId])).rows[0] : null;
   const open = inHouse ? (await db().query(`SELECT created_at FROM tv_requests WHERE owner_id=$1 AND room_id=$2 AND booking_id=$3 AND kind='cleaning' AND status='open' ORDER BY id DESC LIMIT 1`, [ownerId, roomId, Number(b.id)])).rows[0] : null;
   // v176: «Is everything all right?» from the second day of the stay, until answered (here or on the TV).
@@ -29,6 +31,7 @@ export async function guestRoomState(ownerId: string, b: Booking, lang: GuestLan
 export async function guestRoomRequest(ownerId: string, b: Booking, kind: "cleaning" | "dnd", on = false): Promise<void> {
   const inHouse = canUseRoom(b);
   const roomId = Number(b.room_id), bookingId = Number(b.id), now = Date.now();
+  if (inHouse) await settleRoomDnd(db(), ownerId, roomId);
   await withTransaction(async (c) => {
     const s = inHouse ? (await c.query(`SELECT s.dnd_since,r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.room_id=$2 FOR UPDATE OF s`, [ownerId, roomId])).rows[0] : null;
     const dnd = Boolean(s && s.dnd_since !== null);

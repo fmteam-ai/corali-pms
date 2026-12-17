@@ -12,6 +12,7 @@ import { canApproveInspection } from "@/lib/housekeeping";
 import { can } from "@/lib/security/permissions";
 import { deferStaffPush } from "@/lib/staff-push";
 import { hotelToday } from "@/lib/tape-chart";
+import { settleRoomDnd } from "../scripts/room-vacate.mjs";
 
 export type HkTask = { id: number; type: string; status: string; assignedTo: string | null; assignedName: string | null; notes: string; inspectionNotes: string; checklist: Record<string, boolean>; cleanedBy: number | null; inspectorName: string | null; canApprove: boolean };
 export type HkRoom = {
@@ -28,6 +29,7 @@ const json = (v: unknown) => { try { return JSON.parse(String(v || "{}")) as Rec
 
 export async function hkDay(u: CurrentUser): Promise<{ today: string; rooms: HkRoom[] }> {
   const today = hotelToday();
+  await settleRoomDnd(db(), u.ownerId); // 7th review: no departed guest's DND keeps a room from being cleaned
   const [r, services] = await Promise.all([
     db().query(
       `SELECT r.id,r.code,r.room_type,r.operational_status,(SELECT s.dnd_since FROM tv_screens s WHERE s.owner_id=r.owner_id AND s.room_id=r.id) AS dnd_since,(SELECT min(q.created_at) FROM tv_requests q WHERE q.owner_id=r.owner_id AND q.room_id=r.id AND q.kind='cleaning' AND q.status='open') AS clean_req,

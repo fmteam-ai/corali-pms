@@ -9,10 +9,12 @@ import { HousekeepingServices } from "./services";
 import { hkServiceRows } from "@/lib/hk-services";
 import { messageTargets } from "@/lib/hk-mobile";
 import { HkMessages } from "./hk-messages";
+import { settleRoomDnd } from "../../../scripts/room-vacate.mjs";
 
 export default async function HousekeepingPage() {
   const u = await requireUser("housekeeping.read");
   const { lang, t } = await getPmsT();
+  await settleRoomDnd(db(), u.ownerId); // 7th review: no departed guest's DND keeps a room from being cleaned
   const [tasks, rooms, services, staff] = await Promise.all([
     db().query(
       `SELECT t.*,r.code room_code,r.room_type,s.display_name assigned_name,hi.staff_user_id::int AS inspector_id,iu.display_name inspector_name FROM housekeeping_tasks t

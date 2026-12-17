@@ -6,20 +6,23 @@ import { pushNotification } from "@/lib/pms-notifications";
 import { hotelToday } from "@/lib/tape-chart";
 import { hotelTime, roomStay } from "@/lib/tv-stay";
 import { initialStatus, requestDetailsSummary, transferProblem, tvRequestLabels, type ProblemDetails, type TransferDetails, type TvRequestKind, type TvRequestRecordKind } from "@/lib/tv-requests-core";
+import { settleRoomDnd } from "../scripts/room-vacate.mjs";
 
 export type TvRequestRow = { id: number; roomId: number; roomCode: string; guestName: string | null; kind: TvRequestRecordKind; status: string; createdAt: number; handledAt: number | null; handledBy: string; details: TransferDetails | ProblemDetails | null };
 
 async function screen(token: string) {
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
-  const today = hotelToday();
+  const at = new Date(), today = hotelToday(at); // (7th review NIT: one clock reading for the date and the time)
   const s = (await db().query(
     `SELECT s.owner_id,s.room_id,s.dnd_since,r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`,
     [token],
   )).rows[0];
   if (!s) return null;
+  // 7th review: a departed guest's DND never shows to the guest the TV now shows
+  if (s.dnd_since !== null) { await settleRoomDnd(db(), String(s.owner_id), Number(s.room_id)); s.dnd_since = (await db().query(`SELECT dnd_since FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [s.owner_id, s.room_id])).rows[0]?.dnd_since ?? null; }
   // Owner 17/12/2026 (review of the welcome fix): a request belongs to the guest the TV shows — the same rule as the
   // screen (lib/tv-stay: checked in, the departing guest until check-out time), never a booking not yet arrived.
-  const b = await roomStay(db(), String(s.owner_id), Number(s.room_id), today);
+  const b = await roomStay(db(), String(s.owner_id), Number(s.room_id), today, hotelTime(at));
   return { ownerId: String(s.owner_id), roomId: Number(s.room_id), roomCode: String(s.code), bookingId: b ? Number(b.id) : null, guestName: b ? String(b.guest_name) : null, checkOut: b ? String(b.check_out) : null, today, dnd: s.dnd_since !== null };
 }
 
@@ -68,6 +71,7 @@ export async function createTvRequest(token: string, kind: TvRequestKind | "dnd"
 
 /** Do-not-disturb state of a room's screen (shown on the TV). */
 export async function screenDnd(ownerId: string, roomId: number): Promise<boolean> {
+  await settleRoomDnd(db(), ownerId, roomId);
   return Boolean((await db().query(`SELECT 1 FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND dnd_since IS NOT NULL`, [ownerId, roomId])).rowCount);
 }
 

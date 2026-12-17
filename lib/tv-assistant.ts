@@ -77,9 +77,9 @@ async function screenStay(token: string, langOverride?: string | null): Promise<
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
   const s = (await db().query(`SELECT s.owner_id,s.room_id,r.code room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`, [token])).rows[0];
   if (!s) return null;
-  const ownerId = String(s.owner_id), today = hotelToday(), settings = await loadTvSettings(ownerId);
+  const at = new Date(), ownerId = String(s.owner_id), today = hotelToday(at), settings = await loadTvSettings(ownerId);
   // owner 17/12/2026: the one rule of lib/tv-stay (checked in; the departing guest until check-out time)
-  const stay = await roomStay(db(), ownerId, Number(s.room_id), today, hotelTime(), settings.checkOutTime);
+  const stay = await roomStay(db(), ownerId, Number(s.room_id), today, hotelTime(at), settings.checkOutTime);
   if (!stay) return "NO_STAY";
   const booking = (await db().query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, stay.id])).rows[0];
   if (!booking) return "NO_STAY";

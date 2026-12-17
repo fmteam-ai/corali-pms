@@ -6,6 +6,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { roomStay, roomsStay, screenStay } from "../lib/tv-stay.ts";
 import { leaveRoomByMove, vacateRoom } from "../scripts/room-vacate.mjs";
 import { messageExpiry } from "../lib/tv-messages-core.ts";
@@ -116,7 +117,7 @@ test("in-stay answer from the TV: the guest the TV shows (screenStay); a booked 
   await db.query(`UPDATE rooms SET active=1 WHERE id=$1`, [s.room]);
   await db.query(`UPDATE tv_screens SET active=0 WHERE room_id=$1`, [s.room]);
   assert.equal(await screenStay(db.c, s.token, today, "12:00"), null, "an inactive screen");
-  assert.match(readFileSync("app/api/public/tv/[token]/instay/route.ts", "utf8"), /await screenStay\(db\(\), token, today\)/, "the route answers for exactly this guest");
+  assert.match(readFileSync("app/api/public/tv/[token]/instay/route.ts", "utf8"), /await screenStay\(db\(\), token, today, hotelTime\(at\)\)/, "the route answers for exactly this guest");
   await db.pg.close();
 });
 
@@ -279,13 +280,55 @@ test("«Do not disturb» from the guest's phone: a tap that crosses a move recor
   await db.pg.close();
 });
 
+test("«Do not disturb» from the TV: a press that crosses the guest's check-out records nothing (still-checked-in guard)", async () => {
+  clock(AT_10);
+  const db = await freshDb();
+  const { room, token, A } = await turnover(db.query);
+  // reception checks A out right after the TV decided whose request it is (between the read and the write)
+  let crossed = false;
+  const query = async (sql: string, params?: unknown[]) => {
+    const r = await db.query(sql, params);
+    if (!crossed && /FROM bookings WHERE owner_id=\$1 AND room_id=\$2 AND status='checked_in'/.test(sql)) { crossed = true; await db.query(`UPDATE bookings SET status='checked_out' WHERE id=$1`, [A]); }
+    return r;
+  };
+  harness.db = { ...db, pool: { ...db.pool, query } }; harness.user = owner();
+  const { createTvRequest } = loadModule("lib/tv-requests.ts");
+  assert.deepEqual(await createTvRequest(token, "dnd", true), { recorded: false, dnd: false });
+  assert.ok(crossed, "the check-out crossed the press");
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, "no DND of a guest who has left");
+  await db.pg.close();
+});
+
+test("«Do not disturb» is decided again when read: past the check-out time, with the next guest checked in, the departed guest's DND no longer shows (TV, phone, housekeeping); alone, a late guest keeps theirs", async () => {
+  clock(AT_10);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const { room, token, A, B } = await turnover(db.query);
+  const { createTvRequest, screenDnd } = loadModule("lib/tv-requests.ts");
+  assert.deepEqual(await createTvRequest(token, "dnd", true), { recorded: true, dnd: true }); // A at 10:00
+  // alone in the room after 11:00 (not yet checked out): A keeps it — they may still be there
+  clock(AT_12);
+  assert.equal(await screenDnd(o, room), true);
+  // B checks in at 12:00 (A's DND would have been cleared here — put it back as if B checked in at 10:30)
+  await db.query(`UPDATE bookings SET status='checked_in',checked_in_at=$2 WHERE id=$1`, [B, Date.now()]);
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), A);
+  // the TV now shows B: A's DND is gone wherever it is read
+  const { hkDay } = loadModule("lib/hk-mobile.ts");
+  const day = await hkDay(owner());
+  assert.equal(day.rooms.find((r: { id: number }) => r.id === room)?.dnd, false, "housekeeping does not skip B's room");
+  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null });
+  assert.equal(await screenDnd(o, room), false, "B's TV shows no DND");
+  await db.pg.close();
+});
+
 test("source contract: every TV guest path uses the one rule (lib/tv-stay); none reads not-yet-arrived bookings; every DND writer records its owner", () => {
-  const src = (f: string) => readFileSync(f, "utf8");
+  const src = (f: string) => readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), "utf8"); // (any working directory)
   for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx", "app/api/public/tv/[token]/instay/route.ts"]) {
     assert.match(src(f), /(rooms?|screen)Stays?\(/, `${f} uses lib/tv-stay`);
     assert.ok(!/'confirmed'/.test(src(f)), `${f} reads confirmed bookings`);
     assert.ok(!/currentStay\(/.test(src(f)) || f === "lib/tv.ts", `${f} decides with lib/tv-stay, not its own copy`);
   }
+  // 7th review: every reader of the room's DND decides «in house» again first
+  for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts", "lib/hk-mobile.ts", "lib/hk-services.ts", "app/pms/housekeeping/page.tsx"]) assert.match(src(f), /await settleRoomDnd\(db\(\)/, `${f} settles DND before reading it`);
   for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts"]) {
     assert.match(src(f), /SET dnd_since=\$1,dnd_booking_id=\$4[^`]*status='checked_in'/, `${f}: DND only for a guest still checked in to the room`);
     for (const m of src(f).matchAll(/SET dnd_since=\$1[^`]*`/g)) assert.match(m[0], /dnd_booking_id=/, `${f}: a DND write records whose it is`);

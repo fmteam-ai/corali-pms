@@ -2,7 +2,7 @@ import { tvAccess } from "@/lib/tv-privacy";
 import { mayActAsTv } from "../../../../../../scripts/tv-device-auth.mjs";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { screenStay } from "@/lib/tv-stay";
+import { hotelTime, screenStay } from "@/lib/tv-stay";
 import { recordInstay } from "@/lib/instay";
 import { instayTopics } from "@/lib/instay-core";
 import { allowAttempt } from "@/lib/request-limit";
@@ -21,9 +21,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   const access = await tvAccess(token, request);
   if (!access) return Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
   if (!mayActAsTv(access)) return Response.json({ ok: false, error: "DEVICE_SESSION_REQUIRED" }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  const today = hotelToday();
+  const at = new Date(), today = hotelToday(at); // (one clock reading for the date and the time)
   // owner 17/12/2026 (review LOW-2): the answer belongs to the guest the TV shows (lib/tv-stay), never a not-yet-arrived booking
-  const shown = await screenStay(db(), token, today);
+  const shown = await screenStay(db(), token, today, hotelTime(at));
   const s = shown ? { owner_id: shown.ownerId, booking_id: shown.stay.id } : null;
   if (!s?.booking_id) return Response.json({ ok: false, error: "NO_GUEST" }, { status: 404, headers: noStore });
   if (!(await allowAttempt(`tv-instay:${s.booking_id}`, 10, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY" }, { status: 429, headers: noStore });
