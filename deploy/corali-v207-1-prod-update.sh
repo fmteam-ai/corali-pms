@@ -15,7 +15,7 @@
 #      step fails
 #   5. checks after: pms + booking = v207 and healthy, every server chunk present (no 500 on /pms/marketing), endpoints
 #      answer, no process as root
-# Everything is also written to /root/corali-v207-prod-install-<time>.log
+# Everything is also written to /root/corali-v207-1-prod-update-<time>.log
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"

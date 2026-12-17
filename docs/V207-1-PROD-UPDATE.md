@@ -10,7 +10,7 @@
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz` — **SHA-256:** `217603dd8695be7ba298e0682733d918178b119870cc53135860ab17a2c163df` (commit `db3ad99b`)
 **Έλεγχοι:** tsc 0 · eslint 0 · 1754 tests / 0 fail / 0 cancelled · e2e 13/13 · rehearsal 36/36 · ανεξάρτητος έλεγχος CLEAN · τοπική δοκιμή του πακέτου: /pms/marketing, /pms/marketing/settings, /api/pms/marketing/analytics → 200.
 
-**Βοηθός:** `deploy/corali-v207-1-prod-update.sh` — **SHA-256:** `5ddf3328ffe66d49cabc5e97923c4aedacaacb2694e329ce5cf5c8c2804a31c5`
+**Βοηθός:** `deploy/corali-v207-1-prod-update.sh` — **SHA-256:** `8737258ea319aeadfee6019826d1bc206d63da5c5b86383222c295099258acb0`
 
 ## Τι κάνει ο βοηθός
 1. Ελέγχει ότι η παραγωγή είναι v207 και υγιής.
@@ -25,7 +25,7 @@
 **Βήμα 2.** WHM → Terminal, αυτή η μία εντολή:
 
 ```bash
-f=/root/corali-v207-1-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-1-prod-update.sh </dev/null > "$f" && echo "5ddf3328ffe66d49cabc5e97923c4aedacaacb2694e329ce5cf5c8c2804a31c5  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-1-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-1-prod-update.sh </dev/null > "$f" && echo "8737258ea319aeadfee6019826d1bc206d63da5c5b86383222c295099258acb0  $f" | sha256sum -c - && bash "$f"
 ```
 
 **Η μία ερώτηση:** όταν δείτε τη σύνοψη, γράψτε `INSTALL` και Enter.
@@ -33,6 +33,7 @@ f=/root/corali-v207-1-prod-update.sh && setsid -w runuser -u corali -- env -i PA
 **Τέλος:** `ΑΠΟΤΕΛΕΣΜΑ: ΟΛΑ ΕΝΤΑΞΕΙ`. Στείλτε το log `/root/corali-v207-1-prod-update-….log`.
 - `ΣΤΟΠ:` πριν από το ΝΑΙ ή μετά από αποτυχία του installer → η παραγωγή μένει / επέστρεψε στην έκδοση που έτρεχε.
 - `ΣΤΟΠ: … ΔΕΝ ολοκληρώθηκε (κωδικός 5)` → μην κάνετε τίποτα· στείλτε το log αμέσως.
+- Επιστροφή (μόνο αν σας το ζητήσω): χρησιμοποιείται **μόνο** η γραμμή «Rollback command» που τυπώνει **αυτή** η εκτέλεση (επιστρέφει στην τωρινή v207). Η παλιά εντολή της 17/12 θα γύριζε στη v206.
 
 ## Μετά την ενημέρωση
 1. PMS → Marketing: ανοίγει (όχι «Internal Server Error»).
