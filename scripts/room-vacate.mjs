@@ -7,16 +7,26 @@
 /**
  * 3rd review 17/12/2026: a guest's «Do not disturb» belongs to the booking that switched it on (tv_screens.dnd_booking_id).
  * When a guest leaves a room, checks in or is moved into it, the room's DND is cleared unless it is ANOTHER guest's who is
- * still in house in that room (checked in, check-out today or later) — so a late check-out never leaves its DND to the
- * next guest, a new arrival never wipes the departing guest's, and a stale check-in (forgotten check-out, its date past)
- * never pins its DND on the next guest. A DND from before the column (no owner) is cleared.
+ * still in house in that room (checked in; leaving after today, or today before the hotel's check-out time — the
+ * same rule as the TV screen, lib/tv-core currentStay) — so a late check-out never leaves its DND to the next guest, a
+ * new arrival before check-out time never wipes the departing guest's, and a guest past their check-out (a forgotten
+ * check-out) never pins their DND on the next guest. A DND from before the column (no owner) is cleared.
  */
-const hotelDay = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens" }).format(new Date());
+const athens = (opts) => new Intl.DateTimeFormat(opts.hour ? "en-GB" : "en-CA", { timeZone: "Europe/Athens", ...opts }).format(new Date());
+const hotelDay = () => athens({ year: "numeric", month: "2-digit", day: "2-digit" });
+const hotelClock = () => athens({ hour: "2-digit", minute: "2-digit", hour12: false });
+async function checkOutTime(client, ownerId) {
+  const r = await client.query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [ownerId]);
+  let t = null;
+  try { t = r.rows[0] ? JSON.parse(String(r.rows[0].settings_json))?.checkOutTime : null; } catch { t = null; }
+  return typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : "11:00"; // as normalizeTvSettings
+}
 export async function releaseRoomDnd(client, ownerId, roomId, bookingId) {
+  const today = hotelDay(), stillIn = hotelClock() < await checkOutTime(client, ownerId);
   await client.query(`UPDATE tv_screens s SET dnd_since=NULL,dnd_booking_id=NULL WHERE s.owner_id=$1 AND s.room_id=$2
      AND NOT (s.dnd_since IS NOT NULL AND s.dnd_booking_id IS NOT NULL AND s.dnd_booking_id<>$3
        AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in'
-         AND o.check_out>=$4))`, [ownerId, roomId, bookingId, hotelDay()]);
+         AND (o.check_out>$4 OR (o.check_out=$4 AND $5::boolean))))`, [ownerId, roomId, bookingId, today, stillIn]);
 }
 /**
  * 4th review 17/12/2026 (MEDIUM): a guest moved out of a room another guest is still checked in to takes their own
