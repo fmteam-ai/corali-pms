@@ -313,7 +313,6 @@ test("«Do not disturb» is decided again when read: past the check-out time, wi
   const bRow = async () => (await db.query(`SELECT * FROM bookings WHERE id=$1`, [B])).rows[0];
   const readers: [string, () => Promise<boolean>][] = [
     ["TV (screenDnd)", async () => tvReq.screenDnd(o, room)],
-    ["TV request state", async () => (await tvReq.createTvRequest(token, "dnd", false)).dnd],
     ["guest phone", async () => (await guestRoom.guestRoomState(o, await bRow(), "en")).dnd],
     ["housekeeping mobile", async () => (await hk.hkDay(owner())).rooms.find((r: { id: number }) => r.id === room)?.dnd],
     ["housekeeping services", async () => (await hks.hkServiceRows(o, today)).rows.find((r: { roomId: number }) => r.roomId === room)?.dnd ?? false],
@@ -324,6 +323,10 @@ test("«Do not disturb» is decided again when read: past the check-out time, wi
     assert.equal(await read(), false, `${name}: B never sees A's DND`);
     assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, `${name} cleared it`);
   }
+  // the TV's own request path: B switching DND on finds it off (A's settled away) — recorded as B's, not «already on»
+  await db.query(`UPDATE tv_screens SET dnd_since=5,dnd_booking_id=$2 WHERE room_id=$1`, [room, A]);
+  assert.deepEqual(await tvReq.createTvRequest(token, "dnd", true), { recorded: true, dnd: true });
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), B, "B's own DND");
   await db.pg.close();
 });
 
