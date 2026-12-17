@@ -43,7 +43,8 @@ export function confirmationRows(f, lang) {
   if (guests) rows.push({ key: "guests", label: t.guests, value: guests });
   const room = roomLabel(f.roomTypes);
   if (room) rows.push({ key: "room", label: t.room, value: room });
-  if (f.paymentMode === "authorized" && isCents(f.heldCents)) rows.push({ key: "held", label: t.heldOnCard, value: money(f.heldCents, lang), small: t.heldNote });
+  // A hold is never shown as paid; a room whose own share of the stay's hold is 0 shows no payment row at all.
+  if (f.paymentMode === "authorized") { if (isCents(f.heldCents) && f.heldCents > 0) rows.push({ key: "held", label: t.heldOnCard, value: money(f.heldCents, lang), small: t.heldNote }); }
   else if (f.paymentMode === "card_saved") rows.push({ key: "guarantee", label: t.cardGuarantee, value: t.nothingCharged });
   else if (f.paymentMode === "checking") rows.push({ key: "paid", label: t.paid, value: t.paymentChecking });
   else if (isCents(f.paidCents) && f.paidCents > 0) rows.push({ key: "paid", label: t.paid, value: money(f.paidCents, lang), green: true });

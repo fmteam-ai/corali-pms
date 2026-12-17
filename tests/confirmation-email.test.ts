@@ -26,6 +26,7 @@ test("the e-mail shows what the page shows: thanks, ticket, stay, guests, room, 
 test("payment variants, missing facts and escaping", () => {
   const rows = (f: object) => confirmationRows({ ...facts, ...f }, "el").map((r) => `${r.key}=${r.value.replace(/\s/g, " ")}`);
   assert.ok(rows({ paymentMode: "authorized", heldCents: 10000 }).includes("held=100,00 €"));
+  assert.ok(!rows({ paymentMode: "authorized", heldCents: 0 }).some((r) => /^(held|paid)=/.test(r)), "no «held 0,00 €» and never «paid» for a hold");
   assert.ok(rows({ paymentMode: "card_saved" }).includes("guarantee=Δεν έγινε χρέωση"));
   assert.ok(rows({ paymentMode: "checking" }).includes("paid=Η πληρωμή ελέγχεται"));
   assert.ok(rows({ balanceCents: 0 }).includes("total=511,02 €"));
