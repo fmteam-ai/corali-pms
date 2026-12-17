@@ -113,6 +113,7 @@ or touches the TVs, air conditioners or myDATA.
 - Τεστ (στο `761e092f`): 1743 · pass 1743 · fail 0 · cancelled 0 · skipped 0 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα · rehearsal 36 PASS / 0 FAIL · RELEASE HASH OK.
 - Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τη φυσική δοκιμή στην TV 112 και τον ανεξάρτητο έλεγχο του ιδιοκτήτη.
 - Helper `deploy/corali-v207-test-install.sh` SHA-256 `78fb148d6e48be45bdd20e67c61c82bb7ee36c7981979db0a091e37502dc47f9` — αλλαγή μόνο στο `PKG_SHA`.
+- Εγκαταστάθηκε στο pms-test 17/12/2026 12:43 UTC (log `/root/corali-v207-test-install-20261217T124348Z.log`): «ΟΛΑ ΕΝΤΑΞΕΙ» 9/9, παραγωγή v206 ανέγγιχτη.
 
 
 ### Πακέτο 3f57679a (17/12/2026, commit f6c042c)
