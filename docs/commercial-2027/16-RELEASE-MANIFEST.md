@@ -104,6 +104,17 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 3f57679a (17/12/2026, commit f6c042c)
+
+- Αντικαθιστά το `568bbb0c` (εγκατεστημένο στο pms-test 17/12 07:08 UTC).
+- Αλλαγές από `40e54eb` (`git log 40e54eb..f6c042c`): λογαριασμός που μπαίνει στα πρώτα λεπτά μετά το check-in αποδεικνύεται του επισκέπτη (η τελευταία αναφορά χωρίς αυτόν ≤7′ πριν το check-in, πρώτη αναφορά μετά το check-in· προσωπικό στο δωμάτιο ή ξεκλείδωμα εξακολουθούν να τον προστατεύουν)· αποδεκτός υπόλοιπος κίνδυνος καταγεγραμμένος στον κώδικα και στα έγγραφα πιστοποίησης.
+- Ανεξάρτητος έλεγχος κώδικα: 4 γύροι· ο τελευταίος CLEAN· απορρίψεις με αιτιολόγηση αποδεκτές από τον ελεγκτή (δοκιμή move-in καλύπτεται στο room-move-privacy-2· η ριζική λύση «η TV διαβάζει λογαριασμούς στο check-in» θέλει νέα έκδοση TV).
+- Βάση: **καμία αλλαγή σχήματος**.
+- Τεστ: 1723 · pass 1723 · fail 0 · cancelled 0 · skipped 0 (με `CORALI_ANDROID_JAR`, στο `8ff3066b`· μετά μόνο έγγραφα) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα (35 warnings) · QA PASS (24/24) · rehearsal 36 PASS / 0 FAIL · RELEASE HASH OK.
+- Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τον ανεξάρτητο έλεγχο του ιδιοκτήτη και τις δοκιμές Stripe (test mode) στο pms-test.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `6f547851b23c681588d087f91a7cacee030a8aee1a1638f974a1fffb37f27a7e` — αλλαγή μόνο στο `PKG_SHA`.
+
+
 ### Πακέτο 568bbb0c (16/12/2026, commit 40e54eb)
 
 - Αντικαθιστά το `415e1558` (εγκατεστημένο στο pms-test 16/12 16:02 UTC).
