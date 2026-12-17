@@ -14,7 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 //     (absent_at_ms; the TV reads its accounts every 5 min, so an account added in the first minutes after the check-in
 //     has, as its last «without» report, one read just before the check-in — owner 17/12/2026), and
 //   · the account was first reported at or after the check-in and at or before the check-out
-//     (checked_in_at ≤ first_seen_ms ≤ checked_out_at), and
+//     (checked_in_at < first_seen_ms ≤ checked_out_at), and
 //   · Settings was not unlocked (MENU_UNLOCK … next confirmed MENU_LOCK, else 24 h; ±15 min) between those two reports
 //     (staff might have added a hotel account), and
 //   · the TV's own lock watch confirmed Settings LOCKED in both of those reports (positive evidence), and
@@ -41,7 +41,15 @@ export const UNLOCK_MARGIN_MS = 15 * 60_000;
 export const STAFF_PRESENCE_MS = 2 * 60 * 60_000;
 /** The TV reads its accounts every 5 min (WakeService.ACCOUNTS_EVERY_MS): the report WITHOUT an account added right after
  *  the check-in may be one read up to 5 min before it (+ 2 min margin). The account itself must still be first reported
- *  at or after the check-in, and staff presence / an unlock in between still disqualify it. */
+ *  after the check-in, and staff presence / an unlock in between (both checked from that earlier report on) still
+ *  disqualify it.
+ *  Residual (review 17/12/2026, accepted): an account someone signs in through an app in those ≤7 min before the
+ *  check-in, with Settings locked and no clean / inspection / service / maintenance logged, can be classified GUEST.
+ *  Hotel accounts are protected by the guest-free baseline and the hotel's registered identities (HOTEL on every TV,
+ *  checked again on the TV before anything is removed), and nothing is removed while no hotel account is on the TV;
+ *  what remains is an unregistered personal account — signed out of the TV (never deleted).
+ *  The grace assumes back-to-back successful reads: a failed / undelivered read, the cleanup window or standby
+ *  stretch the gap, and such an account then stays protected (staff decide). */
 export const CHECKIN_GRACE_MS = 7 * 60_000;
 /** At most this many accounts per report (a TV with more is not driven: the step fails closed on the TV). */
 export const MAX_TAGS = 24;
@@ -197,7 +205,7 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
     const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
     const first = Number(r.first_seen_ms);
     // review: positive evidence — the TV's lock watch confirmed Settings LOCKED in the report without it AND in the one with it
-    let proven = stay && absent !== null && absent >= Number(ci) - CHECKIN_GRACE_MS && first >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
+    let proven = stay && absent !== null && absent >= Number(ci) - CHECKIN_GRACE_MS && first > Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
     if (proven && (await staffInRoom(client, { owner, screenId, from: absent, to: first, now }))) proven = false;
     if (proven) {
       // staff had Settings unlocked between the two reports → it may be a hotel account they added

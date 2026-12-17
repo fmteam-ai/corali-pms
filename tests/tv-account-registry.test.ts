@@ -458,3 +458,35 @@ test("R13. (owner 17/12/2026) an account added in the first minutes after the ch
   assert.equal(await staffInRoom(client, { owner: o, screenId: screen, from: ci - 3 * MIN, to: ci + 2 * MIN, now }), true);
   assert.deepEqual((await classify("tv2:d", 4)).guest, [], "a clean finished inside that window → protected");
 });
+
+test("R13b. review 17/12/2026: the 7-min edge exactly, a report read AT the check-in, an unlock in the window before the check-in, and a later staff event revoking the automatic GUEST", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * HOUR, co = now - MIN;
+  let n = 0;
+  const setup = async () => {
+    n++;
+    const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,$2,'qa',2,1,10000,'clean') RETURNING id`, [o, `R13b${n}`])).rows[0].id);
+    const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id) VALUES($1,$2,$3,$4,1,$5) RETURNING id`, [o, room, `tok-r13b-${n}-abcdefghijklmn`, now, `tv2:r13b${n}`])).rows[0].id);
+    const installId = `tv2:r13b${n}`;
+    const see = (t: number, tags: string[]) => recordSightings(client, { owner: o, installId, tags, now: t, locked: true });
+    const classify = (jobId: number) => classifyForCheckout(client, { owner: o, installId, screenId: screen, jobId, ci, co, now });
+    return { room, screen, installId, see, classify };
+  };
+  { const x = await setup(); await x.see(ci - HOUR, [H]); await x.see(ci - CHECKIN_GRACE_MS, [H]); await x.see(ci + MIN, [G, H]);
+    assert.deepEqual((await x.classify(1)).guest, [G], "absent exactly 7 min before → proven"); }
+  { const x = await setup(); await x.see(ci - HOUR, [H]); await x.see(ci - CHECKIN_GRACE_MS - 1, [H]); await x.see(ci + MIN, [G, H]);
+    assert.deepEqual((await x.classify(2)).guest, [], "7 min + 1 ms → protected"); }
+  { const x = await setup(); await x.see(ci - HOUR, [H]); await x.see(ci - 4 * MIN, [H]); await x.see(ci, [G, H]);
+    assert.deepEqual((await x.classify(3)).guest, [], "a report read exactly at the check-in shows an account added before it → protected"); }
+  { const x = await setup(); await x.see(ci - HOUR, [H]); await x.see(ci - 5 * MIN, [H]); await x.see(ci + 2 * MIN, [G, H]);
+    await query(`INSERT INTO tv_screen_commands(owner_id,room_id,command,source,status,created_at,expires_at,delivered_at) VALUES($1,$2,'MENU_UNLOCK','manual','EXECUTED',$3,$3,$3)`, [o, x.room, ci - 3 * MIN]);
+    assert.deepEqual((await x.classify(4)).guest, [], "Settings unlocked in the minutes before the check-in → protected"); }
+  { const x = await setup(); await x.see(ci - HOUR, [H]); await x.see(ci - 5 * MIN, [H]); await x.see(ci + 2 * MIN, [G, H]);
+    assert.deepEqual((await x.classify(5)).guest, [G]);
+    assert.equal(await isGuest(client, { owner: o, installId: x.installId, tag: G, screenId: x.screen, now }), true);
+    // a clean logged later (finished just before the check-in) → the automatic GUEST is revoked at the next account step
+    await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,completed_at) VALUES($1,$2,'cleaning','done',$3)`, [o, x.room, ci - 2 * MIN]);
+    assert.equal(await isGuest(client, { owner: o, installId: x.installId, tag: G, screenId: x.screen, now }), false, "revoked");
+    assert.equal((await registryForInstall(client, { owner: o, installId: x.installId })).find((r) => r.tag === G)?.cls, "UNKNOWN"); }
+});
