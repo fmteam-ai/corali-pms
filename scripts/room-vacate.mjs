@@ -12,9 +12,9 @@
  * new arrival before check-out time never wipes the departing guest's, and a guest past their check-out (a forgotten
  * check-out) never pins their DND on the next guest. A DND from before the column (no owner) is cleared.
  */
-const athens = (opts) => new Intl.DateTimeFormat(opts.hour ? "en-GB" : "en-CA", { timeZone: "Europe/Athens", ...opts }).format(new Date());
-const hotelDay = () => athens({ year: "numeric", month: "2-digit", day: "2-digit" });
-const hotelClock = () => athens({ hour: "2-digit", minute: "2-digit", hour12: false });
+// (6th review NIT 1: one clock reading for the date and the time — never «yesterday» with «00:00»)
+const hotelDay = (at) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+const hotelClock = (at) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hour12: false }).format(at);
 async function checkOutTime(client, ownerId) {
   const r = await client.query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [ownerId]);
   let t = null;
@@ -22,10 +22,10 @@ async function checkOutTime(client, ownerId) {
   return typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : "11:00"; // as normalizeTvSettings
 }
 export async function releaseRoomDnd(client, ownerId, roomId, bookingId) {
-  const today = hotelDay(), stillIn = hotelClock() < await checkOutTime(client, ownerId);
+  const at = new Date(), today = hotelDay(at), stillIn = hotelClock(at) < await checkOutTime(client, ownerId);
   await client.query(`UPDATE tv_screens s SET dnd_since=NULL,dnd_booking_id=NULL WHERE s.owner_id=$1 AND s.room_id=$2
      AND NOT (s.dnd_since IS NOT NULL AND s.dnd_booking_id IS NOT NULL AND s.dnd_booking_id<>$3
-       AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in'
+       AND EXISTS (SELECT 1 FROM bookings o WHERE o.owner_id=$1 AND o.id=s.dnd_booking_id AND o.room_id=$2 AND o.status='checked_in' AND o.check_in<=$4
          AND (o.check_out>$4 OR (o.check_out=$4 AND $5::boolean))))`, [ownerId, roomId, bookingId, today, stillIn]);
 }
 /**

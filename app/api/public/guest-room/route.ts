@@ -32,7 +32,11 @@ export async function POST(request: Request) {
     else await guestRoomRequest(ownerId, b, x.kind, x.on ?? false);
   } catch (e) {
     const code = e instanceof Error ? e.message : "";
-    if (["NOT_IN_HOUSE", "DND_ON", "NO_SCREEN"].includes(code)) return Response.json({ ok: false, error: code, ...(await guestRoomState(ownerId, b, lang)) }, { status: 409, headers: noStore });
+    if (["NOT_IN_HOUSE", "DND_ON", "NO_SCREEN"].includes(code)) {
+      // 6th review 17/12/2026 (LOW 2): the state as it is now (a move or check-out may have crossed the request)
+      const now = (await bookingForToken(db(), x.token)) ?? b;
+      return Response.json({ ok: false, error: code, ...(await guestRoomState(ownerId, now, lang)) }, { status: 409, headers: noStore });
+    }
     console.error("Guest room request failed", e);
     return Response.json({ ok: false, error: "UNAVAILABLE" }, { status: 503 });
   }

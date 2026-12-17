@@ -231,6 +231,18 @@ test("«Do not disturb» after the check-out time: the departing guest (not yet 
   await db.pg.close();
 });
 
+test("«Do not disturb» follows the HOTEL's check-out time (13:00): at 12:00 the departing guest is still in house — the early arrival keeps their DND", async () => {
+  clock(AT_12);
+  const db = await freshDb(); harness.db = db; harness.user = owner();
+  const { room, A, B } = await turnover(db.query);
+  await db.query(`UPDATE tv_settings SET settings_json=$1`, [JSON.stringify({ checkOutTime: "13:00", showWeather: false })]);
+  await db.query(`UPDATE tv_screens SET dnd_since=1,dnd_booking_id=$2 WHERE room_id=$1`, [room, A]);
+  const ci = await patch(B, { version: await version(db, B), action: "check_in" });
+  assert.equal(ci.status, 200, JSON.stringify(ci.body));
+  assert.equal(Number((await dnd(db, room)).dnd_booking_id), A, "A leaves at 13:00 — their DND stays until then");
+  await db.pg.close();
+});
+
 test("«Do not disturb» on an upgrade of a checked-in guest out of a shared room: their own DND leaves the old room, the suite starts without the previous guest's", async () => {
   clock(AT_12);
   const db = await freshDb(); harness.db = db; harness.user = owner();
@@ -280,6 +292,8 @@ test("source contract: every TV guest path uses the one rule (lib/tv-stay); none
   }
   // 4th review: the TV records a DND only for a guest still checked in to the room (a press crossing their check-out)
   assert.match(src("lib/tv-requests.ts"), /SET dnd_since=\$1,dnd_booking_id=\$4[^`]*status='checked_in'/);
+  // 6th review LOW 2: a refused phone request answers with the room state as it is now (re-read booking)
+  assert.match(src("app/api/public/guest-room/route.ts"), /const now = \(await bookingForToken\(db\(\), x\.token\)\) \?\? b;[\s\S]{0,120}guestRoomState\(ownerId, now, lang\)/);
   // every «moved out, another guest still in» branch takes the moved guest's own DND with them (upgrade included)
   for (const f of ["lib/guest-orders.ts", "app/api/pms/reservations/[id]/route.ts", "scripts/room-vacate.mjs"]) {
     for (const m of src(f).matchAll(/await expireGuestWelcome\((?:client|c),/g)) {
