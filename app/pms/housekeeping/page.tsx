@@ -32,7 +32,7 @@ export default async function HousekeepingPage() {
          FROM rooms r WHERE r.owner_id=$1 AND r.active=1 ORDER BY r.code`,
       [u.ownerId],
     ),
-    hkServiceRows(u.ownerId),
+    hkServiceRows(u.ownerId, undefined, true), // (settled above)
     messageTargets(u.ownerId),
   ]);
   return (

@@ -5,7 +5,7 @@
 // Real schema (PGlite) + the shipped modules and routes, on a FIXED hotel clock (no time-of-day flakiness).
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { roomStay, roomsStay, screenStay } from "../lib/tv-stay.ts";
 import { leaveRoomByMove, vacateRoom } from "../scripts/room-vacate.mjs";
@@ -299,24 +299,31 @@ test("«Do not disturb» from the TV: a press that crosses the guest's check-out
   await db.pg.close();
 });
 
-test("«Do not disturb» is decided again when read: past the check-out time, with the next guest checked in, the departed guest's DND no longer shows (TV, phone, housekeeping); alone, a late guest keeps theirs", async () => {
+test("«Do not disturb» is decided again when read: past the check-out time, with the next guest checked in, the departed guest's DND no longer shows — on every reader (TV, guest phone, housekeeping, reception); alone, a late guest keeps theirs", async () => {
   clock(AT_10);
   const db = await freshDb(); harness.db = db; harness.user = owner();
   const { room, token, A, B } = await turnover(db.query);
-  const { createTvRequest, screenDnd } = loadModule("lib/tv-requests.ts");
-  assert.deepEqual(await createTvRequest(token, "dnd", true), { recorded: true, dnd: true }); // A at 10:00
+  const tvReq = loadModule("lib/tv-requests.ts"), guestRoom = loadModule("lib/guest-room.ts"), hk = loadModule("lib/hk-mobile.ts"), hks = loadModule("lib/hk-services.ts");
+  assert.deepEqual(await tvReq.createTvRequest(token, "dnd", true), { recorded: true, dnd: true }); // A at 10:00
   // alone in the room after 11:00 (not yet checked out): A keeps it — they may still be there
   clock(AT_12);
-  assert.equal(await screenDnd(o, room), true);
-  // B checks in at 12:00 (A's DND would have been cleared here — put it back as if B checked in at 10:30)
+  assert.equal(await tvReq.screenDnd(o, room), true);
+  // B checked in at 10:30 (A still in house then, so A's DND was kept)
   await db.query(`UPDATE bookings SET status='checked_in',checked_in_at=$2 WHERE id=$1`, [B, Date.now()]);
-  assert.equal(Number((await dnd(db, room)).dnd_booking_id), A);
-  // the TV now shows B: A's DND is gone wherever it is read
-  const { hkDay } = loadModule("lib/hk-mobile.ts");
-  const day = await hkDay(owner());
-  assert.equal(day.rooms.find((r: { id: number }) => r.id === room)?.dnd, false, "housekeeping does not skip B's room");
-  assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null });
-  assert.equal(await screenDnd(o, room), false, "B's TV shows no DND");
+  const bRow = async () => (await db.query(`SELECT * FROM bookings WHERE id=$1`, [B])).rows[0];
+  const readers: [string, () => Promise<boolean>][] = [
+    ["TV (screenDnd)", async () => tvReq.screenDnd(o, room)],
+    ["TV request state", async () => (await tvReq.createTvRequest(token, "dnd", false)).dnd],
+    ["guest phone", async () => (await guestRoom.guestRoomState(o, await bRow(), "en")).dnd],
+    ["housekeeping mobile", async () => (await hk.hkDay(owner())).rooms.find((r: { id: number }) => r.id === room)?.dnd],
+    ["housekeeping services", async () => (await hks.hkServiceRows(o, today)).rows.find((r: { roomId: number }) => r.roomId === room)?.dnd ?? false],
+    ["reception (dndRooms)", async () => (await tvReq.dndRooms(o)).some((r: { roomId: number }) => r.roomId === room)],
+  ];
+  for (const [name, read] of readers) {
+    await db.query(`UPDATE tv_screens SET dnd_since=5,dnd_booking_id=$2 WHERE room_id=$1`, [room, A]); // A's, still there
+    assert.equal(await read(), false, `${name}: B never sees A's DND`);
+    assert.deepEqual(await dnd(db, room), { dnd_since: null, dnd_booking_id: null }, `${name} cleared it`);
+  }
   await db.pg.close();
 });
 
@@ -327,8 +334,12 @@ test("source contract: every TV guest path uses the one rule (lib/tv-stay); none
     assert.ok(!/'confirmed'/.test(src(f)), `${f} reads confirmed bookings`);
     assert.ok(!/currentStay\(/.test(src(f)) || f === "lib/tv.ts", `${f} decides with lib/tv-stay, not its own copy`);
   }
-  // 7th review: every reader of the room's DND decides «in house» again first
-  for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts", "lib/hk-mobile.ts", "lib/hk-services.ts", "app/pms/housekeeping/page.tsx"]) assert.match(src(f), /await settleRoomDnd\(db\(\)/, `${f} settles DND before reading it`);
+  // 7th/8th review: EVERY file that reads the room's DND (SELECT … dnd_since) decides «in house» again first
+  const walk = (d: string): string[] => readdirSync(fileURLToPath(new URL(`../${d}`, import.meta.url)), { withFileTypes: true })
+    .flatMap((e) => e.isDirectory() ? walk(`${d}/${e.name}`) : /\.(ts|tsx)$/.test(e.name) ? [`${d}/${e.name}`] : []);
+  const readers = [...walk("lib"), ...walk("app")].filter((f) => /SELECT[^`]*dnd_since/.test(src(f)));
+  assert.ok(readers.length >= 5, readers.join()); // tv-requests, guest-room, hk-mobile, hk-services, housekeeping page
+  for (const f of readers) assert.match(src(f), /await settleRoomDnd\(db\(\)/, `${f} settles DND before reading it`);
   for (const f of ["lib/tv-requests.ts", "lib/guest-room.ts"]) {
     assert.match(src(f), /SET dnd_since=\$1,dnd_booking_id=\$4[^`]*status='checked_in'/, `${f}: DND only for a guest still checked in to the room`);
     for (const m of src(f).matchAll(/SET dnd_since=\$1[^`]*`/g)) assert.match(m[0], /dnd_booking_id=/, `${f}: a DND write records whose it is`);

@@ -21,9 +21,9 @@ export async function saveHkServiceSettings(ownerId: string, s: HkServiceSetting
 }
 
 /** Every stay in house today (arrived before today, leaving after today) with what is due and what was done. */
-export async function hkServiceRows(ownerId: string, today = hotelToday()): Promise<{ settings: HkServiceSettings; rows: HkServiceRow[] }> {
+export async function hkServiceRows(ownerId: string, today = hotelToday(), settled = false): Promise<{ settings: HkServiceSettings; rows: HkServiceRow[] }> {
   const settings = await loadHkServiceSettings(ownerId);
-  await settleRoomDnd(db(), ownerId); // 7th review: no departed guest's DND
+  if (!settled) await settleRoomDnd(db(), ownerId); // 7th review: no departed guest's DND (8th: once per page)
   const [stays, done] = await Promise.all([
     db().query(
       `SELECT b.id,b.room_id,r.code,b.guest_name,b.check_in,b.check_out,(SELECT s.dnd_since FROM tv_screens s WHERE s.owner_id=b.owner_id AND s.room_id=b.room_id) AS dnd_since

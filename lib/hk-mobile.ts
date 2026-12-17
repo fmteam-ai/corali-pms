@@ -46,7 +46,7 @@ export async function hkDay(u: CurrentUser): Promise<{ today: string; rooms: HkR
         WHERE r.owner_id=$1 AND r.active=1 ORDER BY r.code`,
       [u.ownerId, today],
     ),
-    hkServiceRows(u.ownerId, today),
+    hkServiceRows(u.ownerId, today, true), // (settled above)
   ]);
   const stays = new Map(services.rows.map((s) => [s.roomId, s]));
   // What the arriving guest likes, so the room is prepared for it (pillow, cot, allergies…).

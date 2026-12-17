@@ -19,7 +19,7 @@ async function screen(token: string) {
   )).rows[0];
   if (!s) return null;
   // 7th review: a departed guest's DND never shows to the guest the TV now shows
-  if (s.dnd_since !== null) { await settleRoomDnd(db(), String(s.owner_id), Number(s.room_id)); s.dnd_since = (await db().query(`SELECT dnd_since FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [s.owner_id, s.room_id])).rows[0]?.dnd_since ?? null; }
+  if (s.dnd_since !== null) { await settleRoomDnd(db(), String(s.owner_id), Number(s.room_id), at); s.dnd_since = (await db().query(`SELECT dnd_since FROM tv_screens WHERE owner_id=$1 AND room_id=$2`, [s.owner_id, s.room_id])).rows[0]?.dnd_since ?? null; }
   // Owner 17/12/2026 (review of the welcome fix): a request belongs to the guest the TV shows — the same rule as the
   // screen (lib/tv-stay: checked in, the departing guest until check-out time), never a booking not yet arrived.
   const b = await roomStay(db(), String(s.owner_id), Number(s.room_id), today, hotelTime(at));
@@ -90,6 +90,7 @@ export async function listTvRequests(ownerId: string, all: boolean): Promise<TvR
 
 /** Rooms with do not disturb on, for the PMS. */
 export async function dndRooms(ownerId: string): Promise<{ roomId: number; roomCode: string; since: number }[]> {
+  await settleRoomDnd(db(), ownerId); // 8th review: reception's list never shows a departed guest's DND
   const r = await db().query(`SELECT s.room_id,r.code,s.dnd_since FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.owner_id=$1 AND s.dnd_since IS NOT NULL ORDER BY r.code`, [ownerId]);
   return r.rows.map((x) => ({ roomId: Number(x.room_id), roomCode: String(x.code), since: Number(x.dnd_since) }));
 }

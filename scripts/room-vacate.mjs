@@ -33,10 +33,10 @@ export async function releaseRoomDnd(client, ownerId, roomId, bookingId) {
  * house (past their check-out time, not yet checked out) while ANOTHER guest is in house in that room (the guest the TV
  * now shows) is cleared, so the next guest never sees, nor housekeeping skips the room for, a DND they did not switch
  * on. Alone in the room, a departing guest keeps theirs until reception checks them out (they may still be there).
- * All rooms of the hotel, or one room.
+ * All rooms of the hotel, or one room; `at`: the caller's clock reading (one for the date and the time).
  */
-export async function settleRoomDnd(client, ownerId, roomId = null) {
-  const at = new Date(), today = hotelDay(at), stillIn = hotelClock(at) < await checkOutTime(client, ownerId);
+export async function settleRoomDnd(client, ownerId, roomId = null, at = new Date()) {
+  const today = hotelDay(at), stillIn = hotelClock(at) < await checkOutTime(client, ownerId);
   const inHouse = (b) => `${b}.owner_id=$1 AND ${b}.room_id=s.room_id AND ${b}.status='checked_in' AND ${b}.check_in<=$2
        AND (${b}.check_out>$2 OR (${b}.check_out=$2 AND $3::boolean))`;
   await client.query(`UPDATE tv_screens s SET dnd_since=NULL,dnd_booking_id=NULL WHERE s.owner_id=$1 AND ($4::bigint IS NULL OR s.room_id=$4)
