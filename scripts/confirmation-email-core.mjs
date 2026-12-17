@@ -155,10 +155,13 @@ export async function loadConfirmationFacts(q, ownerId, b, lang) {
   const stay = `SELECT id FROM bookings WHERE owner_id=$1 AND id=$2`;
   const rows = (await q(`SELECT x.id,x.adults,x.children,x.total_cents,x.balance_cents,x.external_room_type,r.room_type,c.name_el,c.name_en,c.name_translations_json FROM bookings x LEFT JOIN rooms r ON r.owner_id=x.owner_id AND r.id=x.room_id LEFT JOIN room_categories c ON c.owner_id=r.owner_id AND c.id=r.category_id WHERE x.owner_id=$1 AND x.id IN (${stay}) ORDER BY x.id`, [ownerId, b.id])).rows;
   if (!rows.length) return null;
-  const tx = (await q(`SELECT status,amount_cents FROM payment_transactions WHERE owner_id=$1 AND booking_id IN (${stay}) AND provider='stripe'`, [ownerId, b.id])).rows;
+  // The payment of an online checkout is one transaction on the stay's first room, split over every room's balance:
+  // read it across the whole stay (same booking_session_id) so each room's e-mail tells held / checking / paid right.
+  const session = `SELECT x.id FROM bookings me JOIN bookings x ON x.owner_id=me.owner_id AND (x.id=me.id OR (me.booking_session_id IS NOT NULL AND x.booking_session_id=me.booking_session_id)) WHERE me.owner_id=$1 AND me.id=$2`;
+  const tx = (await q(`SELECT status,amount_cents FROM payment_transactions WHERE owner_id=$1 AND booking_id IN (${session}) AND provider='stripe'`, [ownerId, b.id])).rows;
   const has = (st) => tx.some((r) => String(r.status) === st);
-  const heldCents = tx.filter((r) => r.status === "authorized" || r.status === "capturing").reduce((a, r) => a + Number(r.amount_cents), 0);
-  const paymentMode = has("unknown") ? "checking" : heldCents > 0 ? "authorized" : has("card_saved") ? "card_saved" : "paid";
+  const holding = tx.some((r) => (r.status === "authorized" || r.status === "capturing") && Number(r.amount_cents) > 0);
+  const paymentMode = has("unknown") ? "checking" : holding ? "authorized" : has("card_saved") ? "card_saved" : "paid";
   const sum = (f) => rows.reduce((a, r) => a + Number(r[f] ?? 0), 0);
   const name = (r) => {
     const own = parseJson(r.name_translations_json)[lang];
@@ -171,6 +174,7 @@ export async function loadConfirmationFacts(q, ownerId, b, lang) {
     totalCents: sum("total_cents"),
     balanceCents: rows.reduce((a, r) => a + Math.max(0, Number(r.balance_cents)), 0),
     paidCents: rows.reduce((a, r) => a + Math.max(0, Number(r.total_cents) - Number(r.balance_cents)), 0),
-    ...(paymentMode === "authorized" ? { heldCents } : {}),
+    // Held on the card: this room's own share (what fulfilment took off its balance), not the whole stay's hold.
+    ...(paymentMode === "authorized" ? { heldCents: rows.reduce((a, r) => a + Math.max(0, Number(r.total_cents) - Number(r.balance_cents)), 0) } : {}),
   };
 }

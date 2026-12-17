@@ -90,12 +90,15 @@ test("facts from the database: this booking only (each room has its own confirma
   assert.deepEqual((await loadConfirmationFacts(q, "h", { ...b, id: 14 }, "en"))?.roomTypes, ["OTA Studio"]);
   assert.equal(await loadConfirmationFacts(q, "h", { ...b, id: 999 }, "en"), null);
   await d.exec(`INSERT INTO payment_transactions(owner_id,booking_id,provider,status,amount_cents,created_at) VALUES ('h',11,'stripe','authorized',12000,1)`);
-  assert.equal((await loadConfirmationFacts(q, "h", b, "en"))?.paymentMode, "paid", "another room's payment is not this booking's");
-  const held = await loadConfirmationFacts(q, "h", { ...b, id: 11, reference: "CR-B" }, "en");
-  assert.deepEqual(held && { rooms: held.roomTypes, adults: held.adults, children: held.children }, { rooms: ["Suite"], adults: 1, children: 1 });
-  assert.equal(held?.paymentMode, "authorized");
-  assert.equal(held?.heldCents, 12000);
+  // The checkout's one transaction sits on one room; every room of the stay shows it held, with its own share.
+  const held = await loadConfirmationFacts(q, "h", b, "en");
+  assert.deepEqual(held && { mode: held.paymentMode, held: held.heldCents }, { mode: "authorized", held: 25000 });
+  const other = await loadConfirmationFacts(q, "h", { ...b, id: 11, reference: "CR-B" }, "en");
+  assert.deepEqual(other && { rooms: other.roomTypes, adults: other.adults, children: other.children, mode: other.paymentMode, held: other.heldCents }, { rooms: ["Suite"], adults: 1, children: 1, mode: "authorized", held: 30000 });
+  assert.ok(!confirmationRows(other!, "en").some((r) => r.key === "paid"), "a hold is never shown as paid");
+  assert.equal((await loadConfirmationFacts(q, "h", { ...b, id: 14 }, "en"))?.paymentMode, "paid", "a booking outside the stay is not affected");
   await d.exec(`INSERT INTO payment_transactions(owner_id,booking_id,provider,status,amount_cents,created_at) VALUES ('h',10,'stripe','unknown',1,1)`);
   assert.equal((await loadConfirmationFacts(q, "h", b, "en"))?.paymentMode, "checking");
+  assert.equal((await loadConfirmationFacts(q, "h", { ...b, id: 11 }, "en"))?.paymentMode, "checking");
   await d.close();
 });
