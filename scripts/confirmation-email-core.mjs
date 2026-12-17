@@ -46,9 +46,9 @@ export function confirmationRows(f, lang) {
   if (f.paymentMode === "authorized" && isCents(f.heldCents)) rows.push({ key: "held", label: t.heldOnCard, value: money(f.heldCents, lang), small: t.heldNote });
   else if (f.paymentMode === "card_saved") rows.push({ key: "guarantee", label: t.cardGuarantee, value: t.nothingCharged });
   else if (f.paymentMode === "checking") rows.push({ key: "paid", label: t.paid, value: t.paymentChecking });
-  else if (isCents(f.paidCents)) rows.push({ key: "paid", label: t.paid, value: money(f.paidCents, lang), green: true });
+  else if (isCents(f.paidCents) && f.paidCents > 0) rows.push({ key: "paid", label: t.paid, value: money(f.paidCents, lang), green: true });
   if (isCents(f.balanceCents) && f.balanceCents > 0) rows.push({ key: "balance", label: t.balance, value: money(f.balanceCents, lang) });
-  else if (isCents(f.totalCents)) rows.push({ key: "total", label: t.total, value: money(f.totalCents, lang) });
+  else if (isCents(f.totalCents) && f.totalCents > 0) rows.push({ key: "total", label: t.total, value: money(f.totalCents, lang) });
   return rows;
 }
 
@@ -71,6 +71,29 @@ function grid(rows) {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 0;border-collapse:separate">${out.join("")}</table>`;
 }
 
+/**
+ * The confirmation text as the hotel wrote it in PMS → Αυτόματα μηνύματα. The default texts say only what the design
+ * already shows, so they are left out; anything the hotel changed or added appears in the card, escaped, as paragraphs.
+ */
+export const DEFAULT_CONFIRMATION_BODIES = [
+  "Hello {{name}}, your reservation {{reference}} is confirmed for {{checkIn}} to {{checkOut}}. We look forward to welcoming you.",
+  "Αγαπητέ/ή {{name}}, η κράτησή σας {{reference}} επιβεβαιώθηκε για {{checkIn}} έως {{checkOut}}. Σας περιμένουμε!",
+  "Bonjour {{name}}, votre réservation {{reference}} est confirmée du {{checkIn}} au {{checkOut}}. À bientôt !",
+  "Hallo {{name}}, Ihre Buchung {{reference}} vom {{checkIn}} bis {{checkOut}} ist bestätigt. Wir freuen uns auf Sie!",
+  "Ciao {{name}}, la prenotazione {{reference}} dal {{checkIn}} al {{checkOut}} è confermata. Ti aspettiamo!",
+  "Hola {{name}}, tu reserva {{reference}} del {{checkIn}} al {{checkOut}} está confirmada. ¡Te esperamos!",
+];
+const squash = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+export function isDefaultConfirmationBody(body) {
+  const b = squash(body);
+  return !b || DEFAULT_CONFIRMATION_BODIES.some((d) => squash(d) === b);
+}
+function hotelMessage(message) {
+  const paras = String(message ?? "").replace(/\r\n?/g, "\n").split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (!paras.length) return "";
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 0"><tr><td style="padding:18px 20px;border-radius:16px;background:#fdfaf4;border:1px solid #efe3cf;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#33454b;text-align:left">${paras.map((p) => `<p style="margin:0 0 10px">${p.split("\n").map(esc).join("<br>")}</p>`).join("")}</td></tr></table>`;
+}
+
 const button = (href, label, primary) => `<a href="${esc(href)}" style="display:inline-block;margin:6px;white-space:nowrap;padding:15px 26px;border-radius:14px;font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:800;text-decoration:none;${primary ? "background:#b64b31;color:#ffffff;border:2px solid #b64b31" : "background:#ffffff;color:#103e49;border:2px solid #cbd9dd"}">${esc(label)}</a>`;
 
 /**
@@ -78,7 +101,7 @@ const button = (href, label, primary) => `<a href="${esc(href)}" style="display:
  * paymentMode ('paid'|'authorized'|'card_saved'|'checking'), paidCents, totalCents, balanceCents, heldCents.
  * `manageUrl`: «My booking»; the website button uses the hotel's website (PMS → Εμφάνιση μηνυμάτων).
  */
-export function renderConfirmationEmail({ subject, lang = "en", brand: raw, logoUrl = "", facts = {}, manageUrl = "", notes = [] }) {
+export function renderConfirmationEmail({ subject, lang = "en", brand: raw, logoUrl = "", facts = {}, manageUrl = "", notes = [], message = "" }) {
   const L = CONFIRMATION_TEXT[lang] ? lang : "en", t = CONFIRMATION_TEXT[L];
   const brand = normalizeBrand(raw);
   const name = firstNameOf(facts.fullName);
@@ -105,6 +128,7 @@ ${facts.reference ? `<table role="presentation" cellpadding="0" cellspacing="0" 
 <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8a7a62">${esc(t.bookingNo)}</div>
 <div style="font-size:22px;font-weight:700;letter-spacing:.03em;white-space:nowrap;color:#103e49;margin-top:4px">${esc(facts.reference)}</div></td></tr></table>` : ""}
 ${rows.length ? grid(rows) : ""}
+${hotelMessage(message)}
 <p style="margin:14px auto 0;max-width:460px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#6b7d83">${esc(t.emailNote)}</p>
 ${buttons ? `<div style="margin:20px 0 0;text-align:center">${buttons}</div>` : ""}
 <p style="margin:28px 0 0;padding-top:20px;border-top:1px solid #efe7db;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;color:#b64b31">&#9728;&#65039; ${esc(t.seeYou)}</p>
@@ -121,13 +145,14 @@ ${notes.length ? `<div style="margin-top:12px;font-size:11px;color:#8a979b">${no
 const parseJson = (v) => { try { const x = typeof v === "string" ? JSON.parse(v) : v; return x && typeof x === "object" && !Array.isArray(x) ? x : {}; } catch { return {}; } };
 
 /**
- * What the confirmation shows, read from the booking and the other rooms of the same online booking (one stay):
+ * What the confirmation of one booking shows:
  * dates, guests, the room types in the guest's language, and what fulfilment recorded as paid — the same rules as
  * the thank-you page (lib/booking-session-lifecycle.ts → recordedPayment). Read-only. `q(text, values)` → {rows}.
  * `b`: id, reference, guest_name, check_in, check_out. Null when the booking is not found.
  */
 export async function loadConfirmationFacts(q, ownerId, b, lang) {
-  const stay = `SELECT x.id FROM bookings me JOIN bookings x ON x.owner_id=me.owner_id AND (x.id=me.id OR (me.booking_session_id IS NOT NULL AND x.booking_session_id=me.booking_session_id AND x.status NOT IN ('cancelled','no_show'))) WHERE me.owner_id=$1 AND me.id=$2`;
+  // Only this booking: each room of a multi-room stay has its own booking number and its own confirmation.
+  const stay = `SELECT id FROM bookings WHERE owner_id=$1 AND id=$2`;
   const rows = (await q(`SELECT x.id,x.adults,x.children,x.total_cents,x.balance_cents,x.external_room_type,r.room_type,c.name_el,c.name_en,c.name_translations_json FROM bookings x LEFT JOIN rooms r ON r.owner_id=x.owner_id AND r.id=x.room_id LEFT JOIN room_categories c ON c.owner_id=r.owner_id AND c.id=r.category_id WHERE x.owner_id=$1 AND x.id IN (${stay}) ORDER BY x.id`, [ownerId, b.id])).rows;
   if (!rows.length) return null;
   const tx = (await q(`SELECT status,amount_cents FROM payment_transactions WHERE owner_id=$1 AND booking_id IN (${stay}) AND provider='stripe'`, [ownerId, b.id])).rows;

@@ -129,7 +129,9 @@ async function handlePOST(request: Request) {
     }
   }
   if (filled) await db().query(
-    `INSERT INTO message_automation_settings(owner_id,templates_json,updated_at) VALUES($1,$2,$3) ON CONFLICT(owner_id) DO UPDATE SET templates_json=$2,updated_at=$3`,
+    `INSERT INTO message_automation_settings(owner_id,templates_json,updated_at) VALUES($1,$2,$3) ON CONFLICT(owner_id) DO UPDATE SET templates_json=$2`,
+    // updated_at stays as it is: only template names changed, and the scheduler skips confirmations of bookings
+    // created before settings.updated_at — bumping it here would drop the confirmation of a booking made just now.
     [u.ownerId, JSON.stringify(templates), Date.now()],
   );
   const failed = outcomes.filter((o) => o.result === "failed").length;

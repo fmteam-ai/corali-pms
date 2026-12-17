@@ -5,12 +5,16 @@ type Row = { name: string; language: string; status: string; rejectedReason: str
 type Outcome = { name: string; language: string; result: "created" | "updated" | "exists" | "failed"; status?: string; error?: string };
 const LANGS = ["el", "en", "fr", "de", "it", "es"] as const;
 const NAMES = ["booking_confirmation_room", "booking_confirmation", "pre_arrival", "online_checkin", "welcome_message", "instay_check", "balance_reminder", "pre_departure", "payment_failed", "booking_cancelled", "review_request"];
+/** Older names still shown with their status, but no longer submitted or counted (scripts/email-brand-core.mjs). */
+const LEGACY = new Set(["booking_confirmation"]);
+const CURRENT = NAMES.filter((n) => !LEGACY.has(n));
+const TOTAL = CURRENT.length * LANGS.length;
 const STATUS: Record<string, [string, string]> = {
   APPROVED: ["✓", "Εγκρίθηκε"], PENDING: ["⏳", "Σε έλεγχο"], IN_APPEAL: ["⏳", "Σε ένσταση"], REJECTED: ["✗", "Απορρίφθηκε"],
   PAUSED: ["⏸", "Σε παύση"], DISABLED: ["✗", "Απενεργοποιημένο"], FLAGGED: ["⚠", "Με σήμανση"], LIMIT_EXCEEDED: ["✗", "Όριο"],
 };
 
-/** One button that sends the PMS WhatsApp templates (9 × 6 languages) to Meta, and their review status. */
+/** One button that sends the PMS WhatsApp templates (every current template × 6 languages) to Meta, and their review status. */
 export function WhatsAppTemplatesSubmit({ editable }: { editable: boolean }) {
   const [state, setState] = useState<{ connected: boolean; rows: Row[] } | null>(null);
   const [error, setError] = useState("");
@@ -47,18 +51,18 @@ export function WhatsAppTemplatesSubmit({ editable }: { editable: boolean }) {
     </div>
   );
   const byKey = new Map(state.rows.map((r) => [`${r.name}|${r.language}`, r]));
-  const approved = state.rows.filter((r) => r.status === "APPROVED").length;
+  const approved = state.rows.filter((r) => r.status === "APPROVED" && CURRENT.includes(r.name)).length;
   const failedReport = report?.outcomes.filter((o) => o.result === "failed") ?? [];
   return (
     <div className="waSubmit">
-      <p><b>Αυτόματη υποβολή στη Meta</b> — 9 πρότυπα σε 6 γλώσσες (54). Τα νέα στέλνονται για έλεγχο, όσα απορρίφθηκαν ξαναστέλνονται διορθωμένα, όσα εγκρίθηκαν ή είναι σε έλεγχο μένουν ως έχουν. Τα ονόματα γράφονται αυτόματα στους Αυτοματισμούς όπου είναι κενά.</p>
+      <p><b>Αυτόματη υποβολή στη Meta</b> — {CURRENT.length} πρότυπα σε {LANGS.length} γλώσσες ({TOTAL}). Τα νέα στέλνονται για έλεγχο, όσα απορρίφθηκαν ξαναστέλνονται διορθωμένα, όσα εγκρίθηκαν ή είναι σε έλεγχο μένουν ως έχουν. Τα ονόματα γράφονται αυτόματα στους Αυτοματισμούς όπου είναι κενά.</p>
       <div className="waSubmitActions">
         {editable && <button type="button" className={armed ? "danger" : "primary"} disabled={busy} onClick={() => void submit()}>{busy ? "Υποβολή… (έως 1 λεπτό)" : armed ? "Πατήστε ξανά για επιβεβαίωση" : "📤 Υποβολή όλων στη Meta"}</button>}
         <button type="button" className="secondaryButton" disabled={busy} onClick={() => void load()}>↻ Ανανέωση κατάστασης</button>
-        <span className="muted">{approved}/54 εγκεκριμένα</span>
+        <span className="muted">{approved}/{TOTAL} εγκεκριμένα</span>
       </div>
       {error && <p role="alert" className="formError">{error}</p>}
-      {report && <p className={report.failed ? "formError" : "muted"} role="status">{report.failed ? `${54 - report.failed} από 54 στάλθηκαν· ${report.failed} απέτυχαν (δείτε παρακάτω).` : "✓ Όλα στάλθηκαν στη Meta."}{report.filled ? ` Συμπληρώθηκαν ${report.filled} ονόματα στους Αυτοματισμούς — ανανεώστε τη σελίδα για να τα δείτε.` : ""}</p>}
+      {report && <p className={report.failed ? "formError" : "muted"} role="status">{report.failed ? `${TOTAL - report.failed} από ${TOTAL} στάλθηκαν· ${report.failed} απέτυχαν (δείτε παρακάτω).` : "✓ Όλα στάλθηκαν στη Meta."}{report.filled ? ` Συμπληρώθηκαν ${report.filled} ονόματα στους Αυτοματισμούς — ανανεώστε τη σελίδα για να τα δείτε.` : ""}</p>}
       {failedReport.length > 0 && <ul className="waSubmitErrors">{failedReport.map((o) => <li key={`${o.name}-${o.language}`}><code>{o.name}</code> ({o.language.toUpperCase()}): {o.error}</li>)}</ul>}
       <div className="tableWrap">
         <table className="waStatusTable">

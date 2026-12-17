@@ -30,12 +30,27 @@ test("payment variants, missing facts and escaping", () => {
   assert.ok(rows({ paymentMode: "checking" }).includes("paid=Η πληρωμή ελέγχεται"));
   assert.ok(rows({ balanceCents: 0 }).includes("total=511,02 €"));
   assert.deepEqual(confirmationRows({}, "en"), []);
+  // A phone/OTA booking with nothing paid yet: no green «Paid 0,00 €»; a zero total is not shown either.
+  assert.deepEqual(rows({ paidCents: 0, balanceCents: 51102 }).filter((r) => r.startsWith("paid") || r.startsWith("balance")), ["balance=511,02 €"]);
+  assert.ok(!rows({ paidCents: 0, balanceCents: 0, totalCents: 0 }).some((r) => /^(paid|total|balance)=/.test(r)));
   const bare = renderConfirmationEmail({ lang: "xx", brand: {}, facts: {} });
   assert.ok(bare.includes("Thank you!") && !bare.includes("Booking number") && !bare.includes("manage-booking"));
   const evil = renderConfirmationEmail({ lang: "en", brand: { name: "<b>H</b>" }, facts: { ...facts, fullName: "<script>x</script>", roomTypes: ["<img src=x>"] } });
   assert.ok(!evil.includes("<script>") && !evil.includes("<img src=x>") && !evil.includes("<b>H</b>"));
   assert.equal(firstNameOf("  Maria  Papadopoulou "), "Maria");
   assert.equal(roomLabel(["Double", " Double ", "", "Suite"]), "Double · Suite");
+});
+
+test("the hotel's own confirmation text appears in the e-mail; the default text (shown by the design) does not", async () => {
+  const { DEFAULT_CONFIRMATION_BODIES, isDefaultConfirmationBody } = await import("../scripts/confirmation-email-core.mjs");
+  const { defaultTemplates } = await import("../lib/message-templates.ts");
+  assert.deepEqual([...DEFAULT_CONFIRMATION_BODIES].sort(), Object.values(defaultTemplates.confirmation).map((t) => t.body).sort());
+  for (const body of DEFAULT_CONFIRMATION_BODIES) assert.ok(isDefaultConfirmationBody(`  ${body.replace(/ /g, "  ")}\n`));
+  assert.ok(isDefaultConfirmationBody(""));
+  assert.ok(!isDefaultConfirmationBody("Free parking behind the hotel."));
+  const html = renderConfirmationEmail({ lang: "en", brand: {}, facts, message: "Parking: behind the hotel.\nGate code <1234>\n\nSee you & bye" });
+  assert.ok(html.includes("Parking: behind the hotel.<br>Gate code &lt;1234&gt;</p>") && html.includes("See you &amp; bye</p>"));
+  assert.ok(!renderConfirmationEmail({ lang: "en", brand: {}, facts }).includes("#efe3cf"), "no empty message box");
 });
 
 test("WhatsApp: the room type only with the new approved template; the older one keeps its three variables", () => {
@@ -50,7 +65,7 @@ test("WhatsApp: the room type only with the new approved template; the older one
   assert.ok(LEGACY_WHATSAPP_TEMPLATE_NAMES.includes("booking_confirmation"));
 });
 
-test("facts from the database: every room of the online booking, names in the guest's language, what was paid", async () => {
+test("facts from the database: this booking only (each room has its own confirmation), names in the guest's language, what was paid", async () => {
   const { PGlite } = await import("@electric-sql/pglite");
   const { readFileSync } = await import("node:fs");
   const { loadConfirmationFacts } = await import("../scripts/confirmation-email-core.mjs");
@@ -69,13 +84,15 @@ test("facts from the database: every room of the online booking, names in the gu
   const b = { id: 10, reference: "CR-A", guest_name: "Anna Smith", check_in: "2027-01-26", check_out: "2027-01-31" };
   const el = await loadConfirmationFacts(q, "h", b, "el");
   assert.deepEqual(el && { rooms: el.roomTypes, adults: el.adults, children: el.children, total: el.totalCents, balance: el.balanceCents, paid: el.paidCents, mode: el.paymentMode },
-    { rooms: ["Δίκλινο Deluxe", "Suite"], adults: 3, children: 1, total: 80000, balance: 25000, paid: 55000, mode: "paid" });
-  assert.deepEqual((await loadConfirmationFacts(q, "h", b, "fr"))?.roomTypes, ["Chambre Double Deluxe", "Suite"]);
-  assert.deepEqual((await loadConfirmationFacts(q, "h", b, "de"))?.roomTypes, ["Deluxe Double", "Suite"]);
+    { rooms: ["Δίκλινο Deluxe"], adults: 2, children: 0, total: 50000, balance: 25000, paid: 25000, mode: "paid" });
+  assert.deepEqual((await loadConfirmationFacts(q, "h", b, "fr"))?.roomTypes, ["Chambre Double Deluxe"]);
+  assert.deepEqual((await loadConfirmationFacts(q, "h", b, "de"))?.roomTypes, ["Deluxe Double"]);
   assert.deepEqual((await loadConfirmationFacts(q, "h", { ...b, id: 14 }, "en"))?.roomTypes, ["OTA Studio"]);
   assert.equal(await loadConfirmationFacts(q, "h", { ...b, id: 999 }, "en"), null);
   await d.exec(`INSERT INTO payment_transactions(owner_id,booking_id,provider,status,amount_cents,created_at) VALUES ('h',11,'stripe','authorized',12000,1)`);
-  const held = await loadConfirmationFacts(q, "h", b, "en");
+  assert.equal((await loadConfirmationFacts(q, "h", b, "en"))?.paymentMode, "paid", "another room's payment is not this booking's");
+  const held = await loadConfirmationFacts(q, "h", { ...b, id: 11, reference: "CR-B" }, "en");
+  assert.deepEqual(held && { rooms: held.roomTypes, adults: held.adults, children: held.children }, { rooms: ["Suite"], adults: 1, children: 1 });
   assert.equal(held?.paymentMode, "authorized");
   assert.equal(held?.heldCents, 12000);
   await d.exec(`INSERT INTO payment_transactions(owner_id,booking_id,provider,status,amount_cents,created_at) VALUES ('h',10,'stripe','unknown',1,1)`);

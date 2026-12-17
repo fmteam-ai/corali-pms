@@ -1,7 +1,8 @@
 // v207.1: a page whose own server chunks are missing from the package answers 500 (v207: every /pms/marketing page).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chunkRefs, completeServerChunks } from "../scripts/complete-server-chunks.mjs";
@@ -28,4 +29,32 @@ test("copies the missing chunks (and the chunks they load) from the build; --che
   put(empty, "server/app/x/page.js", `R.c("server/chunks/ssr/gone._.js")`);
   assert.deepEqual(completeServerChunks(build, empty).missing, ["server/chunks/ssr/gone._.js"]);
   assert.equal(existsSync(join(empty, "server/chunks/ssr/gone._.js")), false);
+});
+
+test("relative require of a chunk (the Turbopack runtime loader) counts too", () => {
+  assert.deepEqual(chunkRefs(`require("../chunks/ssr/[turbopack]_runtime.js")\nrequire("../../x.js")`, "server/app/page.js"), ["server/chunks/ssr/[turbopack]_runtime.js"]);
+  assert.deepEqual(chunkRefs(`require("../chunks/ssr/[turbopack]_runtime.js")`), [], "without the file's path only root-relative literals");
+});
+
+test("the command fails on a missing chunk or on no references at all — also when started through a symlink or a path with spaces", () => {
+  const base = mkdtempSync(join(tmpdir(), "chunks cli "));
+  const tool = join(base, "real dir", "complete-server-chunks.mjs");
+  mkdirSync(join(tool, ".."), { recursive: true });
+  writeFileSync(tool, readFileSync(new URL("../scripts/complete-server-chunks.mjs", import.meta.url)));
+  symlinkSync(join(base, "real dir"), join(base, "link"));
+  const bad = join(base, "bad"), none = join(base, "none"), good = join(base, "good");
+  put(bad, "server/app/a/page.js", `R.c("server/chunks/ssr/gone._.js")`);
+  put(none, "server/app/a/page.js", "nothing here");
+  put(good, "server/app/a/page.js", `R.c("server/chunks/ssr/here._.js")\nrequire("../../chunks/ssr/[turbopack]_runtime.js")`);
+  put(good, "server/chunks/ssr/here._.js", "x");
+  put(good, "server/chunks/ssr/[turbopack]_runtime.js", "y");
+  for (const path of [tool, join(base, "link", "complete-server-chunks.mjs")]) {
+    const run = (dir: string) => spawnSync(process.execPath, [path, "-", dir, "--check"], { encoding: "utf8" });
+    assert.equal(run(bad).status, 1, `${path}: missing chunk`);
+    assert.match(run(bad).stderr, /MISSING server\/chunks\/ssr\/gone/);
+    assert.equal(run(none).status, 1, `${path}: no references`);
+    const ok = run(good);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /2 referenced, 0 added from the build, 0 missing/);
+  }
 });
