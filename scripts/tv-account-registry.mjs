@@ -10,8 +10,11 @@ import { createHash, randomBytes } from "node:crypto";
 // Classes: HOTEL (the TV's guest-free baseline, or staff said so) — never removed; GUEST (proven to have appeared
 // during the departed guest's stay, or staff said so) — the only removable class; UNKNOWN — protected, staff decide.
 // Proof «appeared during the stay» (all must hold):
-//   · the TV reported its account list WITHOUT the account at a time ≥ the guest's check-in (absent_at_ms), and
-//   · the account was first reported at or before the check-out (first_seen_ms ≤ checked_out_at), and
+//   · the TV reported its account list WITHOUT the account at a time ≥ the guest's check-in − CHECKIN_GRACE_MS
+//     (absent_at_ms; the TV reads its accounts every 5 min, so an account added in the first minutes after the check-in
+//     has, as its last «without» report, one read just before the check-in — owner 17/12/2026), and
+//   · the account was first reported at or after the check-in and at or before the check-out
+//     (checked_in_at ≤ first_seen_ms ≤ checked_out_at), and
 //   · Settings was not unlocked (MENU_UNLOCK … next confirmed MENU_LOCK, else 24 h; ±15 min) between those two reports
 //     (staff might have added a hotel account), and
 //   · the TV's own lock watch confirmed Settings LOCKED in both of those reports (positive evidence), and
@@ -36,6 +39,10 @@ export const UNLOCK_MARGIN_MS = 15 * 60_000;
 /** Staff in the room: an event (clean finished, inspection, stay service, maintenance) means staff were there up to
  *  this long BEFORE it (a clean / a repair takes time) — an account appearing then may be theirs. */
 export const STAFF_PRESENCE_MS = 2 * 60 * 60_000;
+/** The TV reads its accounts every 5 min (WakeService.ACCOUNTS_EVERY_MS): the report WITHOUT an account added right after
+ *  the check-in may be one read up to 5 min before it (+ 2 min margin). The account itself must still be first reported
+ *  at or after the check-in, and staff presence / an unlock in between still disqualify it. */
+export const CHECKIN_GRACE_MS = 7 * 60_000;
 /** At most this many accounts per report (a TV with more is not driven: the step fails closed on the TV). */
 export const MAX_TAGS = 24;
 
@@ -190,7 +197,7 @@ export async function classifyForCheckout(client, { owner, installId, screenId, 
     const absent = r.absent_at_ms === null ? null : Number(r.absent_at_ms);
     const first = Number(r.first_seen_ms);
     // review: positive evidence — the TV's lock watch confirmed Settings LOCKED in the report without it AND in the one with it
-    let proven = stay && absent !== null && absent >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
+    let proven = stay && absent !== null && absent >= Number(ci) - CHECKIN_GRACE_MS && first >= Number(ci) && first <= Number(co) && first > absent && Number(r.appear_locked) === 1;
     if (proven && (await staffInRoom(client, { owner, screenId, from: absent, to: first, now }))) proven = false;
     if (proven) {
       // staff had Settings unlocked between the two reports → it may be a hotel account they added

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { ROOM_OCCUPIED_AT, addProtectedIdentity, classifyForCheckout, forgetRemovedGuests, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
+import { CHECKIN_GRACE_MS, ROOM_OCCUPIED_AT, addProtectedIdentity, classifyForCheckout, forgetRemovedGuests, identName, identOf, identityCount, identityPepper, isGuest, MAX_IDENTS, staffInRoom, learnBaselineIdentities, parseTags, protectedIdentities, recordSightings, registerBaseline, registryForInstall, removeProtectedIdentity, staffClassify } from "../scripts/tv-account-registry.mjs";
 import { authorizeAgentJob, claimAgentJob, reportAgentJob } from "../scripts/tv-agent-privacy.mjs";
 
 const o = "hotel-corali";
@@ -428,4 +428,33 @@ test("R12. (owner 16/12/2026) a returning guest: after the verified removal is f
   await see(b + HOUR, [G, H]); await see(b + 2 * HOUR, [G, H, U]); await see(b + 3 * HOUR, [G, H]); await see(b + 4 * HOUR, [G, H, U]);
   const ci3 = b + 2.5 * HOUR;
   assert.ok((await classifyForCheckout(client, { ...inst, screenId: screen, jobId: 3, ci: ci3, co: b + 5 * HOUR, now: b + 5 * HOUR })).unknown.includes(U));
+});
+
+test("R13. (owner 17/12/2026) an account added in the first minutes after the check-in: the TV's last report WITHOUT it was read just before the check-in (5-min cycle) → still the guest's; outside the grace / first seen before the check-in / staff in the room → protected", async () => {
+  const { query, client } = await fresh();
+  const now = Date.now();
+  const ci = now - 2 * HOUR, co = now - MIN;
+  const room = Number((await query(`INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES($1,'R13','qa',2,1,10000,'clean') RETURNING id`, [o])).rows[0].id);
+  const screen = Number((await query(`INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,install_id) VALUES($1,$2,'tok-r13-abcdefghijklmno',$3,1,'tv2:dev13') RETURNING id`, [o, room, now])).rows[0].id);
+  const classify = (installId: string, jobId: number) => classifyForCheckout(client, { owner: o, installId, screenId: screen, jobId, ci, co, now });
+  const see = (installId: string, t: number, tags: string[]) => recordSightings(client, { owner: o, installId, tags, now: t, locked: true });
+  assert.equal(CHECKIN_GRACE_MS, 7 * MIN);
+
+  // the owner's flow: report 3 min before the check-in without G; G signed in 2 min after it; next report 2 min later
+  await see("tv2:a", ci - HOUR, [H]); await see("tv2:a", ci - 3 * MIN, [H]); await see("tv2:a", ci + 2 * MIN, [G, H]);
+  assert.deepEqual((await classify("tv2:a", 1)).guest, [G], "added right after the check-in → the guest's");
+
+  // the last report without it is older than the grace (TV off around the check-in) → not proven
+  await see("tv2:b", ci - HOUR, [H]); await see("tv2:b", ci - 8 * MIN, [H]); await see("tv2:b", ci + 2 * MIN, [G, H]);
+  assert.deepEqual((await classify("tv2:b", 2)).guest, [], "absent 8 min before the check-in → protected");
+
+  // already reported BEFORE the check-in (absent within the grace) → never this guest's
+  await see("tv2:c", ci - HOUR, [H]); await see("tv2:c", ci - 6 * MIN, [H]); await see("tv2:c", ci - MIN, [G, H]);
+  assert.deepEqual((await classify("tv2:c", 3)).guest, [], "first seen before the check-in → protected");
+
+  // staff in the room in that window (a clean finished just before the check-in) → protected
+  await see("tv2:d", ci - HOUR, [H]); await see("tv2:d", ci - 3 * MIN, [H]); await see("tv2:d", ci + 2 * MIN, [G, H]);
+  await query(`INSERT INTO housekeeping_tasks(owner_id,room_id,task_type,status,completed_at) VALUES($1,$2,'cleaning','done',$3)`, [o, room, ci - MIN]);
+  assert.equal(await staffInRoom(client, { owner: o, screenId: screen, from: ci - 3 * MIN, to: ci + 2 * MIN, now }), true);
+  assert.deepEqual((await classify("tv2:d", 4)).guest, [], "a clean finished inside that window → protected");
 });

@@ -1,6 +1,7 @@
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }> };
 export declare const TAG: RegExp;
 export declare const MAX_TAGS: number;
+export declare const CHECKIN_GRACE_MS: number;
 export declare const UNLOCK_MAX_MS: number;
 export declare const GONE_RETENTION_MS: number;
 export declare const UNLOCK_MARGIN_MS: number;
