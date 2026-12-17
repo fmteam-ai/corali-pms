@@ -77,7 +77,7 @@ async function screenStay(token: string, langOverride?: string | null): Promise<
   const s = (await db().query(`SELECT s.owner_id,s.room_id,r.code room_code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`, [token])).rows[0];
   if (!s) return null;
   const ownerId = String(s.owner_id), today = hotelToday(), settings = await loadTvSettings(ownerId);
-  const rows = (await db().query(`SELECT * FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows;
+  const rows = (await db().query(`SELECT * FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows;
   const state = currentStay(rows as unknown as TvStay[], today, hotelTime(), settings.checkOutTime);
   if (state.mode !== "stay") return "NO_STAY";
   const booking = rows.find((b) => b.reference === state.stay.reference)!;

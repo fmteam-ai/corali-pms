@@ -187,6 +187,12 @@ export function firstName(guestName: string): string {
 export type TvStay = { reference: string; guest_name: string; guest_language: string | null; guest_country?: string | null; check_in: string; check_out: string; status: string; adults: number; children: number };
 export type TvState = { mode: "idle" } | { mode: "stay"; stay: TvStay; departureToday: boolean };
 
+/** Owner 17/12/2026: the booking a TV request belongs to — exactly the stay the screen shows (currentStay), else none. */
+export function requestStay<T extends TvStay>(stays: T[], today: string, nowTime: string, checkOutTime: string): T | null {
+  const state = currentStay(stays, today, nowTime, checkOutTime);
+  return state.mode === "stay" ? (state.stay as T) : null;
+}
+
 /** The stay a room's screen shows now: in house (arrival day onwards, until check-out time on the departure day). */
 export function currentStay(stays: TvStay[], today: string, nowTime: string, checkOutTime: string): TvState {
   // owner 17/12/2026: only a guest who has CHECKED IN is welcomed — a confirmed booking (not yet arrived) leaves the room idle

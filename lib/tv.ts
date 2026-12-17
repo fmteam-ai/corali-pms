@@ -125,7 +125,7 @@ export async function tvScreenData(token: string, langOverride?: string | null) 
   // v189: the room TVs poll all day, independently of the cron: they also watch the cron's heartbeat (throttled).
   void cronWatchdog(ownerId, now);
   const settings = await loadTvSettings(ownerId);
-  const stays = (await db().query(`SELECT reference,guest_name,guest_language,guest_country,check_in,check_out,status,adults,children FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows as TvStay[];
+  const stays = (await db().query(`SELECT reference,guest_name,guest_language,guest_country,check_in,check_out,status,adults,children FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`, [ownerId, s.room_id, today])).rows as TvStay[];
   const state = currentStay(stays, today, hotelTime(), settings.checkOutTime);
   const lang: TvLanguage = langOverride ? tvLanguage(langOverride) : state.mode === "stay" ? stayScreenLanguage(state.stay.guest_language, state.stay.guest_country) : "en";
   // v177: during a stay with its own Wi-Fi password (Omada PPSK), that network and password; otherwise the hotel's.

@@ -20,7 +20,7 @@ export async function sendTvMessage(ownerId: string, userId: number, body: TvMes
   const today = hotelToday(), now = Date.now();
   return withTransaction(async (c) => {
     const rooms = (await c.query(
-      `SELECT r.id,(SELECT b.check_out FROM bookings b WHERE b.owner_id=r.owner_id AND b.room_id=r.id AND b.status IN ('confirmed','checked_in') AND b.check_in<=$2 AND b.check_out>=$2 ORDER BY b.check_out DESC LIMIT 1) AS stay_out
+      `SELECT r.id,(SELECT b.check_out FROM bookings b WHERE b.owner_id=r.owner_id AND b.room_id=r.id AND b.status='checked_in' AND b.check_in<=$2 AND b.check_out>=$2 ORDER BY b.check_out DESC LIMIT 1) AS stay_out
        FROM rooms r JOIN tv_screens s ON s.owner_id=r.owner_id AND s.room_id=r.id AND s.active=1
        WHERE r.owner_id=$1 AND r.active=1 AND ($3::bigint[] IS NULL OR r.id=ANY($3::bigint[]))`,
       [ownerId, today, roomIds === "all" ? null : roomIds],

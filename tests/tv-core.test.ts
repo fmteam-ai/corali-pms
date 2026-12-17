@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beaufort, currentStay, defaultTvSettings, firstName, httpsUrl, normalizeTvSettings, pickText, tvLanguage, tvTexts, weatherIcon, whatsappDigits, whatsappLink, wifiQrPayload, type TvStay } from "../lib/tv-core.ts";
+import { readFileSync } from "node:fs";
+import { beaufort, currentStay, requestStay, defaultTvSettings, firstName, httpsUrl, normalizeTvSettings, pickText, tvLanguage, tvTexts, weatherIcon, whatsappDigits, whatsappLink, wifiQrPayload, type TvStay } from "../lib/tv-core.ts";
 
 const stay = (ref: string, checkIn: string, checkOut: string, status = "confirmed"): TvStay => ({ reference: ref, guest_name: `Maria ${ref} Papadopoulou`, guest_language: "el", check_in: checkIn, check_out: checkOut, status, adults: 2, children: 0 });
 
@@ -11,7 +12,7 @@ test("a room shows the guest in house, the departing guest until check-out time,
   assert.deepEqual(currentStay([leaving, arriving], "2027-05-05", "11:00", "11:00"), { mode: "stay", stay: arriving, departureToday: false });
   assert.deepEqual(currentStay([leaving], "2027-05-05", "12:00", "11:00"), { mode: "idle" });
   assert.deepEqual(currentStay([stay("C", "2027-05-01", "2027-05-05", "cancelled")], "2027-05-03", "12:00", "11:00"), { mode: "idle" });
-  assert.deepEqual(currentStay([stay("D", "2027-05-04", "2027-05-06")], "2027-05-03", "23:00", "11:00"), { mode: "idle" });
+  assert.deepEqual(currentStay([stay("D", "2027-05-04", "2027-05-06", "checked_in")], "2027-05-03", "23:00", "11:00"), { mode: "idle" }, "arrival tomorrow: the date rule, not the status");
 });
 
 test("owner 17/12/2026: a confirmed booking that has not checked in is never welcomed (the room stays idle until the check-in)", () => {
@@ -85,4 +86,25 @@ test("the greeting starts with the guest's first name in every language", () => 
     assert.ok(tvTexts[lang].hello.includes("Hotel Corali"), lang);
   }
   assert.equal(tvTexts.el.hello.replace("{name}", "Μαρία"), "Μαρία, καλώς ήρθατε στο Hotel Corali!");
+});
+
+test("owner 17/12/2026 (review): a TV request belongs to the guest the screen shows, never to a booking not yet checked in", () => {
+  const leaving = { ...stay("A", "2027-05-01", "2027-05-05", "checked_in"), id: 11 }, arriving = { ...stay("B", "2027-05-05", "2027-05-09"), id: 22 };
+  // same-day turnover: A (checked in, leaving today) asks for pillows at 09:30 — the request is A's, not B's
+  assert.equal(requestStay([leaving, arriving], "2027-05-05", "09:30", "11:00")?.id, 11);
+  // after check-out time, with B only booked: nobody — no request is recorded under the arriving guest's name
+  assert.equal(requestStay([leaving, arriving], "2027-05-05", "11:30", "11:00"), null);
+  assert.equal(requestStay([arriving], "2027-05-06", "15:00", "11:00"), null, "a confirmed booking mid-dates is not in house");
+  // once B checks in, B's
+  assert.equal(requestStay([leaving, { ...arriving, status: "checked_in" }], "2027-05-05", "11:30", "11:00")?.id, 22);
+  // a stay checked out early (still inside its dates) is idle
+  assert.deepEqual(currentStay([stay("E", "2027-05-01", "2027-05-05", "checked_out")], "2027-05-03", "12:00", "11:00"), { mode: "idle" });
+});
+
+test("owner 17/12/2026 (review): every TV path that names or serves a guest uses checked-in stays only", () => {
+  const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+  for (const f of ["lib/tv.ts", "lib/tv-assistant.ts", "lib/tv-requests.ts", "lib/tv-messages.ts", "app/pms/tv-messages/page.tsx"]) {
+    assert.ok(!/status IN \('confirmed','checked_in'\)/.test(src(f)), `${f} still reads not-yet-arrived bookings`);
+  }
+  assert.match(src("lib/tv-requests.ts"), /requestStay\(/, "requests pick the booking with the screen's own rule");
 });

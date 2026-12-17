@@ -4,6 +4,7 @@ import { db, withTransaction } from "@/lib/db";
 import { capturePrefs } from "@/lib/guest-prefs";
 import { pushNotification } from "@/lib/pms-notifications";
 import { hotelToday } from "@/lib/tape-chart";
+import { normalizeTvSettings, requestStay, type TvStay } from "@/lib/tv-core";
 import { initialStatus, requestDetailsSummary, transferProblem, tvRequestLabels, type ProblemDetails, type TransferDetails, type TvRequestKind, type TvRequestRecordKind } from "@/lib/tv-requests-core";
 
 export type TvRequestRow = { id: number; roomId: number; roomCode: string; guestName: string | null; kind: TvRequestRecordKind; status: string; createdAt: number; handledAt: number | null; handledBy: string; details: TransferDetails | ProblemDetails | null };
@@ -14,14 +15,21 @@ async function screen(token: string) {
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) return null;
   const today = hotelToday();
   const s = (await db().query(
-    `SELECT s.owner_id,s.room_id,s.dnd_since,r.code,
-       (SELECT b.id FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status IN ('confirmed','checked_in') AND b.check_in<=$2 AND b.check_out>=$2 ORDER BY b.check_in DESC LIMIT 1) AS booking_id,
-       (SELECT b.guest_name FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status IN ('confirmed','checked_in') AND b.check_in<=$2 AND b.check_out>=$2 ORDER BY b.check_in DESC LIMIT 1) AS guest_name,
-       (SELECT b.check_out FROM bookings b WHERE b.owner_id=s.owner_id AND b.room_id=s.room_id AND b.status IN ('confirmed','checked_in') AND b.check_in<=$2 AND b.check_out>=$2 ORDER BY b.check_in DESC LIMIT 1) AS check_out
-     FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`,
-    [token, today],
+    `SELECT s.owner_id,s.room_id,s.dnd_since,r.code FROM tv_screens s JOIN rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.token=$1 AND s.active=1 AND r.active=1`,
+    [token],
   )).rows[0];
-  return s ? { ownerId: String(s.owner_id), roomId: Number(s.room_id), roomCode: String(s.code), bookingId: s.booking_id ? Number(s.booking_id) : null, guestName: s.guest_name ? String(s.guest_name) : null, checkOut: s.check_out ? String(s.check_out) : null, today, dnd: s.dnd_since !== null } : null;
+  if (!s) return null;
+  // Owner 17/12/2026 (review of the welcome fix): a request belongs to the guest the TV shows — the same choice as the
+  // screen (currentStay: checked in, the departing guest until check-out time), never a booking not yet arrived.
+  const stays = (await db().query(
+    `SELECT id,reference,guest_name,guest_language,guest_country,check_in,check_out,status,adults,children FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in' AND check_in<=$3 AND check_out>=$3 ORDER BY check_in`,
+    [s.owner_id, s.room_id, today],
+  )).rows as unknown as (TvStay & { id: number })[];
+  const st = await db().query(`SELECT settings_json FROM tv_settings WHERE owner_id=$1`, [s.owner_id]);
+  let raw: unknown = null;
+  try { raw = st.rows[0] ? JSON.parse(String(st.rows[0].settings_json)) : null; } catch { raw = null; }
+  const b = requestStay(stays, today, hotelTime(), normalizeTvSettings(raw).checkOutTime);
+  return { ownerId: String(s.owner_id), roomId: Number(s.room_id), roomCode: String(s.code), bookingId: b ? Number(b.id) : null, guestName: b ? String(b.guest_name) : null, checkOut: b ? String(b.check_out) : null, today, dnd: s.dnd_since !== null };
 }
 
 /**
