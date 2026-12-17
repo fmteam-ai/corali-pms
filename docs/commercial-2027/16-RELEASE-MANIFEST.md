@@ -104,6 +104,17 @@ Nothing in this package installs on production, connects a real OTA, makes a rea
 or touches the TVs, air conditioners or myDATA.
 
 
+### Πακέτο 44512392 (17/12/2026, commit 761e092)
+
+- Αντικαθιστά το `3f57679a` (εγκατεστημένο στο pms-test 17/12 08:43 UTC).
+- Αλλαγές από `f6c042c` (`git log f6c042c..761e092`): η TV δείχνει επισκέπτη (καλωσόρισμα, γλώσσα, όνομα, αιτήματα, απαντήσεις, μηνύματα «μέχρι το check-out») **μόνο για κράτηση σε check-in**· την ημέρα αναχώρησης μέχρι το `checkOutTime` (προεπιλογή 11:00) — ένας κανόνας στα `lib/tv-core.ts` / `lib/tv-stay.ts`, μία ανάγνωση ρολογιού ανά αίτημα. «Μην ενοχλείτε» με ιδιοκτήτη κράτηση (`tv_screens.dnd_booking_id`): σβήνει στο check-in / μετακίνηση του επόμενου επισκέπτη, ο αναχωρών που φεύγει από κοινό δωμάτιο σβήνει μόνο το δικό του, κάθε ανάγνωση το «τακτοποιεί» πρώτα, η TV και το κινητό το γράφουν μόνο όσο ο επισκέπτης είναι σε check-in.
+- Ανεξάρτητος έλεγχος κώδικα: 10 γύροι· ο τελευταίος CLEAN (και CLEAN για τη διόρθωση δοκιμής 761e092). Απορρίψεις με αιτιολόγηση: λήξη 23:59 μηνύματος σε άδειο δωμάτιο· DND OFF σβήνει ανεξαρτήτως ιδιοκτήτη (μία πινακίδα ανά δωμάτιο)· θόρυβος log PGlite.
+- Βάση: `ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS dnd_booking_id BIGINT` (μόνο προσθήκη, PG 10).
+- Τεστ (στο `761e092f`): 1743 · pass 1743 · fail 0 · cancelled 0 · skipped 0 (με `CORALI_ANDROID_JAR`) · `E2E_REQUIRED=1 npm run test:e2e` 4/4 + input-guard 9/9 · `tsc` 0 · `eslint` 0 σφάλματα · rehearsal 36 PASS / 0 FAIL · RELEASE HASH OK.
+- Αποδοχή για παραγωγή: **NOT ACCEPTED** μέχρι τη φυσική δοκιμή στην TV 112 και τον ανεξάρτητο έλεγχο του ιδιοκτήτη.
+- Helper `deploy/corali-v207-test-install.sh` SHA-256 `78fb148d6e48be45bdd20e67c61c82bb7ee36c7981979db0a091e37502dc47f9` — αλλαγή μόνο στο `PKG_SHA`.
+
+
 ### Πακέτο 3f57679a (17/12/2026, commit f6c042c)
 
 - Αντικαθιστά το `568bbb0c` (εγκατεστημένο στο pms-test 17/12 07:08 UTC).
