@@ -11,9 +11,8 @@
 // controls below it (one at a time), and the bulk actions for all rooms (each with a confirm, the same server gates).
 import { useCallback, useEffect, useState } from "react";
 import { privacyJobVerdict } from "../../../scripts/tv-privacy-verdict-core.mjs";
-import { actionError, bulkResult, controlReason, languageButtons, tvLanguageNow, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
+import { cleanupGuide, type CleanupGuide, type GuideDevice, actionError, bulkResult, controlReason, languageButtons, tvLanguageNow, defaultFilter, feedback, filterRows, needsCheck, isOnline, orderVolumes, plainError, quickLockDone, privacyLine, roomRow, roomStatus, SCREEN_CAPS, SCREEN_METHOD_REASON, screenByApp, sortRows, summaryLine, volumeAsk, volumeDraft, volumeLine, type ControlKey, type RowFilter, type SCommand, type SDevice, type SJob, type SScreen, type VolumeHint, type VolumeSettings } from "./room-status";
 import { CheckWizard, StepUp } from "./tv-check-wizard";
-import { cleanupGuide, type CleanupGuide, type GuideDevice } from "./room-status";
 
 const RERUN_OK = "Ο αυτόματος έλεγχος ξεκίνησε. Στο τέλος η τηλεόραση κλειδώνει πάντα.";
 type Pending = { cmds: string[]; after: number; error?: string };
@@ -290,6 +289,9 @@ export function SimpleRoomCards({ canSound, canScreen, canLock, canAdmin, canRev
                 {languageButtons(s.app_version).map((b) => ctl(b.lang, b.label, canSound, () => void command(s.room_id, ["SET_LANGUAGE"], "/api/pms/tv/sound", { action: "language", roomId: s.room_id, lang: b.lang })))}
               </div>}
             </div>
+            {/* review: with the guide shown, its sentence replaces the line — the manual «Ελέγχθηκε» always stays */}
+            {pl && guide && pl.review && lastJob && <div className="tvsPrivacy muted"><span>Ελέγξατε την τηλεόραση με το χέρι (μόνο ο λογαριασμός του ξενοδοχείου, χωρίς λογαριασμούς σε YouTube / Netflix);</span>
+              <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-privacy", { action: "review", jobId: lastJob.id }, "✓ Καταγράφηκε ο έλεγχος.")}>Ελέγχθηκε</button></div>}
             {pl && !guide && <div className={`tvsPrivacy ${pl.tone}`}><span>{pl.text}</span>
               {pl.review && lastJob && <button type="button" className="tvsBtn small" disabled={isBusy} onClick={() => void act(s.room_id, "/api/pms/tv-privacy", { action: "review", jobId: lastJob.id }, "✓ Καταγράφηκε ο έλεγχος.")}>Ελέγχθηκε</button>}</div>}
 
@@ -388,13 +390,19 @@ function GuidePanel({ guide, roomId, roomCode, busy, act }: { guide: CleanupGuid
   const [no, setNo] = useState(false);
   const needOwner = "owner" in guide && !guide.owner;
   const go = async (stepUp: { password: string; code: string }) => {
-    const r = ask === "guest" || ask === "hotel"
-      ? await act(roomId, "/api/pms/tv-privacy", { action: "classifyAccount", roomId, tag: guide.step === "classify" ? guide.tag : "", cls: ask === "guest" ? "GUEST" : "HOTEL", stepUp },
-          ask === "guest" ? "✓ Δηλώθηκε του επισκέπτη: θα σβηστεί από την τηλεόραση μετά το check-out." : "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ.")
-      : ask === "start"
+    if ((ask === "guest" || ask === "hotel") && guide.step === "classify") {
+      const r = await act(roomId, "/api/pms/tv-privacy", { action: "classifyAccount", roomId, tag: guide.tag, cls: ask === "guest" ? "GUEST" : "HOTEL", stepUp },
+        ask === "guest" ? "✓ Δηλώθηκε του επισκέπτη. Η τηλεόραση τον σβήνει στον καθαρισμό αυτού του check-out." : "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ.");
+      // review: the check-out's clearing reads the classes only when it runs — run it again now (the same «Επανάληψη»;
+      // a TV not certified yet comes back to «Καθαρισμός τώρα», a new guest in the room cancels it on the server)
+      if (r.ok) { setAsk(""); await act(roomId, "/api/pms/tv-privacy", { action: "retry", jobId: guide.jobId }, ask === "guest" ? "✓ Δηλώθηκε του επισκέπτη. Η τηλεόραση τον σβήνει στον καθαρισμό αυτού του check-out." : "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ."); }
+      return;
+    }
+    const r = ask === "start"
         ? await act(roomId, "/api/pms/tv-profiles", { action: "start_cleanup_trial", roomId, stepUp }, "✓ Ξεκίνησε. Η τηλεόραση ανάβει και καθαρίζει μόνη της σε λίγα λεπτά.")
         : await act(roomId, "/api/pms/tv-profiles", { action: "confirm_cleanup_trial", roomId, stepUp }, "✓ Τέλος. Από τώρα η τηλεόραση καθαρίζει μόνη της σε κάθε check-out.");
     if (r.ok) setAsk("");
+    else if (ask === "start" && ["FAILED_ON_FIRMWARE", "NO_JOB", "COMPONENT_NOT_REPORTED", "NO_PROFILE"].includes(String(r.error))) { setAsk(""); setNo(true); }
   };
   return (
     <div className={`tvsGuide ${guide.tone}`} role="group" aria-label={`Οδηγός καθαρισμού ${roomCode}`}>
@@ -407,14 +415,14 @@ function GuidePanel({ guide, roomId, roomCode, busy, act }: { guide: CleanupGuid
           <button type="button" className="tvsBtn" disabled={busy} onClick={() => setAsk("hotel")}>Του ξενοδοχείου</button>
         </div>
       )}
-      {!needOwner && !ask && guide.step === "start" && <button type="button" className="tvsBtn primary tvsMain" disabled={busy} onClick={() => setAsk("start")}>🧹 Καθαρισμός τώρα</button>}
+      {!needOwner && !ask && !no && guide.step === "start" && <button type="button" className="tvsBtn primary tvsMain" disabled={busy} onClick={() => setAsk("start")}>🧹 Καθαρισμός τώρα</button>}
       {!needOwner && !ask && guide.step === "approve" && !no && (
         <div className="tvsRow">
           <button type="button" className="tvsBtn primary" disabled={busy} onClick={() => setAsk("approve")}>✓ Ναι, όλα σωστά</button>
           <button type="button" className="tvsBtn" disabled={busy} onClick={() => setNo(true)}>✗ Όχι</button>
         </div>
       )}
-      {no && <p className="tvsBad">Μην πατήσετε τίποτα άλλο. Στείλτε μια φωτογραφία της τηλεόρασης στον τεχνικό.</p>}
+      {no && <p className="tvsBad">Μην πατήσετε τίποτα άλλο σε αυτή την τηλεόραση. Στείλτε μια φωτογραφία της στον τεχνικό. Αν την ελέγξετε με το χέρι, πατήστε «Ελέγχθηκε» πιο κάτω.</p>}
       {ask && <><p className="tvsWhy">Γράψτε τον κωδικό σας και τον κωδικό 2FA.</p><StepUp busy={busy} label={ask === "guest" ? "Του επισκέπτη" : ask === "hotel" ? "Του ξενοδοχείου" : ask === "start" ? "🧹 Καθαρισμός τώρα" : "✓ Έγκριση"} onCancel={() => setAsk("")} onGo={(x) => void go(x)} /></>}
     </div>
   );

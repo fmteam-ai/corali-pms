@@ -337,7 +337,7 @@ test("cleaning guide: unknown account → whose? · cleaning pending → «Κα�
   const cleanCap = (state: string, reported = ["x"]) => ({ name: "privacy_cleanup", state, reason: "", reported });
   const d = (x: Record<string, unknown> = {}) => ({ ...device({ caps: [cleanCap("SUPPORTED_UNVERIFIED")] }), ...x });
   const room = (accounts: { tag: string; cls: string }[] = []) => ({ enabled: true, executor: "tv_agent", accounts });
-  const job = (status: string, staff: number | null = null) => ({ room_id: 1, id: 9, status, checks: {}, ready_at_ms: null, staff_checked_at_ms: staff });
+  const job = (status: string, staff: number | null = null, error_code = "CAPABILITY_NOT_VERIFIED") => ({ room_id: 1, id: 9, status, checks: {}, ready_at_ms: null, staff_checked_at_ms: staff, error_code });
   const T = "3806f6aa11223344";
   // nothing to do / not this executor / switched off → the ordinary line
   assert.equal(cleanupGuide({ d: d(), room: room(), job: null, now, isOwner: true }), null);
@@ -347,6 +347,13 @@ test("cleaning guide: unknown account → whose? · cleaning pending → «Κα�
   // 1. an account nobody classified comes first (hotel accounts are never asked about)
   const c = cleanupGuide({ d: d(), room: room([{ tag: "a7aa42bb11223344", cls: "HOTEL" }, { tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF"), now, isOwner: true });
   assert.equal(c?.step, "classify"); assert.equal(c && "tag" in c ? c.tag : "", T); assert.match(c!.text, /#3806f6/);
+  assert.equal(c?.step === "classify" ? c.jobId : 0, 9, "the job to run again after the answer");
+  // review: while a cleaning runs → «wait», even if the run reports a new account
+  assert.equal(cleanupGuide({ d: d({ cleanupTrial: now + 60_000 }), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF"), now, isOwner: true })?.step, "running");
+  // review: «Καθαρισμός τώρα» only for what the server starts (NEEDS_STAFF · not certified / a trial) — never a refused button
+  for (const [st, code] of [["NEEDS_STAFF", "CLEANUP_TRIAL_RESULT"], ["NEEDS_STAFF", "ACCOUNT_UNCLASSIFIED"], ["RETRY_PENDING", "CAPABILITY_NOT_VERIFIED"], ["QUEUED", ""]])
+    assert.equal(cleanupGuide({ d: d(), room: room(), job: job(st, null, code), now, isOwner: true }), null, `${st}/${code}`);
+  assert.equal(cleanupGuide({ d: d(), room: room(), job: job("NEEDS_STAFF", null, "CLEANUP_TRIAL"), now, isOwner: true })?.step, "start");
   // …but never during a stay / after a finished check-out (the check-out decides the guest's account by itself)
   assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: null, now, isOwner: true }), null);
   assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("READY"), now, isOwner: true }), null);
@@ -368,4 +375,13 @@ test("cleaning guide: unknown account → whose? · cleaning pending → «Κα�
   // plain Greek, no technical words
   for (const g of [c, staff, cleanupGuide({ d: d({ cleanupTrial: now + 60_000 }), room: room(), job: null, now, isOwner: true }), cleanupGuide({ d: d({ cleanupResult: 9 }), room: room(), job: null, now, isOwner: true })])
     assert.doesNotMatch(g!.text, JARGON);
+});
+
+test("cleaning guide UI: answer → the check-out clearing runs again; the manual «Ελέγχθηκε» stays while the guide is shown", () => {
+  const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
+  assert.match(src, /action: "classifyAccount", roomId, tag: guide\.tag/);
+  assert.match(src, /action: "retry", jobId: guide\.jobId/);
+  assert.match(src, /\{pl && guide && pl\.review && lastJob && [\s\S]{0,400}action: "review", jobId: lastJob\.id/);
+  assert.match(src, /action: "start_cleanup_trial", roomId, stepUp/);
+  assert.match(src, /action: "confirm_cleanup_trial", roomId, stepUp/);
 });

@@ -23,7 +23,7 @@ export type SScreen = {
   power_method?: string | null;
 };
 export type SCommand = { id?: number; room_id: number; command: string; status: string; error: string; created_at: number; source: string; value?: number | null };
-export type SJob = { room_id: number; status: string; checks: Record<string, unknown>; ready_at_ms: number | null; staff_checked_at_ms: number | null; id: number };
+export type SJob = { room_id: number; status: string; checks: Record<string, unknown>; ready_at_ms: number | null; staff_checked_at_ms: number | null; id: number; error_code?: string };
 
 export const ONLINE_MS = 90_000;
 /** what the automatic self-check covers (the rest — screen off / on — needs a person: «Έλεγχος τηλεόρασης») */
@@ -502,27 +502,31 @@ export function bulkResult(results: Record<string, { queued: boolean; error?: st
 export type GuideRoom = { enabled: boolean; executor?: string; accounts?: { tag: string; cls: string }[] };
 export type GuideDevice = SDevice & { cleanupTrial?: number | null; cleanupResult?: number | null };
 export type CleanupGuide =
-  | { step: "classify"; tone: "warn"; text: string; tag: string; owner: boolean }
+  | { step: "classify"; tone: "warn"; text: string; tag: string; jobId: number; owner: boolean }
   | { step: "running"; tone: "wait"; text: string }
   | { step: "approve"; tone: "warn"; text: string; owner: boolean }
   | { step: "start"; tone: "warn"; text: string; owner: boolean };
 const PENDING_JOB = ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF"];
+/** the server starts the supervised cleaning only for these (scripts/tv2.mjs startCleanupTrial) */
+const TRIAL_CODES = ["CAPABILITY_NOT_VERIFIED", "CLEANUP_TRIAL"];
 export function cleanupGuide(x: { d: GuideDevice | null; room: GuideRoom | null; job: SJob | null; now: number; isOwner: boolean }): CleanupGuide | null {
   const { d, room, job, now, isOwner } = x;
   if (!d || !room?.enabled || (room.executor ?? "tv_agent") !== "tv_agent") return null;
-  // only for a check-out still waiting: during a stay the guest's account is «unknown» until the check-out decides it
-  // by itself (never ask about every guest's account while they are still in the room)
-  const waiting = Boolean(job && PENDING_JOB.includes(job.status) && job.staff_checked_at_ms === null);
-  const unknown = waiting ? (room.accounts ?? []).find((a) => a.cls === "UNKNOWN") : undefined;
-  if (unknown) return { step: "classify", tone: "warn", tag: unknown.tag, owner: isOwner,
-    text: `Στην τηλεόραση υπάρχει λογαριασμός Google (#${unknown.tag.slice(0, 6)}) και δεν ξέρουμε σε ποιον ανήκει. Τον έβαλε ο επισκέπτης ή το ξενοδοχείο;` };
+  // review: while it runs, «wait» — even if the run itself reports a new account
   if ((d.cleanupTrial ?? 0) > now) return { step: "running", tone: "wait",
     text: "⏳ Η τηλεόραση καθαρίζει τώρα (λογαριασμός επισκέπτη, εφαρμογές). Περιμένετε 2–5 λεπτά — η σελίδα ενημερώνεται μόνη της." };
   if (d.cleanupResult) return { step: "approve", tone: "warn", owner: isOwner,
     text: "Η τηλεόραση τελείωσε τον καθαρισμό. Κοιτάξτε την: έμεινε μόνο ο λογαριασμός του ξενοδοχείου και δουλεύει το internet;" };
+  // only for a check-out still waiting: during a stay the guest's account is «unknown» until the check-out decides it
+  // by itself (never ask about every guest's account while they are still in the room)
+  const waiting = job && PENDING_JOB.includes(job.status) && job.staff_checked_at_ms === null ? job : null;
+  const unknown = waiting ? (room.accounts ?? []).find((a) => a.cls === "UNKNOWN") : undefined;
+  if (waiting && unknown) return { step: "classify", tone: "warn", tag: unknown.tag, jobId: waiting.id, owner: isOwner,
+    text: `Στην τηλεόραση υπάρχει λογαριασμός Google (#${unknown.tag.slice(0, 6)}) και δεν ξέρουμε σε ποιον ανήκει. Τον έβαλε ο επισκέπτης ή το ξενοδοχείο;` };
   const cap = d.caps.find((c) => c.name === "privacy_cleanup");
   const canTrial = Boolean(cap && cap.state !== "SUPPORTED_VERIFIED" && cap.state !== "UNSUPPORTED" && (cap.reported ?? []).length > 0);
-  if (canTrial && waiting) return { step: "start", tone: "warn", owner: isOwner,
+  // review: exactly what the server accepts (a waiting job for another reason → the ordinary line and «Ελέγχθηκε»)
+  if (canTrial && waiting && waiting.status === "NEEDS_STAFF" && TRIAL_CODES.includes(waiting.error_code ?? "")) return { step: "start", tone: "warn", owner: isOwner,
     text: "Ο επισκέπτης έφυγε, αλλά η τηλεόραση δεν έχει καθαριστεί ακόμη. Πατήστε «Καθαρισμός τώρα»: η τηλεόραση ανάβει και καθαρίζει μόνη της." };
   return null;
 }
