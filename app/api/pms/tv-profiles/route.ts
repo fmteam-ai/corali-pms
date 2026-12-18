@@ -7,7 +7,6 @@ import { tv2Overview } from "@/lib/tv2-admin";
 import { recordAudit } from "@/lib/audit";
 import { verifyStepUp } from "@/lib/step-up";
 import { approveEvidence, confirmCleanupTrial, confirmSelfCheck, confirmTest, confirmTests, createProfile, recordEvidence, revokeCapability, startCleanupTrial, startTrial, startTrials } from "../../../../scripts/tv2.mjs";
-import { isTestEnvironment } from "@/lib/tv-pilot";
 
 const cap = z.string().max(40), mech = z.string().max(40), fw = z.string().min(1).max(200);
 // v207 (owner decision 2/12/2026): the central administrator verifies EVERY action here (password + 2FA code)
@@ -52,7 +51,6 @@ async function handlePOST(request: Request) {
     if (why) return Response.json({ ok: false, error: why }, { status: 401, headers: { "Cache-Control": "no-store" } });
     ownerVerified = true;
   }
-  const testEnvironment = x.action === "start_cleanup_trial" || x.action === "confirm_cleanup_trial" ? await isTestEnvironment(owner) : false;
   const res = await withTransaction((c) => {
     switch (x.action) {
       case "create_profile": return createProfile(c, { owner, manufacturer: x.manufacturer, model: x.model, label: x.label, limits: x.limits ?? {}, by });
@@ -66,11 +64,11 @@ async function handlePOST(request: Request) {
         if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.trial_started", entity: "tv_device", entityId: x.deviceId, after: { capability: t.capability, mechanism: t.mechanism, until: t.until } }, c);
         return t;
       });
-      case "start_cleanup_trial": return startCleanupTrial(c, { owner, roomId: x.roomId, by, role: u.role, ownerVerified, testEnvironment }).then(async (t) => {
+      case "start_cleanup_trial": return startCleanupTrial(c, { owner, roomId: x.roomId, by, role: u.role, ownerVerified }).then(async (t) => {
         if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.capability.cleanup_trial_started", entity: "tv_privacy_job", entityId: (t as { jobId?: number }).jobId ?? null, after: { roomId: x.roomId, mechanism: t.mechanism, until: t.until } }, c);
         return t;
       });
-      case "confirm_cleanup_trial": return confirmCleanupTrial(c, { owner, roomId: x.roomId, by, role: u.role, ownerVerified, testEnvironment }).then(async (t) => {
+      case "confirm_cleanup_trial": return confirmCleanupTrial(c, { owner, roomId: x.roomId, by, role: u.role, ownerVerified }).then(async (t) => {
         if (t.ok) await recordAudit({ ownerId: owner, userId: u.id, action: "tv.evidence.owner_self_approved", entity: "tv_capability_evidence", entityId: (t as { id?: number }).id ?? null, after: { mode: "owner_verified", capability: "privacy_cleanup", roomId: x.roomId, jobId: (t as { jobId?: number }).jobId ?? null, mechanism: t.mechanism } }, c);
         return t;
       });

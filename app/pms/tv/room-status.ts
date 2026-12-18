@@ -254,7 +254,7 @@ export const SHORT: Record<string, string> = {
   ROOM_HAS_TV: "το δωμάτιο έχει ήδη τηλεόραση", SAME_ROOM: "η τηλεόραση είναι ήδη σε αυτό το δωμάτιο", EXISTS: "υπάρχει ήδη",
   INVALID_CAPABILITY: "άγνωστη λειτουργία", ADMIN_REQUIRED: "μόνο διαχειριστής", NOT_APPROVABLE: "δεν μπορεί να εγκριθεί",
   PHYSICAL_EVIDENCE_REQUIRED: "χρειάζεται πραγματική δοκιμή στην τηλεόραση", SECOND_ADMIN_REQUIRED: "χρειάζεται έγκριση από δεύτερο διαχειριστή",
-  TEST_ENVIRONMENT_ONLY: "μόνο στο δοκιμαστικό σύστημα", FAILED_ON_FIRMWARE: "απέτυχε σε αυτή την έκδοση της τηλεόρασης",
+  FAILED_ON_FIRMWARE: "απέτυχε σε αυτή την έκδοση της τηλεόρασης",
   COMPONENT_NOT_REPORTED: "η τηλεόραση δεν δηλώνει αυτή τη λειτουργία", TRIAL_RUNNING: "γίνεται ήδη δοκιμή", NO_JOB: "δεν υπάρχει καθαρισμός check-out για δοκιμή",
   NO_TRIAL_RESULT: "δεν υπάρχει αποτέλεσμα δοκιμής", ALREADY_RAN: "ο αυτόματος έλεγχος έγινε ήδη για αυτή την έκδοση",
   ROOM_OCCUPIED_CONFIRM: "υπάρχει επισκέπτης — χρειάζεται επιβεβαίωση", NOT_BOUND: "η τηλεόραση δεν είναι συνδεδεμένη με δωμάτιο",

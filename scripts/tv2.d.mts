@@ -39,9 +39,9 @@ export declare function trialUnlockEndsAt(c: Q, owner: string, roomId: number, n
 export declare function trialAllows(trials: Record<string, Trial> | null | undefined, command: string, offMode?: string | null): boolean;
 export declare function trialProof(capability: string, rows: { command: string; value?: number | null; result_text?: string | null; result_volume?: number | null; changed?: boolean }[]): boolean;
 export declare const CLEANUP_TRIAL_MS: number;
-export declare function startCleanupTrial(c: Q, x: { owner: string; roomId: number; by: string; role?: string; ownerVerified?: boolean; testEnvironment?: boolean; now?: number }): Promise<R>;
+export declare function startCleanupTrial(c: Q, x: { owner: string; roomId: number; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<R>;
 export declare function cleanupTrialResult(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<{ jobId: number; finishedAt: number; mechanism: string; checks: Record<string, unknown> } | null>;
-export declare function confirmCleanupTrial(c: Q, x: { owner: string; roomId: number; by: string; role?: string; ownerVerified?: boolean; testEnvironment?: boolean; now?: number }): Promise<{ ok: boolean; error?: string; id?: number; jobId?: number; mechanism?: string; approved?: boolean; mode?: string }>;
+export declare function confirmCleanupTrial(c: Q, x: { owner: string; roomId: number; by: string; role?: string; ownerVerified?: boolean; now?: number }): Promise<{ ok: boolean; error?: string; id?: number; jobId?: number; mechanism?: string; approved?: boolean; mode?: string }>;
 export declare function activeCleanupTrial(c: Q, owner: string, d: Record<string, unknown>, now?: number): Promise<{ jobId: number; until: number; mechanism: string } | null>;
 export declare function cleanupAllowance(c: Q, owner: string, deviceId: string): Promise<{ allowed: boolean; onlyJobId: number | null }>;
 export declare function deviceAllows(c: Q, owner: string, deviceId: string, what: string): Promise<boolean>;

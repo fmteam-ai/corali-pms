@@ -657,21 +657,22 @@ export function trialProof(capability, rows) {
 // ───────────── v207 (owner 4/12/2026): a SUPERVISED test of the check-out clearing on ONE TV ─────────────
 // privacy_cleanup has no command to try (it deletes guest data), so it could never get its physical test: a TV only
 // clears with the capability VERIFIED. This opens ONE window, for ONE already-created check-out job, in which that TV
-// may run that job: the central administrator after a fresh verification, a TEST database only, an empty room, the
-// same firmware / room / binding, nothing recorded as FAIL on this firmware. It verifies NOTHING by itself: the result
+// may run that job: the central administrator after a fresh verification, an empty room, the same firmware / room /
+// binding, nothing recorded as FAIL on this firmware. (Owner 18/12/2026: «όλα θα γίνονται από το PMS» — the trial is no
+// longer limited to the TEST database; the environment it ran in is recorded with the trial and its evidence.) It verifies NOTHING by itself: the result
 // is the job's own evidence (what the TV measured), and VERIFIED still needs an approved physical-test record.
 export const CLEANUP_TRIAL_MS = 30 * 60_000;
 const CLEANUP_TRIAL_EVENT = "capability.cleanup_trial";
-/** TEST database marker (same rule as lib/tv-pilot isTestEnvironment), re-read at every use of a trial. */
+/** TEST database marker (same rule as lib/tv-pilot isTestEnvironment): only labels where a trial ran (test / production). */
 async function testEnvironmentAt(c, owner) {
   try {
     if (!(await c.query(`SELECT to_regclass('public.corali_test_environment') AS t`)).rows[0]?.t) return false;
     return Boolean((await c.query(`SELECT 1 FROM public.corali_test_environment WHERE owner_id=$1`, [owner])).rowCount);
   } catch { return false; }
 }
-export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, testEnvironment = false, now = Date.now() }) {
+export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, now = Date.now() }) {
   if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
-  if (testEnvironment !== true || !(await testEnvironmentAt(c, owner))) return fail("TEST_ENVIRONMENT_ONLY");
+  const environment = (await testEnvironmentAt(c, owner)) ? "test" : "production";
   const s = (await c.query(`SELECT * FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 FOR UPDATE`, [owner, roomId])).rows[0];
   if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NOT_ACTIVE");
   const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length), true);
@@ -695,7 +696,7 @@ export async function startCleanupTrial(c, { owner, roomId, by, role = "admin", 
   // (an earlier trial that ran out unclaimed left it at CLEANUP_TRIAL: it may be tried again)
   if (!j || Number(j.tv_screen_id) !== Number(s.id) || j.status !== "NEEDS_STAFF" || !["CAPABILITY_NOT_VERIFIED", "CLEANUP_TRIAL"].includes(String(j.error_code)) || j.staff_checked_at_ms !== null) return fail("NO_JOB");
   const until = now + CLEANUP_TRIAL_MS;
-  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id), appVersion: Number(d.app_version), component: reportedComponent(d) ?? null, environment: "test" }, String(by), now);
+  await event(c, owner, d.device_id, CLEANUP_TRIAL_EVENT, { capability: "privacy_cleanup", mechanism, until, firmware: String(d.build_fingerprint), screenId: Number(s.id), binding: Number(d.binding_version), jobId: Number(j.id), appVersion: Number(d.app_version), component: reportedComponent(d) ?? null, environment }, String(by), now);
   await c.query(`UPDATE tv_privacy_jobs SET error_code='CLEANUP_TRIAL',next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE owner_id=$1 AND id=$2`, [owner, j.id]);
   return ok({ capability: "privacy_cleanup", mechanism, until, jobId: Number(j.id) });
 }
@@ -721,7 +722,8 @@ export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   const j = (await c.query(`SELECT status,error_code,staff_checked_at_ms,tv_screen_id FROM tv_privacy_jobs WHERE owner_id=$1 AND id=$2 AND executor='tv_agent'`, [owner, jobId])).rows[0];
   if (!j || Number(j.tv_screen_id) !== Number(d.tv_screen_id) || j.staff_checked_at_ms !== null) return null;
   if (!(j.status === "RUNNING" || j.status === "RETRY_PENDING" || j.status === "QUEUED" || (j.status === "NEEDS_STAFF" && String(j.error_code) === "CLEANUP_TRIAL"))) return null;
-  if (!(await testEnvironmentAt(c, owner))) return null;
+  // owner 18/12/2026: the trial runs in the PMS environment it was started in (test / production) — a change ends it
+  if ((x.environment ?? "test") !== ((await testEnvironmentAt(c, owner)) ? "test" : "production")) return null;
   return { jobId, until: Number(x.until), mechanism: String(x.mechanism) };
 }
 /**
@@ -748,6 +750,8 @@ export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
   // post-certification red team: the approval records the app version of the TRIAL — the app must not have changed since
   if (!(Number(ev.x.appVersion) > 0) || Number(ev.x.appVersion) !== Number(d.app_version)) return null;
   if ((ev.x.component ?? null) !== (reportedComponent(d) ?? null)) return null;
+  // … and in the same PMS environment (test / production) as now
+  if ((ev.x.environment ?? "test") !== ((await testEnvironmentAt(c, owner)) ? "test" : "production")) return null;
   // final quality gate (item 3): from Corali TV 1.29 on, a trial that removed a Google TV account must carry the
   // component's name-free evidence of the account-selection state seen BEFORE any switch (act=target|other)
   // (review 4: one CONSISTENT entry per removed account — act=other, or act=target with the switch made and the target no
@@ -762,9 +766,9 @@ export async function cleanupTrialResult(c, owner, d, now = Date.now()) {
  * from then on every check-out of a TV of this model / firmware clears automatically. The trial's job is marked checked
  * by the administrator (they reviewed it). A partial / failed / non-trial run can never be approved here.
  */
-export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, testEnvironment = false, now = Date.now() }) {
+export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin", ownerVerified = false, now = Date.now() }) {
   if (String(role) !== "owner" || ownerVerified !== true) return fail("OWNER_VERIFICATION_REQUIRED");
-  if (testEnvironment !== true || !(await testEnvironmentAt(c, owner))) return fail("TEST_ENVIRONMENT_ONLY");
+  const environment = (await testEnvironmentAt(c, owner)) ? "test" : "production";
   const s = (await c.query(`SELECT * FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1 FOR UPDATE`, [owner, roomId])).rows[0];
   if (!s || !String(s.install_id ?? "").startsWith(TV2_PREFIX)) return fail("NOT_ACTIVE");
   const d = await deviceRow(c, owner, String(s.install_id).slice(TV2_PREFIX.length), true);
@@ -788,7 +792,7 @@ export async function confirmCleanupTrial(c, { owner, roomId, by, role = "admin"
     accountEvidence: Array.isArray(ch.accountEvidence) ? ch.accountEvidence : [], activeStates: activeStates(ch), packs: packsOf(ch),
   };
   const rec = await recordEvidence(c, { owner, profileId: Number(p.id), capability: "privacy_cleanup", mechanism, buildFingerprint: String(d.build_fingerprint), result: "PASS", method: "physical_test",
-    evidence: { deviceId: d.device_id, appVersion: d.app_version, component: reportedComponent(d) ?? null, environment: "test", selectorPacks: proof.packs, proof }, deviceId: d.device_id, by: String(by), now, measured: true });
+    evidence: { deviceId: d.device_id, appVersion: d.app_version, component: reportedComponent(d) ?? null, environment, selectorPacks: proof.packs, proof }, deviceId: d.device_id, by: String(by), now, measured: true });
   if (!rec.ok) return rec;
   const ap = await approveEvidence(c, { owner, id: rec.id, by, role, ownerVerified: true, note: `supervised cleanup trial, job ${r.jobId}`, now });
   if (!ap.ok) return ap;

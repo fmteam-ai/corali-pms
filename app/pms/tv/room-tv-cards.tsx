@@ -141,7 +141,7 @@ const trialable = (d: Device, cap: string) => { const x = d.caps.find((y) => y.n
 const cleanupTrialable = (d: Device) => { const x = d.caps.find((y) => y.name === "privacy_cleanup"); return Boolean(x && x.state !== "SUPPORTED_VERIFIED" && x.state !== "UNSUPPORTED" && (x.reported ?? []).length > 0) || (d.cleanupTrial ?? 0) > Date.now() || Boolean(d.cleanupResult); };
 const TRIAL_ERR: Record<string, string> = {
   NO_TRIAL_RESULT: "Δεν υπάρχει καθαρό αποτέλεσμα δοκιμής για έγκριση (μόνο ο τελευταίος καθαρισμός, χωρίς άλλες εκκρεμότητες, τις τελευταίες 24 ώρες).",
-  TEST_ENVIRONMENT_ONLY: "Μόνο στο περιβάλλον δοκιμών (pms-test).", NO_JOB: "Δεν υπάρχει check-out αυτού του δωματίου που περιμένει καθαρισμό («Εκκρεμεί…»). Κάντε πρώτα check-in και check-out.",
+  NO_JOB: "Δεν υπάρχει check-out αυτού του δωματίου που περιμένει καθαρισμό («Εκκρεμεί…»). Κάντε πρώτα check-in και check-out.",
   TRIAL_RUNNING: "Τρέχει ήδη δοκιμή καθαρισμού.", FAILED_ON_FIRMWARE: "Έχει καταγραφεί αποτυχία σε αυτό το firmware.", NO_PROFILE: "Άγνωστο μοντέλο TV.",
   TRIAL_NOT_ALLOWED: "Αυτή η λειτουργία δεν δοκιμάζεται σε αυτή την TV / με αυτό τον τρόπο σβησίματος.", NOT_ACTIVE: "Η TV δεν είναι ενεργή.", BINDING_CHANGED: "Η TV άλλαξε δωμάτιο — ανανεώστε τη σελίδα.", NETWORK: "Δεν στάλθηκε (δίκτυο).",
   NO_EXECUTED_COMMAND: "Η TV δεν έχει δείξει ακόμη μετρημένη αλλαγή — κάντε πρώτα τα βήματα της δοκιμής.", NO_TRIAL: "Δεν τρέχει δοκιμή — πατήστε πρώτα «▶ Δοκιμή».",
@@ -418,7 +418,7 @@ export function RoomTvCards({ canSound, canScreen, canLock, isOwner = false, emb
                           <span className="rtvLabel">Καθαρισμός check-out</span>
                           <span className="rtvValue">{running ? <><span className="rtvPill test">ΣΕ ΔΟΚΙΜΗ έως {at(d.cleanupTrial ?? 0)}</span> <small>η TV τρέχει τον καθαρισμό του τελευταίου check-out· δείτε το αποτέλεσμα στο «Καθαρισμός στο check-out»</small></>
                             : result ? <><span className="rtvPill test">ΑΠΟΤΕΛΕΣΜΑ ΔΟΚΙΜΗΣ</span> <small>η TV καθάρισε χωρίς λάθη — ελέγξτε την TV (μόνο ο λογαριασμός του ξενοδοχείου, internet) και εγκρίνετε: από εκεί και πέρα ο καθαρισμός γίνεται αυτόματα σε κάθε check-out</small></>
-                            : <><span className="rtvPill warn">UNKNOWN</span> <small>μόνο pms-test · άδειο δωμάτιο · μετά από check-out</small></>}</span>
+                            : <><span className="rtvPill warn">UNKNOWN</span> <small>άδειο δωμάτιο · μετά από check-out · κωδικός + 2FA</small></>}</span>
                           {running ? null : step.key === key
                             ? <span className="rtvStep">
                                 <input type="password" autoComplete="current-password" placeholder="Κωδικός σύνδεσης" value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} />

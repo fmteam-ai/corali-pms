@@ -665,7 +665,7 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   const pid = await horizonProfile(db);
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
   const id = await tv2Identity((await session(db, tv)).session, r.screen);
-  const start = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true, ...x })) as Promise<Any>;
+  const start = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, ...x })) as Promise<Any>;
   await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
   await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
   // no check-out yet → nothing to test
@@ -677,7 +677,6 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   // who / where
   assert.equal((await start({ role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
   assert.equal((await start({ ownerVerified: false })).error, "OWNER_VERIFICATION_REQUIRED");
-  assert.equal((await start({ testEnvironment: false })).error, "TEST_ENVIRONMENT_ONLY");
   // a guest in the room
   const g = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, r.id, Date.now()])).rows[0].id);
   assert.equal((await start()).error, "ROOM_OCCUPIED");
@@ -692,12 +691,7 @@ test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the r
   assert.equal((await start()).error, "NO_JOB");
   await db.query(`UPDATE tv_privacy_jobs SET staff_checked_at_ms=NULL WHERE id=$1`, [job]);
 
-  // the TEST marker is re-read at every use: without it the trial never starts its job
-  await db.query(`DROP TABLE corali_test_environment`);
-  assert.equal((await start()).error, "TEST_ENVIRONMENT_ONLY", "no marker table in the database");
-  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
-  assert.equal((await start()).error, "TEST_ENVIRONMENT_ONLY", "no marker row for this owner");
-  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  // owner 18/12/2026: the trial is no longer limited to the TEST database (see «RT-CT prod» for production)
   const t = await start();
   assert.deepEqual([t.ok, t.jobId, t.mechanism], [true, job, "self_adb"]);
   assert.equal((await start()).error, "TRIAL_RUNNING");
@@ -764,14 +758,14 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   const id = await tv2Identity((await session(db, tv)).session, r.screen);
   await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
   await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
-  const approve = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true, ...x })) as Promise<Any>;
+  const approve = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, ...x })) as Promise<Any>;
   const withNet = (x: Any) => ({ ...x, protected: { ...x.protected, internet: "VALIDATED" } });
   const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
   const state = async () => (await tv2.deviceCapabilities(db.c, o, await dev())).privacy_cleanup.state;
   const job = await checkout(db, r, "T1");
   assert.equal(await privacy.agentPrivacyClaim(o, r.id, 23, id), null);
   assert.equal((await approve()).error, "NO_TRIAL_RESULT", "no trial ran");
-  assert.equal(((await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true }))) as Any).ok, true);
+  assert.equal(((await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true }))) as Any).ok, true);
   const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
   assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
   // a partial run (something else pending) is never approvable
@@ -781,7 +775,6 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   // who / where
   assert.equal((await approve({ role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
   assert.equal((await approve({ ownerVerified: false })).error, "OWNER_VERIFICATION_REQUIRED");
-  assert.equal((await approve({ testEnvironment: false })).error, "TEST_ENVIRONMENT_ONLY");
   // another pending item on the job → not approvable
   const saved = (await db.query(`SELECT checks FROM tv_privacy_jobs WHERE id=$1`, [job])).rows[0].checks;
   await db.query(`UPDATE tv_privacy_jobs SET checks=jsonb_set(checks,'{pending}','["CLEANUP_TRIAL_RESULT","ACCOUNT_OTHER_TYPE"]'::jsonb) WHERE id=$1`, [job]);
@@ -823,6 +816,62 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   assert.equal(await state(), "SUPPORTED_VERIFIED", "back on the certified version: certified again");
 });
 
+test("RT-CT prod (owner 18/12/2026: «όλα από το PMS»): the supervised cleanup trial runs in PRODUCTION too — recorded as production, VERIFIED there only; a change of PMS environment ends the trial and its result", async () => {
+  const db = (cur = await fresh()); const r = await room(db.query, "112"); await open(db);
+  await horizonProfile(db);
+  const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
+  const id = await tv2Identity((await session(db, tv)).session, r.screen);
+  // production: no TEST marker table at all
+  const start = () => db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true })) as Promise<Any>;
+  const approve = (x: Record<string, unknown> = {}) => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, ...x })) as Promise<Any>;
+  const withNet = (x: Any) => ({ ...x, protected: { ...x.protected, internet: "VALIDATED" } });
+  const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
+  const state = async () => (await tv2.deviceCapabilities(db.c, o, await dev())).privacy_cleanup.state;
+  // the same safeguards as in test: owner + fresh verification, a check-out waiting, an empty room
+  assert.equal((await start()).error, "NO_JOB");
+  const job = await checkout(db, r, "P1");
+  assert.equal((await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "admin", ownerVerified: true })) as Any).error, "OWNER_VERIFICATION_REQUIRED");
+  assert.equal((await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: false })) as Any).error, "OWNER_VERIFICATION_REQUIRED");
+  const g = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'G','Guest','2026-12-01','2026-12-03','checked_in',$2,1,0,$3,$3) RETURNING id`, [o, r.id, Date.now()])).rows[0].id);
+  assert.equal((await start()).error, "ROOM_OCCUPIED");
+  await db.query(`DELETE FROM tv_privacy_jobs WHERE booking_id=$1`, [g]); await db.query(`DELETE FROM bookings WHERE id=$1`, [g]);
+  await db.query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED' WHERE id=$1`, [job]);
+  const t = await start();
+  assert.deepEqual([t.ok, t.jobId], [true, job], JSON.stringify(t));
+  const trialEv = (await db.query(`SELECT detail_json FROM tv_device_events WHERE device_id=$1 AND kind='capability.cleanup_trial' ORDER BY id DESC LIMIT 1`, [tv.deviceId])).rows[0];
+  assert.equal(JSON.parse(String(trialEv.detail_json)).environment, "production", "the trial records where it runs");
+  assert.deepEqual(plain(await tv2.cleanupAllowance(db.c, o, tv.deviceId)), { allowed: true, onlyJobId: job });
+  // a switch of PMS environment while it runs (a TEST marker appears) ends it
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  assert.deepEqual(plain(await tv2.cleanupAllowance(db.c, o, tv.deviceId)), { allowed: false, onlyJobId: null }, "another environment → the trial stops");
+  await db.query(`DROP TABLE corali_test_environment`);
+  // the TV runs the one job of the trial; the owner approves its clean result → VERIFIED in production
+  const task = await privacy.agentPrivacyClaim(o, r.id, 23, id);
+  assert.equal(task?.id, job);
+  assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
+  assert.equal((await privacy.agentPrivacyReport(o, r.id, withNet(goodReport(job, task.leaseToken, id)), id)).status, "NEEDS_STAFF");
+  // the result of a production trial is not approvable in another environment
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  assert.equal(await tv2.cleanupTrialResult(db.c, o, await dev()), null);
+  assert.equal((await approve()).error, "NO_TRIAL_RESULT");
+  await db.query(`DROP TABLE corali_test_environment`);
+  assert.equal((await approve({ role: "admin" })).error, "OWNER_VERIFICATION_REQUIRED");
+  const ok = await approve();
+  assert.deepEqual([ok.ok, ok.approved, ok.jobId], [true, true, job], JSON.stringify(ok));
+  assert.equal(await state(), "SUPPORTED_VERIFIED");
+  const ev = (await db.query(`SELECT evidence_json FROM tv_capability_evidence WHERE id=$1`, [ok.id])).rows[0];
+  assert.equal(JSON.parse(String(ev.evidence_json)).environment, "production");
+  // next check-out: automatic
+  const job2 = await checkout(db, r, "P2");
+  assert.equal((await privacy.agentPrivacyClaim(o, r.id, 23, id))?.id, job2, "automatic after check-out in production");
+  // a production certification is not one of a test PMS
+  await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
+  await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
+  assert.notEqual(await state(), "SUPPORTED_VERIFIED");
+});
+
 test("RT-CT3 final quality gate: a 1.29 trial records the account-cleanup APK (version + SHA-256) and the test environment; an account removal is approvable only with the account-selection evidence; any change of APK or environment ends the certification", async () => {
   const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
   await horizonProfile(db);
@@ -832,12 +881,12 @@ test("RT-CT3 final quality gate: a 1.29 trial records the account-cleanup APK (v
   const id = await tv2Identity((await session(db, tv)).session, r.screen);
   await db.query(`CREATE TABLE corali_test_environment (owner_id TEXT PRIMARY KEY, created_at BIGINT NOT NULL, note TEXT NOT NULL)`);
   await db.query(`INSERT INTO corali_test_environment VALUES($1,1,'test')`, [o]);
-  const approve = () => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true })) as Promise<Any>;
+  const approve = () => db.tx((c) => tv2.confirmCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true })) as Promise<Any>;
   const dev = async () => (await db.query(`SELECT * FROM tv_devices WHERE device_id=$1`, [tv.deviceId])).rows[0];
   const caps = async () => tv2.deviceCapabilities(db.c, o, await dev());
   const job = await checkout(db, r, "T1");
   assert.equal(await privacy.agentPrivacyClaim(o, r.id, 30, id), null, "not certified yet");
-  { const st = (await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true, testEnvironment: true }))) as Any; assert.equal(st.ok, true, JSON.stringify(st)); }
+  { const st = (await db.tx((c) => tv2.startCleanupTrial(c, { owner: o, roomId: r.id, by: "1", role: "owner", ownerVerified: true }))) as Any; assert.equal(st.ok, true, JSON.stringify(st)); }
   const task = await privacy.agentPrivacyClaim(o, r.id, 30, id);
   assert.equal(plain(await privacy.agentPrivacyAuthorize(o, r.id, { jobId: job, leaseToken: task.leaseToken }, id)).allowed, true);
   const rep = { ...goodReport(job, task.leaseToken, id), protected: { ...goodReport(job, task.leaseToken, id).protected, internet: "VALIDATED" } };
