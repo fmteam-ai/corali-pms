@@ -391,18 +391,25 @@ function GuidePanel({ guide, roomId, roomCode, busy, act }: { guide: CleanupGuid
   const needOwner = "owner" in guide && !guide.owner;
   const go = async (stepUp: { password: string; code: string }) => {
     if ((ask === "guest" || ask === "hotel") && guide.step === "classify") {
-      const r = await act(roomId, "/api/pms/tv-privacy", { action: "classifyAccount", roomId, tag: guide.tag, cls: ask === "guest" ? "GUEST" : "HOTEL", stepUp },
-        ask === "guest" ? "✓ Δηλώθηκε του επισκέπτη. Η τηλεόραση τον σβήνει στον καθαρισμό αυτού του check-out." : "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ.");
-      // review: the check-out's clearing reads the classes only when it runs — run it again now (the same «Επανάληψη»;
-      // a TV not certified yet comes back to «Καθαρισμός τώρα», a new guest in the room cancels it on the server)
-      if (r.ok) { setAsk(""); await act(roomId, "/api/pms/tv-privacy", { action: "retry", jobId: guide.jobId }, ask === "guest" ? "✓ Δηλώθηκε του επισκέπτη. Η τηλεόραση τον σβήνει στον καθαρισμό αυτού του check-out." : "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ."); }
+      const okText = ask === "hotel" ? "✓ Δηλώθηκε του ξενοδοχείου: δεν θα σβηστεί ποτέ."
+        : guide.byHand ? "✓ Δηλώθηκε του επισκέπτη. Ελέγξτε την τηλεόραση με το χέρι και πατήστε «Ελέγχθηκε» — ή καλέστε τον τεχνικό."
+        : "✓ Δηλώθηκε του επισκέπτη. Η τηλεόραση θα τον σβήσει στον καθαρισμό αυτού του check-out.";
+      const r = await act(roomId, "/api/pms/tv-privacy", { action: "classifyAccount", roomId, tag: guide.tag, cls: ask === "guest" ? "GUEST" : "HOTEL", stepUp }, okText);
+      if (!r.ok) return;
+      setAsk("");
+      // review: the check-out's clearing reads the classes only when it runs — queue it again (the same «Επανάληψη»;
+      // a TV not certified yet comes back to «Καθαρισμός τώρα»; a new guest in the room blocks it on the server).
+      // Only where «Επανάληψη» applies, and its refusal never replaces the saved answer's note.
+      if (guide.rerun && !guide.byHand) await fetch("/api/pms/tv-privacy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "retry", jobId: guide.jobId }) }).catch(() => undefined);
       return;
     }
     const r = ask === "start"
         ? await act(roomId, "/api/pms/tv-profiles", { action: "start_cleanup_trial", roomId, stepUp }, "✓ Ξεκίνησε. Η τηλεόραση ανάβει και καθαρίζει μόνη της σε λίγα λεπτά.")
         : await act(roomId, "/api/pms/tv-profiles", { action: "confirm_cleanup_trial", roomId, stepUp }, "✓ Τέλος. Από τώρα η τηλεόραση καθαρίζει μόνη της σε κάθε check-out.");
     if (r.ok) setAsk("");
-    else if (ask === "start" && ["FAILED_ON_FIRMWARE", "NO_JOB", "COMPONENT_NOT_REPORTED", "NO_PROFILE"].includes(String(r.error))) { setAsk(""); setNo(true); }
+    // (NO_JOB: someone settled it / started it meanwhile — the next refresh redraws the guide)
+    else if (ask === "start" && ["FAILED_ON_FIRMWARE", "COMPONENT_NOT_REPORTED", "NO_PROFILE"].includes(String(r.error))) { setAsk(""); setNo(true); }
+    else if (ask === "start" && r.error === "NO_JOB") setAsk("");
   };
   return (
     <div className={`tvsGuide ${guide.tone}`} role="group" aria-label={`Οδηγός καθαρισμού ${roomCode}`}>

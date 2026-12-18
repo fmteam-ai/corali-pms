@@ -502,7 +502,7 @@ export function bulkResult(results: Record<string, { queued: boolean; error?: st
 export type GuideRoom = { enabled: boolean; executor?: string; accounts?: { tag: string; cls: string }[] };
 export type GuideDevice = SDevice & { cleanupTrial?: number | null; cleanupResult?: number | null };
 export type CleanupGuide =
-  | { step: "classify"; tone: "warn"; text: string; tag: string; jobId: number; owner: boolean }
+  | { step: "classify"; tone: "warn"; text: string; tag: string; jobId: number; owner: boolean; rerun: boolean; byHand: boolean }
   | { step: "running"; tone: "wait"; text: string }
   | { step: "approve"; tone: "warn"; text: string; owner: boolean }
   | { step: "start"; tone: "warn"; text: string; owner: boolean };
@@ -521,7 +521,10 @@ export function cleanupGuide(x: { d: GuideDevice | null; room: GuideRoom | null;
   // by itself (never ask about every guest's account while they are still in the room)
   const waiting = job && PENDING_JOB.includes(job.status) && job.staff_checked_at_ms === null ? job : null;
   const unknown = waiting ? (room.accounts ?? []).find((a) => a.cls === "UNKNOWN") : undefined;
+  // rerun: the clearing can be queued again («Επανάληψη» accepts only these; a QUEUED / RUNNING one reads the answer itself)
+  // byHand: after an unclean supervised result nothing runs again by itself — staff check by hand («Ελέγχθηκε»)
   if (waiting && unknown) return { step: "classify", tone: "warn", tag: unknown.tag, jobId: waiting.id, owner: isOwner,
+    rerun: waiting.status === "NEEDS_STAFF" || waiting.status === "RETRY_PENDING", byHand: (waiting.error_code ?? "").startsWith("CLEANUP_TRIAL_RESULT"),
     text: `Στην τηλεόραση υπάρχει λογαριασμός Google (#${unknown.tag.slice(0, 6)}) και δεν ξέρουμε σε ποιον ανήκει. Τον έβαλε ο επισκέπτης ή το ξενοδοχείο;` };
   const cap = d.caps.find((c) => c.name === "privacy_cleanup");
   const canTrial = Boolean(cap && cap.state !== "SUPPORTED_VERIFIED" && cap.state !== "UNSUPPORTED" && (cap.reported ?? []).length > 0);

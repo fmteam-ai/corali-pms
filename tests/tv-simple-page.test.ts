@@ -348,6 +348,11 @@ test("cleaning guide: unknown account → whose? · cleaning pending → «Κα�
   const c = cleanupGuide({ d: d(), room: room([{ tag: "a7aa42bb11223344", cls: "HOTEL" }, { tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF"), now, isOwner: true });
   assert.equal(c?.step, "classify"); assert.equal(c && "tag" in c ? c.tag : "", T); assert.match(c!.text, /#3806f6/);
   assert.equal(c?.step === "classify" ? c.jobId : 0, 9, "the job to run again after the answer");
+  assert.equal(c?.step === "classify" && c.rerun && !c.byHand, true);
+  const q = cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("QUEUED", null, ""), now, isOwner: true });
+  assert.equal(q?.step === "classify" ? q.rerun : true, false, "a queued clearing reads the answer itself — no «Επανάληψη»");
+  const u = cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF", null, "CLEANUP_TRIAL_RESULT"), now, isOwner: true });
+  assert.equal(u?.step === "classify" ? u.byHand : false, true, "after an unclean supervised result: check by hand");
   // review: while a cleaning runs → «wait», even if the run reports a new account
   assert.equal(cleanupGuide({ d: d({ cleanupTrial: now + 60_000 }), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF"), now, isOwner: true })?.step, "running");
   // review: «Καθαρισμός τώρα» only for what the server starts (NEEDS_STAFF · not certified / a trial) — never a refused button
@@ -380,7 +385,7 @@ test("cleaning guide: unknown account → whose? · cleaning pending → «Κα�
 test("cleaning guide UI: answer → the check-out clearing runs again; the manual «Ελέγχθηκε» stays while the guide is shown", () => {
   const src = readFileSync("app/pms/tv/room-tv-simple.tsx", "utf8");
   assert.match(src, /action: "classifyAccount", roomId, tag: guide\.tag/);
-  assert.match(src, /action: "retry", jobId: guide\.jobId/);
+  assert.match(src, /if \(guide\.rerun && !guide\.byHand\) await fetch\("\/api\/pms\/tv-privacy"[\s\S]{0,160}action: "retry", jobId: guide\.jobId/);
   assert.match(src, /\{pl && guide && pl\.review && lastJob && [\s\S]{0,400}action: "review", jobId: lastJob\.id/);
   assert.match(src, /action: "start_cleanup_trial", roomId, stepUp/);
   assert.match(src, /action: "confirm_cleanup_trial", roomId, stepUp/);
