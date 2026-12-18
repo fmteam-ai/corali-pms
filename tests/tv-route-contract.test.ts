@@ -120,8 +120,12 @@ test("contract: GET sound / tv-devices / tv-privacy carry every field the room c
   assert.equal(dev.room, s.body.screens[0].room_code, "the card pairs device ↔ screen by room code");
   assert.deepEqual([dev.selfCheck.status, dev.selfCheck.confirmed, [...dev.selfCheck.passed].sort()], ["PASSED", false, ["language", "settings_lock", "volume_control"]]);
   assert.equal(typeof dev.allow.MENU_LOCK, "boolean", "allow: the server's own command gate per button");
+  // a guest account the TV reported (the cleaning guide reads rooms[].accounts[].tag / cls)
+  const inst = String((await db.query(`SELECT install_id FROM tv_screens WHERE id=$1`, [x.r.screen])).rows[0].install_id);
+  await db.query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms) SELECT owner_id,$2,'00000000000000aa','UNKNOWN',$3,$3 FROM tv_screens WHERE id=$1`, [x.r.screen, inst, Date.now()]);
   const p = await get(routes.privacy(), "/api/pms/tv-privacy");
   assertContract("privacy.GET", p, "ok");
+  assert.deepEqual(p.body.rooms.find((r: Any) => r.room_id === x.r.id).accounts.map((a: Any) => [a.tag, a.cls]), [["00000000000000aa", "UNKNOWN"]]);
   assert.deepEqual(p.body.jobs.map((j: Any) => [j.id, j.room_id, j.staff_checked_at_ms]), [[job, x.r.id, null]]);
   fixture("sound.GET", s.body); fixture("devices.GET", d.body); fixture("privacy.GET", p.body);
   // «Ελέγχθηκε» on the cleaning: ok once, then refused (nothing left to check)
@@ -130,6 +134,29 @@ test("contract: GET sound / tv-devices / tv-privacy carry every field the room c
   const rv2 = await post(routes.privacy(), "/api/pms/tv-privacy", { action: "review", jobId: job });
   assertContract("privacy.review", rv2, "fail");
   assert.ok(hasText(rv2.body.error), `${rv2.body.error} has its own text`);
+});
+
+// ───────────────────────────── the cleaning guide: classify an account, «Καθαρισμός τώρα», «Ναι, όλα σωστά» ─────────────────────────────
+test("contract: the cleaning guide's calls — classifyAccount ok / refused, start / confirm cleanup trial refused with the codes the guide branches on", async () => {
+  const db = await setup();
+  const x = await drifted(db);
+  const inst = String((await db.query(`SELECT install_id FROM tv_screens WHERE id=$1`, [x.r.screen])).rows[0].install_id);
+  await db.query(`INSERT INTO tv_account_registry(owner_id,install_id,acct,class,first_seen_ms,last_seen_ms) SELECT owner_id,$2,'00000000000000bb','UNKNOWN',$3,$3 FROM tv_screens WHERE id=$1`, [x.r.screen, inst, Date.now()]);
+  const privacy = routes.privacy(), profiles = routes.profiles();
+  const cls = await post(privacy, "/api/pms/tv-privacy", { action: "classifyAccount", roomId: x.r.id, tag: "00000000000000bb", cls: "GUEST", stepUp: STEP });
+  assertContract("privacy.classifyAccount", cls, "ok");
+  assert.equal((await db.query(`SELECT class FROM tv_account_registry WHERE acct='00000000000000bb'`)).rows[0].class, "GUEST");
+  const none = await post(privacy, "/api/pms/tv-privacy", { action: "classifyAccount", roomId: x.r.id, tag: "00000000000000cc", cls: "HOTEL", stepUp: STEP });
+  assertContract("privacy.classifyAccount", none, "fail");
+  const noStep = await post(privacy, "/api/pms/tv-privacy", { action: "classifyAccount", roomId: x.r.id, tag: "00000000000000bb", cls: "HOTEL" });
+  assertContract("privacy.classifyAccount", noStep, "fail");
+  // no check-out waiting → «Καθαρισμός τώρα» is refused (NO_JOB or an earlier gate), «Ναι, όλα σωστά» has no result to approve
+  const st = await post(profiles, "/api/pms/tv-profiles", { action: "start_cleanup_trial", roomId: x.r.id, stepUp: STEP });
+  assertContract("profiles.start_cleanup_trial", st, "fail");
+  assert.ok(hasText(st.body.error), `${st.body.error} has its own text`);
+  const cf = await post(profiles, "/api/pms/tv-profiles", { action: "confirm_cleanup_trial", roomId: x.r.id, stepUp: STEP });
+  assertContract("profiles.confirm_cleanup_trial", cf, "fail");
+  assert.ok(hasText(cf.body.error), `${cf.body.error} has its own text`);
 });
 
 // ───────────────────────────── the power method: screen on/off only with «Εφαρμογή Corali TV» ─────────────────────────────

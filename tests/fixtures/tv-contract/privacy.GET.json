@@ -9,20 +9,20 @@
    "room_id": 1,
    "room_code": "113",
    "booking_id": 1,
-   "booking_ref": "OUT-1-1797195549046",
-   "checkout_at_ms": 1797195549046,
+   "booking_ref": "OUT-1-1797623194412",
+   "checkout_at_ms": 1797623194412,
    "status": "CLEARED_LOCAL_NEEDS_REVIEW",
    "attempt_count": 0,
    "error_code": "",
    "package_results": [],
-   "created_at_ms": 1797195549046,
+   "created_at_ms": 1797623194412,
    "finished_at_ms": null,
    "staff_checked_at_ms": null,
    "staff_checked_by": null,
    "executor": "tv_agent",
    "checks": {},
    "next_retry_ms": null,
-   "ready_at_ms": 1797195549046
+   "ready_at_ms": 1797623194412
   }
  ],
  "rooms": [
@@ -35,7 +35,14 @@
    "app_version": 30,
    "remove_profiles": false,
    "remove_accounts": false,
-   "accounts": []
+   "accounts": [
+    {
+     "tag": "00000000000000aa",
+     "cls": "UNKNOWN",
+     "first_seen": 1797623194498,
+     "by": null
+    }
+   ]
   }
  ],
  "protectedIds": [],
@@ -47,9 +54,9 @@
     "screenId": 1,
     "roomId": 1,
     "roomCode": "113",
-    "installShort": "tv2:lgcv",
+    "installShort": "tv2:wbty",
     "bindingVersion": 1,
-    "boundAt": 1797195547903,
+    "boundAt": 1797623193747,
     "appVersion": 30,
     "mismatchAt": null,
     "mismatchCode": "",

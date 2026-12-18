@@ -13,7 +13,7 @@ const SCREEN = ["room_id", "room_code", "active", "screen_seen_at", "screen_inte
 const COMMAND = ["id", "room_id", "command", "status", "error", "created_at", "source", "value"];
 const DEVICE = ["deviceId", "status", "room", "model", "firmware", "app", "caps", "allow", "trials", "trialCaps", "firmwareChange", "selfCheck", "profile", "autoCover"];
 const POLICY = ["defaultVolume", "minVolume", "maxVolume", "enforceMax"];
-const JOB = ["id", "room_id", "status", "checks", "ready_at_ms", "staff_checked_at_ms"];
+const JOB = ["id", "room_id", "status", "error_code", "checks", "ready_at_ms", "staff_checked_at_ms"];
 const CAP = ["name", "state", "reason", "reported", "mechanism"];
 const SELFCHECK = ["runId", "status", "caps", "passed", "failed", "reason", "confirmed", "stale", "finishedAt", "incomplete", "repeatIncomplete", "repeatWhy"];
 const FIRMWARE = ["from", "to", "at"];
@@ -22,8 +22,12 @@ const FAIL = ["ok", "error"];
 export const SITES = {
   "sound.GET": { method: "GET", url: "/api/pms/tv/sound", ok: ["ok", "screens", "history", "relocks", "policies", "preset", ...SCREEN.map((k) => `screens[].${k}`), ...COMMAND.map((k) => `history{}[].${k}`), ...POLICY.map((k) => `policies{}.${k}`), ...POLICY.map((k) => `preset.${k}`)], fail: [] },
   "devices.GET": { method: "GET", url: "/api/pms/tv-devices", ok: ["ok", "devices", "profiles", "profiles[].label", "profiles[].limits?", ...DEVICE.map((k) => `devices[].${k}`), ...CAP.map((k) => `devices[].caps[].${k}`), ...SELFCHECK.map((k) => `devices[].selfCheck.${k}`), ...FIRMWARE.map((k) => `devices[].firmwareChange.${k}`)], fail: [] },
-  "privacy.GET": { method: "GET", url: "/api/pms/tv-privacy", ok: ["ok", "jobs", "rooms", "rooms[].room_id", "rooms[].enabled", ...JOB.map((k) => `jobs[].${k}`)], fail: [] },
+  "privacy.GET": { method: "GET", url: "/api/pms/tv-privacy", ok: ["ok", "jobs", "rooms", "rooms[].room_id", "rooms[].enabled", "rooms[].executor", "rooms[].accounts", "rooms[].accounts[].tag", "rooms[].accounts[].cls", ...JOB.map((k) => `jobs[].${k}`)], fail: [] },
   "privacy.review": { method: "POST", url: "/api/pms/tv-privacy", action: "review", ok: ["ok"], fail: FAIL },
+  // the cleaning guide (GuidePanel in room-tv-simple): «Του επισκέπτη / Του ξενοδοχείου», «Καθαρισμός τώρα», «Ναι, όλα σωστά»
+  "privacy.classifyAccount": { method: "POST", url: "/api/pms/tv-privacy", action: "classifyAccount", ok: ["ok"], fail: FAIL },
+  "profiles.start_cleanup_trial": { method: "POST", url: "/api/pms/tv-profiles", action: "start_cleanup_trial", ok: ["ok"], fail: FAIL },
+  "profiles.confirm_cleanup_trial": { method: "POST", url: "/api/pms/tv-profiles", action: "confirm_cleanup_trial", ok: ["ok"], fail: FAIL },
   // the room controls (command() in room-tv-simple): the room's own result under results[roomId]
   // (also the bulk «Ένταση όλων σε N%»: SET_VOLUME to every room, each kept inside its limits → results{}.command / value)
   "sound.command": { method: "POST", url: "/api/pms/tv/sound", action: "command", ok: ["ok", "results", "results{}.queued", "results{}.error?", "results{}.command?", "results{}.value?", "commands"], fail: FAIL },
@@ -66,7 +70,7 @@ export const REGIONS: { file: string; from: string; to: string; v: string; sites
   { file: "app/pms/tv/room-tv-simple.tsx", from: "const [s, d, p] = await Promise.all", to: "setLoaded(true)", v: "d", sites: ["devices.GET"] },
   { file: "app/pms/tv/room-tv-simple.tsx", from: "const [s, d, p] = await Promise.all", to: "setLoaded(true)", v: "p", sites: ["privacy.GET"] },
   { file: "app/pms/tv/room-tv-simple.tsx", from: "async function command(", to: "return err;", v: "r", sites: ["sound.command", "sound.menu_lock", "sound.emergency_lock", "sound.language", "tv.screenCommand"] },
-  { file: "app/pms/tv/room-tv-simple.tsx", from: "async function act(", to: "return r;", v: "r", sites: ["devices.selfcheck_rerun", "devices.ack_firmware", "profiles.confirm_selfcheck", "sound.policy", "privacy.review"] },
+  { file: "app/pms/tv/room-tv-simple.tsx", from: "async function act(", to: "return r;", v: "r", sites: ["devices.selfcheck_rerun", "devices.ack_firmware", "profiles.confirm_selfcheck", "sound.policy", "privacy.review", "privacy.classifyAccount", "profiles.start_cleanup_trial", "profiles.confirm_cleanup_trial"] },
   { file: "app/pms/tv/room-tv-simple.tsx", from: "async function bulk(", to: "void load();\n  }", v: "r", sites: ["sound.menu_lock", "sound.command", "tv.screenOffEmpty"] },
   { file: "app/pms/tv/room-tv-simple.tsx", from: "onSave={async (v, all) => {", to: "setPolicies(r.policies); }", v: "r", sites: ["sound.policy"] },
   { file: "app/pms/tv/room-tv-simple.tsx", from: `case "selfcheck": if (d) void act(`, to: "break;", v: "r", sites: ["devices.selfcheck_rerun"] },
@@ -85,4 +89,9 @@ export const UI_ERROR_CODES: { file: string; code: string; sources: string[] }[]
   { file: "app/pms/tv/room-tv-simple.tsx", code: "ROOM_OCCUPIED", sources: ["app/api/pms/tv/sound/route.ts"] },
   { file: "app/pms/tv/room-tv-simple.tsx", code: "STEP_UP_REQUIRED", sources: ["app/api/pms/tv-devices/route.ts", "scripts/tv2.mjs"] },
   { file: "app/pms/tv/room-tv-simple.tsx", code: "ROOM_OCCUPIED_CONFIRM", sources: ["scripts/tv2.mjs"] },
+  // the cleaning guide: «Καθαρισμός τώρα» refused (start_cleanup_trial → scripts/tv2.mjs startCleanupTrial)
+  { file: "app/pms/tv/room-tv-simple.tsx", code: "NO_JOB", sources: ["scripts/tv2.mjs"] },
+  { file: "app/pms/tv/room-tv-simple.tsx", code: "FAILED_ON_FIRMWARE", sources: ["scripts/tv2.mjs"] },
+  { file: "app/pms/tv/room-tv-simple.tsx", code: "COMPONENT_NOT_REPORTED", sources: ["scripts/tv2.mjs"] },
+  { file: "app/pms/tv/room-tv-simple.tsx", code: "NO_PROFILE", sources: ["scripts/tv2.mjs"] },
 ];
