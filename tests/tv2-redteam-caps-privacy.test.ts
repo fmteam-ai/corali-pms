@@ -660,7 +660,7 @@ test("1.26 profile security: PROTECTED only with every Android user locked in TH
 });
 
 // ═══════════════════ v207 (owner 4/12/2026): the SUPERVISED check-out clearing test ═══════════════════
-test("RT-CT supervised cleanup trial: owner-verified, TEST db, empty room, the room's LATEST NEEDS_STAFF job only, 30′; never VERIFIED by itself; a check-in or expiry ends it; no command rides on it", async () => {
+test("RT-CT supervised cleanup trial: owner-verified, TEST db (production: «RT-CT prod»), empty room, the room's LATEST NEEDS_STAFF job only, 30′; never VERIFIED by itself; a check-in or expiry ends it; no command rides on it", async () => {
   const db = (cur = await fresh()); const r = await room(db.query, "113"); await open(db);
   const pid = await horizonProfile(db);
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);
@@ -816,7 +816,7 @@ test("RT-CT2 approving a supervised cleanup trial: only the owner (verified), on
   assert.equal(await state(), "SUPPORTED_VERIFIED", "back on the certified version: certified again");
 });
 
-test("RT-CT prod (owner 18/12/2026: «όλα από το PMS»): the supervised cleanup trial runs in PRODUCTION too — recorded as production, VERIFIED there only; a change of PMS environment ends the trial and its result", async () => {
+test("RT-CT prod (owner 18/12/2026: «όλα από το PMS»): the supervised cleanup trial runs in PRODUCTION too — recorded as production, VERIFIED there only; a change of PMS environment pauses the trial and blocks its result", async () => {
   const db = (cur = await fresh()); const r = await room(db.query, "112"); await open(db);
   await horizonProfile(db);
   const tv = makeTv(); await registerTv(db, tv); await enroll(db, tv, r.screen); await baselineSeen(db, r);

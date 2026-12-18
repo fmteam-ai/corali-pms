@@ -722,7 +722,7 @@ export async function activeCleanupTrial(c, owner, d, now = Date.now()) {
   const j = (await c.query(`SELECT status,error_code,staff_checked_at_ms,tv_screen_id FROM tv_privacy_jobs WHERE owner_id=$1 AND id=$2 AND executor='tv_agent'`, [owner, jobId])).rows[0];
   if (!j || Number(j.tv_screen_id) !== Number(d.tv_screen_id) || j.staff_checked_at_ms !== null) return null;
   if (!(j.status === "RUNNING" || j.status === "RETRY_PENDING" || j.status === "QUEUED" || (j.status === "NEEDS_STAFF" && String(j.error_code) === "CLEANUP_TRIAL"))) return null;
-  // owner 18/12/2026: the trial runs in the PMS environment it was started in (test / production) — a change ends it
+  // owner 18/12/2026: the trial runs in the PMS environment it was started in (test / production) — while the environment differs it is paused (no claim, no approval)
   if ((x.environment ?? "test") !== ((await testEnvironmentAt(c, owner)) ? "test" : "production")) return null;
   return { jobId, until: Number(x.until), mechanism: String(x.mechanism) };
 }

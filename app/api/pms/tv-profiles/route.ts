@@ -19,7 +19,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ stepUp, action: z.literal("confirm_test"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap, note: z.string().max(300).optional() }),
   // a 15-minute test of ONE capability on ONE TV (central administrator, verified): its commands may reach that TV
   z.object({ stepUp, action: z.literal("start_trial"), deviceId: z.string().regex(/^[a-z2-7]{20}$/), capability: cap }),
-  // v207 (owner 4/12/2026): a SUPERVISED test of the check-out clearing — one room, its latest job, 30′, TEST database only
+  // v207 (owner 4/12/2026): a SUPERVISED test of the check-out clearing — one room, its latest job, 30′; test or production PMS (owner 18/12/2026), recorded per environment
   z.object({ stepUp, action: z.literal("start_cleanup_trial"), roomId: z.number().int().positive() }),
   // …and its approval: the TV's own measured result of that trial → privacy_cleanup VERIFIED for this model + firmware
   z.object({ stepUp, action: z.literal("confirm_cleanup_trial"), roomId: z.number().int().positive() }),

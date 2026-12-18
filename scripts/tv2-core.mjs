@@ -259,7 +259,7 @@ export function scopeDiff(e, device, reportedCap) {
   // never matches (fail closed); only a pre-1.29 app (which cannot report it) is matched as «not reported»
   if (Number(device?.appVersion) >= COMPONENT_REPORT_MIN_VERSION && (certified === undefined || reportedCap?.component === undefined)) return "COMPONENT";
   if (certified !== reportedCap?.component) return "COMPONENT";
-  // the trial runs only on a TEST database: a record without an environment is a test one; review 5: a device whose
+  // a record without an environment predates 18/12/2026, when the trial ran only on a TEST database: it is a test one; review 5: a device whose
   // environment is not stated is production (never matches a test certification)
   if ((x.environment === "production" ? "production" : "test") !== (device?.environment === "test" ? "test" : "production")) return "ENV";
   return "";
