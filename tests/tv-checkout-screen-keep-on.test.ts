@@ -5,7 +5,7 @@
 import { test, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { freshDb, harness, loadModule, owner, OWNER, type DB } from "./helpers/route-harness.ts";
+import { freshDb, harness, loadModule, loadRoute, post, owner, OWNER, type DB } from "./helpers/route-harness.ts";
 import { room, enrolled, dev } from "./helpers/tv-fixtures.ts";
 import * as tv2 from "../scripts/tv2.mjs";
 
@@ -108,8 +108,10 @@ test("K4. reviews 18/12: only clearings the TV will run keep an empty room's scr
     [{ status: "RETRY_PENDING", retry: now + 30 * 60_000, created: now - 5 * H }, false, "automatic retry later than the window: off between runs"],
     [{ status: "RUNNING", lease: now + 5 * 60_000, created: now - 5 * H }, true, "a run in progress, whatever its age (2nd review, finding 1)"],
     [{ status: "RUNNING", lease: now - 1000, created: now - 5 * H }, false, "a run whose lease ran out"],
-    [{ status: "RETRY_PENDING", retry: 0, code: "GUEST_APP_REMOVAL", created: now - 5 * H }, true, "re-queued by staff (approved app removal; 2nd review, finding 2)"],
-    [{ status: "NEEDS_STAFF", retry: 0, code: "ACCOUNT_REMOVAL_FAILED", created: now - 5 * H }, true, "re-queued by staff («Επανάληψη»)"],
+    [{ status: "RETRY_PENDING", retry: 0, code: "GUEST_APP_REMOVAL", created: now - 5 * H }, false, "re-queued by staff, but no enrolled TV that can take it (3rd review; enrolled: K4b)"],
+    [{ status: "NEEDS_STAFF", code: "CAPABILITY_CHANGED", retry: now + 300_000 }, false, "stopped: capability changed"],
+    [{ status: "NEEDS_STAFF", code: "CAPABILITY_REVOKED", retry: 0 }, false, "stopped: capability revoked, even after a staff retry"],
+    [{ status: "NEEDS_STAFF", code: "DEVICE_UNBOUND", retry: 0 }, false, "stopped: TV unbound"],
     [{ status: "RETRY_PENDING", retry: 0, created: now - 25 * H }, false, "older than a day"],
     [{ status: "QUEUED", executor: "gateway" }, false, "gateway job"],
   ];
@@ -120,26 +122,40 @@ test("K4. reviews 18/12: only clearings the TV will run keep an empty room's scr
   }
 });
 
-test("K4b. a staff «Επανάληψη» of a morning check-out, in the afternoon: the screen wakes, then goes off after the run", async () => {
-  const { db, r } = await setup();
+test("K4b. a staff «Επανάληψη» (real route) of a morning check-out, in the afternoon, on an enrolled TV: the screen wakes, then goes off after the run; a gated TV's job never keeps it lit", async () => {
+  const db = await freshDb(); dbs.push(db);
+  harness.db = db; harness.user = owner();
+  await db.query(`INSERT INTO tv_power_settings(owner_id,settings_json,auth_key_encrypted,updated_by,updated_at) VALUES($1,$2,'',1,1)`, [OWNER, JSON.stringify({ enabled: true, autoOn: true, autoOff: true })]);
+  const { r } = await enrolled(db, "112");
+  await db.query(`UPDATE tv_screens SET power_method='android_agent' WHERE id=$1`, [r.screen]);
   const commands = await loadModule("lib/tv-commands.ts");
-  const check = () => commands.agentCheck(OWNER, r.id, { interactive: true, version: 33, admin: true });
+  const check = () => commands.agentCheck(OWNER, r.id, { interactive: true, version: 30, admin: true });
+  const retry = async (jobId: number) => assert.equal((await post(loadRoute("app/api/pms/tv-privacy/route.ts"), "/api/pms/tv-privacy", { action: "retry", jobId })).status, 200);
   const b = await out(db, r.id, "K4b");
   await check();
   await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
   const j = Number((await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor,status,error_code) VALUES($1,$2,$3,$4,$5,$5,'tv_agent','NEEDS_STAFF','ACCOUNT_REMOVAL_FAILED') RETURNING id`, [OWNER, b, r.id, r.screen, Date.now() - 5 * 3600_000])).rows[0].id);
   await check();
   assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF"]);
-  // the route's retry for a TV job (app/api/pms/tv-privacy/route.ts): status kept, next_retry_ms=0
-  await db.query(`UPDATE tv_privacy_jobs SET next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE id=$1`, [j]);
+  await retry(j);
+  assert.equal(Number((await db.query(`SELECT next_retry_ms FROM tv_privacy_jobs WHERE id=$1`, [j])).rows[0].next_retry_ms), 0, "the route's retry");
   await check();
   assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON"], "woken for the re-run");
-  await db.query(`UPDATE tv_privacy_jobs SET status='RUNNING',next_retry_ms=NULL,lease_until_ms=$2 WHERE id=$1`, [j, Date.now() + 600_000]);
+  // the claim (scripts/tv-agent-privacy.mjs) keeps next_retry_ms: RUNNING with a live lease
+  await db.query(`UPDATE tv_privacy_jobs SET status='RUNNING',lease_until_ms=$2 WHERE id=$1`, [j, Date.now() + 600_000]);
   await check();
   assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON"], "kept on during the run");
-  await db.query(`UPDATE tv_privacy_jobs SET status='READY',lease_until_ms=NULL,finished_at_ms=$2 WHERE id=$1`, [j, Date.now()]);
+  await db.query(`UPDATE tv_privacy_jobs SET status='READY',lease_until_ms=NULL,next_retry_ms=NULL,finished_at_ms=$2 WHERE id=$1`, [j, Date.now()]);
   await check();
   assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON", "SCREEN_OFF"], "off after it");
+  // 3rd review: a job stopped by the capability gate, retried by staff, keeps next_retry_ms=0 but nothing will run it
+  await db.query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_CHANGED',next_retry_ms=NULL,finished_at_ms=NULL WHERE id=$1`, [j]);
+  await retry(j);
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "gated job after a retry");
+  await db.query(`UPDATE tv_privacy_jobs SET error_code='ACCOUNT_REMOVAL_FAILED' WHERE id=$1`, [j]);
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), true, "fixture: same job, not gated");
+  await db.query(`UPDATE tv_devices SET status='REVOKED' WHERE owner_id=$1`, [OWNER]);
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "no ACTIVE enrolled TV to take it");
 });
 
 test("K5. a running supervised cleanup trial keeps the screen on (whatever the job's age); it ends with the trial", async () => {
