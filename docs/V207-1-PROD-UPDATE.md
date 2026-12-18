@@ -43,3 +43,4 @@ f=/root/corali-v207-1-prod-update.sh && setsid -w runuser -u corali -- env -i PA
 ## Αποτέλεσμα
 18/12/2026 07:04 UTC — **ΟΛΑ ΕΝΤΑΞΕΙ**: pms + booking = v207 (v207.1, πακέτο `217603dd`) υγιή· κανένα αρχείο σελίδας δεν λείπει στο PMS και στο Booking· endpoints OK· καμία διεργασία ως root· online κρατήσεις ανοιχτές. Log: `/root/corali-v207-1-prod-update-20261218T070455Z.log`. (Πρώτη εκτέλεση 07:03: ΣΤΟΠ πριν από κάθε αλλαγή — το πακέτο δεν είχε ανέβει ακόμη.)
 - 18/12/2026: ο ιδιοκτήτης επιβεβαίωσε ότι ανοίγουν κανονικά οι σελίδες `/pms/marketing` και `/pms/marketing/settings` (`docs/qa/wave0/prod/v2071-marketing-*.png`).
+- 18/12/2026: «Υποβολή όλων στη Meta» — `booking_confirmation_room` και `instay_check` σε έλεγχο (⏳) στις 6 γλώσσες, 48/60 εγκεκριμένα (`docs/qa/wave0/prod/v2071-whatsapp-templates-submitted.png`). Μετά την έγκριση: δεύτερο πάτημα για να γραφτεί το νέο όνομα στην επιβεβαίωση.
