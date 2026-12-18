@@ -10,7 +10,7 @@ import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WIND
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, cleanLocale, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
-import { clearingPending } from "../scripts/room-vacate.mjs";
+import { activeCleanupTrial, TV2_PREFIX } from "../scripts/tv2.mjs";
 import { normalizeModelKey } from "../scripts/tv2-core.mjs";
 
 export type CommandRow = { id: number; room_id: number; command: string; source: string; status: string; error: string; created_at: number; delivered_at: number | null; finished_at: number | null; value: number | null; cap: number | null; result_volume: number | null; result_muted: number | null; not_before: number | null; result_text: string };
@@ -204,17 +204,41 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
   if (settings.enabled) {
     const today = hotelToday();
     const stays = (await db().query(`SELECT status,check_in,check_out FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3`, [ownerId, roomId, today])).rows;
-    // 18/12/2026 (owner: «πατάω Δοκιμή καθαρισμού 30′ και κλείνει η τηλεόραση»): like the plug path (lib/tv-power.ts),
-    // the screen stays on while the TV still has a privacy clearing to run (check-out job or cleanup trial); the
-    // automatic SCREEN_OFF follows once that job has ended.
+    // 18/12/2026 (owner: «πατάω Δοκιμή καθαρισμού 30′ και κλείνει η τηλεόραση»): the screen stays on while the TV
+    // still has a privacy clearing to run (check-out job or a running cleanup trial); the automatic SCREEN_OFF follows
+    // once that has ended (agentClearingPending).
     const want = desiredPower(stays.map((x) => ({ status: String(x.status), check_in: String(x.check_in), check_out: String(x.check_out) })), today, hotelTime(), settings.onTime)
-      || (await clearingPending(db(), ownerId, roomId));
+      || (await agentClearingPending(ownerId, roomId, now));
     const auto = autoCommand(row.screen_auto_state === null ? null : String(row.screen_auto_state), want, settings);
     if (auto.state !== row.screen_auto_state) await db().query(`UPDATE tv_screens SET screen_auto_state=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, auto.state]);
     if (auto.command) await queueCommand(ownerId, roomId, auto.command, "auto", null);
   }
   await expire(ownerId, roomId, now);
   return { command: await deliver(ownerId, roomId, now, false, gate), policy, standby };
+}
+
+/**
+ * Keep the screen on for the TV's own privacy clearing (agent path only; the plug path keeps its clearingPending rule).
+ * Narrower than clearingPending (review 18/12/2026, finding 1): a running supervised cleanup trial of this room's TV,
+ * or a tv_agent job the TV will still run — QUEUED / RUNNING / RETRY_PENDING, or back to staff with a TV retry —
+ * created in the last AGENT_CLEARING_KEEP_ON_MS and not a trial record (CLEANUP_TRIAL / CLEANUP_TRIAL_RESULT: those
+ * count only while the trial runs). A job nothing will run (old TV, gateway, expired or finished trial) never keeps an
+ * empty room's screen lit for long.
+ */
+export const AGENT_CLEARING_KEEP_ON_MS = 2 * 3600_000;
+export async function agentClearingPending(ownerId: string, roomId: number, now = Date.now()): Promise<boolean> {
+  const job = await db().query(
+    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND staff_checked_at_ms IS NULL AND created_at_ms>$3
+        AND COALESCE(error_code,'') NOT LIKE 'CLEANUP\\_TRIAL%'
+        AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)) LIMIT 1`,
+    [ownerId, roomId, now - AGENT_CLEARING_KEEP_ON_MS],
+  );
+  if (job.rows.length) return true;
+  const s = (await db().query(`SELECT install_id FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [ownerId, roomId])).rows[0];
+  const install = String(s?.install_id ?? "");
+  if (!install.startsWith(TV2_PREFIX)) return false;
+  const d = (await db().query(`SELECT * FROM tv_devices WHERE owner_id=$1 AND device_id=$2`, [ownerId, install.slice(TV2_PREFIX.length)])).rows[0];
+  return Boolean(d && (await activeCleanupTrial(db(), ownerId, d, now)));
 }
 
 /** Hand over the newest waiting command once (atomic). soundOnly: rooms not run by the app keep screen commands back. */
