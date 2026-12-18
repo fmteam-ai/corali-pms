@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Corali PMS v207.4 — ONE-COMMAND update of PRODUCTION (pms.hotelcorali.gr + booking.hotelcorali.gr), v207.3 → v207.4.
 #
-# v207.4 (commit f188fe19, package bac61f05): a room TV run by the app («android_agent») is no
-# longer turned off by the automatic check-out off while the TV still has its privacy clearing to run (check-out job,
-# a staff «Επανάληψη», or a running «▶ Δοκιμή καθαρισμού 30′»); the off follows once that run has ended (owner
-# 18/12/2026: «πατάω Δοκιμή καθαρισμού 30 και κλείνει η τηλεόραση»). Gates: tsc 0, eslint 0, 1762 tests 0 fail,
-# e2e 13/13, rehearsal 37/37, independent reviews (5 rounds) CLEAN. Needs the owner's explicit approval before it is run.
+# v207.4 (commit 0d9a2cd0, package 41d1cc9b): the TV cleaning guide on the simple Corali TV page — one sentence and one
+# button per room after a check-out («Του επισκέπτη / Του ξενοδοχείου», «🧹 Καθαρισμός τώρα», «✓ Ναι, όλα σωστά»), owner
+# 18/12/2026: «φτιαξε ενα αυτοματο οδηγο να τα διορθωνει ολα»; and the TV welcome message in the guest's language (the
+# title was French, the text English). Gates: tsc 0, eslint 0, 1766 tests 0 fail, e2e 13/13, QA 24/24, rehearsal 37/37,
+# independent reviews (3 rounds) CLEAN. Needs the owner's explicit approval before it is run.
 # Run as root in WHM → Terminal, through the one command in docs/V207-4-PROD-UPDATE.md (it checks this script's SHA-256).
 #
 #   1. checks before: production is v207 and healthy · no application process as root
@@ -20,7 +20,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="bac61f05435ede1ec66f7fb98207381d85ffe70ec8ff93073706a80513aee055"
+PKG_SHA="41d1cc9b975a5d1d9175c25865858d3ccb1ae8ce3fa514b5ef7ad09edbeab767"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 PROD_PMS="/home/corali/apps/corali-pms"
 PROD_BOOKING="/home/corali/apps/corali-booking"
