@@ -10,6 +10,7 @@ import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WIND
 import { pushNotification } from "@/lib/pms-notifications";
 import { agentState, autoCommand, cleanLocale, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
+import { clearingPending } from "../scripts/room-vacate.mjs";
 import { normalizeModelKey } from "../scripts/tv2-core.mjs";
 
 export type CommandRow = { id: number; room_id: number; command: string; source: string; status: string; error: string; created_at: number; delivered_at: number | null; finished_at: number | null; value: number | null; cap: number | null; result_volume: number | null; result_muted: number | null; not_before: number | null; result_text: string };
@@ -203,7 +204,11 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
   if (settings.enabled) {
     const today = hotelToday();
     const stays = (await db().query(`SELECT status,check_in,check_out FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status IN ('confirmed','checked_in') AND check_in<=$3 AND check_out>=$3`, [ownerId, roomId, today])).rows;
-    const want = desiredPower(stays.map((x) => ({ status: String(x.status), check_in: String(x.check_in), check_out: String(x.check_out) })), today, hotelTime(), settings.onTime);
+    // 18/12/2026 (owner: «πατάω Δοκιμή καθαρισμού 30′ και κλείνει η τηλεόραση»): like the plug path (lib/tv-power.ts),
+    // the screen stays on while the TV still has a privacy clearing to run (check-out job or cleanup trial); the
+    // automatic SCREEN_OFF follows once that job has ended.
+    const want = desiredPower(stays.map((x) => ({ status: String(x.status), check_in: String(x.check_in), check_out: String(x.check_out) })), today, hotelTime(), settings.onTime)
+      || (await clearingPending(db(), ownerId, roomId));
     const auto = autoCommand(row.screen_auto_state === null ? null : String(row.screen_auto_state), want, settings);
     if (auto.state !== row.screen_auto_state) await db().query(`UPDATE tv_screens SET screen_auto_state=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, auto.state]);
     if (auto.command) await queueCommand(ownerId, roomId, auto.command, "auto", null);
