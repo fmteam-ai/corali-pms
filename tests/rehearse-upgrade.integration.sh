@@ -222,5 +222,24 @@ sleep 2; t0=$SECONDS; kill -TERM "$pid" 2>/dev/null || true; set +e; wait "$pid"
 unlock_rooms
 [[ "$rc" == 130 && "$took" -le 12 ]] && ! left_behind && untouched && ok "interrupted while production is locked → exit 130 in ${took}s, cleaned up" || ko "interruption while locked (rc=$rc, ${took}s)"
 
+# 7. Production already on v207 with a TV enrolled (TV 112, 18/12/2026): the rehearsal keeps exactly the TVs that were
+#    enrolled before (here 1) and passes — the v206 → v207 rule «no TV may be enrolled» only meant «the migration enrolls none».
+createdb corali_pms207
+psql -X -q -d corali_pms207 -c "GRANT CREATE, USAGE ON SCHEMA public TO corali_owner" >/dev/null
+url207="postgresql://corali_app:app-secret@localhost:$port/corali_pms207"
+DATABASE_URL="$url207" PMS_OWNER_ID=hotel-corali node "$rel/scripts/init-postgres.mjs" >"$box/i207.log" 2>&1 || { ko "v207 fixture"; tail -5 "$box/i207.log"; }
+psql -X -q -v ON_ERROR_STOP=1 "$url207" >/dev/null <<'SQL'
+INSERT INTO rooms(owner_id,code,room_type) VALUES ('hotel-corali','112','double'),('hotel-corali','113','double');
+INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,app_version,privacy_clear,privacy_executor,menu_lock_state,install_id)
+  SELECT 'hotel-corali',id,'tok-'||code,1,1,CASE code WHEN '112' THEN 33 ELSE 22 END,CASE code WHEN '112' THEN 1 ELSE 0 END,CASE code WHEN '112' THEN 'tv_agent' ELSE 'gateway' END,'LOCKED',
+         CASE code WHEN '112' THEN '0b5c7a1e-1f2d-4c3b-8a9e-0123456789ab' END FROM rooms;
+SQL
+cp -p "$prod_env" "$box/env.bak"; sed -i "s#/corali_pms\$#/corali_pms207#" "$prod_env"
+set +e; rehearse >"$box/r207.log" 2>&1; rc=$?; set -e
+cp -p "$box/env.bak" "$prod_env"
+[[ "$rc" == 0 ]] && grep -q "UPGRADE REHEARSAL PASS — v207 ($sha)" "$box/r207.log" && grep -q "the migration enrolled no TV (1 enrolled before and after" "$box/r207.log" && ! left_behind \
+  && ok "production already on v207 with an enrolled TV: PASS, the enrolled TV kept, none added" || { ko "v207 → v207 with an enrolled TV (rc=$rc)"; tail -20 "$box/r207.log"; }
+dropdb corali_pms207
+
 echo "Rehearsal acceptance: $pass PASS, $failn FAIL"
 [[ "$failn" == 0 ]]

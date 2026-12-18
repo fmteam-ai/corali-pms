@@ -390,7 +390,9 @@ SQL
 # Baselines: migration runs already in production, READY TV clearings already there.
 runs_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.migration_runs') IS NULL THEN 0 ELSE (xpath('/row/m/text()', query_to_xml('SELECT COALESCE(max(id),0) AS m FROM public.migration_runs', false, true, '')))[1]::text::bigint END")"
 ready_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.tv_privacy_jobs') IS NULL THEN 0 ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.tv_privacy_jobs WHERE status=''READY''', false, true, '')))[1]::text::bigint END")"
-num "migration runs" "$runs_before"; num "READY clearings" "$ready_before"
+# TVs already enrolled in production (v207+: a TV connected with 1.22+): the migration must keep exactly those, add none
+enrolled_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tv_screens' AND column_name='install_id') THEN 0 ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.tv_screens WHERE install_id IS NOT NULL', false, true, '')))[1]::text::bigint END")"
+num "migration runs" "$runs_before"; num "READY clearings" "$ready_before"; num "enrolled TVs" "$enrolled_before"
 
 url() { echo "postgresql://app@/$1?host=$scratch&port=$port"; }
 echo "[2/5] Migration of $version on the copy (twice, as a non-superuser login, as in production)..."
@@ -451,11 +453,11 @@ sq "$REHEARSAL" -c "SELECT r.code AS room, s.app_version AS app, CASE WHEN s.ins
   FROM public.tv_screens s JOIN public.rooms r ON r.id=s.room_id AND r.owner_id=s.owner_id WHERE s.active=1 ORDER BY r.code" | clean
 enrolled="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM public.tv_screens WHERE install_id IS NOT NULL")"
 num "enrolled TVs" "$enrolled"
-[[ "$enrolled" == 0 ]] || fail "$enrolled TVs look enrolled right after the migration"
+[[ "$enrolled" == "$enrolled_before" ]] || fail "$enrolled TVs look enrolled right after the migration ($enrolled_before before it)"
 ready_after="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM public.tv_privacy_jobs WHERE status='READY'")"
 num "READY clearings" "$ready_after"
-(( ready_after <= ready_before )) || fail "$((ready_after - ready_before)) new READY clearings after the migration (no TV is enrolled)"
-echo "      OK — every TV starts LEGACY (not enrolled): no clearing is handed out and none becomes READY until 1.21 + enrollment."
+(( ready_after <= ready_before )) || fail "$((ready_after - ready_before)) new READY clearings after the migration"
+echo "      OK — the migration enrolled no TV ($enrolled_before enrolled before and after; the others stay LEGACY until 1.21 + enrollment) and made no clearing READY."
 cat >"$work/tv-items.mjs" <<'NODE'
 import { createRequire } from "node:module";
 const [release, url, owner] = process.argv.slice(2);
