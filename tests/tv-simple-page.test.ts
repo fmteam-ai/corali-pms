@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { controlReason, privacyLine, NEW_APP_CLEANUP, roomStatus, feedback, actionError, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
+import { cleanupGuide, controlReason, privacyLine, NEW_APP_CLEANUP, roomStatus, feedback, actionError, type SDevice, type SScreen } from "../app/pms/tv/room-status.ts";
 
 const JARGON = /UNKNOWN|VERIFIED|DRIFT|SECURITY DEGRADED|UNSUPPORTED|fingerprint|mechanism/;
 const MAIN = ["app/pms/tv/room-tv-simple.tsx", "app/pms/tv/tv-check-wizard.tsx"];
@@ -330,4 +330,42 @@ test("history: a check-out the TV proved clean shows no staff «Ελέγχθηκ
   const src = readFileSync("app/pms/tv/privacy-manager.tsx", "utf8");
   const cell = src.slice(src.indexOf("<td>{j.staff_checked_at_ms ?"), src.indexOf("T.markReviewed}</button>"));
   assert.match(cell, /canReview && !autoReady\(j\) && \[/, "the review button is offered only when the TV did not prove the room clean");
+});
+
+// Owner 18/12/2026 («φτιάξ' το πιο απλό… ένας αυτόματος οδηγός»): the check-out cleaning as one guide per room
+test("cleaning guide: unknown account → whose? · cleaning pending → «Καθαρισμός τώρα» · running → wait · result → approve; plain words", () => {
+  const cleanCap = (state: string, reported = ["x"]) => ({ name: "privacy_cleanup", state, reason: "", reported });
+  const d = (x: Record<string, unknown> = {}) => ({ ...device({ caps: [cleanCap("SUPPORTED_UNVERIFIED")] }), ...x });
+  const room = (accounts: { tag: string; cls: string }[] = []) => ({ enabled: true, executor: "tv_agent", accounts });
+  const job = (status: string, staff: number | null = null) => ({ room_id: 1, id: 9, status, checks: {}, ready_at_ms: null, staff_checked_at_ms: staff });
+  const T = "3806f6aa11223344";
+  // nothing to do / not this executor / switched off → the ordinary line
+  assert.equal(cleanupGuide({ d: d(), room: room(), job: null, now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d(), room: { ...room(), executor: "gateway" }, job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d(), room: { ...room(), enabled: false }, job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: null, room: room(), job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  // 1. an account nobody classified comes first (hotel accounts are never asked about)
+  const c = cleanupGuide({ d: d(), room: room([{ tag: "a7aa42bb11223344", cls: "HOTEL" }, { tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF"), now, isOwner: true });
+  assert.equal(c?.step, "classify"); assert.equal(c && "tag" in c ? c.tag : "", T); assert.match(c!.text, /#3806f6/);
+  // …but never during a stay / after a finished check-out (the check-out decides the guest's account by itself)
+  assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: null, now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("READY"), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "UNKNOWN" }]), job: job("NEEDS_STAFF", now - 1), now, isOwner: true }), null);
+  // 2. a pending check-out, not certified yet → start the cleaning (only while the job waits; a staff-checked one is done)
+  assert.equal(cleanupGuide({ d: d(), room: room([{ tag: T, cls: "GUEST" }]), job: job("NEEDS_STAFF"), now, isOwner: true })?.step, "start");
+  assert.equal(cleanupGuide({ d: d(), room: room(), job: job("NEEDS_STAFF", now - 1), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d(), room: room(), job: job("READY"), now, isOwner: true }), null);
+  // certified (automatic) or not supported → no supervised cleaning offered
+  assert.equal(cleanupGuide({ d: d({ caps: [cleanCap("SUPPORTED_VERIFIED")] }), room: room(), job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d({ caps: [cleanCap("UNSUPPORTED")] }), room: room(), job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  assert.equal(cleanupGuide({ d: d({ caps: [cleanCap("SUPPORTED_UNVERIFIED", [])] }), room: room(), job: job("NEEDS_STAFF"), now, isOwner: true }), null);
+  // 3. running → wait; 4. a result → look at the TV and approve
+  assert.equal(cleanupGuide({ d: d({ cleanupTrial: now + 60_000 }), room: room(), job: job("NEEDS_STAFF"), now, isOwner: true })?.step, "running");
+  assert.equal(cleanupGuide({ d: d({ cleanupTrial: now - 1, cleanupResult: 9 }), room: room(), job: job("READY"), now, isOwner: true })?.step, "approve");
+  // not the owner → the step is shown, the owner does it
+  const staff = cleanupGuide({ d: d(), room: room(), job: job("NEEDS_STAFF"), now, isOwner: false });
+  assert.equal(staff && "owner" in staff ? staff.owner : true, false);
+  // plain Greek, no technical words
+  for (const g of [c, staff, cleanupGuide({ d: d({ cleanupTrial: now + 60_000 }), room: room(), job: null, now, isOwner: true }), cleanupGuide({ d: d({ cleanupResult: 9 }), room: room(), job: null, now, isOwner: true })])
+    assert.doesNotMatch(g!.text, JARGON);
 });

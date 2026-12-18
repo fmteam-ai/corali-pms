@@ -1091,6 +1091,10 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .tvsNotice{margin:0;padding:8px 10px;border-radius:10px;background:#fff6e0;color:#6b4800;font-size:14px}
 .tvsPrivacy{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;font-size:14px;padding-top:8px;border-top:1px dashed #d6e0e3}
 .tvsPrivacy.ok{color:#0f6e45}.tvsPrivacy.warn{color:#9a5b00}.tvsPrivacy.wait{color:#2d5f9e}.tvsPrivacy.muted{color:#5b6b70}
+/* owner 18/12/2026: the check-out cleaning guide — one sentence, one button */
+.tvsGuide{margin:8px 0;padding:12px 14px;border-radius:12px;border:2px solid #e0a13a;background:#fff8ea;display:grid;gap:8px;font-size:15px}
+.tvsGuide.wait{border-color:#7aa6d8;background:#eef5fd}
+.tvsGuide p{margin:0}.tvsGuideTitle{font-weight:700}
 .tvsLink{background:none;border:0;padding:6px 0;color:#2d5f9e;text-decoration:underline;cursor:pointer;font-size:13px;justify-self:start}
 .tvsEmergencyLink{color:#8a3a2a}
 .tvsPanel,.tvsWizard{border:1px solid #c9d6da;border-radius:12px;padding:12px;background:#f8fbfb;display:grid;gap:10px}
@@ -1124,4 +1128,5 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
   .tvsBtn:hover:not(:disabled){background:#243840}.tvsPanel,.tvsWizard{background:#1a2a2f;border-color:#34484f}.tvsEmergency{background:#2a1c1a}
   .tvsFeedback{background:#21333a}.tvsNotice,.tvFallback{background:#33290f;color:#f1d48f}.tvsHint,.tvsMuted,.tvsLabel,.tvsVolLine,.tvTech>summary small{color:#9fb2b8}
   .tvsStatus.ok,.tvsFeedback.ok,.tvsPrivacy.ok{color:#6fd39f}.tvsStatus.warn,.tvsPrivacy.warn,.tvsWhy{color:#f0b65a}.tvsStatus.bad,.tvsBad{color:#ff8a76}
+  .tvsGuide{background:#33290f;border-color:#b07a22;color:#f3e6c8}.tvsGuide.wait{background:#16283a;border-color:#3d6a9a;color:#d6e6f7}
 }

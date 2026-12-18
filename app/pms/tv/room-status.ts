@@ -295,6 +295,9 @@ export const ACTION_ERR: Record<string, string> = {
   NO_SELFCHECK_RESULT: "δεν υπάρχει αποτέλεσμα για επιβεβαίωση", ALREADY_CONFIRMED: "έχει ήδη επιβεβαιωθεί", SELFCHECK_STALE: "ο έλεγχος είναι παλιός — πατήστε Ξανά έλεγχος",
   REASON_REQUIRED: "γράψτε την αιτία (τουλάχιστον 5 γράμματα)", TV_OFFLINE: "η τηλεόραση είναι εκτός σύνδεσης", EMERGENCY_LIMIT: "έγιναν ήδη 3 έκτακτα ξεκλειδώματα σήμερα σε αυτό το δωμάτιο",
   TV_UNLOCKED: "οι ρυθμίσεις είναι ξεκλείδωτες — πατήστε πρώτα Κλείδωμα", OWNER_ADMIN_ONLY: "μόνο ιδιοκτήτης ή διαχειριστής", NOT_NEEDED: "δεν χρειάζεται έλεγχος", CHANGED: "η τηλεόραση άλλαξε — δοκιμάστε ξανά",
+  NO_JOB: "δεν υπάρχει check-out που περιμένει καθαρισμό", TRIAL_RUNNING: "ο καθαρισμός τρέχει ήδη — περιμένετε",
+  FAILED_ON_FIRMWARE: "ο καθαρισμός έχει αποτύχει σε αυτή την τηλεόραση — καλέστε τον τεχνικό", NO_TRIAL_RESULT: "δεν υπάρχει ακόμη αποτέλεσμα — περιμένετε λίγο",
+  COMPONENT_NOT_REPORTED: "λείπει το πρόσθετο καθαρισμού στην τηλεόραση — καλέστε τον τεχνικό",
   NO_SCREEN: "δεν υπάρχει τηλεόραση σε αυτό το δωμάτιο", NOTHING_TO_ACK: "δεν υπάρχει κάτι να ελεγχθεί", INVALID_INPUT: "μη έγκυρα στοιχεία", NETWORK: "δεν στάλθηκε (δίκτυο)", FORBIDDEN: "δεν επιτρέπεται",
 };
 export const actionError = (code: string) => ACTION_ERR[code] ?? SHORT[code] ?? "δεν έγινε — δοκιμάστε ξανά";
@@ -487,4 +490,39 @@ export function bulkResult(results: Record<string, { queued: boolean; error?: st
   // «Ένταση όλων σε N%»: the rooms whose limits gave another volume, with the volume they got
   const moved = want === null ? [] : all.filter(([, r]) => r.queued && r.value !== undefined && r.value !== null && r.value !== want).map(([id, r]) => `${codeOf(Number(id))} → ${r.value}%`);
   return { tone: sent ? "ok" : "bad", text: `${sent ? `✓ Στάλθηκε σε ${sent} ${sent === 1 ? "δωμάτιο" : "δωμάτια"}.` : "✗ Δεν στάλθηκε σε κανένα δωμάτιο."}${moved.length ? ` Μέσα στα όριά τους: ${moved.join(", ")}.` : ""}${not.length ? ` Δεν στάλθηκε: ${not.join(", ")}.` : ""}` };
+}
+
+/**
+ * Owner 18/12/2026 («δεν καταλαβαίνω, φτιάξ' το πιο απλό… ένας αυτόματος οδηγός»): the check-out cleaning of ONE room as
+ * a guide — one plain sentence and the one button that moves it on, in order: an unknown Google account on the TV (whose
+ * is it?) → the supervised cleaning while the TV is not certified yet (start it; it wakes the TV) → wait while it runs →
+ * look at the TV and approve the result (from then on it is automatic). null: nothing for the guide — the ordinary line.
+ * It only orders the existing owner actions (each still checked by the server, with password + 2FA); it decides nothing.
+ */
+export type GuideRoom = { enabled: boolean; executor?: string; accounts?: { tag: string; cls: string }[] };
+export type GuideDevice = SDevice & { cleanupTrial?: number | null; cleanupResult?: number | null };
+export type CleanupGuide =
+  | { step: "classify"; tone: "warn"; text: string; tag: string; owner: boolean }
+  | { step: "running"; tone: "wait"; text: string }
+  | { step: "approve"; tone: "warn"; text: string; owner: boolean }
+  | { step: "start"; tone: "warn"; text: string; owner: boolean };
+const PENDING_JOB = ["QUEUED", "RUNNING", "RETRY_PENDING", "NEEDS_STAFF"];
+export function cleanupGuide(x: { d: GuideDevice | null; room: GuideRoom | null; job: SJob | null; now: number; isOwner: boolean }): CleanupGuide | null {
+  const { d, room, job, now, isOwner } = x;
+  if (!d || !room?.enabled || (room.executor ?? "tv_agent") !== "tv_agent") return null;
+  // only for a check-out still waiting: during a stay the guest's account is «unknown» until the check-out decides it
+  // by itself (never ask about every guest's account while they are still in the room)
+  const waiting = Boolean(job && PENDING_JOB.includes(job.status) && job.staff_checked_at_ms === null);
+  const unknown = waiting ? (room.accounts ?? []).find((a) => a.cls === "UNKNOWN") : undefined;
+  if (unknown) return { step: "classify", tone: "warn", tag: unknown.tag, owner: isOwner,
+    text: `Στην τηλεόραση υπάρχει λογαριασμός Google (#${unknown.tag.slice(0, 6)}) και δεν ξέρουμε σε ποιον ανήκει. Τον έβαλε ο επισκέπτης ή το ξενοδοχείο;` };
+  if ((d.cleanupTrial ?? 0) > now) return { step: "running", tone: "wait",
+    text: "⏳ Η τηλεόραση καθαρίζει τώρα (λογαριασμός επισκέπτη, εφαρμογές). Περιμένετε 2–5 λεπτά — η σελίδα ενημερώνεται μόνη της." };
+  if (d.cleanupResult) return { step: "approve", tone: "warn", owner: isOwner,
+    text: "Η τηλεόραση τελείωσε τον καθαρισμό. Κοιτάξτε την: έμεινε μόνο ο λογαριασμός του ξενοδοχείου και δουλεύει το internet;" };
+  const cap = d.caps.find((c) => c.name === "privacy_cleanup");
+  const canTrial = Boolean(cap && cap.state !== "SUPPORTED_VERIFIED" && cap.state !== "UNSUPPORTED" && (cap.reported ?? []).length > 0);
+  if (canTrial && waiting) return { step: "start", tone: "warn", owner: isOwner,
+    text: "Ο επισκέπτης έφυγε, αλλά η τηλεόραση δεν έχει καθαριστεί ακόμη. Πατήστε «Καθαρισμός τώρα»: η τηλεόραση ανάβει και καθαρίζει μόνη της." };
+  return null;
 }
