@@ -306,9 +306,12 @@ export async function agentPrivacyClaim(ownerId: string, roomId: number, version
   if (!gate.allowed || gate.onlyJobId !== null) {
     // not «the TV has not started» — staff must check this TV by hand (NEEDS STAFF), never READY
     // (under a supervised trial: every job of the room but the trial's one)
+    // (18/12/2026, 4th review: + a NEEDS_STAFF job staff re-queued («Επανάληψη»: next_retry_ms=0) — nothing will run it
+    //  either; a trial record keeps its own code)
     await db().query(
       `UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CAPABILITY_NOT_VERIFIED',claim_hash=NULL,lease_until_ms=NULL
-        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND status IN ('QUEUED','RETRY_PENDING') AND id<>$3`,
+        WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND id<>$3
+          AND (status IN ('QUEUED','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms=0 AND COALESCE(error_code,'') NOT LIKE 'CLEANUP\\_TRIAL%'))`,
       [ownerId, roomId, gate.onlyJobId ?? 0],
     );
     if (!gate.allowed) return null;

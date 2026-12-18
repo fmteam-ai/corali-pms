@@ -154,6 +154,18 @@ test("K4b. a staff «Επανάληψη» (real route) of a morning check-out, i
   assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "gated job after a retry");
   await db.query(`UPDATE tv_privacy_jobs SET error_code='ACCOUNT_REMOVAL_FAILED' WHERE id=$1`, [j]);
   assert.equal(await commands.agentClearingPending(OWNER, r.id), true, "fixture: same job, not gated");
+  // 4th review: the capability is not verified on this TV (fixture: nothing verified) — the TV's next poll
+  // (agentPrivacyClaim) settles the staff-retried NEEDS_STAFF job as CAPABILITY_NOT_VERIFIED, so it stops counting
+  const privacy = await loadModule("lib/tv-privacy.ts");
+  const installId = String((await db.query(`SELECT install_id FROM tv_screens WHERE id=$1`, [r.screen])).rows[0].install_id);
+  assert.equal(await privacy.agentPrivacyClaim(OWNER, r.id, 30, { installId } as never), null, "not verified: no clearing");
+  assert.equal(String((await db.query(`SELECT error_code FROM tv_privacy_jobs WHERE id=$1`, [j])).rows[0].error_code), "CAPABILITY_NOT_VERIFIED");
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "settled by the gate");
+  await db.query(`UPDATE tv_privacy_jobs SET error_code='ACCOUNT_REMOVAL_FAILED' WHERE id=$1`, [j]);
+  await db.query(`UPDATE tv_screens SET binding_version=binding_version+1 WHERE id=$1`, [r.screen]);
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "stale binding: the TV cannot take it");
+  await db.query(`UPDATE tv_screens SET binding_version=binding_version-1 WHERE id=$1`, [r.screen]);
+  assert.equal(await commands.agentClearingPending(OWNER, r.id), true, "fixture: binding restored");
   await db.query(`UPDATE tv_devices SET status='REVOKED' WHERE owner_id=$1`, [OWNER]);
   assert.equal(await commands.agentClearingPending(OWNER, r.id), false, "no ACTIVE enrolled TV to take it");
 });

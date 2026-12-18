@@ -236,7 +236,7 @@ export async function agentClearingPending(ownerId: string, roomId: number, now 
     `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND staff_checked_at_ms IS NULL AND created_at_ms>$4
         AND COALESCE(error_code,'') NOT LIKE 'CLEANUP\\_TRIAL%' AND COALESCE(error_code,'') NOT LIKE 'CAPABILITY\\_%' AND COALESCE(error_code,'')<>'DEVICE_UNBOUND'
         AND ((status='RUNNING' AND COALESCE(lease_until_ms,0)>$5)
-          OR (next_retry_ms=0 AND status IN ('RETRY_PENDING','NEEDS_STAFF') AND EXISTS (SELECT 1 FROM tv_screens s JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND s.install_id=$6||d.device_id
+          OR (next_retry_ms=0 AND status IN ('RETRY_PENDING','NEEDS_STAFF') AND EXISTS (SELECT 1 FROM tv_screens s JOIN tv_devices d ON d.owner_id=s.owner_id AND d.tv_screen_id=s.id AND s.install_id=$6||d.device_id AND s.binding_version=d.binding_version
                 WHERE s.owner_id=$1 AND s.room_id=$2 AND s.active=1 AND d.status='ACTIVE'))
           OR (created_at_ms>$3 AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)))) LIMIT 1`,
     [ownerId, roomId, now - AGENT_CLEARING_KEEP_ON_MS, now - 24 * 3600_000, now, TV2_PREFIX],
