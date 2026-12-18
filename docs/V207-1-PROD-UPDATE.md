@@ -39,3 +39,6 @@ f=/root/corali-v207-1-prod-update.sh && setsid -w runuser -u corali -- env -i PA
 1. PMS → Marketing: ανοίγει (όχι «Internal Server Error»).
 2. PMS → Αυτόματα μηνύματα → «Υποβολή όλων στη Meta» μία φορά (στέλνει `booking_confirmation_room` και `instay_check`). Όταν εγκριθούν, ξανά το ίδιο κουμπί: το PMS αλλάζει μόνο του στο νέο πρότυπο.
 3. Μια δοκιμαστική κράτηση: email επιβεβαίωσης με τον νέο σχεδιασμό.
+
+## Αποτέλεσμα
+18/12/2026 07:04 UTC — **ΟΛΑ ΕΝΤΑΞΕΙ**: pms + booking = v207 (v207.1, πακέτο `217603dd`) υγιή· κανένα αρχείο σελίδας δεν λείπει στο PMS και στο Booking· endpoints OK· καμία διεργασία ως root· online κρατήσεις ανοιχτές. Log: `/root/corali-v207-1-prod-update-20261218T070455Z.log`. (Πρώτη εκτέλεση 07:03: ΣΤΟΠ πριν από κάθε αλλαγή — το πακέτο δεν είχε ανέβει ακόμη.)
