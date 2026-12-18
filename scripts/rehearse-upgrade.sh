@@ -390,7 +390,7 @@ SQL
 # Baselines: migration runs already in production, READY TV clearings already there.
 runs_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.migration_runs') IS NULL THEN 0 ELSE (xpath('/row/m/text()', query_to_xml('SELECT COALESCE(max(id),0) AS m FROM public.migration_runs', false, true, '')))[1]::text::bigint END")"
 ready_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN to_regclass('public.tv_privacy_jobs') IS NULL THEN 0 ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.tv_privacy_jobs WHERE status=''READY''', false, true, '')))[1]::text::bigint END")"
-# TVs already enrolled in production (v207+: a TV connected with 1.22+): the migration must keep exactly those, add none
+# TVs already enrolled in production (v207+: a TV enrolled with Corali TV 1.22+): the migration must keep exactly those, add none
 enrolled_before="$(sq "$REHEARSAL" -At -c "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tv_screens' AND column_name='install_id') THEN 0 ELSE (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.tv_screens WHERE install_id IS NOT NULL', false, true, '')))[1]::text::bigint END")"
 num "migration runs" "$runs_before"; num "READY clearings" "$ready_before"; num "enrolled TVs" "$enrolled_before"
 
@@ -457,7 +457,7 @@ num "enrolled TVs" "$enrolled"
 ready_after="$(sq "$REHEARSAL" -At -c "SELECT count(*) FROM public.tv_privacy_jobs WHERE status='READY'")"
 num "READY clearings" "$ready_after"
 (( ready_after <= ready_before )) || fail "$((ready_after - ready_before)) new READY clearings after the migration"
-echo "      OK — the migration enrolled no TV ($enrolled_before enrolled before and after; the others stay LEGACY until 1.21 + enrollment) and made no clearing READY."
+echo "      OK — the migration enrolled no TV ($enrolled_before enrolled before and after; the others stay LEGACY until Corali TV 1.22+ enrollment) and made no clearing READY."
 cat >"$work/tv-items.mjs" <<'NODE'
 import { createRequire } from "node:module";
 const [release, url, owner] = process.argv.slice(2);

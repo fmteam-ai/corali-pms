@@ -33,8 +33,8 @@ cat >"$box/pg/data/pg_hba.conf" <<'HBA'
 local all postgres trust
 host all postgres 127.0.0.1/32 trust
 host all postgres ::1/128 trust
-host corali_pms corali_app 127.0.0.1/32 md5
-host corali_pms corali_app ::1/128 md5
+host corali_pms,corali_pms207 corali_app 127.0.0.1/32 md5
+host corali_pms,corali_pms207 corali_app ::1/128 md5
 HBA
 chown postgres "$box/pg/data/pg_hba.conf"
 su postgres -c "$bin/pg_ctl -D $box/pg/data -o '-p $port -k $box/pg -c listen_addresses=localhost' -l $box/pg/log start >/dev/null"
@@ -228,7 +228,7 @@ createdb corali_pms207
 psql -X -q -d corali_pms207 -c "GRANT CREATE, USAGE ON SCHEMA public TO corali_owner" >/dev/null
 url207="postgresql://corali_app:app-secret@localhost:$port/corali_pms207"
 DATABASE_URL="$url207" PMS_OWNER_ID=hotel-corali node "$rel/scripts/init-postgres.mjs" >"$box/i207.log" 2>&1 || { ko "v207 fixture"; tail -5 "$box/i207.log"; }
-psql -X -q -v ON_ERROR_STOP=1 "$url207" >/dev/null <<'SQL'
+psql -X -q -v ON_ERROR_STOP=1 "$url207" >/dev/null <<'SQL' || ko "v207 fixture rows"
 INSERT INTO rooms(owner_id,code,room_type) VALUES ('hotel-corali','112','double'),('hotel-corali','113','double');
 INSERT INTO tv_screens(owner_id,room_id,token,created_at,active,app_version,privacy_clear,privacy_executor,menu_lock_state,install_id)
   SELECT 'hotel-corali',id,'tok-'||code,1,1,CASE code WHEN '112' THEN 33 ELSE 22 END,CASE code WHEN '112' THEN 1 ELSE 0 END,CASE code WHEN '112' THEN 'tv_agent' ELSE 'gateway' END,'LOCKED',
@@ -239,7 +239,7 @@ set +e; rehearse >"$box/r207.log" 2>&1; rc=$?; set -e
 cp -p "$box/env.bak" "$prod_env"
 [[ "$rc" == 0 ]] && grep -q "UPGRADE REHEARSAL PASS — v207 ($sha)" "$box/r207.log" && grep -q "the migration enrolled no TV (1 enrolled before and after" "$box/r207.log" && ! left_behind \
   && ok "production already on v207 with an enrolled TV: PASS, the enrolled TV kept, none added" || { ko "v207 → v207 with an enrolled TV (rc=$rc)"; tail -20 "$box/r207.log"; }
-dropdb corali_pms207
+dropdb corali_pms207 || ko "drop the v207 fixture database"
 
 echo "Rehearsal acceptance: $pass PASS, $failn FAIL"
 [[ "$failn" == 0 ]]
