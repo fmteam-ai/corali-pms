@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Corali PMS v207.2 — ONE-COMMAND update of PRODUCTION (pms.hotelcorali.gr + booking.hotelcorali.gr), v207.1 → v207.2.
 #
-# v207.2 (commit a14d6a8c, package d0bdfe6a): the supervised check-out cleanup trial of a TV («▶ Δοκιμή καθαρισμού 30′»,
+# v207.2 (commit d035a1dc, package 7d0c85fc): the supervised check-out cleanup trial of a TV («▶ Δοκιμή καθαρισμού 30′»,
 # owner password + 2FA, empty room, one job) is allowed in the PRODUCTION PMS too (owner 18/12/2026: «όλα θα γίνονται από
 # το PMS»); its result is recorded and VERIFIED per environment. Gates: tsc 0, eslint 0, 1755 tests 0 fail, e2e 13/13,
-# rehearsal 36/36, independent review (4 minor wording findings, fixed). Needs the owner's explicit approval before it is run.
+# rehearsal 37/37 (new: production already on v207 with an
+# enrolled TV — the first run stopped on 112, enrolled since 18/12), independent reviews CLEAN after fixes. Needs the owner's explicit approval before it is run.
 # Run as root in WHM → Terminal, through the one command in docs/V207-2-PROD-UPDATE.md (it checks this script's SHA-256).
 #
 #   1. checks before: production is v207 and healthy · no application process as root
@@ -19,7 +20,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="d0bdfe6a85df27c9005d6b033be510beda35e0a0cc6c4d2b624c1aa7a390f061"
+PKG_SHA="7d0c85fc57c8e30ca3751b1e4c9a5307b4610c24a0253a974f00c6014884f117"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 PROD_PMS="/home/corali/apps/corali-pms"
 PROD_BOOKING="/home/corali/apps/corali-booking"
