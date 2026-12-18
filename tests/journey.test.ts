@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { evalClimate, evalHkReady, evalInstructions, evalTvWelcome, stepsFor, journeySummary, type JourneyBooking } from "../scripts/journey-core.mjs";
+import { welcomeBody, evalClimate, evalHkReady, evalInstructions, evalTvWelcome, stepsFor, journeySummary, type JourneyBooking } from "../scripts/journey-core.mjs";
 import { confirmJourneyStep, recordAutomation, runJourney } from "../scripts/journey-worker.mjs";
 import { hotelMs } from "../scripts/room-ready-core.mjs";
 
@@ -113,4 +113,10 @@ test("orchestrator on the real schema: actions, history, one alert, manual confi
     assert.deepEqual([st.consecutive_failures, Number(st.failures), st.last_status], [0, 4, "ok"]);
     assert.equal(Number((await db.query<{ n: number }>(`SELECT count(*)::int n FROM automation_failures`)).rows[0].n), 4);
   } finally { await db.close(); }
+});
+
+test("TV welcome text carries all six languages (owner 18/12/2026: French TV showed the English text)", () => {
+  const b = welcomeBody("Eric Martin", "en");
+  assert.deepEqual(Object.keys(b).sort(), ["de", "el", "en", "es", "fr", "it"]);
+  assert.match(b.fr, /^Bienvenue, Eric !/);
 });

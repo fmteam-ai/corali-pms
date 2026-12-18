@@ -1,6 +1,8 @@
 // Messages to the guest's TV: expiry and language rules (pure; unit tested).
 
-export type TvMessageBody = { el?: string; en?: string };
+export type TvMessageBody = { el?: string; en?: string; fr?: string; de?: string; it?: string; es?: string };
+/** The other languages a message may carry (the guest welcome has all six); staff messages carry el / en. */
+export const TV_MESSAGE_EXTRA_LANGS = ["fr", "de", "it", "es"] as const;
 /** Look of the card on the TV: everyday notice, birthday, anniversary or a general celebration. */
 export type TvMessageTheme = "standard" | "birthday" | "anniversary" | "celebration";
 export const tvMessageThemes: TvMessageTheme[] = ["standard", "birthday", "anniversary", "celebration"];
@@ -50,8 +52,14 @@ export function messageExpiry(duration: TvMessageDuration, now: number, today: s
   return Math.min(Math.max(at, now + 60_000), now + 30 * 86_400_000);
 }
 
-/** Greek guests read the Greek text, everyone else the English one; a missing translation falls back to the other. */
+/**
+ * The TV's own language first when the message carries it (fr / de / it / es — owner 18/12/2026: the welcome title was
+ * French and its text English); otherwise Greek guests read the Greek text, everyone else the English one; a missing
+ * translation falls back to the other.
+ */
 export function messageText(body: TvMessageBody, lang: string): string {
+  const own = (TV_MESSAGE_EXTRA_LANGS as readonly string[]).includes(lang) ? body[lang as (typeof TV_MESSAGE_EXTRA_LANGS)[number]]?.trim() ?? "" : "";
+  if (own) return own;
   const el = body.el?.trim() ?? "", en = body.en?.trim() ?? "";
   return lang === "el" ? el || en : en || el;
 }

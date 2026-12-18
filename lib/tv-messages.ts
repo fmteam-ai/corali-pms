@@ -4,7 +4,7 @@ import { db, withTransaction } from "@/lib/db";
 import { hotelToday } from "@/lib/tape-chart";
 import { loadTvSettings } from "@/lib/tv";
 import { hotelTime, roomsStay } from "@/lib/tv-stay";
-import { messageExpiry, messageText, personalize, tvMessageTheme, type TvMessageBody, type TvMessageDuration, type TvMessageTheme } from "@/lib/tv-messages-core";
+import { messageExpiry, messageText, TV_MESSAGE_EXTRA_LANGS, personalize, tvMessageTheme, type TvMessageBody, type TvMessageDuration, type TvMessageTheme } from "@/lib/tv-messages-core";
 
 export type TvMessageRoom = { roomId: number; roomCode: string; expiresAt: number; seenAt: number | null };
 export type TvMessageRow = { id: number; body: TvMessageBody; urgent: boolean; theme: TvMessageTheme; sound: boolean; wake: boolean; hasImage: boolean; createdAt: number; createdBy: string; cancelledAt: number | null; rooms: TvMessageRoom[] };
@@ -12,7 +12,11 @@ export type TvScreenMessage = { id: number; text: string; urgent: boolean; theme
 export type TvMessagePhoto = { mime: string; base64: string };
 
 const parseBody = (v: unknown): TvMessageBody => {
-  try { const x = JSON.parse(String(v)); return { el: typeof x.el === "string" ? x.el : undefined, en: typeof x.en === "string" ? x.en : undefined }; } catch { return {}; }
+  try {
+    const x = JSON.parse(String(v)); const out: TvMessageBody = { el: typeof x.el === "string" ? x.el : undefined, en: typeof x.en === "string" ? x.en : undefined };
+    for (const l of TV_MESSAGE_EXTRA_LANGS) if (typeof x[l] === "string") out[l] = x[l];
+    return out;
+  } catch { return {}; }
 };
 
 /** Send to the given rooms (all active screens when roomIds is "all"). Returns the new message id. */

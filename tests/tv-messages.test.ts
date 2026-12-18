@@ -22,6 +22,10 @@ test("TV message language", () => {
   assert.equal(messageText({ el: "Γεια", en: "Hello" }, "de"), "Hello");
   assert.equal(messageText({ el: "Γεια" }, "fr"), "Γεια");
   assert.equal(messageText({ en: "Hello" }, "el"), "Hello");
+  // owner 18/12/2026: the TV's own language first (French TV, French welcome — not the English one)
+  assert.equal(messageText({ el: "Γεια", en: "Hello", fr: "Bonjour" }, "fr"), "Bonjour");
+  assert.equal(messageText({ el: "Γεια", en: "Hello", fr: "Bonjour" }, "de"), "Hello");
+  assert.equal(messageText({ el: "Γεια", en: "Hello", fr: "  " }, "fr"), "Hello");
 });
 
 test("TV message {name} and theme", async () => {

@@ -365,8 +365,10 @@ export function welcomeBody(name, lang) {
     it: `Benvenuti${n ? `, ${n}` : ""}! Vi auguriamo un soggiorno meraviglioso all'Hotel Corali.`,
     es: `¡Bienvenidos${n ? `, ${n}` : ""}! Les deseamos una estancia maravillosa en el Hotel Corali.`,
   };
-  const l = String(lang ?? "en").slice(0, 2);
-  return { el: t.el, en: t.en, ...(t[l] && l !== "el" && l !== "en" ? { [l]: t[l] } : {}) };
+  // owner 18/12/2026: every language — the TV shows the one it is set to (its language can follow the guest's country,
+  // not the booking's language), so the text always matches the title (lang kept for callers)
+  void lang;
+  return t;
 }
 
 /** One line per stay for the PMS: worst status first. */
