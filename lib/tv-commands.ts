@@ -219,19 +219,25 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
 
 /**
  * Keep the screen on for the TV's own privacy clearing (agent path only; the plug path keeps its clearingPending rule).
- * Narrower than clearingPending (review 18/12/2026, finding 1): a running supervised cleanup trial of this room's TV,
- * or a tv_agent job the TV will still run — QUEUED / RUNNING / RETRY_PENDING, or back to staff with a TV retry —
- * created in the last AGENT_CLEARING_KEEP_ON_MS and not a trial record (CLEANUP_TRIAL / CLEANUP_TRIAL_RESULT: those
- * count only while the trial runs). A job nothing will run (old TV, gateway, expired or finished trial) never keeps an
- * empty room's screen lit for long.
+ * Narrower than clearingPending (review 18/12/2026): a running supervised cleanup trial of this room's TV, or a tv_agent
+ * job of the last 24 h, not settled by staff, not a trial record (CLEANUP_TRIAL / CLEANUP_TRIAL_RESULT count only while
+ * the trial runs) nor stopped by the capability gate (CAPABILITY_NOT_VERIFIED: it will not run), that is
+ *  - running on the TV now (RUNNING with a live lease), whatever its age (2nd review, finding 1);
+ *  - re-queued by staff and not yet taken by the TV (next_retry_ms = 0: «Επανάληψη» / an approved app removal; 2nd review, finding 2);
+ *  - or created in the last AGENT_CLEARING_KEEP_ON_MS and still to run (QUEUED / RUNNING / RETRY_PENDING, or back to
+ *    staff with a TV retry). Automatic retries later than that do not keep an empty room's screen lit between runs:
+ *    each run wakes it (live lease) and the off follows its report.
+ * A job nothing will run (old TV, gateway, expired or finished trial, gate-blocked) never keeps the screen lit for long.
  */
 export const AGENT_CLEARING_KEEP_ON_MS = 2 * 3600_000;
 export async function agentClearingPending(ownerId: string, roomId: number, now = Date.now()): Promise<boolean> {
   const job = await db().query(
-    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND staff_checked_at_ms IS NULL AND created_at_ms>$3
-        AND COALESCE(error_code,'') NOT LIKE 'CLEANUP\\_TRIAL%'
-        AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)) LIMIT 1`,
-    [ownerId, roomId, now - AGENT_CLEARING_KEEP_ON_MS],
+    `SELECT 1 FROM tv_privacy_jobs WHERE owner_id=$1 AND room_id=$2 AND executor='tv_agent' AND staff_checked_at_ms IS NULL AND created_at_ms>$4
+        AND COALESCE(error_code,'') NOT LIKE 'CLEANUP\\_TRIAL%' AND COALESCE(error_code,'')<>'CAPABILITY_NOT_VERIFIED'
+        AND ((status='RUNNING' AND COALESCE(lease_until_ms,0)>$5)
+          OR (next_retry_ms=0 AND status IN ('QUEUED','RETRY_PENDING','NEEDS_STAFF'))
+          OR (created_at_ms>$3 AND (status IN ('QUEUED','RUNNING','RETRY_PENDING') OR (status='NEEDS_STAFF' AND next_retry_ms IS NOT NULL)))) LIMIT 1`,
+    [ownerId, roomId, now - AGENT_CLEARING_KEEP_ON_MS, now - 24 * 3600_000, now],
   );
   if (job.rows.length) return true;
   const s = (await db().query(`SELECT install_id FROM tv_screens WHERE owner_id=$1 AND room_id=$2 AND active=1`, [ownerId, roomId])).rows[0];

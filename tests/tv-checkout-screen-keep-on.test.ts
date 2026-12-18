@@ -82,26 +82,64 @@ const out = async (db: DB, roomId: number, ref: string) => {
   const b = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,$2,'G',$3,$4,'checked_in',$5,1,0,$6,$6) RETURNING id`, [OWNER, ref, dayOff(-1), dayOff(1), roomId, Date.now()])).rows[0].id);
   return b;
 };
-test("K4. review 18/12 (finding 1): jobs nothing will run never keep an empty room's screen lit", async () => {
+test("K4. reviews 18/12: only clearings the TV will run keep an empty room's screen lit", async () => {
   const { db, r } = await setup();
   const commands = await loadModule("lib/tv-commands.ts");
   const pending = () => commands.agentClearingPending(OWNER, r.id);
   const b = await out(db, r.id, "K4");
   await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
   assert.equal(await pending(), false, "no job");
-  const ins = (status: string, extra = "", created = Date.now()) => db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor,status${extra ? ",error_code,next_retry_ms" : ""}) VALUES($1,$2,$3,$4,$5,$5,'tv_agent',$6${extra ? ",$7,0" : ""}) RETURNING id`, extra ? [OWNER, b, r.id, r.screen, created, status, extra] : [OWNER, b, r.id, r.screen, created, status]);
-  const clear = () => db.query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1`, [OWNER]);
-  for (const st of ["QUEUED", "RUNNING", "RETRY_PENDING"]) { await ins(st); assert.equal(await pending(), true, st); await clear(); }
-  await ins("NEEDS_STAFF", "AGENT_RETRY"); assert.equal(await pending(), true, "back to staff with a TV retry"); await clear();
-  await ins("NEEDS_STAFF"); assert.equal(await pending(), false, "back to staff, no retry"); await clear();
-  // a trial record counts only while the trial runs (none here: expired / finished / never started)
-  for (const code of ["CLEANUP_TRIAL", "CLEANUP_TRIAL_RESULT"]) { await ins("NEEDS_STAFF", code); assert.equal(await pending(), false, code); await clear(); }
-  // a job older than the keep-on window (an old TV that never claims it, a gateway offline)
-  await ins("QUEUED", "", Date.now() - commands.AGENT_CLEARING_KEEP_ON_MS - 1000); assert.equal(await pending(), false, "older than the window"); await clear();
-  await ins("QUEUED", "", Date.now() - commands.AGENT_CLEARING_KEEP_ON_MS + 60_000); assert.equal(await pending(), true, "inside the window"); await clear();
-  // other executors never count on the agent path
-  await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor) VALUES($1,$2,$3,$4,$5,$5,'gateway')`, [OWNER, b, r.id, r.screen, Date.now()]);
-  assert.equal(await pending(), false, "gateway job");
+  const H = 3600_000, now = Date.now();
+  const ins = async (x: { status: string; code?: string; retry?: number | null; lease?: number | null; created?: number; executor?: string }) => {
+    await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor,status,error_code,next_retry_ms,lease_until_ms) VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10)`,
+      [OWNER, b, r.id, r.screen, x.created ?? Date.now(), x.executor ?? "tv_agent", x.status, x.code ?? "", x.retry ?? null, x.lease ?? null]);
+  };
+  const cases: [Parameters<typeof ins>[0], boolean, string][] = [
+    [{ status: "QUEUED" }, true, "queued, fresh"],
+    [{ status: "RUNNING", lease: now + 60_000 }, true, "running, fresh"],
+    [{ status: "RETRY_PENDING", retry: now + 120_000 }, true, "retry, fresh"],
+    [{ status: "NEEDS_STAFF", code: "AGENT_RETRY", retry: now + 300_000 }, true, "back to staff with a TV retry, fresh"],
+    [{ status: "NEEDS_STAFF" }, false, "back to staff, no retry"],
+    [{ status: "NEEDS_STAFF", code: "CLEANUP_TRIAL", retry: 0 }, false, "trial record, no trial running"],
+    [{ status: "NEEDS_STAFF", code: "CLEANUP_TRIAL_RESULT", retry: now + 300_000 }, false, "trial finished"],
+    [{ status: "NEEDS_STAFF", code: "CAPABILITY_NOT_VERIFIED", retry: now + 300_000 }, false, "stopped by the capability gate (2nd review, finding 3)"],
+    [{ status: "QUEUED", created: now - 2 * H - 1000 }, false, "older than the window, never taken (old TV / not verified)"],
+    [{ status: "QUEUED", created: now - 2 * H + 60_000 }, true, "inside the window"],
+    [{ status: "RETRY_PENDING", retry: now + 30 * 60_000, created: now - 5 * H }, false, "automatic retry later than the window: off between runs"],
+    [{ status: "RUNNING", lease: now + 5 * 60_000, created: now - 5 * H }, true, "a run in progress, whatever its age (2nd review, finding 1)"],
+    [{ status: "RUNNING", lease: now - 1000, created: now - 5 * H }, false, "a run whose lease ran out"],
+    [{ status: "RETRY_PENDING", retry: 0, code: "GUEST_APP_REMOVAL", created: now - 5 * H }, true, "re-queued by staff (approved app removal; 2nd review, finding 2)"],
+    [{ status: "NEEDS_STAFF", retry: 0, code: "ACCOUNT_REMOVAL_FAILED", created: now - 5 * H }, true, "re-queued by staff («Επανάληψη»)"],
+    [{ status: "RETRY_PENDING", retry: 0, created: now - 25 * H }, false, "older than a day"],
+    [{ status: "QUEUED", executor: "gateway" }, false, "gateway job"],
+  ];
+  for (const [x, want, why] of cases) {
+    await ins(x);
+    assert.equal(await pending(), want, why);
+    await db.query(`DELETE FROM tv_privacy_jobs WHERE owner_id=$1`, [OWNER]);
+  }
+});
+
+test("K4b. a staff «Επανάληψη» of a morning check-out, in the afternoon: the screen wakes, then goes off after the run", async () => {
+  const { db, r } = await setup();
+  const commands = await loadModule("lib/tv-commands.ts");
+  const check = () => commands.agentCheck(OWNER, r.id, { interactive: true, version: 33, admin: true });
+  const b = await out(db, r.id, "K4b");
+  await check();
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE id=$1`, [b, Date.now()]);
+  const j = Number((await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor,status,error_code) VALUES($1,$2,$3,$4,$5,$5,'tv_agent','NEEDS_STAFF','ACCOUNT_REMOVAL_FAILED') RETURNING id`, [OWNER, b, r.id, r.screen, Date.now() - 5 * 3600_000])).rows[0].id);
+  await check();
+  assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF"]);
+  // the route's retry for a TV job (app/api/pms/tv-privacy/route.ts): status kept, next_retry_ms=0
+  await db.query(`UPDATE tv_privacy_jobs SET next_retry_ms=0,claim_hash=NULL,lease_until_ms=NULL WHERE id=$1`, [j]);
+  await check();
+  assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON"], "woken for the re-run");
+  await db.query(`UPDATE tv_privacy_jobs SET status='RUNNING',next_retry_ms=NULL,lease_until_ms=$2 WHERE id=$1`, [j, Date.now() + 600_000]);
+  await check();
+  assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON"], "kept on during the run");
+  await db.query(`UPDATE tv_privacy_jobs SET status='READY',lease_until_ms=NULL,finished_at_ms=$2 WHERE id=$1`, [j, Date.now()]);
+  await check();
+  assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_OFF", "SCREEN_ON", "SCREEN_OFF"], "off after it");
 });
 
 test("K5. a running supervised cleanup trial keeps the screen on (whatever the job's age); it ends with the trial", async () => {
@@ -122,6 +160,10 @@ test("K5. a running supervised cleanup trial keeps the screen on (whatever the j
   await db.query(`INSERT INTO tv_device_events(owner_id,device_id,kind,detail_json,at) VALUES($1,$2,'capability.cleanup_trial',$3,$4)`, [OWNER, d.device_id, JSON.stringify({ capability: "privacy_cleanup", mechanism: "self_adb", until, firmware: String(d.build_fingerprint), screenId: Number(d.tv_screen_id), binding: Number(d.binding_version), jobId: j, appVersion: Number(d.app_version), component: null, environment: "production" }), Date.now()]);
   assert.ok(await tv2.activeCleanupTrial(db.c, OWNER, d), "fixture: the trial is running");
   assert.equal(await pending(), true, "running trial");
+  // through the real poll: the screen (recorded off) wakes for the trial on a job older than the 2 h window
+  await db.query(`UPDATE tv_screens SET screen_auto_state='off' WHERE id=$1`, [r.screen]);
+  await commands.agentCheck(OWNER, r.id, { interactive: false, version: Number(d.app_version), admin: true });
+  assert.deepEqual(await autoCmds(db, r.id), ["SCREEN_ON"], "the trial wakes the screen");
   assert.equal(await pending(until + 1000), false, "trial expired");
   await db.query(`UPDATE tv_privacy_jobs SET status='NEEDS_STAFF',error_code='CLEANUP_TRIAL_RESULT',next_retry_ms=$2 WHERE id=$1`, [j, Date.now() + 3600_000]);
   assert.equal(await pending(), false, "trial finished: waiting for the owner's approval does not keep the screen on");
