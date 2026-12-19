@@ -87,3 +87,40 @@ test("public availability serves a room despite legacy JSON null and invalid tra
     assert.equal(plan(await (availability.publicAvailability as (input:object)=>Promise<Promo>)(base),"flexible"),28000);
   }finally{await database.close()}
 });
+
+// Owner 19/12/2026: one-night stays +20% (PMS → Τιμές → Μία νύχτα) — only one night, the set %, the period and the
+// categories; before the plan / direct discounts, so every plan and the reference price include it.
+test("one-night surcharge: the engine adds it to one-night stays only, per category and period",async()=>{
+  const database=new PGlite();
+  try{
+    await database.exec(readFileSync("server/postgres-schema.sql","utf8"));
+    const owner="hotel-corali";
+    await database.query("INSERT INTO rooms(owner_id,code,room_type,capacity,active,base_rate_cents,operational_status,amenities,images) VALUES($1,'101','double',2,1,10000,'available','[]','[]'),($1,'201','suite',2,1,20000,'available','[]','[]')",[owner]);
+    await database.query("INSERT INTO rate_plans(owner_id,plan_key,name,adjustment_percent,payment_policy) VALUES($1,'flexible','Flexible',0,'flexible'),($1,'non_refundable','Non-refundable',-10,'non_refundable')",[owner]);
+    const rateNames=moduleFromSource("lib/booking-i18n.ts").rateNames;
+    const availability=moduleFromSource("lib/public-rate.ts",{"@/lib/db":{db:()=>database},"@/lib/booking-i18n":{rateNames},"@/lib/room-pricing":moduleFromSource("lib/room-pricing.ts"),"@/lib/direct-pricing":moduleFromSource("lib/direct-pricing.ts"),"@/lib/amenity-icons":moduleFromSource("lib/amenity-icons.ts"),"@/lib/tape-chart":moduleFromSource("lib/tape-chart.ts"),"@/lib/season-rates":moduleFromSource("lib/season-rates.ts"),"@/lib/min-stay":moduleFromSource("lib/min-stay.ts"),"@/lib/climate-fee":moduleFromSource("lib/climate-fee.ts"),"@/lib/room-card":moduleFromSource("lib/room-card.ts"),"@/lib/offers":moduleFromSource("lib/offers.ts")});
+    type R={rooms:{roomType:string;oneNightSurchargePercent:number;plans:{key:string;totalCents:number;standardCents:number}[]}[]};
+    const run=(checkIn:string,checkOut:string)=>(availability.publicAvailability as (input:object)=>Promise<R>)({ownerId:owner,checkIn,checkOut,adults:2,children:0,rooms:1,lang:"en"});
+    const price=(r:R,type:string,plan="flexible")=>r.rooms.find(x=>x.roomType===type)!.plans.find(p=>p.key===plan)!.totalCents;
+    // no rule: normal price
+    assert.equal(price(await run("2027-07-10","2027-07-11"),"double"),10000);
+    // +20% for every category, all year
+    await database.query("INSERT INTO one_night_surcharges(owner_id,percent,room_types,active,updated_at) VALUES($1,20,'[]',1,1)",[owner]);
+    const one=await run("2027-07-10","2027-07-11");
+    assert.deepEqual([price(one,"double"),price(one,"suite")],[12000,24000]);
+    assert.equal(one.rooms[0].oneNightSurchargePercent,20);
+    assert.equal(price(one,"double","non_refundable"),10800,"the plan's −10% applies to the surcharged price");
+    // two nights: never
+    const two=await run("2027-07-10","2027-07-12");
+    assert.deepEqual([price(two,"double"),two.rooms[0].oneNightSurchargePercent],[20000,0]);
+    // switched off
+    await database.query("UPDATE one_night_surcharges SET active=0");
+    assert.equal(price(await run("2027-07-10","2027-07-11"),"double"),10000);
+    // only the suites, only in July, at 30%
+    await database.query("UPDATE one_night_surcharges SET active=1,percent=30,room_types='[\"suite\"]',starts_on='2027-07-01',ends_on='2027-07-31'");
+    const july=await run("2027-07-31","2027-08-01");
+    assert.deepEqual([price(july,"double"),price(july,"suite")],[10000,26000]);
+    const august=await run("2027-08-01","2027-08-02");
+    assert.equal(price(august,"suite"),20000,"outside the period");
+  }finally{await database.close()}
+});

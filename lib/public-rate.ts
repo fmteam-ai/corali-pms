@@ -1,5 +1,6 @@
 import { amenityIcon, amenityName } from "@/lib/amenity-icons";
 import { sellableForArrival } from "../scripts/room-ready-core.mjs";
+import { oneNightSurchargePercent, withSurcharge, type OneNightRule } from "../scripts/one-night-surcharge-core.mjs";
 import { differenceInCalendarDays, eachDayOfInterval, parseISO, subDays } from "date-fns";
 import { db } from "@/lib/db";
 import {rateNames,type BookingLanguage} from "@/lib/booking-i18n";
@@ -38,7 +39,7 @@ export async function publicAvailability(input:AvailabilityInput){
   if(input.rooms>1&&Math.trunc(input.rooms)>Math.trunc(input.adults)) throw new Error("ROOMS_EXCEED_ADULTS");
   const dates=eachDayOfInterval({start:parseISO(input.checkIn),end:subDays(parseISO(input.checkOut),1)}).map(d=>d.toISOString().slice(0,10));
   const couponCode=normalizeCouponCode(input.couponCode);
-  const [rooms,plans,policies,extras,charges,rules,specials,restrictions,revenue,couponRows]=await Promise.all([
+  const [rooms,plans,policies,extras,charges,rules,specials,restrictions,revenue,couponRows,oneNightRows]=await Promise.all([
     db().query(`SELECT r.id,r.code,r.room_type,r.capacity,r.description,r.description_translations,r.base_rate_cents,r.amenities,r.images,(SELECT COALESCE(json_agg(json_build_object('icon',a.icon,'el',a.name_el,'en',a.name_en,'tr',a.name_translations_json) ORDER BY a.display_order,a.id),'[]'::json) FROM room_amenity_assignments x JOIN room_amenities a ON a.id=x.amenity_id AND a.owner_id=r.owner_id AND a.active=1 WHERE x.room_id=r.id) AS amenity_list,c.name_el,c.name_en,c.description_el,c.description_en,c.name_translations_json,c.description_translations_json
       FROM rooms r LEFT JOIN room_categories c ON c.id=r.category_id AND c.owner_id=r.owner_id
       WHERE r.owner_id=$1 AND r.active=1 AND r.operational_status<>'out_of_order' AND r.capacity >= $4
@@ -55,6 +56,8 @@ export async function publicAvailability(input:AvailabilityInput){
     db().query(`SELECT starts_on,ends_on,minimum_stay,maximum_stay,closed_arrival_weekdays,closed_departure_weekdays,room_codes,rate_plan_keys,priority,stop_sell FROM booking_restrictions WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2 ORDER BY priority,id`,[input.ownerId,input.checkIn,input.checkOut]),
     db().query(`SELECT direct_discount_percent,direct_discount_active FROM revenue_settings WHERE owner_id=$1 LIMIT 1`,[input.ownerId]),
     couponCode?db().query(`SELECT c.*,(SELECT count(*)::int FROM booking_sessions s WHERE s.owner_id=c.owner_id AND s.coupon_code=c.code AND s.status='payment_pending' AND s.recovery_due_at>$3) AS pending_uses FROM coupons c WHERE c.owner_id=$1 AND upper(c.code)=$2 LIMIT 1`,[input.ownerId,couponCode,Date.now()]):Promise.resolve({rows:[]}),
+    // owner 19/12/2026: the one-night surcharge (only a one-night stay ever reads it)
+    nights===1?db().query(`SELECT percent,starts_on,ends_on,room_types,active FROM one_night_surcharges WHERE owner_id=$1 AND active=1`,[input.ownerId]):Promise.resolve({rows:[]}),
   ]);
   const cancellationDays=Number(policies.rows[0]?.free_cancellation_days??7);
   const settings=revenue.rows[0];
@@ -92,6 +95,9 @@ export async function publicAvailability(input:AvailabilityInput){
     const typeBaseCents=Math.max(0,...list.map(r=>Number(r.base_rate_cents)||0));
     const roomBase=(r:{base_rate_cents:unknown})=>Number(r.base_rate_cents)>0?Number(r.base_rate_cents):typeBaseCents;
     const selectedRooms=list.slice(0,input.rooms),room=selectedRooms[0],arrivalDow=parseISO(input.checkIn).getUTCDay(),departureDow=parseISO(input.checkOut).getUTCDay();
+    // One-night stay surcharge of this category (PMS → Τιμές → Μία νύχτα): on each room's nights, before the rate plan's,
+    // direct and coupon discounts — so the reference (struck-through) price and every plan include it alike.
+    const oneNightPercent=oneNightSurchargePercent(oneNightRows.rows as OneNightRule[],{nights,checkIn:input.checkIn,roomType});
     const plansForRoom=planRows.flatMap(p=>{
       const pricing=planPricing(p.plan_key,Number(p.adjustment_percent),directPercent);
       const planDiscount=pricing.adjustmentPercent<0,directDiscount=pricing.directPercent>0;
@@ -116,8 +122,8 @@ export async function publicAvailability(input:AvailabilityInput){
             base+=nightly;nonPromoBase+=nonPromo;
           }
           for(const r of restrictions.rows.filter(r=>r.starts_on<input.checkOut&&r.ends_on>=input.checkIn&&(!jsonArray<string>(r.room_codes).length||jsonArray<string>(r.room_codes).includes(selected.code)))){if(jsonArray<string>(r.rate_plan_keys).length&&!jsonArray<string>(r.rate_plan_keys).includes(p.plan_key))continue;if(Number(r.stop_sell)===1||Number(r.minimum_stay)>nights||(r.maximum_stay&&Number(r.maximum_stay)<nights)||jsonArray<number>(r.closed_arrival_weekdays).includes(arrivalDow)||jsonArray<number>(r.closed_departure_weekdays).includes(departureDow))restricted=true}
-          nonPromoTotals.push(nonPromoBase);
-          return base;
+          nonPromoTotals.push(withSurcharge(nonPromoBase,oneNightPercent));
+          return withSurcharge(base,oneNightPercent);
         });
         // An applied offer that does not combine with the plan's / direct discount replaces that discount.
         const adjustment=planDiscount&&noPlan?0:pricing.adjustmentPercent,direct=directDiscount&&noDirect?0:pricing.directPercent;
@@ -143,7 +149,7 @@ export async function publicAvailability(input:AvailabilityInput){
       if(offer.couponApplied)couponUsed=true;
       return [{key:p.plan_key,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,roomPrices,promotions:[...promos].map(([name,x])=>({name,...x}))}];
     });
-    return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom};
+    return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom,oneNightSurchargePercent:oneNightPercent};
   }).filter(r=>r.plans.length>0);
   const extraRows=extras.rows.map(e=>({...e,name:localized(e.name_translations_json,e.name_el,e.name_en,e.name),description:localized(e.description_translations_json,e.description_el,e.description_en,e.description),id:Number(e.id),price_cents:Number(e.price_cents)}));
   // R23 L3: a per-night charge counts only the nights its row is valid (a seasonal climate rate; chargeValidOn, as the

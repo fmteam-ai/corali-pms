@@ -1,0 +1,10 @@
+export type OneNightRule = { id?: number | string; percent: number | string; starts_on: string | null; ends_on: string | null; room_types: unknown; active?: number | string | null };
+export type OneNightStay = { nights: number; checkIn: string; roomType: string };
+export declare const ONE_NIGHT_MIN_PERCENT: number;
+export declare const ONE_NIGHT_MAX_PERCENT: number;
+export declare const ONE_NIGHT_DEFAULT_PERCENT: number;
+export declare function surchargeRoomTypes(value: unknown): string[];
+export declare function surchargePercent(value: unknown): number | null;
+export declare function surchargeRuleApplies(rule: OneNightRule | null | undefined, stay: OneNightStay): boolean;
+export declare function oneNightSurchargePercent(rules: OneNightRule[] | null | undefined, stay: OneNightStay): number;
+export declare function withSurcharge(cents: number, percent: number): number;

@@ -4363,3 +4363,16 @@ ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_motion_at BIGINT;
 -- v207.5 review (19/12/2026): the last time the presence sensor saw the room EMPTY — after a room approved during a stay,
 -- the TV counts motion only once the staff have left (scripts/tv-command-core.mjs agentStayWant).
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_empty_at BIGINT;
+-- v207.7 (owner 19/12/2026): surcharge on one-night stays — percentage, arrival period (none = all year) and room
+-- categories (room_types JSON array, [] = all); switched on / off in the PMS (Τιμές → Μία νύχτα). New table only.
+CREATE TABLE IF NOT EXISTS one_night_surcharges (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  percent BIGINT NOT NULL DEFAULT 20,
+  starts_on TEXT,
+  ends_on TEXT,
+  room_types TEXT NOT NULL DEFAULT '[]',
+  active BIGINT NOT NULL DEFAULT 1,
+  updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS one_night_surcharges_owner_idx ON one_night_surcharges (owner_id);
