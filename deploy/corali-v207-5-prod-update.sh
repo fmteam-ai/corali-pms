@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Corali PMS v207.5 — ONE-COMMAND update of PRODUCTION (pms.hotelcorali.gr + booking.hotelcorali.gr), v207.3 → v207.5.
 #
-# v207.5 (commit __COMMIT__, package __PKG8__) = v207.4 (the TV cleaning guide on the simple Corali TV page; the TV welcome
+# v207.5 (commit 21bc21ff, package 3ae33943) = v207.4 (the TV cleaning guide on the simple Corali TV page; the TV welcome
 # message in the guest's language) + owner 19/12/2026: after a check-out an off TV is woken for the guest-data clearing and
 # turned off again after it, with the PMS confirming the TV was cleaned of the guest's data; at check-in the TV turns on
-# ONCE (first presence-sensor motion, or at the check-in without a sensor). Gates: tsc 0, eslint 0, 1780 tests 0 fail,
-# e2e 13/13, QA __QA__, rehearsal __REH__, independent reviews (5 rounds) CLEAN. Needs the owner's explicit approval first.
+# ONCE (first presence-sensor motion, or at the check-in without a sensor). Gates: tsc 0, eslint 0, 1781 tests 0 fail,
+# e2e 13/13, QA 24/24 PASS, rehearsal 37/37, independent reviews (5 rounds) CLEAN. Needs the owner's explicit approval first.
 # Run as root in WHM → Terminal, through the one command in docs/V207-5-PROD-UPDATE.md (it checks this script's SHA-256).
 #
 #   1. checks before: production is v207 and healthy · no application process as root
@@ -20,7 +20,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="__PKG_SHA__"
+PKG_SHA="3ae339432de4498f6e859ffa4c14a3fb247ef795e8e72651cdc668055ae320a0"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 PROD_PMS="/home/corali/apps/corali-pms"
 PROD_BOOKING="/home/corali/apps/corali-booking"
