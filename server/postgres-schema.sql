@@ -4360,3 +4360,6 @@ ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS booking_id BIGINT;
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS dnd_booking_id BIGINT;
 -- v207.5 (owner 19/12/2026): the last time the presence sensor SAW someone (the TV turns on at the check-in on the first motion)
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_motion_at BIGINT;
+-- v207.5 review (19/12/2026): the last time the presence sensor saw the room EMPTY — after a room approved during a stay,
+-- the TV counts motion only once the staff have left (scripts/tv-command-core.mjs agentStayWant).
+ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_empty_at BIGINT;

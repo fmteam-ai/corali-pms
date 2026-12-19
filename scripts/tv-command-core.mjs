@@ -304,18 +304,33 @@ export function autoCommand(previous, want, settings) {
  * stays: [{status, checked_in_at}] of the room; sensor: null (none) or { motionAt, checkedAt } (ms, null = never).
  */
 export const SENSOR_SILENT_MS = 10 * 60_000;
+export const ROOM_NOT_READY_CAP_MS = 2 * 3600_000;
+export const STAFF_LEAVE_MS = 15 * 60_000;
 export function agentStayWant(stays, sensor, now, room) {
   // Owner 19/12/2026 («αν γίνει check-in πριν ετοιμαστεί το δωμάτιο, η TV ανάβει μόλις μπει η καμαριέρα»): while the room
   // is still being prepared (housekeeping not approved: room-ready-core ROOM_READY_SQL) nobody in it is the guest — the
   // TV waits; once it is ready only motion AFTER it became ready counts (room: { ready, readySince }; omitted = ready).
-  if (room && room.ready === false) return false;
-  const readySince = room && room.readySince != null ? Number(room.readySince) || 0 : 0;
+  // Review 19/12/2026: a room left «not ready» (a hotel that never approves, a task left at «cleaned») never keeps the
+  // guest's TV off for good — ROOM_NOT_READY_CAP_MS after the check-in it counts as ready from then. When the room became
+  // ready AFTER the check-in, staff were just in it (the approval is tapped in the room): their motion does not count —
+  // the sensor must first see the room empty, or STAFF_LEAVE_MS must have passed since it became ready.
   return (stays ?? []).some((s) => {
     if (s.status !== "checked_in") return false;
+    const checkin = Number(s.checked_in_at ?? 0) || 0;
+    let readySince = room && room.readySince != null ? Number(room.readySince) || 0 : 0;
+    if (room && room.ready === false) {
+      if (now - checkin < ROOM_NOT_READY_CAP_MS) return false;
+      readySince = Math.max(readySince, checkin + ROOM_NOT_READY_CAP_MS);
+    }
     if (!sensor) return true;
-    const since = Math.max(Number(s.checked_in_at ?? 0) || 0, readySince);
-    if (sensor.motionAt != null && Number(sensor.motionAt) >= since) return true;
-    // a sensor that has not answered since the check-in for SENSOR_SILENT_MS: never leave the guest's TV off for it
+    const since = Math.max(checkin, readySince);
+    const motion = sensor.motionAt == null ? null : Number(sensor.motionAt);
+    if (motion != null && motion >= since) {
+      if (!(readySince > checkin)) return true;
+      const empty = sensor.emptyAt == null ? null : Number(sensor.emptyAt);
+      if ((empty != null && empty > since && motion > empty) || motion >= since + STAFF_LEAVE_MS) return true;
+    }
+    // a sensor that has not answered since then for SENSOR_SILENT_MS: never leave the guest's TV off for it
     return !(sensor.checkedAt != null && Number(sensor.checkedAt) >= since) && now - since >= SENSOR_SILENT_MS;
   });
 }

@@ -53,9 +53,11 @@ export async function syncRoomAc({ pool, owner, server, key, settings = normaliz
     if (occupied && Number(r.was_occupied) !== 1) seenAt = now; // just checked in
     const reading = r.presence_device_id ? presence[String(r.presence_device_id)] : undefined;
     if (reading !== undefined && reading !== null) { checkedAt = now; if (reading) seenAt = now; }
-    // presence_motion_at: only a real reading of someone in the room (the TV's check-in «on» — never the «just checked in» assumption above)
+    // presence_motion_at: only a real reading of someone in the room (the TV's check-in «on» — never the «just checked in» assumption above);
+    // presence_empty_at: a real reading of nobody (the TV ignores staff still in the room when it is approved, 19/12/2026)
     await pool.query(`UPDATE room_ac_devices SET occupied=$3,presence_seen_at=$4,presence_checked_at=$5,presence_now=CASE WHEN $6::int IS NULL THEN presence_now ELSE $6::int END,
-        presence_motion_at=CASE WHEN $6::int = 1 THEN $7::bigint ELSE presence_motion_at END WHERE owner_id=$1 AND room_id=$2`,
+        presence_motion_at=CASE WHEN $6::int = 1 THEN $7::bigint ELSE presence_motion_at END,
+        presence_empty_at=CASE WHEN $6::int = 0 THEN $7::bigint ELSE presence_empty_at END WHERE owner_id=$1 AND room_id=$2`,
       [owner, r.room_id, occupied ? 1 : 0, seenAt || null, checkedAt || null, reading === undefined || reading === null ? null : reading ? 1 : 0, now]);
     const override = r.override_until ? { on: Number(r.override_on) === 1, occupied: Number(r.override_occupied) === 1, until: Number(r.override_until) } : null;
     const usePresence = settings.acPresence && tuya && r.presence_device_id ? { seenAt, checkedAt, awayMs: settings.acAwayMinutes * 60_000 } : null;

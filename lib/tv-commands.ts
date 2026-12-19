@@ -246,10 +246,11 @@ export const CLEAN_WAKE_EVERY_MS = 5 * 60_000;
  * when the room has none: { motionAt } = last time it SAW someone (never the A/C's «just checked in» assumption),
  * { checkedAt } = last time it answered.
  */
-async function roomSensor(ownerId: string, roomId: number): Promise<{ motionAt: number | null; checkedAt: number | null } | null> {
-  const r = (await db().query(`SELECT presence_motion_at,presence_checked_at FROM room_ac_devices WHERE owner_id=$1 AND room_id=$2 AND presence_device_id<>''`, [ownerId, roomId])).rows[0];
+async function roomSensor(ownerId: string, roomId: number): Promise<{ motionAt: number | null; checkedAt: number | null; emptyAt: number | null } | null> {
+  const r = (await db().query(`SELECT presence_motion_at,presence_checked_at,presence_empty_at FROM room_ac_devices WHERE owner_id=$1 AND room_id=$2 AND presence_device_id<>''`, [ownerId, roomId])).rows[0];
   if (!r) return null;
-  return { motionAt: r.presence_motion_at === null ? null : Number(r.presence_motion_at), checkedAt: r.presence_checked_at === null ? null : Number(r.presence_checked_at) };
+  const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  return { motionAt: n(r.presence_motion_at), checkedAt: n(r.presence_checked_at), emptyAt: n(r.presence_empty_at) };
 }
 /**
  * Owner 19/12/2026: is the room ready (housekeeping approved, the PMS's own rule: ROOM_READY_SQL) and since when — the
@@ -260,10 +261,12 @@ async function roomPrepared(ownerId: string, roomId: number): Promise<{ ready: b
   const r = (await db().query(
     `SELECT ${ROOM_READY_SQL} AS ready,
             (SELECT MAX(GREATEST(COALESCE(t.completed_at,0),COALESCE(t.inspected_at,0))) FROM housekeeping_tasks t
-              WHERE t.owner_id=r.owner_id AND t.room_id=r.id AND t.status NOT IN (${OPEN_TASK_STATUSES.map((x) => `'${x}'`).join(",")})) AS ready_since
+              WHERE t.owner_id=r.owner_id AND t.room_id=r.id AND t.status NOT IN (${OPEN_TASK_STATUSES.map((x) => `'${x}'`).join(",")})) AS ready_since,
+            (SELECT MAX(m.resolved_at) FROM maintenance_notices m WHERE m.owner_id=r.owner_id AND m.room_id=r.id AND m.status='resolved') AS repaired_at
        FROM rooms r WHERE r.owner_id=$1 AND r.id=$2`, [ownerId, roomId])).rows[0];
   if (!r) return null;
-  const since = r.ready_since === null ? 0 : Number(r.ready_since);
+  // a repair resolved without a housekeeping task (review 19/12/2026) also makes the room ready at that moment
+  const since = Math.max(r.ready_since === null ? 0 : Number(r.ready_since), r.repaired_at === null ? 0 : Number(r.repaired_at));
   return { ready: r.ready === true || r.ready === 1 || r.ready === "t", readySince: since > 0 ? since : null };
 }
 export const AGENT_CLEARING_KEEP_ON_MS = 2 * 3600_000;

@@ -74,7 +74,7 @@ const C0_COLUMNS: Record<string, string[]> = {
   // review finding 7: the last accepted TOTP step (nullable, no default)
   pms_staff_users: ["totp_last_step"],
   // v207.5 (owner 19/12/2026): when the room's presence sensor last saw someone (nullable, no default)
-  room_ac_devices: ["presence_motion_at"],
+  room_ac_devices: ["presence_motion_at", "presence_empty_at"],
   // review 14: when a card hold capture was sent (nullable, no default)
   payment_transactions: ["capture_sent_at"],
   // owner 15/12/2026: the TV's current language and when it reported it (nullable, no default)
@@ -105,6 +105,7 @@ const C0_EXISTING = [
   // TOTP replay protection: one nullable column on pms_staff_users.
   "pms_staff_users.totp_last_step:bigint:YES:",
   // v207.5 (19/12/2026): when the room's presence sensor last SAW someone (the TV's check-in «on»).
+  "room_ac_devices.presence_empty_at:bigint:YES:",
   "room_ac_devices.presence_motion_at:bigint:YES:",
   // review 14: one nullable column on payment_transactions.
   "payment_transactions.capture_sent_at:bigint:YES:",
@@ -308,7 +309,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 125 = 124 + a reception notice sent to ALL rooms (tv_messages.to_all, 11th review); 126 = + the journey welcome's booking (14th review)
   // 127 = 126 + whose «Do not disturb» it is (tv_screens.dnd_booking_id, 3rd review 17/12/2026)
   // 128 = 127 + when the room's presence sensor last saw someone (room_ac_devices.presence_motion_at, v207.5)
-  assert.equal(c0Statements.length, 128, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 1 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
+  assert.equal(c0Statements.length, 129, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 tables (C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
