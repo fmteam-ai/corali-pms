@@ -6,7 +6,7 @@ import { ONE_NIGHT_DEFAULT_PERCENT, ONE_NIGHT_MAX_PERCENT, ONE_NIGHT_MIN_PERCENT
 
 type Rule = { id: number; percent: number; starts_on: string | null; ends_on: string | null; room_types: string[]; active: number };
 type Category = { type: string; label: string; rooms: number; priceCents: number };
-type Draft = { id?: number; percent: string; period: boolean; startsOn: string; endsOn: string; roomTypes: string[]; active: boolean };
+type Draft = { id?: number; percent: string; period: boolean; startsOn: string; endsOn: string; all: boolean; roomTypes: string[]; active: boolean };
 
 export function OneNightManager({ lang, types, rules, canCreate, canEdit, canDelete }: { lang: PmsLang; types: Category[]; rules: Rule[]; canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
   const t = pmsT(lang);
@@ -32,16 +32,16 @@ export function OneNightManager({ lang, types, rules, canCreate, canEdit, canDel
     } catch { setMsg(t("on.failed", { code: "network" })); return false; } finally { setBusy(false); }
   }
   const pct = (d: Draft) => Math.trunc(Number(d.percent));
-  const valid = (d: Draft) => pct(d) >= ONE_NIGHT_MIN_PERCENT && pct(d) <= ONE_NIGHT_MAX_PERCENT && (!d.period || (Boolean(d.startsOn) && Boolean(d.endsOn) && d.endsOn >= d.startsOn));
+  const valid = (d: Draft) => pct(d) >= ONE_NIGHT_MIN_PERCENT && pct(d) <= ONE_NIGHT_MAX_PERCENT && (d.all || d.roomTypes.length > 0) && (!d.period || (Boolean(d.startsOn) && Boolean(d.endsOn) && d.endsOn >= d.startsOn));
   async function saveDraft() {
     if (!draft || !valid(draft)) return;
-    const ok = await send("POST", { id: draft.id, percent: pct(draft), startsOn: draft.period ? draft.startsOn : null, endsOn: draft.period ? draft.endsOn : null, roomTypes: draft.roomTypes, active: draft.active });
+    const ok = await send("POST", { id: draft.id, percent: pct(draft), startsOn: draft.period ? draft.startsOn : null, endsOn: draft.period ? draft.endsOn : null, roomTypes: draft.all ? [] : draft.roomTypes, active: draft.active });
     if (ok) setDraft(null);
   }
   const today = () => new Date().toISOString().slice(0, 10);
-  const open = (r?: Rule) => { setMsg(""); setDraft(r ? { id: r.id, percent: String(r.percent), period: Boolean(r.starts_on), startsOn: r.starts_on ?? today(), endsOn: r.ends_on ?? today(), roomTypes: r.room_types, active: Number(r.active) === 1 } : { percent: String(ONE_NIGHT_DEFAULT_PERCENT), period: false, startsOn: today(), endsOn: today(), roomTypes: [], active: true }); };
+  const open = (r?: Rule) => { setMsg(""); setDraft(r ? { id: r.id, percent: String(r.percent), period: Boolean(r.starts_on), startsOn: r.starts_on ?? today(), endsOn: r.ends_on ?? today(), all: r.room_types.length === 0, roomTypes: r.room_types.filter((x) => types.some((c) => c.type === x)), active: Number(r.active) === 1 } : { percent: String(ONE_NIGHT_DEFAULT_PERCENT), period: false, startsOn: today(), endsOn: today(), all: true, roomTypes: [], active: true }); };
   // the example uses the first chosen category (or the first category) and its room price
-  const sample = (d: Draft) => types.find((x) => x.type === (d.roomTypes[0] ?? types[0]?.type)) ?? null;
+  const sample = (d: Draft) => types.find((x) => x.type === ((d.all ? undefined : d.roomTypes[0]) ?? types[0]?.type)) ?? null;
 
   return (
     <>
@@ -58,10 +58,11 @@ export function OneNightManager({ lang, types, rules, canCreate, canEdit, canDel
             </div>
             <fieldset className="srFields">
               <legend>{t("on.categories")}</legend>
-              <label className="inline"><input type="checkbox" checked={draft.roomTypes.length === 0} onChange={() => setDraft({ ...draft, roomTypes: [] })} /> {t("on.allCategories")}</label>
+              <label className="inline"><input type="checkbox" checked={draft.all} onChange={(e) => setDraft({ ...draft, all: e.target.checked, roomTypes: e.target.checked ? [] : draft.roomTypes })} /> {t("on.allCategories")}</label>
               {types.map((x) => (
-                <label key={x.type} className="inline"><input type="checkbox" checked={draft.roomTypes.includes(x.type)} onChange={(e) => setDraft({ ...draft, roomTypes: e.target.checked ? [...draft.roomTypes, x.type] : draft.roomTypes.filter((y) => y !== x.type) })} /> {x.label} <small>({x.type})</small></label>
+                <label key={x.type} className="inline"><input type="checkbox" checked={!draft.all && draft.roomTypes.includes(x.type)} onChange={(e) => setDraft({ ...draft, all: false, roomTypes: e.target.checked ? [...draft.roomTypes.filter((y) => y !== x.type), x.type] : draft.roomTypes.filter((y) => y !== x.type) })} /> {x.label} <small>({x.type})</small></label>
               ))}
+              {!draft.all && draft.roomTypes.length === 0 && <small className="debit">{t("on.pickOne")}</small>}
             </fieldset>
             <label className="inline"><input type="checkbox" checked={draft.active} onChange={(e) => setDraft({ ...draft, active: e.target.checked })} /> {t("on.active")}</label>
             {(() => { const s = sample(draft); return s && s.priceCents > 0 && valid(draft) ? <p><small>{t("on.example", { price: euros(s.priceCents), total: euros(withSurcharge(s.priceCents, pct(draft))) })}</small></p> : null; })()}
@@ -78,7 +79,7 @@ export function OneNightManager({ lang, types, rules, canCreate, canEdit, canDel
               <tbody>
                 {rules.map((r) => (
                   <tr key={r.id} className={Number(r.active) === 1 ? undefined : "inactive"}>
-                    <td><label className="inline"><input type="checkbox" aria-label={t("on.active")} checked={Number(r.active) === 1} disabled={!canEdit || busy} onChange={(e) => void send("POST", { id: r.id, active: e.target.checked })} /> {Number(r.active) === 1 ? t("on.active") : t("on.inactive")}</label></td>
+                    <td><label className="inline"><input type="checkbox" aria-label={t("on.active")} checked={Number(r.active) === 1} disabled={!canEdit || busy || draft !== null} onChange={(e) => void send("POST", { id: r.id, active: e.target.checked })} /> {Number(r.active) === 1 ? t("on.active") : t("on.inactive")}</label></td>
                     <td><b>+{r.percent}%</b></td>
                     <td>{r.starts_on && r.ends_on ? `${day(r.starts_on)} – ${day(r.ends_on)}` : t("on.allYear")}</td>
                     <td>{r.room_types.length ? r.room_types.map(label).join(", ") : t("on.allCategories")}</td>
