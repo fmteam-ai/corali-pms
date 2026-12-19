@@ -5,7 +5,7 @@ import { test, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { freshDb, harness, loadModule, owner, OWNER, type DB } from "./helpers/route-harness.ts";
 import { room } from "./helpers/tv-fixtures.ts";
-import { agentScreenTarget, agentStayWant, autoScreenCommand, ROOM_NOT_READY_CAP_MS, SENSOR_SILENT_MS, STAFF_LEAVE_MS } from "../scripts/tv-command-core.mjs";
+import { agentScreenTarget, agentStayWant, autoScreenCommand, ROOM_NOT_READY_CAP_MS, SENSOR_SILENT_MS, STAFF_LEAVE_MS, STAFF_MIN_MS } from "../scripts/tv-command-core.mjs";
 
 const dbs: DB[] = [];
 afterEach(async () => {
@@ -268,12 +268,13 @@ test("pure: agentStayWant — a room still being prepared waits; only motion aft
   assert.equal(agentStayWant(stay, null, t0 + M, { ready: true, readySince: t0 + M }), true, "no sensor: on once ready");
   assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + 3 * M }, t0 + 3 * M, { ready: true, readySince: t0 + 2 * M }), false, "the housekeeper's motion before the room was ready does not count");
   assert.equal(agentStayWant(stay, { motionAt: t0 + 2 * M + 30_000, checkedAt: t0 + 2 * M + 30_000 }, t0 + 3 * M, { ready: true, readySince: t0 + 2 * M }), false, "staff still in the room just after approving it");
-  assert.equal(agentStayWant(stay, { motionAt: t0 + 4 * M, checkedAt: t0 + 4 * M, emptyAt: t0 + 3 * M }, t0 + 4 * M, { ready: true, readySince: t0 + 2 * M }), true, "empty, then the guest's first motion");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + 4 * M, checkedAt: t0 + 4 * M, emptyAt: t0 + 3 * M }, t0 + 4 * M, { ready: true, readySince: t0 + 2 * M }), false, "1, 0, 1 within minutes of the approval: the inspector stood still for a minute");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + 2 * M + STAFF_MIN_MS, checkedAt: t0 + 2 * M + STAFF_MIN_MS, emptyAt: t0 + 3 * M }, t0 + 2 * M + STAFF_MIN_MS, { ready: true, readySince: t0 + 2 * M }), true, "empty, then the guest's motion STAFF_MIN_MS after the approval");
   assert.equal(agentStayWant(stay, { motionAt: t0 + 2 * M + STAFF_LEAVE_MS, checkedAt: t0 + 2 * M + STAFF_LEAVE_MS }, t0 + 2 * M + STAFF_LEAVE_MS, { ready: true, readySince: t0 + 2 * M }), true, "someone still there STAFF_LEAVE_MS after the approval: the guest");
   assert.equal(agentStayWant(stay, null, t0 + ROOM_NOT_READY_CAP_MS - 1, { ready: false, readySince: null }), false, "never approved: wait…");
   assert.equal(agentStayWant(stay, null, t0 + ROOM_NOT_READY_CAP_MS, { ready: false, readySince: null }), true, "…but never for good: ready from ROOM_NOT_READY_CAP_MS after the check-in");
   assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + ROOM_NOT_READY_CAP_MS + M, emptyAt: t0 + ROOM_NOT_READY_CAP_MS + M }, t0 + ROOM_NOT_READY_CAP_MS + 2 * M, { ready: false, readySince: null }), false, "cap: motion from before it does not count");
-  assert.equal(agentStayWant(stay, { motionAt: t0 + ROOM_NOT_READY_CAP_MS + 2 * M, checkedAt: t0 + ROOM_NOT_READY_CAP_MS + 2 * M, emptyAt: t0 + ROOM_NOT_READY_CAP_MS + M }, t0 + ROOM_NOT_READY_CAP_MS + 2 * M, { ready: false, readySince: null }), true, "cap: empty, then motion");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + ROOM_NOT_READY_CAP_MS + STAFF_MIN_MS, checkedAt: t0 + ROOM_NOT_READY_CAP_MS + STAFF_MIN_MS, emptyAt: t0 + ROOM_NOT_READY_CAP_MS + M }, t0 + ROOM_NOT_READY_CAP_MS + STAFF_MIN_MS, { ready: false, readySince: null }), true, "cap: empty, then motion");
   assert.equal(agentStayWant(stay, { motionAt: null, checkedAt: t0 - M }, t0 + 2 * M + SENSOR_SILENT_MS - 1, { ready: true, readySince: t0 + 2 * M }), false, "silent sensor: counted from when the room is ready");
   assert.equal(agentStayWant(stay, { motionAt: null, checkedAt: t0 - M }, t0 + 2 * M + SENSOR_SILENT_MS, { ready: true, readySince: t0 + 2 * M }), true);
   assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + M }, t0 + M, { ready: true, readySince: t0 - 60 * M }), true, "ready before the check-in: as before");
@@ -298,6 +299,11 @@ test("db: check-in before the room is ready — the housekeeper's motion never t
   assert.deepEqual(await cmds(), [], "the inspector still in the room right after approving it");
   await db.query(`UPDATE room_ac_devices SET presence_empty_at=$3 WHERE owner_id=$1 AND room_id=$2`, [OWNER, r.id, Date.now() + 1]);
   await sensorRow(db, r.id, Date.now() + 2, Date.now() + 2);
+  await check();
+  assert.deepEqual(await cmds(), [], "a minute still, then moving again: still the inspector");
+  await db.query(`UPDATE housekeeping_tasks SET completed_at=$3,inspected_at=$3 WHERE owner_id=$1 AND room_id=$2`, [OWNER, r.id, Date.now() - STAFF_MIN_MS - 2 * M]);
+  await db.query(`UPDATE room_ac_devices SET presence_empty_at=$3 WHERE owner_id=$1 AND room_id=$2`, [OWNER, r.id, Date.now() - M]);
+  await sensorRow(db, r.id, Date.now(), Date.now());
   await check();
   assert.deepEqual(await cmds(), ["SCREEN_ON"], "the room was empty, then the guest walks in");
 });

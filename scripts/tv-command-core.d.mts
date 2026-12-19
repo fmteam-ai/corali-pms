@@ -77,6 +77,7 @@ export declare function agentState(seenAt: number | null, interactive: number | 
 export declare const SENSOR_SILENT_MS: number;
 export declare const ROOM_NOT_READY_CAP_MS: number;
 export declare const STAFF_LEAVE_MS: number;
+export declare const STAFF_MIN_MS: number;
 export declare function agentStayWant(stays: { status: string; checked_in_at: number | string | null }[], sensor: { motionAt: number | null; checkedAt: number | null; emptyAt?: number | null } | null, now: number, room?: { ready: boolean; readySince: number | null } | null): boolean;
 export declare function autoScreenCommand(previous: string | null, target: "on" | "off" | "clean", settings: { autoOn: boolean; autoOff: boolean }, interactive: boolean | null, onRecently: boolean): { state: "on" | "off" | "clean"; command: ScreenCommand | null };
 export declare function autoCommand(previous: string | null, want: boolean, settings: { autoOn: boolean; autoOff: boolean }): { state: "on" | "off"; command: ScreenCommand | null };

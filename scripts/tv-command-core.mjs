@@ -306,6 +306,7 @@ export function autoCommand(previous, want, settings) {
 export const SENSOR_SILENT_MS = 10 * 60_000;
 export const ROOM_NOT_READY_CAP_MS = 2 * 3600_000;
 export const STAFF_LEAVE_MS = 15 * 60_000;
+export const STAFF_MIN_MS = 5 * 60_000;
 export function agentStayWant(stays, sensor, now, room) {
   // Owner 19/12/2026 («αν γίνει check-in πριν ετοιμαστεί το δωμάτιο, η TV ανάβει μόλις μπει η καμαριέρα»): while the room
   // is still being prepared (housekeeping not approved: room-ready-core ROOM_READY_SQL) nobody in it is the guest — the
@@ -313,7 +314,7 @@ export function agentStayWant(stays, sensor, now, room) {
   // Review 19/12/2026: a room left «not ready» (a hotel that never approves, a task left at «cleaned») never keeps the
   // guest's TV off for good — ROOM_NOT_READY_CAP_MS after the check-in it counts as ready from then. When the room became
   // ready AFTER the check-in, staff were just in it (the approval is tapped in the room): their motion does not count —
-  // the sensor must first see the room empty, or STAFF_LEAVE_MS must have passed since it became ready.
+  // the sensor must first see the room empty (and STAFF_MIN_MS have passed), or STAFF_LEAVE_MS since it became ready.
   return (stays ?? []).some((s) => {
     if (s.status !== "checked_in") return false;
     const checkin = Number(s.checked_in_at ?? 0) || 0;
@@ -328,7 +329,9 @@ export function agentStayWant(stays, sensor, now, room) {
     if (motion != null && motion >= since) {
       if (!(readySince > checkin)) return true;
       const empty = sensor.emptyAt == null ? null : Number(sensor.emptyAt);
-      if ((empty != null && empty > since && motion > empty) || motion >= since + STAFF_LEAVE_MS) return true;
+      // (re-review: a PIR sensor reads «nobody» after ~1 min of standing still — one empty reading alone is not enough
+      // within STAFF_MIN_MS of the approval)
+      if ((empty != null && empty > since && motion > empty && motion >= since + STAFF_MIN_MS) || motion >= since + STAFF_LEAVE_MS) return true;
     }
     // a sensor that has not answered since then for SENSOR_SILENT_MS: never leave the guest's TV off for it
     return !(sensor.checkedAt != null && Number(sensor.checkedAt) >= since) && now - since >= SENSOR_SILENT_MS;
