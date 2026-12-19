@@ -316,7 +316,7 @@ export function agentStayWant(stays, sensor, now) {
 }
 
 /**
- * Review 19/12/2026: the «on» of a stay is latched to that stay. screen_auto_state holds "on:<booking id>" while a guest's
+ * Review 19/12/2026: the «on» of a stay is latched to that stay. screen_auto_state holds "on:<booking ids>" while a guest's
  * TV is on (plain "on" from before v207.5 is read as a latch of the current stay unless a clearing is pending). While that
  * booking is still checked in the target stays "on" whatever the sensor says later; once it is gone (check-out, also one
  * the TV never saw because it was offline) the old «on» no longer counts: the room is treated as "off" so the clearing is
@@ -327,14 +327,15 @@ export function agentStayWant(stays, sensor, now) {
 export function agentScreenTarget(prevState, stays, sensor, now, clearing) {
   const raw = prevState === null || prevState === undefined ? "" : String(prevState);
   const list = stays ?? [];
-  const onId = raw.startsWith("on:") ? raw.slice(3) : null;
-  const latched = list.length > 0 && (onId !== null ? list.some((x) => String(x.id) === onId) : raw === "on" && !clearing);
+  const onIds = raw.startsWith("on:") ? raw.slice(3).split(",").filter(Boolean) : null;
+  const latched = list.length > 0 && (onIds !== null ? list.some((x) => onIds.includes(String(x.id))) : raw === "on" && !clearing);
   const prev = raw.startsWith("on") && list.length > 0 && !latched ? "off" : raw.startsWith("on") ? "on" : raw;
   const target = list.length > 0 && (latched || agentStayWant(list, sensor, now)) ? "on" : clearing ? "clean" : "off";
   let state = target;
   if (target === "on") {
-    const ids = list.map((x) => Number(x.id)).filter(Number.isFinite);
-    state = latched && onId !== null ? `on:${onId}` : ids.length ? `on:${Math.max(...ids)}` : "on";
+    // every guest checked in now (two bookings sharing a room: the one who stays keeps the latch)
+    const ids = list.map((x) => Number(x.id)).filter(Number.isFinite).sort((a, b) => a - b);
+    state = ids.length ? `on:${ids.join(",")}` : "on";
   }
   return { prev, target, state };
 }

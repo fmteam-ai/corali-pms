@@ -232,6 +232,9 @@ test("pure: agentScreenTarget — the «on» is latched to the stay", () => {
   assert.deepEqual(agentScreenTarget("on:7", [], null, t0, true), { prev: "on", target: "clean", state: "clean" }, "check-out: clearing");
   assert.deepEqual(agentScreenTarget("on:7", [], null, t0, false), { prev: "on", target: "off", state: "off" }, "check-out: no clearing");
   assert.deepEqual(agentScreenTarget(null, g, null, t0, false), { prev: "", target: "on", state: "on:7" }, "first decision");
+  const two = [{ id: 7, status: "checked_in", checked_in_at: t0 }, { id: 9, status: "checked_in", checked_in_at: t0 }];
+  assert.deepEqual(agentScreenTarget("on:7", two, null, t0, false).state, "on:7,9", "two bookings in the room");
+  assert.deepEqual(agentScreenTarget("on:7,9", [two[1]], quiet, t0 + 20 * M, true), { prev: "on", target: "on", state: "on:9" }, "one checks out, the other stays: still latched");
 });
 
 test("db: silent-sensor «on», then the sensor answers without motion while a clearing is pending — the guest's TV is never switched off", async () => {
