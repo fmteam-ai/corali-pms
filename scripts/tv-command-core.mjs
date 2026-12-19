@@ -304,11 +304,16 @@ export function autoCommand(previous, want, settings) {
  * stays: [{status, checked_in_at}] of the room; sensor: null (none) or { motionAt, checkedAt } (ms, null = never).
  */
 export const SENSOR_SILENT_MS = 10 * 60_000;
-export function agentStayWant(stays, sensor, now) {
+export function agentStayWant(stays, sensor, now, room) {
+  // Owner 19/12/2026 («αν γίνει check-in πριν ετοιμαστεί το δωμάτιο, η TV ανάβει μόλις μπει η καμαριέρα»): while the room
+  // is still being prepared (housekeeping not approved: room-ready-core ROOM_READY_SQL) nobody in it is the guest — the
+  // TV waits; once it is ready only motion AFTER it became ready counts (room: { ready, readySince }; omitted = ready).
+  if (room && room.ready === false) return false;
+  const readySince = room && room.readySince != null ? Number(room.readySince) || 0 : 0;
   return (stays ?? []).some((s) => {
     if (s.status !== "checked_in") return false;
     if (!sensor) return true;
-    const since = Number(s.checked_in_at ?? 0) || 0;
+    const since = Math.max(Number(s.checked_in_at ?? 0) || 0, readySince);
     if (sensor.motionAt != null && Number(sensor.motionAt) >= since) return true;
     // a sensor that has not answered since the check-in for SENSOR_SILENT_MS: never leave the guest's TV off for it
     return !(sensor.checkedAt != null && Number(sensor.checkedAt) >= since) && now - since >= SENSOR_SILENT_MS;
@@ -324,13 +329,13 @@ export function agentStayWant(stays, sensor, now) {
  * stays: [{id, status, checked_in_at}] checked in now; returns { prev, target, state } — prev/target for autoScreenCommand,
  * state the value to store.
  */
-export function agentScreenTarget(prevState, stays, sensor, now, clearing) {
+export function agentScreenTarget(prevState, stays, sensor, now, clearing, room) {
   const raw = prevState === null || prevState === undefined ? "" : String(prevState);
   const list = stays ?? [];
   const onIds = raw.startsWith("on:") ? raw.slice(3).split(",").filter(Boolean) : null;
   const latched = list.length > 0 && (onIds !== null ? list.some((x) => onIds.includes(String(x.id))) : raw === "on" && !clearing);
   const prev = raw.startsWith("on") && list.length > 0 && !latched ? "off" : raw.startsWith("on") ? "on" : raw;
-  const target = list.length > 0 && (latched || agentStayWant(list, sensor, now)) ? "on" : clearing ? "clean" : "off";
+  const target = list.length > 0 && (latched || agentStayWant(list, sensor, now, room)) ? "on" : clearing ? "clean" : "off";
   let state = target;
   if (target === "on") {
     // every guest checked in now (two bookings sharing a room: the one who stays keeps the latch)

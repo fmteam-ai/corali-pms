@@ -75,7 +75,7 @@ export declare const CAPABILITY_LABELS: string[];
 export declare function parseCapabilities(raw: unknown): Record<string, string | null>;
 export declare function agentState(seenAt: number | null, interactive: number | null, now: number): "unknown" | "offline" | "online" | "screen_on" | "screen_off";
 export declare const SENSOR_SILENT_MS: number;
-export declare function agentStayWant(stays: { status: string; checked_in_at: number | string | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number): boolean;
+export declare function agentStayWant(stays: { status: string; checked_in_at: number | string | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number, room?: { ready: boolean; readySince: number | null } | null): boolean;
 export declare function autoScreenCommand(previous: string | null, target: "on" | "off" | "clean", settings: { autoOn: boolean; autoOff: boolean }, interactive: boolean | null, onRecently: boolean): { state: "on" | "off" | "clean"; command: ScreenCommand | null };
 export declare function autoCommand(previous: string | null, want: boolean, settings: { autoOn: boolean; autoOff: boolean }): { state: "on" | "off"; command: ScreenCommand | null };
 export declare function normalizeSoundPreset(raw: unknown): { defaultVolume: number; minVolume: number | null; maxVolume: number; enforceMax: boolean };
@@ -105,4 +105,4 @@ export declare const UNLOCK_LOCAL_RELOCK_MIN: number;
 export declare const LOCK_DEGRADED_NOTIFY_MS: number;
 
 export const MENU_LOCK_REPORT_RE: RegExp;
-export declare function agentScreenTarget(prevState: string | null, stays: { id: number; status: string; checked_in_at: number | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number, clearing: boolean): { prev: string; target: "on" | "off" | "clean"; state: string };
+export declare function agentScreenTarget(prevState: string | null, stays: { id: number; status: string; checked_in_at: number | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number, clearing: boolean, room?: { ready: boolean; readySince: number | null } | null): { prev: string; target: "on" | "off" | "clean"; state: string };

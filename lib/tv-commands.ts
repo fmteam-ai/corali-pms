@@ -12,6 +12,7 @@ import { agentState, agentScreenTarget, autoScreenCommand, cleanLocale, COMMAND_
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 import { activeCleanupTrial, TV2_PREFIX } from "../scripts/tv2.mjs";
 import { normalizeModelKey } from "../scripts/tv2-core.mjs";
+import { OPEN_TASK_STATUSES, ROOM_READY_SQL } from "../scripts/room-ready-core.mjs";
 
 export type CommandRow = { id: number; room_id: number; command: string; source: string; status: string; error: string; created_at: number; delivered_at: number | null; finished_at: number | null; value: number | null; cap: number | null; result_volume: number | null; result_muted: number | null; not_before: number | null; result_text: string };
 
@@ -213,7 +214,8 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     // the TV is not yet «on» for them (a clearing is never cut off by the new check-in). A guest's «on» is latched to their
     // stay (agentScreenTarget): never switched off by a sensor reading, a settings change or a clearing while they stay.
     const clearing = await agentClearingPending(ownerId, roomId, now);
-    const pick = agentScreenTarget(row.screen_auto_state === null ? null : String(row.screen_auto_state), stays, sensor, now, clearing);
+    const room = stays.length ? await roomPrepared(ownerId, roomId) : null;
+    const pick = agentScreenTarget(row.screen_auto_state === null ? null : String(row.screen_auto_state), stays, sensor, now, clearing, room);
     const onRecently = pick.target === "clean" && (await db().query(
       `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SCREEN_ON' AND created_at>$3 LIMIT 1`, [ownerId, roomId, now - CLEAN_WAKE_EVERY_MS])).rows.length > 0;
     const auto = autoScreenCommand(row.screen_auto_state === null ? null : pick.prev, pick.target, settings, report.interactive ?? null, onRecently);
@@ -248,6 +250,21 @@ async function roomSensor(ownerId: string, roomId: number): Promise<{ motionAt: 
   const r = (await db().query(`SELECT presence_motion_at,presence_checked_at FROM room_ac_devices WHERE owner_id=$1 AND room_id=$2 AND presence_device_id<>''`, [ownerId, roomId])).rows[0];
   if (!r) return null;
   return { motionAt: r.presence_motion_at === null ? null : Number(r.presence_motion_at), checkedAt: r.presence_checked_at === null ? null : Number(r.presence_checked_at) };
+}
+/**
+ * Owner 19/12/2026: is the room ready (housekeeping approved, the PMS's own rule: ROOM_READY_SQL) and since when — the
+ * latest finish / approval of a closed housekeeping task. A check-in before the room is ready (the «no check-in until
+ * ready» rule switched off) must not turn the TV on for the housekeeper.
+ */
+async function roomPrepared(ownerId: string, roomId: number): Promise<{ ready: boolean; readySince: number | null } | null> {
+  const r = (await db().query(
+    `SELECT ${ROOM_READY_SQL} AS ready,
+            (SELECT MAX(GREATEST(COALESCE(t.completed_at,0),COALESCE(t.inspected_at,0))) FROM housekeeping_tasks t
+              WHERE t.owner_id=r.owner_id AND t.room_id=r.id AND t.status NOT IN (${OPEN_TASK_STATUSES.map((x) => `'${x}'`).join(",")})) AS ready_since
+       FROM rooms r WHERE r.owner_id=$1 AND r.id=$2`, [ownerId, roomId])).rows[0];
+  if (!r) return null;
+  const since = r.ready_since === null ? 0 : Number(r.ready_since);
+  return { ready: r.ready === true || r.ready === 1 || r.ready === "t", readySince: since > 0 ? since : null };
 }
 export const AGENT_CLEARING_KEEP_ON_MS = 2 * 3600_000;
 export async function agentClearingPending(ownerId: string, roomId: number, now = Date.now()): Promise<boolean> {

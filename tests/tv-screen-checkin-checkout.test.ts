@@ -253,3 +253,49 @@ test("db: silent-sensor «on», then the sensor answers without motion while a c
   await check(true);
   assert.deepEqual(await cmds(), ["SCREEN_ON"], "no SCREEN_OFF while the guest stays");
 });
+
+// Owner 19/12/2026: «αν γίνει check-in πριν ετοιμαστεί το δωμάτιο, η TV ανάβει μόλις μπει η καμαριέρα και μένει αναμμένη
+// μέχρι το check-out» — only possible with the «no check-in until ready» rule switched off; the TV now waits for the room.
+test("pure: agentStayWant — a room still being prepared waits; only motion after it became ready counts", () => {
+  const t0 = 1_000_000_000_000;
+  const stay = [{ status: "checked_in", checked_in_at: t0 }];
+  assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + M }, t0 + M, { ready: false, readySince: null }), false, "housekeeper's motion while not ready");
+  assert.equal(agentStayWant(stay, null, t0 + M, { ready: false, readySince: null }), false, "no sensor, not ready: wait");
+  assert.equal(agentStayWant(stay, null, t0 + M, { ready: true, readySince: t0 + M }), true, "no sensor: on once ready");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + 3 * M }, t0 + 3 * M, { ready: true, readySince: t0 + 2 * M }), false, "the housekeeper's motion before the room was ready does not count");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + 4 * M, checkedAt: t0 + 4 * M }, t0 + 4 * M, { ready: true, readySince: t0 + 2 * M }), true, "the guest's first motion after it is ready");
+  assert.equal(agentStayWant(stay, { motionAt: null, checkedAt: t0 - M }, t0 + 2 * M + SENSOR_SILENT_MS - 1, { ready: true, readySince: t0 + 2 * M }), false, "silent sensor: counted from when the room is ready");
+  assert.equal(agentStayWant(stay, { motionAt: null, checkedAt: t0 - M }, t0 + 2 * M + SENSOR_SILENT_MS, { ready: true, readySince: t0 + 2 * M }), true);
+  assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + M }, t0 + M, { ready: true, readySince: t0 - 60 * M }), true, "ready before the check-in: as before");
+  assert.equal(agentStayWant(stay, { motionAt: t0 + M, checkedAt: t0 + M }, t0 + M), true, "no room information: as before");
+});
+
+test("db: check-in before the room is ready — the housekeeper's motion never turns the TV on; the guest's first motion after the approval does", async () => {
+  const { db, r, commands, cmds } = await setup();
+  const t = Date.now();
+  await db.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,status) VALUES($1,$2,'in_progress')`, [OWNER, r.id]);
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'H','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(0), day(2), r.id, t - 20 * M]);
+  const check = () => commands.agentCheck(OWNER, r.id, { interactive: false, version: 33, admin: true });
+  await sensorRow(db, r.id, t - 5 * M, t - 5 * M); // the housekeeper cleaning
+  await check();
+  assert.deepEqual(await cmds(), [], "room not ready: the housekeeper is not the guest");
+  await db.query(`UPDATE housekeeping_tasks SET status='ready',inspection_status='approved',completed_at=$3,inspected_at=$3 WHERE owner_id=$1 AND room_id=$2`, [OWNER, r.id, t - 2 * M]);
+  await sensorRow(db, r.id, t - 5 * M, t - M);
+  await check();
+  assert.deepEqual(await cmds(), [], "approved: the housekeeper's earlier motion still does not count");
+  await sensorRow(db, r.id, Date.now(), Date.now());
+  await check();
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "the guest walks in");
+});
+
+test("db: check-in before the room is ready, no sensor — on when housekeeping approves it, not at the check-in", async () => {
+  const { db, r, commands, cmds } = await setup();
+  await db.query(`INSERT INTO housekeeping_tasks(owner_id,room_id,status) VALUES($1,$2,'todo')`, [OWNER, r.id]);
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'I','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(0), day(2), r.id, Date.now()]);
+  const check = () => commands.agentCheck(OWNER, r.id, { interactive: false, version: 33, admin: true });
+  await check();
+  assert.deepEqual(await cmds(), [], "not ready");
+  await db.query(`UPDATE housekeeping_tasks SET status='ready',completed_at=$3 WHERE owner_id=$1 AND room_id=$2`, [OWNER, r.id, Date.now()]);
+  await check();
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "ready: on once");
+});
