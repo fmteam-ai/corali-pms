@@ -295,6 +295,55 @@ export function autoCommand(previous, want, settings) {
 }
 
 /**
+ * Owner 19/12/2026 («Στο check-in θα ανοίγει με τον ανιχνευτή κίνησης, και μόνο στο check-in, όχι κάθε φορά που υπάρχει
+ * κίνηση»): should an app-run («android_agent») room's TV be on for the stay? Only after the CHECK-IN (no longer from the
+ * switch-on time of the arrival day): with the room's presence sensor, once it has seen someone after the check-in; without
+ * a sensor (or one that has not answered for SENSOR_SILENT_MS since the check-in), at the check-in itself. The automation
+ * sends ONE «on» when this becomes true (autoScreenCommand: state off → on); later motion changes nothing — the guest
+ * decides with the remote until the check-out.
+ * stays: [{status, checked_in_at}] of the room; sensor: null (none) or { motionAt, checkedAt } (ms, null = never).
+ */
+export const SENSOR_SILENT_MS = 10 * 60_000;
+export function agentStayWant(stays, sensor, now) {
+  return (stays ?? []).some((s) => {
+    if (s.status !== "checked_in") return false;
+    if (!sensor) return true;
+    const since = Number(s.checked_in_at ?? 0) || 0;
+    if (sensor.motionAt != null && Number(sensor.motionAt) >= since) return true;
+    // a sensor that has not answered since the check-in for SENSOR_SILENT_MS: never leave the guest's TV off for it
+    return !(sensor.checkedAt != null && Number(sensor.checkedAt) >= since) && now - since >= SENSOR_SILENT_MS;
+  });
+}
+
+/**
+ * The automatic screen command of an app-run room (owner 19/12/2026: «όταν ο πελάτης έχει κάνει checkout και η τηλεόραση
+ * είναι κλειστή, πρέπει να ανοίγει να γίνεται ο καθαρισμός … και να ξανακλείνει»). target: "clean" while the TV has a
+ * check-out clearing to run (agentClearingPending), else "on" (agentStayWant) / "off". States are stored in
+ * tv_screens.screen_auto_state.
+ *  - "clean": the screen must be ON for the clearing — SCREEN_ON on the change off → clean, and whenever the TV reports
+ *    it off (also when the guest had switched it off before leaving), at most once per onRecently window;
+ *  - "on": SCREEN_ON once, on the change off → on (the check-in); nothing from "clean" (already on);
+ *  - "off": SCREEN_OFF once, on the change from "clean" (always: the clearing has ended) or from "on" (if autoOff).
+ * The first decision after the method is chosen only records the state (as autoCommand).
+ * interactive: the TV's last report (true / false / null unknown); onRecently: a SCREEN_ON was queued in the last minutes.
+ */
+export function autoScreenCommand(previous, target, settings, interactive, onRecently) {
+  const prev = previous === null || previous === undefined ? "" : String(previous);
+  if (prev === "") return { state: target, command: null };
+  if (target === "clean") {
+    // the change into "clean" from "off" always wakes (the TV may not have reported yet); afterwards, a TV that reports
+    // its screen off is woken again, at most once per onRecently window
+    if (prev === "off") return { state: target, command: "SCREEN_ON" };
+    return { state: target, command: interactive === false && !onRecently ? "SCREEN_ON" : null };
+  }
+  if (prev === target) return { state: target, command: null };
+  if (target === "on") return { state: target, command: prev === "off" && settings.autoOn ? "SCREEN_ON" : null };
+  // «… και να ξανακλείνει»: after a clearing the screen goes off again whatever autoOff says (the automation woke it)
+  if (prev === "clean") return { state: target, command: "SCREEN_OFF" };
+  return { state: target, command: settings.autoOff ? "SCREEN_OFF" : null };
+}
+
+/**
  * A sound command is EXECUTED only when the volume / mute state read back from the TV after the change matches:
  * SET_VOLUME within VOLUME_TOLERANCE of the target (capped by an enforced maximum), MUTE / UNMUTE by the mute flag,
  * VOLUME_UP / DOWN when a volume was read back. A TV with fixed volume (e.g. sound through HDMI ARC) fails.

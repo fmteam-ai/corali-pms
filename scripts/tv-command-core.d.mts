@@ -74,6 +74,9 @@ export declare function selfCheckVolumes(v0: number, policy: unknown): [number, 
 export declare const CAPABILITY_LABELS: string[];
 export declare function parseCapabilities(raw: unknown): Record<string, string | null>;
 export declare function agentState(seenAt: number | null, interactive: number | null, now: number): "unknown" | "offline" | "online" | "screen_on" | "screen_off";
+export declare const SENSOR_SILENT_MS: number;
+export declare function agentStayWant(stays: { status: string; checked_in_at: number | string | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number): boolean;
+export declare function autoScreenCommand(previous: string | null, target: "on" | "off" | "clean", settings: { autoOn: boolean; autoOff: boolean }, interactive: boolean | null, onRecently: boolean): { state: "on" | "off" | "clean"; command: ScreenCommand | null };
 export declare function autoCommand(previous: string | null, want: boolean, settings: { autoOn: boolean; autoOff: boolean }): { state: "on" | "off"; command: ScreenCommand | null };
 export declare function normalizeSoundPreset(raw: unknown): { defaultVolume: number; minVolume: number | null; maxVolume: number; enforceMax: boolean };
 export type ResetAction = "hotel_default" | "no_max_enforcement" | "hotel_mode" | "restore_sound";

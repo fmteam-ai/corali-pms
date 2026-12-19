@@ -199,6 +199,6 @@ test("K5. a running supervised cleanup trial keeps the screen on (whatever the j
 
 test("K6. source: the agent path uses agentClearingPending; the plug path keeps clearingPending", () => {
   const src = readFileSync("lib/tv-commands.ts", "utf8");
-  assert.match(src, /\|\| \(await agentClearingPending\(ownerId, roomId, now\)\)/);
+  assert.match(src, /: \(await agentClearingPending\(ownerId, roomId, now\)\) \? "clean" : "off"/);
   assert.match(readFileSync("lib/tv-power.ts", "utf8"), /clearingPending\(db\(\), ownerId, roomId\)/);
 });

@@ -57,7 +57,7 @@ test("controls: a control that cannot be used says why in plain words; feedback 
 });
 
 test("check-out cleaning: one line, one button only when staff must check", () => {
-  assert.equal(privacyLine({ d: device(), enabled: true, verdict: { state: "done", code: "READY" }, canReview: true }).text, "Καθαρισμός στο check-out: ✓ έτοιμη για τον επόμενο επισκέπτη");
+  assert.equal(privacyLine({ d: device(), enabled: true, verdict: { state: "done", code: "READY" }, canReview: true }).text, "Καθαρισμός στο check-out: ✓ καθαρίστηκε από τα στοιχεία του επισκέπτη — έτοιμη για τον επόμενο");
   const need = privacyLine({ d: device(), enabled: true, verdict: { state: "failed", code: "FAILED" }, canReview: true });
   assert.equal(need.review, true); assert.doesNotMatch(need.text, JARGON);
   assert.equal(privacyLine({ d: device(), enabled: true, verdict: { state: "pending", code: "RUNNING" }, canReview: true }).review, false);
