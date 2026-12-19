@@ -211,10 +211,13 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     // 18/12/2026 (owner: «πατάω Δοκιμή καθαρισμού 30′ και κλείνει η τηλεόραση»): the screen stays on while the TV still has a
     // privacy clearing to run (check-out job or a running cleanup trial), also when the next guest is already checked in but
     // the TV is not yet «on» for them (a clearing is never cut off by the new check-in).
-    const target = stays.length && agentStayWant(stays, sensor, now) ? "on" : (await agentClearingPending(ownerId, roomId, now)) ? "clean" : "off";
+    // Once «on» for a checked-in guest it stays latched until the room is empty (review 19/12: a sensor that answers later
+    // without motion, the silent-sensor fallback, a new column at deploy or a settings change never switch a guest's TV off).
+    const prevState = row.screen_auto_state === null ? null : String(row.screen_auto_state);
+    const target = stays.length && (prevState === "on" || agentStayWant(stays, sensor, now)) ? "on" : (await agentClearingPending(ownerId, roomId, now)) ? "clean" : "off";
     const onRecently = target === "clean" && (await db().query(
       `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SCREEN_ON' AND created_at>$3 LIMIT 1`, [ownerId, roomId, now - CLEAN_WAKE_EVERY_MS])).rows.length > 0;
-    const auto = autoScreenCommand(row.screen_auto_state === null ? null : String(row.screen_auto_state), target, settings, report.interactive ?? null, onRecently);
+    const auto = autoScreenCommand(prevState, target, settings, report.interactive ?? null, onRecently);
     if (auto.state !== row.screen_auto_state) await db().query(`UPDATE tv_screens SET screen_auto_state=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, auto.state]);
     if (auto.command) await queueCommand(ownerId, roomId, auto.command, "auto", null);
   }

@@ -322,7 +322,7 @@ export function agentStayWant(stays, sensor, now) {
  * tv_screens.screen_auto_state.
  *  - "clean": the screen must be ON for the clearing — SCREEN_ON on the change off → clean, and whenever the TV reports
  *    it off (also when the guest had switched it off before leaving), at most once per onRecently window;
- *  - "on": SCREEN_ON once, on the change off → on (the check-in); nothing from "clean" (already on);
+ *  - "on": SCREEN_ON once, on the change off → on (the check-in); from "clean" only if the TV does not report its screen on;
  *  - "off": SCREEN_OFF once, on the change from "clean" (always: the clearing has ended) or from "on" (if autoOff).
  * The first decision after the method is chosen only records the state (as autoCommand).
  * interactive: the TV's last report (true / false / null unknown); onRecently: a SCREEN_ON was queued in the last minutes.
@@ -337,7 +337,11 @@ export function autoScreenCommand(previous, target, settings, interactive, onRec
     return { state: target, command: interactive === false && !onRecently ? "SCREEN_ON" : null };
   }
   if (prev === target) return { state: target, command: null };
-  if (target === "on") return { state: target, command: prev === "off" && settings.autoOn ? "SCREEN_ON" : null };
+  if (target === "on") {
+    if (prev === "off") return { state: target, command: settings.autoOn ? "SCREEN_ON" : null };
+    // clean → on (the next guest checked in during a clearing): the TV may have been switched off meanwhile
+    return { state: target, command: settings.autoOn && interactive !== true ? "SCREEN_ON" : null };
+  }
   // «… και να ξανακλείνει»: after a clearing the screen goes off again whatever autoOff says (the automation woke it)
   if (prev === "clean") return { state: target, command: "SCREEN_OFF" };
   return { state: target, command: settings.autoOff ? "SCREEN_OFF" : null };

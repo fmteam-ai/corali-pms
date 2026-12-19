@@ -46,6 +46,7 @@ test("pure: autoScreenCommand — once at the check-in, wake for the clearing, o
   assert.deepEqual(autoScreenCommand("clean", "clean", S, false, false), { state: "clean", command: "SCREEN_ON" }, "still off after the window: wake again");
   assert.deepEqual(autoScreenCommand("clean", "off", { autoOn: false, autoOff: false }, true, false), { state: "off", command: "SCREEN_OFF" }, "the clearing has ended: off again");
   assert.deepEqual(autoScreenCommand("clean", "on", S, true, false), { state: "on", command: null }, "next guest arrives while it is on");
+  assert.deepEqual(autoScreenCommand("clean", "on", S, false, false), { state: "on", command: "SCREEN_ON" }, "next guest arrives while it is off: the one «on» is not lost");
   assert.deepEqual(autoScreenCommand("on", "off", { autoOn: true, autoOff: false }, true, false).command, null, "end of stay without auto-off: as before");
 });
 
@@ -171,4 +172,28 @@ test("worker: presence_motion_at is set only by a real reading of someone — ne
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("db: once «on» for a checked-in guest it stays latched — a sensor answering later without motion never switches the TV off", async () => {
+  const { db, r, commands, cmds } = await setup();
+  const t = Date.now();
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'L','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(0), day(2), r.id, t - SENSOR_SILENT_MS - M]);
+  const check = (interactive: boolean) => commands.agentCheck(OWNER, r.id, { interactive, version: 33, admin: true });
+  await check(false);
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "no sensor: on at the check-in");
+  await sensorRow(db, r.id, null, Date.now()); // a sensor is assigned / answers now, nobody seen
+  await check(true);
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "no SCREEN_OFF during the stay");
+  await db.query(`UPDATE bookings SET status='checked_out',checked_out_at=$2 WHERE owner_id=$1`, [OWNER, Date.now()]);
+  await check(true);
+  assert.deepEqual(await cmds(), ["SCREEN_ON", "SCREEN_OFF"], "off at the check-out (no clearing to run)");
+});
+
+test("db: a guest already checked in at deploy (state «on», new column empty) keeps the TV on", async () => {
+  const { db, r, commands, cmds } = await setup();
+  await db.query(`UPDATE tv_screens SET screen_auto_state='on' WHERE id=$1`, [r.screen]);
+  await sensorRow(db, r.id, null, Date.now());
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'Dp','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(-1), day(2), r.id, Date.now() - 86_400_000]);
+  await commands.agentCheck(OWNER, r.id, { interactive: true, version: 33, admin: true });
+  assert.deepEqual(await cmds(), []);
 });

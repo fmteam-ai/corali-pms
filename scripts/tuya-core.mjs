@@ -28,8 +28,11 @@ export function presenceFromStatus(status) {
     if (!dp) continue;
     const v = dp.value;
     if (typeof v === "boolean") return v;
-    const s = String(v).toLowerCase();
-    return !["none", "no", "unoccupied", "no_presence", "false", "0", "peaceful"].includes(s);
+    const s = String(v).toLowerCase().trim();
+    // review 19/12/2026: known values only — a status the sensor shows (e.g. «Working», a self-check) is not a person
+    if (["presence", "presence_detected", "present", "someone", "people_exist", "manned", "occupied", "motion", "move", "small_move", "large_move", "true", "1"].includes(s)) return true;
+    if (["none", "no", "unoccupied", "unmanned", "no_presence", "nobody", "false", "0", "peaceful"].includes(s)) return false;
+    return null;
   }
   return null;
 }
