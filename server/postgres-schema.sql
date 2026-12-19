@@ -1918,8 +1918,6 @@ ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_device_id TEXT NOT
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_now BIGINT;
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_seen_at BIGINT;
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_checked_at BIGINT;
--- v207.5 (owner 19/12/2026): the last time the presence sensor SAW someone (the TV turns on at the check-in on the first motion)
-ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_motion_at BIGINT;
 ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS occupied BIGINT;
 -- Short-lived provider tokens (e.g. Tuya Cloud access token), encrypted.
 CREATE TABLE IF NOT EXISTS provider_tokens (
@@ -4360,3 +4358,5 @@ ALTER TABLE tv_messages ADD COLUMN IF NOT EXISTS booking_id BIGINT;
 -- a departure or a check-in clears only the DND that is not another in-house guest's. One nullable column on the
 -- existing tv_screens; NULL for a DND set before it existed (cleared as before). Nothing else changes.
 ALTER TABLE tv_screens ADD COLUMN IF NOT EXISTS dnd_booking_id BIGINT;
+-- v207.5 (owner 19/12/2026): the last time the presence sensor SAW someone (the TV turns on at the check-in on the first motion)
+ALTER TABLE room_ac_devices ADD COLUMN IF NOT EXISTS presence_motion_at BIGINT;
