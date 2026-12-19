@@ -214,7 +214,10 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     // Once «on» for a checked-in guest it stays latched until the room is empty (review 19/12: a sensor that answers later
     // without motion, the silent-sensor fallback, a new column at deploy or a settings change never switch a guest's TV off).
     const prevState = row.screen_auto_state === null ? null : String(row.screen_auto_state);
-    const target = stays.length && (prevState === "on" || agentStayWant(stays, sensor, now)) ? "on" : (await agentClearingPending(ownerId, roomId, now)) ? "clean" : "off";
+    // A clearing still pending means the previous guest's check-out was never seen by this TV (it was offline): no latch
+    // then — the clearing is woken for first, and the new guest's «on» follows.
+    const clearing = await agentClearingPending(ownerId, roomId, now);
+    const target = stays.length && ((prevState === "on" && !clearing) || agentStayWant(stays, sensor, now)) ? "on" : clearing ? "clean" : "off";
     const onRecently = target === "clean" && (await db().query(
       `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SCREEN_ON' AND created_at>$3 LIMIT 1`, [ownerId, roomId, now - CLEAN_WAKE_EVERY_MS])).rows.length > 0;
     const auto = autoScreenCommand(prevState, target, settings, report.interactive ?? null, onRecently);

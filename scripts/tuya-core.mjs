@@ -30,8 +30,10 @@ export function presenceFromStatus(status) {
     if (typeof v === "boolean") return v;
     const s = String(v).toLowerCase().trim();
     // review 19/12/2026: known values only — a status the sensor shows (e.g. «Working», a self-check) is not a person
-    if (["presence", "presence_detected", "present", "someone", "people_exist", "manned", "occupied", "motion", "move", "small_move", "large_move", "true", "1"].includes(s)) return true;
     if (["none", "no", "unoccupied", "unmanned", "no_presence", "nobody", "false", "0", "peaceful"].includes(s)) return false;
+    // plain motion / occupancy data points (PIR sensors report «pir» on motion): anything but a «nobody» value is a person
+    if (code === "pir" || code === "pir_state" || code === "occupancy" || code === "presence") return true;
+    if (["presence", "presence_detected", "present", "someone", "people_exist", "has_person", "exist", "detected", "manned", "occupied", "motion", "move", "small_move", "large_move", "static", "small", "large", "pir", "true", "1"].includes(s)) return true;
     return null;
   }
   return null;

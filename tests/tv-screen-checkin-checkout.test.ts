@@ -197,3 +197,22 @@ test("db: a guest already checked in at deploy (state «on», new column empty) 
   await commands.agentCheck(OWNER, r.id, { interactive: true, version: 33, admin: true });
   assert.deepEqual(await cmds(), []);
 });
+
+test("db: a check-out the TV never saw (offline) — the clearing is woken for, then the new guest's «on»", async () => {
+  const { db, r, commands, cmds } = await setup();
+  await db.query(`UPDATE tv_screens SET screen_auto_state='on' WHERE id=$1`, [r.screen]);
+  const t = Date.now();
+  const b = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at) VALUES($1,'O1','G',$2,$3,'checked_out',$4,1,0,1,$5,$5) RETURNING id`, [OWNER, day(-2), day(0), r.id, t])).rows[0].id);
+  const job = Number((await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor) VALUES($1,$2,$3,$4,$5,$5,'tv_agent') RETURNING id`, [OWNER, b, r.id, r.screen, t])).rows[0].id);
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'O2','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(0), day(2), r.id, t]);
+  await sensorRow(db, r.id, null, Date.now()); // the new guest has not walked in yet
+  const check = (interactive: boolean) => commands.agentCheck(OWNER, r.id, { interactive, version: 33, admin: true });
+  await check(false);
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "woken for the clearing");
+  await db.query(`UPDATE tv_privacy_jobs SET status='READY',finished_at_ms=$2 WHERE id=$1`, [job, Date.now()]);
+  await check(true);
+  assert.deepEqual(await cmds(), ["SCREEN_ON", "SCREEN_OFF"], "off after it, until the new guest walks in");
+  await sensorRow(db, r.id, Date.now(), Date.now());
+  await check(false);
+  assert.deepEqual(await cmds(), ["SCREEN_ON", "SCREEN_OFF", "SCREEN_ON"], "the new guest's «on»");
+});
