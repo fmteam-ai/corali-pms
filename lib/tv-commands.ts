@@ -8,7 +8,7 @@ import { loadPowerSettings, POWER_METHOD_SQL } from "@/lib/tv-power";
 import { pilotAvailable, pilotRoomTaken } from "@/lib/tv-pilot";
 import { EVENT_KEEP_MS, GAP_MS, SETUP_WINDOW_APP, SETUP_WINDOW_CLOSE, SETUP_WINDOW_CLOSE_LOOKBACK_MS, TV_APP_LATEST, TV_APP_PILOT, MENU_LOCK_COMMANDS, menuLockState, menuLockVerdict, parseMenuLockRaw, lockSecurity, LOCK_WATCH_OFFLINE_MS, LOCK_DEGRADED_NOTIFY_MS, UNLOCK_LOCAL_RELOCK_MIN, type StandbyDiag } from "../scripts/tv-command-core.mjs";
 import { pushNotification } from "@/lib/pms-notifications";
-import { agentState, agentStayWant, autoScreenCommand, cleanLocale, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
+import { agentState, agentScreenTarget, autoScreenCommand, cleanLocale, COMMAND_TTL_MS, expiredStatus, limitVolumeCommand, normalizeSoundPolicy, parseCapabilities, soundPolicyFromRow, VOLUME_COMMANDS, reportStatus, resetPlan, resetRoomStatus, type ResetAction, type ResetStatus, type SoundPolicy, type TvCommand } from "../scripts/tv-command-core.mjs";
 import { desiredPower } from "../scripts/tv-power-core.mjs";
 import { activeCleanupTrial, TV2_PREFIX } from "../scripts/tv2.mjs";
 import { normalizeModelKey } from "../scripts/tv2-core.mjs";
@@ -205,23 +205,19 @@ export async function agentCheck(ownerId: string, roomId: number, report: AgentR
     // Owner 19/12/2026: the TV turns on ONCE at the check-in — with the room's presence sensor, on its first motion after
     // the check-in (agentStayWant); never from the arrival day's switch-on time, never again on later motion. After the
     // check-out it wakes for the clearing if it is off, and turns off once the clearing has ended (autoScreenCommand).
-    const stays = (await db().query(`SELECT status,checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in'`, [ownerId, roomId])).rows
-      .map((x) => ({ status: String(x.status), checked_in_at: x.checked_in_at === null ? null : Number(x.checked_in_at) }));
+    const stays = (await db().query(`SELECT id,status,checked_in_at FROM bookings WHERE owner_id=$1 AND room_id=$2 AND status='checked_in'`, [ownerId, roomId])).rows
+      .map((x) => ({ id: Number(x.id), status: String(x.status), checked_in_at: x.checked_in_at === null ? null : Number(x.checked_in_at) }));
     const sensor = stays.length && settings.acEnabled && settings.acPresence ? await roomSensor(ownerId, roomId) : null;
     // 18/12/2026 (owner: «πατάω Δοκιμή καθαρισμού 30′ και κλείνει η τηλεόραση»): the screen stays on while the TV still has a
     // privacy clearing to run (check-out job or a running cleanup trial), also when the next guest is already checked in but
-    // the TV is not yet «on» for them (a clearing is never cut off by the new check-in).
-    // Once «on» for a checked-in guest it stays latched until the room is empty (review 19/12: a sensor that answers later
-    // without motion, the silent-sensor fallback, a new column at deploy or a settings change never switch a guest's TV off).
-    const prevState = row.screen_auto_state === null ? null : String(row.screen_auto_state);
-    // A clearing still pending means the previous guest's check-out was never seen by this TV (it was offline): no latch
-    // then — the clearing is woken for first, and the new guest's «on» follows.
+    // the TV is not yet «on» for them (a clearing is never cut off by the new check-in). A guest's «on» is latched to their
+    // stay (agentScreenTarget): never switched off by a sensor reading, a settings change or a clearing while they stay.
     const clearing = await agentClearingPending(ownerId, roomId, now);
-    const target = stays.length && ((prevState === "on" && !clearing) || agentStayWant(stays, sensor, now)) ? "on" : clearing ? "clean" : "off";
-    const onRecently = target === "clean" && (await db().query(
+    const pick = agentScreenTarget(row.screen_auto_state === null ? null : String(row.screen_auto_state), stays, sensor, now, clearing);
+    const onRecently = pick.target === "clean" && (await db().query(
       `SELECT 1 FROM tv_screen_commands WHERE owner_id=$1 AND room_id=$2 AND command='SCREEN_ON' AND created_at>$3 LIMIT 1`, [ownerId, roomId, now - CLEAN_WAKE_EVERY_MS])).rows.length > 0;
-    const auto = autoScreenCommand(prevState, target, settings, report.interactive ?? null, onRecently);
-    if (auto.state !== row.screen_auto_state) await db().query(`UPDATE tv_screens SET screen_auto_state=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, auto.state]);
+    const auto = autoScreenCommand(row.screen_auto_state === null ? null : pick.prev, pick.target, settings, report.interactive ?? null, onRecently);
+    if (pick.state !== row.screen_auto_state) await db().query(`UPDATE tv_screens SET screen_auto_state=$3 WHERE owner_id=$1 AND room_id=$2`, [ownerId, roomId, pick.state]);
     if (auto.command) await queueCommand(ownerId, roomId, auto.command, "auto", null);
   }
   await expire(ownerId, roomId, now);

@@ -316,6 +316,30 @@ export function agentStayWant(stays, sensor, now) {
 }
 
 /**
+ * Review 19/12/2026: the «on» of a stay is latched to that stay. screen_auto_state holds "on:<booking id>" while a guest's
+ * TV is on (plain "on" from before v207.5 is read as a latch of the current stay unless a clearing is pending). While that
+ * booking is still checked in the target stays "on" whatever the sensor says later; once it is gone (check-out, also one
+ * the TV never saw because it was offline) the old «on» no longer counts: the room is treated as "off" so the clearing is
+ * woken for and the new guest gets their own «on».
+ * stays: [{id, status, checked_in_at}] checked in now; returns { prev, target, state } — prev/target for autoScreenCommand,
+ * state the value to store.
+ */
+export function agentScreenTarget(prevState, stays, sensor, now, clearing) {
+  const raw = prevState === null || prevState === undefined ? "" : String(prevState);
+  const list = stays ?? [];
+  const onId = raw.startsWith("on:") ? raw.slice(3) : null;
+  const latched = list.length > 0 && (onId !== null ? list.some((x) => String(x.id) === onId) : raw === "on" && !clearing);
+  const prev = raw.startsWith("on") && list.length > 0 && !latched ? "off" : raw.startsWith("on") ? "on" : raw;
+  const target = list.length > 0 && (latched || agentStayWant(list, sensor, now)) ? "on" : clearing ? "clean" : "off";
+  let state = target;
+  if (target === "on") {
+    const ids = list.map((x) => Number(x.id)).filter(Number.isFinite);
+    state = latched && onId !== null ? `on:${onId}` : ids.length ? `on:${Math.max(...ids)}` : "on";
+  }
+  return { prev, target, state };
+}
+
+/**
  * The automatic screen command of an app-run room (owner 19/12/2026: «όταν ο πελάτης έχει κάνει checkout και η τηλεόραση
  * είναι κλειστή, πρέπει να ανοίγει να γίνεται ο καθαρισμός … και να ξανακλείνει»). target: "clean" while the TV has a
  * check-out clearing to run (agentClearingPending), else "on" (agentStayWant) / "off". States are stored in

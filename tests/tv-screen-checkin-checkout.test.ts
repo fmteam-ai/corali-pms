@@ -5,7 +5,7 @@ import { test, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { freshDb, harness, loadModule, owner, OWNER, type DB } from "./helpers/route-harness.ts";
 import { room } from "./helpers/tv-fixtures.ts";
-import { agentStayWant, autoScreenCommand, SENSOR_SILENT_MS } from "../scripts/tv-command-core.mjs";
+import { agentScreenTarget, agentStayWant, autoScreenCommand, SENSOR_SILENT_MS } from "../scripts/tv-command-core.mjs";
 
 const dbs: DB[] = [];
 afterEach(async () => {
@@ -215,4 +215,38 @@ test("db: a check-out the TV never saw (offline) — the clearing is woken for, 
   await sensorRow(db, r.id, Date.now(), Date.now());
   await check(false);
   assert.deepEqual(await cmds(), ["SCREEN_ON", "SCREEN_OFF", "SCREEN_ON"], "the new guest's «on»");
+});
+
+test("pure: agentScreenTarget — the «on» is latched to the stay", () => {
+  const t0 = 1_000_000_000_000;
+  const g = [{ id: 7, status: "checked_in", checked_in_at: t0 }];
+  const quiet = { motionAt: null, checkedAt: t0 + M };
+  assert.deepEqual(agentScreenTarget("off", g, null, t0, false), { prev: "off", target: "on", state: "on:7" }, "check-in, no sensor");
+  assert.deepEqual(agentScreenTarget("on:7", g, quiet, t0 + 20 * M, false), { prev: "on", target: "on", state: "on:7" }, "sensor answers later without motion: still on");
+  assert.deepEqual(agentScreenTarget("on:7", g, quiet, t0 + 20 * M, true), { prev: "on", target: "on", state: "on:7" }, "also while a clearing (trial / re-run) is pending");
+  assert.deepEqual(agentScreenTarget("on", g, quiet, t0 + 20 * M, false), { prev: "on", target: "on", state: "on:7" }, "pre-v207.5 «on» of the current guest");
+  const next = [{ id: 8, status: "checked_in", checked_in_at: t0 + 60 * M }];
+  assert.deepEqual(agentScreenTarget("on:7", next, null, t0 + 61 * M, true), { prev: "off", target: "on", state: "on:8" }, "unseen check-out, next guest (no sensor): their own «on»");
+  assert.deepEqual(agentScreenTarget("on:7", next, { motionAt: null, checkedAt: t0 + 61 * M }, t0 + 61 * M, true), { prev: "off", target: "clean", state: "clean" }, "unseen check-out, next guest not in yet: wake for the clearing");
+  assert.deepEqual(agentScreenTarget("on", next, { motionAt: null, checkedAt: t0 + 61 * M }, t0 + 61 * M, true), { prev: "off", target: "clean", state: "clean" }, "pre-v207.5 «on» with a clearing pending");
+  assert.deepEqual(agentScreenTarget("on:7", [], null, t0, true), { prev: "on", target: "clean", state: "clean" }, "check-out: clearing");
+  assert.deepEqual(agentScreenTarget("on:7", [], null, t0, false), { prev: "on", target: "off", state: "off" }, "check-out: no clearing");
+  assert.deepEqual(agentScreenTarget(null, g, null, t0, false), { prev: "", target: "on", state: "on:7" }, "first decision");
+});
+
+test("db: silent-sensor «on», then the sensor answers without motion while a clearing is pending — the guest's TV is never switched off", async () => {
+  const { db, r, commands, cmds } = await setup();
+  const t = Date.now();
+  const old = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at,checked_out_at) VALUES($1,'P1','G',$2,$3,'checked_out',$4,1,0,1,$5,$5) RETURNING id`, [OWNER, day(-2), day(0), r.id, t - 30 * M])).rows[0].id);
+  const job = Number((await db.query(`INSERT INTO tv_privacy_jobs(owner_id,booking_id,room_id,tv_screen_id,checkout_at_ms,created_at_ms,executor,status,lease_until_ms) VALUES($1,$2,$3,$4,$5,$5,'tv_agent','RUNNING',$6) RETURNING id`, [OWNER, old, r.id, r.screen, t - 30 * M, t + 30 * M])).rows[0].id);
+  await sensorRow(db, r.id, null, t - 60 * M);
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at,checked_in_at) VALUES($1,'P2','G',$2,$3,'checked_in',$4,1,0,1,$5)`, [OWNER, day(0), day(2), r.id, t - SENSOR_SILENT_MS - M]);
+  const check = (interactive: boolean) => commands.agentCheck(OWNER, r.id, { interactive, version: 33, admin: true });
+  await check(false);
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "silent sensor: on");
+  await sensorRow(db, r.id, null, Date.now());
+  await check(true);
+  await db.query(`UPDATE tv_privacy_jobs SET status='READY',lease_until_ms=NULL,finished_at_ms=$2 WHERE id=$1`, [job, Date.now()]);
+  await check(true);
+  assert.deepEqual(await cmds(), ["SCREEN_ON"], "no SCREEN_OFF while the guest stays");
 });

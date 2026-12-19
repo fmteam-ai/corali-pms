@@ -105,3 +105,4 @@ export declare const UNLOCK_LOCAL_RELOCK_MIN: number;
 export declare const LOCK_DEGRADED_NOTIFY_MS: number;
 
 export const MENU_LOCK_REPORT_RE: RegExp;
+export declare function agentScreenTarget(prevState: string | null, stays: { id: number; status: string; checked_in_at: number | null }[], sensor: { motionAt: number | null; checkedAt: number | null } | null, now: number, clearing: boolean): { prev: string; target: "on" | "off" | "clean"; state: string };

@@ -90,6 +90,7 @@ test("Tuya presence data points and request signature", async () => {
   assert.equal(presenceFromStatus([{ code: "pir", value: "pir" }]), true, "standard Tuya PIR motion");
   assert.equal(presenceFromStatus([{ code: "pir", value: "none" }]), false);
   assert.equal(presenceFromStatus([{ code: "presence_state", value: "static" }]), true);
+  assert.equal(presenceFromStatus([{ code: "presence_state", value: "working" }, { code: "pir", value: "pir" }]), true, "an unknown value falls through to the next data point");
   const sts = ["GET", createHash("sha256").update("").digest("hex"), "", "/v1.0/token?grant_type=1"].join("\n");
   assert.equal(tuyaSign({ accessId: "id", secret: "sec", t: "1700000000000", method: "GET", path: "/v1.0/token?grant_type=1" }), createHmac("sha256", "sec").update(`id1700000000000${sts}`).digest("hex").toUpperCase());
   const h = tuyaHeaders({ accessId: "id", secret: "sec", token: "tok", method: "GET", path: "/x", t: "1" });

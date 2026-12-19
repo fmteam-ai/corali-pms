@@ -34,7 +34,8 @@ export function presenceFromStatus(status) {
     // plain motion / occupancy data points (PIR sensors report «pir» on motion): anything but a «nobody» value is a person
     if (code === "pir" || code === "pir_state" || code === "occupancy" || code === "presence") return true;
     if (["presence", "presence_detected", "present", "someone", "people_exist", "has_person", "exist", "detected", "manned", "occupied", "motion", "move", "small_move", "large_move", "static", "small", "large", "pir", "true", "1"].includes(s)) return true;
-    return null;
+    // an unknown value (e.g. «Working»): look at the sensor's other data points
+    continue;
   }
   return null;
 }
