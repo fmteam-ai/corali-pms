@@ -194,9 +194,10 @@ sleep 1
 # 5b. Killed hard (SIGKILL) with the private cluster running: --cleanup removes everything (temporary user and its
 #     processes, the copy, the root work folder with the password file and the dump, shared memory); a new run passes.
 bash "$rel/scripts/rehearse-upgrade.sh" --prod-env "$prod_env" --expect-sha256 "$sha" >"$box/k.log" 2>&1 & pid=$!
-for _ in $(seq 600); do [[ -d "$(compgen -G "$box/.corali-rehearsal-*/data" | head -1)" ]] && pgrep -u "$(getent passwd | awk -F: '/^corali_rh/{print $3; exit}')" postgres >/dev/null 2>&1 && break; sleep 0.1; done
+for _ in $(seq 600); do [[ -d "$(compgen -G "$box/.corali-rehearsal-*/data" | head -1)" ]] && pgrep -u "$(getent passwd | awk -F: '/^corali_rh/{u=$3} END{print u}')" postgres >/dev/null 2>&1 && break; sleep 0.1; done
 sleep 1; pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
-killed_user="$(getent passwd | awk -F: '/^corali_rh/{print $1; exit}')"
+# (awk reads to the end: an early exit could SIGPIPE getent, and with pipefail + set -e end this test silently, 19/12/2026)
+killed_user="$(getent passwd | awk -F: '/^corali_rh/{if (u == "") u=$1} END{print u}')"
 killed_uid="$(id -u "$killed_user" 2>/dev/null || echo none)"
 [[ -n "$killed_user" ]] && compgen -G "/root/corali-rehearsal.*" >/dev/null && ok "killed with the cluster running: leftovers present (user $killed_user, root work folder)" || ko "SIGKILL setup"
 set +e; bash "$rel/scripts/rehearse-upgrade.sh" --cleanup >"$box/k2.log" 2>&1; rc=$?; set -e
