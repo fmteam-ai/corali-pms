@@ -4384,3 +4384,6 @@ ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS delivered_at BIGINT;
 -- sent / tv_none / tv_failed / failed / ended / late / no_audience / booking_gone (shown in the PMS list)
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_result TEXT;
 CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcements (owner_id, starts_at) WHERE deliver_pending=1;
+-- Booking history (owner 26/12/2026): the reservation page reads the staff audit trail of one booking
+-- (link sent, card action, receipt, ID view) by entity. Index only; no table or column changes.
+CREATE INDEX IF NOT EXISTS idx_audit_logs_owner_entity_id ON audit_logs (owner_id, entity_name, entity_id);
