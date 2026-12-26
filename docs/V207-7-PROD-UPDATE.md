@@ -21,14 +21,21 @@
 - **Βάση δεδομένων:** μόνο προσθήκες (νέες στήλες χωρίς προεπιλογή, νέος πίνακας, νέος δείκτης). Τίποτα δεν σβήνεται ή αλλάζει.
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-- **SHA-256:** `PKG_SHA_TBD`
-- **Commit:** `COMMIT_TBD`
+- **SHA-256:** `430daa3241eb22803ab989d6d90f56da9569dcc894e04a5533e48760cfe32d8b`
+- **Commit:** `5f071179`
 
 **Έλεγχοι:**
-- GATES_TBD
+- tsc 0, eslint 0
+- 1805 tests: 0 fail, 0 cancelled
+- e2e 13/13
+- QA 24/24 στο τελικό πακέτο. Οι εξωτερικοί έλεγχοι του Stripe μένουν NOT RUN, όπως και πριν.
+- πρόβα 37/37
+- ανεξάρτητος έλεγχος: προσαύξηση μίας νύχτας CLEAN · προγραμματισμένα μηνύματα σε 4 γύρους, ο τελευταίος CLEAN
+- κανένα αρχείο σελίδας δεν λείπει (1434/1434)
+- το πακέτο ξεκίνησε τοπικά με πραγματική βάση στο QA: απαντά v207, οι σελίδες ανοίγουν χωρίς σφάλμα 500
 
 **Βοηθός:** `deploy/corali-v207-7-prod-update.sh`
-- **SHA-256:** `HELPER_SHA_TBD`
+- **SHA-256:** `977e63adbf3112ca92049426cc08b1d93837a5f402d0463af10769370053003f`
 - Κάνει τα ίδια βήματα με την ενημέρωση v207.6:
   1. έλεγχος της παραγωγής
   2. έλεγχος του πακέτου
@@ -45,7 +52,7 @@
 **Βήμα 2.** WHM → Terminal, αυτή η μία εντολή:
 
 ```bash
-f=/root/corali-v207-7-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-7-prod-update.sh </dev/null > "$f" && echo "HELPER_SHA_TBD  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-7-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-7-prod-update.sh </dev/null > "$f" && echo "977e63adbf3112ca92049426cc08b1d93837a5f402d0463af10769370053003f  $f" | sha256sum -c - && bash "$f"
 ```
 
 **Η μία ερώτηση:** όταν δείτε τη σύνοψη, γράψτε `INSTALL` και πατήστε Enter.
