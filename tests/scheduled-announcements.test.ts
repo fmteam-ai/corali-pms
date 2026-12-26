@@ -56,7 +56,8 @@ async function setup() {
   const create = (x: Input) => (portal.createAnnouncement as (o: string, u: number, x: Input) => Promise<number>)(o, 5, { departmentId: null, bookingId: null, kind: "offer", titleEl: "Προσφορά", titleEn: "Offer", bodyEl: "Κοκτέιλ -20%", bodyEn: "Cocktails -20%", endsAt: null, ...x });
   const deliver = (at: number) => (delivery.deliverDueAnnouncements as (o: string, now: number) => Promise<{ delivered: number; skipped: number; failed: number }>)(o, at).then(plain);
   const result = async (id: number) => (await database.query<{ r: string | null }>(`SELECT deliver_result r FROM guest_announcements WHERE id=$1`, [id])).rows[0].r;
-  return { database, o, now, create, deliver, pushes, tvs, tvFail, result, booking, day };
+  const list = async () => plain(await (portal.listAnnouncements as (o: string) => Promise<unknown>)(o)) as { id: number; delivery: string | null }[];
+  return { database, o, now, create, deliver, pushes, tvs, tvFail, result, booking, day, list };
 }
 
 test("a message for later: nothing at save, phone + TV once when it starts, never again", async () => {
@@ -198,19 +199,24 @@ test("the save route sends to the TV only when the saved message is not pending 
   assert.match(readFileSync("lib/announcement-delivery.ts", "utf8"), /FOR UPDATE SKIP LOCKED/);
 });
 
-test("the PMS list shows each message's delivery: pending, outcome, or unknown after a crash mid-send", async () => {
-  const { database, o, now, create } = await setup();
+test("the PMS list shows each message's delivery: pending, sending, outcome, unknown after a crash, nothing for plain ones", async () => {
+  const { database, now, create, list } = await setup();
   try {
     const pending = await create({ startsAt: now + 3_600_000, tv: true });
+    const sending = await create({ startsAt: now + 3_600_000, tv: false });
     const crashed = await create({ startsAt: now + 3_600_000, tv: false });
-    await database.query(`UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE id=$1`, [crashed, now]);
-    const src = readFileSync("lib/guest-portal.ts", "utf8");
-    assert.match(src, /a\.deliver_result \? String\(a\.deliver_result\) : a\.delivered_at !== null \? "unknown" : null/);
-    const rows = (await database.query<{ id: number; deliver_pending: number | null; delivered_at: number | null; deliver_result: string | null }>(`SELECT id,deliver_pending,delivered_at,deliver_result FROM guest_announcements WHERE owner_id=$1 ORDER BY id`, [o])).rows;
-    assert.equal(Number(rows.find((r) => Number(r.id) === pending)!.deliver_pending), 1);
-    const c = rows.find((r) => Number(r.id) === crashed)!;
-    assert.ok(c.delivered_at !== null && c.deliver_result === null, "claimed, no outcome → shown as unknown");
+    const outcome = await create({ startsAt: now + 3_600_000, tv: false });
+    const atOnce = await create({ startsAt: now, tv: false });
+    await database.query(`UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE id=$1`, [sending, Date.now() - 60_000]);
+    await database.query(`UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE id=$1`, [crashed, Date.now() - 11 * 60_000]);
+    await database.query(`UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2, deliver_result='tv_none' WHERE id=$1`, [outcome, Date.now() - 11 * 60_000]);
+    const byId = new Map((await list()).map((r) => [r.id, r.delivery]));
+    assert.equal(byId.get(pending), "pendingTv");
+    assert.equal(byId.get(sending), "sending", "claimed a minute ago: being sent, not «unknown»");
+    assert.equal(byId.get(crashed), "unknown", "claimed over 10 minutes ago without an outcome");
+    assert.equal(byId.get(outcome), "tv_none");
+    assert.equal(byId.get(atOnce), null, "a message sent at once without TV has no delivery line");
     const i18n = readFileSync("lib/pms-i18n.ts", "utf8");
-    for (const k of ["pending", "pendingTv", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
+    for (const k of ["pending", "pendingTv", "sending", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
   } finally { await database.close(); }
 });

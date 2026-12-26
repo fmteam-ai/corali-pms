@@ -93,7 +93,7 @@ export function GuestMessages({ lang, initial, guests, departments, canSend }: {
               {(a.bodyEl || a.bodyEn) && <p>{a.bodyEl || a.bodyEn}</p>}
               {a.item && <small>🏷️ {a.item}{a.promoCents !== null && a.itemPriceCents !== null ? <> · <s>{money(a.itemPriceCents)}</s> {money(a.promoCents)}</> : null} · {st("offer.results", { n: a.orders, amount: money(a.revenueCents) })}</small>}
               <small className="muted">{a.fromAdvisor ? "💡 " : ""}{a.personal ? `→ ${a.target}` : a.targets !== null ? `→ ${st(`aud.${a.segment}` as SalesKey)} · ${st("offer.target", { n: a.targets })}` : `→ ${t("gm.toAllCount", { n: String(a.inHouse) })}`}{a.department ? ` · ${a.department}` : ""} · {when(a.startsAt)}{a.endsAt ? ` → ${when(a.endsAt)}` : ""}{a.author ? ` · ${a.author}` : ""}{a.startsAt > now ? ` · ${t("gm.scheduled")}` : a.endsAt !== null && a.endsAt < now ? ` · ${t("gm.ended")}` : ""}</small>
-              {a.delivery && <small className={["sent", "pending", "pendingTv"].includes(a.delivery) ? "gmDelivery muted" : "gmDelivery gmWarn"}>{t(`gm.delivery.${a.delivery}` as Parameters<typeof t>[0])}</small>}
+              {a.delivery && <small className={["sent", "pending", "pendingTv", "sending"].includes(a.delivery) ? "gmDelivery muted" : "gmDelivery gmWarn"}>{t(`gm.delivery.${a.delivery}` as Parameters<typeof t>[0])}</small>}
             </div>
             {canSend && <button type="button" className="secondaryButton danger" disabled={busy} onClick={() => { if (confirm(t("gm.removeConfirm"))) void post({ action: "remove", id: a.id }, t("gm.removed")); }}>{t("gm.remove")}</button>}
           </article>
