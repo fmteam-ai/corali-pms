@@ -4384,3 +4384,56 @@ ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS delivered_at BIGINT;
 -- sent / tv_none / tv_failed / failed / ended / late / no_audience / booking_gone (shown in the PMS list)
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_result TEXT;
 CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcements (owner_id, starts_at) WHERE deliver_pending=1;
+-- Guest messages & hotel notifications (owner 26/12/2026): settings of the hotel's own notifications (e-mails and
+-- WhatsApp numbers entered in the PMS, per-event switches; WhatsApp off by default — each message costs money with
+-- Meta) and of the unpaid-booking reminder (on, after 10 minutes); the hotel-notification outbox (one row per event and
+-- change, written in the transaction that made the change, sent by the message cron); one row per booking session that
+-- got the unpaid-booking reminder (its unique key is the claim: at most one reminder per session). New tables only.
+CREATE TABLE IF NOT EXISTS booking_notice_settings (
+  owner_id TEXT PRIMARY KEY,
+  emails_json TEXT NOT NULL DEFAULT '[]',
+  whatsapp_json TEXT NOT NULL DEFAULT '[]',
+  events_json TEXT NOT NULL DEFAULT '{}',
+  email_enabled BIGINT NOT NULL DEFAULT 1,
+  whatsapp_enabled BIGINT NOT NULL DEFAULT 0,
+  abandoned_enabled BIGINT NOT NULL DEFAULT 1,
+  abandoned_minutes BIGINT NOT NULL DEFAULT 10,
+  updated_by TEXT,
+  updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS hotel_alerts (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  booking_id BIGINT,
+  session_id BIGINT,
+  source TEXT NOT NULL DEFAULT '',
+  actor_label TEXT NOT NULL DEFAULT '',
+  details_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts BIGINT NOT NULL DEFAULT 0,
+  delivered_json TEXT NOT NULL DEFAULT '[]',
+  last_error TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  sent_at BIGINT,
+  UNIQUE (owner_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS hotel_alerts_due_idx ON hotel_alerts (owner_id, status, created_at);
+CREATE TABLE IF NOT EXISTS abandoned_reminders (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  session_id BIGINT NOT NULL,
+  guest_email TEXT NOT NULL,
+  check_in TEXT NOT NULL,
+  check_out TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'processing',
+  reason TEXT,
+  provider_reference TEXT,
+  last_error TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (owner_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS abandoned_reminders_stay_idx ON abandoned_reminders (owner_id, guest_email, check_in, check_out);

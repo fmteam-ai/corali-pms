@@ -53,7 +53,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // Social Manager · automatic subtitles (speech-to-text settings + transcript cache) — new tables only.
   "marketing_transcribe_settings", "marketing_transcripts",
   // v207.7: one-night stay surcharge (owner 19/12/2026) — a new table only.
-  "one_night_surcharges"];
+  "one_night_surcharges",
+  // guest messages & hotel notifications (owner 26/12/2026): settings, hotel-notification outbox, unpaid-booking reminders — new tables only.
+  "booking_notice_settings", "hotel_alerts", "abandoned_reminders"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
@@ -319,7 +321,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
   // 131 = 129 + the one-night surcharge table and its index (one_night_surcharges, v207.7)
   // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
-  assert.equal(c0Statements.length, 136, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 141 = 136 + guest messages & hotel notifications: 3 tables + 2 indexes (booking_notice_settings, hotel_alerts, abandoned_reminders)
+  assert.equal(c0Statements.length, 141, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
