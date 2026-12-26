@@ -58,7 +58,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T5 | Slow webhook → `paid_no_room` | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T6 | `paid_no_room` resolved with exactly one refund | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T7 | Duplicate webhook | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
-| T8 | Async payment / 3-D Secure | yes | PASS 8/12 | NOT RUN | as T2 |
+| T8 | Async payment / 3-D Secure | yes | PASS 8/12 | **PASS** 26/12: card 3184 + 3DS → CR-2026-424CC467 confirmed, paid €102.21 / balance €102.20 = €204.41 in the PMS; finding: confirmation says «Balance at the hotel» although auto-charged (NEXT-PACKAGE-NOTES) | **PASS** (label fix pending) |
 | T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **REQUIRED: Channex staging certification** (final architecture, 26/12) · NOT RUN |
 | T10 | AI price outside ±35% | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T11 | Change of auto-pricing mode | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
