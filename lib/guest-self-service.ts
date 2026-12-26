@@ -211,7 +211,7 @@ async function bookedCoupon(q: Q, b: Record<string, unknown>): Promise<{ code: s
   return { code: String(s.coupon_code), ratio };
 }
 
-export type ChangeQuote = { ok: true; roomId: number; nights: number; roomCents: number; chargesCents: number; chargesByCategory: { tax: number; fee: number }; chargeLines: ChargeLine[]; chargesNotAdjusted: boolean; differenceCents: number; newTotalCents: number; mandatoryChargesRepriced: boolean; newBalanceCents: number; refundDueCents: number; lastMinute: boolean } | { ok: false; error: "BOOKING_CLOSED" | "NOT_ALLOWED" | "INVALID_DATES" | "UNAVAILABLE" };
+export type ChangeQuote = { ok: true; roomId: number; nights: number; roomCents: number; chargesCents: number; chargesByCategory: { tax: number; fee: number }; chargeLines: ChargeLine[]; chargesNotAdjusted: boolean; differenceCents: number; newTotalCents: number; mandatoryChargesRepriced: boolean; newBalanceCents: number; refundDueCents: number; lastMinute: boolean } | { ok: false; error: "BOOKING_CLOSED" | "NOT_ALLOWED" | "INVALID_DATES" | "UNAVAILABLE" | "HOTEL_CLOSED"; notice?: string };
 
 /** Price of the same room type and rate plan for new dates (the booking's own room does not block itself). */
 export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: string, checkOut: string, lang: BookingLanguage): Promise<ChangeQuote> {
@@ -236,6 +236,8 @@ export async function quoteChange(q: Q, b: Record<string, unknown>, checkIn: str
   const coupon = await bookedCoupon(q, b);
   const withCode = coupon && !split ? coupon.code : null;
   const avail = await publicAvailability({ ownerId: env().PMS_OWNER_ID, checkIn, checkOut, adults: Number(b.adults ?? 1), children: Number(b.children ?? 0), rooms: 1, lang, couponCode: withCode, guestEmail: withCode && b.guest_email ? String(b.guest_email) : null, excludeBookingId: Number(b.id), preferRoomId: Number(b.room_id) || null });
+  // Owner 26/12/2026: a closed period («Κλείσιμο κρατήσεων») on a night of the new stay — refused with the hotel's message.
+  if (avail.closed) return { ok: false, error: "HOTEL_CLOSED", notice: avail.closed.notice };
   const entry = avail.rooms.find((r) => r.roomType === b.room_type);
   const plan = entry?.plans.find((p) => p.key === b.rate_policy) ?? entry?.plans.find((p) => p.key === "flexible");
   if (!entry || !plan) return { ok: false, error: "UNAVAILABLE" };

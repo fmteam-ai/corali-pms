@@ -4384,3 +4384,11 @@ ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS delivered_at BIGINT;
 -- sent / tv_none / tv_failed / failed / ended / late / no_audience / booking_gone (shown in the PMS list)
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_result TEXT;
 CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcements (owner_id, starts_at) WHERE deliver_pending=1;
+-- v208 (owner 26/12/2026): «Κλείσιμο κρατήσεων για περίοδο». A closed period is a booking restriction row with stop_sell=1
+-- (so the booking engine, guest date changes and the Channex restriction push close it like any stop sell) marked
+-- kind='closed_period', with an optional message to the guest. Nullable, no default: existing restrictions keep kind NULL.
+ALTER TABLE booking_restrictions ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE booking_restrictions ADD COLUMN IF NOT EXISTS guest_message TEXT;
+-- v208: each selected extra of an online checkout (id, names, quantity, amount) so the folio gets one line per extra with
+-- its name and reception gets a «prepare before arrival» order. NULL for sessions created before (one generic line, as before).
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS extras_breakdown TEXT;
