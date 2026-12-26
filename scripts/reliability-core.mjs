@@ -304,6 +304,15 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   for (const w of wifi) add("network", { key: `wifi:${w.booking_id}`, level: w.status === "failed" ? "fail" : "warn", text: `Wi-Fi ${w.reference}${w.code ? ` (δωμ. ${w.code})` : ""}: ${w.status === "failed" ? `απέτυχε · ${String(w.error).slice(0, 120)}` : w.status === "removing" ? "ο κωδικός δεν αφαιρέθηκε μετά το check-out" : "ο κωδικός δεν ενεργοποιήθηκε"}`, at: Number(w.created_at) });
   for (const c of cards) add("network", { key: `card:${c.id}`, level: "warn", text: `Κάρτα πρόσβασης ${c.holder_name}: ${c.send_error ? `δεν στάλθηκε · ${String(c.send_error).slice(0, 120)}` : "δεν έχει σταλεί"}`, link: "/pms/access-cards" });
 
+  // Owner request 26/12/2026: Tuya smart-lock door codes that could not be made, and locks Tuya reports with an error.
+  const [doorFails, lockErrs] = await Promise.all([
+    one(pool, `SELECT d.booking_id,d.error,d.attempts,d.updated_at,b.reference,r.code FROM door_codes d LEFT JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id LEFT JOIN rooms r ON r.owner_id=d.owner_id AND r.id=d.room_id
+      WHERE d.owner_id=$1 AND d.purpose='booking' AND d.status='failed' ORDER BY d.updated_at DESC LIMIT 20`, [owner]).catch(() => []),
+    one(pool, `SELECT l.device_id,l.name,l.error,l.updated_at,r.code FROM smart_locks l LEFT JOIN rooms r ON r.owner_id=l.owner_id AND r.id=l.room_id WHERE l.owner_id=$1 AND l.enabled=1 AND l.error<>'' LIMIT 20`, [owner]).catch(() => []),
+  ]);
+  for (const d of doorFails) add("network", { key: `door:${d.booking_id}`, level: Number(d.attempts) >= 3 ? "fail" : "warn", text: `Κωδικός πόρτας ${d.reference ?? d.booking_id}${d.code ? ` (δωμ. ${d.code})` : ""}: δεν δημιουργήθηκε · ${String(d.error).slice(0, 120)}`, link: `/pms/reservations/${d.booking_id}`, at: Number(d.updated_at) });
+  for (const l of lockErrs) add("network", { key: `lock:${l.device_id}`, level: "warn", text: `Κλειδαριά ${l.code ? `δωμ. ${l.code}` : l.name}: ${String(l.error).slice(0, 120)}`, link: "/pms/smart-locks", at: Number(l.updated_at) });
+
   // API webhooks to the hotel's systems.
   for (const h of hooks) add("integrations", { key: `hook:${h.id}`, level: Number(h.attempts) >= 5 ? "fail" : "warn", text: `Webhook «${h.event}» → ${String(h.url).replace(/^https?:\/\//, "").slice(0, 60)}: ${h.response_status ? `HTTP ${h.response_status}` : h.err.slice(0, 100) || "χωρίς απάντηση"} · ${h.attempts} προσπάθειες`, action: { type: "retry_webhook", id: Number(h.id) }, at: Number(h.created_at) });
 

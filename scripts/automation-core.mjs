@@ -48,10 +48,10 @@ export function scheduleFor(event, booking, settings) {
   }
 }
 
-export const templateVariables = ["name", "reference", "checkIn", "checkOut", "amount", "link", "arrival", "deadline", "reason", "refund"];
+export const templateVariables = ["name", "reference", "checkIn", "checkOut", "amount", "link", "arrival", "deadline", "reason", "refund", "doorCode"];
 
 export function interpolate(text, values) {
-  return text.replace(/{{(name|reference|checkIn|checkOut|amount|link|arrival|deadline|reason|refund)}}/g, (_, key) => values[key] ?? "");
+  return text.replace(/{{(name|reference|checkIn|checkOut|amount|link|arrival|deadline|reason|refund|doorCode)}}/g, (_, key) => values[key] ?? "");
 }
 
 export function athensToday(now) {
