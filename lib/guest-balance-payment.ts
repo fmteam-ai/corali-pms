@@ -9,6 +9,7 @@ import { startBalanceCheckout, type CheckoutSessionsApi } from "@/lib/balance-pa
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { checkoutInProgress, paymentInProgress, paymentReview } from "../scripts/payment-progress-core.mjs";
 import { eventOn, guestMessaging } from "../scripts/automation-core.mjs";
+import { refundedBookingSql } from "../scripts/balance-collection-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -20,9 +21,11 @@ export type GuestBalance = { balanceCents: number; canPay: boolean; reason: "und
 /**
  * The day the balance is charged automatically to the saved card (scripts/run-balance-collection: the rate plan's charge
  * day, or the general policy for older bookings), or null when it is not. A day already past means the next run.
+ * `stripe_refunded`: a Stripe refund is booked on the reservation — the cron never charges it (refundedBookingSql), so
+ * the guest is not told of an automatic charge.
  */
-export function autoChargeDay(b: { status: string; balance_cents: number | string; check_in: string; balance_charge_days?: number | string | null; payment_customer_ref?: string | null; payment_method_ref?: string | null; balance_deadline_at?: number | string | null }, policy: { active: boolean; days: number }, today: string): string | null {
-  if (b.status !== "confirmed" || !(Number(b.balance_cents) > 0) || !b.payment_customer_ref || !b.payment_method_ref || b.balance_deadline_at) return null;
+export function autoChargeDay(b: { status: string; balance_cents: number | string; check_in: string; balance_charge_days?: number | string | null; payment_customer_ref?: string | null; payment_method_ref?: string | null; balance_deadline_at?: number | string | null; stripe_refunded?: boolean | null }, policy: { active: boolean; days: number }, today: string): string | null {
+  if (b.status !== "confirmed" || !(Number(b.balance_cents) > 0) || !b.payment_customer_ref || !b.payment_method_ref || b.balance_deadline_at || b.stripe_refunded) return null;
   const days = b.balance_charge_days === null || b.balance_charge_days === undefined ? (policy.active ? policy.days : null) : Number(b.balance_charge_days);
   if (days === null || !Number.isFinite(days) || days < 0 || b.check_in < today) return null;
   const day = addDays(b.check_in, -days);
@@ -36,7 +39,7 @@ async function chargePolicy(c: Q, ownerId: string) {
 
 /** What «Η κράτησή μου» shows about the balance: the pay button, or why not, and the automatic charge day. */
 export async function guestBalanceState(c: Q, ownerId: string, bookingId: number, today: string, now = Date.now()): Promise<GuestBalance> {
-  const b = (await c.query(`SELECT id,status,balance_cents,check_in,check_out,balance_charge_days,payment_customer_ref,payment_method_ref,balance_deadline_at FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
+  const b = (await c.query(`SELECT id,status,balance_cents,check_in,check_out,balance_charge_days,payment_customer_ref,payment_method_ref,balance_deadline_at,${refundedBookingSql("bookings.owner_id", "bookings.id")} AS stripe_refunded FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
   const none: GuestBalance = { balanceCents: 0, canPay: false, reason: null, reviewReason: null, autoChargeOn: null };
   if (!b || !["confirmed", "checked_in"].includes(String(b.status)) || !(Number(b.balance_cents) > 0) || String(b.check_out) < today) return { ...none, balanceCents: b ? Math.max(0, Number(b.balance_cents)) : 0 };
   const review = await paymentReview(c, ownerId, bookingId);

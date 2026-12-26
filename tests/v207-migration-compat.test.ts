@@ -289,7 +289,13 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
 
   await install(cur, db, V207, "v207");
   const once = await snapshot(db.q);
-  for (const t of before.tables) assert.deepEqual(once.data[t], before.data[t], `rows of ${t} unchanged`);
+  for (const t of before.tables) if (t !== "schema_data_migrations") assert.deepEqual(once.data[t], before.data[t], `rows of ${t} unchanged`);
+  // schema_data_migrations: every v206 row unchanged, and ONE row added — when Stripe refunds started being booked on the
+  // folio (lib/stripe-refunds liveKey, recorded once by migrate-core: a refund Stripe made before it is never booked again)
+  const sdm = { before: before.data.schema_data_migrations, once: once.data.schema_data_migrations };
+  assert.ok(sdm.before.every((h) => sdm.once.includes(h)), "rows of schema_data_migrations unchanged");
+  assert.equal(sdm.once.filter((h) => !sdm.before.includes(h)).length, 1, "one row added to schema_data_migrations");
+  assert.deepEqual((await db.q(`SELECT key,how FROM schema_data_migrations WHERE key LIKE 'feature:%'`)).map((r) => [r.key, r.how]), [[`feature:stripe-refunds-live:${o}`, "applied"]]);
   assert.deepEqual(once.tables, [...before.tables, ...NEW_TABLES, ...C0_TABLES].sort(), "only the v207 and C0 tables are added");
   for (const t of [...NEW_TABLES, ...C0_TABLES]) assert.deepEqual(once.data[t], [], `${t} starts empty`);
   const added = once.shape.filter((k) => !before.shape.includes(k));

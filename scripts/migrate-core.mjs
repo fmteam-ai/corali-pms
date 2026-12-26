@@ -121,6 +121,10 @@ async function migrateLocked(client, o, now, inject) {
         OR name ILIKE ANY (ARRAY['%κλιματικ%','%Κλιματικ%','%ΚΛΙΜΑΤΙΚ%','%ανθεκτικότητ%','%ανθεκτικοτητ%','%Ανθεκτικότητ%','%Ανθεκτικοτητ%','%ΑΝΘΕΚΤΙΚΟΤΗΤ%','%ΑΝΘΕΚΤΙΚΌΤΗΤ%','%climate crisis%','%climate resilien%']))`, [o.ownerId], now);
     // Birthday offers are personal single-use codes issued by scripts/run-birthday-automation.mjs; the former shared code is retired.
     await once(client, key("init:birthday10-retired"), `UPDATE coupons SET active=0 WHERE owner_id=$1 AND code='BIRTHDAY10' AND purpose='birthday'`, [o.ownerId], now);
+    // Stripe refunds are booked on the folio from this install on (lib/stripe-refunds): the moment is recorded once, at
+    // the first install that has the feature, before the new code runs — a refund Stripe made earlier (staff typed it
+    // on the folio by hand) is recorded `before_live`, never booked a second time. Later installs leave it alone.
+    await client.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'applied') ON CONFLICT (key) DO NOTHING`, [`feature:stripe-refunds-live:${o.ownerId}`, now]);
     inject("final");
     stage = "commit";
     await client.query("COMMIT");

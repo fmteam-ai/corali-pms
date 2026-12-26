@@ -70,7 +70,8 @@ export function splitProportional(total: number, weights: number[]): number[] {
 export type RoomCharge = { name: string; category: string; amountCents: number };
 /** One room's share of an online booking: its folio amounts per charge type, and its part of the total / payment. */
 /** One extra of a room's folio (v208): its name (Greek / English, × quantity for one room) and this room's amount. */
-export type RoomExtraItem = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number };
+/** `free`: the extra itself costs nothing (price 0) — still a staff order to prepare, never a folio line. */
+export type RoomExtraItem = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number; free?: boolean };
 export type RoomAllocation = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: RoomCharge[]; extraItems?: RoomExtraItem[] };
 
 /** Folio label of an extra: «Beach kit» (one language) or «Σετ παραλίας / Beach kit», «× 2» when more than one. */
@@ -114,7 +115,7 @@ export function allocateOnlineRooms(source: AllocationSource, roomIds: number[],
   const extraItemsOf = (index: number): RoomExtraItem[] => {
     if (!itemsUsable) return [];
     const amounts = splitProportional(extras[index], itemTotals);
-    return items.map((x, k) => { const quantity = Math.max(1, Math.trunc(Number(x.quantity) || 1)); return { extraId: Number(x.id) > 0 ? Number(x.id) : null, name: extraFolioLabel(String(x.nameEl ?? x.name ?? ""), String(x.nameEn ?? x.name ?? ""), n === 1 ? quantity : 1), guestName: String(x.name ?? x.nameEn ?? ""), quantity: n === 1 ? quantity : 1, amountCents: amounts[k] }; });
+    return items.map((x, k) => { const quantity = Math.max(1, Math.trunc(Number(x.quantity) || 1)); return { extraId: Number(x.id) > 0 ? Number(x.id) : null, name: extraFolioLabel(String(x.nameEl ?? x.name ?? ""), String(x.nameEn ?? x.name ?? ""), n === 1 ? quantity : 1), guestName: String(x.name ?? x.nameEn ?? ""), quantity: n === 1 ? quantity : 1, amountCents: amounts[k], ...(itemTotals[k] === 0 ? { free: true } : {}) }; });
   };
   let breakdown: { name?: unknown; category?: unknown; calculation_mode?: unknown; total_cents?: unknown }[] = [];
   try { const parsed = JSON.parse(source.charge_breakdown || "[]"); if (Array.isArray(parsed)) breakdown = parsed; } catch { breakdown = []; }

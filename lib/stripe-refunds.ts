@@ -14,6 +14,33 @@ export type StripeRefund = { id: string; amount: number; status?: string | null;
 /** Refund statuses that mean money goes (or went) back to the guest; `failed` / `canceled`: it did not. */
 export const ACTIVE_REFUND = ["succeeded", "pending", "requires_action"];
 const FAILED_REFUND = ["failed", "canceled"];
+/**
+ * `before_live`: a refund Stripe made before this feature went live on this database (staff typed those on the folio by
+ * hand): recorded so staff see it and Stripe's money is right, never booked as a folio line. It is money Stripe no longer
+ * holds, so it counts with the active ones for what can still be refunded (`predates` does not: that payment reached the
+ * folio at the amount kept).
+ */
+export const BEFORE_LIVE = "before_live";
+const NOT_HELD = [...ACTIVE_REFUND, BEFORE_LIVE];
+/** Key (schema_data_migrations) of the moment Stripe refunds started being booked on this owner's folios. */
+export const liveKey = (ownerId: string) => `feature:stripe-refunds-live:${ownerId}`;
+/**
+ * Only for a database the installer did not migrate (development, tests): the moment is set on first use, this much
+ * earlier, so the refund whose event first runs the code is still booked. Installs set it at migration time
+ * (scripts/migrate-core.mjs), before the new code runs and before Stripe's refund events are switched on.
+ */
+const LAZY_LIVE_GRACE_MS = 60 * 60 * 1000;
+
+/** Since when Stripe refunds are booked on the folio (ms): recorded once per owner, never moved. */
+export async function stripeRefundsLiveSince(c: Q, ownerId: string, now = Date.now()): Promise<number> {
+  const read = async () => (await c.query(`SELECT applied_at FROM schema_data_migrations WHERE key=$1`, [liveKey(ownerId)])).rows[0]?.applied_at;
+  let at = await read();
+  if (at === undefined || at === null) {
+    await c.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'stripe refunds live (first use)') ON CONFLICT (key) DO NOTHING`, [liveKey(ownerId), now - LAZY_LIVE_GRACE_MS]);
+    at = await read();
+  }
+  return Number(at);
+}
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 const idOf = (v: string | { id: string } | null | undefined) => (typeof v === "string" ? v : v && typeof v === "object" ? String(v.id) : null);
 
@@ -26,12 +53,22 @@ export async function stripePaymentsOfBooking(c: Q, ownerId: string, bookingId: 
       WHERE owner_id=$1 AND booking_id=$2 AND entry_type='payment' AND payment_method='stripe' AND receipt_reference LIKE 'pi\\_%' GROUP BY 1 ORDER BY 3`,
     [ownerId, bookingId],
   );
-  const refunded = await c.query(`SELECT payment_intent_id AS pi,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND booking_id=$2 AND status=ANY($3::text[]) GROUP BY 1`, [ownerId, bookingId, ACTIVE_REFUND]);
+  const refunded = await c.query(`SELECT payment_intent_id AS pi,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND booking_id=$2 AND status=ANY($3::text[]) GROUP BY 1`, [ownerId, bookingId, NOT_HELD]);
   const back = new Map(refunded.rows.map((r) => [String(r.pi), Number(r.cents)]));
   return paid.rows.filter((r) => Number(r.paid) > 0).map((r) => {
     const refundedCents = back.get(String(r.pi)) ?? 0;
     return { paymentIntent: String(r.pi), paidCents: Number(r.paid), refundedCents, refundableCents: Math.max(0, Number(r.paid) - refundedCents), at: Number(r.at) };
   });
+}
+
+/**
+ * Stripe refunds of a reservation that are recorded but NOT booked on its folio, for staff to see: `before_live` (made
+ * before Stripe refunds were booked automatically — staff typed them by hand) and `predates` (made before the payment
+ * reached the folio, which holds the amount kept).
+ */
+export async function unbookedStripeRefunds(c: Q, ownerId: string, bookingId: number): Promise<{ refundId: string; paymentIntent: string; cents: number; status: string }[]> {
+  const r = await c.query(`SELECT refund_id,payment_intent_id,amount_cents,status FROM stripe_refunds WHERE owner_id=$1 AND booking_id=$2 AND status IN ('before_live','predates') ORDER BY created_at,refund_id`, [ownerId, bookingId]);
+  return r.rows.map((x) => ({ refundId: String(x.refund_id), paymentIntent: String(x.payment_intent_id), cents: Number(x.amount_cents), status: String(x.status) }));
 }
 
 type Share = { bookingId: number; paid: number; refunded: number };
@@ -72,7 +109,7 @@ async function sharesOf(c: Q, ownerId: string, pi: string): Promise<Share[]> {
     if (t) rows = [{ bookingId: Number(t.booking_id), paid: Number(t.amount_cents), order: 0 }];
   }
   rows.sort((a, b) => a.order - b.order || a.bookingId - b.bookingId);
-  const refunded = await c.query(`SELECT booking_id,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND payment_intent_id=$2 AND status=ANY($3::text[]) GROUP BY booking_id`, [ownerId, pi, ACTIVE_REFUND]);
+  const refunded = await c.query(`SELECT booking_id,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND payment_intent_id=$2 AND status=ANY($3::text[]) GROUP BY booking_id`, [ownerId, pi, NOT_HELD]);
   const back = new Map(refunded.rows.map((r) => [Number(r.booking_id), Number(r.cents)]));
   return rows.map((r) => ({ bookingId: r.bookingId, paid: r.paid, refunded: back.get(r.bookingId) ?? 0 }));
 }
@@ -99,6 +136,10 @@ export async function syncStripeRefunds(c: Q, ownerId: string, pi: string, refun
   const touched = new Set<number>();
   const firstPaymentAt = (await c.query(`SELECT min(created_at)::bigint AS at FROM folio_entries WHERE owner_id=$1 AND entry_type='payment' AND payment_method='stripe' AND (receipt_reference=$2 OR receipt_reference LIKE $3)`, [ownerId, pi, `${pi}#%`])).rows[0]?.at;
   const firstPaymentAtMs = firstPaymentAt === null || firstPaymentAt === undefined ? null : Number(firstPaymentAt);
+  // before this feature went live staff typed Stripe refunds on the folio by hand: the first refund event of a payment
+  // lists those too (stripe_refunds starts empty) — recorded `before_live`, never booked again. Compared in whole seconds
+  // (Stripe's `created`): a refund in the very second of the switch counts as new.
+  const liveSinceSec = Math.floor((await stripeRefundsLiveSince(c, ownerId, now)) / 1000);
   const booked = new Map<string, Record<string, unknown>[]>();
   if (mine.length) for (const r of (await c.query(`SELECT * FROM stripe_refunds WHERE owner_id=$1 AND refund_id=ANY($2::text[])`, [ownerId, mine.map((r) => r.id)])).rows) booked.set(String(r.refund_id), [...(booked.get(String(r.refund_id)) ?? []), r]);
   for (const r of [...mine].sort((a, b) => Number(a.created ?? 0) - Number(b.created ?? 0))) {
@@ -110,9 +151,10 @@ export async function syncStripeRefunds(c: Q, ownerId: string, pi: string, refun
       // a refund made before the payment reached the folio is already in it: a payment refunded by the time it was
       // recorded is held and recorded by staff at the amount kept («Η χρέωση έγινε»). Noted (status `predates`), not booked.
       const predates = Number(r.created ?? 0) > 0 && firstPaymentAtMs !== null && Number(r.created) * 1000 < firstPaymentAtMs;
+      const beforeLive = !predates && Number(r.created ?? 0) > 0 && Number(r.created) < liveSinceSec;
       for (const part of allocateRefund(Number(r.amount), shares, Number.isSafeInteger(hint) ? hint : null)) {
-        const ins = await c.query(`INSERT INTO stripe_refunds(owner_id,refund_id,booking_id,payment_intent_id,amount_cents,status,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING RETURNING refund_id`, [ownerId, r.id, part.bookingId, pi, part.cents, predates ? "predates" : status, o.actor, now]);
-        if (!ins.rowCount || predates) continue;
+        const ins = await c.query(`INSERT INTO stripe_refunds(owner_id,refund_id,booking_id,payment_intent_id,amount_cents,status,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING RETURNING refund_id`, [ownerId, r.id, part.bookingId, pi, part.cents, predates ? "predates" : beforeLive ? BEFORE_LIVE : status, o.actor, now]);
+        if (!ins.rowCount || predates || beforeLive) continue;
         const b = locked.get(part.bookingId)!;
         await ensureFolio(c, ownerId, b as never);
         const line = await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'refund','other',$3,$4,'guest',$5,$6,'stripe',$7) RETURNING id`, [ownerId, part.bookingId, "Επιστροφή Stripe / Stripe refund", part.cents, o.actor, now, r.id]);
@@ -123,7 +165,11 @@ export async function syncStripeRefunds(c: Q, ownerId: string, pi: string, refun
       }
     } else if (FAILED_REFUND.includes(status)) {
       const live = rows.filter((x) => ACTIVE_REFUND.includes(String(x.status)));
-      if (!live.length && rows.length) continue; // failure already handled
+      const typed = rows.filter((x) => String(x.status) === BEFORE_LIVE);
+      // a refund from before the feature (staff typed it by hand) that Stripe now reports failed: recorded, no folio line
+      // (none was booked); staff are told below — their hand-typed line is theirs to reverse
+      if (typed.length) await c.query(`UPDATE stripe_refunds SET status=$1,updated_at=$2 WHERE owner_id=$3 AND refund_id=$4 AND status=$5`, [status, now, ownerId, r.id, BEFORE_LIVE]);
+      if (!live.length && rows.length && !typed.length) continue; // failure already handled
       if (live.length) {
         for (const x of live) {
           const bookingId = Number(x.booking_id), cents = Number(x.amount_cents), b = locked.get(bookingId);
@@ -194,10 +240,18 @@ export async function applyStripeRefundEvent(tx: Tx, stripe: Pick<RefundStripe, 
 /**
  * «Επιστροφή μέσω Stripe» on a reservation: up to what this reservation paid with that payment and Stripe still holds.
  * `confirmAmountCents` (the second confirmation, typed by staff) must repeat the amount. The refund is booked here with
- * its Stripe id, so the webhook that follows changes nothing. Idempotency key: the payment, the reservation, what Stripe
- * had refunded before and the amount — a double click or a second tab sends the same refund once.
+ * its Stripe id, so the webhook that follows changes nothing. Idempotency key (Stripe keeps one 24 hours): the payment,
+ * the reservation, the amount and the request id the panel made when staff opened the refund confirmation — kept by the
+ * panel until a definite answer, so a retry after a timeout (the refund may have gone through) sends the SAME refund,
+ * never a second one. Nothing read from Stripe is in the key (what Stripe had refunded changes once the first try went
+ * through). Without a request id: the payment, the reservation, the amount and the 10-minute window.
  */
-export async function refundFromPms(tx: Tx, stripe: RefundStripe, o: { ownerId: string; actor: string; bookingId: number; paymentIntent: string; amountCents: number; confirmAmountCents?: number }) {
+export function refundIdempotencyKey(o: { paymentIntent: string; bookingId: number; amountCents: number; requestId?: string | null; now?: number }): string {
+  const id = typeof o.requestId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(o.requestId) ? o.requestId : null;
+  return `corali-refund-${o.paymentIntent}-${o.bookingId}-${o.amountCents}-${id ? `r${id}` : `t${Math.floor((o.now ?? Date.now()) / 600_000)}`}`;
+}
+
+export async function refundFromPms(tx: Tx, stripe: RefundStripe, o: { ownerId: string; actor: string; bookingId: number; paymentIntent: string; amountCents: number; confirmAmountCents?: number; requestId?: string | null; now?: number }) {
   const plan = await tx(async (c) => {
     const b = (await c.query(`SELECT id,reference FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId])).rows[0];
     if (!b) throw Error("NOT_FOUND");
@@ -218,7 +272,7 @@ export async function refundFromPms(tx: Tx, stripe: RefundStripe, o: { ownerId: 
   try {
     refund = await stripe.createRefund(
       { payment_intent: o.paymentIntent, amount: o.amountCents, reason: "requested_by_customer", metadata: { kind: "pms_refund", owner_id: o.ownerId, booking_id: String(o.bookingId), booking_reference: plan.reference, actor: o.actor } },
-      `corali-refund-${o.paymentIntent}-${o.bookingId}-${before}-${o.amountCents}`,
+      refundIdempotencyKey(o),
     );
   } catch (e) {
     const code = (e as { code?: string })?.code;

@@ -93,7 +93,7 @@ export async function folioView(client: Queryable, ownerId: string, booking: { i
 }
 
 type OnlineSource = { check_in: string; check_out: string; language?: string | null };
-type OnlineExtra = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number };
+type OnlineExtra = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number; free?: boolean };
 type OnlineRoom = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: { name: string; category: string; amountCents: number }[]; extraItems?: OnlineExtra[] };
 
 /**
@@ -118,11 +118,12 @@ export async function postOnlineFolio(client: Queryable, ownerId: string, bookin
   };
   // v208 (owner 26/12/2026): one line per extra with its name (× quantity) instead of one «Extras» line, and a confirmed
   // guest order per extra (PMS → Παραγγελίες επισκεπτών) so reception / housekeeping prepare it before arrival.
+  // A free extra (price 0): the order to prepare it all the same, no folio line (a room's 0 share of a paid extra: neither).
   if (room.extraItems?.length) {
     for (const item of room.extraItems) {
       const amount = Math.trunc(Number(item.amountCents) || 0);
       const entryId = await charge("extra", item.name, amount);
-      if (entryId === null) continue;
+      if (entryId === null && !(item.free && amount === 0)) continue;
       await client.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,extra_id,title_el,title_guest,quantity,amount_cents,service_date,note,status,source,folio_entry_id,handled_at,created_at,lang) VALUES($1,$2,'extra',$3,$4,$5,$6,$7,$8,$9,'confirmed','booking',$10,$11,$11,$12)`, [ownerId, bookingId, item.extraId, item.name.slice(0, 300), (item.guestName || item.name).slice(0, 300), Math.max(1, Math.trunc(item.quantity) || 1), amount, source.check_in, "Προετοιμασία πριν την άφιξη / Prepare before arrival", entryId, now, String(source.language ?? "en").slice(0, 5)]);
     }
   } else await charge("extra", "Πρόσθετες υπηρεσίες / Extras", Math.trunc(Number(room.extrasCents) || 0));
