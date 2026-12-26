@@ -1,0 +1,12 @@
+type Lang = "el" | "en" | "fr" | "de" | "it" | "es";
+export type BreakdownLine = { key: "accommodation" | "extra" | "fee" | "card_fee" | "discount" | "adjustment"; label: string; qty?: number; unitCents?: number; amountCents: number; small?: string };
+export type BookingBreakdown = { lines: BreakdownLine[]; totalCents: number; paidCents: number; balanceCents: number; balanceMode: "none" | "auto" | "hotel" | "due"; balanceDate: string | null };
+export type BreakdownRow = { key: string; label: string; value: string; small?: string; strong?: boolean; green?: boolean };
+export declare const BREAKDOWN_TEXT: Record<Lang, Record<"title" | "accommodation" | "extras" | "cardFee" | "discount" | "total" | "paid" | "balanceAuto" | "balanceHotel" | "balanceDue" | "nights", string>>;
+export declare function breakdownMoney(cents: number, lang: string): string;
+export declare function ddmm(iso: unknown): string;
+export declare function folioLabel(description: unknown, lang: string): string;
+export declare function balanceMode(balanceCents: number, booking: Record<string, unknown>, policy: { active: boolean; days: number } | null, today: string): { mode: BookingBreakdown["balanceMode"]; date: string | null };
+export declare function extraQuantity(mode: string, ctx: { nights: number; adults: number; children: number; rooms: number }): number;
+export declare function loadBookingBreakdown(q: (text: string, values: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>, ownerId: string, bookingIds: number | number[], lang: string, o?: { today?: string }): Promise<BookingBreakdown | null>;
+export declare function breakdownRows(b: BookingBreakdown | null | undefined, lang: string, o?: { paidLabel?: boolean }): BreakdownRow[];

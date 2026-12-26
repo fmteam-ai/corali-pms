@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
 import { requireApiUser } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { DEFAULT_GRAPH_VERSION } from "@/lib/meta-connect-core";
 import { messageEvents, withDefaultTemplates, type MessageEvent } from "@/lib/message-templates";
 import { providerCredentials } from "@/lib/provider-connections";
 import { allowAttempt } from "@/lib/request-limit";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { syncApprovedTemplateNames } from "../../../../scripts/wa-template-sync-core.mjs";
 import { LEGACY_WHATSAPP_TEMPLATE_NAMES, WHATSAPP_TEMPLATE_LANGS, whatsappTemplatePayload, whatsappTemplateSuggestions, type WhatsAppTemplateLang, type WhatsAppTemplateSuggestion } from "../../../../scripts/email-brand-core.mjs";
 
 type GraphError = { message?: string; error_user_title?: string; error_user_msg?: string; code?: number; error_subcode?: number };
@@ -55,8 +56,12 @@ export async function GET() {
   if (!conn) return Response.json({ ok: true, connected: false });
   try {
     const names = new Set([...whatsappTemplateSuggestions({}).map((s) => s.name), ...LEGACY_WHATSAPP_TEMPLATE_NAMES]);
-    const templates = (await metaTemplates(conn)).filter((t) => names.has(t.name)).map((t) => ({ name: t.name, language: t.language, status: t.status, rejectedReason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null, category: t.category ?? null }));
-    return Response.json({ ok: true, connected: true, templates });
+    const all = await metaTemplates(conn);
+    const templates = all.filter((t) => names.has(t.name)).map((t) => ({ name: t.name, language: t.language, status: t.status, rejectedReason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null, category: t.category ?? null }));
+    // Owner 26/12/2026: a template Meta approved after the submission (e.g. booking_confirmation_room) is written into the
+    // automations now, on this refresh — not only by «Υποβολή όλων στη Meta». Never fails the status read.
+    const switched = await syncApprovedTemplateNames(withTransaction, u.ownerId, templates, { complete: withDefaultTemplates, fillEmpty: true }).catch((e) => { console.error("WhatsApp template names: switch failed", e instanceof Error ? e.message : e); return []; });
+    return Response.json({ ok: true, connected: true, templates, switched });
   } catch (e) {
     return Response.json({ ok: false, connected: true, error: "META_ERROR", detail: e instanceof Error ? e.message : "" }, { status: 502 });
   }
@@ -94,7 +99,8 @@ async function handlePOST(request: Request) {
     return Response.json({ ok: false, error: "META_ERROR", detail: e instanceof Error ? e.message : "" }, { status: 502 });
   }
 
-  const jobs: [WhatsAppTemplateSuggestion, WhatsAppTemplateLang][] = suggestions.flatMap((s) => WHATSAPP_TEMPLATE_LANGS.map((l) => [s, l] as [WhatsAppTemplateSuggestion, WhatsAppTemplateLang]));
+  // (each template in its own languages: the hotel's Greek-only notification `hotel_booking_alert` in Greek only)
+  const jobs: [WhatsAppTemplateSuggestion, WhatsAppTemplateLang][] = suggestions.flatMap((s) => (s.langs ?? WHATSAPP_TEMPLATE_LANGS).map((l) => [s, l] as [WhatsAppTemplateSuggestion, WhatsAppTemplateLang]));
   const outcomes: Outcome[] = [];
   const run = async ([s, lang]: [WhatsAppTemplateSuggestion, WhatsAppTemplateLang]): Promise<Outcome> => {
     const found = existing.get(key(s.name, lang));

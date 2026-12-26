@@ -3,6 +3,8 @@ import { assertRoomsFree } from "../../../../scripts/room-hold-core.mjs";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
 import { withTransaction } from "@/lib/db";
+import { notifyHotel } from "@/lib/hotel-alerts";
+import { bookingSource } from "../../../../scripts/hotel-alert-core.mjs";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { listReservations } from "@/lib/reservations";
 import { enqueueAvailability } from "@/lib/channel-sync";
@@ -42,6 +44,8 @@ async function handlePOST(request: Request) {
         [user.ownerId,reference,input.guestName,input.guestEmail??null,input.guestPhone,input.guestCountry,input.guestLanguage,input.roomId,input.checkIn,input.checkOut,input.channel,input.totalCents,input.balanceCents,input.adults,input.children,input.specialRequests,now,input.whatsappOptIn?1:0,input.emailMarketingOptIn?1:0]);
       await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'created','{}',$4,$5)`, [user.ownerId,inserted.rows[0].id,String(user.id),JSON.stringify(inserted.rows[0]),now]);
       await enqueueAvailability(client,user.ownerId,input.checkIn,input.checkOut,'manual_booking');
+      // owner 26/12/2026: the hotel's notification (written with the booking, sent by the cron after commit)
+      await notifyHotel({ ownerId:user.ownerId, event:"new_booking", reservationId:Number(inserted.rows[0].id), source:bookingSource(input.channel,"reception"), actorLabel:user.displayName||user.username }, client);
       return inserted.rows[0];
     });
     return Response.json({ ok:true, booking }, { status:201 });

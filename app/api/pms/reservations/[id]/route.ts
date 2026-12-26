@@ -12,6 +12,8 @@ import { checkinPrivacy, checkinRule } from "../../../../../scripts/tv-privacy-c
 import { validReservationTransition } from "@/lib/reservation-transition";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
+import { afterBookingCancel, afterBookingChange } from "../../../../../scripts/booking-change-core.mjs";
+import { bookingSource } from "../../../../../scripts/hotel-alert-core.mjs";
 import { hotelToday } from "@/lib/tape-chart";
 import { syncRoomPower } from "@/lib/tv-power";
 import { enqueueMoveOutClearing, expireGuestWelcome, leavesRoom, otherGuestIn, releaseOwnDnd, releaseRoomDnd, requeueEarlierClearing, vacateRoom } from "../../../../../scripts/room-vacate.mjs";
@@ -103,8 +105,12 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       let saved=result.rows[0];
       if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
       if(['move','cancel','no_show','confirm'].includes(input.action)){await enqueueAvailability(client,user.ownerId,String(before.check_in),String(before.check_out),input.action);if(input.action==='move')await enqueueAvailability(client,user.ownerId,next.checkIn,next.checkOut,'move');}
-      // HOTEL-ALERT: refund_due
       if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
+      // owner 26/12/2026: a change of dates / room — the guest's «modification» message (new dates or room type; when
+      // «notify guest» is on) and the hotel's notification; a cancellation — the hotel's notification and «refund due»
+      // under the policy. Written with the change (SAVEPOINT inside), sent by the cron after commit.
+      if(input.action==="move")await afterBookingChange(client,user.ownerId,id,before,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,guestMessage:input.notifyGuest?"auto":false});
+      if(input.action==="cancel"){const pay=cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday());await afterBookingCancel(client,user.ownerId,id,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason??"",refundCents:pay.refundCents})}
       await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
       // 3rd review 17/12/2026: a guest arriving in a room (check-in, or a checked-in guest moved into it) starts without a
       // previous guest's «Do not disturb» — unless it is that of a guest still checked in there (scripts/room-vacate.mjs)

@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { attemptAllowed, balanceChargeForm, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { guestMessaging } from "./automation-core.mjs";
+import { queueHotelAlert } from "./hotel-alert-core.mjs";
 import { AUTHORIZATION_OPEN_NOTICE, AUTHORIZATION_WHAT, CAPTURE_REREAD_AFTER_MS, authorizationVerdict, clearAuthorizationRef, forbiddenIntent, holdIntent, intentStillPayable, missingIntent, openAuthorization, releaseAuthorizationRow, restoreAuthorization, stripePermissionNotice, stripeReadForbidden } from "./payment-progress-core.mjs";
 import { STRIPE_LOOKUP_MAX_PAGES, holdNotice, STRIPE_LOOKUP_SKEW_S, UNKNOWN_CHARGE_NOTICE, closeUnknownAttempt, disputeHold, overpaymentNotice, paymentInProgress, releaseStaleCheckouts, staleCheckouts, intentMoneyProblem, holdProblemOperation, isIntentReference, isOperationReference, sameStayBookings, unknownCardCharges, unknownChargeHold, unknownChargeNotice } from "./payment-progress-core.mjs";
 import { folioTotals, revisionNights } from "./ota-modify-core.mjs";
@@ -47,6 +48,8 @@ export async function openPaymentRequest(client, owner, booking, amount, reason,
     `Αποτυχία χρέωσης υπολοίπου ${euro(amount)} · ${booking.reference} (${reasonEl(reason)}) · στάλθηκε σύνδεσμος πληρωμής, αυτόματη ακύρωση αν δεν εξοφληθεί έως ${deadlineLabel(deadline, "el")}`,
     `Balance charge failed ${euro(amount)} · ${booking.reference} (${reason}) · payment link sent, automatic cancellation if unpaid by ${deadlineLabel(deadline, "en")}`, now);
   const queued = await queueGuest(client, owner, booking, "payment_failed", { deadline, amountCents: amount });
+  // owner 26/12/2026: the hotel's notification «payment problem» (one per payment request; SAVEPOINT inside)
+  await queueHotelAlert(client, owner, { event: "payment_failed", bookingId: Number(booking.id), source: "system", actorLabel: "Αυτόματη χρέωση υπολοίπου", changeKey: `request:${deadline}`, details: { amountCents: amount, reason: `${reasonEl(reason)} · σύνδεσμος πληρωμής 48 ωρών ${queued > 0 ? "στάλθηκε στον επισκέπτη" : "ΔΕΝ στάλθηκε (επικοινωνήστε με τον επισκέπτη)"}` } });
   return { queued, expire };
 }
 

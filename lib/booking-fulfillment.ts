@@ -3,6 +3,7 @@ import { assertRoomsFree, lockRooms } from "../scripts/room-hold-core.mjs";
 import { recordBookingHistory } from "../scripts/room-hold-core.mjs";
 import { postOnlineFolio } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
+import { queueHotelAlert } from "../scripts/hotel-alert-core.mjs";
 import { splitCents } from "@/lib/stripe-fulfillment";
 import { enqueueAvailability } from "@/lib/channel-sync";
 
@@ -131,6 +132,7 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
   const money = allocateOnlineRooms(source, roomIds, party, payment.status === "unknown" ? 0 : payment.amountCents);
   const charges = money.map((m) => m.totalCents), payments = money.map((m) => m.paidCents);
   let firstBooking: number | undefined;
+  const created: number[] = [];
   for (const [index, roomId] of roomIds.entries()) {
     // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
     // that is being paid for by someone else (no overbooking on late confirmation).
@@ -146,12 +148,16 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     );
     const bookingId = Number(b.rows[0].id);
     firstBooking ??= bookingId;
+    created.push(bookingId);
     await postOnlineFolio(client, ownerId, bookingId, source, money[index], `${payment.reference}#${index + 1}`);
     // booking history: made online by the guest (Stripe-confirmed); same transaction, under a savepoint
     await recordBookingHistory(client, { ownerId, bookingId, actor: "online", action: "created", after: (await client.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0], extra: { payment_provider: payment.provider, payment_status: payment.status ?? "succeeded" } });
   }
   await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,status,amount_cents,currency,created_at) VALUES($1,$2,$3,$4,$5,$6,'EUR',$7) ON CONFLICT(provider,provider_reference) DO NOTHING`, [ownerId, firstBooking, payment.provider, payment.reference, payment.status ?? "succeeded", payment.status === "authorized" ? payment.authorizedCents ?? 0 : payment.amountCents, Date.now()]);
   await pushNotification(client, ownerId, { kind: "direct_booking", titleEl: `Νέα απευθείας κράτηση: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, titleEn: `New direct booking: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, link: `/pms/reservations/${firstBooking}` });
+  // Owner 26/12/2026: the hotel's notification of each new room booking, written with the booking (sent after commit by the cron).
+  // (never throws; inside a SAVEPOINT, so a failure here never undoes the booking)
+  for (const id of created) await queueHotelAlert(client, ownerId, { event: "new_booking", bookingId: id, source: "online", actorLabel: `${source.guest_first_name} ${source.guest_last_name}`.trim() });
   if (source.coupon_code) await client.query(`UPDATE coupons SET usage_count=usage_count+1 WHERE owner_id=$1 AND upper(code)=upper($2)`, [ownerId, source.coupon_code]);
   await enqueueAvailability(client, ownerId, source.check_in, source.check_out, "direct_booking");
   await client.query(`UPDATE booking_sessions SET status='completed',fulfilled_booking_id=$3,updated_at=$1 WHERE id=$2`, [Date.now(), source.id, firstBooking]);

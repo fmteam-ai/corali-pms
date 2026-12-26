@@ -9,9 +9,10 @@ export declare function renderBrandedEmail(x: { subject: string; text: string; l
 export declare function whatsappSignature(raw: unknown): string;
 export declare function stayDate(value: unknown, lang: string): string;
 export type WhatsAppTemplateLang = "el" | "en" | "fr" | "de" | "it" | "es";
-export type WhatsAppTemplateSuggestion = { event: string; name: string; header: string; headerText: string; el: string; en: string; texts: Record<WhatsAppTemplateLang, string>; samples: string[]; footer: string };
+export type WhatsAppTemplateSuggestion = { event: string; name: string; header: string; headerText: string; el: string; en: string; texts: Partial<Record<WhatsAppTemplateLang, string>>; samples: string[]; footer: string; langs: WhatsAppTemplateLang[] };
 export declare const WHATSAPP_TEMPLATE_LANGS: WhatsAppTemplateLang[];
 export declare const LEGACY_WHATSAPP_TEMPLATE_NAMES: string[];
 export declare function whatsappTemplateSuggestions(raw: unknown): WhatsAppTemplateSuggestion[];
 export declare function whatsappTemplateProblems(text: unknown, sampleCount?: number): string[];
 export declare function whatsappTemplatePayload(suggestion: WhatsAppTemplateSuggestion, lang: WhatsAppTemplateLang): { name: string; language: string; category: "UTILITY"; components: Record<string, unknown>[] };
+export declare function approvedTemplateSwitch<T>(templates: T, meta: { name: string; language: string; status: string }[], o?: { fillEmpty?: boolean; suggestions?: WhatsAppTemplateSuggestion[] }): { templates: T; changed: { event: string; lang: string; from: string; to: string }[] };

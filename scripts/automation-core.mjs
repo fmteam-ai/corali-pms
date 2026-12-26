@@ -1,7 +1,7 @@
 // Guest message schedule and eligibility rules shared by the worker and the PMS (pure; unit tested).
 export const events = ["confirmation", "pre_arrival", "checkin", "welcome", "instay", "balance", "pre_departure", "review"];
 /** Messages sent when something happens (queued by the PMS or a worker), not on a schedule. */
-export const triggeredEvents = ["payment_failed", "cancellation"];
+export const triggeredEvents = ["payment_failed", "cancellation", "modification"];
 /**
  * v186: the balance reminder (by default 1 day before departure, with the amount and a payment link) goes out even
  * when the scheduled automations are switched off — only switching off «balance» itself in PMS → Αυτόματα μηνύματα
@@ -62,6 +62,8 @@ export function eligible(event, booking, now) {
   const today = athensToday(now);
   if (event === "cancellation") return booking.status === "cancelled";
   if (event === "payment_failed") return booking.status === "confirmed" && Number(booking.balance_cents) > 0;
+  // owner 26/12/2026: the change message only while the stay is still on (a change followed by a cancellation sends the cancellation)
+  if (event === "modification") return booking.status === "confirmed" || booking.status === "checked_in";
   if (["cancelled", "no_show"].includes(booking.status)) return false;
   switch (event) {
     case "confirmation": return booking.status === "confirmed" || booking.status === "checked_in";
@@ -92,6 +94,10 @@ export function whatsappVariables(event, values, template = "") {
     case "pre_departure": return [values.name, values.checkOut];
     case "payment_failed": return [values.name, values.amount, values.link, values.deadline];
     case "cancellation": return [values.reference, values.checkIn, values.checkOut, values.reason, values.refund];
+    // owner 26/12/2026: `booking_modified` — reference, room type, new dates, new total
+    case "modification": return [values.reference, String(values.room ?? "").trim() || "-", values.checkIn, values.checkOut, values.amount];
+    // the hotel's own notification (`hotel_booking_alert`, scripts/hotel-alert-core.mjs → hotelAlertWhatsappParams)
+    case "hotel_alert": return [values.event, values.reference, values.name, values.dates, values.room, values.amount, values.source];
     default: return [values.name, values.link];
   }
 }
@@ -187,6 +193,32 @@ export const triggeredTemplates = {
   "es": {
    "subject": "Problema de pago con su reserva {{reference}}",
    "body": "Estimado/a {{name}}:\n\nNo hemos podido cargar en su tarjeta el saldo pendiente de {{amount}} de su reserva {{reference}} ({{checkIn}} – {{checkOut}}).\n\nComplete el pago en las próximas 48 horas (antes del {{deadline}}, hora de Grecia) mediante este enlace seguro:\n{{link}}\n\nSi el pago no se completa en ese plazo, su reserva se cancelará automáticamente.\n\nHotel Corali"
+  }
+ },
+ "modification": {
+  "en": {
+   "subject": "Your booking {{reference}} has been changed",
+   "body": "Dear {{name}},\n\nYour booking {{reference}} has been changed.\n\nCheck-in: {{checkIn}}\nCheck-out: {{checkOut}}\nNew total: {{amount}}\nFree cancellation until: {{deadline}}\n\nIf you have any questions, simply reply to this message.\n\nHotel Corali"
+  },
+  "el": {
+   "subject": "Η κράτησή σας {{reference}} άλλαξε",
+   "body": "Αγαπητέ/ή {{name}},\n\nΗ κράτησή σας {{reference}} άλλαξε.\n\nΆφιξη: {{checkIn}}\nΑναχώρηση: {{checkOut}}\nΝέο σύνολο: {{amount}}\nΔωρεάν ακύρωση έως: {{deadline}}\n\nΓια οποιαδήποτε απορία απαντήστε σε αυτό το μήνυμα.\n\nHotel Corali"
+  },
+  "fr": {
+   "subject": "Votre réservation {{reference}} a été modifiée",
+   "body": "Bonjour {{name}},\n\nVotre réservation {{reference}} a été modifiée.\n\nArrivée : {{checkIn}}\nDépart : {{checkOut}}\nNouveau total : {{amount}}\nAnnulation gratuite jusqu’au : {{deadline}}\n\nPour toute question, répondez simplement à ce message.\n\nHotel Corali"
+  },
+  "de": {
+   "subject": "Ihre Buchung {{reference}} wurde geändert",
+   "body": "Liebe/r {{name}},\n\nIhre Buchung {{reference}} wurde geändert.\n\nAnreise: {{checkIn}}\nAbreise: {{checkOut}}\nNeuer Gesamtbetrag: {{amount}}\nKostenlose Stornierung bis: {{deadline}}\n\nBei Fragen antworten Sie einfach auf diese Nachricht.\n\nHotel Corali"
+  },
+  "it": {
+   "subject": "La prenotazione {{reference}} è stata modificata",
+   "body": "Gentile {{name}},\n\nla sua prenotazione {{reference}} è stata modificata.\n\nArrivo: {{checkIn}}\nPartenza: {{checkOut}}\nNuovo totale: {{amount}}\nCancellazione gratuita fino al: {{deadline}}\n\nPer qualsiasi domanda risponda a questo messaggio.\n\nHotel Corali"
+  },
+  "es": {
+   "subject": "Su reserva {{reference}} ha sido modificada",
+   "body": "Estimado/a {{name}}:\n\nSu reserva {{reference}} ha sido modificada.\n\nLlegada: {{checkIn}}\nSalida: {{checkOut}}\nNuevo total: {{amount}}\nCancelación gratuita hasta: {{deadline}}\n\nSi tiene cualquier pregunta, responda a este mensaje.\n\nHotel Corali"
   }
  },
  "cancellation": {

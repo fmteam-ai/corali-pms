@@ -195,6 +195,20 @@ const WA_TEXTS = {
     de: "Die Buchung *{{1}}* ({{2}} – {{3}}) wurde storniert.\n\nGrund: {{4}}\nErstattung: {{5}}\n\nBei Fragen antworten Sie einfach auf diese Nachricht.",
     it: "La prenotazione *{{1}}* ({{2}} – {{3}}) è stata cancellata.\n\nMotivo: {{4}}\nRimborso: {{5}}\n\nPer qualsiasi domanda, rispondi a questo messaggio.",
     es: "La reserva *{{1}}* ({{2}} – {{3}}) ha sido cancelada.\n\nMotivo: {{4}}\nReembolso: {{5}}\n\nSi tienes alguna pregunta, responde a este mensaje." } },
+  // owner 26/12/2026: a change of dates / room / guests (from the guest, the reception or an OTA) — reference, room type,
+  // new dates, new total (scripts/automation-core.mjs → whatsappVariables «modification»)
+  modification: { name: "booking_modified", samples: ["CRL-1234", "Double Room Sea View", "12 Jun 2027", "16 Jun 2027", "€480.00"], text: {
+    el: "✏️ Η κράτησή σας *{{1}}* άλλαξε.\n\n🛏️ Δωμάτιο: {{2}}\n📅 Άφιξη: {{3}}\n📅 Αναχώρηση: {{4}}\n💶 Νέο σύνολο: {{5}}\n\nΓια οποιαδήποτε απορία, απαντήστε σε αυτό το μήνυμα.",
+    en: "✏️ Your booking *{{1}}* has been changed.\n\n🛏️ Room: {{2}}\n📅 Arrival: {{3}}\n📅 Departure: {{4}}\n💶 New total: {{5}}\n\nIf you have any questions, just reply to this message.",
+    fr: "✏️ Votre réservation *{{1}}* a été modifiée.\n\n🛏️ Chambre : {{2}}\n📅 Arrivée : {{3}}\n📅 Départ : {{4}}\n💶 Nouveau total : {{5}}\n\nPour toute question, répondez simplement à ce message.",
+    de: "✏️ Ihre Buchung *{{1}}* wurde geändert.\n\n🛏️ Zimmer: {{2}}\n📅 Anreise: {{3}}\n📅 Abreise: {{4}}\n💶 Neuer Gesamtbetrag: {{5}}\n\nBei Fragen antworten Sie einfach auf diese Nachricht.",
+    it: "✏️ La tua prenotazione *{{1}}* è stata modificata.\n\n🛏️ Camera: {{2}}\n📅 Arrivo: {{3}}\n📅 Partenza: {{4}}\n💶 Nuovo totale: {{5}}\n\nPer qualsiasi domanda, rispondi a questo messaggio.",
+    es: "✏️ Tu reserva *{{1}}* ha sido modificada.\n\n🛏️ Habitación: {{2}}\n📅 Llegada: {{3}}\n📅 Salida: {{4}}\n💶 Nuevo total: {{5}}\n\nSi tienes alguna pregunta, responde a este mensaje." } },
+  // owner 26/12/2026: the HOTEL's own notification (new booking / change / cancellation / payment problem / refund /
+  // unfinished booking) to the reception's or manager's mobile — Greek only (staff), sent only once Meta approved it and
+  // only when the owner switched WhatsApp notifications on (each message costs money with Meta).
+  hotel_alert: { name: "hotel_booking_alert", langs: ["el"], samples: ["Νέα κράτηση", "CR-2027-1A2B3C4D", "Maria Papadopoulou", "12/06/2027 → 16/06/2027", "112 · Δίκλινο", "Σύνολο €480,00 · πληρωμένο €240,00", "Online · επισκέπτης"], text: {
+    el: "🔔 Ειδοποίηση ξενοδοχείου: {{1}}\n\nΚράτηση: *{{2}}*\nΕπισκέπτης: {{3}}\nΗμερομηνίες: {{4}}\nΔωμάτιο: {{5}}\nΠοσά: {{6}}\nΠηγή: {{7}}\n\nΛεπτομέρειες στο PMS, στην καρτέλα της κράτησης." } },
   review: { name: "review_request", samples: ["Maria", "https://booking.hotelcorali.gr/review/abc123"], text: {
     el: "Γεια σας {{1}} 🙏\n\nΕλπίζουμε να απολαύσατε τη διαμονή σας. Θα μας λέγατε τη γνώμη σας;\n{{2}}\n\nΕυχαριστούμε που μας επιλέξατε!",
     en: "Hello {{1}} 🙏\n\nWe hope you enjoyed your stay. Would you share your opinion?\n{{2}}\n\nThank you for choosing us!",
@@ -213,7 +227,8 @@ export function whatsappTemplateSuggestions(raw) {
   const footer = [brand.name, site].filter(Boolean).join(" · ").slice(0, 60);
   // Text header (the hotel's name): the PMS sends body variables only, so an image header would make every send fail.
   const headerText = waHeaderText(brand.name);
-  return Object.entries(WA_TEXTS).map(([event, x]) => ({ event, name: x.name, header: `TEXT: ${headerText}`, headerText, el: x.text.el, en: x.text.en, texts: x.text, samples: x.samples, footer }));
+  // `langs`: the languages the template is submitted in (all six, except the hotel's Greek-only notification)
+  return Object.entries(WA_TEXTS).map(([event, x]) => ({ event, name: x.name, header: `TEXT: ${headerText}`, headerText, el: x.text.el, en: x.text.en ?? x.text.el, texts: x.text, samples: x.samples, footer, langs: x.langs ?? WHATSAPP_TEMPLATE_LANGS }));
 }
 
 /** Header text Meta accepts: one line, no emoji, asterisks or variables, at most 60 characters. */
@@ -246,4 +261,33 @@ export function whatsappTemplatePayload(suggestion, lang) {
   components.push({ type: "BODY", text, example: { body_text: [suggestion.samples] } });
   if (suggestion.footer) components.push({ type: "FOOTER", text: suggestion.footer });
   return { name: suggestion.name, language: lang, category: "UTILITY", components };
+}
+
+/**
+ * Owner 26/12/2026 (finding: `booking_confirmation_room` APPROVED by Meta, the automations still on `booking_confirmation`):
+ * the automations' WhatsApp template names brought up to date with Meta's review. For every PMS template that Meta shows
+ * APPROVED in a language, the automation of its message in that language switches to it when its name there is another
+ * of the PMS's own names (a predecessor such as `booking_confirmation`, or any later «…_room»-style successor) or, with
+ * `fillEmpty`, empty. A name the hotel typed itself is never replaced, nor one Meta has not approved yet.
+ * `templates`: { event: { lang: { whatsappTemplate, … } } } (not changed; a copy is returned).
+ * `meta`: [{ name, language, status }] as Meta lists them. Pure.
+ */
+export function approvedTemplateSwitch(templates, meta, { fillEmpty = false, suggestions = whatsappTemplateSuggestions({}) } = {}) {
+  const approved = new Set((Array.isArray(meta) ? meta : []).filter((t) => t && t.status === "APPROVED").map((t) => `${t.name}|${t.language}`));
+  // «ours»: a name the PMS itself suggested (now or before), or an older name the new one succeeds (booking_confirmation → booking_confirmation_room → booking_confirmation_room_v2)
+  const ours = new Set([...suggestions.map((s) => s.name), ...whatsappTemplateSuggestions({}).map((s) => s.name), ...LEGACY_WHATSAPP_TEMPLATE_NAMES]);
+  const out = templates && typeof templates === "object" ? JSON.parse(JSON.stringify(templates)) : {};
+  const changed = [];
+  for (const s of suggestions) {
+    const perLang = out[s.event];
+    if (!perLang || typeof perLang !== "object") continue;
+    for (const lang of s.langs ?? WHATSAPP_TEMPLATE_LANGS) {
+      const entry = perLang[lang];
+      if (!entry || typeof entry !== "object" || !approved.has(`${s.name}|${lang}`)) continue;
+      const current = String(entry.whatsappTemplate ?? "");
+      if (current === s.name) continue;
+      if (current ? ours.has(current) || s.name.startsWith(`${current}_`) : fillEmpty) { changed.push({ event: s.event, lang, from: current, to: s.name }); entry.whatsappTemplate = s.name; }
+    }
+  }
+  return { templates: out, changed };
 }

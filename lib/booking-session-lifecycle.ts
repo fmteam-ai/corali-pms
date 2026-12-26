@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { pushNotification } from "@/lib/pms-notifications";
+import { loadBookingBreakdown } from "../scripts/booking-breakdown-core.mjs";
 
 type Queryable = Pick<PoolClient, "query">;
 
@@ -147,7 +148,7 @@ async function recordedPayment(client: Queryable, ownerId: string, firstBookingI
  * What the return page may show: state, the booking reference once confirmed, the stay dates. Nothing else.
  * `readProvider`: asks the payment provider about a hold whose time is up (storedOrProvider); without it the stored state.
  */
-export async function checkoutStatusForGuest(client: Queryable, ownerId: string, token: string, now = Date.now(), readProvider?: ProviderCheckoutReader) {
+export async function checkoutStatusForGuest(client: Queryable, ownerId: string, token: string, now = Date.now(), readProvider?: ProviderCheckoutReader, lang = "en") {
   const r = await client.query(
     `SELECT s.status,s.recovery_due_at,s.check_in,s.check_out,s.guests,s.children,s.rooms_count,s.guest_first_name,s.total_cents,s.payable_cents,s.provider_session_id,s.fulfilled_booking_id,b.reference FROM booking_sessions s LEFT JOIN bookings b ON b.owner_id=s.owner_id AND b.id=s.fulfilled_booking_id WHERE s.owner_id=$1 AND s.token=$2`,
     [ownerId, token],
@@ -159,5 +160,13 @@ export async function checkoutStatusForGuest(client: Queryable, ownerId: string,
   if (state !== "confirmed") return { ...base, reference: null };
   // Thank-you page: only the guest's own confirmed stay (the token is the unguessable one from the return URL).
   const money = row.fulfilled_booking_id ? await recordedPayment(client, ownerId, row.fulfilled_booking_id) : { paymentMode: "checking" as const, totalCents: Number(row.total_cents), paidCents: 0, balanceCents: Number(row.total_cents) };
-  return { ...base, reference: row.reference ? String(row.reference) : null, firstName: String(row.guest_first_name ?? "").slice(0, 60), ...money };
+  // owner 26/12/2026: the full price breakdown of the whole stay (every room of the checkout), from the folio
+  const breakdown = row.fulfilled_booking_id ? await stayBreakdown(client, ownerId, Number(row.fulfilled_booking_id), lang).catch(() => null) : null;
+  return { ...base, reference: row.reference ? String(row.reference) : null, firstName: String(row.guest_first_name ?? "").slice(0, 60), ...money, ...(breakdown ? { breakdown } : {}) };
+}
+
+/** Price breakdown of a booking's whole stay (the rooms of the same online checkout, not cancelled). */
+export async function stayBreakdown(client: Queryable, ownerId: string, bookingId: number, lang: string) {
+  const ids = (await client.query(`SELECT x.id FROM bookings me JOIN bookings x ON x.owner_id=me.owner_id AND (x.id=me.id OR (me.booking_session_id IS NOT NULL AND x.booking_session_id=me.booking_session_id)) WHERE me.owner_id=$1 AND me.id=$2 AND (x.id=me.id OR x.status NOT IN ('cancelled','no_show')) ORDER BY x.id`, [ownerId, bookingId])).rows.map((r) => Number(r.id));
+  return loadBookingBreakdown((t, v) => client.query(t, v as unknown[]), ownerId, ids, lang);
 }

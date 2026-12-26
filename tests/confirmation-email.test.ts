@@ -62,7 +62,7 @@ test("WhatsApp: the room type only with the new approved template; the older one
   assert.deepEqual(whatsappVariables("confirmation", v), ["CR-1", "a", "b"]);
   const s = whatsappTemplateSuggestions({}).find((x) => x.event === "confirmation")!;
   assert.equal(s.name, "booking_confirmation_room");
-  assert.ok(s.texts.el.includes("Δωμάτιο: {{2}}") && s.texts.en.includes("Room: {{2}}"));
+  assert.ok(s.texts.el!.includes("Δωμάτιο: {{2}}") && s.texts.en!.includes("Room: {{2}}"));
   assert.ok(LEGACY_WHATSAPP_TEMPLATE_NAMES.includes("booking_confirmation"));
 });
 

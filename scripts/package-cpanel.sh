@@ -29,7 +29,8 @@ cp scripts/init-postgres.mjs scripts/migrate-core.mjs scripts/create-admin.mjs s
   scripts/database-config.mjs scripts/backup-postgres.mjs scripts/prepare-runtime-env.mjs \
   scripts/load-runtime-env.mjs scripts/admin-recovery-core.mjs scripts/recover-admin.mjs scripts/has-active-owner.mjs \
   scripts/fix-cpanel-permissions.sh scripts/smoke-runtime.sh scripts/rehearse-upgrade.sh \
-  scripts/verify-package.sh scripts/complete-server-chunks.mjs scripts/confirmation-email-core.mjs "$stage/scripts/"
+  scripts/verify-package.sh scripts/complete-server-chunks.mjs scripts/confirmation-email-core.mjs \
+  scripts/booking-breakdown-core.mjs scripts/hotel-alert-core.mjs scripts/booking-change-core.mjs scripts/abandoned-reminder-core.mjs scripts/wa-template-sync-core.mjs "$stage/scripts/"
 # Cron scripts import packages at run time; Next's standalone output bundles some of them (nodemailer) into its own
 # chunks, so copy every package a packaged script imports and the standalone tree lacks (dependency-free ones only).
 for pkg in nodemailer; do

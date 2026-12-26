@@ -4,6 +4,20 @@
 // «See you soon in Paros!». Pure (unit tested); tables and inline styles only, so mail clients show it the same way.
 // The texts are the page's own (lib/payment-result-i18n.ts; tests/confirmation-email.test.ts keeps them identical).
 import { contactLines, esc, normalizeBrand } from "./email-brand-core.mjs";
+import { BREAKDOWN_TEXT, breakdownRows, loadBookingBreakdown } from "./booking-breakdown-core.mjs";
+
+/**
+ * Owner 26/12/2026: the e-mail after a change of dates / room / guests (the «modification» message), in the same design:
+ * «Your booking has changed», the new stay, room, guests, the new price breakdown and the new free-cancellation deadline.
+ */
+export const MODIFIED_TEXT = {
+  el: { title: "Η κράτησή σας άλλαξε", titleName: "{name}, η κράτησή σας άλλαξε", body: "Η αλλαγή καταχωρήθηκε. Παρακάτω θα βρείτε τα νέα στοιχεία της διαμονής σας.", freeCancel: "Δωρεάν ακύρωση έως", nonRefundable: "Μη επιστρέψιμη κράτηση" },
+  en: { title: "Your booking has changed", titleName: "{name}, your booking has changed", body: "The change has been saved. Below are the new details of your stay.", freeCancel: "Free cancellation until", nonRefundable: "Non-refundable booking" },
+  fr: { title: "Votre réservation a été modifiée", titleName: "{name}, votre réservation a été modifiée", body: "La modification est enregistrée. Voici les nouveaux détails de votre séjour.", freeCancel: "Annulation gratuite jusqu'au", nonRefundable: "Réservation non remboursable" },
+  de: { title: "Ihre Buchung wurde geändert", titleName: "{name}, Ihre Buchung wurde geändert", body: "Die Änderung wurde gespeichert. Unten finden Sie die neuen Details Ihres Aufenthalts.", freeCancel: "Kostenlose Stornierung bis", nonRefundable: "Nicht erstattungsfähige Buchung" },
+  it: { title: "La tua prenotazione è cambiata", titleName: "{name}, la tua prenotazione è cambiata", body: "La modifica è stata registrata. Qui sotto trovi i nuovi dettagli del soggiorno.", freeCancel: "Cancellazione gratuita fino al", nonRefundable: "Prenotazione non rimborsabile" },
+  es: { title: "Su reserva ha cambiado", titleName: "{name}, su reserva ha cambiado", body: "El cambio se ha guardado. A continuación encontrará los nuevos datos de su estancia.", freeCancel: "Cancelación gratuita hasta", nonRefundable: "Reserva no reembolsable" },
+};
 
 export const CONFIRMATION_TEXT = {
   el: {thanksTitle:"Σας ευχαριστούμε!",thanksName:"Σας ευχαριστούμε, {name}!",thanksBody:"Χαιρόμαστε πολύ που επιλέξατε το Hotel Corali. Η κράτησή σας επιβεβαιώθηκε και σας περιμένουμε στο Πίσω Λιβάδι της Πάρου.",bookingNo:"Αριθμός κράτησης",stay:"Διαμονή",nights:"νύχτες",guests:"Επισκέπτες",adults:"ενήλικες",children:"παιδιά",paid:"Πληρώθηκε",total:"Σύνολο",balance:"Υπόλοιπο στο ξενοδοχείο",manage:"Η κράτησή μου",website:"Επιστροφή στο site",seeYou:"Τα λέμε σύντομα στην Πάρο!",emailNote:"Κρατήστε τον αριθμό κράτησης· με αυτόν βλέπετε και αλλάζετε την κράτησή σας στο «Η κράτησή μου».",heldOnCard:"Δέσμευση στην κάρτα",heldNote:"χρεώνεται μόνο όταν εισπραχθεί",cardGuarantee:"Εγγύηση κάρτας",nothingCharged:"Δεν έγινε χρέωση",paymentChecking:"Η πληρωμή ελέγχεται",room:"Δωμάτιο"},
@@ -43,6 +57,15 @@ export function confirmationRows(f, lang) {
   if (guests) rows.push({ key: "guests", label: t.guests, value: guests });
   const room = roomLabel(f.roomTypes);
   if (room) rows.push({ key: "room", label: t.room, value: room });
+  // With the full price breakdown (owner 26/12/2026) the money is shown there: paid, total and balance rows are left out
+  // here; a hold, a card guarantee or a payment being checked keep their row (they are not «paid»).
+  const priced = Boolean(f.breakdown && Array.isArray(f.breakdown.lines));
+  if (priced) {
+    if (f.paymentMode === "authorized") { if (isCents(f.heldCents) && f.heldCents > 0) rows.push({ key: "held", label: t.heldOnCard, value: money(f.heldCents, lang), small: t.heldNote }); }
+    else if (f.paymentMode === "card_saved") rows.push({ key: "guarantee", label: t.cardGuarantee, value: t.nothingCharged });
+    else if (f.paymentMode === "checking") rows.push({ key: "paid", label: t.paid, value: t.paymentChecking });
+    return rows;
+  }
   // A hold is never shown as paid; a room whose own share of the stay's hold is 0 shows no payment row at all.
   if (f.paymentMode === "authorized") { if (isCents(f.heldCents) && f.heldCents > 0) rows.push({ key: "held", label: t.heldOnCard, value: money(f.heldCents, lang), small: t.heldNote }); }
   else if (f.paymentMode === "card_saved") rows.push({ key: "guarantee", label: t.cardGuarantee, value: t.nothingCharged });
@@ -70,6 +93,20 @@ function grid(rows) {
     out.push(`<tr>${cell(a).replace("<td ", '<td width="49%" ')}<td width="2%" style="font-size:0">&nbsp;</td>${b ? cell(b).replace("<td ", '<td width="49%" ') : '<td width="49%">&nbsp;</td>'}</tr><tr><td colspan="3" style="height:10px;font-size:0;line-height:0">&nbsp;</td></tr>`);
   }
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 0;border-collapse:separate">${out.join("")}</table>`;
+}
+
+/** The price breakdown (one line each, TOTAL and balance in bold), as on the thank-you page. */
+export function breakdownTable(f, lang) {
+  if (!f.breakdown || !Array.isArray(f.breakdown.lines)) return "";
+  const L = BREAKDOWN_TEXT[lang] ? lang : "en";
+  const paid = !f.paymentMode || f.paymentMode === "paid";
+  // a hold / card guarantee / payment being checked: no «paid» and no balance words (the payment row above says it)
+  const rows = breakdownRows(f.breakdown, L, { paidLabel: paid }).filter((r) => paid || r.key !== "balance");
+  if (!rows.length) return "";
+  const tr = (r) => `<tr><td style="padding:9px 0;${r.key === "total" ? "border-top:1px solid #d9e3e6;" : ""}font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.4;color:${r.green ? "#1f6f58" : "#33454b"};${r.strong ? "font-weight:700;" : ""}text-align:left">${esc(r.label)}${r.small ? `<span style="color:#6b7d83;font-weight:400"> · ${esc(r.small)}</span>` : ""}</td><td style="padding:9px 0 9px 12px;${r.key === "total" ? "border-top:1px solid #d9e3e6;" : ""}font-family:Arial,Helvetica,sans-serif;font-size:15px;color:${r.green ? "#1f6f58" : "#1d2b30"};${r.strong ? "font-weight:700;" : ""}text-align:right;white-space:nowrap">${esc(r.value)}</td></tr>`;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 10px"><tr><td style="padding:14px 18px;border-radius:14px;background:#f6f8f8;border:1px solid #e6ecee">
+<div style="font-family:Arial,Helvetica,sans-serif;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7d83;margin:0 0 4px;text-align:left">${esc(BREAKDOWN_TEXT[L].title)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows.map(tr).join("")}</table></td></tr></table>`;
 }
 
 /**
@@ -102,14 +139,19 @@ const button = (href, label, primary) => `<a href="${esc(href)}" style="display:
  * paymentMode ('paid'|'authorized'|'card_saved'|'checking'), paidCents, totalCents, balanceCents, heldCents.
  * `manageUrl`: «My booking»; the website button uses the hotel's website (PMS → Εμφάνιση μηνυμάτων).
  */
-export function renderConfirmationEmail({ subject, lang = "en", brand: raw, logoUrl = "", facts = {}, manageUrl = "", notes = [], message = "" }) {
+export function renderConfirmationEmail({ subject, lang = "en", brand: raw, logoUrl = "", facts = {}, manageUrl = "", notes = [], message = "", variant = "confirmed", texts = null, primary = null, extraRows = [] }) {
   const L = CONFIRMATION_TEXT[lang] ? lang : "en", t = CONFIRMATION_TEXT[L];
   const brand = normalizeBrand(raw);
   const name = firstNameOf(facts.fullName);
-  const title = name ? t.thanksName.replace("{name}", name) : t.thanksTitle;
-  const rows = confirmationRows(facts, L);
+  // variants (owner 26/12/2026): «modified» — a change of the booking; «pending» — an unfinished online booking (its
+  // title, text and «complete payment» button come in `texts` / `primary`)
+  const mt = MODIFIED_TEXT[L];
+  const title = variant === "pending" && texts?.title ? texts.title : variant === "modified" ? (name ? mt.titleName.replace("{name}", name) : mt.title) : name ? t.thanksName.replace("{name}", name) : t.thanksTitle;
+  const lead = variant === "pending" && texts?.body ? texts.body : variant === "modified" ? mt.body : t.thanksBody;
+  const rows = [...confirmationRows(facts, L), ...extraRows.filter((r) => r && r.label && r.value)];
   const site = brand.website || "";
-  const buttons = [manageUrl && button(manageUrl, t.manage, true), site && button(site, t.website, !manageUrl)].filter(Boolean).join("");
+  const buttons = [primary?.href && button(primary.href, primary.label, true), manageUrl && button(manageUrl, t.manage, !primary?.href), site && button(site, t.website, !manageUrl && !primary?.href)].filter(Boolean).join("");
+  const mark = variant === "pending" ? { bg: "#c98a1b", grad: "#e0a63a,#c98a1b", glyph: "&#9203;" } : variant === "modified" ? { bg: "#1b5968", grad: "#2a7484,#1b5968", glyph: "&#9998;" } : { bg: "#1f6f58", grad: "#2e8b6e,#1f6f58", glyph: "&#10003;" };
   const logo = logoUrl ? `<img src="${esc(logoUrl)}" alt="${esc(brand.name)}" width="210" style="display:block;width:210px;max-width:60%;height:auto;border:0;margin:0 auto">` : `<span style="font-family:Georgia,'Times New Roman',serif;font-size:26px;color:#103e49">${esc(brand.name)}</span>`;
   const contact = contactLines(brand).map(esc);
   const preheader = facts.reference ? `${title} ${t.bookingNo}: ${facts.reference}` : title;
@@ -122,15 +164,16 @@ export function renderConfirmationEmail({ subject, lang = "en", brand: raw, logo
 </td></tr></table>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:-96px auto 0"><tr><td style="padding:0 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #ece4d8;border-radius:28px;box-shadow:0 24px 60px rgba(23,62,71,.13)"><tr><td align="center" style="padding:36px 32px 32px;text-align:center">
-<table role="presentation" cellpadding="0" cellspacing="0" align="center"><tr><td width="72" height="72" align="center" valign="middle" style="width:72px;height:72px;border-radius:36px;background:#1f6f58;background-image:linear-gradient(135deg,#2e8b6e,#1f6f58);color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:38px;font-weight:700;line-height:72px">&#10003;</td></tr></table>
+<table role="presentation" cellpadding="0" cellspacing="0" align="center"><tr><td width="72" height="72" align="center" valign="middle" style="width:72px;height:72px;border-radius:36px;background:${mark.bg};background-image:linear-gradient(135deg,${mark.grad});color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:38px;font-weight:700;line-height:72px">${mark.glyph}</td></tr></table>
 <h1 style="margin:18px 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:32px;line-height:1.15;color:#103e49;font-weight:700">${esc(title)}</h1>
-<p style="margin:0 auto;max-width:480px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:1.6;color:#4a5b61">${esc(t.thanksBody)}</p>
+<p style="margin:0 auto;max-width:480px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:1.6;color:#4a5b61">${esc(lead)}</p>
 ${facts.reference ? `<table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:26px auto 4px"><tr><td align="center" style="padding:14px 22px;border:2px dashed #d8c7ae;border-radius:16px;background:#fdfaf4;font-family:Arial,Helvetica,sans-serif">
 <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8a7a62">${esc(t.bookingNo)}</div>
 <div style="font-size:22px;font-weight:700;letter-spacing:.03em;white-space:nowrap;color:#103e49;margin-top:4px">${esc(facts.reference)}</div></td></tr></table>` : ""}
 ${rows.length ? grid(rows) : ""}
+${breakdownTable(facts, L)}
 ${hotelMessage(message)}
-<p style="margin:14px auto 0;max-width:460px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#6b7d83">${esc(t.emailNote)}</p>
+${variant === "pending" ? "" : `<p style="margin:14px auto 0;max-width:460px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#6b7d83">${esc(t.emailNote)}</p>`}
 ${buttons ? `<div style="margin:20px 0 0;text-align:center">${buttons}</div>` : ""}
 <p style="margin:28px 0 0;padding-top:20px;border-top:1px solid #efe7db;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;color:#b64b31">&#9728;&#65039; ${esc(t.seeYou)}</p>
 </td></tr></table>
@@ -151,7 +194,7 @@ const parseJson = (v) => { try { const x = typeof v === "string" ? JSON.parse(v)
  * the thank-you page (lib/booking-session-lifecycle.ts → recordedPayment). Read-only. `q(text, values)` → {rows}.
  * `b`: id, reference, guest_name, check_in, check_out. Null when the booking is not found.
  */
-export async function loadConfirmationFacts(q, ownerId, b, lang) {
+export async function loadConfirmationFacts(q, ownerId, b, lang, { withBreakdown = true } = {}) {
   // Only this booking: each room of a multi-room stay has its own booking number and its own confirmation.
   const stay = `SELECT id FROM bookings WHERE owner_id=$1 AND id=$2`;
   const rows = (await q(`SELECT x.id,x.adults,x.children,x.total_cents,x.balance_cents,x.external_room_type,r.room_type,c.name_el,c.name_en,c.name_translations_json FROM bookings x LEFT JOIN rooms r ON r.owner_id=x.owner_id AND r.id=x.room_id LEFT JOIN room_categories c ON c.owner_id=r.owner_id AND c.id=r.category_id WHERE x.owner_id=$1 AND x.id IN (${stay}) ORDER BY x.id`, [ownerId, b.id])).rows;
@@ -177,5 +220,8 @@ export async function loadConfirmationFacts(q, ownerId, b, lang) {
     paidCents: rows.reduce((a, r) => a + Math.max(0, Number(r.total_cents) - Number(r.balance_cents)), 0),
     // Held on the card: this room's own share (what fulfilment took off its balance), not the whole stay's hold.
     ...(paymentMode === "authorized" ? { heldCents: rows.reduce((a, r) => a + Math.max(0, Number(r.total_cents) - Number(r.balance_cents)), 0) } : {}),
+    // owner 26/12/2026: the full price breakdown from the folio (accommodation, each extra, fees, card fee, total, paid,
+    // balance with the right words); without it the e-mail shows paid / balance as before
+    ...(withBreakdown ? { breakdown: await loadBookingBreakdown(q, ownerId, [Number(b.id)], lang).catch(() => null) ?? undefined } : {}),
   };
 }

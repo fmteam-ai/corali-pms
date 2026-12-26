@@ -278,7 +278,7 @@ test("R19A MED-2: a hold past its time (or released, no booking) is asked at Str
   // the status route asks Stripe (rate limited as before); the result page shows «checking» like «processing»: no retry
   const route = readFileSync("app/api/public/checkout/session/route.ts", "utf8");
   assert.match(route, /allowAttempt\(`checkout-status:\$\{clientIp\(request\)\}`/);
-  assert.match(route, /checkoutStatusForGuest\(db\(\),c\.PMS_OWNER_ID,parsed\.data,Date\.now\(\),readCheckout\)/);
+  assert.match(route, /checkoutStatusForGuest\(db\(\),c\.PMS_OWNER_ID,parsed\.data,Date\.now\(\),readCheckout(,lang)?\)/); // + the guest's language for the price breakdown (owner 26/12/2026)
   const page = readFileSync("app/book/result/result.tsx", "utf8");
   assert.match(page, /view\.state==="processing"\|\|view\.state==="checking"\)\)\)body=<>\n\s*<Icon kind="wait"\/><h1>\{t\.waitTitle\}<\/h1>(?:(?!<\/>;)[\s\S])*?<p className="brLead">\{m\[view===null\?"processing":view\.state\]\}<\/p>\n\s*<\/>;/); // (26/12/2026: the «do not close» banner may sit between)
   const texts = readFileSync("lib/payment-return-i18n.ts", "utf8");
