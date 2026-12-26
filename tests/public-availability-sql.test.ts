@@ -7,9 +7,10 @@ import {sellableForArrival} from "../scripts/room-ready-core.mjs";
 test("every public availability query binds the exact PostgreSQL parameters",async()=>{
  const source=readFileSync("lib/public-rate.ts","utf8");
  const queries=[...source.matchAll(/db\(\)\.query\(`([\s\S]*?)`,\[([^\]]*)\]\)/g)];
- // 12 = 11 + the one-night surcharge rules (v207.7, read only for 1-night stays)
+ // 12 = 11 + the one-night surcharge rules (v207.7, read only for 1-night stays) + the closed periods (v208) − the mandatory
+ // charges, now the named MANDATORY_CHARGES_SQL shared with stayCharges (bound below)
  assert.equal(queries.length,12);
- const values:Record<string,string|number>={"input.ownerId":"hotel-corali","input.checkIn":"2026-09-30","input.checkOut":"2026-10-08","input.adults":2,"input.lang":"en","Date.now()":Date.now(),"input.excludeBookingId??0":0,"Math.ceil((input.adults+input.children)/input.rooms)":2,"couponCode":"BDAY-TEST","hotelToday()":"2026-09-30"};
+ const values:Record<string,string|number>={"input.ownerId":"hotel-corali","CLOSED_PERIOD_KIND":"closed_period","input.checkIn":"2026-09-30","input.checkOut":"2026-10-08","input.adults":2,"input.lang":"en","Date.now()":Date.now(),"input.excludeBookingId??0":0,"Math.ceil((input.adults+input.children)/input.rooms)":2,"couponCode":"BDAY-TEST","hotelToday()":"2026-09-30"};
  const database=new PGlite();
  try{
   await database.exec(readFileSync("server/postgres-schema.sql","utf8"));
@@ -21,5 +22,10 @@ test("every public availability query binds the exact PostgreSQL parameters",asy
    assert.ok(!sql.includes("${"),`query ${index}: uninterpolated expression`);
    await database.query(sql,args);
   }
+  // v208: the mandatory charges query (engine and reception stayCharges) with its parameters [owner, check-in, check-out]
+  const charges=source.match(/const MANDATORY_CHARGES_SQL=`([^`]*)`/);
+  assert.ok(charges,"MANDATORY_CHARGES_SQL");
+  assert.equal([...source.matchAll(/db\(\)\.query\(MANDATORY_CHARGES_SQL,\[([^\]]*)\]\)/g)].map(m=>m[1].replace(/\s/g,"")).join("|"),"ownerId,checkIn,checkOut|input.ownerId,input.checkIn,input.checkOut");
+  await database.query(charges[1],["hotel-corali","2026-09-30","2026-10-08"]);
  }finally{await database.close()}
 });

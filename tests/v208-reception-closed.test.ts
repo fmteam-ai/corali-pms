@@ -93,8 +93,8 @@ test("reception create: a manual price is recorded (who, engine vs manual); the 
   const row = (await db.query(`SELECT actor_id,before_json,after_json FROM reservation_audit WHERE owner_id=$1 AND booking_id=$2 AND action='price_override'`, [o, r.body.booking.id])).rows[0];
   assert.ok(row, "override recorded");
   assert.equal(row.actor_id, "1");
-  assert.equal(JSON.parse(row.before_json).engineRoomCents, 36000);
-  assert.deepEqual(JSON.parse(row.after_json), { manualRoomCents: 35000, by: "owner1" });
+  assert.equal(JSON.parse(String(row.before_json)).engineRoomCents, 36000);
+  assert.deepEqual(JSON.parse(String(row.after_json)), { manualRoomCents: 35000, by: "owner1" });
 });
 
 test("reception create: amounts and phone validated on the server", async () => {
