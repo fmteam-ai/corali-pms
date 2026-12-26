@@ -75,7 +75,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T24 | Late checkout vs same-day arrival | yes | NOT RUN | NOT RUN | NOT RUN |
 | T25 | Spoofed prices in the chat | only if the assistant is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T26 | One current price everywhere (incl. one-night surcharge) | yes | NOT RUN | NOT RUN | NOT RUN |
-| T27 | Engine closed while Reseliva sells | **yes** | — | **FAIL** (mode = open) | **FAIL (P0-1)** |
+| T27 | Engine closed while Reseliva sells | **yes** | — | open (owner decision §11) | **ACCEPTED BY OWNER while Stripe is in test mode** · PASS by design at cutover |
 | T28 | Widget without «best price» | only if the widget is on the site | NOT RUN | NOT RUN | NOT RUN |
 | M2b-1 | Sync worker stopped during payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | M2b-2 | Channex unreachable during payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
@@ -243,3 +243,16 @@ The freeze window keeps this list empty or very short.
 - **P0-7 changes:** rooms, room types, rates, restrictions, policies and extras are set up from scratch in the PMS by the owner and Dev. Each setting is verified in the Phase A tests: Δ1–Δ5, T26, one-night surcharge, cancellation policy, taxes and fees.
 - **Remaining requirement, for inventory safety:** any **future** reservation that exists in Reseliva at the freeze must exist in the PMS before `PUBLIC_BOOKING_MODE=open`. Otherwise its room could be sold again. Reception enters these reservations by hand; this is not an import. A simple checklist confirms them: the Reseliva list of future reservations against the PMS, one by one. If Reseliva has no future reservations at the freeze, the checklist is empty and is signed as such.
 - **Cutover gate 4** becomes «manual checklist complete, 0 missing». Runbook step 2 becomes «reception enters remaining future Reseliva reservations into the PMS; checklist signed».
+
+## 11. Owner decision, 26/12/2026: the PMS booking engine stays open
+
+> «οχι, οι κρατησεις δεν θα κλεισουν»
+
+**Recorded:** `PUBLIC_BOOKING_MODE=open` stays on production. Owner action 1 in §6 is withdrawn.
+
+**Why this is acceptable for now:** Stripe is in **test mode**. A real card cannot complete a payment, so no real guest can take a room in the PMS while Reseliva sells.
+
+**Conditions that follow from it:**
+- **Stripe live keys stay off until the cutover.** With live keys and the engine open, the PMS and Reseliva become two live stocks, which breaks the "one booking system" rule (T27).
+- **Residual risk:** anyone who knows a public Stripe test card can create a fake booking that blocks a room in the PMS only, never in Reseliva. Reception treats any PMS booking that is not from our tests as suspicious and cancels it. Test bookings are cleared before the cutover.
+- **T27** is reported as **ACCEPTED BY OWNER (test mode only)** until the cutover. At the cutover it becomes PASS by design, because Reseliva closes.
