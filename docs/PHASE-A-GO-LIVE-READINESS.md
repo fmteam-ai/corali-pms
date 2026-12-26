@@ -53,7 +53,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 |---|---|---|---|---|---|
 | T1 | Successful payment | yes | PASS 7/12 | **PASS** 17/12 (CR-2026-8DFA21D9) | **PASS** |
 | T2 | Back / cancel at checkout | yes | PASS 8/12 | NOT RUN | PASS (test env) · production re-run in the session |
-| T3 | Declined card | yes | PASS 8/12 | NOT RUN | as T2 |
+| T3 | Declined card | yes | PASS 8/12 | **PASS** 26/12: card 4000…0002 declined by Stripe, no booking 10–12/02/2027 in the PMS ([evidence](qa/wave0/prod/phaseA/)) | **PASS** |
 | T4 | Checkout expiry | yes | PASS 8/12 | NOT RUN | as T2 |
 | T5 | Slow webhook → `paid_no_room` | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T6 | `paid_no_room` resolved with exactly one refund | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
