@@ -10,7 +10,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import nodemailer from "nodemailer";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
-import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
+import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel, refundedBookingSql } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
 import { recordBookingHistory } from "./room-hold-core.mjs";
 import { afterBookingCancel } from "./booking-change-core.mjs";
@@ -95,7 +95,7 @@ async function requestPayment(booking, amount, reason) {
 async function cancelExpired() {
   await clearSettledDeadlines(pool, owner);
   const expire = [];
-  const due = (await pool.query(`SELECT id,reference,status,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,check_in,check_out,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,balance_deadline_at FROM bookings WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NOT NULL AND balance_deadline_at<=$2`, [owner, Date.now()])).rows.filter((b) => deadlineExpired(b, Date.now()));
+  const due = (await pool.query(`SELECT id,reference,status,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,check_in,check_out,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,balance_deadline_at FROM bookings WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NOT NULL AND balance_deadline_at<=$2 AND NOT ${refundedBookingSql("bookings.owner_id", "bookings.id")}`, [owner, Date.now()])).rows.filter((b) => deadlineExpired(b, Date.now()));
   let cancelled = 0;
   for (const booking of due) {
     const client = await pool.connect();
@@ -253,6 +253,8 @@ try {
         AND check_in<=($2::date+COALESCE(balance_charge_days,$3)::int)::text
         -- not while a payment is on its way (Stripe page, card payment processing, PMS charge with an unknown result);
         -- an open card hold is checked per booking (beginAutoCharge: skipped, staff told once)
+        -- a Stripe refund booked on the folio raised the balance again: staff decide, the cron never charges it back
+        AND NOT ${refundedBookingSql("bookings.owner_id", "bookings.id")}
         AND NOT ${paymentInProgressSql({ owner: "bookings.owner_id", booking: "bookings.id", now: "$4", authorization: false })}`,
     [owner, today, policy.days, Date.now()],
   )).rows.filter((b) => collectionDue(b, b.balance_charge_days === null || b.balance_charge_days === undefined ? policy : { active: true, days: Number(b.balance_charge_days) }, today));

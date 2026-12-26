@@ -63,3 +63,12 @@ export function deadlineLabel(ms, lang) {
   const locale = { el: "el-GR", en: "en-GB", fr: "fr-FR", de: "de-DE", it: "it-IT", es: "es-ES" }[lang] ?? "en-GB";
   return new Intl.DateTimeFormat(locale, { timeZone: "Europe/Athens", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
 }
+
+/**
+ * A reservation with a Stripe refund booked on its folio (stripe_refunds: the refund button or Stripe's refund event):
+ * the refund raises its balance again, so the cron neither charges the card for it nor cancels the booking as unpaid —
+ * staff decide (the balance stays on the folio, to be collected at the hotel or by a balance link). SQL for a WHERE.
+ */
+export function refundedBookingSql(ownerCol, bookingCol) {
+  return `EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.owner_id=${ownerCol} AND sr.booking_id=${bookingCol} AND sr.status IN ('succeeded','pending','requires_action'))`;
+}

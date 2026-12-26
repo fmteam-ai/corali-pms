@@ -14,6 +14,8 @@ type PayerDetails = { payer_type: string; name: string; vat_number: string; tax_
 type Folio = { nights: Night[]; entries: Entry[]; payers: PayerDetails[]; summary: FolioSummary };
 
 const methods = ["cash", "pos", "bank", "stripe", "viva", "other"] as const;
+// a card refund through Stripe is made with «Επιστροφή μέσω Stripe» and booked by itself: never typed in here (the API refuses it)
+const refundMethods = methods.filter((m) => m !== "stripe");
 
 export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0 }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number }) {
   const t = pmsT(lang);
@@ -150,7 +152,7 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
           <input name="description" required minLength={2} placeholder={t("folio.description")} defaultValue={prefill?.description} />
           <input name="amount" required type="number" min="0.01" step="0.01" placeholder={t("folio.amount")} defaultValue={prefill?.amount} />
           <select name="payer" aria-label={t("folio.payer")}>{payers.map((p) => <option key={p} value={p}>{t(`folio.payer.${p}` as PmsKey)}</option>)}</select>
-          {(entryType === "payment" || entryType === "refund") && <select key={entryType} name="paymentMethod" aria-label={t("folio.method")} defaultValue={entryType === "refund" ? defaultRefundMethod(folio.entries, methods) : methods[0]}>{methods.map((m) => <option key={m} value={m}>{t(`folio.method.${m}` as PmsKey)}</option>)}</select>}
+          {(entryType === "payment" || entryType === "refund") && <select key={entryType} name="paymentMethod" aria-label={t("folio.method")} defaultValue={entryType === "refund" ? defaultRefundMethod(folio.entries, refundMethods) : methods[0]}>{(entryType === "refund" ? refundMethods : methods).map((m) => <option key={m} value={m}>{t(`folio.method.${m}` as PmsKey)}</option>)}</select>}
           {(entryType === "payment" || entryType === "refund") && <input name="reference" placeholder={t("folio.reference")} />}
           <button disabled={busy}>{t("folio.add")}</button>
         </form>

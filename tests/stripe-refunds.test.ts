@@ -276,7 +276,7 @@ test("Π2 refund due: wiring — reservation page, Reliability center and PMS ho
   assert.match(page, /refundDueView\(/);
   assert.match(page, /t\("res\.refundDue"\)/);
   assert.match(page, /href="#stripe-refund"/);
-  assert.match(readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8"), /defaultRefundMethod\(folio\.entries, methods\)/);
+  assert.match(readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8"), /defaultRefundMethod\(folio\.entries, refundMethods\)/);
   assert.match(readFileSync("app/pms/reliability/page.tsx", "utf8"), /<RefundsDueList/);
   assert.match(readFileSync("app/pms/page.tsx", "utf8"), /<RefundsDueList/);
   assert.match(readFileSync("lib/guest-self-service.ts", "utf8"), /afterBookingCancel\(/);
@@ -395,4 +395,28 @@ test("Αποστολή συνδέσμου πληρωμής υπολοίπου: q
   await t.pool.query(`UPDATE message_automation_settings SET whatsapp_enabled=0 WHERE owner_id=$1`, [o]);
   await assert.rejects(t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, noMail.id)), /NO_CHANNEL/);
   await t.database.close();
+});
+
+test("a refunded reservation is neither charged again nor cancelled as unpaid by the balance cron", async () => {
+  const { refundedBookingSql } = await import("../scripts/balance-collection-core.mjs");
+  const { PGlite } = await import("@electric-sql/pglite");
+  const pg = new PGlite();
+  await pg.exec(`CREATE TABLE bookings(id bigint, owner_id text); CREATE TABLE stripe_refunds(owner_id text, booking_id bigint, status text);
+    INSERT INTO bookings VALUES (1,'o'),(2,'o'),(3,'o'),(4,'x');
+    INSERT INTO stripe_refunds VALUES ('o',1,'succeeded'),('o',2,'failed'),('o',3,'pending'),('o',4,'succeeded');`);
+  const free = (await pg.query(`SELECT id FROM bookings WHERE NOT ${refundedBookingSql("bookings.owner_id", "bookings.id")} ORDER BY id`)).rows.map((r: any) => Number(r.id));
+  assert.deepEqual(free, [2, 4], "succeeded / pending refunds hold the booking; a failed one does not; another owner's refund never matches");
+  const run = readFileSync("scripts/run-balance-collection.mjs", "utf8");
+  assert.equal(run.match(/AND NOT \$\{refundedBookingSql\("bookings\.owner_id", "bookings\.id"\)\}/g)?.length, 2, "both the deadline cancellation and the automatic card charge skip it");
+  await pg.close();
+});
+
+test("a manual folio refund with method «stripe» is refused (the refund button / Stripe event books it): never counted twice", () => {
+  const route = readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8");
+  assert.match(route, /if \(x\.entryType === "refund"\) \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(\(x\.paymentMethod \?\? ""\)\.trim\(\)\.toLowerCase\(\) === "stripe"\) throw Error\("STRIPE_REFUND_USE_BUTTON"\);/);
+  assert.match(route, /"STRIPE_REFUND_USE_BUTTON"\]\.includes\(m\) \? 409/);
+  const panel = readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8");
+  assert.match(panel, /const refundMethods = methods\.filter\(\(m\) => m !== "stripe"\);/);
+  assert.match(panel, /\(entryType === "refund" \? refundMethods : methods\)\.map/);
+  assert.match(panel, /defaultRefundMethod\(folio\.entries, refundMethods\)/);
 });

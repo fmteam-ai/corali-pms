@@ -6,3 +6,4 @@ export declare function balanceChargeForm(booking: { id: number; reference: stri
 export declare const PAYMENT_DEADLINE_MS: number;
 export declare function deadlineExpired(booking: { status: string; balance_cents: number; balance_deadline_at?: number | null }, now: number): boolean;
 export declare function deadlineLabel(ms: number, lang: string): string;
+export function refundedBookingSql(ownerCol: string, bookingCol: string): string;

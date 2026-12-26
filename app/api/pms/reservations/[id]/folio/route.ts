@@ -34,7 +34,7 @@ async function lockedBooking(client: Parameters<Parameters<typeof withTransactio
 function failure(e: unknown) {
   const m = e instanceof Error ? e.message : "";
   if (m === "PAYMENT_IN_PROGRESS_CONFIRM") return Response.json({ ok: false, error: m, inProgress: (e as Error & { inProgress?: unknown }).inProgress ?? [] }, { status: 409 });
-  const status = m === "NOT_FOUND" ? 404 : ["REFUND_EXCEEDS_PAYMENTS", "DATES_MISMATCH"].includes(m) ? 409 : e instanceof z.ZodError ? 400 : 500;
+  const status = m === "NOT_FOUND" ? 404 : ["REFUND_EXCEEDS_PAYMENTS", "DATES_MISMATCH", "STRIPE_REFUND_USE_BUTTON"].includes(m) ? 409 : e instanceof z.ZodError ? 400 : 500;
   return Response.json({ ok: false, error: status === 500 ? "SAVE_FAILED" : e instanceof z.ZodError ? "INVALID_INPUT" : m }, { status });
 }
 
@@ -64,6 +64,9 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
         if (inProgress.length) throw Object.assign(Error("PAYMENT_IN_PROGRESS_CONFIRM"), { inProgress });
       }
       if (x.entryType === "refund") {
+        // a card refund through Stripe is booked on the folio by the refund button / Stripe's refund event (stripe_refunds):
+        // writing it here too would count it twice
+        if ((x.paymentMethod ?? "").trim().toLowerCase() === "stripe") throw Error("STRIPE_REFUND_USE_BUTTON");
         const paid = await c.query(`SELECT COALESCE(sum(CASE WHEN entry_type IN ('payment','refund') THEN -amount_cents ELSE 0 END),0) AS net_paid FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND payer=$3`, [u.ownerId, id, x.payer]);
         if (!refundAllowed(x.amountCents, Number(paid.rows[0].net_paid))) throw Error("REFUND_EXCEEDS_PAYMENTS");
       }
