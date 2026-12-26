@@ -29,3 +29,5 @@ Comprehensive audit and implementation master plan. These documents come from a 
 The Social Marketing Manager documents are incorporated in full:
 - [P0 audit](../social-manager/P0-AUDIT-GAP-MATRIX.md)
 - [Implementation plan S0–S8](../social-manager/IMPLEMENTATION-PLAN.md)
+
+- **17-BACKLOG-A-B.md** (26/12/2026): το μόνο backlog. Παράδοση Α (PMS Production Complete) και Παράδοση Β (Commercial Master Plan 2027 Complete), με εργασίες, κατάσταση και κριτήρια PASS/FAIL.
