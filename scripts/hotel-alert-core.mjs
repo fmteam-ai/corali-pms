@@ -20,7 +20,9 @@ export const HOTEL_ALERT_LABELS = {
 export const HOTEL_ALERT_SOURCES = { online: "Online (booking engine)", reception: "Ρεσεψιόν", ota: "OTA", guest: "Ο επισκέπτης (Η κράτησή μου)", system: "Αυτόματα (σύστημα)" };
 export const HOTEL_ALERT_TEMPLATE = "hotel_booking_alert";
 export const ABANDONED_DEFAULT_MINUTES = 10;
-const MAX_RECIPIENTS = 5, MAX_ATTEMPTS = 5, STALE_PROCESSING_MS = 10 * 60_000, MAX_AGE_MS = 2 * 86400_000;
+// review 26/12/2026: an alert nobody received yet is retried with a growing pause (attempts × 2′: 2′, 4′ … 14′, about an
+// hour over 8 attempts) before it is marked «failed» — a Meta / SMTP outage of a few minutes never loses it
+const MAX_RECIPIENTS = 5, MAX_ATTEMPTS = 8, RETRY_STEP_MS = 2 * 60_000, STALE_PROCESSING_MS = 10 * 60_000, MAX_AGE_MS = 2 * 86400_000;
 const OTA = /booking|expedia|airbnb|agoda|hotels\.?com|trip\.?com|ota|channel/i;
 
 const parse = (v, fallback) => { try { const x = JSON.parse(String(v ?? "")); return x ?? fallback; } catch { return fallback; } };
@@ -96,7 +98,7 @@ export function bookingSource(channel, fallback = "reception") { return OTA.test
 
 async function bookingSnapshot(q, owner, bookingId) {
   const r = await q.query(
-    `SELECT b.id,b.reference,b.guest_name,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.channel,b.adults,b.children,b.room_id,
+    `SELECT b.id,b.reference,b.guest_name,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.channel,b.adults,b.children,b.room_id,b.version,
             r.code AS room_code,COALESCE(NULLIF(rc.name_el,''),r.room_type,b.external_room_type) AS room_type
        FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id LEFT JOIN room_categories rc ON rc.id=r.category_id AND rc.owner_id=b.owner_id
       WHERE b.owner_id=$1 AND b.id=$2`, [owner, bookingId]);
@@ -104,7 +106,8 @@ async function bookingSnapshot(q, owner, bookingId) {
   if (!b) return null;
   return { reference: String(b.reference ?? ""), guest: String(b.guest_name ?? ""), checkIn: String(b.check_in ?? ""), checkOut: String(b.check_out ?? ""), status: String(b.status ?? ""),
     totalCents: Number(b.total_cents ?? 0), balanceCents: Number(b.balance_cents ?? 0), channel: String(b.channel ?? ""), adults: Number(b.adults ?? 0), children: Number(b.children ?? 0),
-    roomId: b.room_id === null || b.room_id === undefined ? null : Number(b.room_id), room: [b.room_code, b.room_type].filter((x) => x && String(x).trim()).join(" · ") };
+    roomId: b.room_id === null || b.room_id === undefined ? null : Number(b.room_id), room: [b.room_code, b.room_type].filter((x) => x && String(x).trim()).join(" · "),
+    version: b.version === null || b.version === undefined ? null : Number(b.version) };
 }
 
 async function sessionSnapshot(q, owner, sessionId) {
@@ -118,10 +121,12 @@ async function sessionSnapshot(q, owner, sessionId) {
 /**
  * Writes the alert (once per event + booking/session + change). `changeKey` names the change; without one the
  * booking's state after the change is used (dates, room, guests, total), so the same change is one alert while a later,
- * different change is another. Runs inside the caller's transaction (a SAVEPOINT keeps a failure here from aborting it)
+ * different change is another. `keyVersion` adds the booking's version (bumped by every change) to the key: the same
+ * event retried is still one alert, while cancel → reinstate → cancel or A → B → A → B is one alert per event — the
+ * default for a cancellation or a change without a `changeKey`. Runs inside the caller's transaction (a SAVEPOINT keeps a failure here from aborting it)
  * or on a pool. Never throws: returns the new row's id, 0 for a duplicate or an event nobody receives, null on error.
  */
-export async function queueHotelAlert(q, owner, { event, bookingId = null, sessionId = null, actorLabel = "", source = "", details = {}, changeKey = null }, { now = Date.now(), log = console, inTransaction = true } = {}) {
+export async function queueHotelAlert(q, owner, { event, bookingId = null, sessionId = null, actorLabel = "", source = "", details = {}, changeKey = null, keyVersion = null }, { now = Date.now(), log = console, inTransaction = true } = {}) {
   if (!HOTEL_ALERT_EVENTS.includes(event) || (!bookingId && !sessionId)) return 0;
   // in a transaction: a SAVEPOINT, so a failure here never aborts the caller's change (`inTransaction: false` on a pool)
   let savepoint = false;
@@ -133,7 +138,8 @@ export async function queueHotelAlert(q, owner, { event, bookingId = null, sessi
     const snap = bookingId ? await bookingSnapshot(q, owner, Number(bookingId)) : await sessionSnapshot(q, owner, Number(sessionId));
     if (!snap) { if (savepoint) await q.query("RELEASE SAVEPOINT hotel_alert"); return 0; }
     const state = changeKey ?? (event === "new_booking" ? "new" : event === "booking_cancelled" ? "cancelled" : event === "abandoned_booking" ? "abandoned" : [snap.checkIn, snap.checkOut, snap.roomId ?? snap.room, snap.adults, snap.children, snap.totalCents].join("|"));
-    const dedupe = `${event}:${bookingId ? `b${bookingId}` : `s${sessionId}`}:${String(state).slice(0, 200)}`;
+    const versioned = (keyVersion ?? (changeKey === null && (event === "booking_cancelled" || event === "booking_modified"))) && bookingId && snap.version !== null && snap.version !== undefined;
+    const dedupe = `${event}:${bookingId ? `b${bookingId}` : `s${sessionId}`}:${String(state).slice(0, 200)}${versioned ? `@v${snap.version}` : ""}`;
     const r = await q.query(
       `INSERT INTO hotel_alerts(owner_id,event,dedupe_key,booking_id,session_id,source,actor_label,details_json,status,attempts,delivered_json,created_at,updated_at)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',0,'[]',$9,$9) ON CONFLICT (owner_id,dedupe_key) DO NOTHING RETURNING id`,
@@ -188,10 +194,13 @@ export function composeHotelAlert(row, { pmsOrigin = "" } = {}) {
 
 /**
  * Sends the waiting alerts (the message cron, every minute). Claims rows with SKIP LOCKED (two runs never send the same
- * alert), remembers each recipient that got it (a retry never repeats one), up to 5 attempts; alerts older than 2 days
- * are dropped (a fixed setting must not flood the hotel with old news). WhatsApp only when switched on, to numbers other
- * than the sender, and only when `whatsappReady()` (Meta approved the template); otherwise e-mail alone (asked once
- * per run, only when an alert needs WhatsApp).
+ * alert), remembers each recipient that got it (a retry never repeats one), up to 8 attempts with a growing pause;
+ * alerts older than 2 days are dropped (a fixed setting must not flood the hotel with old news). WhatsApp only when
+ * switched on, to numbers other than the sender, and only when `whatsappReady()` (Meta approved the template);
+ * otherwise e-mail alone (asked once per run, only when an alert needs WhatsApp). «sent» only when somebody got it:
+ * an alert that reached nobody (e-mail failing, WhatsApp not approved and no e-mail, Meta not answering) is retried and
+ * finally «failed» with its error. A `whatsappReady()` that throws (Meta could not be read) is a temporary error, not
+ * «not approved».
  * `send.email(to, subject, text)`, `send.whatsapp(digits, params)`.
  */
 export async function deliverHotelAlerts({ pool, owner, send, whatsappReady = async () => false, senderNumber = "", pmsOrigin = "", now = Date.now(), log = console }) {
@@ -199,12 +208,12 @@ export async function deliverHotelAlerts({ pool, owner, send, whatsappReady = as
   await pool.query(`UPDATE hotel_alerts SET status='expired',updated_at=$2 WHERE owner_id=$1 AND status IN ('pending','processing') AND created_at<$3`, [owner, now, now - MAX_AGE_MS]).then((r) => { out.expired = r.rowCount ?? 0; });
   const claimed = (await pool.query(
     `UPDATE hotel_alerts SET status='processing',attempts=attempts+1,updated_at=$2 WHERE id IN (
-       SELECT id FROM hotel_alerts WHERE owner_id=$1 AND attempts<$4 AND (status='pending' OR (status='processing' AND updated_at<$3)) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)
-     RETURNING *`, [owner, now, now - STALE_PROCESSING_MS, MAX_ATTEMPTS])).rows;
+       SELECT id FROM hotel_alerts WHERE owner_id=$1 AND attempts<$4 AND ((status='pending' AND (attempts=0 OR updated_at<=$2::bigint-attempts*$5::bigint)) OR (status='processing' AND updated_at<$3)) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)
+     RETURNING *`, [owner, now, now - STALE_PROCESSING_MS, MAX_ATTEMPTS, RETRY_STEP_MS])).rows;
   if (!claimed.length) return out;
   const settings = await loadNoticeSettings(pool, owner);
   let sender = String(senderNumber ?? "").replace(/\D/g, "");
-  let ready = null;
+  let ready = null, readyError = "";
   for (const row of claimed) {
     const ch = noticeChannels(settings, row.event);
     const done = new Set(parse(row.delivered_json, []));
@@ -216,15 +225,23 @@ export async function deliverHotelAlerts({ pool, owner, send, whatsappReady = as
     }
     if (ch.whatsapp) {
       // `whatsappReady()` → true/false, or { ready, sender } (the sender's own number, never messaged)
-      if (ready === null) { const w = await whatsappReady().catch(() => false); ready = Boolean(w && typeof w === "object" ? w.ready : w); if (w && typeof w === "object" && w.sender) sender = String(w.sender).replace(/\D/g, ""); }
-      if (!ready) errors.push("WHATSAPP_TEMPLATE_NOT_APPROVED");
+      // (a Meta read failure is temporary — WHATSAPP_STATUS_UNKNOWN, retried — never taken for «not approved»)
+      if (ready === null) {
+        try { const w = await whatsappReady(); ready = Boolean(w && typeof w === "object" ? w.ready : w); if (w && typeof w === "object" && w.sender) sender = String(w.sender).replace(/\D/g, ""); }
+        catch (e) { ready = false; readyError = `WHATSAPP_STATUS_UNKNOWN ${e instanceof Error ? e.message : e}`.trim(); }
+      }
+      if (!ready) errors.push(readyError || "WHATSAPP_TEMPLATE_NOT_APPROVED");
       else for (const to of settings.whatsapp) {
         if (done.has(`wa:${to}`) || (sender && to === sender)) continue;
         try { await send.whatsapp(to, msg.params); done.add(`wa:${to}`); } catch (e) { errors.push(`whatsapp ${e instanceof Error ? e.message : e}`); }
       }
     }
+    // «sent» only when somebody got it (now or on an earlier attempt) and nothing temporary is left to retry; WhatsApp
+    // truly not approved is not retried once e-mail delivered. Nobody reached: retried, then «failed» — never «sent».
+    if (!done.size && !errors.length) errors.push("NO_RECIPIENT");
     const transient = errors.filter((x) => x !== "WHATSAPP_TEMPLATE_NOT_APPROVED");
-    const status = !transient.length ? "sent" : Number(row.attempts) >= MAX_ATTEMPTS ? "failed" : "pending";
+    const status = done.size && !transient.length ? "sent" : Number(row.attempts) >= MAX_ATTEMPTS ? "failed" : "pending";
+    // (accepted: a crash between a send above and this UPDATE re-sends that recipient once, at the next attempt)
     await pool.query(`UPDATE hotel_alerts SET status=$3,delivered_json=$4,last_error=$5,updated_at=$6,sent_at=CASE WHEN $3='sent' THEN $6 ELSE sent_at END WHERE owner_id=$1 AND id=$2`,
       [owner, row.id, status, JSON.stringify([...done]), errors.length ? errors.join("; ").slice(0, 500) : null, Date.now()]);
     if (status === "sent") out.sent++; else if (status === "failed") { out.failed++; log.error?.("hotel alert failed", row.id, errors.join("; ")); } else out.retry++;

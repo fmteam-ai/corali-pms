@@ -116,3 +116,42 @@ test("never when the same e-mail booked or started again the same dates; switche
   assert.equal(later.sent.length, 0);
   await pg.close();
 });
+
+// ── independent review 26/12/2026 ──────────────────────────────────────────────────────────────────────────────────
+
+test("review 2: only sessions started within the delay + 60 minutes — switching it on (or a first deploy) does not e-mail the whole last day", async () => {
+  const { pg, query } = await db();
+  const recent = await session(query, { status: "payment_failed", ageMin: 69, email: "recent@example.test" });
+  const old = await session(query, { status: "payment_failed", ageMin: 71, email: "old@example.test", checkIn: "2027-03-20" });
+  const older = await session(query, { status: "expired", ageMin: 600, email: "older@example.test", checkIn: "2027-03-21" });
+  const h = harness();
+  await h.run({ query });
+  assert.deepEqual(h.sent.map((m) => m.to), ["recent@example.test"]);
+  assert.equal((await query(`SELECT count(*)::int AS n FROM abandoned_reminders WHERE session_id = ANY($1::bigint[])`, [[old, older]])).rows[0].n, 0, "not claimed either");
+  // the window follows the configured delay: 30′ → sessions up to 90′ old
+  await query(`INSERT INTO booking_notice_settings(owner_id,abandoned_minutes,updated_at) VALUES('h',30,1)`);
+  const h2 = harness();
+  await h2.run({ query });
+  assert.deepEqual(h2.sent.map((m) => m.to), ["old@example.test"]);
+  assert.ok(recent > 0);
+  await pg.close();
+});
+
+test("review 6: the hotel's «reminder sent» is written only after the guest's e-mail went out; a failed e-mail is told as such", async () => {
+  const { pg, query } = await db();
+  await query(`INSERT INTO booking_notice_settings(owner_id,emails_json,updated_at) VALUES('h','["desk@hotel.test"]',1)`);
+  const ok = await session(query, { status: "payment_failed", ageMin: 12, email: "ok@example.test" });
+  const bad = await session(query, { status: "payment_failed", ageMin: 12, email: "bad@example.test", checkIn: "2027-04-02" });
+  const alertsWhileSending: number[] = [];
+  const r = await harness().run({ query }, { sendEmail: async (to: string) => {
+    alertsWhileSending.push(Number((await query(`SELECT count(*)::int AS n FROM hotel_alerts`)).rows[0].n));
+    if (to === "bad@example.test") throw Error("SMTP_DOWN");
+    return "msg-1";
+  } });
+  assert.deepEqual({ sent: r.sent, failed: r.failed }, { sent: 1, failed: 1 });
+  assert.deepEqual(alertsWhileSending, [0, 1], "no alert for a session before its e-mail was tried");
+  const reason = async (id: number) => String(JSON.parse(String((await query(`SELECT details_json FROM hotel_alerts WHERE session_id=$1`, [id])).rows[0].details_json)).reason);
+  assert.match(await reason(ok), /στάλθηκε υπενθύμιση στον επισκέπτη$/);
+  assert.match(await reason(bad), /ΔΕΝ στάλθηκε/);
+  await pg.close();
+});

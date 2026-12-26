@@ -2,10 +2,10 @@
 // the guest in «My booking», the reception, an OTA — in the change's own transaction: the guest's «modification»
 // message (e-mail in the confirmation's design + WhatsApp `booking_modified`; one per change) and the hotel's
 // notification (scripts/hotel-alert-core.mjs). Shared by Next.js (lib/*.ts) and the cron scripts (.mjs).
-import { guestMessaging } from "./automation-core.mjs";
+import { athensToday, guestMessaging } from "./automation-core.mjs";
 import { bookingSource, queueHotelAlert } from "./hotel-alert-core.mjs";
 
-const BOOKING_COLUMNS = "id,reference,channel,status,guest_email,guest_phone,whatsapp_opt_in,check_in,check_out,room_id,adults,children,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent";
+const BOOKING_COLUMNS = "id,reference,channel,status,guest_email,guest_phone,whatsapp_opt_in,check_in,check_out,room_id,adults,children,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,version";
 
 /** The booking as the change left it (null when not found). */
 export async function loadChangedBooking(q, owner, bookingId) {
@@ -28,22 +28,29 @@ export function stayChanged(old, now) {
     || (old.adults !== undefined && Number(old.adults) !== Number(now.adults)) || (old.children !== undefined && Number(old.children) !== Number(now.children));
 }
 
-/** The change's key: the state before → after (one message / alert per change, the same change never twice). */
+/**
+ * The change's key: the state before → after, and the booking's version after it (bumped by every change) — the same
+ * change retried is one message / alert, while A → B → A → B is one per change (review 26/12/2026).
+ */
 export function changeKeyOf(old, now) {
   const s = (b) => [b.check_in, b.check_out, b.room_id ?? "", b.adults ?? "", b.children ?? ""].join("|");
-  return `${s(old)}>${s(now)}`;
+  return `${s(old)}>${s(now)}${now.version !== undefined && now.version !== null ? `@v${now.version}` : ""}`;
 }
 
 /**
  * Queues the guest's «modification» message for a booking whose stay changed: e-mail when the guest has an address,
  * WhatsApp when they opted in (sent by the cron only once its Meta template is filled in). OTA bookings are skipped (the
  * channel informs its guests). The same change queued twice is one message: the row is replaced only by a different
- * change (its payload differs). Returns the number of channels queued.
+ * change (its payload differs). A row the cron is sending right now («processing») is replaced too: the cron's own
+ * final UPDATE only applies to the payload it sent (scripts/run-message-automations.mjs), so the later change stays
+ * «pending» and is sent once after it. The free-cancellation deadline is shown only while it is today or later (hotel
+ * time); a deadline already passed is left out. Returns the number of channels queued.
  */
 export async function queueModificationMessage(q, owner, booking, old, now = Date.now()) {
   if (!booking || !guestMessaging(booking.channel) || !["confirmed", "checked_in"].includes(String(booking.status))) return 0;
   const free = freeCancellationUntil(booking);
-  const payload = JSON.stringify({ changeKey: changeKeyOf(old, booking), oldCheckIn: old.check_in, oldCheckOut: old.check_out, totalCents: Number(booking.total_cents ?? 0), balanceCents: Number(booking.balance_cents ?? 0), freeUntil: free, nonRefundable: free === null });
+  const freeUntil = free && free >= athensToday(now) ? free : null;
+  const payload = JSON.stringify({ changeKey: changeKeyOf(old, booking), oldCheckIn: old.check_in, oldCheckOut: old.check_out, totalCents: Number(booking.total_cents ?? 0), balanceCents: Number(booking.balance_cents ?? 0), freeUntil, nonRefundable: free === null });
   const channels = [booking.guest_email ? "email" : null, Number(booking.whatsapp_opt_in) === 1 && booking.guest_phone ? "whatsapp" : null].filter(Boolean);
   let queued = 0;
   for (const channel of channels) {
@@ -64,12 +71,22 @@ export async function queueModificationMessage(q, owner, booking, old, now = Dat
  */
 export async function afterBookingChange(q, owner, bookingId, old, { source = "reception", actorLabel = "", guestMessage = true, changeKey = null, oldRoomLabel = "", log = console } = {}) {
   try {
-    const now = await loadChangedBooking(q, owner, bookingId);
+    // the reads too run inside a SAVEPOINT (review 26/12/2026): a failing query here never leaves the caller's
+    // transaction aborted (none outside a transaction)
+    let now = null, readSp = false;
+    try { await q.query("SAVEPOINT booking_change_read"); readSp = true; } catch { readSp = false; }
+    try {
+      now = await loadChangedBooking(q, owner, bookingId);
+      // "auto" (reception): the guest hears of new dates / guests or another room TYPE — not of a swap to another room of
+      // the same type (an internal matter of the hotel)
+      if (now && stayChanged(old, now) && guestMessage === "auto") guestMessage = String(old.check_in) !== String(now.check_in) || String(old.check_out) !== String(now.check_out) || (old.adults !== undefined && Number(old.adults) !== Number(now.adults)) || (old.children !== undefined && Number(old.children) !== Number(now.children)) || await roomTypeChanged(q, owner, old.room_id, now.room_id);
+      if (readSp) await q.query("RELEASE SAVEPOINT booking_change_read");
+    } catch (e) {
+      if (readSp) await q.query("ROLLBACK TO SAVEPOINT booking_change_read").catch(() => {});
+      throw e;
+    }
     if (!now || !stayChanged(old, now)) return { guest: 0, alert: 0 };
     let guest = 0;
-    // "auto" (reception): the guest hears of new dates / guests or another room TYPE — not of a swap to another room of
-    // the same type (an internal matter of the hotel)
-    if (guestMessage === "auto") guestMessage = String(old.check_in) !== String(now.check_in) || String(old.check_out) !== String(now.check_out) || (old.adults !== undefined && Number(old.adults) !== Number(now.adults)) || (old.children !== undefined && Number(old.children) !== Number(now.children)) || await roomTypeChanged(q, owner, old.room_id, now.room_id);
     if (guestMessage) {
       // a SAVEPOINT in the caller's transaction: a failure here never aborts the change (none outside a transaction)
       let sp = false;
@@ -96,14 +113,15 @@ async function roomTypeChanged(q, owner, a, b) {
 
 /** After a cancellation, in its transaction: the hotel's notification and, when money is owed back, «refund due». */
 export async function afterBookingCancel(q, owner, bookingId, { source = "reception", actorLabel = "", reason = "", refundCents = 0, log = console } = {}) {
-  const a = await queueHotelAlert(q, owner, { event: "booking_cancelled", bookingId, source, actorLabel, details: { reason } }, { log });
+  // one alert per cancellation (the key carries the booking's version): cancel → reinstate → cancel is told twice
+  const a = await queueHotelAlert(q, owner, { event: "booking_cancelled", bookingId, source, actorLabel, details: { reason }, keyVersion: true }, { log });
   const r = await refundDueAlert(q, owner, bookingId, { source, actorLabel, reason, refundCents, changeKey: "cancel", log });
   return { cancelled: a ?? 0, refund: r ?? 0 };
 }
 
-/** «Refund due» to the hotel (money to give back after a cancellation or a cheaper change); nothing for 0. */
+/** «Refund due» to the hotel (money to give back after a cancellation or a cheaper change); nothing for 0. One per event: the key carries the booking's version. */
 export async function refundDueAlert(q, owner, bookingId, { source = "reception", actorLabel = "", reason = "", refundCents = 0, changeKey = "", log = console } = {}) {
   const cents = Math.trunc(Number(refundCents) || 0);
   if (cents <= 0) return 0;
-  return (await queueHotelAlert(q, owner, { event: "refund_due", bookingId, source, actorLabel, changeKey: `refund:${changeKey}:${cents}`, details: { reason, refundCents: cents } }, { log })) ?? 0;
+  return (await queueHotelAlert(q, owner, { event: "refund_due", bookingId, source, actorLabel, changeKey: `refund:${changeKey}:${cents}`, keyVersion: true, details: { reason, refundCents: cents } }, { log })) ?? 0;
 }

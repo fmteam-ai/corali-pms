@@ -14,7 +14,7 @@ export declare function loadNoticeSettings(q: Q, owner: string): Promise<NoticeS
 export declare function noticeChannels(s: NoticeSettings, event: HotelAlertEvent): { email: boolean; whatsapp: boolean };
 export declare function hotelAlertsCover(q: Q, owner: string, event: HotelAlertEvent): Promise<boolean>;
 export declare function bookingSource(channel: unknown, fallback?: HotelAlertSource): HotelAlertSource;
-export type HotelAlertInput = { event: HotelAlertEvent; bookingId?: number | null; sessionId?: number | null; actorLabel?: string; source?: HotelAlertSource | ""; details?: Record<string, unknown>; changeKey?: string | null };
+export type HotelAlertInput = { event: HotelAlertEvent; bookingId?: number | null; sessionId?: number | null; actorLabel?: string; source?: HotelAlertSource | ""; details?: Record<string, unknown>; changeKey?: string | null; keyVersion?: boolean | null };
 export declare function queueHotelAlert(q: Q, owner: string, alert: HotelAlertInput, o?: { now?: number; log?: Pick<Console, "error">; inTransaction?: boolean }): Promise<number | null>;
 export declare function composeHotelAlert(row: Record<string, unknown>, o?: { pmsOrigin?: string }): { subject: string; text: string; params: string[] };
 export declare function deliverHotelAlerts(o: { pool: Q; owner: string; send: { email: (to: string, subject: string, text: string) => Promise<unknown>; whatsapp: (digits: string, params: string[]) => Promise<unknown> }; whatsappReady?: () => Promise<boolean | { ready: boolean; sender?: string }>; senderNumber?: string; pmsOrigin?: string; now?: number; log?: Pick<Console, "error"> }): Promise<{ sent: number; retry: number; failed: number; expired: number }>;
