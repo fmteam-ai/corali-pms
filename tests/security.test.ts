@@ -100,8 +100,9 @@ test("every state-changing PMS and auth route invokes the CSRF guard", () => {
     return entry.isDirectory() ? visit(target) : entry.name === "route.ts" ? [target] : [];
   });
   // Server-to-server, signed requests without cookies (CSRF does not apply): v189 cron → PMS alert push, S7 marketing
-  // cron → PMS cycle (HMAC verified with timingSafeEqual in scripts/marketing-cycle-core.mjs).
-  const signed = new Map([[path.join(process.cwd(), "app/api/pms/alerts/push/route.ts"), "timingSafeEqual("], [path.join(process.cwd(), "app/api/pms/marketing/cycle/route.ts"), "validCycleSignature("]]);
+  // cron → PMS cycle (HMAC verified with timingSafeEqual in scripts/marketing-cycle-core.mjs), v207.7 cron → scheduled
+  // hotel messages (phones + TVs).
+  const signed = new Map([[path.join(process.cwd(), "app/api/pms/alerts/push/route.ts"), "timingSafeEqual("], [path.join(process.cwd(), "app/api/pms/marketing/cycle/route.ts"), "validCycleSignature("], [path.join(process.cwd(), "app/api/pms/announcements/deliver/route.ts"), "timingSafeEqual("]]);
   const unguarded = roots.flatMap(visit).filter((file) => {
     if (signed.has(file)) return !fs.readFileSync(file, "utf8").includes(signed.get(file)!);
     const source = fs.readFileSync(file, "utf8");

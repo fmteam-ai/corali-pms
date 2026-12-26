@@ -1,0 +1,56 @@
+// Hotel messages (PMS → Μηνύματα προς πελάτες) on the room TVs and the guests' phones. A message that starts now goes
+// out when it is saved; one scheduled for later is marked pending and sent by the cron (every minute) when it starts.
+import { db } from "@/lib/db";
+import { sendTvMessage } from "@/lib/tv-messages";
+import { pushAnnouncement } from "@/lib/guest-push";
+import { audienceBookings } from "@/lib/guest-portal";
+
+/** A scheduled message that the cron reaches this long after its start (server down) is no longer sent. */
+export const LATE_DELIVERY_MS = 6 * 3_600_000;
+
+type Message = { bookingId: number | null; targets: number[] | null; kind: string; titleEl: string; titleEn: string; bodyEl: string; bodyEn: string };
+
+/** The room TVs: every screen, or only the rooms of the guest / the offer's audience. */
+export async function announcementToTv(ownerId: string, userId: number, m: Message): Promise<number> {
+  const body = { el: [m.titleEl, m.bodyEl].filter(Boolean).join("\n") || undefined, en: [m.titleEn, m.bodyEn].filter(Boolean).join("\n") || undefined };
+  const ids = m.bookingId !== null ? [m.bookingId] : m.targets;
+  const rooms: number[] | "all" = ids === null ? "all" : (await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND room_id IS NOT NULL AND status IN ('confirmed','checked_in')`, [ownerId, ids])).rows.map((r) => Number(r.room_id));
+  if (rooms !== "all" && !rooms.length) return 0;
+  const sent = await sendTvMessage(ownerId, userId, body, rooms, "tonight", false, null, m.kind === "info" ? "standard" : "celebration", true, false);
+  return sent.roomIds.length;
+}
+
+const targetsOf = (json: unknown): number[] | null => {
+  if (json === null || json === undefined || json === "") return null;
+  try { const t = JSON.parse(String(json)); return Array.isArray(t) ? t.map(Number) : null; } catch { return null; }
+};
+
+/**
+ * Sends the scheduled messages whose time has come: phones (guests with the app) and, when asked, the room TVs. Each
+ * message is claimed once (deliver_pending 1 → 0 in one UPDATE), so two runs never send it twice. A group offer is
+ * re-matched now (who is in the hotel when it starts), and the app shows it to the same guests.
+ */
+export async function deliverDueAnnouncements(ownerId: string, now = Date.now()): Promise<{ delivered: number; skipped: number }> {
+  const due = (await db().query(
+    `UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE owner_id=$1 AND deliver_pending=1 AND deleted_at IS NULL AND starts_at<=$2 RETURNING *`,
+    [ownerId, now],
+  )).rows;
+  let delivered = 0, skipped = 0;
+  for (const a of due) {
+    const startsAt = Number(a.starts_at), endsAt = a.ends_at === null ? null : Number(a.ends_at);
+    if ((endsAt !== null && endsAt <= now) || now - startsAt > LATE_DELIVERY_MS) { skipped++; continue; }
+    const bookingId = a.booking_id === null ? null : Number(a.booking_id);
+    let targets = targetsOf(a.target_bookings_json);
+    if (bookingId === null && targets !== null) {
+      targets = (await audienceBookings(ownerId, (() => { try { return JSON.parse(String(a.audience_json || "{}")); } catch { return {}; } })(), a.department_id === null ? null : Number(a.department_id))) ?? null;
+      await db().query(`UPDATE guest_announcements SET target_bookings_json=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, Number(a.id), targets === null ? null : JSON.stringify(targets)]);
+      if (targets !== null && !targets.length) { skipped++; continue; }
+    }
+    const m: Message = { bookingId, targets, kind: String(a.kind), titleEl: String(a.title_el ?? ""), titleEn: String(a.title_en ?? ""), bodyEl: String(a.body_el ?? ""), bodyEn: String(a.body_en ?? "") };
+    // One message failing (a TV, a phone service) never stops the others.
+    await pushAnnouncement(ownerId, bookingId ?? targets, m).catch((e) => console.error("Scheduled message push failed", Number(a.id), e));
+    if (Number(a.on_tv) === 1) await announcementToTv(ownerId, Number(a.created_by ?? 0), m).catch((e) => console.error("Scheduled message TV failed", Number(a.id), e));
+    delivered++;
+  }
+  return { delivered, skipped };
+}

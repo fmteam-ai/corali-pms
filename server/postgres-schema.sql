@@ -4376,3 +4376,9 @@ CREATE TABLE IF NOT EXISTS one_night_surcharges (
   updated_at BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS one_night_surcharges_owner_idx ON one_night_surcharges (owner_id);
+-- v207.7: hotel messages scheduled for later reach the room TVs and the guests' phones when they start (cron).
+-- Nullable, no default: messages saved before this version have deliver_pending NULL, so nothing old is ever sent.
+ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS on_tv BIGINT;
+ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_pending BIGINT;
+ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS delivered_at BIGINT;
+CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcements (owner_id, starts_at) WHERE deliver_pending=1;

@@ -30,6 +30,7 @@ import {reconcile} from "./reconcile-core.mjs";
 import {runMailInbox} from "./mail-inbox-worker.mjs";
 import {runWhatsAppInboxSetup} from "./whatsapp-inbox-worker.mjs";
 import {runActionNotifications} from "./action-notify.mjs";
+import {runScheduledAnnouncements} from "./announcement-deliver-core.mjs";
 import {normalizeBrand,renderBrandedEmail,stayDate,withFallbacks} from "./email-brand-core.mjs";
 import {isDefaultConfirmationBody,loadConfirmationFacts,renderConfirmationEmail,roomLabel} from "./confirmation-email-core.mjs";
 if(!process.env.DATABASE_URL||!process.env.PMS_DOCUMENT_KEY||!process.env.BOOKING_ORIGIN)throw Error("Automation requires DATABASE_URL, PMS_DOCUMENT_KEY and BOOKING_ORIGIN");
@@ -160,6 +161,8 @@ try{
  await track("Access cards",()=>runAccessCards({pool,owner,seal,email,origin:process.env.BOOKING_ORIGIN})).catch(e=>console.error("Access cards failed",e))
  // Bulk messages to past guests (PMS → Bulk messages): a few per minute, consent and unsubscribes checked per message.
  await track("Campaigns",()=>runCampaigns({pool,owner,secret,origin:process.env.BOOKING_ORIGIN,email,whatsappTemplate})).then(r=>r.campaigns&&console.log(`Campaigns: ${r.sent} sent, ${r.failed} failed`)).catch(e=>console.error("Campaigns failed",e))
+ // v207.7: hotel messages scheduled for later → guests' phones and room TVs when they start (sent by the PMS).
+ await track("Scheduled hotel messages",()=>runScheduledAnnouncements({pool,owner,secret,origin:process.env.PMS_ORIGIN})).then(r=>r&&console.log(`${new Date().toISOString()} Scheduled hotel messages: ${r.delivered} sent, ${r.skipped} skipped`)).catch(e=>console.error("Scheduled hotel messages failed",e instanceof Error?e.message:e))
  // v184: sales advisor once a day (09:20 hotel time): rules always, Claude when an Anthropic key is set.
  if(advisorDue())await limit("Sales advisor",170_000,(async()=>{const c=await credentials("anthropic").catch(()=>null);const apiKey=c?(!c.disabled&&c.secrets?.apiKey?String(c.secrets.apiKey):null):process.env.ANTHROPIC_API_KEY||null;return runSalesAdvisor({pool,owner,apiKey,fetchImpl:dbGatewayFetch((sql,p)=>pool.query(sql,p),owner,"sales_advisor",undefined,poolTx(pool))})})).then(r=>console.log(`${new Date().toISOString()} Sales advisor: ${r.added} suggestion(s)${r.ai?" (AI)":""}${r.error?`, AI error ${r.error}`:""}`)).catch(e=>console.error("Sales advisor failed",e instanceof Error?e.message:e))
  // Open API webhooks (PMS → API): booking changes and folio charges / payments to the hotel's systems.

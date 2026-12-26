@@ -63,14 +63,19 @@ export function pushHotelMessageAfter(ownerId: string, bookingId: number, body: 
   try { after(() => pushHotelMessage(ownerId, bookingId, body).then(() => undefined)); } catch { void pushHotelMessage(ownerId, bookingId, body); }
 }
 
-/** Hotel news / offer for every guest in house (or one booking). */
-export function pushAnnouncementAfter(ownerId: string, bookingId: number | number[] | null, t: { titleEl: string; titleEn: string; bodyEl: string; bodyEn: string }): void {
-  const run = async () => {
-    // Stays that ended no longer get anything: their phones are removed here.
-    await db().query(`DELETE FROM guest_push_subscriptions s USING bookings b WHERE s.owner_id=$1 AND b.owner_id=s.owner_id AND b.id=s.booking_id AND b.status NOT IN ('confirmed','checked_in')`, [ownerId]);
-    const ids = Array.isArray(bookingId) ? bookingId : bookingId !== null ? [bookingId] : (await db().query(`SELECT DISTINCT booking_id FROM guest_push_subscriptions WHERE owner_id=$1`, [ownerId])).rows.map((r) => Number(r.booking_id));
-    await sendGuestPush(ownerId, ids, (lang) => ({ title: personalize((lang === "el" ? t.titleEl || t.titleEn : t.titleEn || t.titleEl) || "Hotel Corali", null), body: personalize(lang === "el" ? t.bodyEl || t.bodyEn : t.bodyEn || t.bodyEl, null), tag: "news" }));
-  };
+type NewsText = { titleEl: string; titleEn: string; bodyEl: string; bodyEn: string };
+
+/** Hotel news / offer for every guest in house (or one booking / some bookings). Returns how many phones were reached. */
+export async function pushAnnouncement(ownerId: string, bookingId: number | number[] | null, t: NewsText): Promise<number> {
+  // Stays that ended no longer get anything: their phones are removed here.
+  await db().query(`DELETE FROM guest_push_subscriptions s USING bookings b WHERE s.owner_id=$1 AND b.owner_id=s.owner_id AND b.id=s.booking_id AND b.status NOT IN ('confirmed','checked_in')`, [ownerId]);
+  const ids = Array.isArray(bookingId) ? bookingId : bookingId !== null ? [bookingId] : (await db().query(`SELECT DISTINCT booking_id FROM guest_push_subscriptions WHERE owner_id=$1`, [ownerId])).rows.map((r) => Number(r.booking_id));
+  return sendGuestPush(ownerId, ids, (lang) => ({ title: personalize((lang === "el" ? t.titleEl || t.titleEn : t.titleEn || t.titleEl) || "Hotel Corali", null), body: personalize(lang === "el" ? t.bodyEl || t.bodyEn : t.bodyEn || t.bodyEl, null), tag: "news" }));
+}
+
+/** Same, after the response is sent (inside a request), so a transaction is committed first. */
+export function pushAnnouncementAfter(ownerId: string, bookingId: number | number[] | null, t: NewsText): void {
+  const run = () => pushAnnouncement(ownerId, bookingId, t).then(() => undefined);
   try { after(() => run()); } catch { void run(); }
 }
 

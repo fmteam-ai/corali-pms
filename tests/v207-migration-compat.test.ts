@@ -83,6 +83,8 @@ const C0_COLUMNS: Record<string, string[]> = {
   tv_screens: ["system_locale", "system_locale_at", "dnd_booking_id"],
   // 11th review 16/12/2026: a reception notice sent to ALL rooms (nullable, no default)
   tv_messages: ["to_all", "booking_id"],
+  // v207.7 (owner 26/12/2026): scheduled hotel messages → phones + room TVs when they start (nullable, no default)
+  guest_announcements: ["on_tv", "deliver_pending", "delivered_at"],
 };
 const C0_EXISTING = [
   "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
@@ -118,6 +120,9 @@ const C0_EXISTING = [
   "tv_messages.booking_id:bigint:YES:",
   // 3rd review 17/12/2026: whose «Do not disturb» it is.
   "tv_screens.dnd_booking_id:bigint:YES:",
+  // v207.7: scheduled hotel messages (nullable columns + one partial index).
+  "guest_announcements.on_tv:bigint:YES:", "guest_announcements.deliver_pending:bigint:YES:", "guest_announcements.delivered_at:bigint:YES:",
+  "CREATE INDEX guest_announcements_pending_idx ON public.guest_announcements USING btree (owner_id, starts_at) WHERE (deliver_pending = 1)",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
@@ -299,7 +304,7 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   const recon = head.slice(head.indexOf("-- v207: reconciliation"));
   assert.equal(createHash("sha256").update(recon).digest("hex"), V207_RECONCILIATION_SHA256, "the v207 reconciliation block is unchanged");
   const c0Statements = c0.replace(/--[^\n]*/g, "").split(";").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean);
-  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns|social_messages|social_posts|pms_staff_users|payment_transactions|tv_screens|tv_messages|room_ac_devices) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|social_messages|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
+  const c0Allowed = new RegExp(`^(ALTER TABLE (booking_sessions|bookings|campaigns|social_messages|social_posts|pms_staff_users|payment_transactions|tv_screens|tv_messages|room_ac_devices|guest_announcements) ADD COLUMN IF NOT EXISTS (${Object.values(C0_COLUMNS).flat().join("|")}) (TEXT|BIGINT)|ALTER TABLE tv_sound_policies ADD COLUMN IF NOT EXISTS min_volume INTEGER|ALTER TABLE ai_budget ADD COLUMN IF NOT EXISTS (eur_per_usd NUMERIC\\(8,4\\)|eur_rate_set_at BIGINT)|CREATE TABLE IF NOT EXISTS (${C0_TABLES.join("|")}) \\([^;]*\\)|CREATE (UNIQUE )?INDEX IF NOT EXISTS \\w+ ON (booking_sessions|bookings|social_messages|guest_announcements|${C0_TABLES.join("|")}) ?\\([^;]*)$`);
   assert.deepEqual(c0Statements.filter((x) => !c0Allowed.test(x)), [], "the C0 block holds only additive DDL (no UPDATE / DELETE / DROP / trigger / function)");
   // 116 = 115 + the TV minimum volume column (tv_sound_policies.min_volume, owner 13/12/2026)
   // 117 = 116 + the TOTP replay column (pms_staff_users.totp_last_step, review finding 7)
@@ -313,7 +318,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 128 = 127 + when the room's presence sensor last saw someone (room_ac_devices.presence_motion_at, v207.5)
   // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
   // 131 = 129 + the one-night surcharge table and its index (one_night_surcharges, v207.7)
-  assert.equal(c0Statements.length, 131, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 columns, 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 135 = 131 + the scheduled hotel messages: three nullable columns + one partial index (guest_announcements, v207.7)
+  assert.equal(c0Statements.length, 135, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 3 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

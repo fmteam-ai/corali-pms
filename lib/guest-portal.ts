@@ -248,7 +248,7 @@ export async function listDeptOrders(ownerId: string) {
 
 // ---------- messages from the hotel ----------
 
-export type AnnouncementInput = { departmentId: number | null; bookingId: number | null; kind: AnnouncementKind; titleEl: string; titleEn: string; bodyEl: string; bodyEn: string; startsAt: number; endsAt: number | null; audience?: unknown; itemId?: number | null; discountPercent?: number; suggestionId?: number | null };
+export type AnnouncementInput = { departmentId: number | null; bookingId: number | null; kind: AnnouncementKind; titleEl: string; titleEn: string; bodyEl: string; bodyEn: string; startsAt: number; endsAt: number | null; audience?: unknown; itemId?: number | null; discountPercent?: number; suggestionId?: number | null; tv?: boolean };
 
 /** Bookings in house now that are in an offer's audience (null = everyone in the hotel, no filter). */
 export async function audienceBookings(ownerId: string, audience: unknown, departmentId: number | null): Promise<number[] | null> {
@@ -271,9 +271,11 @@ export async function createAnnouncement(ownerId: string, userId: number, x: Ann
   }
   const audience = normalizeAudience(x.audience ?? {});
   const targets = x.bookingId !== null ? null : await audienceBookings(ownerId, audience, x.departmentId);
-  if (targets && !targets.length) throw Error("NO_AUDIENCE");
+  // A message for later is matched again when it starts (the cron), so nobody in the group today is fine.
+  const later = x.startsAt > Date.now() + 60_000;
+  if (targets && !targets.length && !later) throw Error("NO_AUDIENCE");
   return withTransaction(async (c) => {
-    const r = await c.query(`INSERT INTO guest_announcements(owner_id,department_id,booking_id,kind,title_el,title_en,body_el,body_en,starts_at,ends_at,created_by,created_at,audience_json,target_bookings_json,item_id,promo_price_cents,suggestion_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, [ownerId, x.departmentId, x.bookingId, x.kind, x.titleEl, x.titleEn, x.bodyEl, x.bodyEn, x.startsAt, x.endsAt, userId, Date.now(), JSON.stringify(audience), targets ? JSON.stringify(targets) : null, itemId, promo, x.suggestionId ?? null]);
+    const r = await c.query(`INSERT INTO guest_announcements(owner_id,department_id,booking_id,kind,title_el,title_en,body_el,body_en,starts_at,ends_at,created_by,created_at,audience_json,target_bookings_json,item_id,promo_price_cents,suggestion_id,on_tv,deliver_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`, [ownerId, x.departmentId, x.bookingId, x.kind, x.titleEl, x.titleEn, x.bodyEl, x.bodyEn, x.startsAt, x.endsAt, userId, Date.now(), JSON.stringify(audience), targets ? JSON.stringify(targets) : null, itemId, promo, x.suggestionId ?? null, x.tv ? 1 : 0, later ? 1 : 0]);
     // A personal message also lands in the booking's conversation, so the guest gets the usual e-mail notice.
     if (x.bookingId !== null) {
       const b = (await c.query(`SELECT guest_name,guest_language FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, x.bookingId])).rows[0];
@@ -281,8 +283,9 @@ export async function createAnnouncement(ownerId: string, userId: number, x: Ann
       const text = [pick(x.titleEl, x.titleEn, lang), pick(x.bodyEl, x.bodyEn, lang)].filter(Boolean).map((s) => personalize(s, name)).join("\n\n");
       await c.query(`INSERT INTO booking_messages(owner_id,booking_id,sender,body,read_at,email_notified,created_at) VALUES($1,$2,'hotel',$3,NULL,0,$4)`, [ownerId, x.bookingId, text.slice(0, 4000), Date.now()]);
     }
-    // Guests with the app get it on the phone (one booking, or every guest in house).
-    if (x.startsAt <= Date.now() + 60_000) pushAnnouncementAfter(ownerId, x.bookingId ?? targets, x);
+    // Guests with the app get it on the phone (one booking, or every guest in house); a message for later is sent by
+    // the cron when it starts (deliver_pending).
+    if (!later) pushAnnouncementAfter(ownerId, x.bookingId ?? targets, x);
     return Number(r.rows[0].id);
   });
 }

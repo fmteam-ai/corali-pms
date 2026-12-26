@@ -5,7 +5,7 @@ import { requireApiUser } from "@/lib/auth";
 import { announcementKinds } from "@/lib/guest-portal-core";
 import { audienceBookings, createAnnouncement, inHouseGuests, listAnnouncements, listDepartments, removeAnnouncement } from "@/lib/guest-portal";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { sendTvMessage } from "@/lib/tv-messages";
+import { announcementToTv } from "@/lib/announcement-delivery";
 import { AUDIENCE_SEGMENTS, MAX_DISCOUNT } from "../../../../scripts/department-sales-core.mjs";
 
 const text = (max: number) => z.string().trim().max(max).default("");
@@ -47,14 +47,11 @@ async function handlePOST(request: Request) {
     if (x.action === "remove") await removeAnnouncement(u.ownerId, x.id);
     else {
       const id = await createAnnouncement(u.ownerId, u.id, x);
-      // Also on the room TVs (all screens, or the guest's room) when asked and the message starts now.
+      // Also on the room TVs (all screens, or the guest's / the group's rooms) when asked and the message starts now;
+      // a message for later goes to the TVs when it starts (cron → /api/pms/announcements/deliver).
       if (x.tv && x.startsAt <= Date.now() + 60_000) {
-        const body = { el: [x.titleEl, x.bodyEl].filter(Boolean).join("\n") || undefined, en: [x.titleEn, x.bodyEn].filter(Boolean).join("\n") || undefined };
-        // A group offer goes only to the TVs of the rooms in its audience.
         const targets = JSON.parse(String((await db().query(`SELECT target_bookings_json FROM guest_announcements WHERE owner_id=$1 AND id=$2`, [u.ownerId, id])).rows[0]?.target_bookings_json ?? "null")) as number[] | null;
-        const ids = x.bookingId !== null ? [x.bookingId] : targets;
-        const rooms: number[] | "all" = ids === null ? "all" : (await db().query(`SELECT DISTINCT room_id FROM bookings WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND room_id IS NOT NULL`, [u.ownerId, ids])).rows.map((r) => Number(r.room_id));
-        if (rooms === "all" || rooms.length) await sendTvMessage(u.ownerId, u.id, body, rooms, "tonight", false, null, x.kind === "info" ? "standard" : "celebration", true, false);
+        await announcementToTv(u.ownerId, u.id, { bookingId: x.bookingId, targets, kind: x.kind, titleEl: x.titleEl, titleEn: x.titleEn, bodyEl: x.bodyEl, bodyEn: x.bodyEn });
       }
     }
     return Response.json(await state(u.ownerId));
