@@ -17,6 +17,8 @@ export async function draftDmReply(ownerId: string, text: string, platform: stri
       const prices = room.plans.map((p) => p.totalCents).filter((c) => c > 0);
       return prices.length ? [{ name: room.name, fromCents: Math.min(...prices), available: room.availableCount }] : [];
     });
+    // Owner 26/12/2026: a closed period («Κλείσιμο κρατήσεων») — no offer, the hotel's message and when it reopens first.
+    if (result.closed) return { reply: `${result.closed.notice}\n${availabilityReply(text, request, [], bookingUrl, platform)}`, request };
     return { reply: availabilityReply(text, request, offers, bookingUrl, platform), request };
   } catch {
     return { reply: suggestedReply(text, bookingUrl, platform), request };

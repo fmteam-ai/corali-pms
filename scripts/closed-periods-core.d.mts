@@ -1,0 +1,11 @@
+export type ClosedPeriodRow = { id?: number | string; kind?: string | null; starts_on: string; ends_on: string; active?: number | string | null; stop_sell?: number | string | null; guest_message?: string | null };
+export type ClosedBlock = { from: string; to: string; message: string };
+export type ClosedStay = { from: string; to: string; reopensOn: string; message: string; nights: number };
+export declare const CLOSED_PERIOD_KIND: string;
+export declare const CLOSED_MESSAGE_MAX: number;
+export declare function addDays(date: string, n: number): string;
+export declare function isClosedPeriod(row: ClosedPeriodRow | Record<string, unknown> | null | undefined): boolean;
+export declare function closedBlocks(periods: (ClosedPeriodRow | Record<string, unknown>)[] | null | undefined): ClosedBlock[];
+export declare function closedNights(periods: (ClosedPeriodRow | Record<string, unknown>)[] | null | undefined, checkIn: string, checkOut: string): string[];
+export declare function closedStay(periods: (ClosedPeriodRow | Record<string, unknown>)[] | null | undefined, checkIn: string, checkOut: string): ClosedStay | null;
+export declare function firstOpenStay(periods: (ClosedPeriodRow | Record<string, unknown>)[] | null | undefined, checkIn: string, nights: number, today: string, horizonDays?: number): { checkIn: string; checkOut: string } | null;

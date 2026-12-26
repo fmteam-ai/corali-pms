@@ -92,8 +92,9 @@ export async function folioView(client: Queryable, ownerId: string, booking: { i
   return { nights, entries, payers: folio.payers, summary: summarizeFolio(nights, entries), initialized: false };
 }
 
-type OnlineSource = { check_in: string; check_out: string };
-type OnlineRoom = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: { name: string; category: string; amountCents: number }[] };
+type OnlineSource = { check_in: string; check_out: string; language?: string | null };
+type OnlineExtra = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number };
+type OnlineRoom = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: { name: string; category: string; amountCents: number }[]; extraItems?: OnlineExtra[] };
 
 /**
  * Itemised folio for a paid online booking (one booking per room, amounts per charge type from allocateOnlineRooms):
@@ -109,12 +110,22 @@ export async function postOnlineFolio(client: Queryable, ownerId: string, bookin
     await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','online',$5) ON CONFLICT DO NOTHING`, [ownerId, bookingId, night.stay_date, night.amount_cents, now]);
   }
   let posted = roomCents;
-  const charge = async (category: string, description: string, amount: number) => {
-    if (amount <= 0) return;
+  const charge = async (category: string, description: string, amount: number): Promise<number | null> => {
+    if (amount <= 0) return null;
     posted += amount;
-    await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest','online',$6)`, [ownerId, bookingId, category, description.slice(0, 300), amount, now]);
+    const r = await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest','online',$6) RETURNING id`, [ownerId, bookingId, category, description.slice(0, 300), amount, now]);
+    return r.rows[0] ? Number(r.rows[0].id) : null;
   };
-  await charge("extra", "Πρόσθετες υπηρεσίες / Extras", Math.trunc(Number(room.extrasCents) || 0));
+  // v208 (owner 26/12/2026): one line per extra with its name (× quantity) instead of one «Extras» line, and a confirmed
+  // guest order per extra (PMS → Παραγγελίες επισκεπτών) so reception / housekeeping prepare it before arrival.
+  if (room.extraItems?.length) {
+    for (const item of room.extraItems) {
+      const amount = Math.trunc(Number(item.amountCents) || 0);
+      const entryId = await charge("extra", item.name, amount);
+      if (entryId === null) continue;
+      await client.query(`INSERT INTO guest_orders(owner_id,booking_id,kind,extra_id,title_el,title_guest,quantity,amount_cents,service_date,note,status,source,folio_entry_id,handled_at,created_at,lang) VALUES($1,$2,'extra',$3,$4,$5,$6,$7,$8,$9,'confirmed','booking',$10,$11,$11,$12)`, [ownerId, bookingId, item.extraId, item.name.slice(0, 300), (item.guestName || item.name).slice(0, 300), Math.max(1, Math.trunc(item.quantity) || 1), amount, source.check_in, "Προετοιμασία πριν την άφιξη / Prepare before arrival", entryId, now, String(source.language ?? "en").slice(0, 5)]);
+    }
+  } else await charge("extra", "Πρόσθετες υπηρεσίες / Extras", Math.trunc(Number(room.extrasCents) || 0));
   for (const item of room.charges) await charge(item.category, item.name, Math.trunc(Number(item.amountCents) || 0));
   // A real discount not in the room price (paying by card with a card-fee discount set up): the «Booking discount» line,
   // as always (myDATA: reduces accommodation). Rounding never lands here (allocateOnlineRooms puts it on the nights). A
@@ -126,4 +137,26 @@ export async function postOnlineFolio(client: Queryable, ownerId: string, bookin
   if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','Stripe online',$3,'guest','stripe-webhook',$4,'stripe',$5) ON CONFLICT DO NOTHING`, [ownerId, bookingId, -paid, now, paymentReference]);
   await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, ownerId, bookingId]);
   await recalcBooking(client, ownerId, bookingId);
+}
+
+/**
+ * Owner 26/12/2026: itemised folio of a reception (phone / walk-in) booking at creation, like an online one: the nights
+ * from the accommodation amount (the engine's price or the one staff typed), the stay's mandatory charges (climate
+ * resilience fee as tax, other charges as fee — the same rule as allocateOnlineRooms) and what was already paid. The
+ * stored total / balance are then recomputed from the ledger (the climate fee used to be missing: «Φόροι & τέλη 0,00 €»).
+ */
+export async function postReceptionFolio(client: Queryable, ownerId: string, bookingId: number, stay: { checkIn: string; checkOut: string; roomCents: number; charges: { name: string; category: string; amountCents: number }[]; paidCents: number; actor: string; createdAt: number }) {
+  const now = Date.now();
+  for (const night of evenNights(Math.max(0, Math.trunc(stay.roomCents)), stay.checkIn, stay.checkOut)) {
+    await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest',$5,$6) ON CONFLICT DO NOTHING`, [ownerId, bookingId, night.stay_date, night.amount_cents, stay.actor, now]);
+  }
+  for (const c of stay.charges) {
+    const amount = Math.trunc(Number(c.amountCents) || 0);
+    if (amount <= 0) continue;
+    await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest',$6,$7)`, [ownerId, bookingId, /climate/.test(String(c.category ?? "")) ? "tax" : "fee", String(c.name || "Χρέωση / Charge").slice(0, 300), amount, stay.actor, now]);
+  }
+  const paid = Math.max(0, Math.trunc(stay.paidCents));
+  if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'prior')`, [ownerId, bookingId, "Πληρωμή κατά την κράτηση / Payment at booking", -paid, stay.actor, stay.createdAt]);
+  await client.query(`UPDATE bookings SET folio_initialized_at=$1 WHERE owner_id=$2 AND id=$3`, [now, ownerId, bookingId]);
+  return recalcBooking(client, ownerId, bookingId);
 }

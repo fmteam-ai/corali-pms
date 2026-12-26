@@ -45,7 +45,7 @@ export function stripAmounts(context: string): string {
 type Plan = { name: string; totalCents: number; standardCents: number; referenceCents?: number };
 type Room = { name: string; availableCount: number; plans: Plan[] };
 type Charge = { name: string; total_cents: number };
-export type ServerAvailability = { nights: number; rooms: Room[]; minStay?: { name: string; minNights: number }[]; charges?: Charge[] };
+export type ServerAvailability = { nights: number; rooms: Room[]; minStay?: { name: string; minNights: number }[]; charges?: Charge[]; closed?: { from: string; to: string; reopensOn: string; message: string; suggestion?: { checkIn: string; checkOut: string } | null } | null };
 
 export function euros(cents: number): string {
   return `€${(Math.round(cents) / 100).toFixed(2)}`;
@@ -56,6 +56,8 @@ export function serverContext(search: AssistantSearch | null, availability: Serv
   const out: string[] = [];
   if (search && availability) {
     out.push(`SERVER-COMPUTED AVAILABILITY (the only prices you may quote) for ${search.checkIn} to ${search.checkOut} (${availability.nights} nights), adults ${search.adults}, children ${search.children}, rooms ${search.rooms}:`);
+    // Owner 26/12/2026: a closed period — no booking or payment for these nights on any channel; say so and when it reopens.
+    if (availability.closed) out.push(`THE HOTEL IS CLOSED FOR BOOKINGS from ${availability.closed.from} to ${availability.closed.to} (last closed night); it reopens on ${availability.closed.reopensOn}. No room can be booked for these dates.${availability.closed.suggestion ? ` First open dates for the same length of stay: ${availability.closed.suggestion.checkIn} to ${availability.closed.suggestion.checkOut}.` : ""}`);
     if (!availability.rooms.length) out.push("No rooms available for this search.");
     for (const r of availability.rooms) out.push(`${r.name}: ${r.availableCount} available; ${r.plans.map((p) => `${p.name} total ${euros(p.totalCents)}`).join("; ")}`);
     for (const m of availability.minStay ?? []) out.push(`${m.name}: minimum stay ${m.minNights} nights for these dates.`);

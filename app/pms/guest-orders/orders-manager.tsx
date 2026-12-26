@@ -37,7 +37,7 @@ export function GuestOrdersManager({ lang, initial, canHandle, canForward = fals
             <span><Link href={`/pms/reservations?q=${encodeURIComponent(o.reference)}`}>{o.reference}</Link> · {o.guest}{o.room ? ` · ${t("hkb.room", { code: o.room })}` : ""} · {o.checkIn.split("-").reverse().join("/")} → {o.checkOut.split("-").reverse().join("/")}</span>
             {(o.date || o.time) && <span>📅 {o.date ? o.date.split("-").reverse().join("/") : ""} {o.time ?? ""}</span>}
             {o.note && <span>📝 {o.note}</span>}
-            <small className="muted">{when(o.createdAt)} · {t(o.source === "checkin" ? "go.fromCheckin" : "go.fromManage")}{o.declineReason ? ` · ${o.declineReason}` : ""}</small>
+            <small className="muted">{when(o.createdAt)} · {t(o.source === "checkin" ? "go.fromCheckin" : o.source === "booking" ? "go.fromBooking" : "go.fromManage")}{o.declineReason ? ` · ${o.declineReason}` : ""}</small>
             {o.status !== "declined" && o.status !== "cancelled" && <ForwardToDepartment lang={lang} kind="guest_order" sourceId={o.id} forwards={forwards[o.id]} canForward={canForward} onDone={() => void reloadForwards()} />}
           </div>
           <strong className="goAmount">{money(o.amountCents)}</strong>

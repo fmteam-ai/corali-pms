@@ -19,6 +19,7 @@ export type BookingSessionRow = {
   cid?: string | null; lead_id?: string | null; landing_at?: number | null; cancellation_days?: number | null; refund_percent?: number | null; room_subtotal_cents: number; extras_cents: number; charge_breakdown: string;
   room_prices_json?: string | null; // each room's own price at checkout (nullable: older sessions)
   booking_reference?: string | null; // the booking number shown on the Stripe page (nullable: older sessions)
+  extras_breakdown?: string | null; // v208: each selected extra (id, names, quantity, amount); NULL before v208
 };
 
 export type ConfirmedPayment = {
@@ -68,8 +69,17 @@ export function splitProportional(total: number, weights: number[]): number[] {
 
 export type RoomCharge = { name: string; category: string; amountCents: number };
 /** One room's share of an online booking: its folio amounts per charge type, and its part of the total / payment. */
-export type RoomAllocation = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: RoomCharge[] };
-type AllocationSource = Pick<BookingSessionRow, "total_cents" | "room_subtotal_cents" | "extras_cents" | "charge_breakdown" | "room_prices_json" | "check_in" | "check_out">;
+/** One extra of a room's folio (v208): its name (Greek / English, × quantity for one room) and this room's amount. */
+export type RoomExtraItem = { extraId: number | null; name: string; guestName: string; quantity: number; amountCents: number };
+export type RoomAllocation = { totalCents: number; paidCents: number; roomCents: number; extrasCents: number; charges: RoomCharge[]; extraItems?: RoomExtraItem[] };
+
+/** Folio label of an extra: «Beach kit» (one language) or «Σετ παραλίας / Beach kit», «× 2» when more than one. */
+export function extraFolioLabel(nameEl: string, nameEn: string, quantity: number): string {
+  const el = String(nameEl ?? "").trim(), en = String(nameEn ?? "").trim();
+  const name = el && en && el !== en ? `${el} / ${en}` : el || en || "Πρόσθετες υπηρεσίες / Extras";
+  return quantity > 1 ? `${name} × ${quantity}` : name;
+}
+type AllocationSource = Pick<BookingSessionRow, "total_cents" | "room_subtotal_cents" | "extras_cents" | "charge_breakdown" | "room_prices_json" | "check_in" | "check_out"> & { extras_breakdown?: string | null };
 
 /**
  * Money of an online booking per room (one reservation per room). The folio is the fiscal record, so every line of a
@@ -95,6 +105,17 @@ export function allocateOnlineRooms(source: AllocationSource, roomIds: number[],
   const roomSubtotal = cents(source.room_subtotal_cents);
   const rooms = usable ? splitProportional(roomSubtotal, own.map((c) => Number(c))) : splitCents(roomSubtotal, n);
   const extras = splitCents(cents(source.extras_cents), n);
+  // v208: the extras one by one (checkout's extras_breakdown), each room's extras share split over them by amount; used only
+  // when the items add up to the stored extras amount (else the one generic line, as before).
+  let items: { id?: unknown; name?: unknown; nameEl?: unknown; nameEn?: unknown; quantity?: unknown; totalCents?: unknown }[] = [];
+  try { const parsed = JSON.parse(source.extras_breakdown || "[]"); if (Array.isArray(parsed)) items = parsed.filter((x) => x && typeof x === "object"); } catch { items = []; }
+  const itemTotals = items.map((x) => cents(x.totalCents));
+  const itemsUsable = items.length > 0 && itemTotals.reduce((a, b) => a + b, 0) === cents(source.extras_cents);
+  const extraItemsOf = (index: number): RoomExtraItem[] => {
+    if (!itemsUsable) return [];
+    const amounts = splitProportional(extras[index], itemTotals);
+    return items.map((x, k) => { const quantity = Math.max(1, Math.trunc(Number(x.quantity) || 1)); return { extraId: Number(x.id) > 0 ? Number(x.id) : null, name: extraFolioLabel(String(x.nameEl ?? x.name ?? ""), String(x.nameEn ?? x.name ?? ""), n === 1 ? quantity : 1), guestName: String(x.name ?? x.nameEn ?? ""), quantity: n === 1 ? quantity : 1, amountCents: amounts[k] }; });
+  };
   let breakdown: { name?: unknown; category?: unknown; calculation_mode?: unknown; total_cents?: unknown }[] = [];
   try { const parsed = JSON.parse(source.charge_breakdown || "[]"); if (Array.isArray(parsed)) breakdown = parsed; } catch { breakdown = []; }
   const people = party.map((p) => cents(p.adults) + cents(p.children));
@@ -116,7 +137,7 @@ export function allocateOnlineRooms(source: AllocationSource, roomIds: number[],
   const gap = splitProportional(Math.abs(difference), parts).map((x) => Math.sign(difference) * x);
   const totals = parts.map((p, index) => Math.max(0, p + gap[index]));
   const paid = splitProportional(cents(paidCents), totals);
-  return roomIds.map((_, index) => ({ totalCents: totals[index], paidCents: paid[index], roomCents: rooms[index], extrasCents: extras[index], charges: charges.map((c) => ({ name: c.name, category: c.category, amountCents: c.amounts[index] })) }));
+  return roomIds.map((_, index) => ({ totalCents: totals[index], paidCents: paid[index], roomCents: rooms[index], extrasCents: extras[index], charges: charges.map((c) => ({ name: c.name, category: c.category, amountCents: c.amounts[index] })), ...(itemsUsable ? { extraItems: extraItemsOf(index) } : {}) }));
 }
 
 /**

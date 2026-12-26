@@ -6,6 +6,7 @@ import { can } from "@/lib/security/permissions";
 import { withTransaction } from "@/lib/db";
 import { getReservation } from "@/lib/reservations";
 import { moveNights, recalcBooking } from "@/lib/folio-db";
+import { adjustClimateFeeOnMove } from "@/lib/reception-move-charges";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ROOM_READY_SQL } from "../../../../../scripts/room-ready-core.mjs";
 import { checkinPrivacy, checkinRule } from "../../../../../scripts/tv-privacy-checkin.mjs";
@@ -103,7 +104,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       const result=await client.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN $10 ELSE room_assigned_at END,room_id=$1,check_in=$2,check_out=$3,status=$4,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version, now]);
       if(!result.rowCount) throw new Error("VERSION_CONFLICT");
       let saved=result.rows[0];
-      if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
+      if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await adjustClimateFeeOnMove(client,user.ownerId,{id,adults:Number(before.adults??1),children:Number(before.children??0)},next.checkIn,next.checkOut,String(user.id));await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
       if(['move','cancel','no_show','confirm'].includes(input.action)){await enqueueAvailability(client,user.ownerId,String(before.check_in),String(before.check_out),input.action);if(input.action==='move')await enqueueAvailability(client,user.ownerId,next.checkIn,next.checkOut,'move');}
       if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
       // owner 26/12/2026: a change of dates / room — the guest's «modification» message (new dates or room type; when

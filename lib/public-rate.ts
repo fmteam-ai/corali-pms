@@ -3,7 +3,7 @@ import { sellableForArrival } from "../scripts/room-ready-core.mjs";
 import { oneNightSurchargePercent, withSurcharge, type OneNightRule } from "../scripts/one-night-surcharge-core.mjs";
 import { differenceInCalendarDays, eachDayOfInterval, parseISO, subDays } from "date-fns";
 import { db } from "@/lib/db";
-import {rateNames,type BookingLanguage} from "@/lib/booking-i18n";
+import {closedNoticeText,rateNames,type BookingLanguage} from "@/lib/booking-i18n";
 import { priceForRoomTotals } from "@/lib/room-pricing";
 import { chargeMode, chargeValidOn } from "@/lib/climate-fee";
 import { cardAmenities, cardImages } from "@/lib/room-card";
@@ -11,10 +11,13 @@ import { requiredMinStay, type MinStayRule } from "@/lib/min-stay";
 import { nightlyPrice, ruleTarget } from "@/lib/season-rates";
 import { DEFAULT_DIRECT_DISCOUNT_PERCENT, couponProblem, normalizeCouponCode, planPricing, priceWithOffers, type Coupon, type CouponProblem } from "@/lib/direct-pricing";
 import { hotelToday } from "@/lib/tape-chart";
+import { CLOSED_PERIOD_KIND, closedStay, firstOpenStay, isClosedPeriod } from "../scripts/closed-periods-core.mjs";
 import { applyOffer, bestOfferSet, combines, isPromotion, offerCoversNight, offerValue, offerFitsStay, promotionText, type Offer } from "@/lib/offers";
 
 type Lang = BookingLanguage;
-export type AvailabilityInput = { ownerId:string; checkIn:string; checkOut:string; adults:number; children:number; rooms:number; lang:Lang; couponCode?:string|null; guestEmail?:string|null; excludeBookingId?:number|null; preferRoomId?:number|null };
+export type AvailabilityInput = { ownerId:string; checkIn:string; checkOut:string; adults:number; children:number; rooms:number; lang:Lang; couponCode?:string|null; guestEmail?:string|null; excludeBookingId?:number|null; preferRoomId?:number|null;
+  /** Reception quote (PMS → new reservation): restricted plans and categories needing more nights are priced too and flagged, never dropped. */
+  staffQuote?:boolean };
 
 export function jsonArray<T>(value:unknown):T[]{
   try{const parsed=typeof value==="string"?JSON.parse(value):value;return Array.isArray(parsed)?parsed as T[]:[]}
@@ -31,6 +34,21 @@ function money(value:unknown){return Math.max(0,Number(value)||0)}
 /** Share of the amount paid refunded on a cancellation in time: 0 for non-refundable, the plan's % (partly refundable), else 100. */
 export function refundPercentOf(planKey:string,value:unknown){if(planKey==="non_refundable")return 0;const n=Number(value);return value===null||value===undefined||value===""||!Number.isFinite(n)?100:Math.max(0,Math.min(100,Math.trunc(n)))}
 
+/** Mandatory charges (climate resilience fee …) of a stay: the booking engine's rows (valid on a night of the stay). */
+const MANDATORY_CHARGES_SQL=`SELECT id,name,name_el,name_en,name_translations_json,category,amount_cents,calculation_mode,valid_from,valid_to FROM mandatory_charges WHERE owner_id=$1 AND active=1 AND (valid_from IS NULL OR valid_from<$3) AND (valid_to IS NULL OR valid_to>=$2) ORDER BY id`;
+/** R23 L3: a per-night charge counts only the nights its row is valid (a seasonal climate rate; chargeValidOn, as the
+ *  date-change quote): a stay across a season boundary pays each night at that night's rate. */
+function chargeRowsFor(rows:Record<string,unknown>[],dates:string[],roomCount:number,persons:number,localized:(value:unknown,el:unknown,en:unknown,fallback:unknown)=>string){
+  return rows.map(c=>{const unit=money(c.amount_cents);const mode=chargeMode(c as never);const validNights=dates.filter(d=>chargeValidOn(c as never,d)).length;const multiplier=mode==="per_night"?validNights:mode==="per_room"?roomCount:mode==="per_person"?persons:mode==="per_room_night"?roomCount*validNights:1;const {valid_from:_from,valid_to:_to,...row}=c;void _from;void _to;return {...row,calculation_mode:mode,name:localized(c.name_translations_json,c.name_el,c.name_en,c.name),id:Number(c.id),amount_cents:unit,multiplier,total_cents:unit*multiplier,category:String(c.category??"")};});
+}
+/** The same mandatory charges for any stay length (reception bookings, also beyond the engine's 60 nights). */
+export async function stayCharges(ownerId:string,checkIn:string,checkOut:string,roomCount:number,persons:number,lang:Lang){
+  const nights=differenceInCalendarDays(parseISO(checkOut),parseISO(checkIn));
+  if(nights<1)throw new Error("INVALID_DATES");
+  const dates=eachDayOfInterval({start:parseISO(checkIn),end:subDays(parseISO(checkOut),1)}).map(d=>d.toISOString().slice(0,10));
+  const rows=(await db().query(MANDATORY_CHARGES_SQL,[ownerId,checkIn,checkOut])).rows;
+  return chargeRowsFor(rows,dates,roomCount,persons,(value,el,en,fallback)=>translatedText(value,lang,el,en,fallback));
+}
 export async function publicAvailability(input:AvailabilityInput){
   const nights=differenceInCalendarDays(parseISO(input.checkOut),parseISO(input.checkIn));
   if(nights<1||nights>60) throw new Error("INVALID_DATES");
@@ -50,16 +68,25 @@ export async function publicAvailability(input:AvailabilityInput){
     db().query(`SELECT plan_key,name,name_translations_json,adjustment_percent,payment_policy,deposit_percent,balance_mode,balance_days_before,full_prepayment,cancellation_days,refund_percent FROM rate_plans WHERE owner_id=$1 AND active=1 ORDER BY CASE plan_key WHEN 'flexible' THEN 1 WHEN 'direct_web' THEN 2 ELSE 3 END`,[input.ownerId]),
     db().query(`SELECT start_date,end_date,free_cancellation_days FROM cancellation_policies WHERE owner_id=$1 AND start_date<=$2 AND end_date>=$2 ORDER BY updated_at DESC LIMIT 1`,[input.ownerId,input.checkIn]),
     db().query(`SELECT id,code,name,name_el,name_en,description,description_el,description_en,name_translations_json,description_translations_json,price_cents,pricing_mode FROM extras WHERE owner_id=$1 AND active=1 ORDER BY sort_order,id`,[input.ownerId]),
-    db().query(`SELECT id,name,name_el,name_en,name_translations_json,category,amount_cents,calculation_mode,valid_from,valid_to FROM mandatory_charges WHERE owner_id=$1 AND active=1 AND (valid_from IS NULL OR valid_from<$3) AND (valid_to IS NULL OR valid_to>=$2) ORDER BY id`,[input.ownerId,input.checkIn,input.checkOut]),
+    db().query(MANDATORY_CHARGES_SQL,[input.ownerId,input.checkIn,input.checkOut]),
     db().query(`SELECT id,room_type,room_codes,weekdays,active,updated_at,starts_on,ends_on,price_cents,minimum_stay,maximum_stay,closed,closed_to_arrival,closed_to_departure FROM rate_rules WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2 ORDER BY id`,[input.ownerId,input.checkIn,input.checkOut]),
     db().query(`SELECT name,starts_on,ends_on,adjustment_type,adjustment_value,operation,weekdays,room_codes,rate_plan_keys,minimum_stay,priority,promotion,promotion_text_json,last_minute_days,min_advance_days,checkin_in_season,round_integer,nights_overrides_json,combine_offers,combine_plan,combine_direct,combine_coupons FROM special_prices WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2 ORDER BY priority,id`,[input.ownerId,input.checkIn,input.checkOut]),
-    db().query(`SELECT starts_on,ends_on,minimum_stay,maximum_stay,closed_arrival_weekdays,closed_departure_weekdays,room_codes,rate_plan_keys,priority,stop_sell FROM booking_restrictions WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2 ORDER BY priority,id`,[input.ownerId,input.checkIn,input.checkOut]),
+    db().query(`SELECT starts_on,ends_on,minimum_stay,maximum_stay,closed_arrival_weekdays,closed_departure_weekdays,room_codes,rate_plan_keys,priority,stop_sell,kind,guest_message,active FROM booking_restrictions WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2 ORDER BY priority,id`,[input.ownerId,input.checkIn,input.checkOut]),
     db().query(`SELECT direct_discount_percent,direct_discount_active FROM revenue_settings WHERE owner_id=$1 LIMIT 1`,[input.ownerId]),
     couponCode?db().query(`SELECT c.*,(SELECT count(*)::int FROM booking_sessions s WHERE s.owner_id=c.owner_id AND s.coupon_code=c.code AND s.status='payment_pending' AND s.recovery_due_at>$3) AS pending_uses FROM coupons c WHERE c.owner_id=$1 AND upper(c.code)=$2 LIMIT 1`,[input.ownerId,couponCode,Date.now()]):Promise.resolve({rows:[]}),
     // owner 19/12/2026: the one-night surcharge (only a one-night stay ever reads it)
     nights===1?db().query(`SELECT percent,starts_on,ends_on,room_types,active FROM one_night_surcharges WHERE owner_id=$1 AND active=1`,[input.ownerId]):Promise.resolve({rows:[]}),
   ]);
   const cancellationDays=Number(policies.rows[0]?.free_cancellation_days??7);
+  // Owner 26/12/2026: a closed period («Κλείσιμο κρατήσεων») on any night of the stay. Its stop sell already removes every
+  // room below; this tells the guest why, when the hotel reopens and the first open dates (scripts/closed-periods-core.mjs).
+  const closedRows=restrictions.rows.filter(r=>isClosedPeriod(r));
+  let closed:(NonNullable<ReturnType<typeof closedStay>>&{suggestion:{checkIn:string;checkOut:string}|null;notice:string})|null=null;
+  if(closedRows.length){
+    const all=(await db().query(`SELECT starts_on,ends_on,guest_message,kind,active,stop_sell FROM booking_restrictions WHERE owner_id=$1 AND kind=$2 AND active=1 AND stop_sell=1 AND ends_on>=$3 ORDER BY starts_on,id`,[input.ownerId,CLOSED_PERIOD_KIND,input.checkIn])).rows;
+    const stay=closedStay(all,input.checkIn,input.checkOut);
+    if(stay){const suggestion=firstOpenStay(all,input.checkIn,nights,hotelToday());closed={...stay,suggestion,notice:closedNoticeText(input.lang,{...stay,suggestion})}}
+  }
   const settings=revenue.rows[0];
   const directPercent=settings?(Number(settings.direct_discount_active)===1?Number(settings.direct_discount_percent):0):DEFAULT_DIRECT_DISCOUNT_PERCENT;
   const couponRow=couponRows.rows[0] as (Coupon&{pending_uses:number})|undefined;
@@ -89,7 +116,7 @@ export async function publicAvailability(input:AvailabilityInput){
     return need;
   };
   const minStayNotices:(ReturnType<typeof cardOf>&{minNights:number})[]=[];
-  const available=[...grouped.entries()].filter(([roomType,list])=>{if(list.length<input.rooms)return false;const need=minNightsFor(roomType,list);if(nights<need){minStayNotices.push({...cardOf(roomType,list),minNights:need});return false}return true}).map(([roomType,list])=>{
+  const available=[...grouped.entries()].filter(([roomType,list])=>{if(list.length<input.rooms)return false;const need=minNightsFor(roomType,list);if(nights<need&&!input.staffQuote){minStayNotices.push({...cardOf(roomType,list),minNights:need});return false}return true}).map(([roomType,list])=>{
     // A room without a base price (0 €, e.g. added in the PMS without one) takes its category's price, so booking
     // several rooms never adds a free room to the total; a category with no price at all is not offered.
     const typeBaseCents=Math.max(0,...list.map(r=>Number(r.base_rate_cents)||0));
@@ -136,7 +163,7 @@ export async function publicAvailability(input:AvailabilityInput){
       // Offers that exclude this plan's discount: the guest gets the cheaper of "offers instead of the discount" and "the discount without those offers".
       const priced=(roomsIn:typeof selectedRooms,withCoupon:typeof coupon)=>{
         let x=totals(()=>false,roomsIn,withCoupon);
-        if(x.restricted||x.unpriced)return null;
+        if(x.unpriced||(x.restricted&&!input.staffQuote))return null;
         if(x.conflict){const without=totals(conflicting,roomsIn,withCoupon);if(without.offer.totalCents<x.offer.totalCents)x=without}
         return x;
       };
@@ -147,14 +174,14 @@ export async function publicAvailability(input:AvailabilityInput){
       const roomPrices=selectedRooms.map(r=>({roomId:Number(r.id),cents:priced([r],null)?.offer.totalCents??0}));
       const {offer,promos,referenceCents}=best;
       if(offer.couponApplied)couponUsed=true;
-      return [{key:p.plan_key,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,roomPrices,promotions:[...promos].map(([name,x])=>({name,...x}))}];
+      return [{key:p.plan_key,restricted:best.restricted,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,roomPrices,promotions:[...promos].map(([name,x])=>({name,...x}))}];
     });
-    return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom,oneNightSurchargePercent:oneNightPercent};
+    return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom,oneNightSurchargePercent:oneNightPercent,minNights:minNightsFor(roomType,list)};
   }).filter(r=>r.plans.length>0);
   const extraRows=extras.rows.map(e=>({...e,name:localized(e.name_translations_json,e.name_el,e.name_en,e.name),description:localized(e.description_translations_json,e.description_el,e.description_en,e.description),id:Number(e.id),price_cents:Number(e.price_cents)}));
   // R23 L3: a per-night charge counts only the nights its row is valid (a seasonal climate rate; chargeValidOn, as the
   // date-change quote): a stay across a season boundary pays each night at that night's rate. The row starts before
   // check-out (valid_from < checkOut: check-out day is not a night) and ends on or after check-in (valid_to inclusive).
-  const chargeRows=charges.rows.map(c=>{const unit=money(c.amount_cents);const mode=chargeMode(c);const validNights=dates.filter(d=>chargeValidOn(c,d)).length;const multiplier=mode==="per_night"?validNights:mode==="per_room"?input.rooms:mode==="per_person"?(input.adults+input.children):mode==="per_room_night"?input.rooms*validNights:1;const {valid_from:_from,valid_to:_to,...row}=c;void _from;void _to;return {...row,calculation_mode:mode,name:localized(c.name_translations_json,c.name_el,c.name_en,c.name),id:Number(c.id),amount_cents:unit,multiplier,total_cents:unit*multiplier};});
-  return {nights,cancellationDays,directDiscountPercent:directPercent,coupon:couponCode?{code:couponCode,problem,applied:couponUsed,combinable:coupon?Number(coupon.combinable)===1:null}:null,rooms:available,minStay:minStayNotices,extras:extraRows,charges:chargeRows};
+  const chargeRows=chargeRowsFor(charges.rows,dates,input.rooms,input.adults+input.children,localized);
+  return {nights,cancellationDays,directDiscountPercent:directPercent,coupon:couponCode?{code:couponCode,problem,applied:couponUsed,combinable:coupon?Number(coupon.combinable)===1:null}:null,rooms:available,minStay:minStayNotices,extras:extraRows,charges:chargeRows,closed};
 }
