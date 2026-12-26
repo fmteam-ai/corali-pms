@@ -12,7 +12,8 @@ import { PGlite } from "@electric-sql/pglite";
 import * as progress from "../scripts/payment-progress-core.mjs";
 import * as automation from "../scripts/automation-core.mjs";
 import { stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
-import { balanceChargeForm } from "../scripts/balance-collection-core.mjs";
+import * as balanceCore from "../scripts/balance-collection-core.mjs";
+const { balanceChargeForm } = balanceCore;
 import { pmsDictionaries } from "../lib/pms-i18n.ts";
 
 const require = createRequire(import.meta.url);
@@ -34,7 +35,7 @@ const dueCore = moduleFromSource("lib/refund-due-core.ts", { "../scripts/automat
 const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore });
 const wait = moduleFromSource("lib/payment-wait-i18n.ts");
 const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": wait });
-const guestPay = moduleFromSource("lib/guest-balance-payment.ts", { "@/lib/balance-payment": balancePayment, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation });
+const guestPay = moduleFromSource("lib/guest-balance-payment.ts", { "@/lib/balance-payment": balancePayment, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation, "../scripts/balance-collection-core.mjs": balanceCore });
 
 async function setup() {
   const database = new PGlite();
@@ -191,7 +192,7 @@ test("Π2 PMS refund: needs the second confirmation, stays within what was paid 
   assert.equal(s.calls.length, 0, "nothing sent to Stripe");
   const r = await refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000, confirmAmountCents: 15000 });
   assert.deepEqual([r.refundId, r.booked], ["re_pms1", 15000]);
-  assert.equal(s.calls[0].key, `corali-refund-pi_R-${b.id}-0-15000`);
+  assert.match(s.calls[0].key, new RegExp(`^corali-refund-pi_R-${b.id}-15000-t\\d+$`), "no request id: payment, reservation, amount and the 10-minute window");
   assert.deepEqual(plain(s.calls[0].params.metadata), { kind: "pms_refund", owner_id: o, booking_id: String(b.id), booking_reference: b.reference, actor: "7" });
   assert.deepEqual(await t.refundLines(b.id), [[15000, "re_pms1", "stripe", "7"]]);
   // Stripe's webhook for the same refund: no second line
@@ -206,7 +207,7 @@ test("Π2 PMS refund: a double click sends one refund (same idempotency key → 
   const t = await setup();
   const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_D", cents: 40000 }] });
   const s = fakeStripe();
-  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_D", amountCents: 40000, confirmAmountCents: 40000 };
+  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_D", amountCents: 40000, confirmAmountCents: 40000, now: 1_800_000_000_000 };
   const both = await Promise.allSettled([refunds.refundFromPms(t.tx, s, input), refunds.refundFromPms(t.tx, s, input)]);
   assert.ok(both.some((x) => x.status === "fulfilled"));
   assert.equal(new Set(s.calls.map((c) => c.key)).size, 1, "one key");
@@ -419,4 +420,138 @@ test("a manual folio refund with method «stripe» is refused (the refund button
   assert.match(panel, /const refundMethods = methods\.filter\(\(m\) => m !== "stripe"\);/);
   assert.match(panel, /\(entryType === "refund" \? refundMethods : methods\)\.map/);
   assert.match(panel, /defaultRefundMethod\(folio\.entries, refundMethods\)/);
+});
+
+// ---------------- review fixes 26/12/2026 ----------------
+
+test("review 1: refunds Stripe made before the feature went live (typed on the folio by hand) are recorded `before_live`, never booked; refund due counts the hand-typed line once", async () => {
+  const t = await setup();
+  const now = Date.now(), hour = 3_600_000;
+  // the install recorded the moment (scripts/migrate-core) half an hour ago
+  await t.pool.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'applied')`, [refunds.liveKey(o), now - hour / 2]);
+  const b = await t.booking({ total: 40000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_H", cents: 40000, at: now - 3 * hour }] });
+  // staff typed the old Stripe refund on the folio by hand (method POS), before the feature
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'refund','other','Επιστροφή',10000,'guest','7',$3,'pos')`, [o, b.id, now - 2 * hour]);
+  const view = async () => due.refundDueView({ status: "cancelled", rate_policy: "flexible", cancellation_days: 7, refund_percent: null, check_in: addDays(new Date(now).toISOString().slice(0, 10), 60), cancelled_at: now - 86_400_000 }, await t.tx(async (c) => folioDb.folioView(c, o, (await c.query(`SELECT * FROM bookings WHERE id=$1`, [b.id])).rows[0])), now);
+  assert.equal((await view()).dueCents, 30000);
+  // the first refund event of this payment lists the old refund too, and a new one
+  const list = [refund("re_hist", "pi_H", 10000, { created: Math.floor((now - 2 * hour) / 1000) }), refund("re_new", "pi_H", 5000)];
+  const r = await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => list }, o, event("charge.refunded", { payment_intent: "pi_H" }));
+  assert.deepEqual(plain(r.body), { ok: true, refunds: 1, reversed: 0 });
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => [l[0], l[1], l[2]]), [[10000, "null", "pos"], [5000, "re_new", "stripe"]], "only the new refund is booked");
+  assert.equal((await t.row(`SELECT status FROM stripe_refunds WHERE refund_id='re_hist'`)).status, "before_live");
+  // staff see it; Stripe no longer holds that money
+  assert.deepEqual(plain(await refunds.unbookedStripeRefunds(t.pool, o, b.id)), [{ refundId: "re_hist", paymentIntent: "pi_H", cents: 10000, status: "before_live" }]);
+  assert.deepEqual(plain((await refunds.stripePaymentsOfBooking(t.pool, o, b.id)).map((p: any) => [p.refundedCents, p.refundableCents])), [[15000, 25000]]);
+  // refund due: the hand-typed line and the booked new refund, each once
+  assert.equal((await view()).dueCents, 25000);
+  assert.deepEqual(plain((await due.refundsDueList(t.pool, o, now)).map((x: any) => [x.id, x.dueCents])), [[b.id, 25000]]);
+  // the same event again: nothing more
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => list }, o, event("charge.refunded", { payment_intent: "pi_H" }));
+  assert.equal((await t.refundLines(b.id)).length, 2);
+  // the old refund reported failed later: recorded, no folio line (none was booked), staff told
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => list }, o, event("refund.failed", { ...list[0], status: "failed" }));
+  assert.equal((await t.row(`SELECT status FROM stripe_refunds WHERE refund_id='re_hist'`)).status, "failed");
+  assert.equal((await t.refundLines(b.id)).length, 2);
+  assert.match(String((await t.row(`SELECT title_el FROM pms_notifications ORDER BY id DESC LIMIT 1`)).title_el), /re_hist/);
+  await t.database.close();
+});
+
+test("review 1: the live moment is recorded once by the installer (migrate-core) and, on a database never migrated, on first use an hour back — never moved", async () => {
+  const t = await setup();
+  const first = await t.tx((c) => refunds.stripeRefundsLiveSince(c, o, 1_800_000_000_000));
+  assert.equal(first, 1_800_000_000_000 - 3_600_000);
+  assert.equal(await t.tx((c) => refunds.stripeRefundsLiveSince(c, o, 1_900_000_000_000)), first, "never moved");
+  assert.notEqual(await t.tx((c) => refunds.stripeRefundsLiveSince(c, "other-owner", 1_900_000_000_000)), first, "per owner");
+  const migrate = readFileSync("scripts/migrate-core.mjs", "utf8");
+  assert.match(migrate, /INSERT INTO schema_data_migrations\(key,applied_at,how\) VALUES\(\$1,\$2,'applied'\) ON CONFLICT \(key\) DO NOTHING`, \[`feature:stripe-refunds-live:\$\{o\.ownerId\}`, now\]/);
+  assert.equal(refunds.liveKey(o), `feature:stripe-refunds-live:${o}`);
+  await t.database.close();
+});
+
+test("review 2: a retry after a timed-out refund that went through sends the same idempotency key — Stripe refunds once, booked once", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_T", cents: 40000 }] });
+  const byKey = new Map<string, any>(), keys: string[] = [];
+  let refunded = 0, timeout = true;
+  const stripe = {
+    listRefunds: async () => [...byKey.values()],
+    retrieveIntent: async (id: string) => ({ id, status: "succeeded", amount_received: 40000, latest_charge: { amount_refunded: refunded, disputed: false } }),
+    createRefund: async (params: any, key: string) => {
+      keys.push(key);
+      if (!byKey.has(key)) { byKey.set(key, { id: `re_t${byKey.size + 1}`, amount: params.amount, currency: "eur", status: "succeeded", payment_intent: params.payment_intent, created: sec(), metadata: params.metadata }); refunded += params.amount; }
+      if (timeout) { timeout = false; throw Object.assign(Error("timeout"), { type: "StripeConnectionError" }); }
+      return byKey.get(key);
+    },
+  };
+  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_T", amountCents: 15000, confirmAmountCents: 15000, requestId: "3f1c2a9e-1111-4bbb-8ccc-0123456789ab" };
+  await assert.rejects(refunds.refundFromPms(t.tx, stripe, input), /STRIPE_UNREACHABLE/);
+  const r = await refunds.refundFromPms(t.tx, stripe, input);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], "the same key although Stripe's refunded amount changed in between");
+  assert.equal(keys[0], `corali-refund-pi_T-${b.id}-15000-r3f1c2a9e-1111-4bbb-8ccc-0123456789ab`);
+  assert.equal(byKey.size, 1, "one refund at Stripe");
+  assert.deepEqual([r.refundId, r.booked], ["re_t1", 15000]);
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => l[0]), [15000]);
+  // without a request id: the 10-minute window; a malformed id is not used
+  assert.equal(refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100, now: 1_800_000_000_000 }), refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100, now: 1_800_000_000_000 + 59_000, requestId: "bad id!" }));
+  // wiring: the panel keeps the request id until a definite answer; the route passes it on
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /refundRequests\.current\.set\(key, crypto\.randomUUID\(\)\)/);
+  assert.match(panel, /requestId && r\.status < 500 && code !== "STRIPE_UNREACHABLE"/);
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /requestId: z\.string\(\)\.regex\(/);
+  assert.match(route, /requestId: x\.requestId \}\)/);
+  await t.database.close();
+});
+
+test("review 3: the refund-due list filters what is owed in SQL before its limit — new and old owed reservations show past 300 settled ones", async () => {
+  const t = await setup();
+  const now = Date.now(), day = 86_400_000, checkIn = addDays(new Date(now).toISOString().slice(0, 10), 60);
+  const oldOwed = await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_O1", cents: 20000 }], checkIn, cancelledAt: now - 400 * day });
+  // 320 settled cancelled reservations (paid, refunded in full) — in between
+  await t.pool.query(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,status,total_cents,balance_cents,created_at,rate_policy,cancellation_days,cancelled_at,channel,folio_initialized_at)
+    SELECT $1,'CR-2027-S'||g,'Settled',$2,$3,'cancelled',20000,0,1,'flexible',7,$4::bigint-g*60000,'direct',1 FROM generate_series(1,320) g`, [o, checkIn, addDays(checkIn, 2), now - 10 * day]);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) SELECT $1,id,'payment','other','x',-20000,'guest','s',1,'cash' FROM bookings WHERE owner_id=$1 AND guest_name='Settled'`, [o]);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) SELECT $1,id,'refund','other','x',20000,'guest','s',2,'cash' FROM bookings WHERE owner_id=$1 AND guest_name='Settled'`, [o]);
+  // kept by the policy (cancelled too late / non-refundable / 0 %): never owed, never listed
+  await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_L1", cents: 20000 }], checkIn: addDays(new Date(now).toISOString().slice(0, 10), 3), cancelledAt: now - day });
+  await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_L2", cents: 20000 }], ratePolicy: "non_refundable", checkIn, cancelledAt: now - day });
+  const newOwed = await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_O2", cents: 20000 }], checkIn, cancelledAt: now - day });
+  // partly refundable (50 %): 10000 owed, 4000 already back → 6000
+  const half = await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_O3", cents: 20000 }], checkIn, cancelledAt: now - 2 * day });
+  await t.pool.query(`UPDATE bookings SET refund_percent=50 WHERE id=$1`, [half.id]);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'refund','other','x',4000,'guest','s',1,'cash')`, [o, half.id]);
+  // partly refundable and its share already back: settled
+  const halfDone = await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_O4", cents: 20000 }], checkIn, cancelledAt: now - 2 * day });
+  await t.pool.query(`UPDATE bookings SET refund_percent=50 WHERE id=$1`, [halfDone.id]);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'refund','other','x',10000,'guest','s',1,'cash')`, [o, halfDone.id]);
+  const list = plain((await due.refundsDueList(t.pool, o, now)).map((x: any) => [x.id, x.dueCents]));
+  assert.deepEqual(list, [[oldOwed.id, 20000], [half.id, 6000], [newOwed.id, 20000]], "longest waiting first; nothing settled or kept by the policy");
+  assert.match(readFileSync("lib/refund-due.ts", "utf8"), /ORDER BY x\.cancelled_at DESC NULLS FIRST,x\.id DESC LIMIT 300/);
+  await t.database.close();
+});
+
+test("review 4+5: after a Stripe refund the guest is not told of an automatic charge, and the reservation page says the balance is not charged automatically", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_W", cents: 40000 }], checkIn: "2099-08-20" });
+  await t.pool.query(`UPDATE bookings SET payment_customer_ref='cus_1',payment_method_ref='pm_1',balance_charge_days=10 WHERE id=$1`, [b.id]);
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_w", "pi_W", 10000)] }, o, event("charge.refunded", { payment_intent: "pi_W" }));
+  assert.equal(await t.balance(b.id), 10000);
+  const s = await guestPay.guestBalanceState(t.pool, o, b.id, "2099-07-01");
+  assert.deepEqual([s.balanceCents, s.canPay, s.autoChargeOn], [10000, true, null], "still payable by the guest, no automatic charge announced");
+  assert.equal(guestPay.autoChargeDay({ status: "confirmed", balance_cents: 1, check_in: "2099-08-20", balance_charge_days: 10, payment_customer_ref: "c", payment_method_ref: "p", stripe_refunded: true }, { active: true, days: 7 }, "2099-07-01"), null);
+  // a failed refund holds nothing: the charge day is shown again
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_w", "pi_W", 10000, { status: "failed" })] }, o, event("charge.refund.updated", { ...refund("re_w", "pi_W", 10000, { status: "failed" }) }));
+  await t.pool.query(`UPDATE bookings SET balance_cents=10000 WHERE id=$1`, [b.id]);
+  assert.equal((await guestPay.guestBalanceState(t.pool, o, b.id, "2099-07-01")).autoChargeOn, "2099-08-10");
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /refundHold = \["confirmed", "checked_in"\]\.includes\(String\(b\.status\)\) && Number\(b\.balance_cents\) > 0/);
+  assert.match(route, /refundedBookingSql\("bookings\.owner_id", "bookings\.id"\)/);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /state\.refundHold && <p className="deadlineWarn" data-refund-hold role="note"><b>⚠️ \{t\("stp\.refundHold"\)\}/);
+  assert.match(panel, /data-stripe-unbooked/);
+  assert.equal(pmsDictionaries.el["stp.refundHold" as never], "Μετά την επιστροφή χρημάτων το υπόλοιπο δεν χρεώνεται αυτόματα — εισπράξτε στη ρεσεψιόν ή στείλτε σύνδεσμο πληρωμής.");
+  for (const k of ["stp.refundHold", "stp.unbooked.title", "stp.unbooked.before_live", "stp.unbooked.predates"]) assert.ok((pmsDictionaries.en as Record<string, string>)[k], `en ${k}`);
+  await t.database.close();
 });

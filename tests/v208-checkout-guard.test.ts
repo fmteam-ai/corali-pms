@@ -190,3 +190,20 @@ test("extras: each selected extra is stored on the session and becomes its own f
   // the booking total is unchanged: room + extras + climate fee
   assert.equal(Number(b.total_cents), 40000 + 4400 + 600);
 });
+
+test("extras: a free extra (price 0) still gets its staff order to prepare — no folio line", async () => {
+  const t = await setup();
+  await t.pool.query(`INSERT INTO extras(id,owner_id,code,name,name_el,name_en,price_cents,pricing_mode,active,created_at) VALUES(3,$1,'WELCOME','Καλωσόρισμα','Καλωσόρισμα','Welcome drink',0,'per_stay',1,1)`, [o]);
+  const r = await attempt(t, { selectedExtraIds: [2, 3] });
+  assert.equal(r.status, 200, JSON.stringify(r.j));
+  const s = (await t.pool.query(`SELECT * FROM booking_sessions WHERE owner_id=$1`, [o])).rows[0];
+  await fulfillment.fulfillBookingSession(t.pool, o, s, { provider: "stripe", reference: `pi_${s.id}`, amountCents: Number(s.payable_cents) });
+  const b = (await t.pool.query(`SELECT * FROM bookings WHERE owner_id=$1`, [o])).rows[0];
+  const lines = (await t.pool.query(`SELECT description,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND category='extra' ORDER BY id`, [o, b.id])).rows;
+  assert.deepEqual(lines.map((l: any) => [l.description, Number(l.amount_cents)]), [["Ποδήλατο / Bike", 2000]], "no €0 folio line");
+  const orders = (await t.pool.query(`SELECT extra_id,quantity,amount_cents,status,folio_entry_id FROM guest_orders WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, b.id])).rows;
+  assert.deepEqual(orders.map((x: any) => [Number(x.extra_id), Number(x.amount_cents), x.status, x.folio_entry_id === null]), [[2, 2000, "confirmed", false], [3, 0, "confirmed", true]]);
+  // a room's 0 share of a PAID extra is not «free» (no order from rounding); a free one is, in every room
+  const rooms = plain(fulfillment.allocateOnlineRooms({ total_cents: 20001, room_subtotal_cents: 20000, extras_cents: 1, charge_breakdown: "[]", room_prices_json: null, check_in: IN, check_out: OUT, extras_breakdown: JSON.stringify([{ id: 1, name: "A", totalCents: 1, quantity: 1 }, { id: 3, name: "F", totalCents: 0, quantity: 1 }]) }, [1, 2], [{ adults: 1, children: 0 }, { adults: 1, children: 0 }], 0)) as any[];
+  assert.deepEqual(rooms.map((x) => x.extraItems.map((i: any) => [i.extraId, i.amountCents, i.free === true])), [[[1, 1, false], [3, 0, true]], [[1, 0, false], [3, 0, true]]]);
+});

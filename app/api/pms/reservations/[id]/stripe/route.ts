@@ -9,7 +9,8 @@ import { stripeCredentials } from "@/lib/provider-connections";
 import { disputeAwareIntents } from "@/lib/stripe-dispute";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { staffReleaseStaleLink, staleCheckouts } from "../../../../../../scripts/payment-progress-core.mjs";
-import { refundFromPms, stripePaymentsOfBooking, type StripeRefund } from "@/lib/stripe-refunds";
+import { refundFromPms, stripePaymentsOfBooking, unbookedStripeRefunds, type StripeRefund } from "@/lib/stripe-refunds";
+import { refundedBookingSql } from "../../../../../../scripts/balance-collection-core.mjs";
 import { closeCheck, confirmUnknownCharged, confirmUnknownNotCharged, disputeHoldView, keepBooking, lookupUnknownCharge, releaseDisputeHold, unknownChargesView } from "@/lib/unknown-card-charge";
 
 // Stripe "virtual terminal" on a reservation: capture or release a held authorization, or charge the saved card; resolve
@@ -35,8 +36,9 @@ const input = z.discriminatedUnion("action", [
   // staffReleaseStaleLink)
   z.object({ action: z.literal("release_link"), confirmText: z.string().max(40).optional() }),
   // Π2 «Επιστροφή μέσω Stripe»: part or all of one Stripe payment of the stay, up to what it paid and Stripe still holds;
-  // `confirmAmountCents` is the second confirmation (the amount typed again)
-  z.object({ action: z.literal("refund"), paymentIntentId: z.string().trim().regex(/^pi_[A-Za-z0-9_]{1,200}$/), amountCents: z.number().int().positive().max(100_000_00), confirmAmountCents: z.number().int().positive().max(100_000_00).optional() }),
+  // `confirmAmountCents` is the second confirmation (the amount typed again); `requestId`: made by the panel when the
+  // refund confirmation opened and sent again on a retry — the Stripe idempotency key (a retry never refunds twice)
+  z.object({ action: z.literal("refund"), paymentIntentId: z.string().trim().regex(/^pi_[A-Za-z0-9_]{1,200}$/), amountCents: z.number().int().positive().max(100_000_00), confirmAmountCents: z.number().int().positive().max(100_000_00).optional(), requestId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional() }),
 ]);
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -55,7 +57,13 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   const capturing = b.stripe_authorization_ref ? Boolean((await db().query(`SELECT 1 FROM payment_transactions WHERE provider='stripe' AND provider_reference=$1 AND status='capturing'`, [b.stripe_authorization_ref])).rowCount) : false;
   // Stripe payments of the stay that can still be refunded from here (lib/stripe-refunds)
   const refundable = (await stripePaymentsOfBooking(db(), u.ownerId, id)).filter((p) => p.refundableCents > 0);
-  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, staleLink, refundable, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: Number(b.balance_cents), deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
+  // Stripe refunds recorded but not booked on the folio (before the refunds went live / before the payment was recorded)
+  const unbooked = await unbookedStripeRefunds(db(), u.ownerId, id);
+  // a Stripe refund booked on a reservation that still owes a balance: the balance cron neither charges nor cancels it
+  // (scripts/run-balance-collection) — staff collect it at the hotel or send a payment link
+  const refundHold = ["confirmed", "checked_in"].includes(String(b.status)) && Number(b.balance_cents) > 0
+    && Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND ${refundedBookingSql("bookings.owner_id", "bookings.id")}`, [u.ownerId, id])).rowCount);
+  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, staleLink, refundable, unbooked, refundHold, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: Number(b.balance_cents), deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
 }
 
 function stripeError(e: unknown) {
@@ -109,7 +117,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
         listRefunds: async (pi) => (await client.refunds.list({ payment_intent: pi, limit: 100 })).data as unknown as StripeRefund[],
         retrieveIntent: async (pi) => (await client.paymentIntents.retrieve(pi, { expand: ["latest_charge"] })) as unknown as { id: string; status: string; amount_received: number; latest_charge: unknown },
         createRefund: async (params, idempotencyKey) => (await client.refunds.create(params, { idempotencyKey })) as unknown as StripeRefund,
-      }, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, paymentIntent: x.paymentIntentId, amountCents: x.amountCents, confirmAmountCents: x.confirmAmountCents });
+      }, { ownerId: u.ownerId, actor: String(u.id), bookingId: id, paymentIntent: x.paymentIntentId, amountCents: x.amountCents, confirmAmountCents: x.confirmAmountCents, requestId: x.requestId });
       return Response.json({ ok: true, action: r.failed ? "refund_failed" : "refund", ...r });
     }
     // checkout sessions: a stale balance page is asked at Stripe before it stops counting as a payment on its way

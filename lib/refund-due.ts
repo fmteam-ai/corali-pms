@@ -28,18 +28,28 @@ export function refundDueView(b: BookingPolicy, folio: { summary: { payments: nu
 
 export type RefundDueRow = { id: number; reference: string; guestName: string; dueCents: number; cancelledAt: number | null; days: number };
 
-/** Cancelled reservations with money still owed back under the policy, longest waiting first. */
+/**
+ * Cancelled reservations with money still owed back under the policy, longest waiting first. The policy's due is
+ * filtered in SQL BEFORE the limit (what was paid — the folio's payments, or the payment taken at booking on a folio
+ * never opened — times the refundable share, cancelled within the free-cancellation days, more than what was refunded),
+ * so every reservation owed money is listed however many settled ones there are; the newest first if more than the
+ * limit. refundDue (lib/refund-due-core) then decides exactly, as on the reservation page.
+ */
 export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): Promise<RefundDueRow[]> {
   const r = await q.query(
-    `SELECT b.id,b.reference,b.guest_name,b.status,b.check_in,b.rate_policy,b.cancellation_days,b.refund_percent,b.cancelled_at,b.total_cents,b.balance_cents,b.folio_initialized_at,
-            COALESCE(f.paid,0)::bigint AS paid,COALESCE(f.refunded,0)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,
-            EXISTS(SELECT 1 FROM booking_nightly_rates n WHERE n.owner_id=b.owner_id AND n.booking_id=b.id) AS has_nights
-       FROM bookings b
-       LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed
-                    FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
-      WHERE b.owner_id=$1 AND b.status='cancelled' AND (COALESCE(f.paid,0)>0 OR (b.folio_initialized_at IS NULL AND b.total_cents>b.balance_cents))
-      ORDER BY b.cancelled_at NULLS LAST,b.id LIMIT 300`,
-    [ownerId],
+    `SELECT * FROM (
+       SELECT b.id,b.reference,b.guest_name,b.status,b.check_in,b.rate_policy,b.cancellation_days,b.refund_percent,b.cancelled_at,b.total_cents,b.balance_cents,b.folio_initialized_at,
+              COALESCE(f.paid,0)::bigint AS paid,COALESCE(f.refunded,0)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,
+              EXISTS(SELECT 1 FROM booking_nightly_rates n WHERE n.owner_id=b.owner_id AND n.booking_id=b.id) AS has_nights
+         FROM bookings b
+         LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed
+                      FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
+        WHERE b.owner_id=$1 AND b.status='cancelled' AND COALESCE(b.rate_policy,'')<>'non_refundable' AND COALESCE(b.refund_percent,100)>0
+          AND (to_timestamp(COALESCE(NULLIF(b.cancelled_at,0),$2)/1000.0) AT TIME ZONE 'Europe/Athens')::date <= b.check_in::date-GREATEST(0,COALESCE(b.cancellation_days,0))::int
+     ) x
+     WHERE round((x.paid+CASE WHEN x.folio_initialized_at IS NULL AND NOT x.has_nights THEN GREATEST(0,x.total_cents+x.signed-x.balance_cents) ELSE 0 END)*LEAST(100,COALESCE(x.refund_percent,100))/100.0)>x.refunded
+     ORDER BY x.cancelled_at DESC NULLS FIRST,x.id DESC LIMIT 300`,
+    [ownerId, now],
   );
   const rows: RefundDueRow[] = [];
   for (const b of r.rows) {

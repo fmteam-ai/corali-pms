@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 
 /** «€150,00» in Greek, «€150.00» otherwise: the amount to type again, in the same form as the input field. */
@@ -10,7 +10,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 }
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
-type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null; refundable?: { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number }[] };
+type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null; refundable?: { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number }[]; unbooked?: { refundId: string; paymentIntent: string; cents: number; status: string }[]; refundHold?: boolean };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
 const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", missing: "stp.unknown.typeConfirmMissing", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["CLOSE_CHECK_MONEY", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
@@ -24,6 +24,9 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
   const [charge, setCharge] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // «Επιστροφή μέσω Stripe»: one request id per payment and amount, made when the confirmation first opens and kept until
+  // the server gives a definite answer — a retry after a timeout sends the same id, so Stripe never refunds twice
+  const refundRequests = useRef(new Map<string, string>());
   const euro = (c: number) => new Intl.NumberFormat(pmsLocale(lang), { style: "currency", currency: "EUR" }).format(c / 100);
   async function load() {
     const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { cache: "no-store" }).catch(() => null);
@@ -41,6 +44,10 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({ ok: false, error: `HTTP_${r.status}` }));
       const [code, detail] = String(d.error ?? "").split(":");
+      // a definite answer to a refund (done, or refused before Stripe): the next refund gets a new request id; Stripe
+      // unreachable / a server error: kept (the refund may have gone through — a retry must be the same request)
+      const requestId = (body as { action?: string; requestId?: string }).action === "refund" ? (body as { requestId?: string }).requestId : undefined;
+      if (requestId && r.status < 500 && code !== "STRIPE_UNREACHABLE") for (const [k, v] of refundRequests.current) if (v === requestId) refundRequests.current.delete(k);
       // PAYMENT_PENDING:<cents>: the unfinished charge can only be repeated with its own amount
       const pendingCents = code === "PAYMENT_PENDING" && /^\d+$/.test(detail ?? "") ? Number(detail) : null;
       // CONFIRM_PAYMENT_IN_PROGRESS:<cents>: the guest's balance page is open or awaiting the bank; staff may charge anyway
@@ -141,18 +148,23 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
   }
   /** «Επιστροφή μέσω Stripe»: a confirm with the amount, then the amount typed again (checked by the server too). */
   function refund(pi: string, amountCents: number) {
+    const key = `${pi}:${amountCents}`;
+    if (!refundRequests.current.has(key)) refundRequests.current.set(key, crypto.randomUUID());
+    const requestId = refundRequests.current.get(key)!;
     if (!confirm(t("stp.refund.confirm", { amount: euro(amountCents) }))) return;
     const typed = prompt(t("stp.refund.typeAmount", { amount: euro(amountCents) }));
     if (typed === null) return;
-    void act({ action: "refund", paymentIntentId: pi, amountCents, confirmAmountCents: Math.round(Number(typed.replace(/[€\s]/g, "").replace(",", ".")) * 100) }, null);
+    void act({ action: "refund", paymentIntentId: pi, amountCents, confirmAmountCents: Math.round(Number(typed.replace(/[€\s]/g, "").replace(",", ".")) * 100), requestId }, null);
   }
   const unknown = state?.unknown ?? [];
   const refundable = state?.configured ? state.refundable ?? [] : [];
-  if (!state || (!state.deadline && !unknown.length && !state.dispute && !state.staleLink && !refundable.length && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
+  const unbooked = state?.unbooked ?? [];
+  if (!state || (!state.deadline && !unknown.length && !state.dispute && !state.staleLink && !refundable.length && !unbooked.length && !state.refundHold && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
   const cents = (v: string) => Math.round(Number(v.replace(",", ".")) * 100);
   return (
     <article className="card stripePanel">
       <h2>💳 {t("stp.title")}</h2>
+      {state.refundHold && <p className="deadlineWarn" data-refund-hold role="note"><b>⚠️ {t("stp.refundHold")}</b></p>}
       {unknown.map((op) => (
         <section key={op.id} className="deadlineWarn" data-unknown-charge={op.id}>
           <p><b>⚠️ {t("stp.unknown.title", { amount: euro(op.amountCents), when: new Date(op.createdAt).toLocaleString(pmsLocale(lang), { timeZone: "Europe/Athens", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) })}</b><small>{t("stp.unknown.help")}</small></p>
@@ -212,6 +224,12 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         <section id="stripe-refund" data-stripe-refund>
           <p><b>{t("stp.refund.title")}</b></p>
           {refundable.map((p) => <RefundRow key={p.paymentIntent} payment={p} euro={euro} label={t("stp.refund.payment", { pi: p.paymentIntent, paid: euro(p.paidCents) }) + (p.refundedCents > 0 ? t("stp.refund.refunded", { amount: euro(p.refundedCents) }) : "")} amountLabel={t("stp.amount")} button={t("stp.refund.button")} disabled={busy || !canWrite} onRefund={(cents) => refund(p.paymentIntent, cents)} />)}
+        </section>
+      )}
+      {unbooked.length > 0 && (
+        <section data-stripe-unbooked>
+          <p><b>{t("stp.unbooked.title")}</b></p>
+          {unbooked.map((u) => <p key={`${u.refundId}:${u.status}`}><small>{t(u.status === "predates" ? "stp.unbooked.predates" : "stp.unbooked.before_live", { amount: euro(u.cents), id: u.refundId })}</small></p>)}
         </section>
       )}
       {msg && <p className={`testResult ${msg.ok ? "ok" : "fail"}`} role="status">{msg.ok ? "✅ " : "❌ "}{msg.text}</p>}

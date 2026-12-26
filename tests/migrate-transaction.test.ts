@@ -111,7 +111,8 @@ test("RT-02: v204 → v206 keeps every reservation, payment, room and the settin
   assert.deepEqual([ex.name_en, ex.name_el], ["Private taxi from Paros airport", "Ιδιωτικό ταξί από το αεροδρόμιο"], "the owner's names are kept (v204 forced its own on every install)");
   assert.equal((await x.q(`SELECT active FROM coupons WHERE code='BIRTHDAY10'`))[0].active, 1, "the owner re-enabled it: an install no longer switches it off");
   assert.match(String((await x.q(`SELECT texts_json FROM booking_policy_texts`))[0].texts_json), /15:00/, "a text the owner wrote is not rewritten");
-  const keys = await x.q(`SELECT key,how FROM schema_data_migrations`);
+  // (the moment Stripe refunds started being booked on the folio is not a data change: recorded `applied` at this install)
+  const keys = (await x.q(`SELECT key,how FROM schema_data_migrations`)).filter((k) => !String(k.key).startsWith("feature:stripe-refunds-live:"));
   assert.ok(keys.length >= 8 && keys.every((k) => String(k.how).startsWith("baseline")), "existing database: recorded as already applied, not run");
   const after1 = await snapshot(x.q);
   await migrate(x.client, { schema: V206, ownerId: o, version: "v206" });
