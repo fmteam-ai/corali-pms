@@ -10,7 +10,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 }
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
-type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null };
+type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null; refundable?: { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number }[] };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
 const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", missing: "stp.unknown.typeConfirmMissing", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["CLOSE_CHECK_MONEY", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
@@ -102,6 +102,12 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
         if (typed) { setBusy(false); return act({ ...body, confirmText: typed }, null); }
         return;
       }
+      // Π2 refund answers: amounts named in the code (REFUND_EXCEEDS_*:<cents>) or the Stripe code (REFUND_REFUSED:<code>)
+      if (!d.ok && (code.startsWith("REFUND_") || code === "CONFIRM_REFUND")) {
+        setMsg({ ok: false, text: t(`stp.err.${code}` as PmsKey, { amount: euro(Number(detail) || 0), code: detail ?? "" }) });
+        if (code === "REFUND_EXCEEDS_STRIPE" || code === "REFUND_ALREADY_REFUNDED") { await load(); router.refresh(); }
+        return;
+      }
       if (pendingCents !== null) setCharge(String(pendingCents / 100));
       setMsg(d.ok ? { ok: true, text: t(`stp.done.${d.action}` as PmsKey) } : { ok: false, text: ["NO_AUTHORIZATION", "NO_SAVED_CARD", "AMOUNT_EXCEEDS_AUTHORIZATION", "AMOUNT_EXCEEDS_BALANCE", "AUTHENTICATION_REQUIRED", "CARD_DECLINED", "AUTHORIZATION_NOT_CAPTURABLE", "NO_DISPUTE_HOLD", "PAYMENT_NOT_CONFIGURED", "STRIPE_PAYMENT_IN_PROGRESS", "PAYMENT_PROCESSING", "PAYMENT_PENDING", "PAYMENT_UNKNOWN", "PREVIOUS_PAYMENT_SETTLED", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "CAPTURE_FAILED", "AUTHORIZATION_MISSING", "CONFIRM_CLOSE_CHECK", "CLOSE_CHECK_OPEN", "CLOSE_CHECK_NOT_DEFINITIVE", "USE_CLOSE_CHECK", "NO_STALE_LINK", "BALANCE_PAGE_PAID", "BALANCE_PAGE_PROCESSING", "CONFIRM_RELEASE_LINK", "LINK_CHANGED", "STRIPE_PERMISSION"].includes(code) ? t(`stp.err.${code}` as PmsKey, { amount: pendingCents === null ? "" : pendingAmount(pendingCents, lang) }).trim().replace(/:$/, ".") : UNKNOWN_ERRORS.includes(code) ? t(`stp.err.${code}` as PmsKey, { code: detail ?? "" }) : t("stp.err.other", { code: d.error ?? r.status }) });
       if (d.ok || ["BALANCE_PAGE_PAID", "NO_STALE_LINK", "LINK_CHANGED", "PREVIOUS_PAYMENT_SETTLED", "PAYMENT_UNKNOWN", "CAPTURE_PENDING", "CAPTURE_NOT_DONE", "AUTHORIZATION_NOT_CAPTURABLE", "AUTHORIZATION_MISSING"].includes(code)) { await load(); router.refresh(); }
@@ -133,8 +139,16 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
     const typed = prompt(t("stp.closeCheck.typeConfirm", { amount: euro(amountCents) }));
     if (typed) void act(opId ? { action: "check_close", opId, confirmText: typed } : { action: "check_close", confirmText: typed }, null);
   }
+  /** «Επιστροφή μέσω Stripe»: a confirm with the amount, then the amount typed again (checked by the server too). */
+  function refund(pi: string, amountCents: number) {
+    if (!confirm(t("stp.refund.confirm", { amount: euro(amountCents) }))) return;
+    const typed = prompt(t("stp.refund.typeAmount", { amount: euro(amountCents) }));
+    if (typed === null) return;
+    void act({ action: "refund", paymentIntentId: pi, amountCents, confirmAmountCents: Math.round(Number(typed.replace(/[€\s]/g, "").replace(",", ".")) * 100) }, null);
+  }
   const unknown = state?.unknown ?? [];
-  if (!state || (!state.deadline && !unknown.length && !state.dispute && !state.staleLink && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
+  const refundable = state?.configured ? state.refundable ?? [] : [];
+  if (!state || (!state.deadline && !unknown.length && !state.dispute && !state.staleLink && !refundable.length && (!state.configured || (!state.authorization && !state.savedCard)))) return null;
   const cents = (v: string) => Math.round(Number(v.replace(",", ".")) * 100);
   return (
     <article className="card stripePanel">
@@ -194,7 +208,26 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
           </div>}
         </section>
       )}
+      {refundable.length > 0 && (
+        <section id="stripe-refund" data-stripe-refund>
+          <p><b>{t("stp.refund.title")}</b></p>
+          {refundable.map((p) => <RefundRow key={p.paymentIntent} payment={p} euro={euro} label={t("stp.refund.payment", { pi: p.paymentIntent, paid: euro(p.paidCents) }) + (p.refundedCents > 0 ? t("stp.refund.refunded", { amount: euro(p.refundedCents) }) : "")} amountLabel={t("stp.amount")} button={t("stp.refund.button")} disabled={busy || !canWrite} onRefund={(cents) => refund(p.paymentIntent, cents)} />)}
+        </section>
+      )}
       {msg && <p className={`testResult ${msg.ok ? "ok" : "fail"}`} role="status">{msg.ok ? "✅ " : "❌ "}{msg.text}</p>}
     </article>
+  );
+}
+
+/** One refundable Stripe payment: the amount (all that is left by default, never more) and the refund button. */
+function RefundRow({ payment, euro, label, amountLabel, button, disabled, onRefund }: { payment: { paymentIntent: string; refundableCents: number }; euro: (c: number) => string; label: string; amountLabel: string; button: string; disabled: boolean; onRefund: (cents: number) => void }) {
+  const [value, setValue] = useState(String(payment.refundableCents / 100));
+  const cents = Math.round(Number(value.replace(",", ".")) * 100);
+  return (
+    <div className="stripeRow">
+      <small>{label}</small>
+      <label>{amountLabel}<input type="number" min="0.01" step="0.01" max={payment.refundableCents / 100} value={value} onChange={(e) => setValue(e.target.value)} /></label>
+      <button type="button" className="secondaryButton" disabled={disabled || !(cents > 0) || cents > payment.refundableCents} onClick={() => onRefund(cents)} title={euro(payment.refundableCents)}>{button}</button>
+    </div>
   );
 }

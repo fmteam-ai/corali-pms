@@ -1,0 +1,233 @@
+// Π2 (26/12/2026): Stripe refunds on the folio. A refund made in the Stripe Dashboard reaches the PMS through the
+// webhook (charge.refunded, refund.created / refund.updated / refund.failed); one made with «Επιστροφή μέσω Stripe» on
+// the reservation is written at once. Either way each Stripe refund is booked ONCE (table stripe_refunds, keyed by the
+// refund id): an «Επιστροφή» line, method Stripe, on the reservation of the payment it refunds; a refund Stripe later
+// reports failed gets a line that cancels it. Stripe is always called outside the database transaction.
+import type { PoolClient } from "pg";
+import { ensureFolio, recalcBooking } from "@/lib/folio-db";
+import { pushNotification } from "@/lib/pms-notifications";
+
+type Q = Pick<PoolClient, "query">;
+type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
+
+export type StripeRefund = { id: string; amount: number; status?: string | null; currency?: string | null; payment_intent?: string | { id: string } | null; metadata?: Record<string, string> | null; created?: number | null };
+/** Refund statuses that mean money goes (or went) back to the guest; `failed` / `canceled`: it did not. */
+export const ACTIVE_REFUND = ["succeeded", "pending", "requires_action"];
+const FAILED_REFUND = ["failed", "canceled"];
+const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
+const idOf = (v: string | { id: string } | null | undefined) => (typeof v === "string" ? v : v && typeof v === "object" ? String(v.id) : null);
+
+export type StripePayment = { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number };
+
+/** The Stripe payments on a reservation's folio (one per PaymentIntent) with what was refunded of each through Stripe. */
+export async function stripePaymentsOfBooking(c: Q, ownerId: string, bookingId: number): Promise<StripePayment[]> {
+  const paid = await c.query(
+    `SELECT split_part(receipt_reference,'#',1) AS pi,COALESCE(sum(-amount_cents),0)::bigint AS paid,min(created_at)::bigint AS at FROM folio_entries
+      WHERE owner_id=$1 AND booking_id=$2 AND entry_type='payment' AND payment_method='stripe' AND receipt_reference LIKE 'pi\\_%' GROUP BY 1 ORDER BY 3`,
+    [ownerId, bookingId],
+  );
+  const refunded = await c.query(`SELECT payment_intent_id AS pi,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND booking_id=$2 AND status=ANY($3::text[]) GROUP BY 1`, [ownerId, bookingId, ACTIVE_REFUND]);
+  const back = new Map(refunded.rows.map((r) => [String(r.pi), Number(r.cents)]));
+  return paid.rows.filter((r) => Number(r.paid) > 0).map((r) => {
+    const refundedCents = back.get(String(r.pi)) ?? 0;
+    return { paymentIntent: String(r.pi), paidCents: Number(r.paid), refundedCents, refundableCents: Math.max(0, Number(r.paid) - refundedCents), at: Number(r.at) };
+  });
+}
+
+type Share = { bookingId: number; paid: number; refunded: number };
+
+/**
+ * Which reservation(s) a refund of a PaymentIntent goes to. One reservation: all of it. Several (one online payment for
+ * several rooms): the reservation named in the refund's metadata (a refund from the PMS), otherwise what each still holds
+ * from that payment, in room order; anything above that goes to the last one.
+ */
+export function allocateRefund(amount: number, shares: Share[], hint: number | null): { bookingId: number; cents: number }[] {
+  if (!shares.length || !(amount > 0)) return [];
+  const named = hint !== null ? shares.find((s) => s.bookingId === hint) : undefined;
+  if (named || shares.length === 1) return [{ bookingId: (named ?? shares[0]).bookingId, cents: amount }];
+  const out: { bookingId: number; cents: number }[] = [];
+  let left = amount;
+  for (const s of shares) {
+    const take = Math.min(left, Math.max(0, s.paid - s.refunded));
+    if (take > 0) { out.push({ bookingId: s.bookingId, cents: take }); left -= take; }
+    if (left <= 0) break;
+  }
+  if (left > 0) {
+    const last = shares.at(-1)!.bookingId, row = out.find((o) => o.bookingId === last);
+    if (row) row.cents += left; else out.push({ bookingId: last, cents: left });
+  }
+  return out;
+}
+
+/** The reservations a PaymentIntent paid (folio payment lines `pi_…` / `pi_…#n`, else the payment transaction), in room order. */
+async function sharesOf(c: Q, ownerId: string, pi: string): Promise<Share[]> {
+  const lines = await c.query(
+    `SELECT booking_id,COALESCE(sum(-amount_cents),0)::bigint AS paid,min(receipt_reference) AS ref FROM folio_entries
+      WHERE owner_id=$1 AND entry_type='payment' AND payment_method='stripe' AND (receipt_reference=$2 OR receipt_reference LIKE $3) GROUP BY booking_id`,
+    [ownerId, pi, `${pi}#%`],
+  );
+  let rows = lines.rows.map((r) => ({ bookingId: Number(r.booking_id), paid: Number(r.paid), order: Number(String(r.ref).split("#")[1] ?? 0) }));
+  if (!rows.length) {
+    const t = (await c.query(`SELECT booking_id,amount_cents FROM payment_transactions WHERE owner_id=$1 AND provider='stripe' AND provider_reference=$2 AND status IN ('succeeded','paid')`, [ownerId, pi])).rows[0];
+    if (t) rows = [{ bookingId: Number(t.booking_id), paid: Number(t.amount_cents), order: 0 }];
+  }
+  rows.sort((a, b) => a.order - b.order || a.bookingId - b.bookingId);
+  const refunded = await c.query(`SELECT booking_id,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND payment_intent_id=$2 AND status=ANY($3::text[]) GROUP BY booking_id`, [ownerId, pi, ACTIVE_REFUND]);
+  const back = new Map(refunded.rows.map((r) => [Number(r.booking_id), Number(r.cents)]));
+  return rows.map((r) => ({ bookingId: r.bookingId, paid: r.paid, refunded: back.get(r.bookingId) ?? 0 }));
+}
+
+export type RefundSync = { unknown: boolean; written: { refundId: string; bookingId: number; cents: number }[]; reversed: { refundId: string; bookingId: number; cents: number }[]; failed: string[] };
+
+/**
+ * Book the refunds of one PaymentIntent on the folio, in the caller's transaction. Idempotent: a refund already booked
+ * is never booked again (a duplicate or late event, the button and the webhook both seeing it); a partial refund adds
+ * only its own amount; a refund that turns failed / canceled after it was booked is cancelled by a line of its own.
+ * `unknown`: no reservation has this payment (another hotel's, or never recorded) — nothing is written.
+ */
+export async function syncStripeRefunds(c: Q, ownerId: string, pi: string, refunds: StripeRefund[], o: { actor: string; now?: number }): Promise<RefundSync> {
+  const now = o.now ?? Date.now(), out: RefundSync = { unknown: false, written: [], reversed: [], failed: [] };
+  const mine = refunds.filter((r) => r && typeof r.id === "string" && r.id && idOf(r.payment_intent) === pi && Number.isSafeInteger(Number(r.amount)) && Number(r.amount) > 0 && (!r.currency || String(r.currency).toLowerCase() === "eur"));
+  const first = await sharesOf(c, ownerId, pi);
+  if (!first.length) return { ...out, unknown: true };
+  // every reservation of the payment locked (id order: the same order as any other path), then read again under the lock
+  const locked = new Map<number, Record<string, unknown>>();
+  for (const id of [...new Set(first.map((s) => s.bookingId))].sort((a, b) => a - b)) {
+    const b = (await c.query(`SELECT id,reference,total_cents,balance_cents,check_in,check_out,folio_initialized_at,created_at,status FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [ownerId, id])).rows[0];
+    if (b) locked.set(id, b);
+  }
+  const touched = new Set<number>();
+  const firstPaymentAt = (await c.query(`SELECT min(created_at)::bigint AS at FROM folio_entries WHERE owner_id=$1 AND entry_type='payment' AND payment_method='stripe' AND (receipt_reference=$2 OR receipt_reference LIKE $3)`, [ownerId, pi, `${pi}#%`])).rows[0]?.at;
+  const firstPaymentAtMs = firstPaymentAt === null || firstPaymentAt === undefined ? null : Number(firstPaymentAt);
+  const booked = new Map<string, Record<string, unknown>[]>();
+  if (mine.length) for (const r of (await c.query(`SELECT * FROM stripe_refunds WHERE owner_id=$1 AND refund_id=ANY($2::text[])`, [ownerId, mine.map((r) => r.id)])).rows) booked.set(String(r.refund_id), [...(booked.get(String(r.refund_id)) ?? []), r]);
+  for (const r of [...mine].sort((a, b) => Number(a.created ?? 0) - Number(b.created ?? 0))) {
+    const status = String(r.status ?? "succeeded"), rows = booked.get(r.id) ?? [];
+    if (ACTIVE_REFUND.includes(status)) {
+      if (rows.length) continue; // booked already (by the button or an earlier event)
+      const shares = (await sharesOf(c, ownerId, pi)).filter((s) => locked.has(s.bookingId));
+      const hint = Number(r.metadata?.booking_id);
+      // a refund made before the payment reached the folio is already in it: a payment refunded by the time it was
+      // recorded is held and recorded by staff at the amount kept («Η χρέωση έγινε»). Noted (status `predates`), not booked.
+      const predates = Number(r.created ?? 0) > 0 && firstPaymentAtMs !== null && Number(r.created) * 1000 < firstPaymentAtMs;
+      for (const part of allocateRefund(Number(r.amount), shares, Number.isSafeInteger(hint) ? hint : null)) {
+        const ins = await c.query(`INSERT INTO stripe_refunds(owner_id,refund_id,booking_id,payment_intent_id,amount_cents,status,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING RETURNING refund_id`, [ownerId, r.id, part.bookingId, pi, part.cents, predates ? "predates" : status, o.actor, now]);
+        if (!ins.rowCount || predates) continue;
+        const b = locked.get(part.bookingId)!;
+        await ensureFolio(c, ownerId, b as never);
+        const line = await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'refund','other',$3,$4,'guest',$5,$6,'stripe',$7) RETURNING id`, [ownerId, part.bookingId, "Επιστροφή Stripe / Stripe refund", part.cents, o.actor, now, r.id]);
+        await c.query(`UPDATE stripe_refunds SET folio_entry_id=$1 WHERE owner_id=$2 AND refund_id=$3 AND booking_id=$4`, [line.rows[0].id, ownerId, r.id, part.bookingId]);
+        await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'stripe_refund',$4,$5,$6)`, [ownerId, part.bookingId, o.actor, JSON.stringify({ balance_cents: Number(b.balance_cents) }), JSON.stringify({ refund: r.id, payment_intent: pi, amount_cents: part.cents, status }), now]);
+        out.written.push({ refundId: r.id, bookingId: part.bookingId, cents: part.cents });
+        touched.add(part.bookingId);
+      }
+    } else if (FAILED_REFUND.includes(status)) {
+      const live = rows.filter((x) => ACTIVE_REFUND.includes(String(x.status)));
+      if (!live.length && rows.length) continue; // failure already handled
+      if (live.length) {
+        for (const x of live) {
+          const bookingId = Number(x.booking_id), cents = Number(x.amount_cents), b = locked.get(bookingId);
+          if (!b) continue;
+          const line = await c.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'refund','other',$3,$4,'guest',$5,$6,'stripe',$7) RETURNING id`, [ownerId, bookingId, "Αποτυχία επιστροφής Stripe / Stripe refund failed", -cents, o.actor, now, `${r.id}:failed`]);
+          await c.query(`UPDATE stripe_refunds SET status=$1,reversal_entry_id=$2,updated_at=$3 WHERE owner_id=$4 AND refund_id=$5 AND booking_id=$6`, [status, line.rows[0].id, now, ownerId, r.id, bookingId]);
+          await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'stripe_refund_failed',$4,$5,$6)`, [ownerId, bookingId, o.actor, JSON.stringify({ refund: r.id, status: String(x.status) }), JSON.stringify({ refund: r.id, status, amount_cents: -cents }), now]);
+          out.reversed.push({ refundId: r.id, bookingId, cents });
+          touched.add(bookingId);
+        }
+      } else {
+        // failed before it was ever booked: recorded (so a later event changes nothing), no folio line
+        const shares = (await sharesOf(c, ownerId, pi)).filter((s) => locked.has(s.bookingId));
+        const hint = Number(r.metadata?.booking_id);
+        for (const part of allocateRefund(Number(r.amount), shares, Number.isSafeInteger(hint) ? hint : null)) await c.query(`INSERT INTO stripe_refunds(owner_id,refund_id,booking_id,payment_intent_id,amount_cents,status,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING`, [ownerId, r.id, part.bookingId, pi, part.cents, status, o.actor, now]);
+      }
+      const b = locked.get(Number(live[0]?.booking_id ?? first[0].bookingId));
+      out.failed.push(r.id);
+      await pushNotification(c, ownerId, { kind: "payment", titleEl: `Η επιστροφή ${euro(Number(r.amount))} μέσω Stripe ΑΠΕΤΥΧΕ · ${String(b?.reference ?? "")} (${r.id}) — τα χρήματα δεν επέστρεψαν στον επισκέπτη, ελέγξτε το Stripe`, titleEn: `Stripe refund of ${euro(Number(r.amount))} FAILED · ${String(b?.reference ?? "")} (${r.id}) — the money did not go back to the guest, check Stripe`, link: b ? `/pms/reservations/${String(b.id)}` : "/pms/payments" });
+    }
+  }
+  for (const id of touched) await recalcBooking(c, ownerId, id);
+  return out;
+}
+
+/** The Stripe calls the refund paths need (a fake in tests). */
+export type RefundStripe = {
+  listRefunds(paymentIntent: string): Promise<StripeRefund[]>;
+  retrieveIntent(paymentIntent: string): Promise<{ id: string; status: string; amount_received?: number | null; currency?: string | null; latest_charge?: unknown }>;
+  createRefund(params: { payment_intent: string; amount: number; reason: "requested_by_customer"; metadata: Record<string, string> }, idempotencyKey: string): Promise<StripeRefund>;
+};
+
+const permanent = (e: unknown) => [400, 401, 403, 404].includes(Number((e as { statusCode?: number })?.statusCode));
+
+/** The event types handled here — the Stripe webhook endpoint must be set to send them (Stripe Dashboard → Webhooks → the endpoint → events). */
+export const REFUND_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"];
+
+/**
+ * A Stripe refund event: the refunds of its PaymentIntent are read from Stripe (the event alone may not list them) and
+ * booked. Returns the HTTP answer for the webhook: 503 while Stripe cannot be read (Stripe sends the event again), 200
+ * otherwise — an unknown payment is logged and ignored, never an error.
+ */
+export async function applyStripeRefundEvent(tx: Tx, stripe: Pick<RefundStripe, "listRefunds">, ownerId: string, event: { type: string; data: { object: Record<string, unknown> } }): Promise<{ status: number; body: Record<string, unknown> }> {
+  const obj = event.data.object ?? {};
+  const pi = idOf(obj.payment_intent as string | { id: string } | null);
+  if (!pi || !pi.startsWith("pi_")) return { status: 200, body: { ok: true, ignored: true, reason: "NO_PAYMENT_INTENT" } };
+  let refunds: StripeRefund[];
+  try {
+    refunds = await stripe.listRefunds(pi);
+  } catch (e) {
+    if (!permanent(e)) return { status: 503, body: { ok: false, error: "STRIPE_UNREACHABLE" } };
+    console.warn("stripe refund event: refunds not readable", pi, event.type);
+    return { status: 200, body: { ok: true, ignored: true, reason: "NOT_READABLE" } };
+  }
+  // the event's own refund in its latest state (a list read a moment earlier than the event never hides it)
+  if (event.type.startsWith("refund.") || event.type === "charge.refund.updated") {
+    const own = obj as unknown as StripeRefund;
+    if (typeof own.id === "string") refunds = [...refunds.filter((r) => r.id !== own.id), own];
+  }
+  const r = await tx((c) => syncStripeRefunds(c, ownerId, pi, refunds, { actor: "stripe-webhook" }));
+  if (r.unknown) {
+    console.warn("stripe refund event for a payment no reservation has", pi, event.type);
+    return { status: 200, body: { ok: true, ignored: true, reason: "UNKNOWN_PAYMENT" } };
+  }
+  return { status: 200, body: { ok: true, refunds: r.written.length, reversed: r.reversed.length } };
+}
+
+/**
+ * «Επιστροφή μέσω Stripe» on a reservation: up to what this reservation paid with that payment and Stripe still holds.
+ * `confirmAmountCents` (the second confirmation, typed by staff) must repeat the amount. The refund is booked here with
+ * its Stripe id, so the webhook that follows changes nothing. Idempotency key: the payment, the reservation, what Stripe
+ * had refunded before and the amount — a double click or a second tab sends the same refund once.
+ */
+export async function refundFromPms(tx: Tx, stripe: RefundStripe, o: { ownerId: string; actor: string; bookingId: number; paymentIntent: string; amountCents: number; confirmAmountCents?: number }) {
+  const plan = await tx(async (c) => {
+    const b = (await c.query(`SELECT id,reference FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId])).rows[0];
+    if (!b) throw Error("NOT_FOUND");
+    const p = (await stripePaymentsOfBooking(c, o.ownerId, o.bookingId)).find((x) => x.paymentIntent === o.paymentIntent);
+    if (!p) throw Error("REFUND_NO_PAYMENT");
+    if (o.amountCents > p.refundableCents) throw Error(`REFUND_EXCEEDS_PAID:${p.refundableCents}`);
+    return { reference: String(b.reference) };
+  });
+  if (o.confirmAmountCents !== o.amountCents) throw Error(`CONFIRM_REFUND:${o.amountCents}`);
+  let intent;
+  try { intent = await stripe.retrieveIntent(o.paymentIntent); } catch (e) { throw Error(permanent(e) ? "PI_NOT_FOUND" : "STRIPE_UNREACHABLE"); }
+  const charge = intent.latest_charge && typeof intent.latest_charge === "object" ? (intent.latest_charge as { amount_refunded?: number; disputed?: boolean }) : null;
+  if (intent.status !== "succeeded" || !charge) throw Error("REFUND_NOT_SUCCEEDED");
+  if (charge.disputed) throw Error("REFUND_DISPUTED");
+  const before = Number(charge.amount_refunded ?? 0), held = Number(intent.amount_received ?? 0) - before;
+  if (o.amountCents > held) throw Error(`REFUND_EXCEEDS_STRIPE:${Math.max(0, held)}`);
+  let refund: StripeRefund;
+  try {
+    refund = await stripe.createRefund(
+      { payment_intent: o.paymentIntent, amount: o.amountCents, reason: "requested_by_customer", metadata: { kind: "pms_refund", owner_id: o.ownerId, booking_id: String(o.bookingId), booking_reference: plan.reference, actor: o.actor } },
+      `corali-refund-${o.paymentIntent}-${o.bookingId}-${before}-${o.amountCents}`,
+    );
+  } catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code === "charge_already_refunded") throw Error("REFUND_ALREADY_REFUNDED");
+    if (code === "charge_disputed") throw Error("REFUND_DISPUTED");
+    if (permanent(e)) throw Error(`REFUND_REFUSED${code ? `:${code}` : ""}`);
+    throw Error("STRIPE_UNREACHABLE");
+  }
+  // booked at once with Stripe's answer (Stripe's refund object carries the PaymentIntent)
+  const r = await tx((c) => syncStripeRefunds(c, o.ownerId, o.paymentIntent, [{ ...refund, payment_intent: o.paymentIntent }], { actor: o.actor }));
+  return { refundId: refund.id, status: String(refund.status ?? ""), booked: r.written.reduce((s, w) => s + w.cents, 0), failed: r.failed.length > 0 };
+}

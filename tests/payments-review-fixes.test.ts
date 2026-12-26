@@ -30,10 +30,10 @@ const o = "hotel-corali";
 const notifications = { pushNotification: async (c: Q, owner: string, n: { kind: string; titleEl: string; titleEn: string; link?: string }) => { await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,$2,$3,$4,$5,$6)`, [owner, n.kind, n.titleEl, n.titleEn, n.link ?? "/pms", Date.now()]); } };
 const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": moduleFromSource("lib/folio.ts") });
 const progressDep = { "../scripts/payment-progress-core.mjs": progress };
-const balancePayment = moduleFromSource("lib/balance-payment.ts", progressDep);
+const balancePayment = moduleFromSource("lib/balance-payment.ts", { ...progressDep, "./payment-wait-i18n.ts": moduleFromSource("lib/payment-wait-i18n.ts") });
 const webhook = moduleFromSource("lib/balance-webhook.ts", { "@/lib/balance-payment": balancePayment, "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, ...progressDep });
 const fulfillment = moduleFromSource("lib/booking-fulfillment.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/stripe-fulfillment": moduleFromSource("lib/stripe-fulfillment.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined } });
-const cardCharge = moduleFromSource("lib/pms-card-charge.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/booking-fulfillment": fulfillment, ...progressDep });
+const cardCharge = moduleFromSource("lib/pms-card-charge.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/booking-fulfillment": fulfillment, ...progressDep, "./payment-wait-i18n.ts": moduleFromSource("lib/payment-wait-i18n.ts") });
 
 async function setup() {
   const database = new PGlite();
@@ -2255,6 +2255,7 @@ function webhookRoute(t: Awaited<ReturnType<typeof setup>>, event: any, retrieve
     "@/lib/stripe-dispute": moduleFromSource("lib/stripe-dispute.ts", progressDep),
     "@/lib/request-limit": { clientIp: () => "1.1.1.1" },
     "@/lib/security-center": { recordSecurityEvent: async () => undefined },
+    "@/lib/stripe-refunds": { REFUND_EVENTS: ["charge.refunded"], applyStripeRefundEvent: async () => { throw Error("not a refund event"); } },
   });
   const post = () => route.POST(new Request("https://hotel.test/api/webhooks/stripe", { method: "POST", headers: { "stripe-signature": "sig" }, body: "{}" }));
   return { calls, post };
