@@ -47,11 +47,14 @@ async function handlePOST(request: Request) {
     if (x.action === "remove") await removeAnnouncement(u.ownerId, x.id);
     else {
       const id = await createAnnouncement(u.ownerId, u.id, x);
-      // Also on the room TVs (all screens, or the guest's / the group's rooms) when asked and the message starts now;
-      // a message for later goes to the TVs when it starts (cron → /api/pms/announcements/deliver).
-      if (x.tv && x.startsAt <= Date.now() + 60_000) {
-        const targets = JSON.parse(String((await db().query(`SELECT target_bookings_json FROM guest_announcements WHERE owner_id=$1 AND id=$2`, [u.ownerId, id])).rows[0]?.target_bookings_json ?? "null")) as number[] | null;
-        await announcementToTv(u.ownerId, u.id, { bookingId: x.bookingId, targets, kind: x.kind, titleEl: x.titleEl, titleEn: x.titleEn, bodyEl: x.bodyEl, bodyEn: x.bodyEn });
+      // Also on the room TVs (all screens, or the checked-in guest's / group's rooms) when asked and the message starts
+      // now (createAnnouncement decided: not pending); a message for later goes when it starts (cron → .../deliver).
+      const row = (await db().query(`SELECT target_bookings_json,deliver_pending FROM guest_announcements WHERE owner_id=$1 AND id=$2`, [u.ownerId, id])).rows[0];
+      if (x.tv && row && Number(row.deliver_pending) !== 1) {
+        const targets = JSON.parse(String(row.target_bookings_json ?? "null")) as number[] | null;
+        // The message is saved either way; a TV that could not show it is marked in the list, not a failed save.
+        const result = await announcementToTv(u.ownerId, u.id, { bookingId: x.bookingId, targets, kind: x.kind, titleEl: x.titleEl, titleEn: x.titleEn, bodyEl: x.bodyEl, bodyEn: x.bodyEn }).then(() => "sent", (e) => { console.error("Guest message TV failed", id, e); return "tv_failed"; });
+        await db().query(`UPDATE guest_announcements SET deliver_result=$3 WHERE owner_id=$1 AND id=$2`, [u.ownerId, id, result]);
       }
     }
     return Response.json(await state(u.ownerId));

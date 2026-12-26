@@ -211,6 +211,7 @@ body:has(.pms){background:#f2f4f6}
 .gmBadge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;background:var(--surface-2)}
 .gmBadge.offer{background:#fff1d1;color:#8a5a00}.gmBadge.happy_hour{background:#fde2d6;color:#a2401c}.gmBadge.personal{background:#ece9fb;color:#4a3fae}
 .gmItem.future{opacity:.75}
+.gmItem small.gmDelivery{display:block;margin-top:2px}.gmItem small.gmWarn{color:#b45309;font-weight:600}
 @media(max-width:700px){.depHours{grid-template-columns:1fr}.gmItem{grid-template-columns:1fr}}
 .pricingPage .prcTop{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:18px;margin-bottom:18px;align-items:start}
 .pricingPage .prcTop>article{margin:0;padding:20px 22px;background:#fff;border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-sm)}

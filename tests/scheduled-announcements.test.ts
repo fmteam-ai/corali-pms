@@ -31,7 +31,7 @@ async function setup() {
   await booking(7, 1, "checked_in", 2, 0);
   await booking(8, 2, "checked_in", 2, 2);
   await booking(9, 3, "checked_out", 2, 2);
-  const pushes: { ids: unknown; title: string }[] = [], tvs: { rooms: unknown; text: unknown; userId: number }[] = [];
+  const pushes: { ids: unknown; title: string }[] = [], tvs: { rooms: unknown; text: unknown; userId: number }[] = [], tvFail = { on: false };
   const guestPush = {
     pushAnnouncement: async (_o: string, ids: unknown, t: { titleEl: string }) => { pushes.push({ ids: plain(ids), title: t.titleEl }); return 1; },
     pushAnnouncementAfter: (_o: string, ids: unknown, t: { titleEl: string }) => { pushes.push({ ids: plain(ids), title: t.titleEl }); },
@@ -50,12 +50,13 @@ async function setup() {
   const delivery = moduleFromSource("lib/announcement-delivery.ts", {
     ...common,
     "@/lib/guest-portal": portal,
-    "@/lib/tv-messages": { sendTvMessage: async (_o: string, userId: number, body: unknown, rooms: unknown) => { tvs.push({ rooms: plain(rooms), text: plain(body), userId }); return { id: 1, roomIds: rooms === "all" ? [1, 2] : rooms }; } },
+    "@/lib/tv-messages": { sendTvMessage: async (_o: string, userId: number, body: unknown, rooms: unknown) => { if (tvFail.on) throw new Error("NO_ROOMS"); tvs.push({ rooms: plain(rooms), text: plain(body), userId }); return { id: 1, roomIds: rooms === "all" ? [1, 2] : rooms }; } },
   });
   type Input = Record<string, unknown>;
   const create = (x: Input) => (portal.createAnnouncement as (o: string, u: number, x: Input) => Promise<number>)(o, 5, { departmentId: null, bookingId: null, kind: "offer", titleEl: "Προσφορά", titleEn: "Offer", bodyEl: "Κοκτέιλ -20%", bodyEn: "Cocktails -20%", endsAt: null, ...x });
-  const deliver = (at: number) => (delivery.deliverDueAnnouncements as (o: string, now: number) => Promise<{ delivered: number; skipped: number }>)(o, at).then(plain);
-  return { database, o, now, create, deliver, pushes, tvs };
+  const deliver = (at: number) => (delivery.deliverDueAnnouncements as (o: string, now: number) => Promise<{ delivered: number; skipped: number; failed: number }>)(o, at).then(plain);
+  const result = async (id: number) => (await database.query<{ r: string | null }>(`SELECT deliver_result r FROM guest_announcements WHERE id=$1`, [id])).rows[0].r;
+  return { database, o, now, create, deliver, pushes, tvs, tvFail, result, booking, day };
 }
 
 test("a message for later: nothing at save, phone + TV once when it starts, never again", async () => {
@@ -66,11 +67,11 @@ test("a message for later: nothing at save, phone + TV once when it starts, neve
     const row = (await database.query<{ on_tv: number; deliver_pending: number }>(`SELECT on_tv,deliver_pending FROM guest_announcements WHERE id=$1`, [id])).rows[0];
     assert.equal(Number(row.on_tv), 1);
     assert.equal(Number(row.deliver_pending), 1);
-    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 0, skipped: 0 }, "not before its time");
-    assert.deepEqual(await deliver(now + 2 * 3_600_000 + 30_000), { delivered: 1, skipped: 0 });
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 0, skipped: 0, failed: 0 }, "not before its time");
+    assert.deepEqual(await deliver(now + 2 * 3_600_000 + 30_000), { delivered: 1, skipped: 0, failed: 0 });
     assert.deepEqual(pushes, [{ ids: null, title: "Προσφορά" }], "every guest with the app");
     assert.deepEqual(tvs, [{ rooms: "all", text: { el: "Προσφορά\nΚοκτέιλ -20%", en: "Offer\nCocktails -20%" }, userId: 5 }]);
-    assert.deepEqual(await deliver(now + 2 * 3_600_000 + 90_000), { delivered: 0, skipped: 0 }, "sent once");
+    assert.deepEqual(await deliver(now + 2 * 3_600_000 + 90_000), { delivered: 0, skipped: 0, failed: 0 }, "sent once");
     assert.equal(pushes.length, 1);
     assert.ok(Number((await database.query<{ d: number }>(`SELECT delivered_at d FROM guest_announcements WHERE id=$1`, [id])).rows[0].d) > 0);
   } finally { await database.close(); }
@@ -81,23 +82,25 @@ test("a message that starts now is sent at save (not again by the cron); without
   try {
     await create({ startsAt: now, tv: false });
     assert.equal(pushes.length, 1, "phones at once");
-    assert.deepEqual(await deliver(now + 60_000), { delivered: 0, skipped: 0 });
+    assert.deepEqual(await deliver(now + 60_000), { delivered: 0, skipped: 0, failed: 0 });
     await create({ startsAt: now + 3_600_000, tv: false });
-    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0 });
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0, failed: 0 });
     assert.equal(pushes.length, 2);
     assert.deepEqual(tvs, [], "no TV unless asked");
   } finally { await database.close(); }
 });
 
 test("a group offer is matched when it starts: only the guests (and rooms) in the group then", async () => {
-  const { database, now, create, deliver, pushes, tvs } = await setup();
+  const { database, now, create, deliver, pushes, tvs, booking } = await setup();
   try {
     const id = await create({ startsAt: now + 3_600_000, tv: true, audience: { segment: "families", departmentId: null, languages: [] } });
     await database.query(`UPDATE guest_announcements SET target_bookings_json='[7]' WHERE id=$1`, [id]); // stale list from the day it was saved
-    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0 });
-    assert.deepEqual(pushes, [{ ids: [8], title: "Προσφορά" }], "the family in the hotel now (not the checked-out one)");
-    assert.deepEqual(tvs.map((t) => t.rooms), [[2]], "only room 113");
-    assert.equal((await database.query<{ t: string }>(`SELECT target_bookings_json t FROM guest_announcements WHERE id=$1`, [id])).rows[0].t, "[8]", "the app shows it to the same guests");
+    await booking(10, 3, "confirmed", 2, 1); // a family booked into 114 that has not checked in yet
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0, failed: 0 });
+    const ids = pushes[0].ids as number[];
+    assert.ok(ids.includes(8) && !ids.includes(7) && !ids.includes(9), `the families in the hotel now (not the couple, not the checked-out family): ${ids}`);
+    assert.deepEqual(tvs.map((t) => t.rooms), [[2]], "only room 113 (checked in); not 114 before its check-in");
+    assert.equal((await database.query<{ t: string }>(`SELECT target_bookings_json t FROM guest_announcements WHERE id=$1`, [id])).rows[0].t, JSON.stringify(ids), "the app shows it to the same guests");
   } finally { await database.close(); }
 });
 
@@ -106,7 +109,7 @@ test("a group with nobody now can be scheduled; at its time nobody → nothing s
   try {
     await database.query(`UPDATE bookings SET children=0 WHERE id=8`);
     await create({ startsAt: now + 3_600_000, tv: true, audience: { segment: "families", departmentId: null, languages: [] } });
-    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 0, skipped: 1 });
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 0, skipped: 1, failed: 0 });
     assert.deepEqual(pushes, []);
     assert.deepEqual(tvs, []);
     await assert.rejects(create({ startsAt: now, audience: { segment: "families", departmentId: null, languages: [] } }), /NO_AUDIENCE/);
@@ -122,7 +125,7 @@ test("deleted, ended, too late (server down) or saved before v207.7 → never se
     await create({ startsAt: now + 5 * 60_000, tv: true });
     // A message from before this version: no deliver_pending, even if its start is now.
     await database.query(`INSERT INTO guest_announcements(owner_id,kind,title_el,starts_at,created_at) VALUES($1,'info','Παλιό',$2,$2)`, [o, now - 60_000]);
-    assert.deepEqual(await deliver(now + 7 * 3_600_000), { delivered: 0, skipped: 2 }, "ended one + 7h late one skipped; deleted and old untouched");
+    assert.deepEqual(await deliver(now + 7 * 3_600_000), { delivered: 0, skipped: 2, failed: 0 }, "ended one + 7h late one skipped; deleted and old untouched");
     assert.deepEqual(pushes, []);
     assert.deepEqual(tvs, []);
   } finally { await database.close(); }
@@ -134,16 +137,16 @@ test("one booking: phone of that guest + that room's TV; the cron asks the PMS o
     await create({ startsAt: now + 3_600_000, bookingId: 7, tv: true });
     const { runScheduledAnnouncements, deliverSignature, DELIVER_PATH } = await import("../scripts/announcement-deliver-core.mjs");
     const calls: { url: string; init: { headers: Record<string, string>; body: string } }[] = [];
-    const fetchImpl = async (url: string, init: { headers: Record<string, string>; body: string }) => { calls.push({ url, init }); return new Response(JSON.stringify({ ok: true, delivered: 1, skipped: 0 }), { status: 200 }); };
+    const fetchImpl = async (url: string, init: { headers: Record<string, string>; body: string }) => { calls.push({ url, init }); return new Response(JSON.stringify({ ok: true, delivered: 1, skipped: 0, failed: 0 }), { status: 200 }); };
     const pool = { query: (sql: string, p: unknown[]) => database.query(sql, p).then((r) => ({ rows: r.rows, rowCount: r.rows.length })) };
     assert.equal(await runScheduledAnnouncements({ pool, owner: o, secret: "k", origin: "https://pms.example/", fetchImpl, now }), null, "nothing due: no request");
     assert.equal(calls.length, 0);
-    assert.deepEqual(await runScheduledAnnouncements({ pool, owner: o, secret: "k", origin: "https://pms.example/", fetchImpl, now: now + 3_600_000 }), { delivered: 1, skipped: 0 });
+    assert.deepEqual(await runScheduledAnnouncements({ pool, owner: o, secret: "k", origin: "https://pms.example/", fetchImpl, now: now + 3_600_000 }), { delivered: 1, skipped: 0, failed: 0 });
     assert.equal(calls[0].url, `https://pms.example${DELIVER_PATH}`);
     const h = calls[0].init.headers;
     assert.equal(h["x-corali-sig"], deliverSignature("k", h["x-corali-ts"], calls[0].init.body));
     await assert.rejects(runScheduledAnnouncements({ pool, owner: o, secret: "k", origin: "https://pms.example", fetchImpl: async () => new Response(JSON.stringify({ error: "UNAUTHORIZED" }), { status: 401 }), now: now + 3_600_000 }), /DELIVER_HTTP_401 UNAUTHORIZED/);
-    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0 });
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0, failed: 0 });
     assert.deepEqual(pushes, [{ ids: 7, title: "Προσφορά" }]);
     assert.deepEqual(tvs.map((t) => t.rooms), [[1]]);
   } finally { await database.close(); }
@@ -156,4 +159,41 @@ test("wiring: PMS route verifies the same signature; the cron runs it every minu
   assert.match(readFileSync("scripts/announcement-deliver-core.mjs", "utf8"), /corali-announce-deliver:\$\{secret\}:\$\{ts\}:\$\{body\}/);
   assert.match(readFileSync("scripts/run-message-automations.mjs", "utf8"), /track\("Scheduled hotel messages",\(\)=>runScheduledAnnouncements\(\{pool,owner,secret,origin:process\.env\.PMS_ORIGIN\}\)\)/);
   for (const f of ["scripts/package-cpanel.sh", "scripts/verify-package.sh"]) assert.match(readFileSync(f, "utf8"), /scripts\/announcement-deliver-core\.mjs/, f);
+});
+
+test("TV only for guests who checked in: a personal message for an arriving guest goes to the phone, not to the room TV", async () => {
+  const { database, now, create, deliver, pushes, tvs, result, booking } = await setup();
+  try {
+    await booking(10, 3, "confirmed", 2, 0); // arriving, room 114 already assigned (the previous guest may still be there)
+    const id = await create({ startsAt: now + 3_600_000, bookingId: 10, tv: true });
+    assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0, failed: 0 });
+    assert.deepEqual(pushes, [{ ids: 10, title: "Προσφορά" }]);
+    assert.deepEqual(tvs, [], "the room TV is not used before the check-in");
+    assert.equal(await result(id), "sent");
+  } finally { await database.close(); }
+});
+
+test("outcome saved per message (shown in the PMS): TV error → tv_failed; ended / late recorded; one failure never stops the rest", async () => {
+  const { database, now, create, deliver, pushes, tvFail, result } = await setup();
+  try {
+    const ended = await create({ startsAt: now + 2 * 60_000, endsAt: now + 3 * 60_000, tv: true });
+    const tvBroken = await create({ startsAt: now + 4 * 60_000, tv: true });
+    const ok = await create({ startsAt: now + 5 * 60_000, tv: false });
+    tvFail.on = true;
+    assert.deepEqual(await deliver(now + 6 * 60_000), { delivered: 1, skipped: 1, failed: 1 });
+    assert.equal(await result(ended), "ended");
+    assert.equal(await result(tvBroken), "tv_failed");
+    assert.equal(await result(ok), "sent");
+    assert.equal(pushes.length, 2, "the phones still got both");
+    const late = await create({ startsAt: now + 10 * 60_000, tv: false });
+    assert.deepEqual(await deliver(now + 7 * 3_600_000), { delivered: 0, skipped: 1, failed: 0 });
+    assert.equal(await result(late), "late");
+  } finally { await database.close(); }
+});
+
+test("the save route sends to the TV only when the saved message is not pending (one decision, no double TV)", () => {
+  const route = readFileSync("app/api/pms/announcements/route.ts", "utf8");
+  assert.match(route, /if \(x\.tv && row && Number\(row\.deliver_pending\) !== 1\)/);
+  assert.doesNotMatch(route, /x\.startsAt <= Date\.now\(\)/);
+  assert.match(readFileSync("lib/announcement-delivery.ts", "utf8"), /FOR UPDATE SKIP LOCKED/);
 });

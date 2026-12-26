@@ -84,7 +84,7 @@ const C0_COLUMNS: Record<string, string[]> = {
   // 11th review 16/12/2026: a reception notice sent to ALL rooms (nullable, no default)
   tv_messages: ["to_all", "booking_id"],
   // v207.7 (owner 26/12/2026): scheduled hotel messages → phones + room TVs when they start (nullable, no default)
-  guest_announcements: ["on_tv", "deliver_pending", "delivered_at"],
+  guest_announcements: ["on_tv", "deliver_pending", "delivered_at", "deliver_result"],
 };
 const C0_EXISTING = [
   "booking_sessions.provider_session_id:text:YES:", "booking_sessions.fulfilled_booking_id:bigint:YES:", "booking_sessions.async_pending_at:bigint:YES:",
@@ -121,7 +121,7 @@ const C0_EXISTING = [
   // 3rd review 17/12/2026: whose «Do not disturb» it is.
   "tv_screens.dnd_booking_id:bigint:YES:",
   // v207.7: scheduled hotel messages (nullable columns + one partial index).
-  "guest_announcements.on_tv:bigint:YES:", "guest_announcements.deliver_pending:bigint:YES:", "guest_announcements.delivered_at:bigint:YES:",
+  "guest_announcements.on_tv:bigint:YES:", "guest_announcements.deliver_pending:bigint:YES:", "guest_announcements.delivered_at:bigint:YES:", "guest_announcements.deliver_result:text:YES:",
   "CREATE INDEX guest_announcements_pending_idx ON public.guest_announcements USING btree (owner_id, starts_at) WHERE (deliver_pending = 1)",
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
 ].sort();
@@ -318,8 +318,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 128 = 127 + when the room's presence sensor last saw someone (room_ac_devices.presence_motion_at, v207.5)
   // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
   // 131 = 129 + the one-night surcharge table and its index (one_night_surcharges, v207.7)
-  // 135 = 131 + the scheduled hotel messages: three nullable columns + one partial index (guest_announcements, v207.7)
-  assert.equal(c0Statements.length, 135, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 3 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
+  assert.equal(c0Statements.length, 136, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
