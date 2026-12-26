@@ -25,7 +25,9 @@ export function NewReservationForm({ lang, rooms, defaultRoomId, defaultCheckIn,
   const [checkIn, setCheckIn] = useState(defaultCheckIn ?? ""), [checkOut, setCheckOut] = useState(defaultCheckOut ?? "");
   const [roomId, setRoomId] = useState<string>(defaultRoomId ? String(defaultRoomId) : "");
   const [adults, setAdults] = useState("2"), [children, setChildren] = useState("0");
-  const [quote, setQuote] = useState<ReceptionQuote | null>(null), [quoting, setQuoting] = useState(false);
+  // The quote and the stay it was made for: after any change of dates, room or guests the old quote is never used (its
+  // price, charges or plans) and creating waits until the new one has arrived (review 26/12/2026).
+  const [quoted, setQuoted] = useState<{ key: string; quote: ReceptionQuote | null } | null>(null);
   const [planKey, setPlanKey] = useState("");
   // The amount box: filled from the engine until staff type their own (manual), then kept.
   const [amount, setAmount] = useState(""), [manual, setManual] = useState(false), [paid, setPaid] = useState("0");
@@ -45,26 +47,30 @@ export function NewReservationForm({ lang, rooms, defaultRoomId, defaultCheckIn,
     if (!checkIn || !checkOut || checkOut <= checkIn) return;
     const controller = new AbortController();
     const id = setTimeout(async () => {
-      setQuoting(true);
       try {
         const r = await fetch("/api/pms/reservations/quote", { method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal, body: JSON.stringify({ roomId: roomId ? Number(roomId) : null, checkIn, checkOut, adults: Math.max(1, Number(adults) || 1), children: Math.max(0, Number(children) || 0) }) });
         const d = await r.json().catch(() => ({}));
-        setQuote(r.ok && d.quote ? (d.quote as ReceptionQuote) : null);
-      } catch { /* aborted or offline: keep the form usable, the amount can be typed */ } finally { if (!controller.signal.aborted) setQuoting(false); }
+        if (!controller.signal.aborted) setQuoted({ key: stayKey, quote: r.ok && d.quote ? (d.quote as ReceptionQuote) : null });
+      } catch { /* aborted, or offline: no engine price, the amount can be typed */ if (!controller.signal.aborted) setQuoted({ key: stayKey, quote: null }); }
     }, 300);
     return () => { clearTimeout(id); controller.abort(); };
   }, [stayKey, checkIn, checkOut, roomId, adults, children]);
+  const datesValid = Boolean(checkIn && checkOut && checkOut > checkIn);
+  const quoting = datesValid && quoted?.key !== stayKey;
+  const quote = !quoting && quoted?.key === stayKey ? quoted.quote : null;
   const plan = quote?.plans.find((p) => p.key === planKey) ?? quote?.plans[0] ?? null;
   // The engine's amount goes into the box unless staff typed their own.
   const engineCents = plan?.roomCents ?? null;
   const shownAmount = !manual && engineCents !== null ? centsToInput(engineCents) : amount;
   const typedCents = parseEuroAmount(shownAmount);
-  const isManual = engineCents !== null && typedCents !== null && typedCents !== engineCents;
+  // A manual price only when staff edited the box (never a stale or reloaded engine amount)
+  const isManual = manual && engineCents !== null && typedCents !== null && typedCents !== engineCents;
   const chargesCents = quote?.chargesCents ?? 0;
   const grand = (typedCents ?? 0) + chargesCents;
 
   async function submit(f: FormData) {
     setMsg("");
+    if (quoting) { setMsg(t("new.quotePending")); return; }
     const phoneLocal = String(f.get("phoneLocal") ?? "").trim();
     if (!validLocalPhone(phoneLocal)) { setMsg(t("new.invalidPhone")); return; }
     if (parseEuroAmount(shownAmount) === null || parseEuroAmount(paid, true) === null) { setMsg(t("new.invalidAmount")); return; }
@@ -88,7 +94,7 @@ export function NewReservationForm({ lang, rooms, defaultRoomId, defaultCheckIn,
     {words && <p className="stayWords" aria-live="polite">📅 {words}</p>}
     <label>{t("new.room")}<select name="roomId" value={roomId} onChange={(e) => setRoomId(e.target.value)}><option value="">{t("new.unassigned")}</option>{rooms.map((r) => <option value={r.id} key={r.id}>{r.code} · {r.room_type}</option>)}</select></label>
     <div className="two"><label>{t("new.adults")}<input name="adults" type="number" min="1" max="20" value={adults} onChange={(e) => setAdults(e.target.value)} /></label><label>{t("new.children")}<input name="children" type="number" min="0" max="20" value={children} onChange={(e) => setChildren(e.target.value)} /></label></div>
-    {quoting && <p className="muted">{t("new.quoteLoading")}</p>}
+    {quoting && <p className="muted" aria-live="polite">{t("new.quoteLoading")}</p>}
     {quote && quote.warnings.length > 0 && <ul className="formWarnings" role="alert">{quote.warnings.map((w) => <li key={w}>⚠️ {warning(w)}</li>)}</ul>}
     {quote?.closed && <label className="check"><input type="checkbox" checked={overrideClosed} onChange={(e) => setOverrideClosed(e.target.checked)} /> {t("new.overrideClosed")}</label>}
     {quote && quote.plans.length > 0 && <label>{t("new.plan")}<select value={plan?.key ?? ""} onChange={(e) => setPlanKey(e.target.value)}>{quote.plans.map((p) => <option key={p.key} value={p.key}>{p.name} · {euro(p.totalCents)}</option>)}</select></label>}
@@ -107,7 +113,7 @@ export function NewReservationForm({ lang, rooms, defaultRoomId, defaultCheckIn,
     <label>{t("new.requests")}<textarea name="requests" maxLength={2000} /></label>
     <label><input type="checkbox" name="whatsappOptIn" /> {t("new.whatsapp")}</label>
     <label><input type="checkbox" name="emailMarketingOptIn" /> {t("new.emailReview")}</label>
-    <button disabled={busy || Boolean(quote?.closed && !overrideClosed)}>{t("new.create")}</button>
+    <button disabled={busy || quoting || Boolean(quote?.closed && !overrideClosed)} title={quoting ? t("new.quotePending") : undefined}>{t("new.create")}</button>
     <p className="error">{msg}</p>
   </form>;
 }

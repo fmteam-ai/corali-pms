@@ -144,8 +144,9 @@ export async function postOnlineFolio(client: Queryable, ownerId: string, bookin
  * from the accommodation amount (the engine's price or the one staff typed), the stay's mandatory charges (climate
  * resilience fee as tax, other charges as fee — the same rule as allocateOnlineRooms) and what was already paid. The
  * stored total / balance are then recomputed from the ledger (the climate fee used to be missing: «Φόροι & τέλη 0,00 €»).
+ * `climate`: the caller's lib/climate-fee isClimateFee (category or name) — the rule adjustClimateFeeOnMove reads back.
  */
-export async function postReceptionFolio(client: Queryable, ownerId: string, bookingId: number, stay: { checkIn: string; checkOut: string; roomCents: number; charges: { name: string; category: string; amountCents: number }[]; paidCents: number; actor: string; createdAt: number }) {
+export async function postReceptionFolio(client: Queryable, ownerId: string, bookingId: number, stay: { checkIn: string; checkOut: string; roomCents: number; charges: { name: string; category: string; amountCents: number; climate?: boolean }[]; paidCents: number; actor: string; createdAt: number }) {
   const now = Date.now();
   for (const night of evenNights(Math.max(0, Math.trunc(stay.roomCents)), stay.checkIn, stay.checkOut)) {
     await client.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest',$5,$6) ON CONFLICT DO NOTHING`, [ownerId, bookingId, night.stay_date, night.amount_cents, stay.actor, now]);
@@ -153,7 +154,7 @@ export async function postReceptionFolio(client: Queryable, ownerId: string, boo
   for (const c of stay.charges) {
     const amount = Math.trunc(Number(c.amountCents) || 0);
     if (amount <= 0) continue;
-    await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest',$6,$7)`, [ownerId, bookingId, /climate/.test(String(c.category ?? "")) ? "tax" : "fee", String(c.name || "Χρέωση / Charge").slice(0, 300), amount, stay.actor, now]);
+    await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at) VALUES($1,$2,'charge',$3,$4,$5,'guest',$6,$7)`, [ownerId, bookingId, (c.climate ?? /climate/.test(String(c.category ?? ""))) ? "tax" : "fee", String(c.name || "Χρέωση / Charge").slice(0, 300), amount, stay.actor, now]);
   }
   const paid = Math.max(0, Math.trunc(stay.paidCents));
   if (paid > 0) await client.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other',$3,$4,'guest',$5,$6,'prior')`, [ownerId, bookingId, "Πληρωμή κατά την κράτηση / Payment at booking", -paid, stay.actor, stay.createdAt]);

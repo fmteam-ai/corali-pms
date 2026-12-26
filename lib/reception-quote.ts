@@ -8,9 +8,11 @@ import { publicAvailability, stayCharges } from "@/lib/public-rate";
 import { getPaymentPolicy } from "@/lib/payment-policy-db";
 import { calculatePayment, planPaymentTerms } from "@/lib/payment-policy";
 import type { BookingLanguage } from "@/lib/booking-i18n";
+import { stayClosure } from "@/lib/closed-periods-db";
+import { isClimateFee } from "@/lib/climate-fee";
 
 export type ReceptionWarning = "NO_ROOM" | "ROOM_UNAVAILABLE" | "OUT_OF_ORDER" | "CAPACITY" | "MIN_STAY" | "RESTRICTED" | "CLOSED" | "NO_PRICE" | "LONG_STAY";
-export type ReceptionCharge = { id: number; name: string; category: string; calculationMode: string; multiplier: number; unitCents: number; totalCents: number };
+export type ReceptionCharge = { id: number; name: string; category: string; calculationMode: string; multiplier: number; unitCents: number; totalCents: number; climate: boolean };
 export type ReceptionPlan = { key: string; name: string; roomCents: number; totalCents: number; cancellationDays: number; refundPercent: number; paymentPolicy: string; restricted: boolean; depositCents: number; depositPercent: number; fullPayment: boolean; balanceAtHotel: boolean };
 export type ReceptionQuote = {
   nights: number;
@@ -37,21 +39,24 @@ export async function receptionQuote(ownerId: string, input: { roomId: number | 
   if (!roomRow) warnings.push("NO_ROOM");
   if (roomRow && String(roomRow.operational_status) === "out_of_order") warnings.push("OUT_OF_ORDER");
   if (roomRow && Number(roomRow.capacity) < persons) warnings.push("CAPACITY");
-  const charges = (await stayCharges(ownerId, input.checkIn, input.checkOut, 1, persons, lang)).map((c) => ({ id: c.id, name: String(c.name), category: String(c.category ?? ""), calculationMode: String(c.calculation_mode), multiplier: Number(c.multiplier), unitCents: Number(c.amount_cents), totalCents: Number(c.total_cents) }));
+  const charges = (await stayCharges(ownerId, input.checkIn, input.checkOut, 1, persons, lang)).map((c) => ({ id: c.id, name: String(c.name), category: String(c.category ?? ""), calculationMode: String(c.calculation_mode), multiplier: Number(c.multiplier), unitCents: Number(c.amount_cents), totalCents: Number(c.total_cents), climate: isClimateFee(c as never) }));
   const chargesCents = charges.reduce((a, c) => a + c.totalCents, 0);
-  const base = { nights, charges, chargesCents, oneNightSurchargePercent: 0, minNights: 1, closed: null };
+  // Review 26/12/2026: the closed period is read on its own (lib/closed-periods-db.ts), for a stay of any length — the
+  // same check the create route makes — so a long stay (no engine price) still shows it and its override box.
+  const closure = await stayClosure(db(), ownerId, input.checkIn, input.checkOut);
+  const closed = closure ? { from: closure.from, to: closure.to, reopensOn: closure.reopensOn, message: closure.message } : null;
+  if (closed) warnings.push("CLOSED");
+  const base = { nights, charges, chargesCents, oneNightSurchargePercent: 0, minNights: 1, closed };
   const roomInfo = roomRow ? { id: Number(roomRow.id), code: String(roomRow.code), roomType: String(roomRow.room_type), free: false } : null;
   if (nights > MAX_ENGINE_NIGHTS) return { ...base, room: roomInfo, plans: [], warnings: [...warnings, "LONG_STAY"] };
   const avail = await publicAvailability({ ownerId, checkIn: input.checkIn, checkOut: input.checkOut, adults: Math.max(1, input.adults), children: Math.max(0, input.children), rooms: 1, lang, couponCode: null, preferRoomId: roomRow ? Number(roomRow.id) : null, staffQuote: true });
-  const closed = avail.closed ? { from: avail.closed.from, to: avail.closed.to, reopensOn: avail.closed.reopensOn, message: avail.closed.message } : null;
-  if (closed) warnings.push("CLOSED");
-  if (!roomRow) return { ...base, closed, room: null, plans: [], warnings };
+  if (!roomRow) return { ...base, room: null, plans: [], warnings };
   // With rooms=1 and the room preferred, the category lists this room first when it is free for the stay (not booked,
   // not on a checkout hold, ready, large enough); otherwise the category is priced from another free room of it.
   const entry = avail.rooms.find((r) => r.roomType === roomRow.room_type);
   const free = Boolean(entry && entry.roomIds[0] === Number(roomRow.id));
   if (!free && !warnings.includes("CAPACITY")) warnings.push("ROOM_UNAVAILABLE");
-  if (!entry) return { ...base, closed, room: { ...roomInfo!, free }, plans: [], warnings: [...warnings, "NO_PRICE"] };
+  if (!entry) return { ...base, room: { ...roomInfo!, free }, plans: [], warnings: [...warnings, "NO_PRICE"] };
   if (entry.minNights > nights) warnings.push("MIN_STAY");
   const policy = await getPaymentPolicy(ownerId);
   const plans: ReceptionPlan[] = entry.plans.map((p) => {
@@ -59,5 +64,5 @@ export async function receptionQuote(ownerId: string, input: { roomId: number | 
     return { key: p.key, name: p.name, roomCents: p.totalCents, totalCents: total, cancellationDays: p.cancellationDays, refundPercent: p.refundPercent, paymentPolicy: String(p.paymentPolicy ?? p.key), restricted: Boolean(p.restricted), depositCents: pay.payableNowCents, depositPercent: pay.mode === "full" ? 100 : terms.policy.depositPercent, fullPayment: pay.mode === "full", balanceAtHotel: terms.atHotel };
   });
   if (plans.some((p) => p.restricted) && !closed) warnings.push("RESTRICTED");
-  return { ...base, closed, oneNightSurchargePercent: Number(entry.oneNightSurchargePercent) || 0, minNights: Number(entry.minNights) || 1, room: { ...roomInfo!, free }, plans, warnings };
+  return { ...base, oneNightSurchargePercent: Number(entry.oneNightSurchargePercent) || 0, minNights: Number(entry.minNights) || 1, room: { ...roomInfo!, free }, plans, warnings };
 }

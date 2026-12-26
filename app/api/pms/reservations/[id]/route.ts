@@ -7,6 +7,7 @@ import { withTransaction } from "@/lib/db";
 import { getReservation } from "@/lib/reservations";
 import { moveNights, recalcBooking } from "@/lib/folio-db";
 import { adjustClimateFeeOnMove } from "@/lib/reception-move-charges";
+import { stayClosure, type StayClosure } from "@/lib/closed-periods-db";
 import { enqueueAvailability } from "@/lib/channel-sync";
 import { ROOM_READY_SQL } from "../../../../../scripts/room-ready-core.mjs";
 import { checkinPrivacy, checkinRule } from "../../../../../scripts/tv-privacy-checkin.mjs";
@@ -34,7 +35,10 @@ const updateSchema = z.object({
   reason: z.enum(["guest_request", "unpaid_balance", "payment_failed", "hotel", "duplicate", "other"]).optional(),
   note: z.string().trim().max(300).optional(),
   notifyGuest: z.boolean().default(true),
+  // A move onto nights of a closed period («Κλείσιμο κρατήσεων»): refused unless staff confirm, then recorded.
+  overrideClosed: z.boolean().default(false),
 });
+class HotelClosed extends Error { closed: StayClosure; constructor(closed: StayClosure) { super("HOTEL_CLOSED"); this.closed = closed; } }
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
   const user = await requireApiUser("reservations.read"); if (user instanceof Response) return user;
@@ -58,6 +62,9 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if (!validReservationTransition(String(before.status), input.action)) throw new Error("INVALID_TRANSITION");
       const next={roomId:input.roomId===undefined?before.room_id:input.roomId,checkIn:input.checkIn??before.check_in,checkOut:input.checkOut??before.check_out,status:before.status,checkedInAt:before.checked_in_at,checkedOutAt:before.checked_out_at};
       if(next.checkOut<=next.checkIn) throw new Error("INVALID_DATES");
+      // Review 26/12/2026: new nights of a move that fall in a closed period (nights the booking already held are not new)
+      const closure=input.action==="move"?await stayClosure(client,user.ownerId,String(next.checkIn),String(next.checkOut),{checkIn:String(before.check_in),checkOut:String(before.check_out)}):null;
+      if(closure&&!input.overrideClosed) throw new HotelClosed(closure);
       // review 15/12/2026 (MED-3): a checked-in guest moved out also changes the room LEFT — both rooms locked, lower id
       // first (3rd review LOW-2: also on a move to «no room», where only the room left is locked)
       const lockRooms=[...new Set([Number(next.roomId||0),...(leavesRoom(input.action,before.status,before.room_id,next.roomId)?[Number(before.room_id)]:[])])].filter((r)=>r>0).sort((a,b)=>a-b);
@@ -113,6 +120,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       if(input.action==="move")await afterBookingChange(client,user.ownerId,id,before,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,guestMessage:input.notifyGuest?"auto":false});
       if(input.action==="cancel"){const pay=cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday());await afterBookingCancel(client,user.ownerId,id,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason??"",refundCents:pay.refundCents})}
       await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
+      if(closure) await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'closed_period_override','{}',$4,$5)`,[user.ownerId,id,String(user.id),JSON.stringify({from:closure.from,to:closure.to,dates:closure.dates,by:user.username??String(user.id)}),now]);
       // 3rd review 17/12/2026: a guest arriving in a room (check-in, or a checked-in guest moved into it) starts without a
       // previous guest's «Do not disturb» — unless it is that of a guest still checked in there (scripts/room-vacate.mjs)
       if(next.roomId && (input.action==="check_in" || (input.action==="move" && before.status==="checked_in" && Number(before.room_id)!==Number(next.roomId)))) await releaseRoomDnd(client,user.ownerId,Number(next.roomId),id);
@@ -171,6 +179,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     return Response.json(tvw ? {ok:true,booking:updated,warning:tvw.kind==="not_protected"?"TV_PRIVACY_NOT_PROTECTED":"TV_PRIVACY_PENDING",warningDetail:tvw.detail} : {ok:true,booking:updated});
   } catch(error){
     if(error instanceof z.ZodError || (error instanceof Error && error.message==="INVALID_DATES")) return Response.json({ok:false,error:"INVALID_INPUT"},{status:400});
+    if(error instanceof HotelClosed) return Response.json({ok:false,error:"HOTEL_CLOSED",closed:error.closed},{status:409});
     if(error instanceof Error && error.message==="NOT_FOUND") return Response.json({ok:false,error:"NOT_FOUND"},{status:404});
     if(error instanceof Error && error.message==="INVALID_ROOM") return Response.json({ok:false,error:"INVALID_ROOM"},{status:400});
     if(error instanceof Error && ["VERSION_CONFLICT","ROOM_UNAVAILABLE","ROOM_OUT_OF_ORDER","ROOM_NOT_READY","TV_PRIVACY_PENDING","INVALID_TRANSITION"].includes(error.message)) return Response.json({ok:false,error:error.message},{status:409});

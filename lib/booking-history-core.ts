@@ -112,7 +112,24 @@ export type HistoryEvent = {
   /** folio description, fiscal series-number, log verb (+ channel) */
   detail: string;
   ip: string;
+  /** price_override: the engine's room price (null: none for that stay) and the one staff typed; amounts, folio readers only */
+  pricing?: { engineCents: number | null; manualCents: number | null; plan: string | null } | null;
+  /** closed_period_override: the closed block and the closed nights booked despite it */
+  closed?: { from: string; to: string; dates: string[] } | null;
 };
+
+const cents = (v: unknown) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
+const isoDate = (v: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : "");
+/** The payload of the reception's override rows (price_override / closed_period_override), whitelisted fields only. */
+export function overrideDetails(action: string, before: unknown, after: unknown): Pick<HistoryEvent, "pricing" | "closed"> {
+  const a = parse(before), b = parse(after);
+  if (action === "price_override") return { pricing: { engineCents: cents(a.engineRoomCents), manualCents: cents(b.manualRoomCents), plan: a.plan ? String(a.plan) : null } };
+  if (action === "closed_period_override") {
+    const dates = Array.isArray(b.dates) ? b.dates.map(isoDate).filter(Boolean) : [];
+    return { closed: { from: isoDate(b.from), to: isoDate(b.to), dates } };
+  }
+  return {};
+}
 
 type AuditRow = { id: number | string; actor_id: string; action: string; before_json: string; after_json: string; created_at: number | string; actor_name?: string | null };
 type FolioRow = { id: number | string; entry_type: string; description: string; amount_cents: number | string; actor_id?: string | null; actor_name?: string | null; created_at: number | string };
@@ -148,7 +165,7 @@ export function buildTimeline(input: {
       if (a === created) events.push({ ...base, at: Number(a.created_at), actor, kind: "created", action: "created" });
       continue;
     }
-    events.push({ ...base, at: Number(a.created_at), actor, kind: "change", action: a.action, changes: changedFields(a.before_json, a.after_json, rooms) });
+    events.push({ ...base, at: Number(a.created_at), actor, kind: "change", action: a.action, changes: changedFields(a.before_json, a.after_json, rooms), ...overrideDetails(a.action, a.before_json, a.after_json) });
   }
   for (const f of input.folio) {
     if (!Number(f.created_at)) continue;

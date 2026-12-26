@@ -72,7 +72,7 @@ async function importRevision(rev) {
     if (rev.status === "cancelled") {
       for (const b of existing) {
         if (b.status !== "confirmed") continue;
-        await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
+        await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE owner_id=$3 AND id=$1`, [b.id, Date.now(), owner]);
         await outbox(client, b.check_in, b.check_out, "ota_cancel");
         await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
         ids.push(Number(b.id));
@@ -89,7 +89,7 @@ async function importRevision(rev) {
       for (const { booking: b, room } of plan.updates) {
         const checkIn = b.status === "checked_in" ? b.check_in : room.checkIn;
         let roomId = b.room_id;
-        const sameType = room.roomType && roomId ? (await client.query(`SELECT 1 FROM rooms WHERE id=$1 AND room_type=$2`, [roomId, room.roomType])).rowCount : 0;
+        const sameType = room.roomType && roomId ? (await client.query(`SELECT 1 FROM rooms WHERE owner_id=$3 AND id=$1 AND room_type=$2`, [roomId, room.roomType, owner])).rowCount : 0;
         if (b.status !== "checked_in" && (!roomId || !sameType || !(await roomFree(client, roomId, checkIn, room.checkOut, b.id)))) roomId = room.roomType ? await assignRoom(client, room.roomType, checkIn, room.checkOut, b.id) : null;
         if (!roomId) unassigned.push(room.externalRoomTypeId ?? "?");
         // D-17: the folio (extras, taxes, payments) survives; nights and totals follow the new stay.
@@ -113,11 +113,11 @@ async function importRevision(rev) {
         );
         ids.push(Number(inserted.rows[0].id));
         await outbox(client, room.checkIn, room.checkOut, "ota_booking");
-        await recordBookingHistory(client, { ownerId: owner, bookingId: inserted.rows[0].id, actor: "channex", action: "created", after: (await client.query(`SELECT * FROM bookings WHERE id=$1`, [inserted.rows[0].id])).rows[0], extra: { revision: rev.revisionId } });
+        await recordBookingHistory(client, { ownerId: owner, bookingId: inserted.rows[0].id, actor: "channex", action: "created", after: (await client.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, inserted.rows[0].id])).rows[0], extra: { revision: rev.revisionId } });
         await queueHotelAlert(client, owner, { event: "new_booking", bookingId: Number(inserted.rows[0].id), source: "ota", actorLabel: rev.channel });
       }
       for (const b of plan.cancels) {
-        await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
+        await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE owner_id=$3 AND id=$1`, [b.id, Date.now(), owner]);
         await outbox(client, b.check_in, b.check_out, "ota_modify");
         await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
         await afterBookingCancel(client, owner, Number(b.id), { source: "ota", actorLabel: rev.channel, reason: `Δωμάτιο που αφαιρέθηκε στην τροποποίηση (${rev.channel})` });

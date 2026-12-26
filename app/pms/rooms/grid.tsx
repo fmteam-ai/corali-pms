@@ -38,11 +38,20 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
     router.push(`/pms/rooms?start=${nextStart}${cancelled ? "&cancelled=1" : ""}`);
   }
 
-  async function patch(booking: Booking, body: Record<string, unknown>, success: string) {
+  const dayMonthYear = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
+  async function patch(booking: Booking, body: Record<string, unknown>, success: string): Promise<boolean> {
     setBusy(true);
     try {
       const response = await fetch(`/api/pms/reservations/${booking.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: booking.version, ...body }) });
       const data = await response.json().catch(() => ({}));
+      // Review 26/12/2026: new nights in a closed period («Κλείσιμο κρατήσεων») — refused unless staff confirm the
+      // override (as the new reservation's «despite the closure» box); the server records who confirmed it.
+      if (response.status === 409 && data.error === "HOTEL_CLOSED" && !body.overrideClosed && data.closed) {
+        setBusy(false);
+        if (window.confirm(t("tape.closedConfirm", { from: dayMonthYear(data.closed.from), to: dayMonthYear(data.closed.to), n: Array.isArray(data.closed.dates) ? data.closed.dates.length : 1 }))) return await patch(booking, { ...body, overrideClosed: true }, success);
+        setMessage(t("err.HOTEL_CLOSED_MOVE"));
+        return false;
+      }
       if (!response.ok) {
         setMessage(data.error && t(`err.${data.error}` as PmsKey) !== `err.${data.error}` ? t(`err.${data.error}` as PmsKey) : t("tape.failed"));
         return false;
