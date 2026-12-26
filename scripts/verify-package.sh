@@ -21,6 +21,7 @@ required=(
   scripts/load-runtime-env.mjs scripts/admin-recovery-core.mjs scripts/recover-admin.mjs scripts/has-active-owner.mjs
   scripts/fix-cpanel-permissions.sh scripts/smoke-runtime.sh scripts/rehearse-upgrade.sh scripts/verify-package.sh
   scripts/complete-server-chunks.mjs scripts/confirmation-email-core.mjs
+  scripts/booking-breakdown-core.mjs scripts/hotel-alert-core.mjs scripts/booking-change-core.mjs scripts/abandoned-reminder-core.mjs scripts/wa-template-sync-core.mjs
 )
 for file in "${required[@]}"; do
   [[ -f "$root/$file" ]] || { echo "Missing required file: $file" >&2; exit 1; }
