@@ -4472,3 +4472,91 @@ ALTER TABLE booking_restrictions ADD COLUMN IF NOT EXISTS guest_message TEXT;
 -- v208: each selected extra of an online checkout (id, names, quantity, amount) so the folio gets one line per extra with
 -- its name and reception gets a «prepare before arrival» order. NULL for sessions created before (one generic line, as before).
 ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS extras_breakdown TEXT;
+-- Owner request 26/12/2026: Tuya smart locks (PMS → Έξυπνες κλειδαριές) and a door code per booking. New tables only.
+-- smart_locks: the Tuya lock of a room (switched off by default); dp_codes = the data point names the lock reports.
+CREATE TABLE IF NOT EXISTS smart_locks (
+  owner_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  room_id BIGINT,
+  name TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  enabled BIGINT NOT NULL DEFAULT 0,
+  online BIGINT NOT NULL DEFAULT 0,
+  battery BIGINT,
+  battery_state TEXT,
+  dp_codes TEXT NOT NULL DEFAULT '[]',
+  state_json TEXT,
+  synced_at BIGINT,
+  logs_synced_at BIGINT,
+  error TEXT NOT NULL DEFAULT '',
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner_id, device_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS smart_locks_room_idx ON smart_locks (owner_id, room_id) WHERE room_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS smart_lock_settings (
+  owner_id TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL DEFAULT '{}',
+  updated_by BIGINT,
+  updated_at BIGINT NOT NULL DEFAULT 0
+);
+-- door_codes: per booking (purpose 'booking') or the owner's test codes ('test'). The code itself only encrypted;
+-- mode offline (no gateway, cannot be cancelled early) / online (through a gateway, deleted at Tuya on revoke).
+CREATE TABLE IF NOT EXISTS door_codes (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  booking_id BIGINT,
+  room_id BIGINT,
+  device_id TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT 'booking',
+  mode TEXT NOT NULL DEFAULT 'offline',
+  status TEXT NOT NULL DEFAULT 'active',
+  code_encrypted TEXT NOT NULL DEFAULT '',
+  clear_code_encrypted TEXT NOT NULL DEFAULT '',
+  tuya_password_id TEXT NOT NULL DEFAULT '',
+  stay_key TEXT NOT NULL DEFAULT '',
+  valid_from BIGINT,
+  valid_to BIGINT,
+  error TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  attempts BIGINT NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT 'automation',
+  created_at BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  revoked_at BIGINT,
+  sent_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS door_codes_booking_idx ON door_codes (owner_id, booking_id);
+CREATE UNIQUE INDEX IF NOT EXISTS door_codes_one_active_idx ON door_codes (owner_id, booking_id) WHERE purpose='booking' AND status='active';
+-- lock_identities: who an unlock id the lock reports is (a cleaner's fingerprint, the owner's card …).
+CREATE TABLE IF NOT EXISTS lock_identities (
+  owner_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  unlock_family TEXT NOT NULL,
+  unlock_id TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  staff_user_id BIGINT,
+  updated_at BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner_id, device_id, unlock_family, unlock_id)
+);
+-- lock_events: entries (unlocks from outside) imported from the open logs, and lock / door state changes; the exit
+-- is only an estimate from the room's presence sensor (exit_estimated_at). event_key makes imports idempotent.
+CREATE TABLE IF NOT EXISTS lock_events (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  room_id BIGINT,
+  event_key TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'entry',
+  happened_at BIGINT NOT NULL,
+  approx BIGINT NOT NULL DEFAULT 0,
+  method TEXT NOT NULL DEFAULT '',
+  unlock_id TEXT NOT NULL DEFAULT '',
+  who TEXT NOT NULL DEFAULT '',
+  booking_id BIGINT,
+  staff_user_id BIGINT,
+  door_code_id BIGINT,
+  exit_estimated_at BIGINT,
+  imported_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lock_events_key_idx ON lock_events (owner_id, device_id, event_key);
+CREATE INDEX IF NOT EXISTS lock_events_room_idx ON lock_events (owner_id, room_id, happened_at);

@@ -57,7 +57,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // Π2 (26/12/2026): Stripe refunds booked on the folio, one row per refund id and reservation — a new table only.
   "stripe_refunds",
   // guest messages & hotel notifications (owner 26/12/2026): settings, hotel-notification outbox, unpaid-booking reminders — new tables only.
-  "booking_notice_settings", "hotel_alerts", "abandoned_reminders"];
+  "booking_notice_settings", "hotel_alerts", "abandoned_reminders",
+  // Tuya smart locks and per-booking door codes (owner 26/12/2026) — new tables only.
+  "smart_locks", "smart_lock_settings", "door_codes", "lock_identities", "lock_events"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   // v208: each selected extra of an online checkout (nullable, no default)
@@ -336,6 +338,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
   // 149 = 136 + audit_logs index by booking (booking history) + stripe_refunds with 2 indexes + booking_sessions.booking_reference + guest messages/hotel notifications (3 tables + 2 indexes) + closed periods (2 columns) + extras breakdown (1 column), 26/12/2026
   assert.equal(c0Statements.length, 149, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 146 = 136 + the smart locks / door codes tables (5) and their indexes (5) (owner 26/12/2026)
+  assert.equal(c0Statements.length, 146, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

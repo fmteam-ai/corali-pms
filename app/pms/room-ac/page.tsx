@@ -9,7 +9,7 @@ export default async function RoomAcPage() {
   const { lang, t } = await getPmsT();
   return (
     <section>
-      <div className="pageTitle"><div><h1>{t("ac.title")}</h1><p>{t("ac.subtitle")}</p></div></div>
+      <div className="pageTitle"><div><h1>{t("ac.title")}</h1><p>{t("ac.subtitle")}</p></div><a className="secondaryButton" href="/pms/smart-locks">{t("sl.link")}</a></div>
       <RoomAc lang={lang} canSetup={can(u.role, "rooms.write", u.permissions)} canSwitch={can(u.role, "housekeeping.write", u.permissions)} />
     </section>
   );
