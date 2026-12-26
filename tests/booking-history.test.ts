@@ -312,3 +312,29 @@ test("reservations list: «Κράτηση έγινε» from the creation row, so
   assert.match(page, /listReservations\(user\.ownerId,q,sort\)/);
   assert.match(page, /t\("list\.created"\)/);
 });
+
+test("review: price_override / closed_period_override — labels in el and en, engine vs manual price and the closed nights", async () => {
+  const { pmsT } = await import("../lib/pms-i18n.ts");
+  const { eventTitle } = await import("../lib/booking-history-labels.ts");
+  const audit = [
+    { id: 1, actor_id: "7", action: "created", before_json: "{}", after_json: "{}", created_at: 1000, actor_name: "Μαρία Π." },
+    { id: 2, actor_id: "7", action: "price_override", before_json: JSON.stringify({ engineRoomCents: 40000, plan: "flexible" }), after_json: JSON.stringify({ manualRoomCents: 35000, by: "maria" }), created_at: 1000, actor_name: "Μαρία Π." },
+    { id: 3, actor_id: "7", action: "price_override", before_json: JSON.stringify({ engineRoomCents: null, plan: null, noEnginePrice: true }), after_json: JSON.stringify({ manualRoomCents: 12345, by: "maria" }), created_at: 1001, actor_name: "Μαρία Π." },
+    { id: 4, actor_id: "7", action: "closed_period_override", before_json: "{}", after_json: JSON.stringify({ from: "2027-07-14", to: "2027-07-20", dates: ["2027-07-14", "2027-07-15", "<b>x</b>"], by: "maria" }), created_at: 1002, actor_name: "Μαρία Π." },
+  ];
+  const events = buildTimeline({ booking: { created_at: 1000 }, audit, folio: [], logs: [], checkins: [] });
+  const price = events.filter((e) => e.action === "price_override");
+  assert.deepEqual(plain(price.map((e) => e.pricing)), [{ engineCents: null, manualCents: 12345, plan: null }, { engineCents: 40000, manualCents: 35000, plan: "flexible" }]);
+  const closed = events.find((e) => e.action === "closed_period_override");
+  assert.deepEqual(plain(closed?.closed), { from: "2027-07-14", to: "2027-07-20", dates: ["2027-07-14", "2027-07-15"] }, "only dates are kept");
+  assert.equal(events.find((e) => e.kind === "created")?.pricing, undefined);
+  for (const lang of ["el", "en"] as const) {
+    const t = pmsT(lang);
+    for (const e of [price[0], closed!]) assert.ok(!eventTitle(t, e).startsWith("hist.") && eventTitle(t, e) !== e.action, `${lang}: ${e.action}`);
+    for (const k of ["hist.price.engine", "hist.price.manual", "hist.price.noEngine", "hist.closed.dates"] as const) assert.notEqual(t(k), k);
+  }
+  // the page hides the amounts from users without folios.read
+  const page = readFileSync("app/pms/reservations/[id]/booking-history.tsx", "utf8");
+  assert.match(page, /financial \? e : \{ \.\.\.e, pricing: null/);
+  assert.match(page, /\{financial && e\.pricing && \(/);
+});

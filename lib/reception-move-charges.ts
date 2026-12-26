@@ -12,10 +12,14 @@ export const RECEPTION_CLIMATE_MOVE_LABEL = "Αλλαγή ημερομηνιών
 /** Adds one correction line (positive or negative) so the stay's climate fee matches the new dates. Returns the change in cents. */
 export async function adjustClimateFeeOnMove(client: Queryable, ownerId: string, booking: { id: number; adults: number; children: number }, checkIn: string, checkOut: string, actor: string): Promise<number> {
   const lines = (await client.query(`SELECT description,amount_cents,payer FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND entry_type='charge' AND category='tax'`, [ownerId, booking.id])).rows;
-  const climate = lines.filter((l) => String(l.description) === RECEPTION_CLIMATE_MOVE_LABEL || isClimateFee({ name: String(l.description) }));
-  if (!climate.length) return 0;
   const charges = await stayCharges(ownerId, checkIn, checkOut, 1, Math.max(1, Number(booking.adults) || 1) + Math.max(0, Number(booking.children) || 0), "el");
-  const target = charges.filter((c) => isClimateFee(c as never)).reduce((a, c) => a + Number(c.total_cents), 0);
+  const climateCharges = charges.filter((c) => isClimateFee(c as never));
+  // The same recognition as postReceptionFolio (isClimateFee on category or name): a fee recognised by its category is
+  // filed as tax under its own name, so the names of the hotel's climate charges are matched too.
+  const climateNames = new Set(climateCharges.map((c) => String(c.name ?? "").trim()).filter(Boolean));
+  const climate = lines.filter((l) => String(l.description) === RECEPTION_CLIMATE_MOVE_LABEL || climateNames.has(String(l.description).trim()) || isClimateFee({ name: String(l.description) }));
+  if (!climate.length) return 0;
+  const target = climateCharges.reduce((a, c) => a + Number(c.total_cents), 0);
   const current = climate.reduce((a, l) => a + Number(l.amount_cents), 0);
   const diff = target - current;
   if (diff === 0) return 0;

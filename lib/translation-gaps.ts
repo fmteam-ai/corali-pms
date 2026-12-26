@@ -4,18 +4,26 @@
 export const BOOKING_LANGS = ["el", "en", "fr", "de", "it", "es"] as const;
 export type BookingLang = (typeof BOOKING_LANGS)[number];
 
-const GREEK = /[\u0370-\u03ff\u1f00-\u1fff]/;
+const GREEK_LETTER = /[\u0370-\u03ff\u1f00-\u1fff]/gu;
+const LETTER = /\p{L}/gu;
 const text = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
 function parse(v: unknown): Record<string, unknown> {
   if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
   try { const x = JSON.parse(text(v) || "{}"); return x && typeof x === "object" && !Array.isArray(x) ? x : {}; } catch { return {}; }
 }
+/** Mostly Greek: more than half of its letters are Greek (a Greek name or letter inside a translated text is fine). */
+export function mostlyGreek(value: string): boolean {
+  const letters = value.match(LETTER)?.length ?? 0;
+  return letters > 0 && (value.match(GREEK_LETTER)?.length ?? 0) / letters > 0.5;
+}
 
-/** Languages without their own text: empty, or (for any language but Greek) a copy of the Greek text or Greek letters. */
+/** Languages without their own text: empty, or (for any language but Greek) a copy of the Greek text or mostly Greek.
+ *  As translatedText (lib/public-rate.ts): the translations JSON's own el / en win over name_el / name_en. */
 export function missingLanguages(el: unknown, en: unknown, translations: unknown): BookingLang[] {
-  const greek = text(el), english = text(en), json = parse(translations);
+  const json = parse(translations);
+  const greek = text(json.el) || text(el), english = text(json.en) || text(en);
   const missing: BookingLang[] = [];
-  const bad = (value: string) => !value || (greek !== "" && value === greek) || GREEK.test(value);
+  const bad = (value: string) => !value || (greek !== "" && value === greek) || mostlyGreek(value);
   if (!greek && !english) return [];
   if (!greek) missing.push("el");
   if (bad(english)) missing.push("en");

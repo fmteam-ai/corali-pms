@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { pmsLocale, pmsT, type PmsLang } from "@/lib/pms-i18n";
 import { CLOSED_MESSAGE_MAX, addDays } from "../../../../scripts/closed-periods-core.mjs";
+import { hotelToday } from "@/lib/tape-chart";
 
 type Period = { id: number; startsOn: string; endsOn: string; active: boolean; message: string };
 type Draft = { id?: number; startsOn: string; endsOn: string; active: boolean; message: string };
@@ -25,7 +26,7 @@ export function ClosedPeriodsManager({ lang, periods, canCreate, canEdit, canDel
     } catch { setMsg(t("cpd.failed", { error: "network" })); return false; } finally { setBusy(false); }
   }
   const valid = (d: Draft) => Boolean(d.startsOn && d.endsOn && d.endsOn >= d.startsOn);
-  const today = () => new Date().toISOString().slice(0, 10);
+  const today = () => hotelToday(); // the hotel's date (Europe/Athens), not UTC: after midnight in Greece it is already tomorrow
   return (
     <>
       <p className="notice" role="status">{msg}</p>

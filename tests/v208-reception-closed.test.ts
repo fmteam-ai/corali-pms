@@ -184,3 +184,109 @@ test("guest self-service date change into a closed period: HOTEL_CLOSED with the
   assert.equal(q.error, "HOTEL_CLOSED");
   assert.match(q.notice, /Κλειστά για συντήρηση/);
 });
+
+// ── Review 26/12/2026 ───────────────────────────────────────────────────────────────────────────────────────────────
+const patchRoute = () => loadRoute("app/api/pms/reservations/[id]/route.ts") as unknown as { PATCH: (req: Request, ctx: unknown) => Promise<Response> };
+async function move(id: number, version: number, body: Record<string, unknown>) {
+  const res = await patchRoute().PATCH(new Request(`${ORIGIN}/api/pms/reservations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ version, action: "move", ...body }) }), { params: Promise.resolve({ id: String(id) }) });
+  return { status: res.status, body: await res.json() };
+}
+const auditRows = async (db: Awaited<ReturnType<typeof setup>>, id: number) => (await db.query(`SELECT action,before_json,after_json FROM reservation_audit WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, id])).rows;
+
+test("review: a long stay (> 60 nights, no engine price) in a closed period is refused unless confirmed; the climate fee is still added", async () => {
+  const db = await setup();
+  await closePeriod(db.query, "2027-09-01", "2027-09-05");
+  const long = { checkIn: "2027-07-10", checkOut: "2027-09-20", roomAmount: "5000" }; // 72 nights
+  const q = (await quote({ roomId: 1, checkIn: long.checkIn, checkOut: long.checkOut, adults: 2, children: 0 })).body.quote;
+  assert.ok(q.warnings.includes("LONG_STAY") && q.warnings.includes("CLOSED"), JSON.stringify(q.warnings));
+  const refused = await create(long);
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.error, "HOTEL_CLOSED");
+  assert.equal(Number((await db.query(`SELECT COUNT(*)::int AS n FROM bookings WHERE owner_id=$1`, [o])).rows[0].n), 0);
+  const ok = await create({ ...long, overrideClosed: true });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.equal(Number(ok.body.booking.total_cents), 500000 + 72 * 150, "the climate fee for every night");
+  const audit = await auditRows(db, Number(ok.body.booking.id));
+  const closed = audit.find((a) => a.action === "closed_period_override");
+  assert.ok(closed, JSON.stringify(audit.map((a) => a.action)));
+  assert.deepEqual(JSON.parse(String(closed.after_json)).dates, ["2027-09-01", "2027-09-02", "2027-09-03", "2027-09-04", "2027-09-05"]);
+  const price = audit.find((a) => a.action === "price_override");
+  assert.ok(price, "no engine price: the typed amount is recorded");
+  assert.equal(JSON.parse(String(price.before_json)).noEnginePrice, true);
+});
+
+test("review: a quote failure refuses the booking (fail closed, never saved without its charges)", async () => {
+  const db = await setup();
+  await db.query(`ALTER TABLE mandatory_charges RENAME TO mandatory_charges_broken`);
+  const r = await create({ roomAmount: "400", ratePlanKey: "flexible" });
+  assert.equal(r.status, 503, JSON.stringify(r.body));
+  assert.equal(r.body.error, "QUOTE_FAILED");
+  assert.equal(Number((await db.query(`SELECT COUNT(*)::int AS n FROM bookings WHERE owner_id=$1`, [o])).rows[0].n), 0);
+});
+
+test("review: an unknown rate plan is refused; a booking without a room records its typed price as «no engine price»", async () => {
+  const db = await setup();
+  const bad = await create({ roomAmount: "400", ratePlanKey: "half_board_special" });
+  assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  assert.equal(bad.body.error, "UNKNOWN_RATE_PLAN");
+  assert.equal(Number((await db.query(`SELECT COUNT(*)::int AS n FROM bookings WHERE owner_id=$1`, [o])).rows[0].n), 0);
+  const noRoom = await create({ roomId: null, roomAmount: "123,45" });
+  assert.equal(noRoom.status, 201, JSON.stringify(noRoom.body));
+  const row = (await auditRows(db, Number(noRoom.body.booking.id))).find((a) => a.action === "price_override");
+  assert.ok(row, "recorded");
+  assert.deepEqual(JSON.parse(String(row.before_json)), { engineRoomCents: null, plan: null, noEnginePrice: true });
+  assert.equal(JSON.parse(String(row.after_json)).manualRoomCents, 12345);
+  // the engine's own price is not an override
+  const engine = await create({ roomId: 2, roomAmount: "400", ratePlanKey: "flexible" });
+  assert.equal(engine.status, 201, JSON.stringify(engine.body));
+  assert.ok(!(await auditRows(db, Number(engine.body.booking.id))).some((a) => a.action === "price_override"));
+});
+
+test("review: a reception move onto closed nights — HOTEL_CLOSED unless confirmed, then recorded; nights already held need no override", async () => {
+  const db = await setup();
+  const r = await create({ roomAmount: "400", ratePlanKey: "flexible" }); // 10–14 July
+  const id = Number(r.body.booking.id);
+  await closePeriod(db.query, "2027-07-14", "2027-07-20");
+  const refused = await move(id, Number(r.body.booking.version), { roomId: 1, checkIn: IN, checkOut: "2027-07-16" });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.error, "HOTEL_CLOSED");
+  assert.deepEqual(refused.body.closed.dates, ["2027-07-14", "2027-07-15"]);
+  assert.equal((await db.query(`SELECT check_out FROM bookings WHERE id=$1`, [id])).rows[0].check_out, OUT, "unchanged");
+  const ok = await move(id, Number(r.body.booking.version), { roomId: 1, checkIn: IN, checkOut: "2027-07-16", overrideClosed: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const closed = (await auditRows(db, id)).find((a) => a.action === "closed_period_override");
+  assert.ok(closed);
+  assert.deepEqual(JSON.parse(String(closed.after_json)), { from: "2027-07-14", to: "2027-07-20", dates: ["2027-07-14", "2027-07-15"], by: "owner1" });
+  // a room change on the same (already held) closed nights is not a new closure override
+  const roomOnly = await move(id, Number(ok.body.booking.version), { roomId: 2 });
+  assert.equal(roomOnly.status, 200, JSON.stringify(roomOnly.body));
+  assert.equal((await auditRows(db, id)).filter((a) => a.action === "closed_period_override").length, 1);
+});
+
+test("review: a climate fee recognised by its name (not its category) is filed as tax and re-priced on a date change", async () => {
+  const db = await setup();
+  await db.query(`UPDATE mandatory_charges SET category='other', name='Climate resilience fee' WHERE owner_id=$1`, [o]);
+  const r = await create({ roomAmount: "400", ratePlanKey: "flexible" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const id = Number(r.body.booking.id);
+  const tax = async () => (await db.query(`SELECT COALESCE(SUM(amount_cents),0)::int AS s FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND category='tax'`, [o, id])).rows[0].s;
+  assert.equal(await tax(), 600, "filed as tax");
+  const moved = await move(id, Number(r.body.booking.version), { roomId: 1, checkIn: IN, checkOut: "2027-07-16" });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(await tax(), 900, "1,50 € × 6 nights");
+});
+
+test("review: source guards — the form waits for the new quote, the closures page and the tape chart", async () => {
+  const { readFileSync } = await import("node:fs");
+  const form = readFileSync("app/pms/reservations/new/new-reservation-form.tsx", "utf8");
+  assert.match(form, /disabled=\{busy \|\| quoting \|\|/, "submit disabled while the quote for the current inputs is pending");
+  assert.match(form, /quoted\?\.key === stayKey \? quoted\.quote : null/, "a quote for other inputs is never used");
+  assert.match(form, /const isManual = manual &&/, "an override only when staff edited the amount");
+  const closed = readFileSync("app/pms/pricing/closed/closed-manager.tsx", "utf8");
+  assert.match(closed, /today = \(\) => hotelToday\(\)/);
+  assert.doesNotMatch(closed, /toISOString\(\)\.slice\(0, 10\)/);
+  const grid = readFileSync("app/pms/rooms/grid.tsx", "utf8");
+  assert.match(grid, /HOTEL_CLOSED[\s\S]{0,200}window\.confirm\(t\("tape\.closedConfirm"[\s\S]{0,300}overrideClosed: true/);
+  const sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
+  assert.doesNotMatch(sync, /FROM bookings WHERE id=\$1/, "owner scoped");
+});

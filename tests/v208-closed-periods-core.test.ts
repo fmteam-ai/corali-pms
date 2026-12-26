@@ -97,3 +97,19 @@ test("chat context: a closed period is stated with the reopening day and the fir
   assert.match(text, /reopens on 2027-04-01/);
   assert.match(text, /2027-04-01 to 2027-04-03/);
 });
+
+test("catalog (review 26/12/2026): json.el / json.en count as the Greek / English text; a Greek name inside a translation is fine", async () => {
+  const { mostlyGreek } = await import("../lib/translation-gaps.ts");
+  // translated through ⚙️ Μεταφράσεις only (name_en empty): no false badge, as translatedText reads json.en first
+  assert.deepEqual(missingLanguages("Πρωινό", "", { en: "Breakfast", fr: "Petit-déjeuner", de: "Frühstück", it: "Colazione", es: "Desayuno" }), []);
+  assert.deepEqual(missingLanguages("", "Breakfast", { el: "Πρωινό", fr: "Petit-déjeuner", de: "Frühstück", it: "Colazione", es: "Desayuno" }), [], "json.el is the Greek");
+  // a Greek word / letter inside an otherwise translated text is not a missing translation …
+  const greekName = { fr: "Suite Αφροδίτη avec vue sur la mer", de: "Suite Αφροδίτη mit Meerblick", it: "Suite Αφροδίτη con vista mare", es: "Suite Αφροδίτη con vistas al mar" };
+  assert.deepEqual(missingLanguages("Σουίτα Αφροδίτη", "Aphrodite suite", greekName), []);
+  // … a mostly Greek text or a copy of the Greek is
+  assert.deepEqual(missingLanguages("Σουίτα Αφροδίτη", "Aphrodite suite", { ...greekName, de: "Σουίτα Αφροδίτη θέα" }), ["de"]);
+  assert.deepEqual(missingLanguages("Σουίτα Αφροδίτη", "Aphrodite suite", { ...greekName, es: "Σουίτα Αφροδίτη" }), ["es"]);
+  assert.equal(mostlyGreek("Suite Αφροδίτη"), false);
+  assert.equal(mostlyGreek("Σουίτα Αφροδίτη suite"), true);
+  assert.equal(mostlyGreek("123 €"), false);
+});

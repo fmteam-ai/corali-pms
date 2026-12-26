@@ -2,7 +2,7 @@ import { audited } from "@/lib/audit";
 import { assertRoomsFree } from "../../../../scripts/room-hold-core.mjs";
 import { z } from "zod";
 import { requireApiUser } from "@/lib/auth";
-import { withTransaction } from "@/lib/db";
+import { db, withTransaction } from "@/lib/db";
 import { notifyHotel } from "@/lib/hotel-alerts";
 import { bookingSource } from "../../../../scripts/hotel-alert-core.mjs";
 import { assertTrustedOrigin } from "@/lib/security/origin";
@@ -11,6 +11,7 @@ import { enqueueAvailability } from "@/lib/channel-sync";
 import { postReceptionFolio } from "@/lib/folio-db";
 import { receptionQuote, type ReceptionQuote } from "@/lib/reception-quote";
 import { parseEuroAmount, validStoredPhone } from "@/lib/reception-input-core";
+import { stayClosure } from "@/lib/closed-periods-db";
 
 const createSchema = z.object({
   guestName: z.string().trim().min(2).max(160), guestEmail: z.string().email().nullable().optional(),
@@ -45,14 +46,29 @@ async function handlePOST(request: Request) {
     else if (input.totalCents !== undefined) { roomCents = input.totalCents; paidCents = Math.max(0, input.totalCents - (input.balanceCents ?? input.totalCents)); }
     else { roomCents = null; paidCents = 0; }
     if (roomCents === null || paidCents === null) return Response.json({ ok: false, error: "INVALID_AMOUNT" }, { status: 400 });
+    // Review 26/12/2026: a closed period is checked on its own, for a stay of any length (the quote stops early for a
+    // long stay and may fail): refused unless staff confirmed the override, which is then recorded.
+    const closure = await stayClosure(db(), user.ownerId, input.checkIn, input.checkOut);
+    if (closure && !input.overrideClosed) return Response.json({ ok: false, error: "HOTEL_CLOSED", closed: closure }, { status: 409 });
     // Owner 26/12/2026: the booking engine's price, plans and mandatory charges for this stay (lib/reception-quote.ts).
-    let quote: ReceptionQuote | null = null;
+    // Review 26/12/2026: fail closed — a booking is never saved without its mandatory charges (climate fee) because the
+    // quote failed; only an invalid room / dates is the caller's error.
+    let quote: ReceptionQuote;
     try { quote = await receptionQuote(user.ownerId, { roomId: input.roomId, checkIn: input.checkIn, checkOut: input.checkOut, adults: input.adults, children: input.children, lang: "el" }); }
-    catch (e) { if (e instanceof Error && e.message === "INVALID_ROOM") throw e; console.error("reception quote failed", e); }
-    if (quote?.closed && !input.overrideClosed) return Response.json({ ok: false, error: "HOTEL_CLOSED", closed: quote.closed }, { status: 409 });
-    // The plan staff chose; none sent (older clients) → the engine's first plan (Flexible), as online.
-    const plan = (input.ratePlanKey ? quote?.plans.find((p) => p.key === input.ratePlanKey) : quote?.plans.find((p) => p.key === "flexible") ?? quote?.plans[0]) ?? null;
-    const charges = (quote?.charges ?? []).map((c) => ({ name: c.name, category: c.category, amountCents: c.totalCents }));
+    catch (e) {
+      if (e instanceof Error && (e.message === "INVALID_ROOM" || e.message === "INVALID_DATES")) throw e;
+      console.error("reception quote failed", e);
+      return Response.json({ ok: false, error: "QUOTE_FAILED" }, { status: 503 });
+    }
+    // The plan staff chose (refused when the engine does not offer it for this stay); none sent (older clients) → the
+    // engine's first plan (Flexible), as online. No plan at all: no engine price (no room, long stay, nothing free).
+    let plan: ReceptionQuote["plans"][number] | null;
+    if (input.ratePlanKey) {
+      plan = quote.plans.find((p) => p.key === input.ratePlanKey) ?? null;
+      if (!plan) return Response.json({ ok: false, error: "UNKNOWN_RATE_PLAN" }, { status: 400 });
+    } else plan = quote.plans.find((p) => p.key === "flexible") ?? quote.plans[0] ?? null;
+    // climate: the fee recognised by category or name (lib/climate-fee), filed as tax and re-priced on a date change
+    const charges = quote.charges.map((c) => ({ name: c.name, category: c.category, amountCents: c.totalCents, climate: c.climate }));
     const chargesCents = charges.reduce((a, c) => a + c.amountCents, 0);
     const totalCents = roomCents + chargesCents;
     const booking = await withTransaction(async (client) => {
@@ -74,8 +90,11 @@ async function handlePOST(request: Request) {
       const saved = (await client.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [user.ownerId, bookingId])).rows[0];
       await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'created','{}',$4,$5)`, [user.ownerId,bookingId,String(user.id),JSON.stringify(saved),now]);
       // A price typed by staff instead of the engine's: who, the engine's amount and the manual one (shown in the history).
-      if (plan && plan.roomCents !== roomCents) await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'price_override',$4,$5,$6)`, [user.ownerId,bookingId,String(user.id),JSON.stringify({ engineRoomCents: plan.roomCents, plan: plan.key }),JSON.stringify({ manualRoomCents: roomCents, by: user.username ?? String(user.id) }),now]);
-      if (quote?.closed) await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'closed_period_override','{}',$4,$5)`, [user.ownerId,bookingId,String(user.id),JSON.stringify({ from: quote.closed.from, to: quote.closed.to, by: user.username ?? String(user.id) }),now]);
+      // No engine price for this stay (no room, a long stay, nothing priced): the typed amount is recorded as such.
+      const by = user.username ?? String(user.id);
+      if (!plan) await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'price_override',$4,$5,$6)`, [user.ownerId,bookingId,String(user.id),JSON.stringify({ engineRoomCents: null, plan: null, noEnginePrice: true }),JSON.stringify({ manualRoomCents: roomCents, by }),now]);
+      else if (plan.roomCents !== roomCents) await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'price_override',$4,$5,$6)`, [user.ownerId,bookingId,String(user.id),JSON.stringify({ engineRoomCents: plan.roomCents, plan: plan.key }),JSON.stringify({ manualRoomCents: roomCents, by }),now]);
+      if (closure) await client.query(`INSERT INTO reservation_audit (owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES ($1,$2,$3,'closed_period_override','{}',$4,$5)`, [user.ownerId,bookingId,String(user.id),JSON.stringify({ from: closure.from, to: closure.to, dates: closure.dates, by }),now]);
       await enqueueAvailability(client,user.ownerId,input.checkIn,input.checkOut,'manual_booking');
       // owner 26/12/2026: the hotel's notification (written with the booking, sent by the cron after commit)
       await notifyHotel({ ownerId:user.ownerId, event:"new_booking", reservationId:Number(inserted.rows[0].id), source:bookingSource(input.channel,"reception"), actorLabel:user.displayName||user.username }, client);
@@ -87,6 +106,7 @@ async function handlePOST(request: Request) {
     if (error instanceof Error && error.message === "ROOM_UNAVAILABLE") return Response.json({ok:false,error:"ROOM_UNAVAILABLE"},{status:409});
     if (error instanceof Error && error.message === "ROOM_OUT_OF_ORDER") return Response.json({ok:false,error:"ROOM_OUT_OF_ORDER"},{status:409});
     if (error instanceof Error && error.message === "INVALID_ROOM") return Response.json({ok:false,error:"INVALID_ROOM"},{status:400});
+    if (error instanceof Error && error.message === "INVALID_DATES") return Response.json({ok:false,error:"INVALID_INPUT"},{status:400});
     return Response.json({ok:false,error:"CREATE_FAILED"},{status:500});
   }
 }
