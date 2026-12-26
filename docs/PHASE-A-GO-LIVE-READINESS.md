@@ -59,29 +59,29 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T6 | `paid_no_room` resolved with exactly one refund | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T7 | Duplicate webhook | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T8 | Async payment / 3-D Secure | yes | PASS 8/12 | NOT RUN | as T2 |
-| T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **DEFERRED → Channex certification.** Under Reseliva the same risk is handled only by the gate (T27). |
+| T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **REQUIRED: Channex staging certification** (final architecture, 26/12) · NOT RUN |
 | T10 | AI price outside ±35% | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T11 | Change of auto-pricing mode | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T12 | Room revenue / ADR / RevPAR | yes (financial basics) | NOT RUN | NOT RUN | NOT RUN |
-| T13 | OTA modification keeps folio | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
+| T13 | OTA modification keeps folio | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | T14 | Unsubscribe from messages | yes, if marketing messages are on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T15–T17 | Social approvals, worker stop, no review gating | yes, social is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T18 | Partner price change needs approval | only if partner offers are shown | NOT RUN | NOT RUN | NOT RUN · Phase B |
 | T19 | Owner data analysis on a protected copy | no (Phase B) | — | — | Phase B |
 | T20 | Mobile + desktop | yes | NOT RUN | NOT RUN | NOT RUN |
-| T21 | Channex warnings = failure | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
-| T22 | Channex read-back within 15′ | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
+| T21 | Channex warnings = failure | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
+| T22 | Channex read-back within 15′ | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | T23 | Clear booking error message | yes | NOT RUN | NOT RUN | NOT RUN |
 | T24 | Late checkout vs same-day arrival | yes | NOT RUN | NOT RUN | NOT RUN |
 | T25 | Spoofed prices in the chat | only if the assistant is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T26 | One current price everywhere (incl. one-night surcharge) | yes | NOT RUN | NOT RUN | NOT RUN |
 | T27 | Engine closed while Reseliva sells | **yes** | — | **FAIL** (mode = open) | **FAIL (P0-1)** |
 | T28 | Widget without «best price» | only if the widget is on the site | NOT RUN | NOT RUN | NOT RUN |
-| M2b-1 | Sync worker stopped during payment | **no**: needs Channex | — | — | **DEFERRED** |
-| M2b-2 | Channex unreachable during payment | **no**: needs Channex | — | — | **DEFERRED** |
+| M2b-1 | Sync worker stopped during payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
+| M2b-2 | Channex unreachable during payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | M2b-3 | Webhook arrives after the hold expired | yes (Stripe part) | — | NOT RUN | = T5/T6 |
-| M2b-4 | OTA booking during an active payment | **no**: needs Channex | — | — | **DEFERRED** |
-| M2b-5 | Recovery and reconciliation | yes: PMS ↔ Stripe part | — | NOT RUN | NOT RUN (PMS ↔ Channex part DEFERRED) |
+| M2b-4 | OTA booking during an active payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
+| M2b-5 | Recovery and reconciliation | yes: PMS ↔ Stripe part | — | NOT RUN | NOT RUN (PMS ↔ Stripe and PMS ↔ Channex) |
 
 **Phase A scenarios beyond T1–T28** (production, Stripe sandbox; full steps in `docs/qa/wave0/BOOKING-PAYMENTS-GO-LIVE.md`):
 
@@ -103,7 +103,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | PASS | 5 | T1–T4, T8 (T1 on production) |
 | FAIL | 1 | T27 (configuration) |
 | NOT RUN | 18 | T5–T7, T10–T12, T14–T18, T20, T23–T26, T28 |
-| DEFERRED | 4 T + 3 M2b | T9, T13, T21, T22 + M2b-1, M2b-2, M2b-4 (to the Channex certification) |
+| NOT RUN, channel manager (required by the final architecture) | 4 T + 3 M2b | T9, T13, T21, T22 + M2b-1, M2b-2, M2b-4 (Channex staging) |
 
 ---
 
@@ -174,6 +174,62 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 - the Reseliva import reconciles with 0 differences
 - the owner approves in writing
 
-**Open question to the owner:** are the OTAs (Booking.com, Expedia, etc.) connected through Reseliva today? If yes, a channel manager is a prerequisite for replacing Reseliva.
+**Owner answer, 26/12/2026:** «δεν υπαρχει σημερα συνδεσει με OTA». There are no OTA connections today, so Reseliva today is only the website booking engine.
 
-> Owner, 26/12/2026: «δεν θα υπαρχουν 2 παραλληλα συστηματα κρατησεων». Confirmed: there is never a period with two live booking systems. Until the cutover, the PMS booking engine takes no real bookings. It is opened only for supervised tests while Stripe is in test mode.
+---
+
+## 9. Final architecture directive, 26/12/2026 (supersedes §8 where they differ)
+
+**Target architecture:**
+
+| Component | Role |
+|---|---|
+| Corali PMS | The authoritative system for reservations, stock, rates and availability |
+| Corali Booking Engine | The only direct booking path on the website |
+| Channel manager | OTA connections. Candidate: Channex, subject to final integration approval |
+| Stripe | Payments |
+
+All reservations are recorded in and controlled by the PMS. There is one active booking system, never two. The release is production-ready only if it fully replaces Reseliva.
+
+**Channel manager without OTAs today.** Because the architecture requires a channel manager, its certification is a go-live gate in **Channex staging**, even though no OTA is connected today: T9, T13, T21, T22, M2b-1, M2b-2, M2b-4. Connecting a real OTA needs separate owner authorization.
+
+**Additional P0 items:**
+
+| ID | Item | Status | Needs |
+|---|---|---|---|
+| P0-6 | **Import of Reseliva reservations.** The PMS has no reservation import today (code check: no CSV or API import for reservations). Needed: an import tool with a dry run and a reconciliation report per reservation (dates, room type, guests, amount, paid, balance, guest contact). Import must be idempotent, keyed on the Reseliva reference. | OPEN (Dev) | A Reseliva export of future reservations from the owner, to fix the format. A first sample may contain only the column headers. |
+| P0-7 | **Inventory of Reseliva:** room types, rate plans, prices per date, restrictions (min stay, closed dates), policies, extras, OTA mappings (none today). | OPEN | Owner exports or screenshots from the Reseliva admin |
+| P0-8 | **Channel-manager certification in Channex staging** (scenarios above) | NOT RUN | Owner approval to use a Channex **staging** account. The key goes in through the PMS form. |
+| P0-9 | **Website:** after the cutover, every «Book» link on hotelcorali.gr points only to booking.hotelcorali.gr. Verified by a crawl of all pages. | OPEN | Read-only WordPress access, or the owner changes the button at the cutover |
+
+**Acceptance gates for the cutover (all must PASS):**
+1. Every applicable §3 scenario, including T5–T7 and the cancellation, modification and overbooking tests.
+2. Channel-manager certification in staging (P0-8).
+3. Reseliva inventory replicated in the PMS (P0-7): rates, restrictions and policies match date by date.
+4. Import dry run with **0 unexplained differences** per reservation (P0-6).
+5. Backups and restore verified (P0-4). Monitoring shows no open red alerts.
+6. Written owner authorization for the cutover.
+
+**Cutover runbook**, on a quiet day agreed with the owner:
+
+| Step | Action | Check |
+|---|---|---|
+| 0 | Final backup of the PMS database. Reseliva export saved. | backup listed in Κέντρο αξιοπιστίας |
+| 1 | **Freeze:** Reseliva stops selling (owner, in the Reseliva admin) | a test search on the website finds no availability in Reseliva |
+| 2 | Final export from Reseliva, then import into the PMS | reconciliation report: every reservation matched, 0 differences |
+| 3 | Rates, restrictions and availability re-checked in the PMS | sample of 30 dates matches the export |
+| 4 | Stripe live keys in PMS → Συνδέσεις, live webhook (separate authorization) | €1 payment + refund, folio = Stripe |
+| 5 | `PUBLIC_BOOKING_MODE=open` (the PMS is now the only stock) | booking.hotelcorali.gr shows availability |
+| 6 | Website «Book» button → booking.hotelcorali.gr | crawl: no link to Reseliva remains |
+| 7 | Monitoring: first 48 h, checked twice a day | no `paid_no_room`, no failed confirmations |
+| 8 | Reseliva kept closed but configured for an agreed period, then retired (separate authorization) | — |
+
+**Recovery during the cutover:** if any check in steps 2–6 fails:
+- Revert the website button.
+- Set `PUBLIC_BOOKING_MODE=closed`.
+- Reopen Reseliva.
+- Enter by hand into Reseliva any booking taken in the PMS in the meantime.
+
+The freeze window keeps this list empty or very short.
+
+**Until the cutover:** `PUBLIC_BOOKING_MODE=closed` on production. It is opened only for supervised tests while Stripe is in test mode.
