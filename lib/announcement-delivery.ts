@@ -28,7 +28,7 @@ const targetsOf = (json: unknown): number[] | null => {
   try { const t = JSON.parse(String(json)); return Array.isArray(t) ? t.map(Number) : null; } catch { return null; }
 };
 
-export type DeliveryResult = "sent" | "tv_none" | "tv_failed" | "failed" | "ended" | "late" | "no_audience";
+export type DeliveryResult = "sent" | "tv_none" | "tv_failed" | "failed" | "ended" | "late" | "no_audience" | "booking_gone";
 
 /**
  * Sends the scheduled messages whose time has come: phones (guests with the app) and, when asked, the room TVs. One
@@ -67,7 +67,8 @@ async function deliverOne(ownerId: string, a: Record<string, unknown>, now: numb
     if (targets !== null && !targets.length) return "no_audience";
   }
   const m: Message = { bookingId, targets, kind: String(a.kind), titleEl: String(a.title_el ?? ""), titleEn: String(a.title_en ?? ""), bodyEl: String(a.body_el ?? ""), bodyEn: String(a.body_en ?? "") };
-  if (bookingId !== null) await addPersonalMessage(db(), ownerId, bookingId, m);
+  // The booking was cancelled / checked out before the start: nobody would get it (push and TV need an active stay).
+  if (bookingId !== null && !(await addPersonalMessage(db(), ownerId, bookingId, m))) return "booking_gone";
   await pushAnnouncement(ownerId, bookingId ?? targets, m);
   if (Number(a.on_tv) === 1) {
     // No checked-in guest in the message's rooms: phones only (tv_none, shown in the list); a TV error is tv_failed.

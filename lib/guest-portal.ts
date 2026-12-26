@@ -258,13 +258,14 @@ export async function audienceBookings(ownerId: string, audience: unknown, depar
   return (await stayingGuests(db(), ownerId, today)).filter((g) => matchesAudience(g, a, today, departmentId)).map((g) => g.bookingId);
 }
 
-/** A personal message in the booking's conversation, in the guest's language. */
-export async function addPersonalMessage(c: { query: (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }, ownerId: string, bookingId: number, x: { titleEl: string; titleEn: string; bodyEl: string; bodyEn: string }): Promise<void> {
+/** A personal message in the booking's conversation, in the guest's language; false when the booking is no longer active. */
+export async function addPersonalMessage(c: { query: (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }, ownerId: string, bookingId: number, x: { titleEl: string; titleEn: string; bodyEl: string; bodyEn: string }): Promise<boolean> {
   const b = (await c.query(`SELECT guest_name,guest_language FROM bookings WHERE owner_id=$1 AND id=$2 AND status IN ('confirmed','checked_in')`, [ownerId, bookingId])).rows[0];
-  if (!b) return;
+  if (!b) return false;
   const lang = String(b.guest_language ?? "en").startsWith("el") ? "el" : "en", name = firstName(b.guest_name as string);
   const text = [pick(x.titleEl, x.titleEn, lang), pick(x.bodyEl, x.bodyEn, lang)].filter(Boolean).map((s) => personalize(s, name)).join("\n\n");
   await c.query(`INSERT INTO booking_messages(owner_id,booking_id,sender,body,read_at,email_notified,created_at) VALUES($1,$2,'hotel',$3,NULL,0,$4)`, [ownerId, bookingId, text.slice(0, 4000), Date.now()]);
+  return true;
 }
 
 export async function createAnnouncement(ownerId: string, userId: number, x: AnnouncementInput): Promise<number> {

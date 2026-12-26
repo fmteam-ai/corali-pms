@@ -4381,6 +4381,6 @@ CREATE INDEX IF NOT EXISTS one_night_surcharges_owner_idx ON one_night_surcharge
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS on_tv BIGINT;
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_pending BIGINT;
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS delivered_at BIGINT;
--- sent / tv_none / tv_failed / failed / ended / late / no_audience (shown in the PMS list)
+-- sent / tv_none / tv_failed / failed / ended / late / no_audience / booking_gone (shown in the PMS list)
 ALTER TABLE guest_announcements ADD COLUMN IF NOT EXISTS deliver_result TEXT;
 CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcements (owner_id, starts_at) WHERE deliver_pending=1;

@@ -217,7 +217,7 @@ test("the PMS list shows each message's delivery: pending, sending, outcome, unk
     assert.equal(byId.get(outcome), "tv_none");
     assert.equal(byId.get(atOnce), null, "a message sent at once without TV has no delivery line");
     const i18n = readFileSync("lib/pms-i18n.ts", "utf8");
-    for (const k of ["pending", "pendingTv", "sending", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
+    for (const k of ["pending", "pendingTv", "sending", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "booking_gone", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
   } finally { await database.close(); }
 });
 
@@ -244,4 +244,16 @@ test("a personal message for later reaches the booking's conversation only when 
 test("the send button allows a group message for later even when nobody in the group is in house now", () => {
   const ui = readFileSync("app/pms/guest-messages/guest-messages.tsx", "utf8");
   assert.match(ui, /reach\?\.count === 0 && !\(new Date\(form\.starts\)\.getTime\(\) > now \+ 60_000\)/);
+});
+
+test("a personal message for a booking cancelled before the start: not sent, not in the conversation, saved as booking_gone", async () => {
+  const { database, now, create, deliver, pushes, result } = await setup();
+  try {
+    const id = await create({ bookingId: 7, startsAt: now + 3_600_000, tv: true });
+    await database.query(`UPDATE bookings SET status='cancelled' WHERE id=7`);
+    assert.deepEqual(await deliver(now + 3_600_000 + 1000), { delivered: 0, skipped: 1, failed: 0 });
+    assert.equal(await result(id), "booking_gone");
+    assert.deepEqual(pushes, [], "no push");
+    assert.equal((await database.query(`SELECT 1 FROM booking_messages WHERE booking_id=7`)).rows.length, 0);
+  } finally { await database.close(); }
 });
