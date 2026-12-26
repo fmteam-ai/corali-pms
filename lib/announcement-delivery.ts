@@ -40,8 +40,9 @@ export async function deliverDueAnnouncements(ownerId: string, now = Date.now(),
   let delivered = 0, skipped = 0, failed = 0;
   for (let i = 0; i < limit; i++) {
     const a = (await db().query(
-      `UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE id=(SELECT id FROM guest_announcements WHERE owner_id=$1 AND deliver_pending=1 AND deleted_at IS NULL AND starts_at<=$2 ORDER BY starts_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`,
-      [ownerId, now],
+      // delivered_at = when this message is claimed (the list shows «being sent» for 10 minutes after it).
+      `UPDATE guest_announcements SET deliver_pending=0, delivered_at=$3 WHERE id=(SELECT id FROM guest_announcements WHERE owner_id=$1 AND deliver_pending=1 AND deleted_at IS NULL AND starts_at<=$2 ORDER BY starts_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`,
+      [ownerId, now, Date.now()],
     )).rows[0];
     if (!a) break;
     const id = Number(a.id);
