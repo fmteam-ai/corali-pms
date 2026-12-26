@@ -1130,3 +1130,14 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
   .tvsStatus.ok,.tvsFeedback.ok,.tvsPrivacy.ok{color:#6fd39f}.tvsStatus.warn,.tvsPrivacy.warn,.tvsWhy{color:#f0b65a}.tvsStatus.bad,.tvsBad{color:#ff8a76}
   .tvsGuide{background:#33290f;border-color:#b07a22;color:#f3e6c8}.tvsGuide.wait{background:#16283a;border-color:#3d6a9a;color:#d6e6f7}
 }
+/* v208 (owner 26/12/2026): booking engine — closed period notice, one-night surcharge, extras lines, price changed */
+.closedNotice{margin:16px 0;padding:18px 20px;border:1px solid #e6a800;background:#fff8df;border-radius:18px;display:grid;gap:8px}.closedNotice p{margin:0;white-space:pre-wrap}.closedNotice button{justify-self:start}
+.oneNightBadge{display:inline-block;margin-top:8px;padding:4px 10px;border-radius:999px;background:#fdeee9;color:#8a3420;font-size:13px;font-weight:700}
+.oneNightNote{padding:12px 14px;border:1px solid #f0c9bd;background:#fff6f2;border-radius:14px;margin:8px 0}
+.extraLine small{display:block;color:#a9c0c5}
+.priceChanged{padding:14px 16px;border:1px solid #e6a800;background:#fff8df;color:#5c4400;border-radius:14px;font-weight:700}
+/* v208: reception new reservation — dates in words, engine price breakdown, warnings; catalog translation badge */
+.stayWords{margin:-4px 0 4px;color:#173e47;font-weight:700}
+.formWarnings{margin:0;padding:10px 14px;list-style:none;border:1px solid #e6a800;background:#fff8df;border-radius:12px;color:#5c4400}.formWarnings li+li{margin-top:4px}
+.quoteBreakdown{padding:14px 16px;border:1px solid #d9e0e3;border-radius:14px;background:#f7fafb;display:grid;gap:6px}.quoteBreakdown h3{margin:0 0 4px;font-size:15px}.quoteBreakdown p{margin:0;display:flex;justify-content:space-between;gap:12px}.quoteBreakdown p.muted{display:block}.quoteBreakdown .grand{border-top:1px solid #d9e0e3;margin-top:6px;padding-top:8px;font-size:17px}
+.trGap{display:inline-block;margin:4px 0 0 6px;padding:2px 8px;border-radius:999px;background:#fff1d6;color:#7a4b00;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap}

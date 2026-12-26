@@ -2,6 +2,14 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { amenityIcon, amenityIcons } from "@/lib/amenity-icons";
+import { rowTranslationGaps } from "@/lib/translation-gaps";
+
+/** Owner 26/12/2026: missing texts for one of the 6 booking languages (the guest would see Greek / English instead). */
+function TranslationBadge({ row }: { row: Record<string, unknown> }) {
+  const gaps = rowTranslationGaps(row);
+  if (!gaps.length) return null;
+  return <a href="/pms/translations" className="badge warn trGap" title="Συμπληρώστε τα κείμενα εδώ (ελληνικά / αγγλικά) ή στις Μεταφράσεις (FR, DE, IT, ES). Χωρίς μετάφραση ο επισκέπτης βλέπει το αγγλικό ή το ελληνικό κείμενο.">⚠️ Λείπει μετάφραση: {gaps.map((l) => l.toUpperCase()).join(", ")}</a>;
+}
 
 type Row = Record<string, string | number | null>;
 type Tab = "categories" | "amenities" | "extras" | "rooms";
@@ -64,7 +72,7 @@ function Categories({ categories, busy, roomsPerCategory, run, post }: Actions &
             void run(() => post({ kind: "category", ...(isNew ? {} : { id: Number(c.id) }), nameEl: f.get("el"), nameEn: f.get("en"), descriptionEl: f.get("del") ?? "", descriptionEn: f.get("den") ?? "", active: f.get("active") === "on" }), isNew ? "Η κατηγορία προστέθηκε." : "Η κατηγορία αποθηκεύτηκε.");
           }}>
             <header className="catCardHead">
-              <h3>{isNew ? "+ Νέα κατηγορία" : str(c.name_el)}</h3>
+              <h3>{isNew ? "+ Νέα κατηγορία" : str(c.name_el)}</h3>{!isNew && <TranslationBadge row={c} />}
               {!isNew && <small>{roomsPerCategory(c.id)} δωμάτια</small>}
               <label className="catSwitch"><input name="active" type="checkbox" defaultChecked={Boolean(Number(c.active))} /> Ενεργή</label>
             </header>
@@ -137,7 +145,7 @@ function Extras({ extras, busy, run, post }: Actions & { extras: Row[] }) {
                   void run(() => post({ kind: "extra", ...(isNew ? {} : { id: Number(x.id) }), code: str(f.get("code")).toUpperCase(), nameEl: f.get("el"), nameEn: f.get("en"), descriptionEl: str(f.get("del")), descriptionEn: str(f.get("den")), priceCents: Math.round(Number(f.get("price")) * 100), pricingMode: f.get("mode"), active: f.get("active") === "on" }), isNew ? "Η υπηρεσία προστέθηκε." : "Η υπηρεσία αποθηκεύτηκε.");
                 }} />
                   <input form={formId} name="code" defaultValue={str(x.code)} placeholder="π.χ. BOAT" pattern="[A-Za-z0-9_]{2,40}" required aria-label="Κωδικός" className="catCode" /></td>
-                <td><input form={formId} name="el" defaultValue={str(x.name_el || x.name)} placeholder={isNew ? "Νέα υπηρεσία" : ""} required minLength={2} aria-label="Ελληνικά" /></td>
+                <td><input form={formId} name="el" defaultValue={str(x.name_el || x.name)} placeholder={isNew ? "Νέα υπηρεσία" : ""} required minLength={2} aria-label="Ελληνικά" />{!isNew && <TranslationBadge row={x} />}</td>
                 <td><input form={formId} name="en" defaultValue={str(x.name_en || x.name)} required minLength={2} aria-label="English" /></td>
                 <td><span className="prcEuro"><input form={formId} name="price" type="number" min={0} step={0.01} defaultValue={x.price_cents === "" ? "" : Number(x.price_cents) / 100} required aria-label="Τιμή €" /><i>€</i></span></td>
                 <td><select form={formId} name="mode" defaultValue={str(x.pricing_mode)} aria-label="Υπολογισμός">{modes.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
