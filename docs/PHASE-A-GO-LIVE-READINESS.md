@@ -149,3 +149,29 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 - **Online booking engine with real payments: ⛔ NO-GO.** It stays closed. Reseliva remains the only live sales path. To reach GO: P0-1 resolved with (a) or (b); all applicable scenarios in §3 PASS (DEFERRED items stay deferred); Stripe live procedure (§4) completed with owner approval.
 - **PMS operational use alongside Reseliva: 🟡 CONDITIONAL GO.** Conditions: owner actions 1, 3, 4, 5, 6 and 8 are done; the §3 session shows no FAIL in the functions that stay enabled.
 - **No production change, live payment, real booking, TV change or channel change** is made by this report. Each needs separate owner approval.
+
+---
+
+## 8. Owner decision, 26/12/2026: the PMS replaces Reseliva
+
+> «το pms και το συστημα online κρατησων θα αντικαστησει το reseliva μολις ειναι πληρως λειτουργικο»
+
+**What this means:**
+- There is no long period of two systems selling together. The interim allotment (option a) is not needed.
+- **Until the cutover day,** Reseliva is the only live sales path. The PMS booking engine takes no real bookings (P0-1 still applies).
+- **On the cutover day**, one supervised switch:
+  1. Freeze Reseliva sales for a short window.
+  2. Import every future Reseliva booking into the PMS. Check the count and the amounts against Reseliva.
+  3. Connect the OTAs to the PMS. This needs a channel manager, because the OTAs are connected today through Reseliva. Candidate: Channex, after its evaluation (B1.6) and its own certification (T9, T13, T21, T22, M2b-1/2/4, currently DEFERRED).
+  4. Point the website «Book» button to booking.hotelcorali.gr.
+  5. Stripe goes live (§4).
+  6. Close Reseliva.
+- **Rollback for the cutover:** Reseliva stays configured, but closed, for an agreed period. If a P0 appears, the website button and the OTAs go back to Reseliva, and bookings taken in the PMS in the meantime are entered there by hand.
+
+**Cutover is GO only when:**
+- all applicable §3 scenarios PASS
+- the channel-manager certification PASS (if OTAs stay)
+- the Reseliva import reconciles with 0 differences
+- the owner approves in writing
+
+**Open question to the owner:** are the OTAs (Booking.com, Expedia, etc.) connected through Reseliva today? If yes, a channel manager is a prerequisite for replacing Reseliva.
