@@ -4,6 +4,7 @@ import {bookingLocale,type BookingLanguage} from "@/lib/booking-i18n";
 import {paymentReturnText} from "@/lib/payment-return-i18n";
 import {paymentResultText} from "@/lib/payment-result-i18n";
 import {usePaymentReturn,type ReturnView} from "../payment-return";
+import {BREAKDOWN_TEXT,breakdownRows} from "../../../scripts/booking-breakdown-core.mjs";
 
 const WEBSITE="https://www.hotelcorali.gr";
 const DATE=/^\d{4}-\d{2}-\d{2}$/;
@@ -57,9 +58,14 @@ export function PaymentResult(){
     {s.paymentMode==="authorized"?<div><dt>{t.heldOnCard}</dt><dd>{money(s.heldCents,lang)}<small> · {t.heldNote}</small></dd></div>
      :s.paymentMode==="card_saved"?<div><dt>{t.cardGuarantee}</dt><dd>{t.nothingCharged}</dd></div>
      :s.paymentMode==="checking"?<div><dt>{t.paid}</dt><dd>{t.paymentChecking}</dd></div>
-     :typeof s.paidCents==="number"?<div><dt>{t.paid}</dt><dd className="brPaid">{money(s.paidCents,lang)}</dd></div>:null}
-    {s.balanceCents?<div><dt>{t.balance}</dt><dd>{money(s.balanceCents,lang)}</dd></div>:typeof s.totalCents==="number"?<div><dt>{t.total}</dt><dd>{money(s.totalCents,lang)}</dd></div>:null}
+     :s.breakdown?null:typeof s.paidCents==="number"?<div><dt>{t.paid}</dt><dd className="brPaid">{money(s.paidCents,lang)}</dd></div>:null}
+    {s.breakdown?null:s.balanceCents?<div><dt>{t.balance}</dt><dd>{money(s.balanceCents,lang)}</dd></div>:typeof s.totalCents==="number"?<div><dt>{t.total}</dt><dd>{money(s.totalCents,lang)}</dd></div>:null}
    </dl>
+   {/* owner 26/12/2026: the full price breakdown — accommodation, each extra, fees, card fee, total, paid, balance with
+       the right words (automatic card charge on DD/MM / at the hotel); a hold / guarantee / check shows no «paid» or balance */}
+   {s.breakdown?<section className="brBreakdown" aria-label={BREAKDOWN_TEXT[lang].title}><h2>{BREAKDOWN_TEXT[lang].title}</h2><table><tbody>
+    {breakdownRows(s.breakdown,lang,{paidLabel:!s.paymentMode||s.paymentMode==="paid"}).filter(r=>!s.paymentMode||s.paymentMode==="paid"||r.key!=="balance").map((r,i)=><tr key={i} className={[r.strong?"brStrong":"",r.key==="total"?"brTotal":""].join(" ").trim()||undefined}><th scope="row">{r.label}{r.small?<small> · {r.small}</small>:null}</th><td className={r.green?"brPaid":undefined}>{r.value}</td></tr>)}
+   </tbody></table></section>:null}
    <p className="brNote">{t.emailNote}</p>
    <div className="brActions">
     <a className="brBtn brPrimary" href={`/manage-booking?lang=${lang}${view.reference?`&ref=${encodeURIComponent(view.reference)}`:""}`}>{t.manage}</a>

@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import {z} from "zod";
 import {env} from "@/lib/env";
+import {bookingLanguage} from "@/lib/booking-i18n";
 import {db,withTransaction} from "@/lib/db";
 import {stripeCredentials} from "@/lib/provider-connections";
 import {allowAttempt,clientIp} from "@/lib/request-limit";
@@ -22,7 +23,8 @@ export async function GET(request:Request){
     const s=await new Stripe(credentials.secretKey).checkout.sessions.retrieve(id).catch(()=>null);
     return s?{status:s.status,payment_status:s.payment_status}:null;
   };
-  return Response.json({ok:true,...(await checkoutStatusForGuest(db(),c.PMS_OWNER_ID,parsed.data,Date.now(),readCheckout))});
+  const lang=bookingLanguage(new URL(request.url).searchParams.get("lang")??"en");
+  return Response.json({ok:true,...(await checkoutStatusForGuest(db(),c.PMS_OWNER_ID,parsed.data,Date.now(),readCheckout,lang))});
 }
 
 /** Cancel = the guest left the payment page: close the Stripe Checkout, then release the rooms. */

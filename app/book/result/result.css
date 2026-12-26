@@ -39,3 +39,14 @@
 @keyframes brSpin{to{transform:rotate(360deg)}}
 @media(max-width:560px){.brHero{height:210px;padding-top:30px}.brCard{margin-top:-90px;padding:36px 20px 28px;border-radius:22px}.brDetails{grid-template-columns:1fr}.brBtn{width:100%}.brLead{font-size:16px}}
 @media(prefers-reduced-motion:reduce){.brCard,.br-ok{animation:none}.brSpinner{animation-duration:2.4s}.brBtn{transition:none}}
+/* owner 26/12/2026: price breakdown (accommodation, extras, fees, card fee, total, paid, balance) */
+.brBreakdown{margin:14px 0 0;padding:14px 16px;border-radius:14px;background:#f6f8f8;border:1px solid #e6ecee;text-align:left}
+.brBreakdown h2{margin:0 0 6px;font-size:.75rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7d83}
+.brBreakdown table{width:100%;border-collapse:collapse}
+.brBreakdown th,.brBreakdown td{padding:7px 0;font-size:.95rem;font-weight:400;color:#33454b;vertical-align:top}
+.brBreakdown th{text-align:left}
+.brBreakdown td{text-align:right;white-space:nowrap;padding-left:12px;color:#1d2b30}
+.brBreakdown th small{color:#6b7d83}
+.brBreakdown tr.brStrong th,.brBreakdown tr.brStrong td{font-weight:700}
+.brBreakdown tr.brTotal th,.brBreakdown tr.brTotal td{border-top:1px solid #d9e3e6}
+.brBreakdown td.brPaid{color:#1f6f58}

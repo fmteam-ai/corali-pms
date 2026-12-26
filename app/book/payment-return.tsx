@@ -2,9 +2,10 @@
 import {useEffect,useState} from "react";
 import {bookingLanguage,type BookingLanguage} from "@/lib/booking-i18n";
 import {paymentReturnText,type PaymentReturnKey} from "@/lib/payment-return-i18n";
+import type {BookingBreakdown} from "../../scripts/booking-breakdown-core.mjs";
 
 export type ReturnState=Exclude<PaymentReturnKey,"reference"|"retry">;
-export type ReturnStay={checkIn?:string;checkOut?:string;adults?:number;children?:number;rooms?:number;firstName?:string;totalCents?:number;paidCents?:number;balanceCents?:number;paymentMode?:"paid"|"authorized"|"card_saved"|"checking";heldCents?:number};
+export type ReturnStay={breakdown?:BookingBreakdown;checkIn?:string;checkOut?:string;adults?:number;children?:number;rooms?:number;firstName?:string;totalCents?:number;paidCents?:number;balanceCents?:number;paymentMode?:"paid"|"authorized"|"card_saved"|"checking";heldCents?:number};
 export type ReturnView={state:ReturnState;reference:string|null;lang:BookingLanguage;stay:ReturnStay};
 const final=new Set<ReturnState>(["confirmed","cancelled","expired","failed","needs_attention","unknown"]);
 
@@ -22,7 +23,7 @@ export function usePaymentReturn():ReturnView|null|"none"{
   const show=(state:ReturnState,r:Record<string,unknown>|null=null)=>{if(!stopped)setView({state,reference:typeof r?.reference==="string"?r.reference:null,lang,stay:(r??{}) as ReturnStay})};
   async function poll(){
    tries++;
-   const r=await fetch(`/api/public/checkout/session?s=${encodeURIComponent(token!)}`).then(x=>x.json()).catch(()=>null);
+   const r=await fetch(`/api/public/checkout/session?s=${encodeURIComponent(token!)}&lang=${lang}`).then(x=>x.json()).catch(()=>null);
    show((r?.state??"processing") as ReturnState,r);
    // The webhook usually confirms within seconds; keep checking for up to ~3 minutes, then keep the "processing" text.
    if(!final.has((r?.state??"processing") as ReturnState)&&tries<60&&!stopped)setTimeout(poll,3000);

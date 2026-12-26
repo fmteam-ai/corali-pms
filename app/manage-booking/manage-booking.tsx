@@ -13,8 +13,10 @@ import {GuestPartners} from "./guest-partners";
 import {GuestNearby} from "./guest-nearby";
 import {GUEST_APP_STORAGE} from "@/lib/guest-app-core";
 import {paymentInProgressText,paymentReviewText} from "@/lib/payment-review-text";
+import {breakdownRows,type BookingBreakdown,type BreakdownRow} from "../../scripts/booking-breakdown-core.mjs";
+const BRow=({r}:{r:BreakdownRow})=><><dt style={r.strong?{fontWeight:700}:undefined}>{r.label}{r.small?<small> · {r.small}</small>:null}</dt><dd style={r.strong||r.green?{fontWeight:700,color:r.green?"#1f6f58":undefined}:undefined}>{r.value}</dd></>;
 type Policy={nonRefundable:boolean;deadline:string;freeCancellation:boolean;canCancel:boolean;refundCents:number;paidCents:number;canChangeDates:boolean;blocked:null|string};
-type Data={policy:Policy;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
+type Data={breakdown?:BookingBreakdown|null;policy:Policy;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
 type Quote={nights:number;newTotalCents:number;differenceCents:number;newBalanceCents:number;refundDueCents:number;lastMinute:boolean};
 const logo=<a className="guestLogo" href="https://hotelcorali.gr" aria-label="Hotel Corali"><Image src="/hotel-corali-logo.png" alt="Hotel Corali · Piso Livadi, Paros" width={602} height={151} priority/></a>;
 
@@ -41,7 +43,7 @@ export function ManageBooking({token:initialToken}:{token:string}){
  if(!data)return <main className="shell">{picker}<p>{t.loading}</p></main>;
  const b=data.booking,p=data.policy,today=new Date().toISOString().slice(0,10);
  const addDays=(d:string,n:number)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
- return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd><dt>{t.balance}</dt><dd>{money(b.balance_cents)}</dd></dl>
+ return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang).map((r,i)=><BRow key={i} r={r}/>):<><dt>{t.balance}</dt><dd>{money(b.balance_cents)}</dd></>}</dl>
   <GuestPortal token={token} lang={lang} part="news"/>
   <GuestRoom token={token} lang={lang}/>
   <GuestApp token={token} lang={lang} onRefresh={load}/>
