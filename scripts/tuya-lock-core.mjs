@@ -27,6 +27,12 @@ const q = (pairs) => {
 /** Tuya lock categories (door locks; safes «bxx» excluded). */
 export const LOCK_CATEGORIES = ["ms", "jtmspro", "jtmsbh", "gyms", "videolock", "mk", "jtms", "hotelms", "ms_category"];
 export const isLockCategory = (c) => LOCK_CATEGORIES.includes(String(c ?? "").toLowerCase());
+/**
+ * Review 26/12/2026: a device added by its id is stored only when it is a door lock — a lock category, or (a lock model
+ * whose category we do not know) data points only a lock reports. A plug / sensor / safe id is refused.
+ */
+const LOCK_DP = /^(unlock_|lock_motor_state$|closed_opened$|reverse_lock$|door_opened$|normal_open_switch$|residual_electricity$)/;
+export const looksLikeLock = (d) => isLockCategory(d?.category) || (!/^bxx/i.test(String(d?.category ?? "")) && (Array.isArray(d?.status) ? d.status : []).some((x) => LOCK_DP.test(String(x?.code ?? ""))));
 
 export const LOCK_API = {
   // UNVERIFIED: devices of the Smart Life accounts linked to the cloud project (Devices → Link App Account).
@@ -34,6 +40,9 @@ export const LOCK_API = {
   device: (id) => ({ method: "GET", path: `/v1.0/devices/${dev(id)}` }),
   ticket: (id) => ({ method: "POST", path: `/v1.0/devices/${dev(id)}/door-lock/password-ticket` }),
   tempPassword: (id) => ({ method: "POST", path: `/v1.0/devices/${dev(id)}/door-lock/temp-password` }),
+  // UNVERIFIED response fields (see parseTempPasswords): the lock's temporary passwords, to find one whose creation
+  // timed out (review 26/12/2026: never a second code before the uncertain one is found and deleted).
+  tempPasswords: (id) => ({ method: "GET", path: `/v1.0/devices/${dev(id)}/door-lock/temp-passwords${q({ valid: "true" })}` }),
   deleteTempPassword: (id, pid) => ({ method: "DELETE", path: `/v1.0/devices/${dev(id)}/door-lock/temp-passwords/${encodeURIComponent(String(pid))}` }),
   offlineV11: (id) => ({ method: "POST", path: `/v1.1/devices/${dev(id)}/door-lock/offline-temp-password` }),
   offlineV10: (id) => ({ method: "POST", path: `/v1.0/devices/${dev(id)}/door-lock/offline-temp-password` }),
@@ -41,15 +50,29 @@ export const LOCK_API = {
   openLogs: (id, fromMs, toMs, page = 1) => ({ method: "GET", path: `/v1.0/devices/${dev(id)}/door-lock/open-logs${q({ end_time: toMs, page_no: page, page_size: 50, start_time: fromMs })}` }),
 };
 
-/** One signed Tuya request (same signing as the presence sensors); throws TUYA_<code> <msg> on failure. */
+/**
+ * One signed Tuya request (same signing as the presence sensors); throws TUYA_<code> <msg> on failure. Review
+ * 26/12/2026: an error Tuya itself answered (a code) is a definite refusal; a timeout / network error / reply without a
+ * Tuya body is marked `uncertain` — the request may have been carried out (e.g. a password created before the reply).
+ */
 export async function lockCall(fetchFn, host, creds, token, req, payload = undefined) {
   const body = payload === undefined ? "" : JSON.stringify(payload);
   const headers = tuyaHeaders({ accessId: creds.accessId, secret: creds.secret, token, method: req.method, path: req.path, body });
   if (body) headers["Content-Type"] = "application/json";
-  const res = await fetchFn(`${host}${req.path}`, { method: req.method, headers, body: body || undefined, signal: AbortSignal.timeout(15_000) });
+  let res;
+  try { res = await fetchFn(`${host}${req.path}`, { method: req.method, headers, body: body || undefined, signal: AbortSignal.timeout(15_000) }); } catch (e) {
+    throw Object.assign(Error(`TUYA_NETWORK ${String(e?.name === "TimeoutError" || e?.name === "AbortError" ? "timeout" : e?.name ?? "error")}`), { uncertain: true });
+  }
   const out = await res.json().catch(() => null);
-  if (!res.ok || !out?.success) throw Error(`TUYA_${out?.code ?? res.status}${out?.msg ? ` ${String(out.msg).slice(0, 120)}` : ""}`);
+  if (!out || (out.success !== true && (out.code === undefined || out.code === null))) throw Object.assign(Error(`TUYA_${res.status}`), { uncertain: true });
+  if (!res.ok || !out.success) throw Object.assign(Error(`TUYA_${out.code ?? res.status}${out.msg ? ` ${String(out.msg).slice(0, 120)}` : ""}`), { uncertain: false });
   return out.result;
+}
+
+/** The lock's temporary passwords (UNVERIFIED shape: an array, or {list|passwords|records}) → {id,name,from,to}. */
+export function parseTempPasswords(result) {
+  const list = Array.isArray(result) ? result : Array.isArray(result?.list) ? result.list : Array.isArray(result?.passwords) ? result.passwords : Array.isArray(result?.records) ? result.records : [];
+  return list.filter((p) => p && p.id !== undefined && p.id !== null).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), from: msOf(p.effective_time), to: msOf(p.invalid_time) }));
 }
 
 // ---------- pure helpers ----------
@@ -226,40 +249,63 @@ const ACTIVE_BOOKING = new Set(["confirmed", "checked_in"]);
 
 /**
  * What to do with door codes. bookings: {id,status,room_id,check_in,check_out}; codes: the booking codes that are
- * active ({id,booking_id,room_id,device_id,stay_key,mode,valid_to}); locks: {room_id,device_id,enabled}.
- * Returns create (booking has none), replace (room / dates / times / lock changed), revoke (cancelled, checked out,
- * deleted, lock switched off) and expire (past its end). Never a code for a cancelled booking.
+ * active ({id,booking_id,room_id,device_id,stay_key,mode,valid_from,valid_to,manual}); locks: {room_id,device_id,enabled}.
+ * Returns create (booking has none), replace (room / dates / lock changed), revoke (cancelled, checked out, deleted,
+ * lock switched off / unassigned), expire (past its end) and keep (only the hotel check-in / check-out TIME changed and
+ * the code is kept — see below). Never a code for a cancelled booking.
+ *
+ * Review 26/12/2026:
+ *   • the settings (door codes on, lead days) only decide whether a NEW code is made. An existing code — automatic or
+ *     a staff «Νέος κωδικός» (manual) — is kept when the owner switches door codes off or shortens the lead time;
+ *     it is taken back only when the booking is cancelled / checked out / deleted, its lock is switched off or
+ *     unassigned, and it is remade when the room, the lock or the dates change (a manual one always, an automatic one
+ *     only while new codes are being made — else revoked, reason «changed»).
+ *   • a change of the hotel check-in / check-out TIME alone never re-issues codes in bulk: a code whose validity
+ *     already covers the new window is kept as it is (the guest is never locked out), and a stay that has started
+ *     keeps its code too (no new code mid-stay) — `keep` with covered=false, flagged for staff. Only a stay that has
+ *     not started and whose code does not cover the new times gets a new code (and the guest is sent it again).
  */
 export function doorCodePlan({ bookings, codes, locks, settings, today, now, inTime, outTime }) {
   const s = normalizeLockSettings(settings);
   const lockOf = new Map(locks.filter((l) => l.room_id !== null && l.room_id !== undefined && Number(l.enabled) === 1).map((l) => [Number(l.room_id), l]));
   const byId = new Map(bookings.map((b) => [Number(b.id), b]));
-  const plan = { create: [], replace: [], revoke: [], expire: [] };
+  const plan = { create: [], replace: [], revoke: [], expire: [], keep: [] };
   const handled = new Set();
   const lead = new Date(Date.parse(`${today}T00:00:00Z`) + s.leadDays * 86_400_000).toISOString().slice(0, 10);
-  const want = (b) => {
-    if (!s.enabled || !ACTIVE_BOOKING.has(String(b.status)) || b.room_id === null || b.room_id === undefined) return null;
+  // where the booking's code must be (room's enabled lock, stay window), whatever the settings
+  const target = (b) => {
+    if (!ACTIVE_BOOKING.has(String(b.status)) || b.room_id === null || b.room_id === undefined) return null;
     const lock = lockOf.get(Number(b.room_id));
     if (!lock) return null;
     const ci = String(b.check_in).slice(0, 10), co = String(b.check_out).slice(0, 10);
-    if (ci > lead) return null;
     const w = stayWindow(ci, co, inTime, outTime);
     if (w.to <= now) return null;
-    return { lock, window: w, stayKey: `${b.room_id}|${lock.device_id}|${ci}|${co}|${inTime}|${outTime}` };
+    return { lock, window: w, ci, stayKey: `${b.room_id}|${lock.device_id}|${ci}|${co}|${inTime}|${outTime}` };
   };
+  const wantNew = (t) => Boolean(t && s.enabled && t.ci <= lead);
+  const stayPart = (k) => String(k ?? "").split("|").slice(0, 4).join("|");
   for (const c of codes) {
     if (Number(c.valid_to) <= now) { plan.expire.push({ code: c }); continue; }
     const b = byId.get(Number(c.booking_id));
-    const w = b ? want(b) : null;
     if (!b || !ACTIVE_BOOKING.has(String(b.status))) { plan.revoke.push({ code: c, reason: !b ? "deleted" : String(b.status) === "checked_out" ? "checked_out" : "cancelled" }); continue; }
     handled.add(Number(b.id));
-    if (!w) { plan.revoke.push({ code: c, reason: "lock_off" }); continue; }
-    if (w.stayKey !== String(c.stay_key)) plan.replace.push({ code: c, booking: b, ...w });
+    const t = target(b);
+    if (!t) { plan.revoke.push({ code: c, reason: "lock_off" }); continue; }
+    if (t.stayKey === String(c.stay_key)) continue;
+    const manual = Number(c.manual) === 1;
+    if (stayPart(t.stayKey) === stayPart(c.stay_key)) {
+      // only the hotel times changed
+      const covered = Number(c.valid_from) <= t.window.from && Number(c.valid_to) >= t.window.to;
+      const started = Number(c.valid_from) <= now;
+      if (covered || started) { plan.keep.push({ code: c, booking: b, stayKey: t.stayKey, covered }); continue; }
+    }
+    if (manual || wantNew(t)) plan.replace.push({ code: c, booking: b, manual, lock: t.lock, window: t.window, stayKey: t.stayKey });
+    else plan.revoke.push({ code: c, reason: "changed" });
   }
   for (const b of bookings) {
     if (handled.has(Number(b.id))) continue;
-    const w = want(b);
-    if (w) plan.create.push({ booking: b, ...w });
+    const t = target(b);
+    if (wantNew(t)) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey });
   }
   return plan;
 }

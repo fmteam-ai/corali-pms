@@ -305,13 +305,33 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   for (const c of cards) add("network", { key: `card:${c.id}`, level: "warn", text: `Κάρτα πρόσβασης ${c.holder_name}: ${c.send_error ? `δεν στάλθηκε · ${String(c.send_error).slice(0, 120)}` : "δεν έχει σταλεί"}`, link: "/pms/access-cards" });
 
   // Owner request 26/12/2026: Tuya smart-lock door codes that could not be made, and locks Tuya reports with an error.
-  const [doorFails, lockErrs] = await Promise.all([
-    one(pool, `SELECT d.booking_id,d.error,d.attempts,d.updated_at,b.reference,r.code FROM door_codes d LEFT JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id LEFT JOIN rooms r ON r.owner_id=d.owner_id AND r.id=d.room_id
-      WHERE d.owner_id=$1 AND d.purpose='booking' AND d.status='failed' ORDER BY d.updated_at DESC LIMIT 20`, [owner]).catch(() => []),
+  // Review 26/12/2026: a failure only while the booking still needs a code (confirmed / checked in, not ended — a
+  // cancelled or past booking's old failure no longer alerts); an old code that still opens a door (until it expires or
+  // staff mark it «Καθαρίστηκε στην κλειδαριά»); an online code not deleted / an uncertain request; a stay whose code
+  // kept its earlier validity after the hotel times changed; a new code that could not be sent to the guest.
+  const [doorFails, lockErrs, doorOpen, doorFlags] = await Promise.all([
+    one(pool, `SELECT d.booking_id,d.error,d.attempts,d.updated_at,b.reference,r.code FROM door_codes d JOIN bookings b ON b.owner_id=d.owner_id AND b.id=d.booking_id LEFT JOIN rooms r ON r.owner_id=d.owner_id AND r.id=d.room_id
+      WHERE d.owner_id=$1 AND d.purpose='booking' AND d.status='failed' AND b.status IN ('confirmed','checked_in') AND b.check_out>=to_char(to_timestamp($2/1000.0) AT TIME ZONE 'Europe/Athens','YYYY-MM-DD') ORDER BY d.updated_at DESC LIMIT 20`, [owner, now]).catch(() => []),
     one(pool, `SELECT l.device_id,l.name,l.error,l.updated_at,r.code FROM smart_locks l LEFT JOIN rooms r ON r.owner_id=l.owner_id AND r.id=l.room_id WHERE l.owner_id=$1 AND l.enabled=1 AND l.error<>'' LIMIT 20`, [owner]).catch(() => []),
+    one(pool, `SELECT c.id,c.booking_id,c.mode,c.status,c.valid_to,c.updated_at,c.clear_code_encrypted<>'' AS has_clear,b.reference,r.code FROM door_codes c LEFT JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id LEFT JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
+      WHERE c.owner_id=$1 AND c.purpose='booking' AND c.cleared_at IS NULL AND c.valid_to>$2 AND ((c.mode='offline' AND c.status IN ('superseded','cancelled','ended')) OR c.status IN ('withdrawing','uncertain')) ORDER BY c.valid_to LIMIT 20`, [owner, now]).catch(() => []),
+    one(pool, `SELECT c.id,c.booking_id,c.note,c.resend_state,c.error,c.valid_to,c.updated_at,b.reference,r.code FROM door_codes c JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id LEFT JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
+      WHERE c.owner_id=$1 AND c.purpose='booking' AND c.status='active' AND c.valid_to>$2 AND b.status IN ('confirmed','checked_in') AND (c.note LIKE '%times_changed%' OR c.resend_state IN ('failed','no_email')) LIMIT 20`, [owner, now]).catch(() => []),
   ]);
   for (const d of doorFails) add("network", { key: `door:${d.booking_id}`, level: Number(d.attempts) >= 3 ? "fail" : "warn", text: `Κωδικός πόρτας ${d.reference ?? d.booking_id}${d.code ? ` (δωμ. ${d.code})` : ""}: δεν δημιουργήθηκε · ${String(d.error).slice(0, 120)}`, link: `/pms/reservations/${d.booking_id}`, at: Number(d.updated_at) });
   for (const l of lockErrs) add("network", { key: `lock:${l.device_id}`, level: "warn", text: `Κλειδαριά ${l.code ? `δωμ. ${l.code}` : l.name}: ${String(l.error).slice(0, 120)}`, link: "/pms/smart-locks", at: Number(l.updated_at) });
+  for (const c of doorOpen) {
+    const where = `${c.code ? `δωμ. ${c.code}` : "κλειδαριά"}${c.reference ? ` (${c.reference})` : ""}`;
+    const text = c.status === "uncertain" ? `Κωδικός πόρτας ${where}: αβέβαιο αν δημιουργήθηκε online — ελέγχεται στην κλειδαριά πριν από νέο κωδικό`
+      : c.status === "withdrawing" ? `Κωδικός πόρτας ${where}: δεν διαγράφηκε από την κλειδαριά (νέα προσπάθεια αυτόματα) — ανοίγει ακόμη έως ${hhmm(c.valid_to)}`
+      : `Παλιός κωδικός πόρτας ${where} ανοίγει ακόμη την πόρτα έως ${hhmm(c.valid_to)}: ${c.has_clear ? "πληκτρολογήστε τον «Κωδικό ακύρωσης» στην κλειδαριά" : "διαγράψτε τον από την κλειδαριά"} και πατήστε «Καθαρίστηκε στην κλειδαριά»`;
+    add("network", { key: `door-open:${c.id}`, level: "warn", text, link: c.booking_id ? `/pms/reservations/${c.booking_id}` : "/pms/smart-locks", at: Number(c.updated_at) });
+  }
+  for (const c of doorFlags) {
+    const where = `${c.reference ?? c.booking_id}${c.code ? ` (δωμ. ${c.code})` : ""}`;
+    if (String(c.note).includes("times_changed")) add("network", { key: `door-times:${c.id}`, level: "warn", text: `Κωδικός πόρτας ${where}: η ώρα check-in / check-out άλλαξε ενώ η διαμονή είχε ξεκινήσει — ο κωδικός ισχύει έως ${hhmm(c.valid_to)}· «Νέος κωδικός» αν χρειάζεται`, link: `/pms/reservations/${c.booking_id}`, at: Number(c.updated_at) });
+    if (c.resend_state === "failed" || c.resend_state === "no_email") add("network", { key: `door-resend:${c.id}`, level: "warn", text: `Κωδικός πόρτας ${where}: ο νέος κωδικός δεν στάλθηκε στον επισκέπτη (${c.resend_state === "no_email" ? "χωρίς email" : String(c.error).slice(0, 100)}) — «Αποστολή κωδικού στον επισκέπτη»`, link: `/pms/reservations/${c.booking_id}`, at: Number(c.updated_at) });
+  }
 
   // API webhooks to the hotel's systems.
   for (const h of hooks) add("integrations", { key: `hook:${h.id}`, level: Number(h.attempts) >= 5 ? "fail" : "warn", text: `Webhook «${h.event}» → ${String(h.url).replace(/^https?:\/\//, "").slice(0, 60)}: ${h.response_status ? `HTTP ${h.response_status}` : h.err.slice(0, 100) || "χωρίς απάντηση"} · ${h.attempts} προσπάθειες`, action: { type: "retry_webhook", id: Number(h.id) }, at: Number(h.created_at) });

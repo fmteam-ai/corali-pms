@@ -3,10 +3,15 @@ type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; ro
 type Tuya = { host: string; accessId: string; secret: string };
 type Base = { pool: Q; owner: string; tuya: Tuya | null; getToken: () => Promise<string>; fetchFn?: typeof fetch; now?: number };
 type Seal = (v: string) => string;
+type SendEmail = (to: string, subject: string, text: string, options?: { lang?: string }) => Promise<unknown>;
+type Resend = { unseal?: Seal | null; sendEmail?: SendEmail | null };
+export declare const ONLINE_CAP: number;
 export declare function lockSettings(pool: Q, owner: string): Promise<LockSettings>;
 export declare function hotelTimes(pool: Q, owner: string, settings: LockSettings): Promise<{ inTime: string; outTime: string }>;
-export declare function runDoorCodes(x: Base & { seal: Seal; bookingIds?: number[] | null; by?: string }): Promise<{ issued: number; replaced: number; revoked: number; expired: number; failed: number; waiting: number; error?: string } | null>;
-export declare function regenerateForBooking(x: Base & { seal: Seal; bookingId: number; by: string }): Promise<{ ok?: true; error?: string }>;
+export declare function runDoorCodes(x: Base & Resend & { seal: Seal; bookingIds?: number[] | null; by?: string }): Promise<{ issued: number; replaced: number; revoked: number; expired: number; failed: number; waiting: number; kept: number; resent: number; error?: string } | null>;
+export declare function regenerateForBooking(x: Base & Resend & { seal: Seal; bookingId: number; by: string }): Promise<{ ok?: true; error?: string }>;
+export declare function resendCodes(x: { pool: Q; owner: string; unseal: Seal; sendEmail: SendEmail; now?: number; bookingIds?: number[] | null }): Promise<number>;
+export declare function resolveUncertain(x: { pool: Q; owner: string; api: unknown; now?: number; bookingId?: number | null }): Promise<number>;
 export declare function createTestCode(x: Base & { seal: Seal; deviceId: string; kind: "now" | "future"; by: string }): Promise<{ ok?: true; error?: string; id?: number; code?: string; mode?: string; from?: number; to?: number; note?: string }>;
 export declare function syncLocks(x: Base & { addDeviceId?: string | null }): Promise<{ locks: number; events?: number; error?: string }>;
 export declare function importLockLogs(x: Base): Promise<{ imported: number; failed?: number; error?: string }>;

@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { eventText, type LockEventView } from "@/lib/smart-locks-core";
-import type { LockView } from "@/lib/smart-locks";
+import type { LockView, StaleCodeRow } from "@/lib/smart-locks";
 import type { LockSettings } from "../../../scripts/tuya-lock-core.mjs";
 
 type Identity = { deviceId: string; unlockFamily: string; unlockId: string; label: string; staffUserId: number | null };
 type TestRow = { id: number; deviceId: string; mode: string; status: string; kind: string; from: number | null; to: number | null; error: string; note: string; createdAt: number };
-type View = { settings: LockSettings; times: { inTime: string; outTime: string }; tuya: boolean; rooms: Array<{ id: number; code: string }>; locks: LockView[]; events: LockEventView[]; identities: Identity[]; staff: Array<{ id: number; name: string }>; tests: TestRow[] };
+type View = { settings: LockSettings; times: { inTime: string; outTime: string }; tuya: boolean; rooms: Array<{ id: number; code: string }>; locks: LockView[]; events: LockEventView[]; identities: Identity[]; staff: Array<{ id: number; name: string }>; tests: TestRow[]; activeCodes: number; stale: StaleCodeRow[] };
 type Test = { code: string; mode: string; from: number; to: number; note: string; kind: "now" | "future" };
 const FAMILIES = ["fingerprint", "card", "code", "face", "app", "key", "other"] as const;
 
@@ -57,6 +57,8 @@ export function SmartLocks({ lang, canSetup }: { lang: PmsLang; canSetup: boolea
           <label className="inline" style={{ marginLeft: 16 }}>{t("sl.digits")} <input type="number" min={6} max={10} disabled={!canSetup} value={settings.onlineDigits} onChange={(e) => set("onlineDigits", Number(e.target.value))} /></label>
         </div>
         <small className="muted">{t("sl.leadHelp")}</small>
+        {!settings.enabled && v.activeCodes > 0 && <p className="notice"><small>{t("sl.offKeeps", { n: v.activeCodes })}</small></p>}
+        <br /><small className="muted">{t("sl.timesHelp")}</small>
         <div className="acSettings">
           <label className="inline">{t("sl.times", { in: v.times.inTime, out: v.times.outTime })} <input type="time" disabled={!canSetup} value={settings.checkInTime} onChange={(e) => set("checkInTime", e.target.value)} /> <input type="time" disabled={!canSetup} value={settings.checkOutTime} onChange={(e) => set("checkOutTime", e.target.value)} /></label>
         </div>
@@ -65,6 +67,18 @@ export function SmartLocks({ lang, canSetup }: { lang: PmsLang; canSetup: boolea
         <label className="apSwitch"><input type="checkbox" disabled={!canSetup} checked={settings.logs} onChange={(e) => set("logs", e.target.checked)} /> {t("sl.logs")}</label>
         {canSetup && <p><button type="button" className="secondaryButton" disabled={busy} onClick={() => void post({ action: "settings", settings })}>{t("sl.save")}</button></p>}
       </section>
+
+      {v.stale.length > 0 && (
+        <section className="card">
+          <h3>⚠️ {t("dc.staleTitle")}</h3>
+          <ul>{v.stale.map((c) => (
+            <li key={c.id}><b>{c.roomCode}</b> · {t("dc.staleRoom", { to: when(c.validTo) })}{c.reference && <> · {c.bookingId ? <a href={`/pms/reservations/${c.bookingId}`}>{c.reference}</a> : c.reference}</>}
+              <br /><small className="muted">{t(c.hasClearCode ? "dc.staleHint" : "dc.staleHintNoClear")}</small>
+              {canSetup && <> <button type="button" className="linkButton" disabled={busy} onClick={() => void post({ action: "cleared", id: c.id })}>{t("dc.cleared")}</button></>}
+            </li>
+          ))}</ul>
+        </section>
+      )}
 
       <section className="card">
         <h3>{t("sl.locks")}</h3>
