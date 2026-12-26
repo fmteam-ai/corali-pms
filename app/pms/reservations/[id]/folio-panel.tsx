@@ -6,6 +6,7 @@ import { payers, summarizeFolio, type FolioSummary } from "@/lib/folio";
 import { FiscalPanel } from "./fiscal-panel";
 import { actorOf } from "@/lib/booking-history-core";
 import { actorText } from "@/lib/booking-history-labels";
+import { defaultRefundMethod } from "@/lib/refund-due-core";
 
 type Night = { stay_date: string; amount_cents: number; original_cents?: number; payer: string };
 type Entry = { id: number; entry_type: string; category: string | null; description: string; amount_cents: number; payer: string; payment_method: string | null; receipt_reference: string | null; created_at: number; actor_id?: string | null; actor_name?: string | null };
@@ -14,7 +15,7 @@ type Folio = { nights: Night[]; entries: Entry[]; payers: PayerDetails[]; summar
 
 const methods = ["cash", "pos", "bank", "stripe", "viva", "other"] as const;
 
-export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean }) {
+export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0 }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number }) {
   const t = pmsT(lang);
   const router = useRouter();
   const locale = pmsLocale(lang);
@@ -24,6 +25,8 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
   const [entryType, setEntryType] = useState("charge");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  // «Καταχώριση επιστροφής» of a cancelled reservation's refund due: the form opens as a refund with the amount filled in
+  const [prefill, setPrefill] = useState<{ amount: string; description: string; n: number } | null>(null);
   const errorText = (code?: string) => (code && t(`err.${code}` as PmsKey) !== `err.${code}` ? t(`err.${code}` as PmsKey) : t("folio.failed"));
 
   async function reload() {
@@ -136,14 +139,18 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
           </tr>
         ))}</tbody></table></div>
 
+      {canWrite && refundDueCents > 0 && (
+        <p id="folio-refund"><button type="button" className="secondaryButton" onClick={() => { setEntryType("refund"); setPrefill((p) => ({ amount: (refundDueCents / 100).toFixed(2), description: lang === "el" ? "Επιστροφή χρημάτων ακύρωσης" : "Cancellation refund", n: (p?.n ?? 0) + 1 })); }}>{t("folio.cashRefund", { amount: money(refundDueCents) })}</button></p>
+      )}
+      {canWrite && entryType === "refund" && <p className="hint">{t("folio.refundStripeHint")}</p>}
       {canWrite && (
-        <form action={addEntry} className="adminForm folioForm">
+        <form key={prefill?.n ?? 0} action={addEntry} className="adminForm folioForm">
           <select name="entryType" value={entryType} onChange={(e) => setEntryType(e.target.value)} aria-label={t("folio.type")}>{["charge", "payment", "refund", "adjustment", "discount"].map((v) => <option key={v} value={v}>{t(`folio.type.${v}` as PmsKey)}</option>)}</select>
           {entryType === "charge" && <select name="category" defaultValue="extra" aria-label={t("folio.category")}>{["extra", "tax", "fee", "accommodation", "other"].map((v) => <option key={v} value={v}>{t(`folio.cat.${v}` as PmsKey)}</option>)}</select>}
-          <input name="description" required minLength={2} placeholder={t("folio.description")} />
-          <input name="amount" required type="number" min="0.01" step="0.01" placeholder={t("folio.amount")} />
+          <input name="description" required minLength={2} placeholder={t("folio.description")} defaultValue={prefill?.description} />
+          <input name="amount" required type="number" min="0.01" step="0.01" placeholder={t("folio.amount")} defaultValue={prefill?.amount} />
           <select name="payer" aria-label={t("folio.payer")}>{payers.map((p) => <option key={p} value={p}>{t(`folio.payer.${p}` as PmsKey)}</option>)}</select>
-          {(entryType === "payment" || entryType === "refund") && <select name="paymentMethod" aria-label={t("folio.method")}>{methods.map((m) => <option key={m} value={m}>{t(`folio.method.${m}` as PmsKey)}</option>)}</select>}
+          {(entryType === "payment" || entryType === "refund") && <select key={entryType} name="paymentMethod" aria-label={t("folio.method")} defaultValue={entryType === "refund" ? defaultRefundMethod(folio.entries, methods) : methods[0]}>{methods.map((m) => <option key={m} value={m}>{t(`folio.method.${m}` as PmsKey)}</option>)}</select>}
           {(entryType === "payment" || entryType === "refund") && <input name="reference" placeholder={t("folio.reference")} />}
           <button disabled={busy}>{t("folio.add")}</button>
         </form>

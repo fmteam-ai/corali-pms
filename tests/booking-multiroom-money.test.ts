@@ -28,6 +28,7 @@ function moduleFromSource(path: string, dependencies: Record<string, unknown> = 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, any>[]; rowCount: number }> };
 const adapter = (d: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; affectedRows?: number }> }): Q => ({ query: async (sql, params = []) => { const r = await d.query(sql, params); return { rows: r.rows as Record<string, any>[], rowCount: r.affectedRows || r.rows.length }; } });
 const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const waitTexts = moduleFromSource("lib/payment-wait-i18n.ts");
 
 const o = "hotel-corali", IN = "2027-07-10", OUT = "2027-07-14";
 const party = moduleFromSource("lib/booking-party-core.ts");
@@ -54,7 +55,7 @@ function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Recor
     "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": moduleFromSource("lib/stripe-options.ts"),
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
     "../../../../scripts/room-hold-core.mjs": holds ?? require("../scripts/room-hold-core.mjs"), "@/lib/booking-gate-core": { gateForStay: () => ({ open: true }), loadBookingGate: async () => ({}) }, "@/lib/tape-chart": tapeChart,
-    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party,
+    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/payment-wait-i18n": waitTexts,
   });
 }
 const checkoutBody = (x: Record<string, unknown>) => ({ checkIn: IN, checkOut: OUT, adults: 2, children: 0, rooms: 1, roomType: "double", roomIds: [1], ratePlanKey: "flexible", selectedExtraIds: [], language: "el", guestFirstName: "Anna", guestLastName: "G", guestEmail: "anna@example.com", guestPhone: "+300000000", country: "GR", specialRequests: "", accessAcknowledged: true, policyAccepted: true, ...x });
@@ -986,7 +987,7 @@ test("R20B2-3: a balance due while a dispute / close hold is open names that hol
 });
 
 test("R21A MED: a guest date change while a balance page is in progress (bank debit pending) keeps that page and makes no new link beside it; otherwise a new link as before", async () => {
-  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   const run = async (page: "sepa" | "stale" | "none") => {
     const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
     const id = await phoneBooking(t.pool, 3, [["tax", "Climate resilience fee", 1500]]);
@@ -1065,7 +1066,7 @@ test("R21B NIT: a balance due with an unknown charge AND an open card hold names
 // ───────────── review 21C ─────────────
 
 test("R21C-2: a guest date change while a balance page for the OLD amount is in progress — open at Stripe: closed after commit, then revoked, a new link; complete / processing (or not read): kept, no new link, staff told why; expire refused: kept, staff told; re-checked under the lock", async () => {
-  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   type State = "open" | "expired" | "complete";
   const run = async (state: State | "unread", o2: { expireOk?: boolean; changeMeanwhile?: boolean } = {}) => {
     const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
@@ -1224,7 +1225,7 @@ const R23_REFUND_EN = "a payment page may still be paid — check Stripe before 
 const linkStates = async (t: Awaited<ReturnType<typeof setup>>, id: unknown) => (await t.pool.query(`SELECT token_hash,status FROM balance_payment_links WHERE booking_id=$1 ORDER BY id`, [id])).rows.map((x) => [x.token_hash === "h-old" || x.token_hash === "h-page" ? x.token_hash : "new", x.status]);
 
 test("R22B LOW-3: a page in progress is named in the staff notice when a refund is due too; a guest cancellation checks it before revoking the links and says so", async () => {
-  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   const stripeExpire = { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async () => [] };
   // shorter stay, fully paid → refund due, page kept in progress (Stripe not read)
   const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
@@ -1258,7 +1259,7 @@ test("R22B LOW-3: a page in progress is named in the staff notice when a refund 
 });
 
 test("R22B NIT-1: a balance due with no link only because a page is in progress → applyChange says paymentInProgress; the guest page shows it in every language", async () => {
-  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
   const id = await bookingWithPage(t);
   const self = selfServiceModule(t.pool, availabilityModule(t.pool), { PUBLIC_BOOKING_MODE: "open" }, [], undefined, balancePayment, { checkoutPageStates: async () => new Map(), expireCheckoutSessions: async () => [] });
@@ -1284,7 +1285,7 @@ test("R22B NIT-1: a balance due with no link only because a page is in progress 
 });
 
 test("R22A: after commit — closing the old pages fails (DB error): the committed date change still succeeds; a page Stripe could not be read is closed best effort and revoked only once Stripe confirms", async () => {
-  const realBalance = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const realBalance = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   const run = async (o2: { state?: "open" | null; expireOk?: boolean; revokeFails?: boolean }) => {
     const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
     const id = await bookingWithPage(t);
@@ -1334,7 +1335,7 @@ test("R23 L3: seasonal climate rows priced per night at the rows valid that nigh
 });
 
 test("R23A NIT-2: «page closed — send the guest a link» only when nothing on the booking is still in progress after the revokes", async () => {
-  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress });
+  const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": waitTexts });
   const run = async (closes: string[]) => {
     const t = await setup(1, `($1,'Climate resilience fee','climate_resilience',500,'per_room_night',1,1)`);
     const id = await bookingWithPage(t);

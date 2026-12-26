@@ -73,6 +73,11 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     ? (await pool.query(`SELECT t.provider_reference AS ref,t.amount_cents,t.status,b.reference FROM payment_transactions t LEFT JOIN bookings b ON b.owner_id=t.owner_id AND b.id=t.booking_id WHERE t.owner_id=$1 AND t.provider='stripe' AND t.provider_reference=ANY($2::text[])`, [owner, refs])).rows
     : [];
   const byRef = new Map(recorded.map((r) => [String(r.ref), r]));
+  // Π2: Stripe refunds the PMS booked on the folio (stripe_refunds: the refund button and the refund webhook) — the PMS
+  // then expects Stripe to keep the payment less those refunds, so a refund it shows is no difference
+  const refundedInPms = ids.length
+    ? new Map((await pool.query(`SELECT payment_intent_id AS ref,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND payment_intent_id=ANY($2::text[]) AND status IN ('succeeded','pending','requires_action') GROUP BY 1`, [owner, ids]).catch(() => ({ rows: [] }))).rows.map((r) => [String(r.ref), Number(r.cents)]))
+    : new Map();
   const issues = [];
   let stripeCents = 0, recordedCount = 0, underReview = 0;
   for (const pi of ours) {
@@ -120,7 +125,10 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
     const r = row && RECORDED.includes(String(row.status)) ? row : null;
     if (r) recordedCount++;
     if (!r) issues.push({ kind: "stripe_not_recorded", level: "fail", reference: String(who || "—"), amountCents: amount, providerRef: pi.id, detail: `Το Stripe χρέωσε ${eur(amount)} (${pi.id}${who ? ` · ${who}` : ""}, ${new Date(Number(pi.created) * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC) αλλά το PMS δεν το κατέγραψε — πιθανό webhook που δεν έφτασε. Ελέγξτε το Stripe → Webhooks και ξαναστείλτε το συμβάν.` });
-    else if (Number(r.amount_cents) !== net) issues.push({ kind: "amount_differs", level: "fail", reference: r.reference ?? "—", amountCents: net - Number(r.amount_cents), providerRef: pi.id, detail: `${r.reference ?? pi.id}: Stripe ${eur(net)}${net !== amount ? ` (${eur(amount)} μείον επιστροφή ${eur(amount - net)})` : ""}, PMS ${eur(r.amount_cents)}.` });
+    else {
+      const pmsRefunded = refundedInPms.get(String(pi.id)) ?? 0, pmsKept = Number(r.amount_cents) - pmsRefunded;
+      if (pmsKept !== net) issues.push({ kind: "amount_differs", level: "fail", reference: r.reference ?? "—", amountCents: net - pmsKept, providerRef: pi.id, detail: `${r.reference ?? pi.id}: Stripe ${eur(net)}${net !== amount ? ` (${eur(amount)} μείον επιστροφή ${eur(amount - net)})` : ""}, PMS ${eur(pmsKept)}${pmsRefunded ? ` (${eur(r.amount_cents)} μείον επιστροφή ${eur(pmsRefunded)})` : ""}.` });
+    }
   }
   // PMS payments in the period that Stripe does not list (only checked when Stripe's list was complete).
   if (complete) {

@@ -13,14 +13,16 @@ import {GuestPartners} from "./guest-partners";
 import {GuestNearby} from "./guest-nearby";
 import {GUEST_APP_STORAGE} from "@/lib/guest-app-core";
 import {paymentInProgressText,paymentReviewText} from "@/lib/payment-review-text";
+import {balancePayText} from "@/lib/payment-wait-i18n";
 type Policy={nonRefundable:boolean;deadline:string;freeCancellation:boolean;canCancel:boolean;refundCents:number;paidCents:number;canChangeDates:boolean;blocked:null|string};
-type Data={policy:Policy;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
+type BalancePayment={balanceCents:number;canPay:boolean;reason:"under_review"|"in_progress"|null;reviewReason:string|null;autoChargeOn:string|null};
+type Data={policy:Policy;balancePayment?:BalancePayment|null;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
 type Quote={nights:number;newTotalCents:number;differenceCents:number;newBalanceCents:number;refundDueCents:number;lastMinute:boolean};
 const logo=<a className="guestLogo" href="https://hotelcorali.gr" aria-label="Hotel Corali"><Image src="/hotel-corali-logo.png" alt="Hotel Corali · Piso Livadi, Paros" width={602} height={151} priority/></a>;
 
 export function ManageBooking({token:initialToken}:{token:string}){
  const[token,setToken]=useState(initialToken),[data,setData]=useState<Data|null>(null),[error,setError]=useState(false),[lang,setLang]=useState<BookingLanguage>("en"),[busy,setBusy]=useState(false),[messageError,setMessageError]=useState(false),t=guestText[lang];
- const[login,setLogin]=useState({reference:"",email:""}),[loginError,setLoginError]=useState("");
+ const[login,setLogin]=useState({reference:"",email:""}),[loginError,setLoginError]=useState(""),[paying,setPaying]=useState(false);
  const[change,setChange]=useState<{checkIn:string;checkOut:string}|null>(null),[quote,setQuote]=useState<Quote|null>(null),[notice,setNotice]=useState(""),[payUrl,setPayUrl]=useState<string|null>(null),[confirmCancel,setConfirmCancel]=useState(false);
  useEffect(()=>{queueMicrotask(()=>{const p=new URLSearchParams(location.search);setLang(bookingLanguage(p.get("lang")??navigator.language));const ref=p.get("ref");if(ref)setLogin(l=>({...l,reference:ref}));
   // The app on the phone (home screen) opens straight into the booking with the sign-in it remembered.
@@ -39,14 +41,21 @@ export function ManageBooking({token:initialToken}:{token:string}){
  const signOut=<button type="button" className="linkButton" onClick={()=>{try{localStorage.removeItem(GUEST_APP_STORAGE)}catch{/* storage off */}setToken("");setData(null);setError(false);history.replaceState(null,"",`/manage-booking?lang=${lang}`)}}>{t.otherBooking}</button>;
  if(!token||error)return <main className="shell"><form className="card loginForm manageLogin" onSubmit={signIn}>{logo}{picker}<h1>{t.manage}</h1>{error&&<p className="error">{t.invalidLink}</p>}<p>{t.loginIntro}</p><label>{t.bookingNumber}<input value={login.reference} onChange={e=>setLogin({...login,reference:e.target.value})} required minLength={3} maxLength={40} autoComplete="off"/></label><label>{t.emailLabel}<input type="email" value={login.email} onChange={e=>setLogin({...login,email:e.target.value})} required maxLength={200} autoComplete="email"/></label>{loginError&&<p className="error" role="alert">{loginError}</p>}<button className="primary" disabled={busy}>{t.signIn}</button></form></main>;
  if(!data)return <main className="shell">{picker}<p>{t.loading}</p></main>;
- const b=data.booking,p=data.policy,today=new Date().toISOString().slice(0,10);
+ const b=data.booking,p=data.policy,today=new Date().toISOString().slice(0,10),bp=data.balancePayment,bt=balancePayText[lang];
+ /** «Πληρωμή υπολοίπου»: the Stripe page is made on the click (a second click while it loads does nothing; the server reuses the open page). */
+ async function payBalance(){if(paying)return;setPaying(true);setNotice("");try{const r=await fetch("/api/public/manage-booking/pay-balance",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token,lang})}),d=await r.json().catch(()=>({}));if(r.ok&&d.url){location.assign(d.url);return}
+  setNotice(d.error==="PAYMENT_UNDER_REVIEW"?paymentReviewText(lang,null):d.error==="PAYMENT_IN_PROGRESS"?paymentInProgressText(lang):d.error==="NOTHING_DUE"?bt.nothingDue:bt.failed);await load()}catch{setNotice(bt.failed)}setPaying(false)}
  const addDays=(d:string,n:number)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
  return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd><dt>{t.balance}</dt><dd>{money(b.balance_cents)}</dd></dl>
   <GuestPortal token={token} lang={lang} part="news"/>
   <GuestRoom token={token} lang={lang}/>
   <GuestApp token={token} lang={lang} onRefresh={load}/>
   {notice&&<p className="notice" role="status">{notice}</p>}
-  {payUrl&&Number(b.balance_cents)>0&&<p><a className="primary payLink" href={payUrl}>{t.payNow} · {money(b.balance_cents)}</a></p>}
+  {payUrl&&Number(b.balance_cents)>0?<p><a className="primary payLink" href={payUrl}>{t.payNow} · {money(b.balance_cents)}</a></p>:bp&&bp.balanceCents>0?<div className="balancePay" data-balance-pay>
+   {bp.canPay?<p><button type="button" className="primary payLink" disabled={paying} onClick={payBalance}>{bt.pay.replace("{amount}",money(bp.balanceCents))}</button></p>
+    :<p className="hint">{bp.reason==="under_review"?paymentReviewText(lang,bp.reviewReason):paymentInProgressText(lang)}</p>}
+   {bp.autoChargeOn&&bp.canPay&&<p className="hint">{bt.autoCharge.replace("{date}",format(bp.autoChargeOn))}</p>}
+  </div>:null}
   {!p.blocked&&<section className="selfService"><h2>{t.selfServiceTitle}</h2>
    {p.nonRefundable&&<p className="hint">{t.nonRefundableNote}</p>}
    {p.canChangeDates?<div className="changeDates"><h3>{t.changeDates}</h3>{!change?<button type="button" className="secondaryButton" onClick={()=>{setChange({checkIn:b.check_in,checkOut:b.check_out});setNotice("")}}>{t.changeDates}</button>:<><div className="two"><label>{t.newCheckIn}<input type="date" min={today} value={change.checkIn} onChange={e=>{const v=e.target.value;setChange({checkIn:v,checkOut:change.checkOut>v?change.checkOut:addDays(v,1)});setQuote(null)}}/></label><label>{t.newCheckOut}<input type="date" min={addDays(change.checkIn,1)} value={change.checkOut} onChange={e=>{setChange({...change,checkOut:e.target.value});setQuote(null)}}/></label></div>

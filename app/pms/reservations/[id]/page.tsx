@@ -12,6 +12,9 @@ import { stayDates } from "@/lib/folio";
 import { ReservationManager } from "./reservation-manager";
 import { FolioPanel } from "./folio-panel";
 import { StripePanel } from "./stripe-panel";
+import { BalanceLinkButton } from "./balance-link-button";
+import { refundDueView } from "@/lib/refund-due";
+import { guestMessaging } from "../../../../scripts/automation-core.mjs";
 import { CheckinCard, type Checkin } from "./checkin-card";
 import { ArrivalCard } from "./arrival-card";
 import { UpsellPanel } from "./upsell-panel";
@@ -58,13 +61,26 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
   // booking history (owner 26/12/2026): where / when / by whom it was made, and every change since
   const history = await bookingHistory(db(), user.ownerId, b as typeof b & { booking_session_id?: unknown; external_channel?: unknown; payment_provider?: unknown });
   const createdBy = sourceBy(t, history.source);
+  // a cancelled reservation with money kept: «Προς επιστροφή» (what the cancellation policy gives back, less refunds made)
+  const refund = folio ? refundDueView(b as typeof b & { cancelled_at?: number | null; refund_percent?: number | null }, folio) : null;
+  const canPayments = can(user.role, "folios.write", user.permissions);
   return (
     <section>
       <div className="pageTitle"><div><h1>{t("res.title")}</h1><p>{b.reference} · {b.guest_name}</p><p className="createdLine">{t("res.createdLine")}: {athensDateTime(history.createdAt, pmsLocale(lang))} · {sourceText(t, history.source)}{createdBy ? ` · ${createdBy}` : ""}</p></div><span className={`status ${b.status}`}>{pmsStatus(lang, b.status)}</span></div>
       <div className="detailGrid">
         <article><h2>{t("res.guest")}</h2><dl><dt>Email</dt><dd>{b.guest_email ?? "—"}</dd><dt>{t("res.phone")}</dt><dd>{b.guest_phone || "—"}</dd><dt>{t("res.country")}</dt><dd>{b.guest_country || "—"}</dd><dt>{t("res.language")}</dt><dd>{b.guest_language}</dd></dl></article>
         <article><h2>{t("res.stay")}</h2><dl><dt>{t("res.room")}</dt><dd>{b.room_code ?? "—"} · {b.room_type ?? t("res.noRoom")}</dd><dt>{t("res.arrival")}</dt><dd>{b.check_in}</dd><dt>{t("res.departure")}</dt><dd>{b.check_out}</dd><dt>{t("res.nights")}</dt><dd>{stayDates(b.check_in, b.check_out).length}</dd><dt>{t("res.adultsChildren")}</dt><dd>{b.adults} / {b.children}</dd><dt>{t("res.channel")}</dt><dd>{b.channel}</dd></dl></article>
-        <article><h2>{t("res.payment")}</h2><dl>{financial && <><dt>{t("res.total")}</dt><dd>{money(b.total_cents)}</dd><dt>{t("res.balance")}</dt><dd>{money(b.balance_cents)}</dd></>}<dt>{t("res.plan")}</dt><dd>{b.rate_policy}</dd><dt>{t("res.freeCancel")}</dt><dd>{t("res.days", { n: b.cancellation_days })}</dd></dl></article>
+        <article><h2>{t("res.payment")}</h2><dl>{financial && <><dt>{t("res.total")}</dt><dd>{money(b.total_cents)}</dd>{refund ? <>
+          <dt>{t("res.refundDue")}</dt><dd className={refund.dueCents > 0 ? "debit" : ""} data-refund-due={refund.dueCents}><b>{money(refund.dueCents)}</b></dd>
+          {refund.refundedCents > 0 && <><dt>{t("res.refundDone")}</dt><dd>{money(refund.refundedCents)}</dd></>}
+          {refund.retainedCents > 0 && <><dt>{t("res.refundRetained")}</dt><dd>{money(refund.retainedCents)}</dd></>}
+        </> : <><dt>{t("res.balance")}</dt><dd>{money(b.balance_cents)}</dd></>}</>}<dt>{t("res.plan")}</dt><dd>{b.rate_policy}</dd><dt>{t("res.freeCancel")}</dt><dd>{t("res.days", { n: b.cancellation_days })}</dd></dl>
+          {refund && refund.dueCents > 0 && <div className="refundDue">
+            <p className="hint">{t("res.refundDueHelp", { paid: money(refund.paidCents), refundable: money(refund.refundableCents) })}{refund.held.length > 0 && <> · {t("res.refundHeld", { methods: refund.held.map((h) => `${h.method} ${money(h.cents)}`).join(", ") })}</>}</p>
+            {canPayments && <p className="actions">{refund.stripeHeldCents > 0 && <a className="primary" href="#stripe-refund">{t("res.refundStripe")}</a>}<a className="secondaryButton" href="#folio-refund">{t("res.refundCash")}</a></p>}
+          </div>}
+          {canPayments && ["confirmed", "checked_in"].includes(String(b.status)) && Number(b.balance_cents) > 0 && guestMessaging(b.channel) && <BalanceLinkButton lang={lang} bookingId={b.id} amount={money(b.balance_cents)} />}
+        </article>
         <article><h2>{t("res.extraInfo")}</h2><p>{b.special_requests || t("res.noRequests")}</p>{prefs.length > 0 && <><h3 className="prefHead">⭐ {t("gp.title")}</h3><ul className="prefChips">{prefs.map((x) => <li key={x}>{x}</li>)}</ul></>}</article>
         <CheckinCard lang={lang} bookingId={b.id} checkin={checkin} canReveal={can(user.role, "reservations.edit", user.permissions)} send={can(user.role, "reservations.write", user.permissions) && ["confirmed", "checked_in"].includes(String(b.status)) ? { email: String(b.guest_email ?? ""), phone: String(b.guest_phone ?? "") } : null} />
         {upsell && <UpsellPanel lang={lang} bookingId={b.id} stays={upsell.stays} suggestions={upsell.suggestions} canAdd={can(user.role, "folios.write", user.permissions)} />}
@@ -72,7 +88,7 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
       </div>
       <ReservationManager lang={lang} booking={b} canDelete={can(user.role, "reservations.delete", user.permissions)} canEdit={can(user.role, "reservations.edit", user.permissions)} canLinks={can(user.role, "reservations.write", user.permissions)} />
       {can(user.role, "folios.read", user.permissions) && <StripePanel lang={lang} bookingId={b.id} canWrite={can(user.role, "folios.write", user.permissions)} />}
-      {folio ? <FolioPanel lang={lang} bookingId={b.id} reference={b.reference} guestName={b.guest_name} initial={folio} canWrite={can(user.role, "folios.write", user.permissions)} canEditRates={can(user.role, "folios.write", user.permissions) && can(user.role, "reservations.edit", user.permissions)} /> : <article className="wide"><p>{t("folio.noAccess")}</p></article>}
+      {folio ? <FolioPanel lang={lang} bookingId={b.id} reference={b.reference} guestName={b.guest_name} initial={folio} refundDueCents={refund?.dueCents ?? 0} canWrite={can(user.role, "folios.write", user.permissions)} canEditRates={can(user.role, "folios.write", user.permissions) && can(user.role, "reservations.edit", user.permissions)} /> : <article className="wide"><p>{t("folio.noAccess")}</p></article>}
       <BookingHistory lang={lang} events={history.events} financial={financial} />
     </section>
   );

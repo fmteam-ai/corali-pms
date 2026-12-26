@@ -1,0 +1,398 @@
+// Next package 26/12/2026 (payments): Stripe refunds on the folio (webhook + «Επιστροφή μέσω Stripe»), the refund owed
+// on a cancelled reservation, the reconcile with booked refunds, the Stripe page texts and the guest's «Πληρωμή υπολοίπου».
+// Real schema (PGlite), Stripe faked: no network.
+/* eslint-disable @typescript-eslint/no-explicit-any -- dynamic modules loaded from source for PGlite tests */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import { PGlite } from "@electric-sql/pglite";
+import * as progress from "../scripts/payment-progress-core.mjs";
+import * as automation from "../scripts/automation-core.mjs";
+import { stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
+import { balanceChargeForm } from "../scripts/balance-collection-core.mjs";
+import { pmsDictionaries } from "../lib/pms-i18n.ts";
+
+const require = createRequire(import.meta.url);
+function moduleFromSource(path: string, dependencies: Record<string, unknown> = {}) {
+  const compiled = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const exports: Record<string, unknown> = {};
+  vm.runInNewContext(compiled, { exports, require: (name: string) => (name in dependencies ? dependencies[name] : require(name)), console: { ...console, warn: () => undefined, error: () => undefined }, Date, JSON, String, Number, Math, Map, Set, Array, Error, Promise, Object, Buffer, Intl, crypto, encodeURIComponent, Response, Request, URLSearchParams }, { filename: path });
+  return exports as Record<string, any>;
+}
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, any>[]; rowCount: number }> };
+const adapter = (d: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; affectedRows?: number }> }): Q => ({ query: async (sql, params = []) => { const r = await d.query(sql, params); return { rows: r.rows as Record<string, any>[], rowCount: r.affectedRows || r.rows.length }; } });
+
+const o = "hotel-corali";
+const notifications = { pushNotification: async (c: Q, owner: string, n: { kind: string; titleEl: string; titleEn: string; link?: string }) => { await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,$2,$3,$4,$5,$6)`, [owner, n.kind, n.titleEl, n.titleEn, n.link ?? "/pms", Date.now()]); } };
+const folio = moduleFromSource("lib/folio.ts");
+const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": folio });
+const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications });
+const dueCore = moduleFromSource("lib/refund-due-core.ts", { "../scripts/automation-core.mjs": automation });
+const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore });
+const wait = moduleFromSource("lib/payment-wait-i18n.ts");
+const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": wait });
+const guestPay = moduleFromSource("lib/guest-balance-payment.ts", { "@/lib/balance-payment": balancePayment, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation });
+
+async function setup() {
+  const database = new PGlite();
+  await database.exec(readFileSync("server/postgres-schema.sql", "utf8"));
+  const pool = adapter(database);
+  const tx = async (fn: (c: Q) => Promise<any>): Promise<any> => database.transaction((t) => fn(adapter(t as never)));
+  let n = 0;
+  /** A reservation with an opened folio: 2 nights of `total` and the Stripe payments given (receipt `pi` or `pi#n`). */
+  async function booking(x: { total?: number; status?: string; payments?: { pi: string; cents: number; at?: number; method?: string }[]; ratePolicy?: string; cancellationDays?: number; checkIn?: string; cancelledAt?: number | null; channel?: string; email?: string | null } = {}) {
+    const total = x.total ?? 40000, paid = (x.payments ?? []).reduce((s, p) => s + p.cents, 0);
+    const r = await pool.query(
+      `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,status,total_cents,balance_cents,created_at,rate_policy,cancellation_days,cancelled_at,channel,folio_initialized_at) VALUES($1,$2,'Maria',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$9) RETURNING id,reference`,
+      [o, `CR-2027-TEST${String(++n).padStart(4, "0")}`, x.email === undefined ? "maria@example.com" : x.email, x.checkIn ?? "2027-07-10", x.checkIn ? addDays(x.checkIn, 2) : "2027-07-12", x.status ?? "confirmed", total, Math.max(0, total - paid), Date.now() - 86_400_000, x.ratePolicy ?? "flexible", x.cancellationDays ?? 7, x.cancelledAt ?? null, x.channel ?? "direct"],
+    );
+    const id = Number(r.rows[0].id);
+    const checkIn = x.checkIn ?? "2027-07-10";
+    for (const [i, d] of [checkIn, addDays(checkIn, 1)].entries()) await pool.query(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_by,updated_at) VALUES($1,$2,$3,$4,$4,'guest','system',1)`, [o, id, d, i === 0 ? Math.ceil(total / 2) : Math.floor(total / 2)]);
+    for (const p of x.payments ?? []) await pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','Stripe online',$3,'guest','system',$4,$5,$6)`, [o, id, -p.cents, p.at ?? Date.now() - 3_600_000, p.method ?? "stripe", p.pi]);
+    return { id, reference: String(r.rows[0].reference) };
+  }
+  const row = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows[0];
+  const refundLines = async (id: number) => (await pool.query(`SELECT amount_cents,receipt_reference,payment_method,actor_id FROM folio_entries WHERE booking_id=$1 AND entry_type='refund' ORDER BY id`, [id])).rows.map((r) => [Number(r.amount_cents), String(r.receipt_reference), String(r.payment_method), String(r.actor_id)]);
+  const balance = async (id: number) => Number((await row(`SELECT balance_cents FROM bookings WHERE id=$1`, [id])).balance_cents);
+  return { database, pool, tx, booking, row, refundLines, balance };
+}
+const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const addDays = (d: string, k: number) => new Date(Date.parse(`${d}T00:00:00Z`) + k * 86_400_000).toISOString().slice(0, 10);
+const sec = () => Math.floor(Date.now() / 1000);
+const refund = (id: string, pi: string, amount: number, x: { status?: string; created?: number; booking?: number } = {}) => ({ id, amount, currency: "eur", status: x.status ?? "succeeded", payment_intent: pi, created: x.created ?? sec(), metadata: x.booking ? { booking_id: String(x.booking) } : {} });
+const event = (type: string, object: Record<string, unknown>) => ({ type, data: { object } });
+
+// ---------------- the webhook ----------------
+
+test("Π2 webhook: a full refund in Stripe writes one «Επιστροφή» line (method Stripe, refund id), audit by stripe-webhook; a duplicate event writes nothing", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_A", cents: 40000 }] });
+  assert.equal(await t.balance(b.id), 0);
+  const list = [refund("re_1", "pi_A", 40000)];
+  const stripe = { listRefunds: async (pi: string) => (assert.equal(pi, "pi_A"), list) };
+  const r = await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("charge.refunded", { id: "ch_1", payment_intent: "pi_A", amount_refunded: 40000 }));
+  assert.equal(r.status, 200);
+  assert.deepEqual(await t.refundLines(b.id), [[40000, "re_1", "stripe", "stripe-webhook"]]);
+  assert.equal(await t.balance(b.id), 40000, "balance recomputed from the folio");
+  const audit = await t.row(`SELECT actor_id,action,after_json FROM reservation_audit WHERE booking_id=$1`, [b.id]);
+  assert.equal(audit.actor_id, "stripe-webhook");
+  assert.equal(audit.action, "stripe_refund");
+  assert.match(audit.after_json, /re_1/);
+  // the same event again, and the refund.updated of the same refund: nothing more
+  await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("charge.refunded", { id: "ch_1", payment_intent: "pi_A" }));
+  await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("refund.updated", refund("re_1", "pi_A", 40000)));
+  assert.equal((await t.refundLines(b.id)).length, 1);
+  await t.database.close();
+});
+
+test("Π2 webhook: partial refunds write only each new refund; an unknown payment is ignored; Stripe unreadable → 503 (sent again), not found → ignored", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_B", cents: 40000 }] });
+  const list = [refund("re_a", "pi_B", 10000)];
+  const stripe = { listRefunds: async () => list };
+  await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("charge.refunded", { payment_intent: "pi_B", amount_refunded: 10000 }));
+  list.push(refund("re_b", "pi_B", 5000));
+  await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("charge.refunded", { payment_intent: "pi_B", amount_refunded: 15000 }));
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => [l[0], l[1]]), [[10000, "re_a"], [5000, "re_b"]]);
+  assert.equal(await t.balance(b.id), 15000);
+  // a payment no reservation has: 200, nothing written
+  const unknown = await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_x", "pi_OTHER", 100)] }, o, event("charge.refunded", { payment_intent: "pi_OTHER" }));
+  assert.deepEqual([unknown.status, unknown.body.reason], [200, "UNKNOWN_PAYMENT"]);
+  assert.equal(Number((await t.row(`SELECT count(*)::int AS n FROM stripe_refunds WHERE payment_intent_id='pi_OTHER'`)).n), 0);
+  // no PaymentIntent on the object (e.g. a refund of a non-PI charge): ignored
+  assert.equal((await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("charge.refunded", { id: "ch_9" }))).body.reason, "NO_PAYMENT_INTENT");
+  const down = await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => { throw Object.assign(Error("down"), { statusCode: 500 }); } }, o, event("charge.refunded", { payment_intent: "pi_B" }));
+  assert.equal(down.status, 503);
+  const gone = await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => { throw Object.assign(Error("missing"), { statusCode: 404 }); } }, o, event("charge.refunded", { payment_intent: "pi_B" }));
+  assert.equal(gone.status, 200);
+  assert.equal((await t.refundLines(b.id)).length, 2);
+  await t.database.close();
+});
+
+test("Π2 webhook: a refund that fails after it was booked is cancelled by a line of its own and staff are told; once only", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_F", cents: 40000 }] });
+  const stripe = { listRefunds: async () => [refund("re_f", "pi_F", 12000, { status: "pending" })] };
+  await refunds.applyStripeRefundEvent(t.tx, stripe, o, event("refund.created", refund("re_f", "pi_F", 12000, { status: "pending" })));
+  assert.equal(await t.balance(b.id), 12000);
+  const failed = refund("re_f", "pi_F", 12000, { status: "failed" });
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_f", "pi_F", 12000, { status: "pending" })] }, o, event("refund.failed", failed));
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => [l[0], l[1]]), [[12000, "re_f"], [-12000, "re_f:failed"]]);
+  assert.equal(await t.balance(b.id), 0);
+  assert.match(String((await t.row(`SELECT title_el FROM pms_notifications ORDER BY id DESC LIMIT 1`)).title_el), /ΑΠΕΤΥΧΕ/);
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [failed] }, o, event("refund.updated", failed));
+  assert.equal((await t.refundLines(b.id)).length, 2, "the failure is booked once");
+  assert.equal(Number((await t.row(`SELECT count(*)::int AS n FROM pms_notifications`)).n), 1);
+  await t.database.close();
+});
+
+test("Π2 webhook: a refund older than the folio payment is not booked again (the payment was recorded at the amount kept)", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_P", cents: 30000, at: Date.now() }] });
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_old", "pi_P", 10000, { created: sec() - 7200 })] }, o, event("charge.refunded", { payment_intent: "pi_P" }));
+  assert.deepEqual(await t.refundLines(b.id), []);
+  assert.equal((await t.row(`SELECT status FROM stripe_refunds WHERE refund_id='re_old'`)).status, "predates");
+  await t.database.close();
+});
+
+test("Π2 webhook: one payment for two rooms — the refund goes to the room named in its metadata, else by what each still holds", async () => {
+  const t = await setup();
+  const a = await t.booking({ total: 20000, payments: [{ pi: "pi_M#1", cents: 20000 }] });
+  const b = await t.booking({ total: 20000, payments: [{ pi: "pi_M#2", cents: 20000 }] });
+  assert.deepEqual(plain(refunds.allocateRefund(25000, [{ bookingId: a.id, paid: 20000, refunded: 0 }, { bookingId: b.id, paid: 20000, refunded: 0 }], null)), [{ bookingId: a.id, cents: 20000 }, { bookingId: b.id, cents: 5000 }]);
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_m1", "pi_M", 7000, { booking: b.id })] }, o, event("charge.refunded", { payment_intent: "pi_M" }));
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => l[0]), [7000]);
+  assert.deepEqual(await t.refundLines(a.id), []);
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_m1", "pi_M", 7000, { booking: b.id }), refund("re_m2", "pi_M", 25000)] }, o, event("charge.refunded", { payment_intent: "pi_M" }));
+  assert.deepEqual((await t.refundLines(a.id)).map((l) => l[0]), [20000]);
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => l[0]), [7000, 5000]);
+  await t.database.close();
+});
+
+test("Π2 webhook route: refund events go to the refund booking, before the checkout filter; signature check unchanged", () => {
+  const src = readFileSync("app/api/webhooks/stripe/route.ts", "utf8");
+  const constructAt = src.indexOf("constructEvent("), refundAt = src.indexOf("REFUND_EVENTS.includes(event.type)"), filterAt = src.indexOf('if(event.type!=="checkout.session.completed"');
+  assert.ok(constructAt > 0 && refundAt > constructAt && filterAt > refundAt, "verified first, then refunds, then the checkout events");
+  assert.deepEqual(plain(refunds.REFUND_EVENTS), ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"]);
+});
+
+// ---------------- «Επιστροφή μέσω Stripe» ----------------
+
+function fakeStripe(x: { received?: number; refunded?: number; status?: string } = {}) {
+  const calls: { params: any; key: string }[] = [];
+  const byKey = new Map<string, any>();
+  let n = 0;
+  return {
+    calls,
+    listRefunds: async () => [],
+    retrieveIntent: async (id: string) => ({ id, status: x.status ?? "succeeded", amount_received: x.received ?? 40000, latest_charge: { id: "ch_1", amount_refunded: x.refunded ?? 0, disputed: false } }),
+    createRefund: async (params: any, key: string) => {
+      calls.push({ params, key });
+      if (!byKey.has(key)) byKey.set(key, { id: `re_pms${++n}`, amount: params.amount, currency: "eur", status: "succeeded", payment_intent: params.payment_intent, created: sec(), metadata: params.metadata });
+      return byKey.get(key);
+    },
+  };
+}
+
+test("Π2 PMS refund: needs the second confirmation, stays within what was paid and what Stripe holds; written once — the webhook that follows adds nothing", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_R", cents: 40000 }] });
+  const s = fakeStripe();
+  const base = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_R" };
+  await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000 }), /CONFIRM_REFUND:15000/);
+  await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000, confirmAmountCents: 1500 }), /CONFIRM_REFUND/);
+  await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 50000, confirmAmountCents: 50000 }), /REFUND_EXCEEDS_PAID:40000/);
+  await assert.rejects(refunds.refundFromPms(t.tx, fakeStripe({ refunded: 30000 }), { ...base, amountCents: 15000, confirmAmountCents: 15000 }), /REFUND_EXCEEDS_STRIPE:10000/);
+  await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, paymentIntent: "pi_NOPE", amountCents: 100, confirmAmountCents: 100 }), /REFUND_NO_PAYMENT/);
+  assert.equal(s.calls.length, 0, "nothing sent to Stripe");
+  const r = await refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000, confirmAmountCents: 15000 });
+  assert.deepEqual([r.refundId, r.booked], ["re_pms1", 15000]);
+  assert.equal(s.calls[0].key, `corali-refund-pi_R-${b.id}-0-15000`);
+  assert.deepEqual(plain(s.calls[0].params.metadata), { kind: "pms_refund", owner_id: o, booking_id: String(b.id), booking_reference: b.reference, actor: "7" });
+  assert.deepEqual(await t.refundLines(b.id), [[15000, "re_pms1", "stripe", "7"]]);
+  // Stripe's webhook for the same refund: no second line
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_pms1", "pi_R", 15000, { booking: b.id })] }, o, event("charge.refunded", { payment_intent: "pi_R" }));
+  assert.equal((await t.refundLines(b.id)).length, 1);
+  // what is left to refund from this payment
+  assert.deepEqual(plain((await refunds.stripePaymentsOfBooking(t.pool, o, b.id)).map((p: any) => [p.paymentIntent, p.refundableCents])), [["pi_R", 25000]]);
+  await t.database.close();
+});
+
+test("Π2 PMS refund: a double click sends one refund (same idempotency key → the same Stripe refund, booked once)", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_D", cents: 40000 }] });
+  const s = fakeStripe();
+  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_D", amountCents: 40000, confirmAmountCents: 40000 };
+  const both = await Promise.allSettled([refunds.refundFromPms(t.tx, s, input), refunds.refundFromPms(t.tx, s, input)]);
+  assert.ok(both.some((x) => x.status === "fulfilled"));
+  assert.equal(new Set(s.calls.map((c) => c.key)).size, 1, "one key");
+  assert.deepEqual((await t.refundLines(b.id)).map((l) => l[0]), [40000]);
+  // after it: nothing left — a third press is refused before Stripe
+  await assert.rejects(refunds.refundFromPms(t.tx, s, input), /REFUND_EXCEEDS_PAID:0/);
+  await t.database.close();
+});
+
+test("Π2 PMS refund: wiring — permission, route action, panel with double confirmation", () => {
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /requireApiUser\("folios\.write"\)/);
+  assert.match(route, /action: z\.literal\("refund"\)/);
+  assert.match(route, /refundFromPms\(withTransaction/);
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /confirm\(t\("stp\.refund\.confirm"/);
+  assert.match(panel, /prompt\(t\("stp\.refund\.typeAmount"/);
+  for (const lang of ["el", "en"] as const) for (const k of ["stp.refund.button", "stp.err.CONFIRM_REFUND", "stp.err.REFUND_EXCEEDS_STRIPE", "res.refundDue", "res.refundCash", "refunds.title", "res.sendBalanceLink"]) assert.ok((pmsDictionaries[lang] as Record<string, string>)[k], `${lang} ${k}`);
+});
+
+// ---------------- reconcile ----------------
+
+test("Π2 reconcile: a refund the folio shows is no difference; one the PMS never booked still is", async () => {
+  const t = await setup();
+  const at = Date.now();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_K", cents: 40000 }] });
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_K','payment','succeeded',40000,$3),($1,$2,'stripe','pi_L','payment','succeeded',10000,$3)`, [o, b.id, at]);
+  const intents = [
+    { id: "pi_K", status: "succeeded", amount_received: 40000, created: sec(), latest_charge: { amount_refunded: 10000 } },
+    { id: "pi_L", status: "succeeded", amount_received: 10000, created: sec(), latest_charge: { amount_refunded: 4000 } },
+  ];
+  const fetchImpl = (async () => new Response(JSON.stringify({ data: intents, has_more: false }), { status: 200 })) as unknown as typeof fetch;
+  const before = await stripeReconcile({ pool: t.pool, owner: o, secretKey: "sk_test_x", fromMs: at - 86_400_000, toMs: at + 60_000, fetchImpl });
+  assert.deepEqual(plain(before.issues.filter((i: any) => i.kind === "amount_differs").map((i: any) => i.providerRef).sort()), ["pi_K", "pi_L"]);
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_k", "pi_K", 10000)] }, o, event("charge.refunded", { payment_intent: "pi_K" }));
+  const after = await stripeReconcile({ pool: t.pool, owner: o, secretKey: "sk_test_x", fromMs: at - 86_400_000, toMs: at + 60_000, fetchImpl });
+  assert.deepEqual(plain(after.issues.filter((i: any) => i.kind === "amount_differs").map((i: any) => i.providerRef)), ["pi_L"]);
+  await t.database.close();
+});
+
+// ---------------- refund owed on a cancelled reservation ----------------
+
+test("Π2 refund due: policy refund less refunds made; default refund method follows the payment; the list of cancelled reservations", async () => {
+  assert.deepEqual(dueCore.refundDue({ status: "cancelled", paymentsCents: 20000, refundsCents: 0, ratePolicy: "flexible", cancellationDays: 7, refundPercent: null, checkIn: "2027-07-20", cancelledOn: "2027-07-01" }).dueCents, 20000);
+  assert.equal(dueCore.refundDue({ status: "cancelled", paymentsCents: 20000, refundsCents: 5000, ratePolicy: "flexible", cancellationDays: 7, refundPercent: null, checkIn: "2027-07-20", cancelledOn: "2027-07-01" }).dueCents, 15000);
+  assert.equal(dueCore.refundDue({ status: "cancelled", paymentsCents: 20000, refundsCents: 0, ratePolicy: "non_refundable", cancellationDays: 7, refundPercent: null, checkIn: "2027-07-20", cancelledOn: "2027-07-01" }).dueCents, 0);
+  assert.equal(dueCore.refundDue({ status: "confirmed", paymentsCents: 20000, refundsCents: 0, ratePolicy: "flexible", cancellationDays: 7, refundPercent: null, checkIn: "2027-07-20", cancelledOn: "2027-07-01" }).dueCents, 0);
+  const methods = ["cash", "pos", "bank", "stripe", "viva", "other"];
+  assert.equal(dueCore.defaultRefundMethod([{ entry_type: "payment", amount_cents: -10000, payment_method: "cash", created_at: 1 }, { entry_type: "payment", amount_cents: -20000, payment_method: "stripe", created_at: 2 }], methods), "stripe");
+  assert.equal(dueCore.defaultRefundMethod([{ entry_type: "payment", amount_cents: -10000, payment_method: "cash", created_at: 1 }, { entry_type: "payment", amount_cents: -20000, payment_method: "stripe", created_at: 2 }, { entry_type: "refund", amount_cents: 20000, payment_method: "stripe", created_at: 3 }], methods), "cash", "the Stripe money already went back");
+  assert.equal(dueCore.defaultRefundMethod([], methods), "cash");
+  const t = await setup();
+  const day = 86_400_000, now = Date.now();
+  const owed = await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_C", cents: 20000 }], checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), cancelledAt: now - 3 * day });
+  await t.booking({ status: "cancelled", total: 20000, payments: [{ pi: "pi_N", cents: 20000 }], ratePolicy: "non_refundable", cancelledAt: now - day });
+  await t.booking({ status: "confirmed", total: 20000, payments: [{ pi: "pi_Y", cents: 20000 }] });
+  const list = await due.refundsDueList(t.pool, o, now);
+  assert.deepEqual(plain(list.map((r: any) => [r.id, r.dueCents, r.days])), [[owed.id, 20000, 3]]);
+  // refunded through Stripe: off the list
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [refund("re_c", "pi_C", 20000)] }, o, event("charge.refunded", { payment_intent: "pi_C" }));
+  assert.deepEqual(plain(await due.refundsDueList(t.pool, o, now)), []);
+  await t.database.close();
+});
+
+test("Π2 refund due: wiring — reservation page, Reliability center and PMS home, HOTEL-ALERT markers", () => {
+  const page = readFileSync("app/pms/reservations/[id]/page.tsx", "utf8");
+  assert.match(page, /refundDueView\(/);
+  assert.match(page, /t\("res\.refundDue"\)/);
+  assert.match(page, /href="#stripe-refund"/);
+  assert.match(readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8"), /defaultRefundMethod\(folio\.entries, methods\)/);
+  assert.match(readFileSync("app/pms/reliability/page.tsx", "utf8"), /<RefundsDueList/);
+  assert.match(readFileSync("app/pms/page.tsx", "utf8"), /<RefundsDueList/);
+  assert.match(readFileSync("lib/guest-self-service.ts", "utf8"), /\/\/ HOTEL-ALERT: refund_due/);
+  assert.match(readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8"), /\/\/ HOTEL-ALERT: refund_due/);
+});
+
+// ---------------- Stripe page texts ----------------
+
+test("Stripe pages: booking number first, in metadata and in the statement suffix; «do not close» in 6 languages", () => {
+  for (const lang of ["el", "en", "fr", "de", "it", "es"]) {
+    for (const kind of ["booking", "balance"] as const) {
+      const m = wait.submitMessage(lang, kind, "Note");
+      assert.ok(m.startsWith("Note\n\n") && m.length <= 1200, `${lang} ${kind}`);
+    }
+    assert.ok(wait.returnWaitText[lang].title && wait.returnWaitText[lang].body);
+    assert.ok(wait.balancePayText[lang].pay.includes("{amount}") && wait.balancePayText[lang].autoCharge.includes("{date}"));
+  }
+  assert.equal(wait.submitMessage("xx", "booking"), wait.checkoutWaitText.en);
+  assert.equal(wait.submitMessage("el", "booking", "x".repeat(1300)), wait.checkoutWaitText.el, "too long for Stripe: the waiting text alone");
+  assert.equal(wait.statementSuffix("CR-2026-B8592CB3"), "CRB8592CB3");
+  assert.equal(wait.statementSuffix("RES-1"), null);
+  const form = balanceChargeForm({ id: 7, reference: "CR-2026-B8592CB3", payment_customer_ref: "cus_1", payment_method_ref: "pm_1" }, 100);
+  assert.equal(form.get("description"), "CR-2026-B8592CB3 · Hotel Corali balance");
+  assert.equal(form.get("statement_descriptor_suffix"), "CRB8592CB3");
+  assert.equal(form.get("metadata[booking_reference]"), "CR-2026-B8592CB3");
+  const checkout = readFileSync("app/api/public/checkout/route.ts", "utf8");
+  assert.match(checkout, /booking_reference:reference/);
+  assert.match(checkout, /name:`\$\{reference\} · /);
+  assert.match(checkout, /submitMessage\(i\.language,"booking"/);
+  assert.match(readFileSync("lib/booking-fulfillment.ts", "utf8"), /source\.booking_reference/);
+  assert.match(readFileSync("lib/pms-card-charge.ts", "utf8"), /description: `\$\{b\.reference\} · /);
+  assert.match(readFileSync("app/book/result/result.tsx", "utf8"), /returnWaitText\[lang\]/);
+});
+
+// ---------------- «Πληρωμή υπολοίπου» in «Η κράτησή μου» ----------------
+
+function fakeSessions() {
+  const created: any[] = [], store = new Map<string, any>();
+  return {
+    created,
+    create: async (params: any, opts: { idempotencyKey: string }) => {
+      const id = `cs_${created.length + 1}`, s = { id, url: `https://checkout.stripe.test/${id}`, status: "open", amount_total: params.line_items[0].price_data.unit_amount, payment_status: "unpaid" };
+      created.push({ params, key: opts.idempotencyKey });
+      store.set(id, s);
+      return s;
+    },
+    retrieve: async (id: string) => store.get(id),
+    expire: async (id: string) => ({ ...store.get(id), status: "expired" }),
+  };
+}
+const payInput = (bookingId: number) => ({ ownerId: o, origin: "https://book.test", bookingId, lang: "de", seal: (token: string) => `sealed:${token.length}` });
+
+test("Πληρωμή υπολοίπου: a double click opens one Stripe page (the live link reused), with the booking number and the German «do not close»", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_G", cents: 10000 }] });
+  const sessions = fakeSessions();
+  const [u1, u2] = [await guestPay.startGuestBalancePayment(t.tx, sessions, payInput(b.id)), await guestPay.startGuestBalancePayment(t.tx, sessions, payInput(b.id))];
+  assert.equal(u1, u2);
+  assert.equal(sessions.created.length, 1);
+  const p = sessions.created[0].params;
+  assert.equal(p.line_items[0].price_data.unit_amount, 30000);
+  assert.ok(p.line_items[0].price_data.product_data.name.startsWith(b.reference));
+  assert.equal(p.payment_intent_data.metadata.booking_reference, b.reference);
+  assert.equal(p.custom_text.submit.message, wait.balanceWaitText.de);
+  assert.equal(p.cancel_url, "https://book.test/manage-booking?lang=de&payment=cancelled");
+  const links = (await t.pool.query(`SELECT status,token_encrypted FROM balance_payment_links WHERE booking_id=$1`, [b.id])).rows;
+  assert.deepEqual(links.map((l) => [l.status, l.token_encrypted]), [["checkout_pending", "sealed:43"]], "one link, sealed like the emailed ones");
+  await t.database.close();
+});
+
+test("Πληρωμή υπολοίπου: not while a card payment is in progress or under review; nothing after the automatic charge took the balance", async () => {
+  const t = await setup();
+  const today = new Date().toISOString().slice(0, 10);
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_H", cents: 10000 }] });
+  const sessions = fakeSessions();
+  await t.pool.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,kind,status,amount_cents,created_at) VALUES($1,$2,'stripe','pi_proc','payment','processing',30000,$3)`, [o, b.id, Date.now()]);
+  await assert.rejects(guestPay.startGuestBalancePayment(t.tx, sessions, payInput(b.id)), /PAYMENT_IN_PROGRESS/);
+  const state = await guestPay.guestBalanceState(t.pool, o, b.id, today);
+  assert.deepEqual([state.canPay, state.reason], [false, "in_progress"]);
+  // the automatic charge went through: the balance is 0 — nothing to pay, no page
+  await t.pool.query(`DELETE FROM payment_transactions WHERE provider_reference='pi_proc'`);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method,receipt_reference) VALUES($1,$2,'payment','other','auto',-30000,'guest','system',$3,'stripe','pi_auto')`, [o, b.id, Date.now()]);
+  await t.tx((c) => folioDb.recalcBooking(c, o, b.id));
+  await assert.rejects(guestPay.startGuestBalancePayment(t.tx, sessions, payInput(b.id)), /NOTHING_DUE/);
+  assert.equal((await guestPay.guestBalanceState(t.pool, o, b.id, today)).canPay, false);
+  assert.equal(sessions.created.length, 0);
+  await t.database.close();
+});
+
+test("Πληρωμή υπολοίπου: the automatic charge day is shown (and paying earlier stays possible)", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_J", cents: 10000 }], checkIn: "2099-08-20" });
+  await t.pool.query(`UPDATE bookings SET payment_customer_ref='cus_1',payment_method_ref='pm_1',balance_charge_days=10 WHERE id=$1`, [b.id]);
+  const s = await guestPay.guestBalanceState(t.pool, o, b.id, "2099-07-01");
+  assert.deepEqual([s.canPay, s.autoChargeOn, s.balanceCents], [true, "2099-08-10", 30000]);
+  assert.equal(guestPay.autoChargeDay({ status: "confirmed", balance_cents: 1, check_in: "2099-08-20", balance_charge_days: 10, payment_customer_ref: null, payment_method_ref: "pm" }, { active: true, days: 7 }, "2099-07-01"), null, "no saved card: no automatic charge");
+  assert.equal(guestPay.autoChargeDay({ status: "confirmed", balance_cents: 1, check_in: "2099-08-20", balance_charge_days: null, payment_customer_ref: "c", payment_method_ref: "p" }, { active: true, days: 7 }, "2099-08-18"), "2099-08-18", "a day already past: the next run");
+  await t.database.close();
+});
+
+test("Αποστολή συνδέσμου πληρωμής υπολοίπου: queues the existing «balance» message (email, WhatsApp with consent); again after it was sent", async () => {
+  const t = await setup();
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_Q", cents: 10000 }] });
+  assert.deepEqual(plain(await t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, b.id))), ["email"]);
+  await t.pool.query(`UPDATE message_deliveries SET status='sent' WHERE booking_id=$1`, [b.id]);
+  await t.pool.query(`UPDATE bookings SET whatsapp_opt_in=1,guest_phone='+30 000' WHERE id=$1`, [b.id]);
+  await t.pool.query(`INSERT INTO message_automation_settings(owner_id,whatsapp_enabled,updated_at) VALUES($1,1,1)`, [o]);
+  assert.deepEqual(plain(await t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, b.id))), ["email", "whatsapp"]);
+  const rows = (await t.pool.query(`SELECT event_key,channel,status FROM message_deliveries WHERE booking_id=$1 ORDER BY channel`, [b.id])).rows.map((r) => [r.event_key, r.channel, r.status]);
+  assert.deepEqual(rows, [["balance", "email", "pending"], ["balance", "whatsapp", "pending"]]);
+  const none = await t.booking({ total: 40000, payments: [{ pi: "pi_Z", cents: 40000 }] });
+  await assert.rejects(t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, none.id)), /NOTHING_DUE/);
+  const ota = await t.booking({ total: 40000, channel: "booking.com" });
+  await assert.rejects(t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, ota.id)), /OTA/);
+  const noMail = await t.booking({ total: 40000, email: null });
+  await t.pool.query(`UPDATE message_automation_settings SET whatsapp_enabled=0 WHERE owner_id=$1`, [o]);
+  await assert.rejects(t.tx((c) => guestPay.queueBalanceLinkMessage(c, o, noMail.id)), /NO_CHANNEL/);
+  await t.database.close();
+});

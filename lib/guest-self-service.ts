@@ -496,6 +496,7 @@ export async function cancelBooking(token: string) {
     if (!policy.canCancel) throw Error("NOT_ALLOWED");
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await c.query(`UPDATE bookings SET status='cancelled',cancelled_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [now, owner, b.id]);
+    // HOTEL-ALERT: refund_due
     // R22B: a balance page in progress (may still be paid) — read before the links are revoked; staff told below
     const busy = (await checkoutInProgress(c, owner, Number(b.id), now)) ? CHECKOUT_IN_PROGRESS_BEFORE_REFUND : { el: "", en: "" };
     const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));

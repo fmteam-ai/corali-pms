@@ -53,14 +53,18 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // Social Manager · automatic subtitles (speech-to-text settings + transcript cache) — new tables only.
   "marketing_transcribe_settings", "marketing_transcripts",
   // v207.7: one-night stay surcharge (owner 19/12/2026) — a new table only.
-  "one_night_surcharges"];
+  "one_night_surcharges",
+  // Π2 (26/12/2026): Stripe refunds booked on the folio, one row per refund id and reservation — a new table only.
+  "stripe_refunds"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   booking_sessions: ["provider_session_id", "fulfilled_booking_id", "async_pending_at", "unbooked_payment_provider", "unbooked_payment_reference", "unbooked_payment_cents",
     // S3 attribution (nullable)
     "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
     // multi-room money split: each room's own price at checkout (nullable, no default)
-    "room_prices_json"],
+    "room_prices_json",
+    // 26/12/2026: the booking number shown on the Stripe page (nullable, no default)
+    "booking_reference"],
   bookings: ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "cid", "lead_id", "landing_at",
     // multi-room money split: the checkout session of each room's reservation (nullable, no default)
     "booking_session_id",
@@ -126,6 +130,8 @@ const C0_EXISTING = [
   "CREATE INDEX idx_booking_sessions_paid_no_room ON public.booking_sessions USING btree (owner_id, status) WHERE (status = 'paid_no_room'::text)",
   // booking history (owner 26/12/2026): the staff audit trail of one booking, read by entity.
   "CREATE INDEX idx_audit_logs_owner_entity_id ON public.audit_logs USING btree (owner_id, entity_name, entity_id)",
+  // 26/12/2026: the booking number shown on the Stripe page (one nullable column on booking_sessions).
+  "booking_sessions.booking_reference:text:YES:",
 ].sort();
 /** A shape key (see shapeOf) that belongs to table t: its column, constraint, index or trigger — never a function. */
 const ofTable = (k: string, t: string) => k.startsWith(`${t}.`) || k.startsWith(`${t}:`) || k.includes(` ON public.${t} USING `) || k.endsWith(`:${t}`);
@@ -321,8 +327,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
   // 131 = 129 + the one-night surcharge table and its index (one_night_surcharges, v207.7)
   // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
-  // 137 = 136 + the audit trail index by booking (audit_logs owner/entity/id, booking history 26/12/2026)
-  assert.equal(c0Statements.length, 137, "(+ 1 index on audit_logs) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 141 = 136 + audit_logs index by booking (booking history) + stripe_refunds with 2 indexes + booking_sessions.booking_reference, 26/12/2026
+  assert.equal(c0Statements.length, 141, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

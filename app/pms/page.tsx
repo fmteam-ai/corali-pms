@@ -12,6 +12,8 @@ import { LuCalendarDays, LuTv } from "react-icons/lu";
 import { pmsLocale } from "@/lib/pms-i18n";
 import { DashboardRefresh } from "./dashboard-refresh";
 import { WidgetDashboard, type DashboardData } from "./_dashboard/widget-dashboard";
+import { refundsDueList, type RefundDueRow } from "@/lib/refund-due";
+import { RefundsDueList } from "./refunds-due-list";
 
 const stayColumns = `b.id,b.reference,b.guest_name,r.code room_code,b.check_in,b.check_out,b.status,b.balance_cents,b.version,b.adults,b.children,EXISTS(SELECT 1 FROM guest_checkins g WHERE g.owner_id=b.owner_id AND g.booking_id=b.id AND g.status='submitted') checkin_done`;
 const hotelDay = (offset: number) => `((now() AT TIME ZONE 'Europe/Athens')::date+${offset})::text`;
@@ -39,6 +41,8 @@ export default async function PmsPage() {
     stays("check_in", -1, arrivalStatuses), stays("check_in", 0, arrivalStatuses), stays("check_in", 1, arrivalStatuses),
     stays("check_out", -1, departureStatuses), stays("check_out", 0, departureStatuses), stays("check_out", 1, departureStatuses),
   ]);
+  // cancelled reservations with money still owed back (same list as the Reliability center)
+  const refundsDue: RefundDueRow[] = financial ? await refundsDueList(db(), user.ownerId).catch((e) => { console.error("PMS dashboard refunds due failed", e); failures.push("refunds_due"); return []; }) : [];
   const num = (v: unknown) => Number(v ?? 0);
   const asStays = (rows: Record<string, unknown>[]) => rows.map((r) => ({ ...r, id: num(r.id), balance_cents: num(r.balance_cents), version: num(r.version), adults: num(r.adults), children: num(r.children), checkin_done: Boolean(r.checkin_done) })) as DashboardData["arrivals"]["today"];
   const h = hk.rows[0] ?? {};
@@ -74,6 +78,7 @@ export default async function PmsPage() {
       </div>
       <div className="dashTools"><DashboardRefresh label={t("dash.autoRefresh")} button={t("dash.refreshNow")} /></div>
       {failures.length > 0 && <p role="alert" className="notice">{t("dash.partialFailure")} <small>({[...new Set(failures)].join(", ")})</small> <a href="/api/pms/diagnostics" target="_blank" rel="noopener noreferrer">{t("dash.diagnostics")}</a></p>}
+      <RefundsDueList lang={lang} rows={refundsDue} />
       <WidgetDashboard
         lang={lang}
         data={data}

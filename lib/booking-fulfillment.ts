@@ -17,6 +17,7 @@ export type BookingSessionRow = {
   utm_source?: string | null; utm_medium?: string | null; utm_campaign?: string | null; utm_content?: string | null; utm_term?: string | null;
   cid?: string | null; lead_id?: string | null; landing_at?: number | null; cancellation_days?: number | null; refund_percent?: number | null; room_subtotal_cents: number; extras_cents: number; charge_breakdown: string;
   room_prices_json?: string | null; // each room's own price at checkout (nullable: older sessions)
+  booking_reference?: string | null; // the booking number shown on the Stripe page (nullable: older sessions)
 };
 
 export type ConfirmedPayment = {
@@ -134,7 +135,10 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     // Another guest's active hold also blocks: a payment that arrives after its own hold ended must not take a room
     // that is being paid for by someone else (no overbooking on late confirmation).
     await assertRoomsFree(client, ownerId, [roomId], String(source.check_in), String(source.check_out), { now: Date.now(), exceptSessionId: Number(source.id) });
-    const reference = `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    // the first room keeps the number the Stripe page already showed (booking_sessions.booking_reference, set by the
+    // checkout route), unless another booking has it; the other rooms get their own
+    const reserved = index === 0 && /^CR-\d{4}-[A-Z0-9]{8}$/.test(String(source.booking_reference ?? "")) ? String(source.booking_reference) : null;
+    const reference = reserved && !(await client.query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND reference=$2`, [ownerId, reserved])).rowCount ? reserved : `CR-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const b = await client.query(
       `INSERT INTO bookings(owner_id,reference,guest_name,guest_email,guest_phone,guest_country,guest_language,room_id,check_in,check_out,channel,status,total_cents,balance_cents,rate_policy,cancellation_days,adults,children,special_requests,created_at,whatsapp_opt_in,email_marketing_opt_in,payment_provider,payment_customer_ref,payment_method_ref,balance_charge_days,refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at,booking_session_id)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'direct','confirmed',$11,$12,$13,$24,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34) RETURNING id`,

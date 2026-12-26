@@ -4387,3 +4387,27 @@ CREATE INDEX IF NOT EXISTS guest_announcements_pending_idx ON guest_announcement
 -- Booking history (owner 26/12/2026): the reservation page reads the staff audit trail of one booking
 -- (link sent, card action, receipt, ID view) by entity. Index only; no table or column changes.
 CREATE INDEX IF NOT EXISTS idx_audit_logs_owner_entity_id ON audit_logs (owner_id, entity_name, entity_id);
+-- Next package 26/12/2026 (Π2, Stripe refunds): one row per Stripe refund and reservation it is booked to — written once
+-- by whichever path sees the refund first (the «Επιστροφή μέσω Stripe» button or the charge.refunded / refund.* webhook),
+-- so a refund is never put on the folio twice. `folio_entry_id`: its «Επιστροφή» line; `reversal_entry_id`: the line
+-- that cancels it when Stripe later reports the refund failed. New table only; nothing else changes.
+CREATE TABLE IF NOT EXISTS stripe_refunds (
+  owner_id TEXT NOT NULL,
+  refund_id TEXT NOT NULL,
+  booking_id BIGINT NOT NULL,
+  payment_intent_id TEXT NOT NULL,
+  amount_cents BIGINT NOT NULL,
+  status TEXT NOT NULL,
+  source TEXT NOT NULL,
+  folio_entry_id BIGINT,
+  reversal_entry_id BIGINT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, refund_id, booking_id)
+);
+CREATE INDEX IF NOT EXISTS stripe_refunds_intent_idx ON stripe_refunds (owner_id, payment_intent_id);
+CREATE INDEX IF NOT EXISTS stripe_refunds_booking_idx ON stripe_refunds (owner_id, booking_id);
+-- Next package 26/12/2026 (Stripe payment list): the booking number given to an online checkout before it is paid, so
+-- the Stripe payment carries it (description, metadata, statement descriptor); fulfilment gives it to the first room.
+-- One nullable column (no default) on the existing booking_sessions; NULL on every older row (a new number as before).
+ALTER TABLE booking_sessions ADD COLUMN IF NOT EXISTS booking_reference TEXT;

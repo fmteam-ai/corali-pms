@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import {statementSuffix,submitMessage} from "@/lib/payment-wait-i18n";
 import {z} from "zod";
 import {env} from "@/lib/env";
 import {db,withTransaction} from "@/lib/db";
@@ -40,27 +41,31 @@ export async function POST(request:Request){
     const a=sanitizeAttribution(i.attribution,now);
     // What each room costs on its own (in the order of room_allocations): the folio and a later date change of one room use it.
     const roomPrices=i.roomIds.map(id=>({roomId:id,cents:plan.roomPrices.find(r=>r.roomId===id)?.cents??0}));
+    // The booking number is chosen now (it is the first room's reference after the payment, lib/booking-fulfillment),
+    // so the Stripe page, the card statement and the Stripe Dashboard show the same CR-… the guest's confirmation shows.
+    const reference=`CR-${new Date(now).getUTCFullYear()}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
     bookingSessionId=await withTransaction(async client=>{
       // Concurrent bookings (W0): same per-room lock and conditions as the OTA import (scripts/room-hold-core.mjs).
       await assertRoomsFreeForHold(client,c.PMS_OWNER_ID,i.roomIds,i.checkIn,i.checkOut,now);
       const inserted=await client.query(`INSERT INTO booking_sessions(owner_id,token,guest_first_name,guest_last_name,guest_email,guest_phone,country,check_in,check_out,guests,children,rooms_count,room_allocations,room_key,rate_policy,payment_gateway,special_requests,access_acknowledged,policy_accepted_at,selected_extra_ids,room_subtotal_cents,extras_cents,charges_cents,charge_breakdown,total_cents,status,recovery_due_at,created_at,updated_at,language,payable_cents,whatsapp_opt_in,email_marketing_opt_in,coupon_code,balance_charge_days,cancellation_days,refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at,room_prices_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'stripe',$16,1,$17,$18,$19,$20,$21,$22,$23,'payment_pending',$24,$17,$17,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41) RETURNING id`,[c.PMS_OWNER_ID,token,i.guestFirstName,i.guestLastName,i.guestEmail,i.guestPhone,i.country,i.checkIn,i.checkOut,i.adults,i.children,i.rooms,JSON.stringify(i.roomIds),i.roomType,i.ratePlanKey,i.specialRequests,now,JSON.stringify(i.selectedExtraIds),plan.totalCents,extrasCents,chargesCents,JSON.stringify(feeCents>0?[...availability.charges,{name:"Χρέωση επεξεργασίας κάρτας / Card processing fee",category:"card_fee",total_cents:feeCents}]:availability.charges),total,now+31*60_000,i.language,payment.payableNowCents,i.whatsappOptIn?1:0,i.emailMarketingOptIn?1:0,availability.coupon?.applied?availability.coupon.code:null,balanceChargeDays(terms),plan.cancellationDays,plan.refundPercent,a.utm_source,a.utm_medium,a.utm_campaign,a.utm_content,a.utm_term,a.cid,a.lead_id,a.landing_at,JSON.stringify(roomPrices)]);
+      await client.query("UPDATE booking_sessions SET booking_reference=$1 WHERE id=$2 AND owner_id=$3",[reference,inserted.rows[0].id,c.PMS_OWNER_ID]);
       return Number(inserted.rows[0].id);
     });
     // Deposit bookings keep the card (with the guest informed) so the balance can be collected before arrival.
     const saveCard=payment.balanceCents>0&&terms.autoChargeDays!==null;
     const stripe=new Stripe(credentials.secretKey);
-    const o=credentials.options,meta={...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,token};
-    const product={name:`${o.companyName} · ${room.name} · ${i.checkIn}–${i.checkOut}`,...(o.imageUrl?{images:[o.imageUrl]}:{})};
+    const o=credentials.options,meta={...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,token,booking_reference:reference};
+    const product={name:`${reference} · ${o.companyName} · ${room.name} · ${i.checkIn}–${i.checkOut}`,...(o.imageUrl?{images:[o.imageUrl]}:{})};
     const common={expires_at:Math.floor((now+31*60_000)/1000),success_url:`${c.BOOKING_ORIGIN}/book/result?payment=success&s=${token}&lang=${i.language}`,cancel_url:`${c.BOOKING_ORIGIN}/book/result?payment=cancelled&s=${token}&lang=${i.language}`,metadata:meta};
     let session:Stripe.Checkout.Session;
     if(o.paymentType==="off_session"){
       // Card guarantee only: no charge now, the card is saved for charges from the PMS (and automatic balance collection).
       const customer=await stripe.customers.create({email:i.guestEmail,name:`${i.guestFirstName} ${i.guestLastName}`,metadata:{owner_id:c.PMS_OWNER_ID}});
-      session=await stripe.checkout.sessions.create({...common,mode:"setup",currency:"eur",customer:customer.id,...(o.automaticMethods?{}:{payment_method_types:["card"]}),setup_intent_data:{metadata:{...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID}},custom_text:{submit:{message:bookingText[i.language].cardGuarantee.replaceAll("{gateway}","Stripe")}}});
+      session=await stripe.checkout.sessions.create({...common,mode:"setup",currency:"eur",customer:customer.id,...(o.automaticMethods?{}:{payment_method_types:["card"]}),setup_intent_data:{description:product.name,metadata:{...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,booking_reference:reference}},custom_text:{submit:{message:submitMessage(i.language,"booking",bookingText[i.language].cardGuarantee.replaceAll("{gateway}","Stripe"))}}});
     }else{
-      const params=bookingCheckoutParams(o,saveCard);
+      const params=bookingCheckoutParams(o,saveCard),suffix=statementSuffix(reference);
       const message=o.paymentType==="authorization"?bookingText[i.language].cardHold:saveCard?bookingText[i.language].balanceAutoCharge.replace("{days}",String(terms.autoChargeDays)):null;
-      session=await stripe.checkout.sessions.create({...common,...params,mode:"payment",customer_email:i.guestEmail,line_items:[{quantity:1,price_data:{currency:"eur",unit_amount:payment.payableNowCents,product_data:product}}],payment_intent_data:{...params.payment_intent_data,description:product.name,metadata:{...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID}},...(message?{custom_text:{submit:{message}}}:{})});
+      session=await stripe.checkout.sessions.create({...common,...params,mode:"payment",customer_email:i.guestEmail,line_items:[{quantity:1,price_data:{currency:"eur",unit_amount:payment.payableNowCents,product_data:product}}],payment_intent_data:{...params.payment_intent_data,description:product.name,...(suffix?{statement_descriptor_suffix:suffix}:{}),metadata:{...o.metadata,booking_session_id:String(bookingSessionId),owner_id:c.PMS_OWNER_ID,booking_reference:reference}},custom_text:{submit:{message:submitMessage(i.language,"booking",message)}}});
     }
     // Kept so a cancelled payment can be expired at Stripe before its rooms are released.
     await db().query("UPDATE booking_sessions SET provider_session_id=$1,updated_at=$2 WHERE id=$3 AND owner_id=$4",[session.id,Date.now(),bookingSessionId,c.PMS_OWNER_ID]);

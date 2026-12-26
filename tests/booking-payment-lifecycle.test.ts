@@ -280,7 +280,7 @@ test("R19A MED-2: a hold past its time (or released, no booking) is asked at Str
   assert.match(route, /allowAttempt\(`checkout-status:\$\{clientIp\(request\)\}`/);
   assert.match(route, /checkoutStatusForGuest\(db\(\),c\.PMS_OWNER_ID,parsed\.data,Date\.now\(\),readCheckout\)/);
   const page = readFileSync("app/book/result/result.tsx", "utf8");
-  assert.match(page, /view\.state==="processing"\|\|view\.state==="checking"\)\)\)body=<>\n\s*<Icon kind="wait"\/><h1>\{t\.waitTitle\}<\/h1><p className="brLead">\{m\[view===null\?"processing":view\.state\]\}<\/p>\n\s*<\/>;/);
+  assert.match(page, /view\.state==="processing"\|\|view\.state==="checking"\)\)\)body=<>\n\s*<Icon kind="wait"\/><h1>\{t\.waitTitle\}<\/h1>(?:(?!<\/>;)[\s\S])*?<p className="brLead">\{m\[view===null\?"processing":view\.state\]\}<\/p>\n\s*<\/>;/); // (26/12/2026: the «do not close» banner may sit between)
   const texts = readFileSync("lib/payment-return-i18n.ts", "utf8");
   for (const lang of ["el", "en", "fr", "de", "it", "es"]) assert.match(texts, new RegExp(`\\n ${lang}:\\{[^\\n]*checking:"[^"]+"`), lang);
 });
