@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { statementSuffix, submitMessage } from "./payment-wait-i18n.ts";
 import type Stripe from "stripe";
 import { asyncPageIntent, checkoutInProgress, holdCompletedCheckout, moneyHeld, paymentInProgress, unknownChargeHold } from "../scripts/payment-progress-core.mjs";
 
@@ -100,7 +101,7 @@ async function payable(client: Q, ownerId: string, row: LinkRow | null, now: num
  * is complete (paid or still processing), and make a new page only once the previous one is expired. Decided under the
  * booking lock, Stripe called outside it, then finished under the lock after checking nothing changed meanwhile.
  */
-export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi, o: { ownerId: string; origin: string; token: string; tokenHash: string; now?: number; cardOnly?: boolean }): Promise<string> {
+export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi, o: { ownerId: string; origin: string; token: string; tokenHash: string; now?: number; cardOnly?: boolean; cancelUrl?: string; language?: string }): Promise<string> {
   const now = o.now ?? Date.now();
   const plan = await tx(async (client) => {
     const row = await lockLink(client, o.ownerId, o.tokenHash);
@@ -158,11 +159,14 @@ export async function startBalanceCheckout(tx: Tx, sessions: CheckoutSessionsApi
       // the hotel chose cards only, so no bank debit holds the balance as «in progress» for days
       ...(o.cardOnly ? { payment_method_types: ["card" as const] } : {}),
       customer_email: plan.email,
-      line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: plan.amount, product_data: { name: `Hotel Corali · ${plan.reference} · balance` } } }],
+      // the booking number first (Stripe Dashboard, receipt, card statement suffix) and the «do not close» note (6 languages)
+      line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: plan.amount, product_data: { name: `${plan.reference} · Hotel Corali · balance` } } }],
+      payment_intent_data: { description: `${plan.reference} · Hotel Corali · balance`, metadata: { kind: "balance", booking_reference: plan.reference, booking_id: String(plan.bookingId) }, ...(statementSuffix(plan.reference) ? { statement_descriptor_suffix: statementSuffix(plan.reference)! } : {}) },
+      custom_text: { submit: { message: submitMessage(o.language ?? plan.language, "balance") } },
       expires_at: expiresAt / 1000,
-      success_url: `${o.origin}/pay-balance?status=success&lang=${plan.language}`,
-      cancel_url: `${o.origin}/pay-balance?token=${encodeURIComponent(o.token)}&status=cancelled&lang=${plan.language}`,
-      metadata: { kind: "balance", owner_id: o.ownerId, booking_id: String(plan.bookingId), balance_link_id: String(plan.linkId), amount_cents: String(plan.amount) },
+      success_url: `${o.origin}/pay-balance?status=success&lang=${o.language ?? plan.language}`,
+      cancel_url: o.cancelUrl ?? `${o.origin}/pay-balance?token=${encodeURIComponent(o.token)}&status=cancelled&lang=${plan.language}`,
+      metadata: { kind: "balance", owner_id: o.ownerId, booking_id: String(plan.bookingId), balance_link_id: String(plan.linkId), amount_cents: String(plan.amount), booking_reference: plan.reference },
     },
     { idempotencyKey: `corali-balance-${plan.linkId}-${plan.amount}-${plan.sessionId ?? "first"}-${expiresAt}` },
   );

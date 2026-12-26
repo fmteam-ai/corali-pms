@@ -3,6 +3,7 @@ import Image from "next/image";
 import {bookingLocale,type BookingLanguage} from "@/lib/booking-i18n";
 import {paymentReturnText} from "@/lib/payment-return-i18n";
 import {paymentResultText} from "@/lib/payment-result-i18n";
+import {returnWaitText} from "@/lib/payment-wait-i18n";
 import {usePaymentReturn,type ReturnView} from "../payment-return";
 
 const WEBSITE="https://www.hotelcorali.gr";
@@ -35,7 +36,13 @@ export function PaymentResult(){
  let body:React.ReactNode;
  // «processing» and «checking» (Stripe could not be asked yet): the guest may have paid — never «try again»
  if(view===null||(view!=="none"&&(view.state==="processing"||view.state==="checking")))body=<>
-  <Icon kind="wait"/><h1>{t.waitTitle}</h1><p className="brLead">{m[view===null?"processing":view.state]}</p>
+  <Icon kind="wait"/><h1>{t.waitTitle}</h1>
+  {/* owner 26/12/2026: Stripe took the payment, the booking is being completed — a clear «do not close» with progress */}
+  {view!==null&&view.state==="processing"?<div className="brWaitBanner" role="status" aria-live="polite" data-payment-wait>
+   <strong>{returnWaitText[lang].title}</strong><span>{returnWaitText[lang].body}</span>
+   <span className="brProgress" aria-hidden="true"><span/></span>
+  </div>:null}
+  <p className="brLead">{m[view===null?"processing":view.state]}</p>
  </>;
  else if(view==="none")body=<>
   <Icon kind="info"/><h1>Hotel Corali</h1>

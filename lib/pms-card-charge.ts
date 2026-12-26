@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statementSuffix } from "./payment-wait-i18n.ts";
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import { ensureFolio, recalcAfterPayment } from "@/lib/folio-db";
@@ -253,7 +254,7 @@ export async function chargeSavedCard(tx: Tx, intents: PaymentIntentsApi, o: Cha
   let intent: Intent;
   try {
     intent = await intents.create(
-      { amount: opAmount, currency: "eur", customer: String(b.payment_customer_ref), payment_method: String(b.payment_method_ref), off_session: true, confirm: true, description: `${o.companyName} · ${b.reference}`, metadata: { ...o.metadata, pms_operation: String(step.op.provider_reference) } },
+      { amount: opAmount, currency: "eur", customer: String(b.payment_customer_ref), payment_method: String(b.payment_method_ref), off_session: true, confirm: true, description: `${b.reference} · ${o.companyName}`, ...(statementSuffix(String(b.reference)) ? { statement_descriptor_suffix: statementSuffix(String(b.reference))! } : {}), metadata: { ...o.metadata, pms_operation: String(step.op.provider_reference), booking_reference: String(b.reference) } },
       { idempotencyKey: `corali-${step.op.provider_reference}` },
     );
   } catch (e) {

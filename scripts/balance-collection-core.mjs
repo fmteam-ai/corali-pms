@@ -40,7 +40,11 @@ export function balanceChargeForm(booking, amountCents) {
   form.set("payment_method", booking.payment_method_ref);
   form.set("off_session", "true");
   form.set("confirm", "true");
-  form.set("description", `Hotel Corali balance ${booking.reference}`);
+  // the booking number first (Stripe Dashboard, receipt) and on the card statement (suffix CR + the 8 characters)
+  form.set("description", `${booking.reference} · Hotel Corali balance`);
+  const suffix = /^CR-\d{4}-([A-Z0-9]{4,10})$/.exec(String(booking.reference ?? "").toUpperCase());
+  if (suffix) form.set("statement_descriptor_suffix", `CR${suffix[1]}`);
+  form.set("metadata[booking_reference]", String(booking.reference));
   form.set("metadata[booking_id]", String(booking.id));
   form.set("metadata[kind]", "balance_auto");
   return form;
