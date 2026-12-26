@@ -41,13 +41,16 @@ test("dates in the guest's language; WhatsApp signature and Meta templates", () 
 
 test("WhatsApp templates for Meta: six languages, Meta's rules, same variable count the PMS sends", () => {
   const t = whatsappTemplateSuggestions({ name: "Hotel Corali ✨", website: "https://hotelcorali.gr/" });
-  assert.equal(t.length, 10);
+  // 12 = 10 guest templates + booking_modified (6 languages) + the hotel's own Greek-only hotel_booking_alert (owner 26/12/2026)
+  assert.equal(t.length, 12);
+  assert.deepEqual(t.find((x) => x.name === "hotel_booking_alert")?.langs, ["el"]);
+  assert.deepEqual(t.find((x) => x.name === "booking_modified")?.langs, WHATSAPP_TEMPLATE_LANGS);
   for (const s of t) {
     assert.match(s.name, /^[a-z0-9_]+$/);
     assert.equal(s.headerText, "Hotel Corali");
     const sent = whatsappVariables(s.event, { name: "a", reference: "b", checkIn: "c", checkOut: "d", amount: "e", link: "f", deadline: "g", reason: "h", refund: "i", room: "j" }, s.name);
     assert.equal(s.samples.length, sent.length, s.event);
-    for (const lang of WHATSAPP_TEMPLATE_LANGS) {
+    for (const lang of s.langs) {
       assert.deepEqual(whatsappTemplateProblems(s.texts[lang], s.samples.length), [], `${s.name} ${lang}`);
       const p = whatsappTemplatePayload(s, lang);
       assert.equal(p.language, lang);
