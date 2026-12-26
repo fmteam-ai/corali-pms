@@ -3,7 +3,7 @@
 import { db } from "@/lib/db";
 import { sendTvMessage } from "@/lib/tv-messages";
 import { pushAnnouncement } from "@/lib/guest-push";
-import { audienceBookings } from "@/lib/guest-portal";
+import { addPersonalMessage, audienceBookings } from "@/lib/guest-portal";
 
 /** A scheduled message that the cron reaches this long after its start (server down) is no longer sent. */
 export const LATE_DELIVERY_MS = 6 * 3_600_000;
@@ -67,6 +67,7 @@ async function deliverOne(ownerId: string, a: Record<string, unknown>, now: numb
     if (targets !== null && !targets.length) return "no_audience";
   }
   const m: Message = { bookingId, targets, kind: String(a.kind), titleEl: String(a.title_el ?? ""), titleEn: String(a.title_en ?? ""), bodyEl: String(a.body_el ?? ""), bodyEn: String(a.body_en ?? "") };
+  if (bookingId !== null) await addPersonalMessage(db(), ownerId, bookingId, m);
   await pushAnnouncement(ownerId, bookingId ?? targets, m);
   if (Number(a.on_tv) === 1) {
     // No checked-in guest in the message's rooms: phones only (tv_none, shown in the list); a TV error is tv_failed.

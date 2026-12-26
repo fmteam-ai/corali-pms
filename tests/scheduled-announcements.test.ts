@@ -220,3 +220,28 @@ test("the PMS list shows each message's delivery: pending, sending, outcome, unk
     for (const k of ["pending", "pendingTv", "sending", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
   } finally { await database.close(); }
 });
+
+test("a personal message for later reaches the booking's conversation only when it starts; deleted before, never", async () => {
+  const { database, now, create, deliver } = await setup();
+  const convo = async () => (await database.query<{ body: string }>(`SELECT body FROM booking_messages WHERE booking_id=7 ORDER BY id`)).rows.map((r) => r.body);
+  try {
+    const later = await create({ bookingId: 7, startsAt: now + 24 * 3_600_000 });
+    assert.deepEqual(await convo(), [], "not in the guest's conversation at save (manage-booking shows it unfiltered)");
+    const deleted = await create({ bookingId: 7, startsAt: now + 24 * 3_600_000, titleEl: "Σβήστηκε", titleEn: "Deleted" });
+    await database.query(`UPDATE guest_announcements SET deleted_at=$2 WHERE id=$1`, [deleted, now]);
+    await deliver(now + 24 * 3_600_000 + 1000);
+    const after = await convo();
+    assert.equal(after.length, 1, "once, when it starts; the deleted one never");
+    assert.match(after[0], /Offer|Προσφορά/);
+    await deliver(now + 24 * 3_600_000 + 120_000);
+    assert.equal((await convo()).length, 1, "never twice");
+    assert.ok(later);
+    await create({ bookingId: 7, startsAt: now });
+    assert.equal((await convo()).length, 2, "a personal message sent now still lands in the conversation at once");
+  } finally { await database.close(); }
+});
+
+test("the send button allows a group message for later even when nobody in the group is in house now", () => {
+  const ui = readFileSync("app/pms/guest-messages/guest-messages.tsx", "utf8");
+  assert.match(ui, /reach\?\.count === 0 && !\(new Date\(form\.starts\)\.getTime\(\) > now \+ 60_000\)/);
+});

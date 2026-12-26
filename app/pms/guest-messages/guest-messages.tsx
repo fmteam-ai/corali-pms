@@ -79,7 +79,7 @@ export function GuestMessages({ lang, initial, guests, departments, canSend }: {
           </div>
           <small className="muted">{t("gm.help")}</small>
           <label className="check"><input type="checkbox" checked={form.tv} onChange={(e) => setForm({ ...form, tv: e.target.checked })} />{t(form.target === "guest" ? "gm.tvRoom" : "gm.tvAll")}</label>
-          <div className="actions"><button type="button" className="primaryAction" disabled={busy || !(form.titleEl || form.bodyEl || form.titleEn || form.bodyEn) || (form.target === "all" && reach?.count === 0)} onClick={() => void send()}>{t("gm.send")}</button></div>
+          <div className="actions"><button type="button" className="primaryAction" disabled={busy || !(form.titleEl || form.bodyEl || form.titleEn || form.bodyEn) || (form.target === "all" && reach?.count === 0 && !(new Date(form.starts).getTime() > now + 60_000))} onClick={() => void send()}>{t("gm.send")}</button></div>
         </div>
       )}
       <p className="notice" role="status">{msg}</p>

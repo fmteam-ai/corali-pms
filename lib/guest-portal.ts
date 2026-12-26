@@ -258,6 +258,15 @@ export async function audienceBookings(ownerId: string, audience: unknown, depar
   return (await stayingGuests(db(), ownerId, today)).filter((g) => matchesAudience(g, a, today, departmentId)).map((g) => g.bookingId);
 }
 
+/** A personal message in the booking's conversation, in the guest's language. */
+export async function addPersonalMessage(c: { query: (sql: string, params: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }, ownerId: string, bookingId: number, x: { titleEl: string; titleEn: string; bodyEl: string; bodyEn: string }): Promise<void> {
+  const b = (await c.query(`SELECT guest_name,guest_language FROM bookings WHERE owner_id=$1 AND id=$2 AND status IN ('confirmed','checked_in')`, [ownerId, bookingId])).rows[0];
+  if (!b) return;
+  const lang = String(b.guest_language ?? "en").startsWith("el") ? "el" : "en", name = firstName(b.guest_name as string);
+  const text = [pick(x.titleEl, x.titleEn, lang), pick(x.bodyEl, x.bodyEn, lang)].filter(Boolean).map((s) => personalize(s, name)).join("\n\n");
+  await c.query(`INSERT INTO booking_messages(owner_id,booking_id,sender,body,read_at,email_notified,created_at) VALUES($1,$2,'hotel',$3,NULL,0,$4)`, [ownerId, bookingId, text.slice(0, 4000), Date.now()]);
+}
+
 export async function createAnnouncement(ownerId: string, userId: number, x: AnnouncementInput): Promise<number> {
   if (x.departmentId !== null && !(await db().query(`SELECT 1 FROM hotel_departments WHERE owner_id=$1 AND id=$2`, [ownerId, x.departmentId])).rowCount) throw Error("NOT_FOUND");
   if (x.bookingId !== null && !(await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND status IN ('confirmed','checked_in')`, [ownerId, x.bookingId])).rowCount) throw Error("NOT_FOUND");
@@ -276,13 +285,8 @@ export async function createAnnouncement(ownerId: string, userId: number, x: Ann
   if (targets && !targets.length && !later) throw Error("NO_AUDIENCE");
   return withTransaction(async (c) => {
     const r = await c.query(`INSERT INTO guest_announcements(owner_id,department_id,booking_id,kind,title_el,title_en,body_el,body_en,starts_at,ends_at,created_by,created_at,audience_json,target_bookings_json,item_id,promo_price_cents,suggestion_id,on_tv,deliver_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`, [ownerId, x.departmentId, x.bookingId, x.kind, x.titleEl, x.titleEn, x.bodyEl, x.bodyEn, x.startsAt, x.endsAt, userId, Date.now(), JSON.stringify(audience), targets ? JSON.stringify(targets) : null, itemId, promo, x.suggestionId ?? null, x.tv ? 1 : 0, later ? 1 : 0]);
-    // A personal message also lands in the booking's conversation, so the guest gets the usual e-mail notice.
-    if (x.bookingId !== null) {
-      const b = (await c.query(`SELECT guest_name,guest_language FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, x.bookingId])).rows[0];
-      const lang = String(b?.guest_language ?? "en").startsWith("el") ? "el" : "en", name = firstName(b?.guest_name);
-      const text = [pick(x.titleEl, x.titleEn, lang), pick(x.bodyEl, x.bodyEn, lang)].filter(Boolean).map((s) => personalize(s, name)).join("\n\n");
-      await c.query(`INSERT INTO booking_messages(owner_id,booking_id,sender,body,read_at,email_notified,created_at) VALUES($1,$2,'hotel',$3,NULL,0,$4)`, [ownerId, x.bookingId, text.slice(0, 4000), Date.now()]);
-    }
+    // A personal message also lands in the booking's conversation: now, or (a message for later) when it starts.
+    if (x.bookingId !== null && !later) await addPersonalMessage(c, ownerId, x.bookingId, x);
     // Guests with the app get it on the phone (one booking, or every guest in house); a message for later is sent by
     // the cron when it starts (deliver_pending).
     if (!later) pushAnnouncementAfter(ownerId, x.bookingId ?? targets, x);
