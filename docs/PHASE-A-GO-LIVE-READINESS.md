@@ -233,3 +233,13 @@ All reservations are recorded in and controlled by the PMS. There is one active 
 The freeze window keeps this list empty or very short.
 
 **Until the cutover:** `PUBLIC_BOOKING_MODE=closed` on production. It is opened only for supervised tests while Stripe is in test mode.
+
+## 10. Owner decision, 26/12/2026: no import from Reseliva
+
+> «δεν θα γινει καμια εισαγωγη απο το reseliva, ολα θα στηθουν απο την αρχη στο PMS.»
+
+**Changes to §9:**
+- **P0-6 (import tool) is cancelled.** No code is built for it.
+- **P0-7 changes:** rooms, room types, rates, restrictions, policies and extras are set up from scratch in the PMS by the owner and Dev. Each setting is verified in the Phase A tests: Δ1–Δ5, T26, one-night surcharge, cancellation policy, taxes and fees.
+- **Remaining requirement, for inventory safety:** any **future** reservation that exists in Reseliva at the freeze must exist in the PMS before `PUBLIC_BOOKING_MODE=open`. Otherwise its room could be sold again. Reception enters these reservations by hand; this is not an import. A simple checklist confirms them: the Reseliva list of future reservations against the PMS, one by one. If Reseliva has no future reservations at the freeze, the checklist is empty and is signed as such.
+- **Cutover gate 4** becomes «manual checklist complete, 0 missing». Runbook step 2 becomes «reception enters remaining future Reseliva reservations into the PMS; checklist signed».
