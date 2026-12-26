@@ -42,7 +42,7 @@ function availabilityModule(pool: Q) {
 }
 function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Record<string, unknown>, holds?: unknown, fee?: Record<string, unknown>) {
   return moduleFromSource("app/api/public/checkout/route.ts", {
-    stripe: { default: FakeStripe }, "@/lib/env": env(), "@/lib/db": { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) }, "@/lib/public-rate": availability,
+    stripe: { default: FakeStripe }, "@/lib/payment-wait-i18n": moduleFromSource("lib/payment-wait-i18n.ts"), "@/lib/env": env(), "@/lib/db": { db: () => pool, withTransaction: async (fn: (c: Q) => Promise<unknown>) => fn(pool) }, "@/lib/public-rate": availability,
     "@/lib/payment-policy-db": { getPaymentPolicy: async () => policy }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-i18n": moduleFromSource("lib/booking-i18n.ts"),
     "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": moduleFromSource("lib/stripe-options.ts"),
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
