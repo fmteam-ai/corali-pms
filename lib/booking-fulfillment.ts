@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { assertRoomsFree, lockRooms } from "../scripts/room-hold-core.mjs";
+import { recordBookingHistory } from "../scripts/room-hold-core.mjs";
 import { postOnlineFolio } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
 import { splitCents } from "@/lib/stripe-fulfillment";
@@ -142,6 +143,8 @@ export async function fulfillBookingSession(client: Queryable, ownerId: string, 
     const bookingId = Number(b.rows[0].id);
     firstBooking ??= bookingId;
     await postOnlineFolio(client, ownerId, bookingId, source, money[index], `${payment.reference}#${index + 1}`);
+    // booking history: made online by the guest (Stripe-confirmed); same transaction, under a savepoint
+    await recordBookingHistory(client, { ownerId, bookingId, actor: "online", action: "created", after: (await client.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0], extra: { payment_provider: payment.provider, payment_status: payment.status ?? "succeeded" } });
   }
   await client.query(`INSERT INTO payment_transactions(owner_id,booking_id,provider,provider_reference,status,amount_cents,currency,created_at) VALUES($1,$2,$3,$4,$5,$6,'EUR',$7) ON CONFLICT(provider,provider_reference) DO NOTHING`, [ownerId, firstBooking, payment.provider, payment.reference, payment.status ?? "succeeded", payment.status === "authorized" ? payment.authorizedCents ?? 0 : payment.amountCents, Date.now()]);
   await pushNotification(client, ownerId, { kind: "direct_booking", titleEl: `Νέα απευθείας κράτηση: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, titleEn: `New direct booking: ${source.guest_first_name} ${source.guest_last_name} · ${source.check_in} → ${source.check_out}`, link: `/pms/reservations/${firstBooking}` });

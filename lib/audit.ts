@@ -56,7 +56,7 @@ type Snapshot = (ownerId: string, body: Record<string, unknown>, params: Record<
  * Wrap a mutating route handler so every successful call is written to audit_logs with the acting user,
  * client address, action, resource, the (redacted) request payload and optionally a before-snapshot.
  */
-export function audited(entity: string, handler: (request: Request, context: never) => Promise<Response>, options: { snapshot?: Snapshot; redact?: (body: Record<string, unknown>) => Record<string, unknown> } = {}) {
+export function audited(entity: string, handler: (request: Request, context: never) => Promise<Response>, options: { snapshot?: Snapshot; redact?: (body: Record<string, unknown>) => Record<string, unknown>; entityIdFromResponse?: (json: Record<string, unknown>) => unknown } = {}) {
   return async (request: Request, context: RouteContext): Promise<Response> => {
     const { currentUser } = await import("@/lib/auth");
     let body: Record<string, unknown> = {};
@@ -72,7 +72,12 @@ export function audited(entity: string, handler: (request: Request, context: nev
     }
     const response = await handler(request, context as never);
     if (user && response.ok && !(entity === "dashboard_note" && String(body.action ?? "").startsWith("read_"))) {
-      const idValue = body.id ?? body.roomId ?? body.bookingId;
+      // a create route names the record it made (its id is in the answer, not the request): options.entityIdFromResponse
+      let created: unknown;
+      if (options.entityIdFromResponse) {
+        try { const json = await response.clone().json(); created = json && typeof json === "object" ? options.entityIdFromResponse(json as Record<string, unknown>) : undefined; } catch { created = undefined; }
+      }
+      const idValue = created ?? body.id ?? body.roomId ?? body.bookingId;
       const entityId = params.id ?? (typeof idValue === "number" || typeof idValue === "string" ? idValue : null);
       await recordAudit({ ownerId: user.ownerId, userId: user.id, action: auditActionName(request.method, body), entity, entityId, before, after: options.redact ? options.redact(body) : body });
     }

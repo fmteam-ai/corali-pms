@@ -11,16 +11,30 @@ export type ReservationRow = {
   cancellation_days: number; special_requests: string; version: number;
 };
 
+/** A list row with what «Κράτηση έγινε» needs: creation time and where / by whom it was made. */
+export type ReservationListRow = ReservationRow & {
+  created_at: number; booking_session_id: number | null; external_channel: string | null; payment_provider: string | null;
+  created_actor_id: string | null; created_actor_name: string | null;
+};
+export type ReservationSort = "stay" | "created";
+
 const select = `SELECT b.*, r.code AS room_code, r.room_type
   FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id`;
 
 const searchWhere = `b.owner_id=$1 AND ($2='%%' OR b.reference ILIKE $2 OR b.guest_name ILIKE $2 OR COALESCE(b.guest_email,'') ILIKE $2
   OR ($3<>'' AND regexp_replace(COALESCE(b.guest_phone,''),'\\D','','g') LIKE $3) OR r.code ILIKE $4)`;
 
-export async function listReservations(ownerId: string, query = ""): Promise<ReservationRow[]> {
+// the booking's first 'created' history row (who made it at reception, online or via the OTA) and that user's name
+const listSelect = `SELECT b.*, r.code AS room_code, r.room_type, ca.actor_id AS created_actor_id, su.display_name AS created_actor_name
+  FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id
+  LEFT JOIN LATERAL (SELECT a.actor_id FROM reservation_audit a WHERE a.owner_id=b.owner_id AND a.booking_id=b.id AND a.action='created' ORDER BY a.created_at,a.id LIMIT 1) ca ON true
+  LEFT JOIN pms_staff_users su ON su.owner_id=b.owner_id AND su.id::text=ca.actor_id`;
+
+export async function listReservations(ownerId: string, query = "", sort: ReservationSort = "stay"): Promise<ReservationListRow[]> {
   const terms = reservationSearchTerms(query);
+  const order = sort === "created" ? "b.created_at DESC, b.id DESC" : "b.check_in DESC, b.id DESC";
   const result = await db().query({
-    text: `${select} WHERE ${searchWhere} ORDER BY b.check_in DESC, b.id DESC LIMIT 500`,
+    text: `${listSelect} WHERE ${searchWhere} ORDER BY ${order} LIMIT 500`,
     values: [ownerId, terms.text, terms.digits, terms.room],
   });
   return result.rows;

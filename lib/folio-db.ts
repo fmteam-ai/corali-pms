@@ -6,7 +6,7 @@ type Queryable = Pick<PoolClient, "query">;
 export async function loadFolio(client: Queryable, ownerId: string, bookingId: number) {
   const [nights, entries, payers] = await Promise.all([
     client.query(`SELECT stay_date,amount_cents,original_cents,payer,updated_by,updated_at FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2 ORDER BY stay_date`, [ownerId, bookingId]),
-    client.query(`SELECT * FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 ORDER BY created_at,id`, [ownerId, bookingId]),
+    client.query(`SELECT f.*, u.display_name AS actor_name FROM folio_entries f LEFT JOIN pms_staff_users u ON u.owner_id=f.owner_id AND u.id::text=f.actor_id WHERE f.owner_id=$1 AND f.booking_id=$2 ORDER BY f.created_at,f.id`, [ownerId, bookingId]), // actor_name: folio «Καταχώρησε»
     client.query(`SELECT payer_type,name,vat_number,tax_office,address,email FROM booking_payers WHERE owner_id=$1 AND booking_id=$2`, [ownerId, bookingId]),
   ]);
   return { nights: nights.rows as Night[], entries: entries.rows, payers: payers.rows, summary: summarizeFolio(nights.rows as Night[], entries.rows) };

@@ -16,6 +16,7 @@ import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
 import { applyOtaStayChange } from "./ota-modify-core.mjs";
+import { recordBookingHistory } from "./room-hold-core.mjs";
 import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems, READBACK_HORIZON_DAYS, readbackWindows } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -71,6 +72,7 @@ async function importRevision(rev) {
         if (b.status !== "confirmed") continue;
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
         await outbox(client, b.check_in, b.check_out, "ota_cancel");
+        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
         ids.push(Number(b.id));
       }
       await notify(client, `Ακύρωση OTA (${rev.channel}) · ${rev.reference} · ${rev.guestName}`, `OTA cancellation (${rev.channel}) · ${rev.reference} · ${rev.guestName}`, ids[0] ?? existing[0]?.id);
@@ -104,10 +106,12 @@ async function importRevision(rev) {
         );
         ids.push(Number(inserted.rows[0].id));
         await outbox(client, room.checkIn, room.checkOut, "ota_booking");
+        await recordBookingHistory(client, { ownerId: owner, bookingId: inserted.rows[0].id, actor: "channex", action: "created", after: (await client.query(`SELECT * FROM bookings WHERE id=$1`, [inserted.rows[0].id])).rows[0], extra: { revision: rev.revisionId } });
       }
       for (const b of plan.cancels) {
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
         await outbox(client, b.check_in, b.check_out, "ota_modify");
+        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
       }
       const label = rev.status === "modified" || existing.length ? ["Τροποποίηση OTA — ελέγξτε ημερομηνίες/δωμάτιο", "OTA modification — check dates/room"] : ["Νέα κράτηση OTA", "New OTA booking"];
       await notify(client, `${label[0]} (${rev.channel}) · ${rev.reference} · ${rev.guestName}${unassigned.length ? " · ΧΩΡΙΣ ΔΩΜΑΤΙΟ: ελέγξτε για overbooking" : ""}`, `${label[1]} (${rev.channel}) · ${rev.reference} · ${rev.guestName}${unassigned.length ? " · NO ROOM: check for overbooking" : ""}`, ids[0]);
