@@ -4,6 +4,7 @@ import { pushHotelMessageAfter } from "@/lib/guest-push";
 import type { PoolClient } from "pg";
 import { db, withTransaction } from "@/lib/db";
 import { lockRooms, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { recordBookingHistory } from "../scripts/room-hold-core.mjs";
 import { enqueueMoveOutClearing, expireGuestWelcome, otherGuestIn, releaseOwnDnd, releaseRoomDnd, vacateRoom } from "../scripts/room-vacate.mjs";
 import { checkinPrivacy, checkinRule } from "../scripts/tv-privacy-checkin.mjs";
 import { syncRoomPower } from "@/lib/tv-power";
@@ -226,6 +227,13 @@ export async function confirmOrder(ownerId: string, orderId: number, actor: numb
       [ownerId, b.id, o.kind === "upgrade" ? "accommodation" : "extra", String(o.title_el).slice(0, 200), Number(o.amount_cents), String(actor), Date.now()],
     );
     await recalcBooking(c, ownerId, Number(b.id));
+    // booking history: an upgrade (room, total) is recorded as 'upgrade'; when the 'move' row above already holds the
+    // room change of a checked-in guest, the room is left out here so it is not shown twice
+    if (o.kind === "upgrade") {
+      const noRoom = { ...b }; delete noRoom.room_id;
+      const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, b.id])).rows[0];
+      await recordBookingHistory(c, { ownerId, bookingId: Number(b.id), actor: String(actor), action: "upgrade", before: movedOutOf ? noRoom : b, after, extra: { order_id: Number(orderId), room_type: String(o.room_type ?? "") } });
+    }
     await c.query(`UPDATE guest_orders SET status='confirmed',handled_by=$3,handled_at=$4,folio_entry_id=$5 WHERE owner_id=$1 AND id=$2`, [ownerId, orderId, actor, Date.now(), entry.rows[0].id]);
     const t = orderTexts[(String(o.lang || "en") as keyof typeof orderTexts)] ?? orderTexts.en;
     await tellGuest(c, ownerId, b, t.confirmedMsg.replace("{item}", String(o.title_guest)).replace("{amount}", euro(Number(o.amount_cents))));

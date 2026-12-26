@@ -12,6 +12,7 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
+import { recordBookingHistory } from "./room-hold-core.mjs";
 import { forbiddenIntent, missingIntent, paymentInProgressSql, releaseStaleCheckouts, stripeReadForbidden, stripeReadMissing, withDisputeStatus } from "./payment-progress-core.mjs";
 import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, staleAuthorizationNotice, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
@@ -100,6 +101,7 @@ async function cancelExpired() {
       // not when the link of that request was paid, nothing is owed, or a payment is on its way
       if ((await cancelVerdict(client, owner, booking.id, Date.now())) !== "cancel") { await client.query("COMMIT"); continue; }
       await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$1,version=version+1 WHERE owner_id=$2 AND id=$3`, [Date.now(), owner, booking.id]);
+      await recordBookingHistory(client, { ownerId: owner, bookingId: booking.id, actor: "system", action: "auto_cancel_unpaid", before: booking, after: { ...booking, status: "cancelled" } });
       expire.push(...(await revokeOpenLinks(client, owner, booking.id)));
       await client.query(`INSERT INTO channel_sync_outbox(owner_id,date_from,date_to,reason,status,next_attempt_at,created_at,updated_at) VALUES($1,$2,$3,'unpaid_balance_cancel','pending',0,$4,$4)`, [owner, booking.check_in, booking.check_out, Date.now()]);
       await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `Αυτόματη ακύρωση: ${booking.reference} · ${booking.guest_name} — το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες`, `Cancelled automatically: ${booking.reference} · ${booking.guest_name} — balance not paid within 48 hours`, `/pms/reservations/${booking.id}`, Date.now()]);
