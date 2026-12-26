@@ -336,10 +336,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 129 = 128 + when it last saw the room empty (room_ac_devices.presence_empty_at, v207.5 review)
   // 131 = 129 + the one-night surcharge table and its index (one_night_surcharges, v207.7)
   // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
-  // 149 = 136 + audit_logs index by booking (booking history) + stripe_refunds with 2 indexes + booking_sessions.booking_reference + guest messages/hotel notifications (3 tables + 2 indexes) + closed periods (2 columns) + extras breakdown (1 column), 26/12/2026
+  // 159 = 136 + smart locks / door codes (5 tables + 5 indexes) + audit_logs index by booking (booking history) + stripe_refunds with 2 indexes + booking_sessions.booking_reference + guest messages/hotel notifications (3 tables + 2 indexes) + closed periods (2 columns) + extras breakdown (1 column), 26/12/2026
   assert.equal(c0Statements.length, 159, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
-  // 146 = 136 + the smart locks / door codes tables (5) and their indexes (5) (owner 26/12/2026)
-  assert.equal(c0Statements.length, 146, "6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
