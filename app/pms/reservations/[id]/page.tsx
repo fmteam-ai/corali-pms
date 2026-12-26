@@ -20,6 +20,10 @@ import { arrivalInstructions } from "@/lib/arrival";
 import { loadArrivalSettings } from "@/lib/arrival-db";
 import { env } from "@/lib/env";
 import { decryptField } from "@/lib/security/encryption";
+import { bookingHistory } from "@/lib/booking-history";
+import { athensDateTime } from "@/lib/booking-history-core";
+import { sourceBy, sourceText } from "@/lib/booking-history-labels";
+import { BookingHistory } from "./booking-history";
 
 function maskDocument(ciphertext: string): string {
   const key = env().PMS_DOCUMENT_KEY;
@@ -51,9 +55,12 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
   const prefs = pref ? prefLines(pref.prefs, lang, { dietary: pref.dietary, allergies: pref.allergies }) : [];
   const upsell = financial && ["confirmed", "checked_in"].includes(b.status) ? await reservationUpsell(user.ownerId, { id: b.id, guest_email: b.guest_email, adults: Number(b.adults), children: Number(b.children), check_in: b.check_in, check_out: b.check_out, created_at: Number(b.created_at) }) : null;
   const money = (cents: number) => new Intl.NumberFormat(pmsLocale(lang), { style: "currency", currency: "EUR" }).format(Number(cents) / 100);
+  // booking history (owner 26/12/2026): where / when / by whom it was made, and every change since
+  const history = await bookingHistory(db(), user.ownerId, b as typeof b & { booking_session_id?: unknown; external_channel?: unknown; payment_provider?: unknown });
+  const createdBy = sourceBy(t, history.source);
   return (
     <section>
-      <div className="pageTitle"><div><h1>{t("res.title")}</h1><p>{b.reference} · {b.guest_name}</p></div><span className={`status ${b.status}`}>{pmsStatus(lang, b.status)}</span></div>
+      <div className="pageTitle"><div><h1>{t("res.title")}</h1><p>{b.reference} · {b.guest_name}</p><p className="createdLine">{t("res.createdLine")}: {athensDateTime(history.createdAt, pmsLocale(lang))} · {sourceText(t, history.source)}{createdBy ? ` · ${createdBy}` : ""}</p></div><span className={`status ${b.status}`}>{pmsStatus(lang, b.status)}</span></div>
       <div className="detailGrid">
         <article><h2>{t("res.guest")}</h2><dl><dt>Email</dt><dd>{b.guest_email ?? "—"}</dd><dt>{t("res.phone")}</dt><dd>{b.guest_phone || "—"}</dd><dt>{t("res.country")}</dt><dd>{b.guest_country || "—"}</dd><dt>{t("res.language")}</dt><dd>{b.guest_language}</dd></dl></article>
         <article><h2>{t("res.stay")}</h2><dl><dt>{t("res.room")}</dt><dd>{b.room_code ?? "—"} · {b.room_type ?? t("res.noRoom")}</dd><dt>{t("res.arrival")}</dt><dd>{b.check_in}</dd><dt>{t("res.departure")}</dt><dd>{b.check_out}</dd><dt>{t("res.nights")}</dt><dd>{stayDates(b.check_in, b.check_out).length}</dd><dt>{t("res.adultsChildren")}</dt><dd>{b.adults} / {b.children}</dd><dt>{t("res.channel")}</dt><dd>{b.channel}</dd></dl></article>
@@ -66,7 +73,7 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
       <ReservationManager lang={lang} booking={b} canDelete={can(user.role, "reservations.delete", user.permissions)} canEdit={can(user.role, "reservations.edit", user.permissions)} canLinks={can(user.role, "reservations.write", user.permissions)} />
       {can(user.role, "folios.read", user.permissions) && <StripePanel lang={lang} bookingId={b.id} canWrite={can(user.role, "folios.write", user.permissions)} />}
       {folio ? <FolioPanel lang={lang} bookingId={b.id} reference={b.reference} guestName={b.guest_name} initial={folio} canWrite={can(user.role, "folios.write", user.permissions)} canEditRates={can(user.role, "folios.write", user.permissions) && can(user.role, "reservations.edit", user.permissions)} /> : <article className="wide"><p>{t("folio.noAccess")}</p></article>}
-      <article className="wide"><h2>{t("res.history")}</h2><ul>{data.audit.map((a) => <li key={a.id}>{new Date(Number(a.created_at)).toLocaleString(pmsLocale(lang))} · {a.action} · {t("res.byUser", { id: a.actor_id })}</li>)}</ul></article>
+      <BookingHistory lang={lang} events={history.events} financial={financial} />
     </section>
   );
 }
