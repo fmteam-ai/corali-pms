@@ -54,4 +54,5 @@ async function handlePOST(request: Request) {
   }
 }
 
-export const POST = audited("reservation", handlePOST);
+// audit_logs.entity_id = the new reservation (was the room id, from body.roomId); the room stays in the logged payload
+export const POST = audited("reservation", handlePOST, { entityIdFromResponse: (json) => (json.booking as { id?: unknown } | undefined)?.id });
