@@ -28,7 +28,7 @@ const targetsOf = (json: unknown): number[] | null => {
   try { const t = JSON.parse(String(json)); return Array.isArray(t) ? t.map(Number) : null; } catch { return null; }
 };
 
-export type DeliveryResult = "sent" | "tv_failed" | "failed" | "ended" | "late" | "no_audience";
+export type DeliveryResult = "sent" | "tv_none" | "tv_failed" | "failed" | "ended" | "late" | "no_audience";
 
 /**
  * Sends the scheduled messages whose time has come: phones (guests with the app) and, when asked, the room TVs. One
@@ -47,7 +47,7 @@ export async function deliverDueAnnouncements(ownerId: string, now = Date.now(),
     const id = Number(a.id);
     const result = await deliverOne(ownerId, a, now).catch((e) => { console.error("Scheduled message failed", id, e); return "failed" as DeliveryResult; });
     await db().query(`UPDATE guest_announcements SET deliver_result=$3 WHERE owner_id=$1 AND id=$2`, [ownerId, id, result]);
-    if (result === "sent") delivered++;
+    if (result === "sent" || result === "tv_none") delivered++;
     else if (result === "failed" || result === "tv_failed") failed++;
     else skipped++;
   }
@@ -68,8 +68,8 @@ async function deliverOne(ownerId: string, a: Record<string, unknown>, now: numb
   const m: Message = { bookingId, targets, kind: String(a.kind), titleEl: String(a.title_el ?? ""), titleEn: String(a.title_en ?? ""), bodyEl: String(a.body_el ?? ""), bodyEn: String(a.body_en ?? "") };
   await pushAnnouncement(ownerId, bookingId ?? targets, m);
   if (Number(a.on_tv) === 1) {
-    // No checked-in guest in the message's rooms is not a failure (nothing to show); a TV error is.
-    try { await announcementToTv(ownerId, Number(a.created_by ?? 0), m); } catch (e) { console.error("Scheduled message TV failed", id, e); return "tv_failed"; }
+    // No checked-in guest in the message's rooms: phones only (tv_none, shown in the list); a TV error is tv_failed.
+    try { if (!(await announcementToTv(ownerId, Number(a.created_by ?? 0), m))) return "tv_none"; } catch (e) { console.error("Scheduled message TV failed", id, e); return "tv_failed"; }
   }
   return "sent";
 }

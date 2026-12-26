@@ -53,7 +53,7 @@ async function handlePOST(request: Request) {
       if (x.tv && row && Number(row.deliver_pending) !== 1) {
         const targets = JSON.parse(String(row.target_bookings_json ?? "null")) as number[] | null;
         // The message is saved either way; a TV that could not show it is marked in the list, not a failed save.
-        const result = await announcementToTv(u.ownerId, u.id, { bookingId: x.bookingId, targets, kind: x.kind, titleEl: x.titleEl, titleEn: x.titleEn, bodyEl: x.bodyEl, bodyEn: x.bodyEn }).then(() => "sent", (e) => { console.error("Guest message TV failed", id, e); return "tv_failed"; });
+        const result = await announcementToTv(u.ownerId, u.id, { bookingId: x.bookingId, targets, kind: x.kind, titleEl: x.titleEl, titleEn: x.titleEn, bodyEl: x.bodyEl, bodyEn: x.bodyEn }).then((rooms) => (rooms ? "sent" : "tv_none"), (e) => { console.error("Guest message TV failed", id, e); return "tv_failed"; });
         await db().query(`UPDATE guest_announcements SET deliver_result=$3 WHERE owner_id=$1 AND id=$2`, [u.ownerId, id, result]);
       }
     }

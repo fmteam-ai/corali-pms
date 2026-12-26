@@ -310,8 +310,9 @@ export async function listAnnouncements(ownerId: string) {
   return r.rows.map((a) => ({ id: Number(a.id), kind: String(a.kind) as AnnouncementKind, department: a.dept ? String(a.dept) : "", departmentId: a.department_id === null ? null : Number(a.department_id), personal: a.booking_id !== null, target: a.booking_id === null ? "" : `${a.room_code ? `${a.room_code} · ` : ""}${a.guest_name} (${a.reference})`, titleEl: String(a.title_el), titleEn: String(a.title_en), bodyEl: String(a.body_el), bodyEn: String(a.body_en), startsAt: Number(a.starts_at), endsAt: a.ends_at === null ? null : Number(a.ends_at), author: String(a.author), inHouse: Number(a.in_house),
     segment: (() => { try { return String(JSON.parse(String(a.audience_json || "{}")).segment ?? "all"); } catch { return "all"; } })(), targets: (() => { try { const t = JSON.parse(String(a.target_bookings_json ?? "null")); return Array.isArray(t) ? t.length : null; } catch { return null; } })(),
     item: a.item_name ? String(a.item_name) : "", itemPriceCents: a.item_price === null ? null : Number(a.item_price), promoCents: a.promo_price_cents === null ? null : Number(a.promo_price_cents), orders: Number(a.orders), revenueCents: Number(a.revenue), fromAdvisor: a.suggestion_id !== null,
-    // v207.7: phones / TVs for a message scheduled for later — waiting, or what happened when it started.
-    delivery: Number(a.deliver_pending) === 1 ? (Number(a.on_tv) === 1 ? "pendingTv" : "pending") : a.deliver_result ? String(a.deliver_result) : null }));
+    // v207.7: phones / TVs for a message scheduled for later — waiting, or what happened when it started (unknown: the
+    // server stopped while sending it).
+    delivery: Number(a.deliver_pending) === 1 ? (Number(a.on_tv) === 1 ? "pendingTv" : "pending") : a.deliver_result ? String(a.deliver_result) : a.delivered_at !== null ? "unknown" : null }));
 }
 
 /** Guests in the hotel now (for a personal message): booking id, room and name. */

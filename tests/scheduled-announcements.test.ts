@@ -169,7 +169,7 @@ test("TV only for guests who checked in: a personal message for an arriving gues
     assert.deepEqual(await deliver(now + 3_600_000), { delivered: 1, skipped: 0, failed: 0 });
     assert.deepEqual(pushes, [{ ids: 10, title: "Προσφορά" }]);
     assert.deepEqual(tvs, [], "the room TV is not used before the check-in");
-    assert.equal(await result(id), "sent");
+    assert.equal(await result(id), "tv_none", "the list says: phones only, no TV (not checked in)");
   } finally { await database.close(); }
 });
 
@@ -196,4 +196,21 @@ test("the save route sends to the TV only when the saved message is not pending 
   assert.match(route, /if \(x\.tv && row && Number\(row\.deliver_pending\) !== 1\)/);
   assert.doesNotMatch(route, /x\.startsAt <= Date\.now\(\)/);
   assert.match(readFileSync("lib/announcement-delivery.ts", "utf8"), /FOR UPDATE SKIP LOCKED/);
+});
+
+test("the PMS list shows each message's delivery: pending, outcome, or unknown after a crash mid-send", async () => {
+  const { database, o, now, create } = await setup();
+  try {
+    const pending = await create({ startsAt: now + 3_600_000, tv: true });
+    const crashed = await create({ startsAt: now + 3_600_000, tv: false });
+    await database.query(`UPDATE guest_announcements SET deliver_pending=0, delivered_at=$2 WHERE id=$1`, [crashed, now]);
+    const src = readFileSync("lib/guest-portal.ts", "utf8");
+    assert.match(src, /a\.deliver_result \? String\(a\.deliver_result\) : a\.delivered_at !== null \? "unknown" : null/);
+    const rows = (await database.query<{ id: number; deliver_pending: number | null; delivered_at: number | null; deliver_result: string | null }>(`SELECT id,deliver_pending,delivered_at,deliver_result FROM guest_announcements WHERE owner_id=$1 ORDER BY id`, [o])).rows;
+    assert.equal(Number(rows.find((r) => Number(r.id) === pending)!.deliver_pending), 1);
+    const c = rows.find((r) => Number(r.id) === crashed)!;
+    assert.ok(c.delivered_at !== null && c.deliver_result === null, "claimed, no outcome → shown as unknown");
+    const i18n = readFileSync("lib/pms-i18n.ts", "utf8");
+    for (const k of ["pending", "pendingTv", "sent", "tv_none", "tv_failed", "failed", "ended", "late", "no_audience", "unknown"]) assert.equal(i18n.split(`"gm.delivery.${k}"`).length - 1, 2, `el + en text for ${k}`);
+  } finally { await database.close(); }
 });
