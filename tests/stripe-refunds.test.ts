@@ -271,7 +271,7 @@ test("Π2 refund due: policy refund less refunds made; default refund method fol
   await t.database.close();
 });
 
-test("Π2 refund due: wiring — reservation page, Reliability center and PMS home, HOTEL-ALERT markers", () => {
+test("Π2 refund due: wiring — reservation page, Reliability center and PMS home, hotel «refund due» alert wired", () => {
   const page = readFileSync("app/pms/reservations/[id]/page.tsx", "utf8");
   assert.match(page, /refundDueView\(/);
   assert.match(page, /t\("res\.refundDue"\)/);
@@ -279,8 +279,8 @@ test("Π2 refund due: wiring — reservation page, Reliability center and PMS ho
   assert.match(readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8"), /defaultRefundMethod\(folio\.entries, methods\)/);
   assert.match(readFileSync("app/pms/reliability/page.tsx", "utf8"), /<RefundsDueList/);
   assert.match(readFileSync("app/pms/page.tsx", "utf8"), /<RefundsDueList/);
-  assert.match(readFileSync("lib/guest-self-service.ts", "utf8"), /\/\/ HOTEL-ALERT: refund_due/);
-  assert.match(readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8"), /\/\/ HOTEL-ALERT: refund_due/);
+  assert.match(readFileSync("lib/guest-self-service.ts", "utf8"), /afterBookingCancel\(/);
+  assert.match(readFileSync("app/api/pms/reservations/[id]/route.ts", "utf8"), /afterBookingCancel\(/);
 });
 
 // ---------------- Stripe page texts ----------------
