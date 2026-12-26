@@ -1,0 +1,186 @@
+// v208 (owner 26/12/2026), end to end on the real routes and the real schema (PGlite):
+// - reception new reservation priced by the booking engine (quote route), the server adding the same mandatory charges
+//   (climate resilience fee) to an itemised folio, the plan's cancellation terms, a manual price recorded (who, engine vs
+//   manual), amounts / phone validated on the server, a closed period refused unless staff confirm the override;
+// - a reception date change re-prices the climate fee already in the folio;
+// - «Κλείσιμο κρατήσεων για περίοδο» (PMS API): stored as a stop-sell closed_period row, on / off, not editable from the
+//   ordinary rules page, and refusing the guest's self-service date change.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { freshDb, harness, loadModule, loadRoute, owner, post, ORIGIN, OWNER as o, type Q } from "./helpers/route-harness.ts";
+
+const IN = "2027-07-10", OUT = "2027-07-14";
+async function seed(q: Q) {
+  await q(`INSERT INTO rooms(id,owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES(1,$1,'101','double',2,1,10000,'clean'),(2,$1,'102','double',2,1,10000,'clean')`, [o]);
+  await q(`INSERT INTO rate_plans(owner_id,plan_key,name,adjustment_percent,payment_policy) VALUES($1,'flexible','Flexible',0,'flexible'),($1,'non_refundable','Non-refundable',-10,'non_refundable')`, [o]);
+  await q(`INSERT INTO mandatory_charges(owner_id,name,category,amount_cents,calculation_mode,active,created_at) VALUES($1,'Τέλος ανθεκτικότητας στην κλιματική κρίση','climate_resilience',150,'per_room_night',1,1)`, [o]);
+}
+async function setup() {
+  const db = await freshDb();
+  harness.db = db;
+  harness.user = owner();
+  await seed(db.query);
+  return db;
+}
+const quote = (body: Record<string, unknown>) => post(loadRoute("app/api/pms/reservations/quote/route.ts"), "/api/pms/reservations/quote", body);
+const create = (body: Record<string, unknown>) => post(loadRoute("app/api/pms/reservations/route.ts"), "/api/pms/reservations", { guestName: "Test Guest", guestEmail: null, guestPhone: "+30 6900000000", guestLanguage: "el", roomId: 1, checkIn: IN, checkOut: OUT, channel: "phone", adults: 2, children: 0, ...body });
+const closePeriod = (q: Q, from: string, to: string, message = "") => q(`INSERT INTO booking_restrictions(owner_id,name,starts_on,ends_on,minimum_stay,room_codes,rate_plan_keys,priority,active,stop_sell,kind,guest_message,created_at,updated_at) VALUES($1,'Κλείσιμο κρατήσεων',$2,$3,1,'[]','[]',0,1,1,'closed_period',$4,1,1)`, [o, from, to, message || null]);
+
+test("reception quote: the booking engine's price, plans, climate fee and suggested deposit for the chosen room", async () => {
+  await setup();
+  const r = await quote({ roomId: 1, checkIn: IN, checkOut: OUT, adults: 2, children: 0 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const q = r.body.quote;
+  assert.equal(q.nights, 4);
+  assert.deepEqual(q.warnings, []);
+  assert.equal(q.room.free, true);
+  assert.equal(q.chargesCents, 600, "1,50 € × 4 nights");
+  const flexible = q.plans.find((p: { key: string }) => p.key === "flexible");
+  assert.ok(flexible, JSON.stringify(q.plans));
+  assert.equal(flexible.roomCents, 40000);
+  assert.equal(flexible.totalCents, 40600);
+  assert.ok(flexible.depositCents > 0 && flexible.depositCents <= flexible.totalCents);
+  assert.ok(q.plans.some((p: { key: string; roomCents: number }) => p.key === "non_refundable" && p.roomCents < 40000), "the non-refundable plan is offered too");
+  // the same total as the public engine (lib/public-rate.ts) for the same stay
+  const { publicAvailability } = loadModule("lib/public-rate.ts");
+  const pub = await publicAvailability({ ownerId: o, checkIn: IN, checkOut: OUT, adults: 2, children: 0, rooms: 1, lang: "el", couponCode: null });
+  assert.equal(pub.rooms[0].plans.find((p: { key: string }) => p.key === "flexible").totalCents, flexible.roomCents);
+});
+
+test("reception quote warnings: room taken, stop sell restriction, closed period, minimum stay", async () => {
+  const db = await setup();
+  await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,room_id,check_in,check_out,status,total_cents,balance_cents,created_at) VALUES($1,'X1','Other',1,$2,$3,'confirmed',1,1,1)`, [o, IN, OUT]);
+  const taken = (await quote({ roomId: 1, checkIn: IN, checkOut: OUT, adults: 2, children: 0 })).body.quote;
+  assert.ok(taken.warnings.includes("ROOM_UNAVAILABLE"), JSON.stringify(taken.warnings));
+  assert.ok(taken.plans.length > 0, "still priced from the category");
+  await db.query(`INSERT INTO booking_restrictions(owner_id,name,starts_on,ends_on,minimum_stay,room_codes,rate_plan_keys,priority,active,stop_sell,created_at,updated_at) VALUES($1,'Stop','2027-08-01','2027-08-05',1,'[]','[]',0,1,1,1,1),($1,'Min','2027-09-01','2027-09-30',5,'[]','[]',0,1,0,1,1)`, [o]);
+  const stop = (await quote({ roomId: 2, checkIn: "2027-08-02", checkOut: "2027-08-04", adults: 2, children: 0 })).body.quote;
+  assert.ok(stop.warnings.includes("RESTRICTED"), JSON.stringify(stop.warnings));
+  assert.ok(stop.plans.length > 0 && stop.plans.every((p: { restricted: boolean }) => p.restricted), "reception still sees the price");
+  const min = (await quote({ roomId: 2, checkIn: "2027-09-10", checkOut: "2027-09-12", adults: 2, children: 0 })).body.quote;
+  assert.ok(min.warnings.includes("MIN_STAY"), JSON.stringify(min.warnings));
+  assert.equal(min.minNights, 5);
+  await closePeriod(db.query, "2027-10-01", "2027-10-31", "Κλειστά τον Οκτώβριο");
+  const closed = (await quote({ roomId: 2, checkIn: "2027-10-05", checkOut: "2027-10-07", adults: 2, children: 0 })).body.quote;
+  assert.ok(closed.warnings.includes("CLOSED"), JSON.stringify(closed.warnings));
+  assert.equal(closed.closed.reopensOn, "2027-11-01");
+});
+
+test("reception create: engine price + climate fee in an itemised folio, plan terms, paid amount, no override audit", async () => {
+  const db = await setup();
+  const r = await create({ roomAmount: "400", paidAmount: "100,50", ratePlanKey: "flexible" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const b = r.body.booking;
+  assert.equal(Number(b.total_cents), 40600, "room 400 € + climate fee 6 €");
+  assert.equal(Number(b.balance_cents), 40600 - 10050);
+  assert.equal(b.rate_policy, "flexible");
+  const nights = (await db.query(`SELECT amount_cents FROM booking_nightly_rates WHERE owner_id=$1 AND booking_id=$2`, [o, b.id])).rows;
+  assert.equal(nights.length, 4);
+  assert.equal(nights.reduce((a, n) => a + Number(n.amount_cents), 0), 40000);
+  const entries = (await db.query(`SELECT entry_type,category,amount_cents FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, b.id])).rows.map((e) => [e.entry_type, e.category, Number(e.amount_cents)]);
+  assert.deepEqual(entries, [["charge", "tax", 600], ["payment", "other", -10050]]);
+  const audit = (await db.query(`SELECT action FROM reservation_audit WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, b.id])).rows.map((x) => x.action);
+  assert.deepEqual(audit, ["created"]);
+});
+
+test("reception create: a manual price is recorded (who, engine vs manual); the non-refundable plan's terms are kept", async () => {
+  const db = await setup();
+  const r = await create({ roomAmount: "350.00", paidAmount: "", ratePlanKey: "non_refundable" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(Number(r.body.booking.total_cents), 35600);
+  assert.equal(r.body.booking.rate_policy, "non_refundable");
+  assert.equal(Number(r.body.booking.refund_percent), 0);
+  const row = (await db.query(`SELECT actor_id,before_json,after_json FROM reservation_audit WHERE owner_id=$1 AND booking_id=$2 AND action='price_override'`, [o, r.body.booking.id])).rows[0];
+  assert.ok(row, "override recorded");
+  assert.equal(row.actor_id, "1");
+  assert.equal(JSON.parse(row.before_json).engineRoomCents, 36000);
+  assert.deepEqual(JSON.parse(row.after_json), { manualRoomCents: 35000, by: "owner1" });
+});
+
+test("reception create: amounts and phone validated on the server", async () => {
+  await setup();
+  for (const roomAmount of ["12a", "1.000,00", "-5", "10,123"]) {
+    const r = await create({ roomAmount });
+    assert.equal(r.status, 400, roomAmount);
+    assert.equal(r.body.error, "INVALID_AMOUNT", roomAmount);
+  }
+  assert.equal((await create({ roomAmount: "100", paidAmount: "abc" })).body.error, "INVALID_AMOUNT");
+  for (const guestPhone of ["69-123-456", "phone 123", "69+12345"]) {
+    const r = await create({ roomAmount: "100", guestPhone });
+    assert.equal(r.status, 400, guestPhone);
+    assert.equal(r.body.error, "INVALID_PHONE", guestPhone);
+  }
+});
+
+test("reception create inside a closed period: refused (HOTEL_CLOSED) unless staff confirm, then recorded", async () => {
+  const db = await setup();
+  await closePeriod(db.query, "2027-07-01", "2027-07-31");
+  const refused = await create({ roomAmount: "400" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, "HOTEL_CLOSED");
+  assert.equal(Number((await db.query(`SELECT COUNT(*)::int AS n FROM bookings WHERE owner_id=$1`, [o])).rows[0].n), 0);
+  const ok = await create({ roomAmount: "400", overrideClosed: true });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const audit = (await db.query(`SELECT action FROM reservation_audit WHERE owner_id=$1 AND booking_id=$2 ORDER BY id`, [o, ok.body.booking.id])).rows.map((x) => x.action);
+  assert.ok(audit.includes("closed_period_override"), JSON.stringify(audit));
+});
+
+test("reception date change: the climate fee already in the folio follows the new number of nights", async () => {
+  const db = await setup();
+  const r = await create({ roomAmount: "400", ratePlanKey: "flexible" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const id = Number(r.body.booking.id);
+  const route = loadRoute("app/api/pms/reservations/[id]/route.ts") as unknown as { PATCH: (req: Request, ctx: unknown) => Promise<Response> };
+  const res = await route.PATCH(new Request(`${ORIGIN}/api/pms/reservations/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ version: Number(r.body.booking.version), action: "move", roomId: 1, checkIn: IN, checkOut: "2027-07-16" }) }), { params: Promise.resolve({ id: String(id) }) });
+  assert.equal(res.status, 200, await res.clone().text());
+  const tax = (await db.query(`SELECT COALESCE(SUM(amount_cents),0)::int AS s FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND category='tax'`, [o, id])).rows[0].s;
+  assert.equal(tax, 900, "1,50 € × 6 nights");
+  const b = (await db.query(`SELECT total_cents FROM bookings WHERE owner_id=$1 AND id=$2`, [o, id])).rows[0];
+  assert.equal(Number(b.total_cents), 40000 + 2 * 10000 + 900, "the 2 new nights (reconciled at the last rate) + the fee");
+});
+
+test("closed periods API: create, switch off / on, rules page cannot touch them, invalid dates refused, delete", async () => {
+  const db = await setup();
+  const api = loadRoute("app/api/pms/closed-periods/route.ts") as unknown as { POST: (r: Request, c?: unknown) => Promise<Response>; DELETE: (r: Request, c?: unknown) => Promise<Response> };
+  const created = await post(api, "/api/pms/closed-periods", { startsOn: "2027-01-01", endsOn: "2027-03-31", message: "Το ξενοδοχείο λειτουργεί από Απρίλιο.", active: true });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const row = (await db.query(`SELECT * FROM booking_restrictions WHERE owner_id=$1 AND id=$2`, [o, created.body.id])).rows[0];
+  assert.equal(row.kind, "closed_period");
+  assert.equal(Number(row.stop_sell), 1, "a stop sell: OTAs closed through the channel restriction push");
+  assert.equal(Number(row.active), 1);
+  assert.equal(row.guest_message, "Το ξενοδοχείο λειτουργεί από Απρίλιο.");
+  const { publicAvailability } = loadModule("lib/public-rate.ts");
+  const stay = () => publicAvailability({ ownerId: o, checkIn: "2027-02-10", checkOut: "2027-02-12", adults: 2, children: 0, rooms: 1, lang: "en", couponCode: null });
+  assert.equal((await stay()).rooms.length, 0);
+  const off = await post(api, "/api/pms/closed-periods", { id: created.body.id, active: false });
+  assert.equal(off.status, 200);
+  assert.ok((await stay()).rooms.length > 0, "switched off: bookable");
+  assert.equal((await stay()).closed, null);
+  await post(api, "/api/pms/closed-periods", { id: created.body.id, active: true });
+  assert.equal((await stay()).rooms.length, 0);
+  const bad = await post(api, "/api/pms/closed-periods", { startsOn: "2027-03-31", endsOn: "2027-01-01" });
+  assert.equal(bad.status, 400);
+  // the ordinary rules API does not delete a closure
+  const rules = loadRoute("app/api/pms/rules/route.ts") as unknown as { DELETE: (r: Request) => Promise<Response> };
+  await rules.DELETE(new Request(`${ORIGIN}/api/pms/rules`, { method: "DELETE", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id: created.body.id }) }));
+  assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM booking_restrictions WHERE id=$1`, [created.body.id])).rows[0].n, 1);
+  const del = await api.DELETE(new Request(`${ORIGIN}/api/pms/closed-periods`, { method: "DELETE", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify({ id: created.body.id }) }));
+  assert.equal(del.status, 200);
+  assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM booking_restrictions WHERE id=$1`, [created.body.id])).rows[0].n, 0);
+  // housekeeping (no pricing rights) cannot close the hotel (reception's pricing.read alone is refused by can(pricing.create))
+  harness.user = { id: 9, ownerId: o, username: "hk", role: "housekeeping", permissions: {} };
+  const denied = await post(api, "/api/pms/closed-periods", { startsOn: "2027-01-01", endsOn: "2027-01-31" });
+  assert.ok([401, 403].includes(denied.status), String(denied.status));
+});
+
+test("guest self-service date change into a closed period: HOTEL_CLOSED with the hotel's message", async () => {
+  const db = await setup();
+  const id = Number((await db.query(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,room_id,check_in,check_out,status,total_cents,balance_cents,created_at,rate_policy,cancellation_days,adults,children,channel) VALUES($1,'CR-1','Guest','guest@example.com',1,'2027-07-10','2027-07-16','confirmed',60000,60000,1,'flexible',7,2,0,'direct') RETURNING id`, [o])).rows[0].id);
+  await closePeriod(db.query, "2027-07-12", "2027-07-20", "Κλειστά για συντήρηση");
+  const { quoteChange, BOOKING_COLUMNS } = loadModule("lib/guest-self-service.ts");
+  const b = (await db.query(`SELECT ${BOOKING_COLUMNS} FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.id=$1`, [id])).rows[0];
+  const q = await quoteChange(db.c, b, "2027-07-11", "2027-07-14", "el");
+  assert.equal(q.ok, false);
+  assert.equal(q.error, "HOTEL_CLOSED");
+  assert.match(q.notice, /Κλειστά για συντήρηση/);
+});
