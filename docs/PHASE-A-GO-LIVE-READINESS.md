@@ -175,3 +175,5 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 - the owner approves in writing
 
 **Open question to the owner:** are the OTAs (Booking.com, Expedia, etc.) connected through Reseliva today? If yes, a channel manager is a prerequisite for replacing Reseliva.
+
+> Owner, 26/12/2026: «δεν θα υπαρχουν 2 παραλληλα συστηματα κρατησεων». Confirmed: there is never a period with two live booking systems. Until the cutover, the PMS booking engine takes no real bookings. It is opened only for supervised tests while Stripe is in test mode.
