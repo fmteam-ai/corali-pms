@@ -65,3 +65,48 @@ export async function assignOtaRoom(client, ownerId, roomType, checkIn, checkOut
   }
   return heldFallback;
 }
+
+// ── Booking history writes (owner 26/12/2026): one reservation_audit row per change of a booking, from every place that
+// changes one outside the reception screens (online booking, Stripe, OTA, automatic cancellation, upgrade).
+// Rows hold a compact snapshot of the fields the history shows (never card, payment-method or ID-document values).
+// 'move' is reserved: the TV / room features read only action='move' rows, and those are written where they always were.
+// (Kept in this packaged, alias-free module so the cron scripts and the app share it without a new packaged file.)
+
+/** The booking fields kept in a history snapshot (what the reservation page can show as before → after). */
+export const HISTORY_SNAPSHOT_FIELDS = ["reference", "status", "room_id", "check_in", "check_out", "adults", "children", "total_cents", "balance_cents", "guest_name", "guest_email", "guest_phone", "guest_country", "rate_policy", "channel", "external_channel", "booking_session_id"];
+
+/** Only the history fields of a booking row (absent fields stay absent, so a diff never invents a change). */
+export function historySnapshot(row) {
+  const out = {};
+  if (!row || typeof row !== "object") return out;
+  for (const f of HISTORY_SNAPSHOT_FIELDS) if (f in row) out[f] = row[f] === undefined ? null : row[f];
+  return out;
+}
+
+const SAVEPOINT = "booking_history_write";
+
+/**
+ * Append a history row. Inside a transaction it runs under a savepoint, so a failed history write never aborts the
+ * booking change around it; outside one it is a plain insert. Never throws (returns false when nothing was written).
+ * @param {{ query: (sql: string, params?: unknown[]) => Promise<unknown> }} client
+ * @param {{ ownerId: string, bookingId: number|string, actor: string, action: string, before?: object|null, after?: object|null, now?: number, extra?: object }} x
+ */
+export async function recordBookingHistory(client, x) {
+  const action = String(x.action ?? "").trim();
+  if (!action || action === "move") { console.error("booking history: refused action", action); return false; }
+  const before = JSON.stringify(historySnapshot(x.before));
+  const after = JSON.stringify({ ...historySnapshot(x.after), ...(x.extra ?? {}) });
+  const params = [x.ownerId, Number(x.bookingId), String(x.actor ?? "system").slice(0, 100), action.slice(0, 60), before, after, Number(x.now ?? Date.now())];
+  const sql = `INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`;
+  let inTx = false;
+  try { await client.query(`SAVEPOINT ${SAVEPOINT}`); inTx = true; } catch { inTx = false; }
+  try {
+    await client.query(sql, params);
+    if (inTx) await client.query(`RELEASE SAVEPOINT ${SAVEPOINT}`);
+    return true;
+  } catch (error) {
+    if (inTx) { try { await client.query(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`); } catch { /* the transaction is gone either way */ } }
+    console.error("booking history write failed", error);
+    return false;
+  }
+}
