@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Corali PMS v207.7 — ONE-COMMAND update of PRODUCTION (pms.hotelcorali.gr + booking.hotelcorali.gr), v207.6 → v207.7.
 #
-# v207.7 (commit 5f071179, package 430daa32) = v207.6 + owner 19/12/2026: one-night stay surcharge (PMS → Pricing:
+# v207.7 (commit 3cb0684c, package 1557f02b) = v207.6 + owner 19/12/2026: one-night stay surcharge (PMS → Pricing:
 # on/off, percent, period, room categories; direct bookings only) + owner 26/12/2026: hotel messages scheduled for later
 # reach the guests' phones (push) and, if ticked, the room TVs of checked-in guests when they start (cron, signed call to
 # the PMS); the PMS list shows each message's delivery. Additive schema only (nullable columns, a new table, a partial
-# index). Gates: tsc 0, eslint 0, 1805 tests 0 fail,
-# e2e 13/13, QA 24/24 PASS, rehearsal 37/37, independent reviews CLEAN. Needs the owner's explicit approval first.
+# index). Gates: tsc 0, eslint 0, 1808 tests 0 fail,
+# e2e 13/13, QA 24/24 PASS, rehearsal 37/37, independent reviews CLEAN (incl. external review 26/12 fixed). Needs the owner's explicit approval first.
 # Run as root in WHM → Terminal, through the one command in docs/V207-7-PROD-UPDATE.md (it checks this script's SHA-256).
 #
 #   1. checks before: production is v207 and healthy · no application process as root
@@ -21,7 +21,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="430daa3241eb22803ab989d6d90f56da9569dcc894e04a5533e48760cfe32d8b"
+PKG_SHA="1557f02b15bab166ec2d16917268923f5b690fdd4bb0688143b4c0050b9599c8"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 PROD_PMS="/home/corali/apps/corali-pms"
 PROD_BOOKING="/home/corali/apps/corali-booking"
