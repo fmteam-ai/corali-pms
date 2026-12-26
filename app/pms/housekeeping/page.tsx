@@ -9,6 +9,7 @@ import { HousekeepingServices } from "./services";
 import { hkServiceRows } from "@/lib/hk-services";
 import { messageTargets } from "@/lib/hk-mobile";
 import { HkMessages } from "./hk-messages";
+import { RoomEntries } from "./room-entries";
 import { settleRoomDnd } from "../../../scripts/room-vacate.mjs";
 
 export default async function HousekeepingPage() {
@@ -40,6 +41,7 @@ export default async function HousekeepingPage() {
       <div className="pageTitle"><div><h1>{t("hkb.title")}</h1><p>{t("hkb.subtitle")}</p></div>{can(u.role, "users.manage", u.permissions) && <Link className="secondaryLink" href="/pms/housekeeping/settings">{t("hkb.settings")}</Link>}</div>
       <HousekeepingServices lang={lang} initial={services} canWrite={can(u.role, "housekeeping.write", u.permissions)} />
       <HkMessages lang={lang} me={u.id} targets={staff} rooms={rooms.rows.map((r) => ({ id: Number(r.id), code: String(r.code) }))} />
+      {can(u.role, "housekeeping.inspect", u.permissions) && <RoomEntries ownerId={u.ownerId} lang={lang} />}
       <HousekeepingBoard lang={lang} initialTasks={tasks.rows} rooms={rooms.rows} userId={u.id} canInspect={can(u.role, "housekeeping.inspect", u.permissions)} canWrite={can(u.role, "housekeeping.write", u.permissions)} canResolve={can(u.role, "maintenance.resolve", u.permissions)} />
     </section>
   );

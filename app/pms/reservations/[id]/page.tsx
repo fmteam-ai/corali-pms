@@ -14,6 +14,7 @@ import { FolioPanel } from "./folio-panel";
 import { StripePanel } from "./stripe-panel";
 import { CheckinCard, type Checkin } from "./checkin-card";
 import { ArrivalCard } from "./arrival-card";
+import { DoorCodePanel } from "./door-code-panel";
 import { UpsellPanel } from "./upsell-panel";
 import { reservationUpsell } from "@/lib/upsell-db";
 import { arrivalInstructions } from "@/lib/arrival";
@@ -60,6 +61,7 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
         <article><h2>{t("res.payment")}</h2><dl>{financial && <><dt>{t("res.total")}</dt><dd>{money(b.total_cents)}</dd><dt>{t("res.balance")}</dt><dd>{money(b.balance_cents)}</dd></>}<dt>{t("res.plan")}</dt><dd>{b.rate_policy}</dd><dt>{t("res.freeCancel")}</dt><dd>{t("res.days", { n: b.cancellation_days })}</dd></dl></article>
         <article><h2>{t("res.extraInfo")}</h2><p>{b.special_requests || t("res.noRequests")}</p>{prefs.length > 0 && <><h3 className="prefHead">⭐ {t("gp.title")}</h3><ul className="prefChips">{prefs.map((x) => <li key={x}>{x}</li>)}</ul></>}</article>
         <CheckinCard lang={lang} bookingId={b.id} checkin={checkin} canReveal={can(user.role, "reservations.edit", user.permissions)} send={can(user.role, "reservations.write", user.permissions) && ["confirmed", "checked_in"].includes(String(b.status)) ? { email: String(b.guest_email ?? ""), phone: String(b.guest_phone ?? "") } : null} />
+        <DoorCodePanel lang={lang} bookingId={b.id} canEdit={can(user.role, "reservations.edit", user.permissions)} roomCode={String(b.room_code ?? "")} />
         {upsell && <UpsellPanel lang={lang} bookingId={b.id} stays={upsell.stays} suggestions={upsell.suggestions} canAdd={can(user.role, "folios.write", user.permissions)} />}
         {(ci?.arrival_mode || transfers.length > 0) && <ArrivalCard lang={lang} bookingId={b.id} mode={ci?.arrival_mode ?? null} hubName={hubName(ci?.arrival_mode ?? null, ci?.arrival_hub ?? null)} initial={transfers} canEdit={can(user.role, "reservations.edit", user.permissions)} />}
       </div>
