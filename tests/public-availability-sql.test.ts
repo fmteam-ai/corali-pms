@@ -7,7 +7,8 @@ import {sellableForArrival} from "../scripts/room-ready-core.mjs";
 test("every public availability query binds the exact PostgreSQL parameters",async()=>{
  const source=readFileSync("lib/public-rate.ts","utf8");
  const queries=[...source.matchAll(/db\(\)\.query\(`([\s\S]*?)`,\[([^\]]*)\]\)/g)];
- assert.equal(queries.length,11);
+ // 12 = 11 + the one-night surcharge rules (v207.7, read only for 1-night stays)
+ assert.equal(queries.length,12);
  const values:Record<string,string|number>={"input.ownerId":"hotel-corali","input.checkIn":"2026-09-30","input.checkOut":"2026-10-08","input.adults":2,"input.lang":"en","Date.now()":Date.now(),"input.excludeBookingId??0":0,"Math.ceil((input.adults+input.children)/input.rooms)":2,"couponCode":"BDAY-TEST","hotelToday()":"2026-09-30"};
  const database=new PGlite();
  try{
