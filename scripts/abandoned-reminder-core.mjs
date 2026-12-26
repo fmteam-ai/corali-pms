@@ -23,7 +23,7 @@ const locales = { el: "el-GR", en: "en-GB", fr: "fr-FR", de: "de-DE", it: "it-IT
 /** Sessions that may get the reminder: not paid, not booked (payment_creation_failed: no page was ever shown). */
 export const ABANDONED_STATUSES = ["payment_pending", "payment_failed", "payment_cancelled", "expired"];
 const LIVE_BOOKING = ["confirmed", "checked_in", "checked_out"];
-const DAY = 86400_000;
+const DAY = 86400_000, WINDOW_MS = 60 * 60_000;
 const parse = (v, f) => { try { return JSON.parse(String(v ?? "")) ?? f; } catch { return f; } };
 export const athensTime = (ms) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Athens", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(Number(ms)));
 
@@ -62,10 +62,12 @@ export async function runAbandonedReminders({ pool, owner, now = Date.now(), rea
   const settings = await loadNoticeSettings(pool, owner);
   if (!settings.abandonedEnabled) return out;
   const delay = settings.abandonedMinutes * 60_000;
+  // review 26/12/2026: only sessions started within the delay + 60′ — switching the reminder on (or a first deploy) never
+  // e-mails every unpaid session of the last day at once; a cron pause of up to an hour is still caught up
   const due = (await pool.query(
     `SELECT s.* FROM booking_sessions s WHERE s.owner_id=$1 AND s.fulfilled_booking_id IS NULL AND s.status = ANY($2::text[]) AND s.created_at<=$3 AND s.created_at>=$4 AND s.guest_email<>''
        AND NOT EXISTS (SELECT 1 FROM abandoned_reminders a WHERE a.owner_id=s.owner_id AND a.session_id=s.id) ORDER BY s.id LIMIT 20`,
-    [owner, ABANDONED_STATUSES, now - delay, now - DAY])).rows;
+    [owner, ABANDONED_STATUSES, now - delay, now - delay - WINDOW_MS])).rows;
   for (const candidate of due) {
     // the claim: one row per session — a second run at the same moment gets nothing back and leaves it
     const claim = await pool.query(`INSERT INTO abandoned_reminders(owner_id,session_id,guest_email,check_in,check_out,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'processing',$6,$6) ON CONFLICT (owner_id,session_id) DO NOTHING RETURNING id`,
@@ -97,9 +99,15 @@ export async function runAbandonedReminders({ pool, owner, now = Date.now(), rea
       const extraRows = [{ key: "total", label: t.total, value: money(total) }, ...(payNow > 0 && payNow !== total ? [{ key: "paynow", label: t.payNow, value: money(payNow) }] : [])];
       const html = renderConfirmationEmail({ subject, lang, brand, logoUrl, facts, variant: "pending", texts: { title: t.title, body }, primary: { href, label: t.button }, extraRows });
       const text = `${t.title}\n\n${body}\n\n${t.total}: ${money(total)}\n\n${t.button}: ${href}`;
-      await queueHotelAlert(pool, owner, { event: "abandoned_booking", sessionId: Number(s.id), source: "online", actorLabel: `${s.guest_first_name ?? ""} ${s.guest_last_name ?? ""}`.trim(), details: { reason: `Κατάσταση: ${s.status}${held ? ` · το δωμάτιο κρατιέται έως ${time}` : " · η προσωρινή κράτηση έληξε"} · στάλθηκε υπενθύμιση στον επισκέπτη` } }, { log, inTransaction: false });
-      try { const reference = await sendEmail(String(s.guest_email).trim(), subject, text, html); await finish("sent", held ? "page_open" : "rebook", { reference: reference ? String(reference).slice(0, 200) : null }); out.sent++; }
-      catch (e) { await finish("failed", "send", { error: (e instanceof Error ? e.message : String(e)).slice(0, 300) }); out.failed++; }
+      // the hotel is told after the guest's e-mail, in words that match what happened (review 26/12/2026: never
+      // «reminder sent» before it was)
+      const hotelAlert = (sentOk) => queueHotelAlert(pool, owner, { event: "abandoned_booking", sessionId: Number(s.id), source: "online", actorLabel: `${s.guest_first_name ?? ""} ${s.guest_last_name ?? ""}`.trim(), details: { reason: `Κατάσταση: ${s.status}${held ? ` · το δωμάτιο κρατιέται έως ${time}` : " · η προσωρινή κράτηση έληξε"} · ${sentOk ? "στάλθηκε υπενθύμιση στον επισκέπτη" : "η υπενθύμιση στον επισκέπτη ΔΕΝ στάλθηκε (σφάλμα e-mail)"}` } }, { log, inTransaction: false });
+      // (accepted: a crash between the send and finish() leaves the claim «processing» — the guest is never e-mailed twice)
+      let reference;
+      try { reference = await sendEmail(String(s.guest_email).trim(), subject, text, html); }
+      catch (e) { await finish("failed", "send", { error: (e instanceof Error ? e.message : String(e)).slice(0, 300) }); out.failed++; await hotelAlert(false); continue; }
+      await finish("sent", held ? "page_open" : "rebook", { reference: reference ? String(reference).slice(0, 200) : null }); out.sent++;
+      await hotelAlert(true);
     } catch (e) {
       await finish("failed", "error", { error: (e instanceof Error ? e.message : String(e)).slice(0, 300) }).catch(() => {});
       out.failed++;
