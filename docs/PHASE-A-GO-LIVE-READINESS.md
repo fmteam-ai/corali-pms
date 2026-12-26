@@ -1,0 +1,151 @@
+# Hotel Corali: Phase A readiness report (PMS and Online Booking Engine)
+
+**Date:** 26/12/2026
+**Scope:** Phase A as defined by the owner's directive of 26/12/2026 (PMS core, online booking engine, Stripe, inventory safety, pricing, guest messages, financial basics, security/recovery, final certification).
+
+**Evidence rule:** PASS needs evidence: a production or test-environment record, or a package gate log. NOT RUN is never counted as PASS. A scenario that depends on Channex is listed as DEFERRED, with the reason. None is dropped.
+
+---
+
+## 0. Summary
+
+| Function | Recommendation |
+|---|---|
+| **Online booking engine taking real payments** (booking.hotelcorali.gr, Stripe live) | ⛔ **NO-GO**: P0-1, P0-2 and P0-3 below |
+| **PMS for daily operation in parallel with Reseliva** (reception, room plan, arrivals and departures, housekeeping, messages) | 🟡 **CONDITIONAL GO**, after the Phase A test session (§3) and the owner actions in §6 |
+| **Reseliva** (website booking engine and channel manager) | ✅ **Stays the only live sales path** until P0-1 is resolved. No change. |
+
+**The main finding:** the PMS has no connection to Reseliva in either direction. Its booking engine is therefore a **second, independent stock of rooms**. Production is currently configured to accept bookings (`PUBLIC_BOOKING_MODE=open`). Today this causes no real bookings only because Stripe is in test mode: a real card cannot complete a payment. Stripe must **not** be switched to live keys while this holds.
+
+---
+
+## 1. Production version and health
+
+| Item | Value | Evidence |
+|---|---|---|
+| Version | **v207.7**: package SHA-256 `1557f02b15bab166ec2d16917268923f5b690fdd4bb0688143b4c0050b9599c8`, commit `3cb0684c` | `docs/V207-7-PROD-UPDATE.md` |
+| Installed | 26/12/2026 14:43 UTC. **ALL OK, 9/9 post-install checks**: pms and booking healthy, all page files present, new endpoints answer correctly, no app process running as root | log `/root/corali-v207-7-prod-update-20261226T144301Z.log` on the server |
+| Package gates | Unit/integration **1807 pass, 0 fail**. 1 skipped: the Android interop test, which passed in a separate run with the Android jar. Release QA **24/24 PASS** on a fresh PostgreSQL. Upgrade rehearsal **37/37**. Server chunks **1434/1434**. verify-package OK. e2e **13/13**. TypeScript 0 errors. ESLint 0 errors. | `docs/qa/QA-REPORT-v207.md`, package build log |
+| Release acceptance label | ⛔ **NOT ACCEPTED**. The 4 Stripe sandbox checks of the release QA were **NOT RUN**: no Stripe test key in the build environment. The label is correct and must not be overridden. | `docs/qa/QA-REPORT-v207.md` §provider checks |
+| Rollback target | v207.6, using the «Rollback command» line in the 26/12 log | installer journal |
+
+---
+
+## 2. P0 defects open for Phase A
+
+| ID | Defect | Impact | Resolution | Owner of next step |
+|---|---|---|---|---|
+| **P0-1** | **No shared stock with Reseliva.** The PMS neither receives Reseliva/OTA bookings nor sends availability to Reseliva. Code check: Reseliva appears only in the booking-gate comments, and channel sync exists only for Channex, which is inactive. Production runs `PUBLIC_BOOKING_MODE=open`, so the D-21 gate is bypassed. **T27 = FAIL (configuration) in production.** | With Stripe live, the same room can be sold twice (Reseliva + PMS). Even with Stripe in test mode, anyone with a public test card can create a fake booking that blocks a room in the PMS. | **Now:** set `PUBLIC_BOOKING_MODE=closed`. Open it only for supervised test windows while Stripe is in test mode. **For go-live of the PMS engine**, one of: **(a)** a dedicated online allotment (rooms sold only by the PMS engine and closed in Reseliva; needs a small, gated code change plus Reseliva configuration by the owner); **(b)** the Reseliva → Channex migration, separately approved and certified; **(c)** keep Reseliva as the only booking engine and run the PMS for operations only. | Owner decision (§6, items 1 and 7) |
+| **P0-2** | **Reseliva bookings do not reach the PMS.** Arrivals, departures, the room plan and occupancy in the PMS show only bookings entered there. | The PMS calendar is incomplete unless reception enters every Reseliva booking. Reports and messages miss those guests. | For parallel operation: a written reception procedure (enter every Reseliva/OTA booking in the PMS on receipt), plus a daily check that the PMS and Reseliva arrival lists match. A permanent fix needs (a) or (b) from P0-1. | Owner (procedure) |
+| **P0-3** | **Stripe certification incomplete.** Only T1 has been proven on production. Not run: T5, T6 (`paid_no_room` + one refund), T7 (duplicate webhook), refund/reconciliation, and the 4 automated sandbox checks. | Payment edge cases are unproven: late webhook, duplicate event, refund. | The Phase A test session (§3) plus the automated sandbox checks. These need a Stripe **test** secret key entered through the secure form, never in chat. Since 26/12 the runner verifies `livemode=false` before creating anything. | Owner + Dev |
+| **P0-4** | **Daily database backup not verified on production.** The code exists (`run-db-backup.mjs`, encrypted, 14 copies, monitored by Sentinel), but its cron on the production server has not been confirmed. | Recovery after an incident depends on it. | Owner opens Κέντρο αξιοπιστίας → «Αντίγραφα ασφαλείας». PASS = a backup in the last 24 h and a restore rehearsal recorded. | Owner |
+| **P0-5** | **Functions enabled in production but not certified:** social automations, campaigns/marketing messages, AI auto-pricing (if enabled), the guest chat assistant, the rate widget (if placed on the site). | The directive allows no uncertified critical function at go-live. | Each one is either certified (T10/T11, T14, T15–T17, T25, T28) or switched off for go-live. | Owner decision (§6, item 6) |
+
+None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P0-2 are architecture and configuration gaps. P0-3 and P0-4 are missing evidence. P0-5 is a scope decision.
+
+---
+
+## 3. Certification: T1–T28 and M2b against the current architecture
+
+**Current architecture:** Reseliva is the live booking engine and channel manager. Channex is inactive. The PMS booking engine is separate. Stripe is in sandbox.
+
+| ID | Scenario | Applies now? | pms-test | Production | Phase A status |
+|---|---|---|---|---|---|
+| T1 | Successful payment | yes | PASS 7/12 | **PASS** 17/12 (CR-2026-8DFA21D9) | **PASS** |
+| T2 | Back / cancel at checkout | yes | PASS 8/12 | NOT RUN | PASS (test env) · production re-run in the session |
+| T3 | Declined card | yes | PASS 8/12 | NOT RUN | as T2 |
+| T4 | Checkout expiry | yes | PASS 8/12 | NOT RUN | as T2 |
+| T5 | Slow webhook → `paid_no_room` | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
+| T6 | `paid_no_room` resolved with exactly one refund | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
+| T7 | Duplicate webhook | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
+| T8 | Async payment / 3-D Secure | yes | PASS 8/12 | NOT RUN | as T2 |
+| T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **DEFERRED → Channex certification.** Under Reseliva the same risk is handled only by the gate (T27). |
+| T10 | AI price outside ±35% | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
+| T11 | Change of auto-pricing mode | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
+| T12 | Room revenue / ADR / RevPAR | yes (financial basics) | NOT RUN | NOT RUN | NOT RUN |
+| T13 | OTA modification keeps folio | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
+| T14 | Unsubscribe from messages | yes, if marketing messages are on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
+| T15–T17 | Social approvals, worker stop, no review gating | yes, social is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
+| T18 | Partner price change needs approval | only if partner offers are shown | NOT RUN | NOT RUN | NOT RUN · Phase B |
+| T19 | Owner data analysis on a protected copy | no (Phase B) | — | — | Phase B |
+| T20 | Mobile + desktop | yes | NOT RUN | NOT RUN | NOT RUN |
+| T21 | Channex warnings = failure | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
+| T22 | Channex read-back within 15′ | **no**: needs Channex | — | — | **DEFERRED → Channex certification** |
+| T23 | Clear booking error message | yes | NOT RUN | NOT RUN | NOT RUN |
+| T24 | Late checkout vs same-day arrival | yes | NOT RUN | NOT RUN | NOT RUN |
+| T25 | Spoofed prices in the chat | only if the assistant is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
+| T26 | One current price everywhere (incl. one-night surcharge) | yes | NOT RUN | NOT RUN | NOT RUN |
+| T27 | Engine closed while Reseliva sells | **yes** | — | **FAIL** (mode = open) | **FAIL (P0-1)** |
+| T28 | Widget without «best price» | only if the widget is on the site | NOT RUN | NOT RUN | NOT RUN |
+| M2b-1 | Sync worker stopped during payment | **no**: needs Channex | — | — | **DEFERRED** |
+| M2b-2 | Channex unreachable during payment | **no**: needs Channex | — | — | **DEFERRED** |
+| M2b-3 | Webhook arrives after the hold expired | yes (Stripe part) | — | NOT RUN | = T5/T6 |
+| M2b-4 | OTA booking during an active payment | **no**: needs Channex | — | — | **DEFERRED** |
+| M2b-5 | Recovery and reconciliation | yes: PMS ↔ Stripe part | — | NOT RUN | NOT RUN (PMS ↔ Channex part DEFERRED) |
+
+**Phase A scenarios beyond T1–T28** (production, Stripe sandbox; full steps in `docs/qa/wave0/BOOKING-PAYMENTS-GO-LIVE.md`):
+
+| Area | Scenarios | Status |
+|---|---|---|
+| Rooms, room plan, out-of-service rooms, amenities, paid extras | Δ1–Δ5 | NOT RUN |
+| Messages: confirmation, check-in, balance, review, cancel/change, failed send, no duplicates | Μ1–Μ7 | Μ1 seen working 18/12 (not formally certified) · others NOT RUN |
+| Partial refund, duplicate event, late payment | Π1–Π3 | NOT RUN (= T5–T7 + refund) |
+| Date change by the guest (gate + price difference) | new | NOT RUN |
+| Cancellation policy (refundable / non-refundable) | new | NOT RUN |
+| Taxes and fees: stay tax and mandatory fees shown and charged correctly | new | NOT RUN |
+| One-night surcharge (v207.7) | A1.7 | NOT RUN |
+| Scheduled guest messages (v207.7) | A4.8 | NOT RUN (owner check pending) |
+
+**Totals for applicable scenarios:**
+
+| Result | Count | Scenarios |
+|---|---|---|
+| PASS | 5 | T1–T4, T8 (T1 on production) |
+| FAIL | 1 | T27 (configuration) |
+| NOT RUN | 18 | T5–T7, T10–T12, T14–T18, T20, T23–T26, T28 |
+| DEFERRED | 4 T + 3 M2b | T9, T13, T21, T22 + M2b-1, M2b-2, M2b-4 (to the Channex certification) |
+
+---
+
+## 4. Stripe
+
+| Step | Requirement | Status |
+|---|---|---|
+| Test mode | Key stored through PMS → Συνδέσεις. Webhook signing secret correct (fixed 17/12). | ✅ working (T1 production) |
+| Test certification | T2–T8 on production, Π1–Π3, M2b-3/5, plus the 4 automated sandbox checks | **open (P0-3)** |
+| Live activation | **Only after:** (1) all Stripe tests PASS; (2) P0-1 resolved by option (a) or (b). With option (c) the PMS engine stays closed and live Stripe is used only for payment links from reception, such as the balance. (3) Owner's written approval. | not started |
+| Live procedure | Owner enters the live secret and webhook secret in PMS → Συνδέσεις (never in chat). Creates the live webhook endpoint in Stripe. One real payment of a small amount, then a full refund of it. Check that the PMS folio and the Stripe dashboard agree. | prepared |
+
+---
+
+## 5. Recovery: deployment, rollback, monitoring
+
+| Item | How it works today | Status |
+|---|---|---|
+| Deployment | One owner command (WHM Terminal), hash-pinned helper and package. Pre-checks. Rehearsal on a copy of the production database (production is read-only during it). `pg_dump` before any change. Post-install checks. | ✅ used for v207.1 → v207.7 |
+| Rollback | Journaled automatic return to the previous version if any step fails. A manual «Rollback command» is printed in every log. The certified TV app is never uninstalled as a rollback method. | ✅ (current target: v207.6) |
+| Database integrity | Schema changes are additive only and PG10-safe. The rehearsal compares the upgraded schema with a clean schema object by object (4265 objects at v207.2). | ✅ |
+| Backups | Daily encrypted dump, 14 copies, restore rehearsal job | **not verified on production (P0-4)** |
+| Monitoring | Κέντρο αξιοπιστίας (alerts, heartbeat, failed sends, `paid_no_room`), Sentinel job checks | ✅ present · owner should check that there are no open red alerts before go-live |
+| Incident: payment without room | Shown as `paid_no_room` with an alert. Resolution = booking or exactly one refund (T6). | code ✅ · production test open |
+
+---
+
+## 6. Owner actions, in order
+
+1. **Booking engine mode now (P0-1).** Approve setting `PUBLIC_BOOKING_MODE=closed` on production. During supervised test sessions it is opened and closed again. I prepare a hash-pinned command that changes only this value and restarts the booking app.
+2. **Stripe test key (P0-3).** Enter the Stripe **test** secret key (`sk_test_…`) in the secure form I will show. It lets me run the 4 automated sandbox checks. The runner refuses to create anything unless Stripe answers `livemode=false`.
+3. **Phase A test session**, 1–2 sittings, guided step by step: T2–T8, Π1–Π3, Δ1–Δ5, Μ1–Μ7, T12, T20, T23, T24, T26, date change, cancellation policy, taxes and fees, one-night surcharge. Screenshot evidence for each.
+4. **Backups (P0-4).** Κέντρο αξιοπιστίας → «Αντίγραφα ασφαλείας»: screenshot.
+5. **Receipts and invoices.** myDATA is not connected, so the PMS issues folios and Stripe issues payment receipts, **not legal tax documents**. Legal invoices continue through the hotel's existing accountant or ERP process. Confirm with the accountant.
+6. **Enabled functions (P0-5).** Choose for each one: certify it now, or switch it off for go-live. Social automations, campaigns/marketing messages, AI auto-pricing, guest chat assistant, rate widget.
+7. **Path for the online engine (P0-1, P0-2).** Choose (a) dedicated online allotment, (b) Channex migration (separate approval and certification), or (c) Reseliva remains the only booking engine. **My recommendation:** (c) now, so the hotel is safe today. Then (a) as the fastest safe way to take direct bookings in the PMS. (b) only after its own evaluation (backlog B1.6).
+8. **Reception procedure (P0-2).** Approve the rule that every Reseliva/OTA booking is entered in the PMS on receipt, with a daily cross-check of arrival lists.
+
+---
+
+## 7. Final recommendation
+
+- **Online booking engine with real payments: ⛔ NO-GO.** It stays closed. Reseliva remains the only live sales path. To reach GO: P0-1 resolved with (a) or (b); all applicable scenarios in §3 PASS (DEFERRED items stay deferred); Stripe live procedure (§4) completed with owner approval.
+- **PMS operational use alongside Reseliva: 🟡 CONDITIONAL GO.** Conditions: owner actions 1, 3, 4, 5, 6 and 8 are done; the §3 session shows no FAIL in the functions that stay enabled.
+- **No production change, live payment, real booking, TV change or channel change** is made by this report. Each needs separate owner approval.

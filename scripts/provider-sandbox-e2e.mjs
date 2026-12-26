@@ -23,11 +23,19 @@ const must = (cond, msg) => { if (!cond) throw Error(msg); };
 const timeout = () => AbortSignal.timeout(20_000);
 
 // ── Stripe (test mode) ──────────────────────────────────────────────────────────────────────────────────────────
+// The key may be injected by a proxy (the local value is then a placeholder), so the prefix check alone does not
+// prove test mode: before anything is created, the account must answer livemode=false.
+let testModeProof = null;
 async function stripe(path, body, idem) {
   must(String(env.STRIPE_TEST_SECRET_KEY).startsWith("sk_test_"), "STRIPE_TEST_SECRET_KEY must be a test key (sk_test_…)");
+  if (body) {
+    testModeProof ??= stripe("balance").then((b) => must(b?.livemode === false, "Stripe answered livemode≠false: refusing to create anything (not a test key)"));
+    await testModeProof;
+  }
   const r = await fetch(`https://api.stripe.com/v1/${path}`, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${env.STRIPE_TEST_SECRET_KEY}`, ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}), ...(idem ? { "Idempotency-Key": idem } : {}) }, body: body ? new URLSearchParams(body).toString() : undefined, signal: timeout() });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Error(`Stripe ${path}: HTTP ${r.status} ${j?.error?.message ?? ""}`);
+  must(j?.livemode !== true, `Stripe ${path}: livemode=true — stopping (live account)`);
   return j;
 }
 await check("payments", "Stripe test: card payment succeeds and the amount matches", ["STRIPE_TEST_SECRET_KEY"], async () => {
