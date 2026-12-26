@@ -91,7 +91,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | Messages: confirmation, check-in, balance, review, cancel/change, failed send, no duplicates | Μ1–Μ7 | Μ1 seen working 18/12 (not formally certified) · others NOT RUN |
 | Partial refund, duplicate event, late payment | Π1–Π3 | NOT RUN (= T5–T7 + refund) |
 | Date change by the guest (gate + price difference) | new | NOT RUN |
-| Cancellation policy (refundable / non-refundable) | new | NOT RUN |
+| Cancellation policy (refundable / non-refundable) | new | **PASS 26/12 (production)**: Flexible → guest cancel, full refund due €102.21 (CR-2026-9488E0C4); Non-refundable → guest cancel «χωρίς επιστροφή» (CR-2026-53E74E04, owner test) |
 | Taxes and fees: stay tax and mandatory fees shown and charged correctly | new | NOT RUN |
 | One-night surcharge (v207.7) | A1.7 | NOT RUN |
 | Scheduled guest messages (v207.7) | A4.8 | NOT RUN (owner check pending) |
