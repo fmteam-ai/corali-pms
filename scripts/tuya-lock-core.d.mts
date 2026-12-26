@@ -5,11 +5,13 @@ export type LogEntry = { key: string; at: number; code: string; method: string; 
 type Req = { method: string; path: string };
 export declare const LOCK_CATEGORIES: string[];
 export declare function isLockCategory(c: unknown): boolean;
+export declare function looksLikeLock(d: unknown): boolean;
 export declare const LOCK_API: {
   devices(lastRowKey?: string): Req; device(id: string): Req; ticket(id: string): Req; tempPassword(id: string): Req;
-  deleteTempPassword(id: string, pid: string): Req; offlineV11(id: string): Req; offlineV10(id: string): Req; openLogs(id: string, fromMs: number, toMs: number, page?: number): Req;
+  tempPasswords(id: string): Req; deleteTempPassword(id: string, pid: string): Req; offlineV11(id: string): Req; offlineV10(id: string): Req; openLogs(id: string, fromMs: number, toMs: number, page?: number): Req;
 };
 export declare function lockCall(fetchFn: typeof fetch, host: string, creds: Creds, token: string, req: Req, payload?: unknown): Promise<any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+export declare function parseTempPasswords(result: unknown): Array<{ id: string; name: string; from: number | null; to: number | null }>;
 export declare function batteryFrom(status: unknown): { percent: number | null; state: string | null };
 export declare function lockFromDevice(d: unknown): { deviceId: string; name: string; category: string; online: boolean; battery: number | null; batteryState: string | null; dpCodes: string[]; status: unknown[] };
 export declare function zonedMs(date: string, time: string, tz?: string): number;
@@ -26,7 +28,8 @@ export declare function lockStateFrom(status: unknown): LockState;
 export declare function stateEvents(prev: Partial<LockState> | null, next: LockState, readAt: number): Array<{ kind: string; at: number; approx: boolean }>;
 export declare function doorCodePlan(x: { bookings: Array<Record<string, unknown>>; codes: Array<Record<string, unknown>>; locks: Array<Record<string, unknown>>; settings: unknown; today: string; now: number; inTime: string; outTime: string }): {
   create: Array<{ booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string }>;
-  replace: Array<{ code: Record<string, unknown>; booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string }>;
+  replace: Array<{ code: Record<string, unknown>; booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string; manual: boolean }>;
   revoke: Array<{ code: Record<string, unknown>; reason: string }>;
   expire: Array<{ code: Record<string, unknown> }>;
+  keep: Array<{ code: Record<string, unknown>; booking: Record<string, unknown>; stayKey: string; covered: boolean }>;
 };

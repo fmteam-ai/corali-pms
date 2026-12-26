@@ -4560,3 +4560,10 @@ CREATE TABLE IF NOT EXISTS lock_events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS lock_events_key_idx ON lock_events (owner_id, device_id, event_key);
 CREATE INDEX IF NOT EXISTS lock_events_room_idx ON lock_events (owner_id, room_id, happened_at);
+-- Review 26/12/2026 (door codes): a staff «Νέος κωδικός» (manual = 1: kept when automatic codes are off), an old code
+-- that still opens the door marked cleared on the lock by staff (who / when), and the new code of a replaced one sent
+-- to the guest again (resend_state: pending / sending / sent / no_email / skipped / failed). Nullable, no default.
+ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS manual BIGINT;
+ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS cleared_at BIGINT;
+ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS cleared_by BIGINT;
+ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS resend_state TEXT;

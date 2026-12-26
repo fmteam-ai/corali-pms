@@ -22,6 +22,7 @@ import { closeSetupWindowAtCheckIn } from "@/lib/tv-commands";
 import { syncAc } from "@/lib/room-ac";
 import { irAutoOnStay } from "@/lib/room-ir";
 import { afterGuestMove, alertRoomFree } from "@/lib/room-free";
+import { syncBookingDoorCodeSoon } from "@/lib/smart-locks";
 import { z } from "zod";
 
 const updateSchema = z.object({
@@ -167,6 +168,9 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     if((input.action==="check_in"||input.action==="check_out")&&updated?.room_id)void irAutoOnStay(user.ownerId,Number(updated.room_id),input.action==="check_in").catch((e)=>console.error("IR A/C failed",e));
     // Housekeeping phones: the room is free to clean.
     if(input.action==="check_out"&&updated?.room_id)void alertRoomFree(user.ownerId,Number(updated.room_id));
+    // Review 26/12/2026: the smart-lock door code follows a move / room or date change / cancellation / check-out at once
+    // (after the commit, best effort, never delays the change; the cron does it within 5 minutes otherwise).
+    if(["move","cancel","no_show","check_out"].includes(input.action))syncBookingDoorCodeSoon(user.ownerId,id);
     const tvw = tvWarning as { kind: string; code: string; detail: string } | null; // (assigned inside the transaction callback)
     return Response.json(tvw ? {ok:true,booking:updated,warning:tvw.kind==="not_protected"?"TV_PRIVACY_NOT_PROTECTED":"TV_PRIVACY_PENDING",warningDetail:tvw.detail} : {ok:true,booking:updated});
   } catch(error){

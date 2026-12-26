@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/notifications/email";
 import { allowAttempt } from "@/lib/request-limit";
 import { assertTrustedOrigin } from "@/lib/security/origin";
-import { bookingDoorCodes, guestDoorCode, markDoorCodeSent, regenerateDoorCode, revealDoorCode } from "@/lib/smart-locks";
+import { bookingDoorCodes, guestDoorCode, markCodeCleared, markDoorCodeSent, regenerateDoorCode, revealDoorCode } from "@/lib/smart-locks";
 import { auditBody } from "@/lib/smart-locks-core";
 import { doorCodeTitle } from "../../../../../../scripts/door-code-worker.mjs";
 
@@ -14,6 +14,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reveal"), id: z.number().int().positive(), clear: z.boolean().default(false) }),
   z.object({ action: z.literal("regenerate") }),
   z.object({ action: z.literal("send"), channel: z.enum(["email", "whatsapp"]) }),
+  // review 26/12/2026: «Καθαρίστηκε στην κλειδαριά» (who / when recorded) — this booking's old code or another's on its room
+  z.object({ action: z.literal("cleared"), id: z.number().int().positive() }),
 ]);
 const noStore = { "Cache-Control": "no-store" };
 const bookingId = async (context: { params: Promise<{ id: string }> }) => { const id = Number((await context.params).id); return Number.isSafeInteger(id) && id > 0 ? id : null; };
@@ -43,6 +45,10 @@ async function handlePOST(request: Request, context: { params: Promise<{ id: str
     if (x.action === "reveal") {
       const code = await revealDoorCode(u.ownerId, id, x.id, x.clear);
       return code ? Response.json({ ok: true, code }, { headers: noStore }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
+    }
+    if (x.action === "cleared") {
+      const ok = await markCodeCleared(u.ownerId, x.id, u.id, id);
+      return Response.json({ ok, error: ok ? undefined : "NOT_FOUND", ...(await bookingDoorCodes(u.ownerId, id)) }, { status: ok ? 200 : 404 });
     }
     if (x.action === "regenerate") {
       if (!(await allowAttempt(`door-code:${u.ownerId}:${id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });

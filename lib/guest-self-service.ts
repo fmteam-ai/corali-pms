@@ -462,7 +462,17 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
   // R22A: the change is committed — a failure here (DB, notification) is logged, never a failed change for the guest;
   // a page left checkout_pending is settled by the stale-page path
   if (close.length || retry.length) await closeOldPages(close, retry, reference, bookingId).catch((e) => console.error("Guest date change: closing the old payment pages failed", e));
+  doorCodeFollows(bookingId);
   return result;
+}
+
+/**
+ * Review 26/12/2026: after a committed guest change (new dates / room, cancellation) the smart-lock door code follows
+ * at once instead of at the next cron pass. Best effort, never awaited, never fails the guest's change (loaded lazily:
+ * the door-code worker is only needed here).
+ */
+function doorCodeFollows(bookingId: number) {
+  void import("@/lib/smart-locks").then((m) => m.syncBookingDoorCodeSoon(env().PMS_OWNER_ID, bookingId)).catch(() => undefined);
 }
 
 /** R21C: before applyChange's transaction — the Stripe state of the booking's balance pages in progress (none read: an empty map); `ids`: the pages asked about. */
@@ -522,6 +532,7 @@ export async function cancelBooking(token: string) {
     return { booking: after, refundCents: policy.refundCents, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
+  doorCodeFollows(Number(result.booking?.id));
   return result;
 }
 
