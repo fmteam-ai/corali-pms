@@ -1,0 +1,11 @@
+import type { HotelAlertSource } from "./hotel-alert-core.mjs";
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }> };
+export type StayState = { check_in: unknown; check_out: unknown; room_id?: unknown; adults?: unknown; children?: unknown; total_cents?: unknown };
+export declare function loadChangedBooking(q: Q, owner: string, bookingId: number): Promise<Record<string, unknown> | null>;
+export declare function freeCancellationUntil(b: { rate_policy?: unknown; cancellation_days?: unknown; refund_percent?: unknown; check_in?: unknown }): string | null;
+export declare function stayChanged(old: StayState | null | undefined, now: StayState | null | undefined): boolean;
+export declare function changeKeyOf(old: StayState, now: StayState): string;
+export declare function queueModificationMessage(q: Q, owner: string, booking: Record<string, unknown>, old: StayState, now?: number): Promise<number>;
+export declare function afterBookingChange(q: Q, owner: string, bookingId: number, old: StayState, o?: { source?: HotelAlertSource; actorLabel?: string; guestMessage?: boolean | "auto"; changeKey?: string | null; oldRoomLabel?: string; log?: Pick<Console, "error"> }): Promise<{ guest: number; alert: number }>;
+export declare function afterBookingCancel(q: Q, owner: string, bookingId: number, o?: { source?: HotelAlertSource; actorLabel?: string; reason?: string; refundCents?: number; log?: Pick<Console, "error"> }): Promise<{ cancelled: number; refund: number }>;
+export declare function refundDueAlert(q: Q, owner: string, bookingId: number, o?: { source?: HotelAlertSource; actorLabel?: string; reason?: string; refundCents?: number; changeKey?: string; log?: Pick<Console, "error"> }): Promise<number>;

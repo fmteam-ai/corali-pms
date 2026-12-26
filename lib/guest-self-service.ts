@@ -17,6 +17,7 @@ import { publicAvailability } from "@/lib/public-rate";
 import { chargeMode, chargeValidOn, isClimateFee } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
+import { afterBookingCancel, afterBookingChange, refundDueAlert } from "../scripts/booking-change-core.mjs";
 import { hotelToday } from "@/lib/tape-chart";
 import { leaveRoomByMove } from "../scripts/room-vacate.mjs";
 import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
@@ -442,6 +443,10 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     const busy = inProgress && paymentInProgress ? CHECKOUT_IN_PROGRESS_NO_LINK : inProgress && quote.refundDueCents > 0 ? CHECKOUT_IN_PROGRESS_BEFORE_REFUND : { el: "", en: "" };
     const review = { el: `${reviewed.el}${busy.el}`, en: `${reviewed.en}${busy.en}` };
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Αλλαγή ημερομηνιών από τον επισκέπτη: ${b.reference} · ${checkIn} – ${checkOut} · νέο σύνολο ${euro(Number(after.total_cents))}${refund}${check.el}${review.el}`, titleEn: `Guest changed dates: ${b.reference} · ${checkIn} – ${checkOut} · new total ${euro(Number(after.total_cents))}${quote.refundDueCents > 0 ? ` · refund due ${euro(quote.refundDueCents)}` : ""}${check.en}${review.en}`, link: `/pms/reservations/${b.id}` });
+    // Owner 26/12/2026: the guest's «modification» message (new dates, room, amounts, new free-cancellation deadline) and
+    // the hotel's notification (+ «refund due» when the change leaves money to give back) — with the change, one per change
+    await afterBookingChange(c, owner, Number(b.id), before, { source: "guest", actorLabel: String(b.guest_name ?? "") });
+    await refundDueAlert(c, owner, Number(b.id), { source: "guest", actorLabel: String(b.guest_name ?? ""), refundCents: quote.refundDueCents, reason: "Αλλαγή ημερομηνιών από τον επισκέπτη", changeKey: `${b.check_in}|${b.check_out}>${checkIn}|${checkOut}` });
     let payUrl: string | null = null;
     if (Number(after.balance_cents) > 0 && !paymentUnderReview && !inProgress) {
       const payToken = newOpaqueToken();
@@ -503,6 +508,8 @@ export async function cancelBooking(token: string) {
     await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_cancel',$3,$4,$5)`, [owner, b.id, JSON.stringify(b), JSON.stringify(after), now]);
     await enqueueAvailability(c, owner, String(b.check_in), String(b.check_out), "guest_cancel");
     await queueGuestMessage(c, owner, b, "cancellation", cancellationPayload(b, "guest_request", null, hotelToday()));
+    // Owner 26/12/2026: the hotel's notification (+ «refund due» under the free-cancellation policy), with the cancellation
+    await afterBookingCancel(c, owner, Number(b.id), { source: "guest", actorLabel: String(b.guest_name ?? ""), reason: "Ακύρωση από τον επισκέπτη (Η κράτησή μου)", refundCents: policy.refundCents });
     const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση)` : " · χωρίς επιστροφή";
     const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation)` : " · no refund";
     // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE: the guest may have paid

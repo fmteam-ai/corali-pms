@@ -23,7 +23,7 @@ const input = z.object({
   events: eventFlags, templates,
 });
 
-const defaultEvents: Record<MessageEvent, boolean> = { confirmation: true, pre_arrival: true, checkin: true, welcome: true, instay: false, balance: true, pre_departure: true, review: false, payment_failed: true, cancellation: true };
+const defaultEvents: Record<MessageEvent, boolean> = { confirmation: true, pre_arrival: true, checkin: true, welcome: true, instay: false, balance: true, pre_departure: true, review: false, payment_failed: true, cancellation: true, modification: true };
 
 export async function GET() {
   const u = await requireApiUser("integrations.read");
@@ -55,7 +55,9 @@ async function handlePUT(request: Request) {
     if (i.enabled && !i.emailEnabled && !i.whatsappEnabled) throw Error("CHANNEL_REQUIRED");
     if (i.enabled && i.events.review && !i.reviewUrl && !i.tripadvisorUrl) throw Error("REVIEW_URL_REQUIRED");
     for (const event of messageEvents) for (const lang of bookingLanguages) for (const variable of requiredVariables(event)) if (!i.templates[event][lang].body.includes(`{{${variable}}}`)) throw Error(`MISSING_${variable.toUpperCase()}_${event}_${lang}`);
-    if (i.enabled && i.whatsappEnabled) for (const event of messageEvents) if (i.events[event]) for (const lang of bookingLanguages) if (!i.templates[event][lang].whatsappTemplate) throw Error(`WHATSAPP_TEMPLATE_REQUIRED_${event}_${lang}`);
+    // owner 26/12/2026: the change message's WhatsApp template (booking_modified) is new and waits for Meta's approval —
+    // until it is filled in, that message goes by e-mail only (the cron skips WhatsApp without a template), so saving is not blocked
+    if (i.enabled && i.whatsappEnabled) for (const event of messageEvents) if (i.events[event] && event !== "modification") for (const lang of bookingLanguages) if (!i.templates[event][lang].whatsappTemplate) throw Error(`WHATSAPP_TEMPLATE_REQUIRED_${event}_${lang}`);
     await db().query(
       `INSERT INTO message_automation_settings(owner_id,enabled,email_enabled,whatsapp_enabled,checkin_days_before,balance_days_before_checkout,review_days_after_checkout,send_hour,review_url,events_json,templates_json,updated_at,tripadvisor_url,pre_arrival_hour,welcome_hour,pre_departure_hour)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)

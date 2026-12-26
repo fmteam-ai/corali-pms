@@ -12,6 +12,8 @@ import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel } from "./balance-collection-core.mjs";
 import { cancellationRefund } from "./automation-core.mjs";
+import { afterBookingCancel } from "./booking-change-core.mjs";
+import { hotelAlertsCover } from "./hotel-alert-core.mjs";
 import { forbiddenIntent, missingIntent, paymentInProgressSql, releaseStaleCheckouts, stripeReadForbidden, stripeReadMissing, withDisputeStatus } from "./payment-progress-core.mjs";
 import { cancelVerdict, clearSettledDeadlines, closeDueRequest, collectBooking, dueRequests, openAuthorizationRows, openPaymentRequest, staleAuthorizationNotice, pendingCardOperations, processingPayments, unknownCardOperations, queueGuest as queueGuestIn, reasonEl, resolveAuthorization, resolveCardOperation, revokeOpenLinks, settleProcessingIntent } from "./balance-collection-db.mjs";
 
@@ -81,7 +83,8 @@ async function requestPayment(booking, amount, reason) {
   const queued = opened.queued;
   const link = `${process.env.BOOKING_ORIGIN}/pay-balance?token=${encodeURIComponent(token)}&lang=${["el", "en", "fr", "de", "it", "es"].includes(booking.guest_language) ? booking.guest_language : "en"}`;
   const guestSent = queued > 0;
-  const hotel = await hotelAddress();
+  // the hotel's notifications (PMS → Ειδοποιήσεις ξενοδοχείου) tell it by e-mail when set up: no second mail here
+  const hotel = (await hotelAlertsCover(pool, owner, "payment_failed").catch(() => false)) ? null : await hotelAddress();
   if (hotel) await sendMail(hotel, `[Corali PMS] Αποτυχία χρέωσης υπολοίπου · ${booking.reference}`, `Η αυτόματη χρέωση του υπολοίπου ${money(amount, "el")} για την κράτηση ${booking.reference} (${booking.guest_name}, ${booking.check_in} – ${booking.check_out}) απέτυχε: ${reasonEl(reason)}.\n\n${guestSent ? `Ο επισκέπτης ενημερώνεται με σύνδεσμο πληρωμής (email${Number(booking.whatsapp_opt_in) === 1 && booking.guest_phone ? " και WhatsApp" : ""}).` : "ΠΡΟΣΟΧΗ: ο επισκέπτης ΔΕΝ μπορεί να ενημερωθεί αυτόματα (χωρίς email/WhatsApp ή κράτηση OTA) — επικοινωνήστε μαζί του."}\nΑν δεν εξοφληθεί έως ${deadlineLabel(deadline, "el")}, η κράτηση ακυρώνεται αυτόματα.\n\nΣύνδεσμος πληρωμής: ${link}\nPMS: /pms/reservations/${booking.id}`);
   if (!guestSent) await notify(`Ο επισκέπτης ΔΕΝ ενημερώθηκε αυτόματα για την αποτυχία πληρωμής · ${booking.reference}: επικοινωνήστε μαζί του`, `Guest NOT notified automatically about the failed payment · ${booking.reference}: contact them`, booking.id);
   return true;
@@ -106,10 +109,12 @@ async function cancelExpired() {
       const paidCents = Math.max(0, Number(booking.total_cents) - Number(booking.balance_cents));
       const refund = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn: today, refundPercent: booking.refund_percent });
       await queueGuest(client, booking, "cancellation", { reason: "unpaid_balance", paidCents, refund: refund.outcome, refundCents: refund.refundCents, refundPercent: refund.percent, freeUntil: refund.freeUntil, nonRefundable: booking.rate_policy === "non_refundable" });
+      // owner 26/12/2026: the hotel's notification (+ «refund due» under the policy), with the cancellation
+      await afterBookingCancel(client, owner, Number(booking.id), { source: "system", actorLabel: "Αυτόματη ακύρωση (απλήρωτο υπόλοιπο)", reason: "Το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες", refundCents: refund.refundCents });
       await client.query("COMMIT");
       cancelled++;
     } catch (error) { await client.query("ROLLBACK"); console.error(`Could not cancel booking ${booking.id}`, error); continue; } finally { client.release(); }
-    const hotel = await hotelAddress();
+    const hotel = (await hotelAlertsCover(pool, owner, "booking_cancelled").catch(() => false)) ? null : await hotelAddress();
     if (hotel) await sendMail(hotel, `[Corali PMS] Αυτόματη ακύρωση · ${booking.reference}`, `Η κράτηση ${booking.reference} (${booking.guest_name}, ${booking.check_in} – ${booking.check_out}) ακυρώθηκε αυτόματα: το υπόλοιπο ${money(Number(booking.balance_cents), "el")} δεν εξοφλήθηκε μέσα σε 48 ώρες.\nPMS: /pms/reservations/${booking.id}`);
   }
   await expireSessions(expire);

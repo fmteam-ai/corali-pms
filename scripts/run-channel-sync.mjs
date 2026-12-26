@@ -16,6 +16,8 @@ import { cronFinish, cronOverlap, cronStart } from "./job-control-core.mjs";
 import { compareRemote, missingCoverage, parseChannels, parseRemoteAvailability, queueOtaResync } from "./ota-reconcile-core.mjs";
 import { saveReconciliation } from "./stripe-reconcile-core.mjs";
 import { applyOtaStayChange } from "./ota-modify-core.mjs";
+import { afterBookingCancel, afterBookingChange } from "./booking-change-core.mjs";
+import { queueHotelAlert } from "./hotel-alert-core.mjs";
 import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems, READBACK_HORIZON_DAYS, readbackWindows } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -72,6 +74,8 @@ async function importRevision(rev) {
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
         await outbox(client, b.check_in, b.check_out, "ota_cancel");
         ids.push(Number(b.id));
+        // owner 26/12/2026: the hotel's notification (SAVEPOINT inside: never fails the import)
+        await afterBookingCancel(client, owner, Number(b.id), { source: "ota", actorLabel: rev.channel, reason: `Ακύρωση από ${rev.channel}` });
       }
       await notify(client, `Ακύρωση OTA (${rev.channel}) · ${rev.reference} · ${rev.guestName}`, `OTA cancellation (${rev.channel}) · ${rev.reference} · ${rev.guestName}`, ids[0] ?? existing[0]?.id);
     } else {
@@ -91,6 +95,9 @@ async function importRevision(rev) {
         if (changed.droppedAdjustmentCents) await notify(client, `Τροποποίηση OTA ${rev.reference}: προσαρμογή τιμής ${(changed.droppedAdjustmentCents / 100).toFixed(2)} € σε νύχτες που αφαιρέθηκαν — ελέγξτε το folio`, `OTA modification ${rev.reference}: price adjustment ${(changed.droppedAdjustmentCents / 100).toFixed(2)} € on removed nights — check the folio`, b.id);
         await outbox(client, b.check_in < checkIn ? b.check_in : checkIn, b.check_out > room.checkOut ? b.check_out : room.checkOut, "ota_modify");
         ids.push(Number(b.id));
+        // owner 26/12/2026: the hotel's notification of a changed stay (OTA guests get no message from the hotel: the
+        // channel informs them — automation-core guestMessaging); one per revision
+        await afterBookingChange(client, owner, Number(b.id), b, { source: "ota", actorLabel: rev.channel, guestMessage: true, changeKey: `rev:${rev.revisionId}` });
       }
       for (const [n, room] of plan.inserts.entries()) {
         const index = plan.updates.length + n;
@@ -104,10 +111,12 @@ async function importRevision(rev) {
         );
         ids.push(Number(inserted.rows[0].id));
         await outbox(client, room.checkIn, room.checkOut, "ota_booking");
+        await queueHotelAlert(client, owner, { event: "new_booking", bookingId: Number(inserted.rows[0].id), source: "ota", actorLabel: rev.channel });
       }
       for (const b of plan.cancels) {
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE id=$1`, [b.id, Date.now()]);
         await outbox(client, b.check_in, b.check_out, "ota_modify");
+        await afterBookingCancel(client, owner, Number(b.id), { source: "ota", actorLabel: rev.channel, reason: `Δωμάτιο που αφαιρέθηκε στην τροποποίηση (${rev.channel})` });
       }
       const label = rev.status === "modified" || existing.length ? ["Τροποποίηση OTA — ελέγξτε ημερομηνίες/δωμάτιο", "OTA modification — check dates/room"] : ["Νέα κράτηση OTA", "New OTA booking"];
       await notify(client, `${label[0]} (${rev.channel}) · ${rev.reference} · ${rev.guestName}${unassigned.length ? " · ΧΩΡΙΣ ΔΩΜΑΤΙΟ: ελέγξτε για overbooking" : ""}`, `${label[1]} (${rev.channel}) · ${rev.reference} · ${rev.guestName}${unassigned.length ? " · NO ROOM: check for overbooking" : ""}`, ids[0]);
