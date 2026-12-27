@@ -23,7 +23,7 @@ export const ABANDONED_DEFAULT_MINUTES = 10;
 // review 26/12/2026: an alert nobody received yet is retried with a growing pause (attempts × 2′: 2′, 4′ … 14′, about an
 // hour over 8 attempts) before it is marked «failed» — a Meta / SMTP outage of a few minutes never loses it
 const MAX_RECIPIENTS = 5, MAX_ATTEMPTS = 8, RETRY_STEP_MS = 2 * 60_000, STALE_PROCESSING_MS = 10 * 60_000, MAX_AGE_MS = 2 * 86400_000;
-const OTA = /booking|expedia|airbnb|agoda|hotels\.?com|trip\.?com|ota|channel/i;
+export const OTA = /booking|expedia|airbnb|agoda|hotels\.?com|trip\.?com|ota|channel/i;
 
 const parse = (v, fallback) => { try { const x = JSON.parse(String(v ?? "")); return x ?? fallback; } catch { return fallback; } };
 const EMAIL = /^[^\s@<>"',;]{1,64}@[^\s@<>"',;]{1,190}\.[a-z]{2,24}$/i;

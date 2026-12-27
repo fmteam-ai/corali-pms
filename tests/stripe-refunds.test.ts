@@ -611,3 +611,30 @@ test("2nd review B4: one reservation with a malformed check_in does not fail the
   assert.ok(!list.some((x: any) => x.id === bad.id), "the malformed one is left out (its policy cannot be worked out)");
   await t.database.close();
 });
+
+test("refund due: money the OTA collected («prior» at import, «ota» after a modification) is never owed by the hotel; cash taken at the hotel is", async () => {
+  const t = await setup();
+  const now = Date.now(), checkIn = addDays(new Date(now).toISOString().slice(0, 10), 60);
+  const ota = async (reference: string) => t.row(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,channel,external_channel,status,total_cents,balance_cents,created_at,cancelled_at) VALUES($1,$2,'G',$3,$4,'booking.com','booking.com','cancelled',30000,0,$5,$5) RETURNING *`, [o, reference, checkIn, addDays(checkIn, 2), now]);
+  const view = async (id: number) => { const b = await t.row(`SELECT * FROM bookings WHERE id=$1`, [id]); return due.refundDueView(b, await folioDb.folioView(t.pool, o, b), now); };
+  const prepaid = await ota("BOO-1"), opened = await ota("BOO-2"), cash = await ota("BOO-3");
+  await folioDb.ensureFolio(t.pool, o, opened);
+  await folioDb.ensureFolio(t.pool, o, cash);
+  await t.pool.query(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,actor_id,created_at,payment_method) VALUES($1,$2,'payment','other','x',-5000,'guest','1',1,'cash')`, [o, cash.id]);
+  assert.deepEqual(plain((await due.refundsDueList(t.pool, o, now)).map((x: any) => [x.reference, x.dueCents])), [["BOO-3", 5000]]);
+  assert.equal(await view(prepaid.id), null);
+  assert.equal(await view(opened.id), null);
+  assert.equal((await view(cash.id)).dueCents, 5000);
+  await t.database.close();
+});
+
+test("refund due: a direct booking (empty channel or «direct») keeps the payment taken at booking (folio never opened)", async () => {
+  const t = await setup();
+  const now = Date.now(), checkIn = addDays(new Date(now).toISOString().slice(0, 10), 60);
+  const b = await t.row(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,channel,status,total_cents,balance_cents,created_at,cancelled_at) VALUES($1,'DIR-1','G',$2,$3,'','cancelled',30000,20000,$4,$4) RETURNING *`, [o, checkIn, addDays(checkIn, 2), now]);
+  const direct = await t.row(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,channel,status,total_cents,balance_cents,created_at,cancelled_at) VALUES($1,'DIR-2','G',$2,$3,'direct','cancelled',30000,20000,$4,$4) RETURNING *`, [o, checkIn, addDays(checkIn, 2), now]);
+  const list = plain((await due.refundsDueList(t.pool, o, now)).map((x: any) => [x.reference, x.dueCents])).sort();
+  assert.deepEqual(list, [["DIR-1", 10000], ["DIR-2", 10000]], "the 100 € paid at booking is owed back");
+  assert.ok(b.id && direct.id);
+  await t.database.close();
+});
