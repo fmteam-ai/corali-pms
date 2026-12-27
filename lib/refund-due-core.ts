@@ -12,6 +12,7 @@ export type RefundDueInput = {
   refundPercent: number | null;
   checkIn: string;
   cancelledOn: string; // YYYY-MM-DD (hotel day of the cancellation)
+  totalCents?: number | null; // the booking total INCLUDING the card fee: a deposit keeps only its share of the fee
   cardFeeCents?: number; // owner decision «Α» 27/12/2026: the card processing fee charged on the booking — never refunded
 };
 export type RefundDue = { dueCents: number; refundableCents: number; retainedCents: number; refundedCents: number; outcome: string; cardFeeCents: number };
@@ -22,7 +23,7 @@ const cents = (v: unknown) => Math.max(0, Math.trunc(Number(v) || 0));
 export function refundDue(x: RefundDueInput): RefundDue {
   const paid = cents(x.paymentsCents), refunded = cents(x.refundsCents);
   if (x.status !== "cancelled" || paid <= 0) return { dueCents: 0, refundableCents: 0, retainedCents: 0, refundedCents: refunded, outcome: "none", cardFeeCents: 0 };
-  const policy = cancellationRefund({ paidCents: paid, ratePolicy: x.ratePolicy, cancellationDays: x.cancellationDays, checkIn: x.checkIn, cancelledOn: x.cancelledOn, refundPercent: x.refundPercent, cardFeeCents: cents(x.cardFeeCents) });
+  const policy = cancellationRefund({ paidCents: paid, ratePolicy: x.ratePolicy, cancellationDays: x.cancellationDays, checkIn: x.checkIn, cancelledOn: x.cancelledOn, refundPercent: x.refundPercent, cardFeeCents: cents(x.cardFeeCents), totalCents: x.totalCents ?? null });
   const refundable = Math.min(paid, cents(policy.refundCents));
   // the fee is named only when something comes back (on a non-refundable outcome nothing does anyway)
   const fee = refundable > 0 || policy.outcome === "refund" || policy.outcome === "partial_refund" ? cents(policy.feeCents) : 0;

@@ -17,7 +17,9 @@ test("bookingFacts: channel bookings → cancellation / changes at the channel, 
     assert.doesNotMatch(f, /free cancellation/, "before: «free cancellation until 7 days» for a channel booking");
     assert.match(f, /cancellation and changes of dates are made at the booking channel/);
   }
-  assert.match(bookingFacts({ ...base, card_fee_cents: 31 }), /the card processing fee €0\.31 is non-refundable/);
+  assert.match(bookingFacts({ ...base, card_fee_cents: 31, balance_cents: 0 }), /the card processing fee €0\.31 is non-refundable/);
+  // a deposit (€200 of €300 paid) keeps only its share of the fee, as the refund itself does (keptCardFee)
+  assert.match(bookingFacts({ ...base, card_fee_cents: 31 }), /the card processing fee €0\.21 is non-refundable/);
   assert.match(bookingFacts({ ...base, status: "cancelled", balance_cents: 12231 }), /nothing owed \(booking cancelled\)/);
   assert.match(readFileSync("lib/guest-message-ai.ts", "utf8"), /b\.channel,b\.external_channel,\$\{cardFeeSql\("b\.owner_id", "b\.id"\)\} AS card_fee_cents/);
 });

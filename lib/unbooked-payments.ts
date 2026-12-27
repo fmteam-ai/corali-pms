@@ -49,11 +49,14 @@ export async function refundUnbookedPayment(tx: Tx, stripe: RefundStripe, o: { o
     return { pi, attempt, cents: Number(session.unbooked_payment_cents ?? 0) };
   });
   const key = unbookedRefundKey({ ownerId: o.ownerId, sessionId: o.sessionId, paymentIntent: plan.pi, attempt: plan.attempt });
-  // a definite refusal before anything was refunded: back to open with the reason (no money moved)
-  const refuse = async (code: string) => {
+  // a definite refusal before anything was refunded: back to open with the reason (no money moved). `sent`: the refund
+  // request reached Stripe and Stripe refused it permanently — Stripe stores that answer under the idempotency key for
+  // 24 h, so the attempt is raised (a retry gets a new key); a refusal before any Stripe call keeps the attempt.
+  const refuse = async (code: string, sent = false) => {
     await tx(async (c) => {
       const found = await lockUnbooked(c, o.ownerId, { sessionId: o.sessionId });
-      if (found && found.resolution && String(found.resolution.state) === "refund_pending") await saveUnbooked(c, o.ownerId, found.session, found.resolution, { state: "open", attempt: plan.attempt, refund_id: found.resolution.refund_id ? String(found.resolution.refund_id) : null, refund_cents: null, last_error: code, note: found.resolution.note ? String(found.resolution.note) : null }, { actor, userId: o.user.id, action: "unbooked_payment.refund_refused", now: o.now ?? Date.now() });
+      const attempt = sent ? Math.max(Number(found?.resolution?.attempt ?? plan.attempt), plan.attempt + 1) : plan.attempt;
+      if (found && found.resolution && String(found.resolution.state) === "refund_pending") await saveUnbooked(c, o.ownerId, found.session, found.resolution, { state: "open", attempt, refund_id: found.resolution.refund_id ? String(found.resolution.refund_id) : null, refund_cents: null, last_error: code, note: found.resolution.note ? String(found.resolution.note) : null }, { actor, userId: o.user.id, action: "unbooked_payment.refund_refused", now: o.now ?? Date.now() });
     });
     return Error(code);
   };
@@ -81,8 +84,8 @@ export async function refundUnbookedPayment(tx: Tx, stripe: RefundStripe, o: { o
       try { await sync(await stripe.listRefunds(plan.pi)); } catch { /* the webhook / reconcile records it */ }
       throw Error("REFUND_ALREADY_REFUNDED");
     }
-    if (code === "charge_disputed") throw await refuse("REFUND_DISPUTED");
-    if (permanentStripeError(e)) throw await refuse(`REFUND_REFUSED${code ? `:${code}` : ""}`);
+    if (code === "charge_disputed") throw await refuse("REFUND_DISPUTED", true);
+    if (permanentStripeError(e)) throw await refuse(`REFUND_REFUSED${code ? `:${code}` : ""}`, true);
     // unsure (timeout, 5xx, 409 key in use): the refund may have gone through — the hold stays «refund in progress»
     // with the same key, a retry sends the same refund
     throw Error("STRIPE_UNREACHABLE");

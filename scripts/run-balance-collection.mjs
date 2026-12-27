@@ -111,7 +111,7 @@ async function cancelExpired() {
       const paidCents = Math.max(0, Number(booking.total_cents) - Number(booking.balance_cents));
       // owner decision «Α»: the card processing fee is non-refundable (its folio line exists only on direct online bookings)
       const cardFeeCents = Number(booking.card_fee_cents ?? 0);
-      const refund = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn: today, refundPercent: booking.refund_percent, cardFeeCents });
+      const refund = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn: today, refundPercent: booking.refund_percent, cardFeeCents, totalCents: booking.total_cents });
       await queueGuest(client, booking, "cancellation", { reason: "unpaid_balance", paidCents, refund: refund.outcome, refundCents: refund.refundCents, refundPercent: refund.percent, freeUntil: refund.freeUntil, nonRefundable: booking.rate_policy === "non_refundable", cardFeeCents: refund.feeCents });
       // owner 26/12/2026: the hotel's notification (+ «refund due» under the policy), with the cancellation
       await afterBookingCancel(client, owner, Number(booking.id), { source: "system", actorLabel: "Αυτόματη ακύρωση (απλήρωτο υπόλοιπο)", reason: "Το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες", refundCents: refund.refundCents });

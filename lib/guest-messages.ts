@@ -29,6 +29,6 @@ export function cancellationPayload(booking: MessageBooking, reason: string, not
   const paidCents = Math.max(0, Number(booking.total_cents ?? 0) - Number(booking.balance_cents ?? 0));
   // owner decision «Α» 27/12/2026: the card processing fee charged on a direct booking is not refunded (channels refund their own)
   const cardFeeCents = otaBooking(booking) ? 0 : Math.max(0, Number(booking.card_fee_cents ?? 0) || 0);
-  const { outcome, freeUntil, refundCents, percent, feeCents } = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn, refundPercent: booking.refund_percent, cardFeeCents });
+  const { outcome, freeUntil, refundCents, percent, feeCents } = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn, refundPercent: booking.refund_percent, cardFeeCents, totalCents: booking.total_cents ?? null });
   return { reason, note: note || null, paidCents, refund: outcome, refundCents, refundPercent: percent, freeUntil, nonRefundable: String(booking.rate_policy ?? "") === "non_refundable", cardFeeCents: feeCents };
 }

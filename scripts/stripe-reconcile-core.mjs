@@ -164,6 +164,23 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview, paidNoRoom }, issues };
 }
 
+/** Runs `fn` in BEGIN/COMMIT on a client of the pool (ROLLBACK on error; the client is always released). */
+async function inItemTransaction(pool, fn) {
+  if (typeof pool.connect !== "function") return fn(pool); // a single-connection test adapter
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const r = await fn(c);
+    await c.query("COMMIT");
+    return r;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
 /**
  * T6: every «Πληρωμή χωρίς κράτηση» not closed yet. Its refunds are read from Stripe (GET /v1/refunds) and applied
  * (scripts/unbooked-payment-core applyUnbookedRefunds): refunded at Stripe → closed (an `info` line); one still open (or
@@ -181,7 +198,9 @@ export async function reviewUnbookedPayments({ pool, owner, secretKey, fetchImpl
         const x = await fetchImpl(`https://api.stripe.com/v1/refunds?${new URLSearchParams({ payment_intent: ref, limit: "100" })}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) });
         const body = x.ok ? await x.json().catch(() => null) : null;
         if (body && Array.isArray(body.data)) {
-          const r = await applyUnbookedRefunds(pool, owner, ref, body.data, { actor: "stripe-reconcile", now });
+          // one transaction per item on its own client: the FOR UPDATE lock, the resolution write and its audit row
+          // commit together (or not at all)
+          const r = await inItemTransaction(pool, (c) => applyUnbookedRefunds(c, owner, ref, body.data, { actor: "stripe-reconcile", now }));
           if (r.matched) state = r.state;
         }
       } catch { /* not answered: decided by age alone */ }
