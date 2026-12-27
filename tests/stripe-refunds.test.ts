@@ -600,7 +600,13 @@ test("2nd review B4: one reservation with a malformed check_in does not fail the
   // 3rd review: an impossible date passes a YYYY-MM-DD pattern — it must not fail the list either
   const impossible = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_I", cents: 20000 }] });
   await t.pool.query(`UPDATE bookings SET check_in='2099-02-30' WHERE id=$1`, [impossible.id]);
+  // … and neither must a date with a time or an impossible month (JS Date throws on those)
+  const timed = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_T", cents: 20000 }] });
+  await t.pool.query(`UPDATE bookings SET check_in='2099-07-10T15:00' WHERE id=$1`, [timed.id]);
+  const month = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_M", cents: 20000 }] });
+  await t.pool.query(`UPDATE bookings SET check_in='2099-13-45' WHERE id=$1`, [month.id]);
   const list = await due.refundsDueList(t.pool, o, now);
+  assert.ok(!list.some((x: any) => x.id === timed.id || x.id === month.id), "not plain dates: left out");
   assert.ok(list.some((x: any) => x.id === good.id), "the list still loads, the valid reservation is listed");
   assert.ok(!list.some((x: any) => x.id === bad.id), "the malformed one is left out (its policy cannot be worked out)");
   await t.database.close();

@@ -27,7 +27,7 @@ export declare function parseOpenLogs(result: unknown): LogEntry[];
 export declare function lockStateFrom(status: unknown): LockState;
 export declare function stateEvents(prev: Partial<LockState> | null, next: LockState, readAt: number): Array<{ kind: string; at: number; approx: boolean }>;
 export declare function doorCodePlan(x: { bookings: Array<Record<string, unknown>>; codes: Array<Record<string, unknown>>; locks: Array<Record<string, unknown>>; settings: unknown; today: string; now: number; inTime: string; outTime: string; manualRetry?: number[] }): {
-  create: Array<{ booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string }>;
+  create: Array<{ booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string; manual?: boolean }>;
   replace: Array<{ code: Record<string, unknown>; booking: Record<string, unknown>; lock: Record<string, unknown>; window: { from: number; to: number }; stayKey: string; manual: boolean }>;
   revoke: Array<{ code: Record<string, unknown>; reason: string }>;
   expire: Array<{ code: Record<string, unknown> }>;

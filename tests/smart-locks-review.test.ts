@@ -114,9 +114,9 @@ test("3rd review: a failed manual remake is retried as manual also when automati
   const t = { today: "2027-07-10", now: NOW, inTime: "15:00", outTime: "11:00" };
   const b = { id: 1, status: "confirmed", room_id: 1, check_in: "2027-07-12", check_out: "2027-07-15" };
   const on = doorCodePlan({ bookings: [b], codes: [], locks, settings: { enabled: true, leadDays: 7 }, manualRetry: [1], ...t });
-  assert.deepEqual(on.create.map((x: any) => [x.booking.id, x.manual]), [[1, true]]);
+  assert.deepEqual(on.create.map((x) => [x.booking.id, x.manual]), [[1, true]]);
   const plain = doorCodePlan({ bookings: [b], codes: [], locks, settings: { enabled: true, leadDays: 7 }, ...t });
-  assert.deepEqual(plain.create.map((x: any) => [x.booking.id, Boolean(x.manual)]), [[1, false]]);
+  assert.deepEqual(plain.create.map((x) => [x.booking.id, Boolean(x.manual)]), [[1, false]]);
   const src = readFileSync("scripts/door-code-worker.mjs", "utf8");
   assert.match(src, /DELETE FROM door_codes f WHERE f\.owner_id=\$1 AND f\.purpose='booking' AND f\.status='failed' AND f\.manual=1/, "a failed manual remake whose stay is over is cleaned up");
 });

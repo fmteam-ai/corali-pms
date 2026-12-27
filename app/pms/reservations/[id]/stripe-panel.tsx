@@ -27,7 +27,6 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
   // «Επιστροφή μέσω Stripe»: one request id per payment and amount, made when the confirmation first opens and kept until
   // the server gives a definite answer — a retry after a timeout sends the same id, so Stripe never refunds twice
   const refundRequests = useRef(new Map<string, string>());
-  // consecutive «no definite answer» replies per request id (see act)
   const euro = (c: number) => new Intl.NumberFormat(pmsLocale(lang), { style: "currency", currency: "EUR" }).format(c / 100);
   async function load() {
     const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { cache: "no-store" }).catch(() => null);

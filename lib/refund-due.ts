@@ -46,8 +46,9 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
                       FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
         WHERE b.owner_id=$1 AND b.status='cancelled' AND COALESCE(b.rate_policy,'')<>'non_refundable' AND COALESCE(b.refund_percent,100)>0
           -- check_in is TEXT: compared as text (YYYY-MM-DD sorts as a date), never cast — one malformed or impossible
-          -- value (2026-02-30) must not fail the whole list; a value that is not a date is left out
-          AND left(b.check_in,10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          -- value must not fail the whole list; only a plain YYYY-MM-DD reaches refundDue below (an impossible day such as
+          -- 02-30 is caught there, row by row)
+          AND b.check_in ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
           AND to_char((to_timestamp(COALESCE(NULLIF(b.cancelled_at,0),$2)/1000.0) AT TIME ZONE 'Europe/Athens')::date+GREATEST(0,COALESCE(b.cancellation_days,0))::int,'YYYY-MM-DD') <= left(b.check_in,10)
      ) x
      WHERE round((x.paid+CASE WHEN x.folio_initialized_at IS NULL AND NOT x.has_nights THEN GREATEST(0,x.total_cents+x.signed-x.balance_cents) ELSE 0 END)*LEAST(100,COALESCE(x.refund_percent,100))/100.0)>x.refunded
@@ -58,7 +59,9 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
   for (const b of r.rows) {
     // a reservation whose folio was never opened: the payment taken at booking, as the folio view shows it
     const implied = !b.folio_initialized_at && !b.has_nights ? impliedInitialPayment(Number(b.total_cents), Number(b.balance_cents), [Number(b.signed)]) : 0;
-    const due = refundDue({ ...policyOf(b as BookingPolicy, now), paymentsCents: Number(b.paid) + implied, refundsCents: Number(b.refunded) });
+    // one reservation whose dates cannot be worked out (an impossible day) is left out, never the whole list
+    let due: ReturnType<typeof refundDue>;
+    try { due = refundDue({ ...policyOf(b as BookingPolicy, now), paymentsCents: Number(b.paid) + implied, refundsCents: Number(b.refunded) }); } catch { continue; }
     if (due.dueCents > 0) rows.push({ id: Number(b.id), reference: String(b.reference), guestName: String(b.guest_name ?? ""), dueCents: due.dueCents, cancelledAt: b.cancelled_at ? Number(b.cancelled_at) : null, days: b.cancelled_at ? daysWaiting(Number(b.cancelled_at), now) : 0 });
   }
   return rows.sort((a, b) => b.days - a.days || a.id - b.id);
