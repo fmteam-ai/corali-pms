@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Corali PMS v207.8 — ONE-COMMAND update of PRODUCTION (pms.hotelcorali.gr + booking.hotelcorali.gr), v207.7 → v207.8.
 #
-# v207.8 (commit aba7b855, package afb1b782) = v207.7 + the fixes of the Phase A production tests (26/12/2026):
+# v207.8 (commit 4bc48267, package 03ea56fc) = v207.7 + the fixes of the Phase A production tests (26/12/2026):
 # hotel e-mail / WhatsApp alerts for new, changed and cancelled bookings; guest message on a date change; reminder for an
 # unpaid booking; closed periods (no bookings when the hotel is closed); reception booking priced automatically; guest
 # pays the balance from «Η κράτησή μου»; Stripe refunds (from the PMS and from the Stripe Dashboard) reach the folio;
 # booking history (who changed what, when); one-night surcharge label; extras in the e-mail; Stripe wait message;
 # Tuya smart-lock door codes (inactive until the hotel enters its Tuya keys). Additive schema only.
-# Gates: tsc 0, eslint 0, 1940 tests 0 fail, e2e 13/13, QA 24/24 PASS, rehearsal 37/37, chunks 1471/1471,
+# Gates: tsc 0, eslint 0, 1941 tests 0 fail, e2e 13/13, QA 24/24 PASS, rehearsal 37/37, chunks 1473/1473,
 # independent reviews in 3 rounds (all findings fixed, last round re-checked). Needs the owner's explicit approval first.
 # Run as root in WHM → Terminal, through the one command in docs/V207-7-PROD-UPDATE.md (it checks this script's SHA-256).
 #
@@ -23,7 +23,7 @@
 set -uo pipefail
 
 PKG="corali-pms-cpanel-v207-root.tar.gz"
-PKG_SHA="afb1b7825a713265fdb3ba22515fc4abe602f12b7901b6745f509e852a2b9abb"
+PKG_SHA="03ea56fcdffeffa50b3bc1e8f3a53e3334bdb37894932f72f967c563c06f15e6"
 REL="/opt/corali-release/v207-${PKG_SHA:0:8}"
 PROD_PMS="/home/corali/apps/corali-pms"
 PROD_BOOKING="/home/corali/apps/corali-booking"
