@@ -1151,3 +1151,7 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .formWarnings{margin:0;padding:10px 14px;list-style:none;border:1px solid #e6a800;background:#fff8df;border-radius:12px;color:#5c4400}.formWarnings li+li{margin-top:4px}
 .quoteBreakdown{padding:14px 16px;border:1px solid #d9e0e3;border-radius:14px;background:#f7fafb;display:grid;gap:6px}.quoteBreakdown h3{margin:0 0 4px;font-size:15px}.quoteBreakdown p{margin:0;display:flex;justify-content:space-between;gap:12px}.quoteBreakdown p.muted{display:block}.quoteBreakdown .grand{border-top:1px solid #d9e0e3;margin-top:6px;padding-top:8px;font-size:17px}
 .trGap{display:inline-block;margin:4px 0 0 6px;padding:2px 8px;border-radius:999px;background:#fff1d6;color:#7a4b00;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap}
+/* T20 (go-live, booking page on a 390px phone): the one-column checkout let the guest form's long select options
+   (country, dial code) widen the page by ~35px. The column and the form's own column may shrink to the screen. */
+@media(max-width:850px){.checkoutGrid{grid-template-columns:minmax(0,1fr)}}
+.guestForm{grid-template-columns:minmax(0,1fr)}.guestForm select{min-width:0;max-width:100%}
