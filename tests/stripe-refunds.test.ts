@@ -2,6 +2,7 @@
 // on a cancelled reservation, the reconcile with booked refunds, the Stripe page texts and the guest's «Πληρωμή υπολοίπου».
 // Real schema (PGlite), Stripe faked: no network.
 /* eslint-disable @typescript-eslint/no-explicit-any -- dynamic modules loaded from source for PGlite tests */
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -655,4 +656,32 @@ test("folio: on a channel booking a manual refund is capped by what the hotel to
   const src = readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8");
   assert.match(src, /const channelMoney = otaBooking\(bk\) \? ` AND COALESCE\(payment_method,''\) NOT IN \('prior','ota'\)` : "";/);
   assert.match(src, /AND payer=\$3\$\{channelMoney\}`/);
+});
+
+test("«My booking»: a channel booking is not cancelled or changed online by the guest and no refund is promised for the channel's money; a direct one is", async () => {
+  const t = await setup();
+  const alerts: any[] = [], hash = (x: string) => createHash("sha256").update(x).digest("hex");
+  const guest = moduleFromSource("lib/guest-self-service.ts", {
+    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) }, "@/lib/folio": folio, "@/lib/folio-db": folioDb,
+    "@/lib/guest-changes": moduleFromSource("lib/guest-changes.ts"), "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts"), "@/lib/pms-notifications": notifications,
+    "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined }, "@/lib/public-rate": {}, "@/lib/security/tokens": { hashToken: hash, newOpaqueToken: () => "n" },
+    "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": { hotelToday: () => new Date().toISOString().slice(0, 10) }, "@/lib/booking-gate-core": {}, "@/lib/smart-locks": {}, "@/lib/smart-locks-db": {},
+    "../scripts/booking-change-core.mjs": { afterBookingCancel: async (_c: unknown, _o: string, id: number, x: any) => { alerts.push([id, x.refundCents]); }, afterBookingChange: async () => undefined, refundDueAlert: async () => 0 },
+    "../scripts/payment-progress-core.mjs": progress,
+  });
+  const checkIn = addDays(new Date().toISOString().slice(0, 10), 60);
+  const add = async (reference: string, channel: string, external: string | null) => {
+    const b = await t.row(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,channel,external_channel,status,total_cents,balance_cents,created_at) VALUES($1,$2,'G','g@example.com',$3,$4,$5,$6,'confirmed',30000,0,$7) RETURNING id`, [o, reference, checkIn, addDays(checkIn, 2), channel, external, Date.now()]);
+    await t.pool.query(`INSERT INTO booking_manage_tokens(owner_id,booking_id,token_hash,status,expires_at,created_by,created_at) VALUES($1,$2,$3,'active',$4,'guest',$5)`, [o, b.id, hash(reference), Date.now() + 3_600_000, Date.now()]);
+    return Number(b.id);
+  };
+  const results: Record<string, unknown> = {};
+  for (const [ref, ch, ext] of [["SELF-OTA", "booking.com", null], ["SELF-VRBO", "vrbo", "vrbo"], ["SELF-DIR", "direct", null]] as const) {
+    await add(ref, ch, ext);
+    results[ref] = await guest.cancelBooking(ref).then((r: any) => r.refundCents, (e: Error) => e.message);
+  }
+  assert.deepEqual(results, { "SELF-OTA": "NOT_ALLOWED", "SELF-VRBO": "NOT_ALLOWED", "SELF-DIR": 30000 });
+  assert.deepEqual(alerts.map((a) => a[1]), [30000]);
+  await t.database.close();
 });

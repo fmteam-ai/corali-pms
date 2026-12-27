@@ -60,6 +60,7 @@ export function ManageBooking({token:initialToken}:{token:string}){
     :<p className="hint">{bp.reason==="under_review"?paymentReviewText(lang,bp.reviewReason):paymentInProgressText(lang)}</p>}
    {bp.autoChargeOn&&bp.canPay&&<p className="hint">{bt.autoCharge.replace("{date}",format(bp.autoChargeOn))}</p>}
   </div>:null}
+  {p.blocked==="channel_booking"&&<p className="hint">{t.channelBookingNote}</p>}
   {!p.blocked&&<section className="selfService"><h2>{t.selfServiceTitle}</h2>
    {p.nonRefundable&&<p className="hint">{t.nonRefundableNote}</p>}
    {p.canChangeDates?<div className="changeDates"><h3>{t.changeDates}</h3>{!change?<button type="button" className="secondaryButton" onClick={()=>{setChange({checkIn:b.check_in,checkOut:b.check_out});setNotice("")}}>{t.changeDates}</button>:<><div className="two"><label>{t.newCheckIn}<input type="date" min={today} value={change.checkIn} onChange={e=>{const v=e.target.value;setChange({checkIn:v,checkOut:change.checkOut>v?change.checkOut:addDays(v,1)});setQuote(null)}}/></label><label>{t.newCheckOut}<input type="date" min={addDays(change.checkIn,1)} value={change.checkOut} onChange={e=>{setChange({...change,checkOut:e.target.value});setQuote(null)}}/></label></div>

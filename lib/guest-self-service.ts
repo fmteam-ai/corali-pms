@@ -17,6 +17,7 @@ import { publicAvailability } from "@/lib/public-rate";
 import { chargeMode, chargeValidOn, isClimateFee } from "@/lib/climate-fee";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
+import { otaBooking } from "@/lib/ota-booking";
 import { afterBookingCancel, afterBookingChange, refundDueAlert } from "../scripts/booking-change-core.mjs";
 import { hotelToday } from "@/lib/tape-chart";
 import { leaveRoomByMove } from "../scripts/room-vacate.mjs";
@@ -57,7 +58,7 @@ async function heldMoneyNotice(c: Q, owner: string, bookingId: number, mode: "re
   return { el: parts.map((p) => p?.el ?? "").join(""), en: parts.map((p) => p?.en ?? "").join("") };
 }
 
-export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type`;
+export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.external_channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type`;
 
 export async function bookingForToken(q: Q, token: string, lock = false) {
   const r = await q.query(
@@ -69,7 +70,7 @@ export async function bookingForToken(q: Q, token: string, lock = false) {
 }
 
 export function policyFor(b: Record<string, unknown>) {
-  return guestChangePolicy({ status: String(b.status), checkIn: String(b.check_in), today: hotelToday(), ratePlanKey: String(b.rate_policy ?? ""), cancellationDays: Number(b.cancellation_days ?? 0), totalCents: Number(b.total_cents), balanceCents: Number(b.balance_cents), refundPercent: b.refund_percent === null || b.refund_percent === undefined ? null : Number(b.refund_percent) });
+  return guestChangePolicy({ status: String(b.status), checkIn: String(b.check_in), today: hotelToday(), ratePlanKey: String(b.rate_policy ?? ""), cancellationDays: Number(b.cancellation_days ?? 0), totalCents: Number(b.total_cents), balanceCents: Number(b.balance_cents), refundPercent: b.refund_percent === null || b.refund_percent === undefined ? null : Number(b.refund_percent), channelBooking: otaBooking(b as { channel?: string | null; external_channel?: string | null }) });
 }
 
 /** Booking number + email → a manage link token (2 hours). Same generic failure for any mismatch. */

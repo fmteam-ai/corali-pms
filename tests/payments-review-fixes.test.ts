@@ -305,7 +305,7 @@ test("F2 guest self-service: cancel revokes active AND checkout_pending links an
   const t = await setup();
   const expired: string[][] = [];
   const guest = moduleFromSource("lib/guest-self-service.ts", {
-    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts"), "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
     "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) },
     "@/lib/folio": {}, "@/lib/folio-db": folioDb, "@/lib/guest-changes": { guestChangePolicy: () => ({ canCancel: true, refundCents: 0 }), validNewStay: () => true },
     "@/lib/pms-notifications": notifications, "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async (_o: string, ids: string[]) => { assert.equal(t.state.inTx, false, "Stripe after commit"); expired.push(ids); } },
@@ -1933,7 +1933,7 @@ test("R9 N1: a staff «Χρέωση» while a card charge is unknown is refused 
 test("R9 N4: a guest cancellation while a card charge is unknown tells staff to check Stripe before any refund", async () => {
   const t = await setup();
   const guest = moduleFromSource("lib/guest-self-service.ts", {
-    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts"), "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
     "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) },
     "@/lib/folio": {}, "@/lib/folio-db": folioDb, "@/lib/guest-changes": { guestChangePolicy: () => ({ canCancel: true, refundCents: 0 }), validNewStay: () => true },
     "@/lib/pms-notifications": notifications, "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined },
@@ -3992,7 +3992,7 @@ test("R19B MED-1: «Κλείσιμο ελέγχου» on the reservation's hold 
 test("R19B LOW-6: a guest cancellation with an open card hold names the hold in the staff notice («Δέσμευση κάρτας €X παραμένει ανοιχτή — αποδεσμεύστε την»); the hold is not released automatically", async () => {
   const t = await setup();
   const guest = moduleFromSource("lib/guest-self-service.ts", {
-    "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
+    "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts"), "../scripts/room-hold-core.mjs": {}, "@/lib/climate-fee": {}, "@/lib/channel-sync": { enqueueAvailability: async () => undefined },
     "@/lib/db": { db: () => t.pool, withTransaction: t.tx }, "@/lib/env": { env: () => ({ PMS_OWNER_ID: o }) },
     "@/lib/folio": {}, "@/lib/folio-db": folioDb, "@/lib/guest-changes": { guestChangePolicy: () => ({ canCancel: true, refundCents: 0 }), validNewStay: () => true },
     "@/lib/pms-notifications": notifications, "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined },

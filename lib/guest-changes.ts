@@ -2,12 +2,13 @@
 // - Refundable rates: free cancellation (full refund of what was paid) and date changes until N days before arrival.
 // - After that deadline, or on a non-refundable rate: cancellation is possible but nothing is refunded, and dates
 //   cannot be changed online (the guest is asked to contact the hotel).
+// - Channel (OTA) booking: cancelled and changed at the channel, which holds its money — never here.
 
-export type GuestChangeInput = { status: string; checkIn: string; today: string; ratePlanKey: string; cancellationDays: number; totalCents: number; balanceCents: number; refundPercent?: number | null };
+export type GuestChangeInput = { status: string; checkIn: string; today: string; ratePlanKey: string; cancellationDays: number; totalCents: number; balanceCents: number; refundPercent?: number | null; channelBooking?: boolean };
 export type GuestChangePolicy = {
   nonRefundable: boolean; daysUntilArrival: number; deadline: string; freeCancellation: boolean;
   canCancel: boolean; refundCents: number; paidCents: number; canChangeDates: boolean; refundPercent: number;
-  blocked: null | "not_confirmed" | "arrival_passed";
+  blocked: null | "not_confirmed" | "arrival_passed" | "channel_booking";
 };
 
 const dayMs = 86_400_000;
@@ -20,7 +21,7 @@ export function guestChangePolicy(x: GuestChangeInput): GuestChangePolicy {
   const cancellationDays = Math.max(0, Math.trunc(Number(x.cancellationDays) || 0));
   const deadline = addDays(x.checkIn, -cancellationDays);
   const paidCents = Math.max(0, Math.trunc(Number(x.totalCents) - Number(x.balanceCents)));
-  const blocked = x.status !== "confirmed" ? "not_confirmed" : days < 0 ? "arrival_passed" : null;
+  const blocked = x.status !== "confirmed" ? "not_confirmed" : days < 0 ? "arrival_passed" : x.channelBooking ? "channel_booking" : null;
   // Partly refundable plans give back only their share of what was paid when cancelled in time.
   const refundPercent = nonRefundable ? 0 : x.refundPercent === null || x.refundPercent === undefined ? 100 : Math.max(0, Math.min(100, Math.trunc(Number(x.refundPercent))));
   const freeCancellation = !blocked && refundPercent > 0 && x.today <= deadline;
