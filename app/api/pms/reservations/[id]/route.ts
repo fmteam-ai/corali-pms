@@ -15,7 +15,7 @@ import { validReservationTransition } from "@/lib/reservation-transition";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { afterBookingCancel, afterBookingChange } from "../../../../../scripts/booking-change-core.mjs";
-import { bookingSource } from "../../../../../scripts/hotel-alert-core.mjs";
+import { otaBooking } from "@/lib/ota-booking";
 import { hotelToday } from "@/lib/tape-chart";
 import { pmsT } from "@/lib/pms-i18n";
 import { syncRoomPower } from "@/lib/tv-power";
@@ -119,11 +119,11 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       // owner 26/12/2026: a change of dates / room — the guest's «modification» message (new dates or room type; when
       // «notify guest» is on) and the hotel's notification; a cancellation — the hotel's notification and «refund due»
       // under the policy. Written with the change (SAVEPOINT inside), sent by the cron after commit.
-      if(input.action==="move")await afterBookingChange(client,user.ownerId,id,before,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,guestMessage:input.notifyGuest?"auto":false});
+      if(input.action==="move")await afterBookingChange(client,user.ownerId,id,before,{source:otaBooking(before)?"ota":"reception",actorLabel:user.displayName||user.username,guestMessage:input.notifyGuest?"auto":false});
       if(input.action==="cancel"){const pay=cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday());// review 26/12/2026: an OTA booking's money is refunded by the channel — no «refund due» (as run-channel-sync.mjs);
         // the reason in the hotel's Greek words (the PMS's own cancellation-reason labels), not its code
-        const ota=bookingSource(before.channel)==="ota";
-        await afterBookingCancel(client,user.ownerId,id,{source:bookingSource(before.channel,"reception"),actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason?pmsT("el")(`res.reason.${input.reason}`):"",refundCents:ota?0:pay.refundCents})}
+        const ota=otaBooking(before);// review 27/12/2026: the same channel rule as the refund list (lib/ota-booking.ts)
+        await afterBookingCancel(client,user.ownerId,id,{source:otaBooking(before)?"ota":"reception",actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason?pmsT("el")(`res.reason.${input.reason}`):"",refundCents:ota?0:pay.refundCents})}
       await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
       if(closure) await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'closed_period_override','{}',$4,$5)`,[user.ownerId,id,String(user.id),JSON.stringify({from:closure.from,to:closure.to,dates:closure.dates,by:user.username??String(user.id)}),now]);
       // 3rd review 17/12/2026: a guest arriving in a room (check-in, or a checked-in guest moved into it) starts without a
