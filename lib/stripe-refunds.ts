@@ -6,6 +6,7 @@
 import type { PoolClient } from "pg";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
+import { applyUnbookedRefunds, type UnbookedRefund } from "../scripts/unbooked-payment-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -210,6 +211,8 @@ export type RefundStripe = {
 };
 
 const permanent = (e: unknown) => [400, 401, 403, 404].includes(Number((e as { statusCode?: number })?.statusCode));
+/** A Stripe error that is a definite answer (bad request, no access, not found) — anything else may have gone through. */
+export const permanentStripeError = permanent;
 
 /** The event types handled here — the Stripe webhook endpoint must be set to send them (Stripe Dashboard → Webhooks → the endpoint → events). */
 export const REFUND_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated", "refund.failed"];
@@ -238,6 +241,14 @@ export async function applyStripeRefundEvent(tx: Tx, stripe: Pick<RefundStripe, 
   }
   const r = await tx((c) => syncStripeRefunds(c, ownerId, pi, refunds, { actor: "stripe-webhook" }));
   if (r.unknown) {
+    // T6: a payment that ended «Πληρωμή χωρίς κράτηση» (paid_no_room, no reservation): its hold's resolution follows the
+    // refund (refunded / in progress / failed → open again with the reason). No folio is touched.
+    const u = await tx(async (c) => {
+      const x = await applyUnbookedRefunds(c, ownerId, pi, refunds as UnbookedRefund[], { actor: "stripe-webhook" });
+      if (x.matched && x.changed && x.failed) await pushNotification(c, ownerId, { kind: "payment", titleEl: `Η επιστροφή μέσω Stripe για πληρωμή χωρίς κράτηση ΑΠΕΤΥΧΕ (${pi}: ${x.failed}) — η εκκρεμότητα άνοιξε ξανά, ελέγξτε το Stripe`, titleEn: `Stripe refund of a payment without a booking FAILED (${pi}: ${x.failed}) — the item is open again, check Stripe`, link: "/pms/payments?tab=unbooked" });
+      return x;
+    });
+    if (u.matched) return { status: 200, body: { ok: true, unbooked: true, state: u.state, changed: u.changed } };
     console.warn("stripe refund event for a payment no reservation has", pi, event.type);
     return { status: 200, body: { ok: true, ignored: true, reason: "UNKNOWN_PAYMENT" } };
   }

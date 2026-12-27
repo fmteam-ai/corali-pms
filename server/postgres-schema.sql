@@ -4567,3 +4567,22 @@ ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS manual BIGINT;
 ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS cleared_at BIGINT;
 ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS cleared_by BIGINT;
 ALTER TABLE door_codes ADD COLUMN IF NOT EXISTS resend_state TEXT;
+
+-- T6 (27/12/2026): «Πληρωμή χωρίς κράτηση» — how staff resolved an online payment that ended `paid_no_room` (refund in
+-- Stripe, or resolved outside the PMS with a note). No row = open. A new table only (PG10-safe, nothing rewritten).
+CREATE TABLE IF NOT EXISTS unbooked_payment_resolutions (
+  owner_id TEXT NOT NULL,
+  session_id BIGINT NOT NULL,
+  payment_reference TEXT NOT NULL,
+  state TEXT NOT NULL,
+  attempt BIGINT NOT NULL,
+  refund_id TEXT,
+  refund_cents BIGINT,
+  last_error TEXT,
+  note TEXT,
+  actor TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS unbooked_payment_resolutions_ref_idx ON unbooked_payment_resolutions (owner_id, payment_reference);

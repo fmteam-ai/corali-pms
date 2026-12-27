@@ -4,6 +4,11 @@ import { documentsBetween, paymentsBetween, takingsByMethod } from "@/lib/paymen
 import { pmsLocale, type PmsKey } from "@/lib/pms-i18n";
 import { getPmsT } from "@/lib/pms-lang";
 import { hotelToday } from "@/lib/tape-chart";
+import { db } from "@/lib/db";
+import { can } from "@/lib/security/permissions";
+import { UNBOOKED_PERMISSION } from "@/lib/unbooked-payments";
+import { listUnbookedPayments } from "../../../scripts/unbooked-payment-core.mjs";
+import { UnbookedActions } from "./unbooked-actions";
 
 const date = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -14,9 +19,12 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
   const today = hotelToday();
   const from = p.from && date.test(p.from) ? p.from : `${today.slice(0, 7)}-01`;
   const to = p.to && date.test(p.to) ? p.to : today;
-  const tab = p.tab === "documents" ? "documents" : "payments";
+  const tab = p.tab === "documents" ? "documents" : p.tab === "unbooked" ? "unbooked" : "payments";
   const method = p.method || null;
-  const [payments, documents] = await Promise.all([paymentsBetween(u.ownerId, from, to, method), documentsBetween(u.ownerId, from, to)]);
+  // T6 «Πληρωμή χωρίς κράτηση»: online payments kept on a hold whose room was sold meanwhile (always listed, any date)
+  const [payments, documents, unbooked] = await Promise.all([paymentsBetween(u.ownerId, from, to, method), documentsBetween(u.ownerId, from, to), listUnbookedPayments(db(), u.ownerId)]);
+  const unbookedOpen = unbooked.filter((x) => x.state !== "refunded" && x.state !== "resolved").length;
+  const canRefund = can(u.role, UNBOOKED_PERMISSION, u.permissions);
   const locale = pmsLocale(lang);
   const money = (c: number) => new Intl.NumberFormat(locale, { style: "currency", currency: "EUR" }).format(c / 100);
   const when = (ms: number) => new Date(ms).toLocaleString(locale, { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Athens" });
@@ -34,13 +42,41 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
         <input type="hidden" name="tab" value={tab} />
         {tab === "payments" && <label>{t("pay.method")}<select name="method" defaultValue={method ?? ""}><option value="">{t("pay.allMethods")}</option>{["card", "stripe", "cash", "bank_transfer", "pos", "prior", "other"].map((m) => <option key={m} value={m}>{methodLabel(m)}</option>)}</select></label>}
         <button>{t("rev.apply")}</button>
-        <a className="secondaryLink" href={`/api/pms/payments/export?${qs({ kind: tab })}`}>{t("pay.export")}</a>
+        {tab !== "unbooked" && <a className="secondaryLink" href={`/api/pms/payments/export?${qs({ kind: tab })}`}>{t("pay.export")}</a>}
       </form>
       <div className="segmented" role="tablist">
         <Link role="tab" aria-selected={tab === "payments"} className={tab === "payments" ? "on" : undefined} href={`/pms/payments?${qs({ tab: "payments" })}`}>{t("pay.tabPayments")} · {payments.length}</Link>
         <Link role="tab" aria-selected={tab === "documents"} className={tab === "documents" ? "on" : undefined} href={`/pms/payments?${qs({ tab: "documents" })}`}>{t("pay.tabDocuments")} · {documents.length}</Link>
+        <Link role="tab" aria-selected={tab === "unbooked"} className={tab === "unbooked" ? "on" : undefined} href={`/pms/payments?${qs({ tab: "unbooked" })}`}>{t("pay.tabUnbooked")} · {unbookedOpen}</Link>
       </div>
-      {tab === "payments" ? (
+      {tab === "unbooked" ? (
+        <>
+          <p>{t("pay.ub.intro")}</p>
+          <p><small>{t("pay.ub.manualBooking")}</small></p>
+          <div className="tableWrap">
+            <table className="numeric">
+              <thead><tr><th>{t("pay.ub.guest")}</th><th>{t("pay.ub.stay")}</th><th>{t("pay.ub.paidAt")}</th><th>{t("pay.ub.amount")}</th><th>{t("pay.ub.intent")}</th><th>{t("pay.ub.state")}</th><th /></tr></thead>
+              <tbody>
+                {unbooked.map((x) => {
+                  const closed = x.state === "refunded" || x.state === "resolved";
+                  return (
+                    <tr key={x.sessionId}>
+                      <td>{x.guestName || "—"}{x.email ? <small><a href={`mailto:${x.email}`}>{x.email}</a></small> : null}{x.phone ? <small>{x.phone}</small> : null}</td>
+                      <td>{x.checkIn} → {x.checkOut}<small>{x.rooms} × {x.roomType ?? "—"}</small></td>
+                      <td>{when(x.paidAt)}</td>
+                      <td><b>{money(x.amountCents)}</b>{x.refundCents ? <small>↩ {money(x.refundCents)}</small> : null}</td>
+                      <td>{x.paymentReference ?? "—"}{x.refundId ? <small>{x.refundId}</small> : null}</td>
+                      <td><span className={`noticeStatus ${closed ? "" : "open"}`}>{t(`pay.ub.st.${x.state}` as PmsKey)}</span>{x.lastError && !closed ? <small>{t("pay.ub.lastError", { reason: x.lastError })}</small> : null}{x.note ? <small title={x.note}>{x.note.slice(0, 80)}</small> : null}</td>
+                      <td>{closed || !canRefund ? null : <UnbookedActions lang={lang} sessionId={x.sessionId} amount={money(x.amountCents)} guest={x.guestName} canRefund={Boolean(x.paymentReference?.startsWith("pi_"))} />}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {unbooked.length === 0 && <p>{t("pay.ub.none")}</p>}
+        </>
+      ) : tab === "payments" ? (
         <>
           <div className="kpiRow">
             <div><small>{t("pay.net")}</small><b>{money(net)}</b></div>

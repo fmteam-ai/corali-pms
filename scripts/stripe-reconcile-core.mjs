@@ -3,6 +3,7 @@
 // all record the PaymentIntent id). A payment Stripe took that the PMS never recorded is the case of a webhook that
 // never arrived or failed; an amount that differs is a wrong recording. Read only: nothing is changed in Stripe.
 import { intentMoneyProblem } from "./payment-progress-core.mjs";
+import { UNBOOKED_FLAG_HOURS, applyUnbookedRefunds, openUnbookedPayments } from "./unbooked-payment-core.mjs";
 const eur = (c) => `€${(Number(c) / 100).toFixed(2)}`;
 /**
  * Payment transaction statuses that count as the PMS having recorded the payment. An `authorized` row is a hold on the
@@ -60,7 +61,7 @@ export async function listStripePayments({ secretKey, fromMs, toMs, fetchImpl = 
  * Compares. `owner` filters intents carrying another hotel's metadata.owner_id (one Stripe account, several
  * properties); intents without that metadata are taken as this hotel's.
  */
-export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = Date.now(), fetchImpl = fetch }) {
+export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = Date.now(), fetchImpl = fetch, now = Date.now(), paidNoRoomHours = UNBOOKED_FLAG_HOURS }) {
   const { intents, complete } = await listStripePayments({ secretKey, fromMs, toMs, fetchImpl });
   const ours = intents.filter((pi) => pi.status === "succeeded" && (!pi.metadata?.owner_id || pi.metadata.owner_id === owner));
   const ids = ours.map((pi) => String(pi.id));
@@ -78,11 +79,17 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
   const refundedInPms = ids.length
     ? new Map((await pool.query(`SELECT payment_intent_id AS ref,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND payment_intent_id=ANY($2::text[]) AND status IN ('succeeded','pending','requires_action') GROUP BY 1`, [owner, ids]).catch(() => ({ rows: [] }))).rows.map((r) => [String(r.ref), Number(r.cents)]))
     : new Map();
+  // T6: a payment kept on a hold as «Πληρωμή χωρίς κράτηση» (paid_no_room, no reservation) is not «not recorded»: it is
+  // reviewed on its own below (refunded at Stripe → closed; open for long → flagged)
+  const unbookedRefs = ids.length
+    ? new Set((await pool.query(`SELECT unbooked_payment_reference AS ref FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room' AND unbooked_payment_reference=ANY($2::text[])`, [owner, ids]).catch(() => ({ rows: [] }))).rows.map((r) => String(r.ref)))
+    : new Set();
   const issues = [];
   let stripeCents = 0, recordedCount = 0, underReview = 0;
   for (const pi of ours) {
     const amount = Number(pi.amount_received ?? pi.amount ?? 0);
     stripeCents += amount;
+    if (unbookedRefs.has(String(pi.id))) continue;
     const opRow = operation(pi) ? byRef.get(operation(pi)) : undefined;
     // (an operation row staff resolved as «Δεν έγινε χρέωση» goes through the `reviewed` branch below, as a PaymentIntent row does)
     const row = byRef.get(String(pi.id)) ?? (opRow && ["pending", "unknown"].includes(String(opRow.status)) ? { ...opRow, status: "unknown" } : opRow && String(opRow.status) === "reviewed" ? opRow : undefined);
@@ -153,7 +160,42 @@ export async function stripeReconcile({ pool, owner, secretKey, fromMs, toMs = D
       else issues.push({ kind: "pms_not_in_stripe", level: "warn", reference: r.reference ?? "—", amountCents: Number(r.amount_cents), providerRef: r.ref, detail: `Πληρωμή ${r.ref} (${eur(r.amount_cents)}${r.reference ? ` · ${r.reference}` : ""}) καταγράφηκε στο PMS αλλά δεν εμφανίζεται επιτυχής στο Stripe.` });
     }
   }
-  return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview }, issues };
+  const paidNoRoom = await reviewUnbookedPayments({ pool, owner, secretKey, fetchImpl, now, hours: paidNoRoomHours, issues });
+  return { fromMs, toMs, complete, totals: { stripeCents, intents: ours.length, recorded: recordedCount, underReview, paidNoRoom }, issues };
+}
+
+/**
+ * T6: every «Πληρωμή χωρίς κράτηση» not closed yet. Its refunds are read from Stripe (GET /v1/refunds) and applied
+ * (scripts/unbooked-payment-core applyUnbookedRefunds): refunded at Stripe → closed (an `info` line); one still open (or
+ * a refund that never got an answer) older than `hours` → a `fail`, younger → `info`. Stripe not answering changes
+ * nothing (the age still decides the flag). Returns how many stay open.
+ */
+export async function reviewUnbookedPayments({ pool, owner, secretKey, fetchImpl = fetch, now = Date.now(), hours = UNBOOKED_FLAG_HOURS, issues = [] }) {
+  const rows = await openUnbookedPayments(pool, owner).catch((e) => (e?.code === "42P01" ? [] : Promise.reject(e)));
+  let open = 0;
+  for (const s of rows) {
+    const ref = String(s.ref ?? ""), who = `${s.guest_first_name ?? ""} ${s.guest_last_name ?? ""}`.trim(), cents = Number(s.cents ?? 0);
+    let state = String(s.state);
+    if (ref.startsWith("pi_") && secretKey) {
+      try {
+        const x = await fetchImpl(`https://api.stripe.com/v1/refunds?${new URLSearchParams({ payment_intent: ref, limit: "100" })}`, { headers: { Authorization: `Bearer ${secretKey}` }, signal: AbortSignal.timeout(20_000) });
+        const body = x.ok ? await x.json().catch(() => null) : null;
+        if (body && Array.isArray(body.data)) {
+          const r = await applyUnbookedRefunds(pool, owner, ref, body.data, { actor: "stripe-reconcile", now });
+          if (r.matched) state = r.state;
+        }
+      } catch { /* not answered: decided by age alone */ }
+    }
+    if (state === "refunded" || state === "resolved") {
+      issues.push({ kind: "paid_no_room_closed", level: "info", reference: who || "—", amountCents: cents, providerRef: ref, detail: `Πληρωμή χωρίς κράτηση ${who} (${eur(cents)}, ${ref}): επιστράφηκε στο Stripe — έκλεισε.` });
+      continue;
+    }
+    open++;
+    const old = now - Number(s.paid_at) > hours * 3_600_000;
+    const what = state === "refund_pending" ? "η επιστροφή στάλθηκε αλλά δεν έχει επιβεβαιωθεί" : s.last_error ? `η επιστροφή απέτυχε (${String(s.last_error).slice(0, 80)})` : "χωρίς επιστροφή ή λύση";
+    issues.push({ kind: "paid_no_room_open", level: old ? "fail" : "info", reference: who || "—", amountCents: cents, providerRef: ref, detail: `Πληρωμή χωρίς κράτηση ${who} (${eur(cents)}, άφιξη ${s.check_in}, ${ref}): ${what}${old ? ` εδώ και πάνω από ${hours} ώρες` : ""} — Πληρωμές → «Πληρωμή χωρίς κράτηση».` });
+  }
+  return open;
 }
 
 /** Stores a reconciliation run (kind stripe / folio / ota). */
