@@ -4,17 +4,17 @@
 export const BOOKING_LANGS = ["el", "en", "fr", "de", "it", "es"] as const;
 export type BookingLang = (typeof BOOKING_LANGS)[number];
 
-const GREEK_LETTER = /[\u0370-\u03ff\u1f00-\u1fff]/gu;
-const LETTER = /\p{L}/gu;
+const LETTER_ONE = /\p{L}/u;
+const GREEK_ONE = /[\u0370-\u03ff\u1f00-\u1fff]/u;
 const text = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
 function parse(v: unknown): Record<string, unknown> {
   if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
   try { const x = JSON.parse(text(v) || "{}"); return x && typeof x === "object" && !Array.isArray(x) ? x : {}; } catch { return {}; }
 }
-/** Mostly Greek: more than half of its letters are Greek (a Greek name or letter inside a translated text is fine). */
+/** Mostly Greek: more than half of its words are Greek (a Greek name such as «Suite Αφροδίτη» inside a translated text is fine). */
 export function mostlyGreek(value: string): boolean {
-  const letters = value.match(LETTER)?.length ?? 0;
-  return letters > 0 && (value.match(GREEK_LETTER)?.length ?? 0) / letters > 0.5;
+  const words = value.split(/\s+/).filter((w) => LETTER_ONE.test(w));
+  return words.length > 0 && words.filter((w) => GREEK_ONE.test(w)).length / words.length > 0.5;
 }
 
 /** Languages without their own text: empty, or (for any language but Greek) a copy of the Greek text or mostly Greek.
