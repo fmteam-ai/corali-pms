@@ -3,12 +3,16 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { roomRevenueSql } from "../lib/room-revenue-sql.ts";
+import { SOLD_NIGHTS_BY_MONTH_SQL } from "../lib/report-kpis.ts";
 
 test("reports allocate a cross-month stay to its actual nights", async () => {
   // C0.5: the page interpolates the shared room-revenue expression; resolve it as the page does.
   const source = readFileSync("app/pms/reports/page.tsx", "utf8").replaceAll('${roomRevenueSql("b")}', roomRevenueSql("b"));
-  const queries = [...source.matchAll(/db\(\)\.query\(`(WITH stays AS \([\s\S]*?)`,\s*\[user\.ownerId/g)].map(match => match[1]);
-  assert.equal(queries.length, 2);
+  // T12: the monthly query moved to lib/report-kpis.ts; the page passes it to db().query unchanged.
+  assert.match(source, /db\(\)\.query\(SOLD_NIGHTS_BY_MONTH_SQL, \[user\.ownerId, from, until\]\)/);
+  const inline = [...source.matchAll(/db\(\)\.query\(`(WITH stays AS \([\s\S]*?)`,\s*\[user\.ownerId/g)].map(match => match[1]);
+  assert.equal(inline.length, 1);
+  const queries = [SOLD_NIGHTS_BY_MONTH_SQL, inline[0]];
   const database = new PGlite();
   try {
     await database.exec("CREATE TABLE bookings(id integer,owner_id text,channel text,total_cents bigint,check_in text,check_out text,status text,room_id integer); CREATE TABLE rooms(id integer,owner_id text,code text,room_type text); CREATE TABLE booking_nightly_rates(owner_id text,booking_id integer,stay_date text,amount_cents bigint)");
