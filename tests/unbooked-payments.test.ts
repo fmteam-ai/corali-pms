@@ -30,7 +30,7 @@ const notes: string[] = [];
 const notifications = { pushNotification: async (c: Q, owner: string, n: { kind: string; titleEl: string; titleEn: string; link?: string }) => { notes.push(n.titleEl); await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,$2,$3,$4,$5,$6)`, [owner, n.kind, n.titleEl, n.titleEn, n.link ?? "/pms", Date.now()]); } };
 const folio = moduleFromSource("lib/folio.ts");
 const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": folio });
-const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "../scripts/unbooked-payment-core.mjs": core });
+const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "../scripts/unbooked-payment-core.mjs": core, "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts") });
 const permissions = moduleFromSource("lib/security/permissions.ts");
 const unbooked = moduleFromSource("lib/unbooked-payments.ts", { "@/lib/security/permissions": permissions, "@/lib/stripe-refunds": refunds, "../scripts/unbooked-payment-core.mjs": core });
 
