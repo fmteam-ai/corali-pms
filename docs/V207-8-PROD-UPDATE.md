@@ -67,3 +67,6 @@ f=/root/corali-v207-8-prod-update.sh && setsid -w runuser -u corali -- env -i PA
 2. Στο Stripe προσθέτετε τα γεγονότα επιστροφών στο webhook.
 3. Υποβάλλονται στη Meta δύο νέα πρότυπα WhatsApp (αλλαγή κράτησης, ειδοποίηση ξενοδοχείου).
 4. Κλειδαριές: κλειδιά Tuya στο PMS, gateway, δοκιμή σε μία πόρτα.
+
+## Αποτέλεσμα
+- 27/12/2026 13:39 UTC: **ΟΛΑ ΕΝΤΑΞΕΙ — το κανονικό PMS τρέχει v207.8** (5/5 έλεγχοι μετά OK· log `/root/corali-v207-8-prod-update-20261227T133938Z.log`).
