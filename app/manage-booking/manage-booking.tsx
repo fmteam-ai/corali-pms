@@ -49,13 +49,13 @@ export function ManageBooking({token:initialToken}:{token:string}){
  async function payBalance(){if(paying)return;setPaying(true);setNotice("");try{const r=await fetch("/api/public/manage-booking/pay-balance",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token,lang})}),d=await r.json().catch(()=>({}));if(r.ok&&d.url){location.assign(d.url);return}
   setNotice(d.error==="PAYMENT_UNDER_REVIEW"?paymentReviewText(lang,null):d.error==="PAYMENT_IN_PROGRESS"?paymentInProgressText(lang):d.error==="NOTHING_DUE"?bt.nothingDue:bt.failed);await load()}catch{setNotice(bt.failed)}setPaying(false)}
  const addDays=(d:string,n:number)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
- return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang).map((r,i)=><BRow key={i} r={r}/>):<><dt>{t.balance}</dt><dd>{money(b.balance_cents)}</dd></>}</dl>
+ return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang).map((r,i)=><BRow key={i} r={r}/>):<><dt>{t.balance}</dt><dd>{money(["cancelled","no_show"].includes(b.status)?0:b.balance_cents)}</dd></>}</dl>
   <GuestPortal token={token} lang={lang} part="news"/>
   <DoorCode token={token} lang={lang}/>
   <GuestRoom token={token} lang={lang}/>
   <GuestApp token={token} lang={lang} onRefresh={load}/>
   {notice&&<p className="notice" role="status">{notice}</p>}
-  {payUrl&&Number(b.balance_cents)>0?<p><a className="primary payLink" href={payUrl}>{t.payNow} · {money(b.balance_cents)}</a></p>:bp&&bp.balanceCents>0?<div className="balancePay" data-balance-pay>
+  {payUrl&&Number(b.balance_cents)>0&&!["cancelled","no_show"].includes(b.status)?<p><a className="primary payLink" href={payUrl}>{t.payNow} · {money(b.balance_cents)}</a></p>:bp&&bp.balanceCents>0?<div className="balancePay" data-balance-pay>
    {bp.canPay?<p><button type="button" className="primary payLink" disabled={paying} onClick={payBalance}>{bt.pay.replace("{amount}",money(bp.balanceCents))}</button></p>
     :<p className="hint">{bp.reason==="under_review"?paymentReviewText(lang,bp.reviewReason):paymentInProgressText(lang)}</p>}
    {bp.autoChargeOn&&bp.canPay&&<p className="hint">{bt.autoCharge.replace("{date}",format(bp.autoChargeOn))}</p>}

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
 import { NoticeModal } from "../maintenance/notice-modal";
 import { addDays, barSpan, finishedStay, hasUnpaidBalance, housekeepingColors, housekeepingState, nightsBetween, tapeStatus, tapeStatusColors, type HousekeepingState, type TapeStatus } from "@/lib/tape-chart";
+import { owedBalance } from "@/lib/folio";
 
 type TopNotice = { id: number; severity: string; description: string; reported_at: number; reporter: string | null; photos: number };
 type Room = { id: number; code: string; room_type: string; capacity: number; operational_status: string; open_task_status: string | null; open_notices?: number; top_notice?: TopNotice | null };
@@ -190,7 +191,7 @@ export function RoomGrid({ lang, start, today, days, showCancelled, canCreate, c
         <div className="quickMenu" role="dialog" aria-label={menu.guest_name}>
           <b>{menu.guest_name}</b>
           <small>{menu.reference} · {menu.check_in} → {menu.check_out} · {menu.adults}+{menu.children} · {menu.channel}</small>
-          <small>{t("tape.total", { total: euro(Number(menu.total_cents)), balance: euro(Number(menu.balance_cents)) })}</small>
+          <small>{t("tape.total", { total: euro(Number(menu.total_cents)), balance: euro(owedBalance(menu.status, Number(menu.balance_cents)).cents) })}</small>
           {canEdit && menu.status === "confirmed" && menu.check_in <= today && <button disabled={busy} onClick={() => quickAction("check_in")}>{t("desk.checkIn")}</button>}
           {canEdit && menu.status === "checked_in" && <button disabled={busy} onClick={() => quickAction("check_out")}>{t("desk.checkOut")}</button>}
           {canEdit && (menu.status === "confirmed" || menu.status === "checked_in") && (

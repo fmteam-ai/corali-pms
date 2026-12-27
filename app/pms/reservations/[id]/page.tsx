@@ -8,7 +8,7 @@ import { folioView } from "@/lib/folio-db";
 import { getPmsT } from "@/lib/pms-lang";
 import { pmsLocale, pmsStatus } from "@/lib/pms-i18n";
 import { can } from "@/lib/security/permissions";
-import { stayDates } from "@/lib/folio";
+import { owedBalance, stayDates } from "@/lib/folio";
 import { ReservationManager } from "./reservation-manager";
 import { FolioPanel } from "./folio-panel";
 import { StripePanel } from "./stripe-panel";
@@ -75,7 +75,7 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
           <dt>{t("res.refundDue")}</dt><dd className={refund.dueCents > 0 ? "debit" : ""} data-refund-due={refund.dueCents}><b>{money(refund.dueCents)}</b></dd>
           {refund.refundedCents > 0 && <><dt>{t("res.refundDone")}</dt><dd>{money(refund.refundedCents)}</dd></>}
           {refund.retainedCents > 0 && <><dt>{t("res.refundRetained")}</dt><dd>{money(refund.retainedCents)}</dd></>}
-        </> : <><dt>{t("res.balance")}</dt><dd>{money(b.balance_cents)}</dd></>}</>}<dt>{t("res.plan")}</dt><dd>{b.rate_policy}</dd><dt>{t("res.freeCancel")}</dt><dd>{t("res.days", { n: b.cancellation_days })}</dd></dl>
+        </> : <><dt>{t("res.balance")}</dt><dd data-balance={owedBalance(b.status, Number(b.balance_cents)).cents}>{owedBalance(b.status, Number(b.balance_cents)).waived ? t(b.status === "no_show" ? "folio.notOwedNoShow" : "folio.notOwed", { amount: money(0) }) : money(b.balance_cents)}</dd></>}</>}<dt>{t("res.plan")}</dt><dd>{b.rate_policy}</dd><dt>{t("res.freeCancel")}</dt><dd>{t("res.days", { n: b.cancellation_days })}</dd></dl>
           {refund && refund.dueCents > 0 && <div className="refundDue">
             <p className="hint">{t("res.refundDueHelp", { paid: money(refund.paidCents), refundable: money(refund.refundableCents) })}{refund.held.length > 0 && <> · {t("res.refundHeld", { methods: refund.held.map((h) => `${h.method} ${money(h.cents)}`).join(", ") })}</>}</p>
             {canPayments && <p className="actions">{refund.stripeHeldCents > 0 && <a className="primary" href="#stripe-refund">{t("res.refundStripe")}</a>}<a className="secondaryButton" href="#folio-refund">{t("res.refundCash")}</a></p>}
@@ -90,7 +90,7 @@ export default async function ReservationPage({ params }: { params: Promise<{ id
       </div>
       <ReservationManager lang={lang} booking={b} canDelete={can(user.role, "reservations.delete", user.permissions)} canEdit={can(user.role, "reservations.edit", user.permissions)} canLinks={can(user.role, "reservations.write", user.permissions)} />
       {can(user.role, "folios.read", user.permissions) && <StripePanel lang={lang} bookingId={b.id} canWrite={can(user.role, "folios.write", user.permissions)} />}
-      {folio ? <FolioPanel lang={lang} bookingId={b.id} reference={b.reference} guestName={b.guest_name} initial={folio} refundDueCents={refund?.dueCents ?? 0} canWrite={can(user.role, "folios.write", user.permissions)} canEditRates={can(user.role, "folios.write", user.permissions) && can(user.role, "reservations.edit", user.permissions)} /> : <article className="wide"><p>{t("folio.noAccess")}</p></article>}
+      {folio ? <FolioPanel lang={lang} bookingId={b.id} reference={b.reference} guestName={b.guest_name} initial={folio} refundDueCents={refund?.dueCents ?? 0} status={String(b.status)} canWrite={can(user.role, "folios.write", user.permissions)} canEditRates={can(user.role, "folios.write", user.permissions) && can(user.role, "reservations.edit", user.permissions)} /> : <article className="wide"><p>{t("folio.noAccess")}</p></article>}
       <BookingHistory lang={lang} events={history.events} financial={financial} />
     </section>
   );

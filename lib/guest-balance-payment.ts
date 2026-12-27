@@ -41,7 +41,7 @@ async function chargePolicy(c: Q, ownerId: string) {
 export async function guestBalanceState(c: Q, ownerId: string, bookingId: number, today: string, now = Date.now()): Promise<GuestBalance> {
   const b = (await c.query(`SELECT id,status,balance_cents,check_in,check_out,balance_charge_days,payment_customer_ref,payment_method_ref,balance_deadline_at,${refundedBookingSql("bookings.owner_id", "bookings.id")} AS stripe_refunded FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
   const none: GuestBalance = { balanceCents: 0, canPay: false, reason: null, reviewReason: null, autoChargeOn: null };
-  if (!b || !["confirmed", "checked_in"].includes(String(b.status)) || !(Number(b.balance_cents) > 0) || String(b.check_out) < today) return { ...none, balanceCents: b ? Math.max(0, Number(b.balance_cents)) : 0 };
+  if (!b || !["confirmed", "checked_in"].includes(String(b.status)) || !(Number(b.balance_cents) > 0) || String(b.check_out) < today) return { ...none, balanceCents: b && !["cancelled", "no_show"].includes(String(b.status)) ? Math.max(0, Number(b.balance_cents)) : 0 };
   const review = await paymentReview(c, ownerId, bookingId);
   const inProgress = !review && ((await paymentInProgress(c, ownerId, bookingId, now, { checkout: false })) || (await checkoutInProgress(c, ownerId, bookingId, now)));
   return { balanceCents: Number(b.balance_cents), canPay: !review && !inProgress, reason: review ? "under_review" : inProgress ? "in_progress" : null, reviewReason: review, autoChargeOn: autoChargeDay(b, await chargePolicy(c, ownerId), today) };
