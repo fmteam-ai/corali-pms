@@ -109,6 +109,18 @@ test("plan: codes kept when automatic codes are off or beyond the lead time; man
   assert.deepEqual(lockOff.revoke.map((x) => x.reason), ["lock_off"], "the room's lock switched off still takes codes back");
 });
 
+test("3rd review: a failed manual remake is retried as manual also when automatic codes are on", () => {
+  const locks = [{ room_id: 1, device_id: "lockdev101", enabled: 1 }];
+  const t = { today: "2027-07-10", now: NOW, inTime: "15:00", outTime: "11:00" };
+  const b = { id: 1, status: "confirmed", room_id: 1, check_in: "2027-07-12", check_out: "2027-07-15" };
+  const on = doorCodePlan({ bookings: [b], codes: [], locks, settings: { enabled: true, leadDays: 7 }, manualRetry: [1], ...t });
+  assert.deepEqual(on.create.map((x: any) => [x.booking.id, x.manual]), [[1, true]]);
+  const plain = doorCodePlan({ bookings: [b], codes: [], locks, settings: { enabled: true, leadDays: 7 }, ...t });
+  assert.deepEqual(plain.create.map((x: any) => [x.booking.id, Boolean(x.manual)]), [[1, false]]);
+  const src = readFileSync("scripts/door-code-worker.mjs", "utf8");
+  assert.match(src, /DELETE FROM door_codes f WHERE f\.owner_id=\$1 AND f\.purpose='booking' AND f\.status='failed' AND f\.manual=1/, "a failed manual remake whose stay is over is cleaned up");
+});
+
 test("plan: a hotel check-in / check-out time change keeps covering or started codes; only not-started uncovered stays are re-issued", () => {
   const locks = [{ room_id: 1, device_id: "lockdev101", enabled: 1 }];
   const s = { enabled: true, leadDays: 7 };

@@ -371,6 +371,10 @@ export async function runDoorCodes({ pool, owner, tuya, getToken, seal, unseal =
   const clock = clockFrom(now);
   const settings = await lockSettings(pool, owner);
   const codes = (await pool.query(`SELECT id,booking_id,room_id,device_id,stay_key,mode,valid_from,valid_to,tuya_password_id,manual FROM door_codes WHERE owner_id=$1 AND purpose='booking' AND status='active' AND ($2::bigint[] IS NULL OR booking_id=ANY($2::bigint[]))`, [owner, bookingIds])).rows;
+  // 3rd review: a failed manual remake whose stay is over (cancelled, checked out, ended) is cleaned up, so it is not
+  // kept open for ever (it held runDoorCodes awake with codes off)
+  await pool.query(`DELETE FROM door_codes f WHERE f.owner_id=$1 AND f.purpose='booking' AND f.status='failed' AND f.manual=1
+    AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.owner_id=f.owner_id AND b.id=f.booking_id AND b.status IN ('confirmed','checked_in') AND left(b.check_out,10) >= $2)`, [owner, athensDay(now)]).catch(() => {});
   const anyOpen = Number((await pool.query(`SELECT count(*)::int n FROM door_codes WHERE owner_id=$1 AND (status IN ('active','withdrawing','pending','uncertain') OR (status='failed' AND manual=1))`, [owner])).rows[0]?.n ?? 0);
   if (!settings.enabled && !anyOpen) return null;
   const locks = (await pool.query(`SELECT device_id,room_id,enabled,online FROM smart_locks WHERE owner_id=$1`, [owner])).rows;

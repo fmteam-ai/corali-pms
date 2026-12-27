@@ -315,8 +315,9 @@ export function doorCodePlan({ bookings, codes, locks, settings, today, now, inT
   for (const b of bookings) {
     if (handled.has(Number(b.id))) continue;
     const t = target(b);
-    if (wantNew(t)) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey });
-    else if (t && retry.has(Number(b.id))) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey, manual: true });
+    // 3rd review: a manual remake that failed stays manual on retry, also when automatic codes are on
+    if (t && retry.has(Number(b.id))) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey, manual: true });
+    else if (wantNew(t)) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey });
   }
   return plan;
 }

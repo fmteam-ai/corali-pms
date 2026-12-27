@@ -28,7 +28,6 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
   // the server gives a definite answer — a retry after a timeout sends the same id, so Stripe never refunds twice
   const refundRequests = useRef(new Map<string, string>());
   // consecutive «no definite answer» replies per request id (see act)
-  const refundUnsure = useRef(new Map<string, number>());
   const euro = (c: number) => new Intl.NumberFormat(pmsLocale(lang), { style: "currency", currency: "EUR" }).format(c / 100);
   async function load() {
     const r = await fetch(`/api/pms/reservations/${bookingId}/stripe`, { cache: "no-store" }).catch(() => null);
@@ -49,17 +48,9 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       // a definite answer to a refund (done, or refused before Stripe): the next refund gets a new request id; Stripe
       // unreachable / a server error: kept (the refund may have gone through — a retry must be the same request)
       const requestId = (body as { action?: string; requestId?: string }).action === "refund" ? (body as { requestId?: string }).requestId : undefined;
-      if (requestId && r.status < 500 && code !== "STRIPE_UNREACHABLE") { refundUnsure.current.delete(requestId); for (const [k, v] of refundRequests.current) if (v === requestId) refundRequests.current.delete(k); }
-      else if (requestId) {
-        // 2nd review: Stripe stores the FIRST reply to an idempotency key (24 h), a 500 included — after a second
-        // consecutive unreachable / server error for the same id it is dropped, so a later retry can get through.
-        // Trade-off: if the first try did reach Stripe and refund, a retry with a new id could refund again; the
-        // server's checks (what this payment still has refundable on the folio, what Stripe still holds — read from
-        // Stripe before each refund) and the webhook booking the first refund make that unlikely.
-        const n = (refundUnsure.current.get(requestId) ?? 0) + 1;
-        if (n >= 2) { refundUnsure.current.delete(requestId); for (const [k, v] of refundRequests.current) if (v === requestId) refundRequests.current.delete(k); }
-        else refundUnsure.current.set(requestId, n);
-      }
+      if (requestId && r.status < 500 && code !== "STRIPE_UNREACHABLE") { for (const [k, v] of refundRequests.current) if (v === requestId) refundRequests.current.delete(k); }
+      // no definite answer: the id is always kept — a retry with a new id could refund twice (the first may have gone
+      // through and is not on the folio until Stripe's webhook books it); a reload of the page starts a new id
       // PAYMENT_PENDING:<cents>: the unfinished charge can only be repeated with its own amount
       const pendingCents = code === "PAYMENT_PENDING" && /^\d+$/.test(detail ?? "") ? Number(detail) : null;
       // CONFIRM_PAYMENT_IN_PROGRESS:<cents>: the guest's balance page is open or awaiting the bank; staff may charge anyway

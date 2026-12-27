@@ -582,10 +582,10 @@ test("2nd review B2: a refund that failed / was canceled before the live moment 
   await t.database.close();
 });
 
-test("2nd review B3 + B5: the panel drops the request id after a second unsure reply (trade-off explained); the route requires a request id", () => {
+test("3rd review: an unsure refund reply always keeps the request id (a new id could refund twice); the route requires a request id", () => {
   const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
-  assert.match(panel, /const n = \(refundUnsure\.current\.get\(requestId\) \?\? 0\) \+ 1;\s*if \(n >= 2\) \{ refundUnsure\.current\.delete\(requestId\); for \(const \[k, v\] of refundRequests\.current\) if \(v === requestId\) refundRequests\.current\.delete\(k\); \}/);
-  assert.match(panel, /Trade-off: if the first try did reach Stripe and refund, a retry with a new id could refund again/);
+  assert.doesNotMatch(panel, /refundUnsure|n >= 2/, "the id is never dropped after an unsure reply");
+  assert.match(panel, /if \(requestId && r\.status < 500 && code !== "STRIPE_UNREACHABLE"\) \{ for \(const \[k, v\] of refundRequests\.current\) if \(v === requestId\) refundRequests\.current\.delete\(k\)/);
   const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
   assert.match(route, /if \(!x\.requestId\) return Response\.json\(\{ ok: false, error: "REQUEST_ID_REQUIRED" \}, \{ status: 400 \}\);\s*const r = await refundFromPms\(/);
   assert.doesNotMatch(readFileSync("lib/stripe-refunds.ts", "utf8"), /600_000/, "no 10-minute fallback key left");
@@ -597,6 +597,9 @@ test("2nd review B4: one reservation with a malformed check_in does not fail the
   const good = await t.booking({ total: 40000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_G", cents: 40000 }] });
   const bad = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_B", cents: 20000 }] });
   await t.pool.query(`UPDATE bookings SET check_in='10/07/2027' WHERE id=$1`, [bad.id]);
+  // 3rd review: an impossible date passes a YYYY-MM-DD pattern — it must not fail the list either
+  const impossible = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_I", cents: 20000 }] });
+  await t.pool.query(`UPDATE bookings SET check_in='2099-02-30' WHERE id=$1`, [impossible.id]);
   const list = await due.refundsDueList(t.pool, o, now);
   assert.ok(list.some((x: any) => x.id === good.id), "the list still loads, the valid reservation is listed");
   assert.ok(!list.some((x: any) => x.id === bad.id), "the malformed one is left out (its policy cannot be worked out)");

@@ -45,11 +45,10 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
          LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed
                       FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
         WHERE b.owner_id=$1 AND b.status='cancelled' AND COALESCE(b.rate_policy,'')<>'non_refundable' AND COALESCE(b.refund_percent,100)>0
-          -- 2nd review: check_in is TEXT — one malformed value must not fail the whole list (::date throws); such a
-          -- reservation is left out (its policy cannot be worked out — refundDue would throw on it too)
-          AND (CASE WHEN b.check_in ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
-                    THEN (to_timestamp(COALESCE(NULLIF(b.cancelled_at,0),$2)/1000.0) AT TIME ZONE 'Europe/Athens')::date <= b.check_in::date-GREATEST(0,COALESCE(b.cancellation_days,0))::int
-                    ELSE false END)
+          -- check_in is TEXT: compared as text (YYYY-MM-DD sorts as a date), never cast — one malformed or impossible
+          -- value (2026-02-30) must not fail the whole list; a value that is not a date is left out
+          AND left(b.check_in,10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          AND to_char((to_timestamp(COALESCE(NULLIF(b.cancelled_at,0),$2)/1000.0) AT TIME ZONE 'Europe/Athens')::date+GREATEST(0,COALESCE(b.cancellation_days,0))::int,'YYYY-MM-DD') <= left(b.check_in,10)
      ) x
      WHERE round((x.paid+CASE WHEN x.folio_initialized_at IS NULL AND NOT x.has_nights THEN GREATEST(0,x.total_cents+x.signed-x.balance_cents) ELSE 0 END)*LEAST(100,COALESCE(x.refund_percent,100))/100.0)>x.refunded
      ORDER BY x.cancelled_at DESC NULLS FIRST,x.id DESC LIMIT 300`,
