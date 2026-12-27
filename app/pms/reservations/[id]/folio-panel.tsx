@@ -17,7 +17,7 @@ const methods = ["cash", "pos", "bank", "stripe", "viva", "other"] as const;
 // a card refund through Stripe is made with «Επιστροφή μέσω Stripe» and booked by itself: never typed in here (the API refuses it)
 const refundMethods = methods.filter((m) => m !== "stripe");
 
-export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0, status = "" }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number; status?: string }) {
+export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0, cardFeeKeptCents = 0, status = "" }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number; cardFeeKeptCents?: number; status?: string }) {
   const t = pmsT(lang);
   const router = useRouter();
   const locale = pmsLocale(lang);
@@ -109,6 +109,8 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
           : <div className={s.balance > 0 ? "due" : "settled"}><small>{s.balance < 0 ? t("folio.credit") : t("folio.balance")}</small><b>{money(Math.abs(s.balance))}</b></div>}
       </div>
 
+      {/* owner decision «Α» 27/12/2026: the card processing fee is non-refundable */}
+      {cardFeeKeptCents > 0 && <p className="hint" data-card-fee-kept={cardFeeKeptCents}>{t("refunds.cardFeeKept", { amount: money(cardFeeKeptCents) })}</p>}
       <h3>{t("folio.byPayer")}</h3>
       <div className="tableWrap"><table><thead><tr><th>{t("folio.payer")}</th><th>{t("folio.charges")}</th><th>{t("folio.paid")}</th><th>{t("folio.balance")}</th></tr></thead>
         <tbody>{usedPayers.map((p) => <tr key={p}><td>{t(`folio.payer.${p}` as PmsKey)}{p !== "guest" && detail(p)?.name ? ` · ${detail(p)?.name}` : ""}</td><td>{money(s.byPayer[p].charges)}</td><td>{money(s.byPayer[p].paid)}</td>{owedBalance(status, s.byPayer[p].balance).waived ? <td className="credit" data-not-owed="1">{notOwedText}</td> : <td className={s.byPayer[p].balance > 0 ? "debit" : "credit"}>{money(s.byPayer[p].balance)}</td>}</tr>)}</tbody></table></div>

@@ -2,6 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { cardFeeSql } from "../scripts/automation-core.mjs";
 import { checkoutInProgress, disputeHold, holdNotice, openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
 import { enqueueAvailability } from "@/lib/channel-sync";
@@ -58,7 +59,7 @@ async function heldMoneyNotice(c: Q, owner: string, bookingId: number, mode: "re
   return { el: parts.map((p) => p?.el ?? "").join(""), en: parts.map((p) => p?.en ?? "").join("") };
 }
 
-export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.external_channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type`;
+export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.external_channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type,${cardFeeSql("b.owner_id", "b.id")} AS card_fee_cents`;
 
 export async function bookingForToken(q: Q, token: string, lock = false) {
   const r = await q.query(
@@ -70,7 +71,7 @@ export async function bookingForToken(q: Q, token: string, lock = false) {
 }
 
 export function policyFor(b: Record<string, unknown>) {
-  return guestChangePolicy({ status: String(b.status), checkIn: String(b.check_in), today: hotelToday(), ratePlanKey: String(b.rate_policy ?? ""), cancellationDays: Number(b.cancellation_days ?? 0), totalCents: Number(b.total_cents), balanceCents: Number(b.balance_cents), refundPercent: b.refund_percent === null || b.refund_percent === undefined ? null : Number(b.refund_percent), channelBooking: otaBooking(b as { channel?: string | null; external_channel?: string | null }) });
+  return guestChangePolicy({ status: String(b.status), checkIn: String(b.check_in), today: hotelToday(), ratePlanKey: String(b.rate_policy ?? ""), cancellationDays: Number(b.cancellation_days ?? 0), totalCents: Number(b.total_cents), balanceCents: Number(b.balance_cents), refundPercent: b.refund_percent === null || b.refund_percent === undefined ? null : Number(b.refund_percent), channelBooking: otaBooking(b as { channel?: string | null; external_channel?: string | null }), cardFeeCents: Number(b.card_fee_cents ?? 0) || 0 });
 }
 
 /** Booking number + email → a manage link token (2 hours). Same generic failure for any mismatch. */
@@ -523,14 +524,15 @@ export async function cancelBooking(token: string) {
     await queueGuestMessage(c, owner, b, "cancellation", cancellationPayload(b, "guest_request", null, hotelToday()));
     // Owner 26/12/2026: the hotel's notification (+ «refund due» under the free-cancellation policy), with the cancellation
     await afterBookingCancel(c, owner, Number(b.id), { source: "guest", actorLabel: String(b.guest_name ?? ""), reason: "Ακύρωση από τον επισκέπτη (Η κράτησή μου)", refundCents: policy.refundCents });
-    const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση)` : " · χωρίς επιστροφή";
-    const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation)` : " · no refund";
+    const feeKept = policy.refundCents > 0 && policy.cardFeeCents > 0;
+    const refundEl = policy.refundCents > 0 ? ` · ΕΠΙΣΤΡΟΦΗ ${euro(policy.refundCents)} (δωρεάν ακύρωση${feeKept ? ` · η χρέωση επεξεργασίας κάρτας ${euro(policy.cardFeeCents)} δεν επιστρέφεται` : ""})` : " · χωρίς επιστροφή";
+    const refundEn = policy.refundCents > 0 ? ` · REFUND ${euro(policy.refundCents)} (free cancellation${feeKept ? `; the card processing fee of ${euro(policy.cardFeeCents)} is non-refundable` : ""})` : " · no refund";
     // a card charge with an unknown result (scripts/payment-progress-core UNKNOWN_CHARGE_NOTICE: the guest may have paid
     // more or less than the folio shows — check Stripe before any refund), a dispute / closed-check hold, and an open card
     // hold of the stay (staff release it, never automatically here)
     const held = await heldMoneyNotice(c, owner, Number(b.id), "refund");
     await pushNotification(c, owner, { kind: "direct_booking", titleEl: `Ακύρωση από τον επισκέπτη: ${b.reference} · ${b.guest_name}${refundEl}${held.el}${busy.el}`, titleEn: `Guest cancelled: ${b.reference} · ${b.guest_name}${refundEn}${held.en}${busy.en}`, link: `/pms/reservations/${b.id}` });
-    return { booking: after, refundCents: policy.refundCents, expire };
+    return { booking: after, refundCents: policy.refundCents, cardFeeCents: policy.refundCents > 0 ? policy.cardFeeCents : 0, expire };
   });
   await expireCheckoutSessions(env().PMS_OWNER_ID, expire);
   doorCodeFollows(Number(result.booking?.id));

@@ -6,6 +6,8 @@
 import type { PoolClient } from "pg";
 import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
+import { otaBooking } from "@/lib/ota-booking";
+import { cardFeeSql } from "../scripts/automation-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -46,7 +48,7 @@ export async function stripeRefundsLiveSince(c: Q, ownerId: string, now = Date.n
 const euro = (c: number) => `€${(c / 100).toFixed(2)}`;
 const idOf = (v: string | { id: string } | null | undefined) => (typeof v === "string" ? v : v && typeof v === "object" ? String(v.id) : null);
 
-export type StripePayment = { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number };
+export type StripePayment = { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number; cardFeeKeptCents: number };
 
 /** The Stripe payments on a reservation's folio (one per PaymentIntent) with what was refunded of each through Stripe. */
 export async function stripePaymentsOfBooking(c: Q, ownerId: string, bookingId: number): Promise<StripePayment[]> {
@@ -57,9 +59,18 @@ export async function stripePaymentsOfBooking(c: Q, ownerId: string, bookingId: 
   );
   const refunded = await c.query(`SELECT payment_intent_id AS pi,COALESCE(sum(amount_cents),0)::bigint AS cents FROM stripe_refunds WHERE owner_id=$1 AND booking_id=$2 AND status=ANY($3::text[]) GROUP BY 1`, [ownerId, bookingId, NOT_HELD]);
   const back = new Map(refunded.rows.map((r) => [String(r.pi), Number(r.cents)]));
-  return paid.rows.filter((r) => Number(r.paid) > 0).map((r) => {
+  // Owner decision «Α» 27/12/2026: the card processing fee charged on a direct booking is non-refundable — what can
+  // still be refunded through Stripe, over all its payments, is what was paid less what was refunded less that fee
+  // (each payment: never more than its own remainder; checked again before every refund)
+  const b = (await c.query(`SELECT b.channel,b.external_channel,${cardFeeSql("b.owner_id", "b.id")} AS fee FROM bookings b WHERE b.owner_id=$1 AND b.id=$2`, [ownerId, bookingId])).rows[0];
+  const rows = paid.rows.filter((r) => Number(r.paid) > 0);
+  const fee = b && !otaBooking(b) ? Math.max(0, Number(b.fee) || 0) : 0;
+  const remaining = rows.reduce((a, r) => a + Math.max(0, Number(r.paid) - (back.get(String(r.pi)) ?? 0)), 0);
+  const room = Math.max(0, remaining - fee);
+  return rows.map((r) => {
     const refundedCents = back.get(String(r.pi)) ?? 0;
-    return { paymentIntent: String(r.pi), paidCents: Number(r.paid), refundedCents, refundableCents: Math.max(0, Number(r.paid) - refundedCents), at: Number(r.at) };
+    const own = Math.max(0, Number(r.paid) - refundedCents);
+    return { paymentIntent: String(r.pi), paidCents: Number(r.paid), refundedCents, refundableCents: Math.min(own, room), at: Number(r.at), cardFeeKeptCents: Math.min(fee, remaining) };
   });
 }
 

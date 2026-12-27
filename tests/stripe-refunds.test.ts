@@ -31,9 +31,10 @@ const o = "hotel-corali";
 const notifications = { pushNotification: async (c: Q, owner: string, n: { kind: string; titleEl: string; titleEn: string; link?: string }) => { await c.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,$2,$3,$4,$5,$6)`, [owner, n.kind, n.titleEl, n.titleEn, n.link ?? "/pms", Date.now()]); } };
 const folio = moduleFromSource("lib/folio.ts");
 const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": folio });
-const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications });
+const otaMod = moduleFromSource("lib/ota-booking.ts");
+const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications, "@/lib/ota-booking": otaMod, "../scripts/automation-core.mjs": automation });
 const dueCore = moduleFromSource("lib/refund-due-core.ts", { "../scripts/automation-core.mjs": automation });
-const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore, "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts") });
+const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore, "@/lib/ota-booking": otaMod, "../scripts/automation-core.mjs": automation });
 const wait = moduleFromSource("lib/payment-wait-i18n.ts");
 const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": wait });
 const guestPay = moduleFromSource("lib/guest-balance-payment.ts", { "@/lib/balance-payment": balancePayment, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation, "../scripts/balance-collection-core.mjs": balanceCore });
@@ -668,7 +669,7 @@ test("«My booking»: a channel booking is not cancelled or changed online by th
     "@/lib/balance-payment": balancePayment, "@/lib/stripe-expire": { expireCheckoutSessions: async () => undefined }, "@/lib/public-rate": {}, "@/lib/security/tokens": { hashToken: hash, newOpaqueToken: () => "n" },
     "@/lib/guest-messages": { cancellationPayload: () => ({}), queueGuestMessage: async () => undefined }, "@/lib/tape-chart": { hotelToday: () => new Date().toISOString().slice(0, 10) }, "@/lib/booking-gate-core": {}, "@/lib/smart-locks": {}, "@/lib/smart-locks-db": {},
     "../scripts/booking-change-core.mjs": { afterBookingCancel: async (_c: unknown, _o: string, id: number, x: any) => { alerts.push([id, x.refundCents]); }, afterBookingChange: async () => undefined, refundDueAlert: async () => 0 },
-    "../scripts/payment-progress-core.mjs": progress,
+    "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation,
   });
   const checkIn = addDays(new Date().toISOString().slice(0, 10), 60);
   const add = async (reference: string, channel: string, external: string | null) => {

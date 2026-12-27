@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   try {
     const x = input.parse(await request.json());
     const r = await cancelBooking(x.token);
-    return Response.json({ ok: true, refundCents: r.refundCents }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: true, refundCents: r.refundCents, cardFeeCents: r.cardFeeCents }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT" }, { status: 400 });
     const m = e instanceof Error ? e.message : "";

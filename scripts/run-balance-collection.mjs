@@ -11,7 +11,7 @@ import nodemailer from "nodemailer";
 import pg from "pg";
 import { databaseSsl } from "./database-config.mjs";
 import { PAYMENT_DEADLINE_MS, collectionDue, deadlineExpired, deadlineLabel, refundedBookingSql } from "./balance-collection-core.mjs";
-import { cancellationRefund } from "./automation-core.mjs";
+import { cancellationRefund, cardFeeSql } from "./automation-core.mjs";
 import { recordBookingHistory } from "./room-hold-core.mjs";
 import { afterBookingCancel } from "./booking-change-core.mjs";
 import { hotelAlertsCover } from "./hotel-alert-core.mjs";
@@ -95,7 +95,7 @@ async function requestPayment(booking, amount, reason) {
 async function cancelExpired() {
   await clearSettledDeadlines(pool, owner);
   const expire = [];
-  const due = (await pool.query(`SELECT id,reference,status,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,check_in,check_out,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,balance_deadline_at FROM bookings WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NOT NULL AND balance_deadline_at<=$2 AND NOT ${refundedBookingSql("bookings.owner_id", "bookings.id")}`, [owner, Date.now()])).rows.filter((b) => deadlineExpired(b, Date.now()));
+  const due = (await pool.query(`SELECT id,reference,status,guest_name,guest_email,guest_phone,whatsapp_opt_in,channel,guest_language,check_in,check_out,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,balance_deadline_at,${cardFeeSql("bookings.owner_id","bookings.id")} AS card_fee_cents FROM bookings WHERE owner_id=$1 AND status='confirmed' AND balance_cents>0 AND balance_deadline_at IS NOT NULL AND balance_deadline_at<=$2 AND NOT ${refundedBookingSql("bookings.owner_id", "bookings.id")}`, [owner, Date.now()])).rows.filter((b) => deadlineExpired(b, Date.now()));
   let cancelled = 0;
   for (const booking of due) {
     const client = await pool.connect();
@@ -109,8 +109,10 @@ async function cancelExpired() {
       await client.query(`INSERT INTO channel_sync_outbox(owner_id,date_from,date_to,reason,status,next_attempt_at,created_at,updated_at) VALUES($1,$2,$3,'unpaid_balance_cancel','pending',0,$4,$4)`, [owner, booking.check_in, booking.check_out, Date.now()]);
       await client.query(`INSERT INTO pms_notifications(owner_id,kind,title_el,title_en,link,created_at) VALUES($1,'payment',$2,$3,$4,$5)`, [owner, `Αυτόματη ακύρωση: ${booking.reference} · ${booking.guest_name} — το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες`, `Cancelled automatically: ${booking.reference} · ${booking.guest_name} — balance not paid within 48 hours`, `/pms/reservations/${booking.id}`, Date.now()]);
       const paidCents = Math.max(0, Number(booking.total_cents) - Number(booking.balance_cents));
-      const refund = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn: today, refundPercent: booking.refund_percent });
-      await queueGuest(client, booking, "cancellation", { reason: "unpaid_balance", paidCents, refund: refund.outcome, refundCents: refund.refundCents, refundPercent: refund.percent, freeUntil: refund.freeUntil, nonRefundable: booking.rate_policy === "non_refundable" });
+      // owner decision «Α»: the card processing fee is non-refundable (its folio line exists only on direct online bookings)
+      const cardFeeCents = Number(booking.card_fee_cents ?? 0);
+      const refund = cancellationRefund({ paidCents, ratePolicy: booking.rate_policy, cancellationDays: booking.cancellation_days, checkIn: booking.check_in, cancelledOn: today, refundPercent: booking.refund_percent, cardFeeCents });
+      await queueGuest(client, booking, "cancellation", { reason: "unpaid_balance", paidCents, refund: refund.outcome, refundCents: refund.refundCents, refundPercent: refund.percent, freeUntil: refund.freeUntil, nonRefundable: booking.rate_policy === "non_refundable", cardFeeCents: refund.feeCents });
       // owner 26/12/2026: the hotel's notification (+ «refund due» under the policy), with the cancellation
       await afterBookingCancel(client, owner, Number(booking.id), { source: "system", actorLabel: "Αυτόματη ακύρωση (απλήρωτο υπόλοιπο)", reason: "Το υπόλοιπο δεν εξοφλήθηκε σε 48 ώρες", refundCents: refund.refundCents });
       await client.query("COMMIT");

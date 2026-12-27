@@ -4,10 +4,12 @@
 //   cannot be changed online (the guest is asked to contact the hotel).
 // - Channel (OTA) booking: cancelled and changed at the channel, which holds its money — never here.
 
-export type GuestChangeInput = { status: string; checkIn: string; today: string; ratePlanKey: string; cancellationDays: number; totalCents: number; balanceCents: number; refundPercent?: number | null; channelBooking?: boolean };
+export type GuestChangeInput = { status: string; checkIn: string; today: string; ratePlanKey: string; cancellationDays: number; totalCents: number; balanceCents: number; refundPercent?: number | null; channelBooking?: boolean; cardFeeCents?: number | null };
 export type GuestChangePolicy = {
   nonRefundable: boolean; daysUntilArrival: number; deadline: string; freeCancellation: boolean;
   canCancel: boolean; refundCents: number; paidCents: number; canChangeDates: boolean; refundPercent: number;
+  /** owner decision «Α» 27/12/2026: the card processing fee charged on the booking, kept on a cancellation */
+  cardFeeCents: number;
   blocked: null | "not_confirmed" | "arrival_passed" | "channel_booking";
 };
 
@@ -25,9 +27,13 @@ export function guestChangePolicy(x: GuestChangeInput): GuestChangePolicy {
   // Partly refundable plans give back only their share of what was paid when cancelled in time.
   const refundPercent = nonRefundable ? 0 : x.refundPercent === null || x.refundPercent === undefined ? 100 : Math.max(0, Math.min(100, Math.trunc(Number(x.refundPercent))));
   const freeCancellation = !blocked && refundPercent > 0 && x.today <= deadline;
+  // Owner decision «Α» 27/12/2026: the card processing fee is non-refundable — the refund (and a partly refundable
+  // plan's share) is of what was paid less that fee, never below 0. A channel booking is refunded by the channel.
+  const cardFeeCents = x.channelBooking ? 0 : Math.min(paidCents, Math.max(0, Math.trunc(Number(x.cardFeeCents) || 0)));
+  const base = paidCents - cardFeeCents;
   return {
-    nonRefundable, daysUntilArrival: days, deadline, freeCancellation,
-    canCancel: !blocked, refundCents: freeCancellation ? Math.round((paidCents * refundPercent) / 100) : 0, paidCents, refundPercent,
+    nonRefundable, daysUntilArrival: days, deadline, freeCancellation, cardFeeCents,
+    canCancel: !blocked, refundCents: freeCancellation ? Math.round((base * refundPercent) / 100) : 0, paidCents, refundPercent,
     canChangeDates: freeCancellation, blocked,
   };
 }
