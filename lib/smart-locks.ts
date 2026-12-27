@@ -168,14 +168,25 @@ export async function revealDoorCode(ownerId: string, bookingId: number, codeId:
  * «Καθαρίστηκε στην κλειδαριά»: staff typed the clear code on the lock (or deleted the code in the Smart Life app) —
  * recorded with who / when; the old code stops being shown as opening the door. bookingId null: from PMS → Έξυπνες
  * κλειδαριές (rooms.write), any of the owner's codes; else this booking's codes or another's on the same room.
+ *
+ * Review 26/12/2026 (2nd): an ONLINE code still «withdrawing» keeps that status — the cron goes on deleting it at Tuya
+ * (retryWithdrawals) and it still counts toward the lock's ONLINE_CAP; only the warning is hidden (cleared_at / by).
+ * From a reservation (reservations.edit) only while that booking is current — confirmed / checked in and not past
+ * (hotel day); for a cancelled or past booking it takes rooms.write (`roomsWrite`).
  */
-export async function markCodeCleared(ownerId: string, codeId: number, userId: number, bookingId: number | null): Promise<boolean> {
+export async function markCodeCleared(ownerId: string, codeId: number, userId: number, bookingId: number | null, roomsWrite = bookingId === null): Promise<"" | "NOT_FOUND" | "FORBIDDEN"> {
+  if (bookingId === null && !roomsWrite) return "FORBIDDEN";
+  if (bookingId !== null && !roomsWrite) {
+    const b = (await db().query(`SELECT status,check_out FROM bookings WHERE owner_id=$1 AND id=$2`, [ownerId, bookingId])).rows[0];
+    if (!b) return "NOT_FOUND";
+    if (!["confirmed", "checked_in"].includes(String(b.status)) || String(b.check_out).slice(0, 10) < athensToday()) return "FORBIDDEN";
+  }
   const r = bookingId === null ? (await db().query(`SELECT * FROM door_codes WHERE owner_id=$1 AND id=$2 AND purpose='booking'`, [ownerId, codeId])).rows[0] : await reachableCode(ownerId, bookingId, codeId, true);
-  if (!r || !opensStill(r)) return false;
+  if (!r || !opensStill(r)) return "NOT_FOUND";
   const now = Date.now();
-  const u = await db().query(`UPDATE door_codes SET cleared_at=$3,cleared_by=$4,updated_at=$3,status=CASE WHEN status='withdrawing' THEN 'revoked' ELSE status END,note=CASE WHEN status='withdrawing' THEN 'cleared_by_staff' ELSE note END
-    WHERE owner_id=$1 AND id=$2 AND cleared_at IS NULL`, [ownerId, codeId, now, userId]);
-  return Boolean(u.rowCount);
+  // status and note untouched: a «withdrawing» code stays withdrawing (retryWithdrawals reads its note)
+  const u = await db().query(`UPDATE door_codes SET cleared_at=$3,cleared_by=$4,updated_at=$3 WHERE owner_id=$1 AND id=$2 AND cleared_at IS NULL`, [ownerId, codeId, now, userId]);
+  return u.rowCount ? "" : "NOT_FOUND";
 }
 
 /** Old codes that still open a door (all rooms) — housekeeping and PMS → Έξυπνες κλειδαριές. No values. */

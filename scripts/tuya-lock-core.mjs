@@ -70,9 +70,16 @@ export async function lockCall(fetchFn, host, creds, token, req, payload = undef
 }
 
 /** The lock's temporary passwords (UNVERIFIED shape: an array, or {list|passwords|records}) → {id,name,from,to}. */
+/**
+ * Review 26/12/2026 (2nd): null when the reply is not a list we understand (another shape, or an entry without an id
+ * or name) — the caller then leaves its rows «uncertain»; only a well-formed list without the «#<row id>» name
+ * proves a password was not created.
+ */
 export function parseTempPasswords(result) {
-  const list = Array.isArray(result) ? result : Array.isArray(result?.list) ? result.list : Array.isArray(result?.passwords) ? result.passwords : Array.isArray(result?.records) ? result.records : [];
-  return list.filter((p) => p && p.id !== undefined && p.id !== null).map((p) => ({ id: String(p.id), name: String(p.name ?? ""), from: msOf(p.effective_time), to: msOf(p.invalid_time) }));
+  const list = Array.isArray(result) ? result : Array.isArray(result?.list) ? result.list : Array.isArray(result?.passwords) ? result.passwords : Array.isArray(result?.records) ? result.records : null;
+  if (!list) return null;
+  if (!list.every((p) => p && typeof p === "object" && p.id !== undefined && p.id !== null && p.id !== "" && (typeof p.name === "string" || typeof p.name === "number"))) return null;
+  return list.map((p) => ({ id: String(p.id), name: String(p.name), from: msOf(p.effective_time), to: msOf(p.invalid_time) }));
 }
 
 // ---------- pure helpers ----------
@@ -264,8 +271,11 @@ const ACTIVE_BOOKING = new Set(["confirmed", "checked_in"]);
  *     already covers the new window is kept as it is (the guest is never locked out), and a stay that has started
  *     keeps its code too (no new code mid-stay) — `keep` with covered=false, flagged for staff. Only a stay that has
  *     not started and whose code does not cover the new times gets a new code (and the guest is sent it again).
+ *   • 2nd review: `manualRetry` — bookings whose MANUAL code's remake failed (the old code already withdrawn): a new
+ *     code is planned for them whatever the settings (create, manual), so a failure is retried with codes off too.
  */
-export function doorCodePlan({ bookings, codes, locks, settings, today, now, inTime, outTime }) {
+export function doorCodePlan({ bookings, codes, locks, settings, today, now, inTime, outTime, manualRetry = [] }) {
+  const retry = new Set((manualRetry ?? []).map(Number));
   const s = normalizeLockSettings(settings);
   const lockOf = new Map(locks.filter((l) => l.room_id !== null && l.room_id !== undefined && Number(l.enabled) === 1).map((l) => [Number(l.room_id), l]));
   const byId = new Map(bookings.map((b) => [Number(b.id), b]));
@@ -306,6 +316,7 @@ export function doorCodePlan({ bookings, codes, locks, settings, today, now, inT
     if (handled.has(Number(b.id))) continue;
     const t = target(b);
     if (wantNew(t)) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey });
+    else if (t && retry.has(Number(b.id))) plan.create.push({ booking: b, lock: t.lock, window: t.window, stayKey: t.stayKey, manual: true });
   }
   return plan;
 }

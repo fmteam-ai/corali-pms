@@ -19,6 +19,12 @@ const parse = (v, d) => { try { const x = JSON.parse(String(v ?? "")); return x 
 const errText = (e) => String(e instanceof Error ? e.message : e).replace(/\d{5,}/g, "…").slice(0, 200);
 const athensDay = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
 const sec = (ms) => Math.floor(ms / 1000);
+/**
+ * Review 26/12/2026 (2nd): the run's clock. `now` is the run's start (injected by tests); a row written later in the
+ * run (the «pending» marker before a Tuya request) is stamped with the time it is actually written — start + elapsed —
+ * so resolveUncertain never takes a request made late in a long run for one abandoned 2 minutes ago.
+ */
+const clockFrom = (now) => { const t0 = Date.now(); return () => now + (Date.now() - t0); };
 
 export async function lockSettings(pool, owner) {
   const r = (await pool.query(`SELECT settings_json FROM smart_lock_settings WHERE owner_id=$1`, [owner])).rows[0];
@@ -101,13 +107,16 @@ export async function issueCode(api, lock, from, to, name, digits, track = null)
   return offlineCode(api, lock, from, to, name);
 }
 
-/** The «pending → uncertain / deleted» bookkeeping of one online password request (see onlineCode). */
-function tracker(pool, owner, row, now) {
+/**
+ * The «pending → uncertain / deleted» bookkeeping of one online password request (see onlineCode). Review 26/12/2026
+ * (2nd): stamped with the clock at the moment of writing, not the run's start (see clockFrom).
+ */
+function tracker(pool, owner, row, clock) {
   return {
     used: 0,
-    begin: async (from, to) => Number((await pool.query(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,stay_key,valid_from,valid_to,created_by,created_at,updated_at)
-      VALUES($1,$2,$3,$4,$5,'online','pending',$6,$7,$8,$9,$10,$10) RETURNING id`, [owner, row.bookingId, row.roomId, row.deviceId, row.purpose, row.stayKey, from, to, row.by, now])).rows[0].id),
-    uncertain: (id, error) => pool.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, id, error, now]),
+    begin: async (from, to) => { const t = clock(); return Number((await pool.query(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,stay_key,valid_from,valid_to,created_by,created_at,updated_at)
+      VALUES($1,$2,$3,$4,$5,'online','pending',$6,$7,$8,$9,$10,$10) RETURNING id`, [owner, row.bookingId, row.roomId, row.deviceId, row.purpose, row.stayKey, from, to, row.by, t])).rows[0].id); },
+    uncertain: (id, error) => pool.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, id, error, clock()]),
     end: (id) => pool.query(`DELETE FROM door_codes WHERE owner_id=$1 AND id=$2 AND status IN ('pending','uncertain')`, [owner, id]),
   };
 }
@@ -150,6 +159,9 @@ function tuyaApi({ pool, owner, tuya, getToken, fetchFn }) {
 
 // ---------- per booking ----------
 
+/** The advisory-lock key of a booking's door codes (test codes: per lock) — shared by the issue path and resolveUncertain. */
+const codeLockKey = (owner, bookingId, deviceId) => (bookingId === null || bookingId === undefined ? `door_code:${owner}:test:${deviceId}` : `door_code:${owner}:${bookingId}`);
+
 async function inTx(pool, lockKey, fn) {
   const c = await pool.connect();
   try {
@@ -161,11 +173,16 @@ async function inTx(pool, lockKey, fn) {
   } catch (e) { await c.query("ROLLBACK").catch(() => {}); throw e; } finally { c.release(); }
 }
 
-async function markFailed(q, owner, booking, lock, error, now) {
-  const r = await q.query(`UPDATE door_codes SET error=$3,attempts=attempts+1,updated_at=$4,room_id=$5,device_id=$6 WHERE id=(SELECT id FROM door_codes WHERE owner_id=$1 AND booking_id=$2 AND purpose='booking' AND status='failed' ORDER BY id DESC LIMIT 1)`,
-    [owner, booking.id, error, now, booking.room_id, lock.device_id]);
-  if (!r.rowCount) await q.query(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,error,attempts,created_at,updated_at) VALUES($1,$2,$3,$4,'booking',$5,'failed',$6,1,$7,$7)`,
-    [owner, booking.id, booking.room_id, lock.device_id, Number(lock.online) === 1 ? "online" : "offline", error, now]);
+/**
+ * Review 26/12/2026 (2nd): a failed attempt for a MANUAL code (staff «Νέος κωδικός», or remaking a manual code after a
+ * move) is recorded manual=1 — the old code was already withdrawn, so with automatic codes off the cron must still
+ * retry it (doorCodePlan: `manualRetry`), with the usual back-off.
+ */
+async function markFailed(q, owner, booking, lock, error, now, manual = false) {
+  const r = await q.query(`UPDATE door_codes SET error=$3,attempts=attempts+1,updated_at=$4,room_id=$5,device_id=$6,manual=CASE WHEN $7::boolean THEN 1 ELSE manual END WHERE id=(SELECT id FROM door_codes WHERE owner_id=$1 AND booking_id=$2 AND purpose='booking' AND status='failed' ORDER BY id DESC LIMIT 1)`,
+    [owner, booking.id, error, now, booking.room_id, lock.device_id, manual]);
+  if (!r.rowCount) await q.query(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,error,attempts,created_at,updated_at,manual) VALUES($1,$2,$3,$4,'booking',$5,'failed',$6,1,$7,$7,$8)`,
+    [owner, booking.id, booking.room_id, lock.device_id, Number(lock.online) === 1 ? "online" : "offline", error, now, manual ? 1 : null]);
 }
 
 /**
@@ -175,9 +192,9 @@ async function markFailed(q, owner, booking, lock, error, now) {
  * a replaced code that the guest had been sent (or whose arrival is today / tomorrow) marks the new one to be sent
  * again (resend_state 'pending' → resendCodes); a staff «Νέος κωδικός» is `manual` (kept when codes are switched off).
  */
-async function issueForBooking({ pool, owner, api, seal, settings, item, replacing, now, by = "automation", force = false, manual = false }) {
+async function issueForBooking({ pool, owner, api, seal, settings, item, replacing, now, clock = clockFrom(now), by = "automation", force = false, manual = false }) {
   const b = item.booking, lock = item.lock;
-  return inTx(pool, `door_code:${owner}:${b.id}`, async (c) => {
+  return inTx(pool, codeLockKey(owner, b.id), async (c) => {
     const active = (await c.query(`SELECT * FROM door_codes WHERE owner_id=$1 AND booking_id=$2 AND purpose='booking' AND status='active'`, [owner, b.id])).rows[0];
     if (!force && active && (!replacing || String(active.stay_key) === item.stayKey)) return "skip";
     if ((await c.query(`SELECT 1 FROM door_codes WHERE owner_id=$1 AND booking_id=$2 AND purpose='booking' AND status IN ('pending','uncertain')`, [owner, b.id])).rowCount) return "uncertain";
@@ -193,11 +210,11 @@ async function issueForBooking({ pool, owner, api, seal, settings, item, replaci
       if (w) await c.query(`UPDATE door_codes SET status='superseded',revoked_at=$3,updated_at=$3,clear_code_encrypted=$4,note=$5,error='' WHERE owner_id=$1 AND id=$2`,
         [owner, active.id, now, w.clearCode ? seal(w.clearCode) : "", w.revoked ? "deleted" : active.mode === "offline" && Number(active.valid_to) > now ? "offline_still_valid" : ""]);
     }
-    const track = tracker(pool, owner, { bookingId: b.id, roomId: b.room_id, deviceId: lock.device_id, purpose: "booking", stayKey: item.stayKey, by }, now);
+    const track = tracker(pool, owner, { bookingId: b.id, roomId: b.room_id, deviceId: lock.device_id, purpose: "booking", stayKey: item.stayKey, by }, clock);
     track.used = await onlineUsed(c, owner, lock.device_id);
     let made;
     try { made = await issueCode(api, lock, item.window.from, item.window.to, String(b.reference ?? b.id).slice(0, 40), settings.onlineDigits, track); } catch (e) {
-      await markFailed(c, owner, b, lock, errText(e), now);
+      await markFailed(c, owner, b, lock, errText(e), now, manual || Number(active?.manual) === 1);
       return e?.uncertain ? "uncertain" : "failed";
     }
     await c.query(`DELETE FROM door_codes WHERE owner_id=$1 AND booking_id=$2 AND purpose='booking' AND status='failed'`, [owner, b.id]);
@@ -211,7 +228,7 @@ async function issueForBooking({ pool, owner, api, seal, settings, item, replaci
 }
 
 async function revokeOne({ pool, owner, api, seal, code, reason, now }) {
-  return inTx(pool, `door_code:${owner}:${code.booking_id}`, async (c) => {
+  return inTx(pool, codeLockKey(owner, code.booking_id), async (c) => {
     const cur = (await c.query(`SELECT * FROM door_codes WHERE owner_id=$1 AND id=$2 AND status='active'`, [owner, code.id])).rows[0];
     if (!cur) return "skip";
     let w;
@@ -228,8 +245,8 @@ async function revokeOne({ pool, owner, api, seal, code, reason, now }) {
 }
 
 /** Ended codes: offline ones simply expired; an online one (booking or test) is deleted at Tuya — the lock holds only 20. */
-async function expireCodes({ pool, owner, api, now }) {
-  const rows = (await pool.query(`SELECT id,mode,device_id,tuya_password_id FROM door_codes WHERE owner_id=$1 AND status='active' AND valid_to<=$2`, [owner, now])).rows;
+async function expireCodes({ pool, owner, api, now, bookingIds = null }) {
+  const rows = (await pool.query(`SELECT id,mode,device_id,tuya_password_id FROM door_codes WHERE owner_id=$1 AND status='active' AND valid_to<=$2 AND ($3::bigint[] IS NULL OR booking_id=ANY($3::bigint[]))`, [owner, now, bookingIds])).rows;
   let n = 0;
   for (const c of rows) {
     let note = "";
@@ -247,9 +264,9 @@ async function expireCodes({ pool, owner, api, now }) {
 }
 
 /** Online codes that could not be deleted (replace / revoke): deleted now; given up a week after their end. */
-async function retryWithdrawals({ pool, owner, api, now }) {
+async function retryWithdrawals({ pool, owner, api, now, bookingIds = null }) {
   if (!api) return 0;
-  const rows = (await pool.query(`SELECT id,device_id,tuya_password_id,note,valid_to FROM door_codes WHERE owner_id=$1 AND status='withdrawing'`, [owner])).rows;
+  const rows = (await pool.query(`SELECT id,device_id,tuya_password_id,note,valid_to FROM door_codes WHERE owner_id=$1 AND status='withdrawing' AND ($2::bigint[] IS NULL OR booking_id=ANY($2::bigint[]))`, [owner, bookingIds])).rows;
   let n = 0;
   for (const c of rows) {
     try {
@@ -268,29 +285,52 @@ async function retryWithdrawals({ pool, owner, api, now }) {
  * Online password requests whose result is unknown (timeout, or the row not saved after Tuya made it): the lock's
  * temporary passwords are listed and the one named «…#<row id>» deleted; then the row is «resolved» and the booking
  * may get a code again. A request younger than 2 minutes may still be running in another run: left alone.
+ *
+ * Review 26/12/2026 (2nd): the 2 minutes alone are not enough — «Νέος κωδικός» / syncBookingDoorCodeSoon run outside
+ * the cron lease, and a request may take longer. Each row is handled only while holding the same per-booking advisory
+ * lock as the issue path (pg_try_advisory_xact_lock: a booking whose code is being made right now is skipped, never
+ * waited for), and re-read under it. A reply that cannot be read as a list leaves the rows «uncertain» (never
+ * «not_created» on a reply we did not understand). `bookingId` / `bookingIds` limit it to those bookings.
  */
-export async function resolveUncertain({ pool, owner, api, now = Date.now(), bookingId = null }) {
-  const rows = (await pool.query(`SELECT id,device_id FROM door_codes WHERE owner_id=$1 AND mode='online' AND status IN ('pending','uncertain') AND updated_at<$2 AND ($3::bigint IS NULL OR booking_id=$3) ORDER BY id`, [owner, now - 2 * 60_000, bookingId])).rows;
-  if (!rows.length || !api) return 0;
+export async function resolveUncertain({ pool, owner, api, now = Date.now(), bookingId = null, bookingIds = null }) {
+  const scope = bookingIds ?? (bookingId === null || bookingId === undefined ? null : [Number(bookingId)]);
+  const cutoff = now - 2 * 60_000;
+  const candidates = (await pool.query(`SELECT id,booking_id,device_id FROM door_codes WHERE owner_id=$1 AND mode='online' AND status IN ('pending','uncertain') AND updated_at<$2 AND ($3::bigint[] IS NULL OR booking_id=ANY($3::bigint[])) ORDER BY id`, [owner, cutoff, scope])).rows;
+  if (!candidates.length || !api) return 0;
+  const c = await pool.connect();
   let n = 0;
-  for (const dev of [...new Set(rows.map((r) => String(r.device_id)))]) {
-    const mine = rows.filter((r) => String(r.device_id) === dev);
-    let list;
-    try { list = parseTempPasswords(await api.call(LOCK_API.tempPasswords(dev))); } catch (e) {
-      for (const r of mine) await pool.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, `check: ${errText(e)}`, now]);
-      continue;
+  try {
+    await c.query("BEGIN");
+    const locked = [];
+    for (const r of candidates) {
+      const ok = (await c.query(`SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok`, [codeLockKey(owner, r.booking_id, r.device_id)])).rows[0]?.ok;
+      if (ok === true || ok === "t") locked.push(Number(r.id));
     }
-    for (const r of mine) {
-      const found = list.filter((p) => p.name.endsWith(`#${r.id}`));
+    // re-read under the locks: a run that finished meanwhile deleted its marker or stamped it again
+    const rows = locked.length ? (await c.query(`SELECT id,device_id FROM door_codes WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND mode='online' AND status IN ('pending','uncertain') AND updated_at<$3 ORDER BY id`, [owner, locked, cutoff])).rows : [];
+    for (const dev of [...new Set(rows.map((r) => String(r.device_id)))]) {
+      const mine = rows.filter((r) => String(r.device_id) === dev);
+      let list;
       try {
-        for (const p of found) await api.call(LOCK_API.deleteTempPassword(dev, p.id));
-        await pool.query(`UPDATE door_codes SET status='resolved',note=$3,error='',updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, found.length ? "deleted" : "not_created", now]);
-        n++;
+        list = parseTempPasswords(await api.call(LOCK_API.tempPasswords(dev)));
+        if (!list) throw Error("TUYA_UNREADABLE_PASSWORD_LIST");
       } catch (e) {
-        await pool.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, `check: ${errText(e)}`, now]);
+        for (const r of mine) await c.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, `check: ${errText(e)}`, now]);
+        continue;
+      }
+      for (const r of mine) {
+        const found = list.filter((p) => p.name.endsWith(`#${r.id}`));
+        try {
+          for (const p of found) await api.call(LOCK_API.deleteTempPassword(dev, p.id));
+          await c.query(`UPDATE door_codes SET status='resolved',note=$3,error='',updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, found.length ? "deleted" : "not_created", now]);
+          n++;
+        } catch (e) {
+          await c.query(`UPDATE door_codes SET status='uncertain',error=$3,updated_at=$4 WHERE owner_id=$1 AND id=$2`, [owner, r.id, `check: ${errText(e)}`, now]);
+        }
       }
     }
-  }
+    await c.query("COMMIT");
+  } catch (e) { await c.query("ROLLBACK").catch(() => {}); throw e; } finally { c.release(); }
   return n;
 }
 
@@ -299,9 +339,14 @@ export async function resolveUncertain({ pool, owner, api, now = Date.now(), boo
  * κωδικού στον επισκέπτη»; staff see «νέος κωδικός στάλθηκε» (resend_state 'sent' + sent_at). Claimed first, so two
  * runs never send it twice. No e-mail address / no current code / a failed send: recorded for staff, not retried.
  */
+/**
+ * Review 26/12/2026 (2nd): a claim («sending», stamped) left by a run that died mid-send is taken again after 10 minutes
+ * (the guest may get the e-mail twice — better than never; the Reliability Center flags one stuck for 30 minutes).
+ */
+const RESEND_STUCK = 10 * 60_000;
 export async function resendCodes({ pool, owner, unseal, sendEmail, now = Date.now(), bookingIds = null }) {
   const rows = (await pool.query(`SELECT c.id,c.booking_id,b.guest_email,b.guest_language,b.reference FROM door_codes c JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id
-     WHERE c.owner_id=$1 AND c.purpose='booking' AND c.status='active' AND c.resend_state='pending' AND b.status IN ('confirmed','checked_in') AND ($2::bigint[] IS NULL OR c.booking_id=ANY($2::bigint[]))`, [owner, bookingIds])).rows;
+     WHERE c.owner_id=$1 AND c.purpose='booking' AND c.status='active' AND (c.resend_state='pending' OR (c.resend_state='sending' AND c.updated_at<$3)) AND b.status IN ('confirmed','checked_in') AND ($2::bigint[] IS NULL OR c.booking_id=ANY($2::bigint[]))`, [owner, bookingIds, now - RESEND_STUCK])).rows;
   const set = (id, state, extra = "", params = []) => pool.query(`UPDATE door_codes SET resend_state=$3${extra} WHERE owner_id=$1 AND id=$2`, [owner, id, state, ...params]);
   let n = 0;
   for (const r of rows) {
@@ -310,7 +355,7 @@ export async function resendCodes({ pool, owner, unseal, sendEmail, now = Date.n
     const lang = String(r.guest_language ?? "en").slice(0, 2).toLowerCase();
     const line = await doorCodeLine({ pool, owner, bookingId: Number(r.booking_id), lang, unseal, now });
     if (!line) { await set(r.id, "skipped"); continue; }
-    if (!(await pool.query(`UPDATE door_codes SET resend_state='sending' WHERE owner_id=$1 AND id=$2 AND resend_state='pending'`, [owner, r.id])).rowCount) continue;
+    if (!(await pool.query(`UPDATE door_codes SET resend_state='sending',updated_at=$3 WHERE owner_id=$1 AND id=$2 AND (resend_state='pending' OR (resend_state='sending' AND updated_at<$4))`, [owner, r.id, now, now - RESEND_STUCK])).rowCount) continue;
     try { await sendEmail(to, `${doorCodeTitle(lang)} · ${String(r.reference ?? r.booking_id)}`, line.text, { lang: texts[lang] ? lang : "en" }); } catch (e) {
       await set(r.id, "failed", ",error=$4", [`resend: ${errText(e)}`]);
       continue;
@@ -323,9 +368,10 @@ export async function resendCodes({ pool, owner, unseal, sendEmail, now = Date.n
 
 /** The cron step. Returns null when door codes are off and nothing is active. */
 export async function runDoorCodes({ pool, owner, tuya, getToken, seal, unseal = null, sendEmail = null, fetchFn = fetch, now = Date.now(), bookingIds = null, by = "automation" }) {
+  const clock = clockFrom(now);
   const settings = await lockSettings(pool, owner);
   const codes = (await pool.query(`SELECT id,booking_id,room_id,device_id,stay_key,mode,valid_from,valid_to,tuya_password_id,manual FROM door_codes WHERE owner_id=$1 AND purpose='booking' AND status='active' AND ($2::bigint[] IS NULL OR booking_id=ANY($2::bigint[]))`, [owner, bookingIds])).rows;
-  const anyOpen = Number((await pool.query(`SELECT count(*)::int n FROM door_codes WHERE owner_id=$1 AND status IN ('active','withdrawing','pending','uncertain')`, [owner])).rows[0]?.n ?? 0);
+  const anyOpen = Number((await pool.query(`SELECT count(*)::int n FROM door_codes WHERE owner_id=$1 AND (status IN ('active','withdrawing','pending','uncertain') OR (status='failed' AND manual=1))`, [owner])).rows[0]?.n ?? 0);
   if (!settings.enabled && !anyOpen) return null;
   const locks = (await pool.query(`SELECT device_id,room_id,enabled,online FROM smart_locks WHERE owner_id=$1`, [owner])).rows;
   const today = athensDay(now);
@@ -335,12 +381,20 @@ export async function runDoorCodes({ pool, owner, tuya, getToken, seal, unseal =
     [owner, codes.map((c) => Number(c.booking_id)), bookingIds, today, new Date(Date.parse(`${today}T00:00:00Z`) + (settings.leadDays + 1) * DAY).toISOString().slice(0, 10)],
   )).rows;
   const { inTime, outTime } = await hotelTimes(pool, owner, settings);
-  const plan = doorCodePlan({ bookings, codes, locks, settings, today, now, inTime, outTime });
+  // review 26/12/2026 (2nd): a manual code whose remake failed (the old one already withdrawn) is retried even with
+  // automatic codes off / beyond the lead time
+  const manualRetry = (await pool.query(`SELECT DISTINCT booking_id FROM door_codes f WHERE owner_id=$1 AND purpose='booking' AND status='failed' AND manual=1 AND booking_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM door_codes a WHERE a.owner_id=f.owner_id AND a.booking_id=f.booking_id AND a.purpose='booking' AND a.status='active') AND ($2::bigint[] IS NULL OR booking_id=ANY($2::bigint[]))`, [owner, bookingIds])).rows.map((r) => Number(r.booking_id));
+  let bookingsAll = bookings;
+  const missing = manualRetry.filter((id) => !bookings.some((b) => Number(b.id) === id));
+  if (missing.length) bookingsAll = [...bookings, ...(await pool.query(`SELECT id,reference,status,room_id,check_in,check_out FROM bookings WHERE owner_id=$1 AND id=ANY($2::bigint[]) AND status IN ('confirmed','checked_in')`, [owner, missing])).rows];
+  const plan = doorCodePlan({ bookings: bookingsAll, codes, locks, settings, today, now, inTime, outTime, manualRetry });
   const out = { issued: 0, replaced: 0, revoked: 0, expired: 0, failed: 0, waiting: 0, kept: 0, resent: 0 };
   const api = tuya ? tuyaApi({ pool, owner, tuya, getToken, fetchFn }) : null;
-  out.expired = await expireCodes({ pool, owner, api, now });
-  await retryWithdrawals({ pool, owner, api, now });
-  await resolveUncertain({ pool, owner, api, now });
+  // review 26/12/2026 (2nd): a run for some bookings (syncBookingDoorCodeSoon, outside the cron lease) touches only theirs
+  out.expired = await expireCodes({ pool, owner, api, now, bookingIds });
+  await retryWithdrawals({ pool, owner, api, now, bookingIds });
+  await resolveUncertain({ pool, owner, api, now, bookingIds });
   // hotel times changed: the code is kept (it covers the new times, or the stay has started — flagged for staff)
   for (const x of plan.keep) {
     await pool.query(`UPDATE door_codes SET stay_key=$3,updated_at=$4,note=CASE WHEN $5 OR note LIKE '%times_changed%' THEN note WHEN note='' THEN 'times_changed' ELSE note||' · times_changed' END WHERE owner_id=$1 AND id=$2 AND status='active'`,
@@ -351,8 +405,8 @@ export async function runDoorCodes({ pool, owner, tuya, getToken, seal, unseal =
   if (work && !api) { out.failed = work; out.error = "TUYA_NOT_SET_UP"; return out; }
   const count = (r, ok) => { if (r === "issued") out[ok]++; else if (r === "failed" || r === "uncertain") out.failed++; else if (r === "backoff") out.waiting++; };
   for (const x of plan.revoke) { const r = await revokeOne({ pool, owner, api, seal, code: x.code, reason: x.reason, now }); if (r === "failed") out.failed++; else if (r !== "skip") out.revoked++; }
-  for (const x of plan.replace) count(await issueForBooking({ pool, owner, api, seal, settings, item: x, replacing: true, now, by, manual: x.manual }), "replaced");
-  for (const x of plan.create) count(await issueForBooking({ pool, owner, api, seal, settings, item: x, replacing: false, now, by }), "issued");
+  for (const x of plan.replace) count(await issueForBooking({ pool, owner, api, seal, settings, item: x, replacing: true, now, clock, by, manual: x.manual }), "replaced");
+  for (const x of plan.create) count(await issueForBooking({ pool, owner, api, seal, settings, item: x, replacing: false, now, clock, by, manual: Boolean(x.manual) }), "issued");
   if (sendEmail && unseal) out.resent = await resendCodes({ pool, owner, unseal, sendEmail, now, bookingIds });
   // retention: a code that ended a month ago is not kept (not even encrypted)
   await pool.query(`UPDATE door_codes SET code_encrypted='',clear_code_encrypted='' WHERE owner_id=$1 AND status<>'active' AND GREATEST(updated_at,COALESCE(valid_to,0))<$2 AND (code_encrypted<>'' OR clear_code_encrypted<>'')`, [owner, now - 30 * DAY]);
@@ -364,6 +418,7 @@ export async function runDoorCodes({ pool, owner, tuya, getToken, seal, unseal =
  * code is `manual` — the cron keeps it even when automatic codes are off / the arrival is beyond the lead time.
  */
 export async function regenerateForBooking({ pool, owner, tuya, getToken, seal, unseal = null, sendEmail = null, fetchFn = fetch, bookingId, by, now = Date.now() }) {
+  const clock = clockFrom(now);
   const settings = await lockSettings(pool, owner);
   const b = (await pool.query(`SELECT id,reference,status,room_id,check_in,check_out FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, bookingId])).rows[0];
   if (!b) return { error: "NOT_FOUND" };
@@ -376,7 +431,7 @@ export async function regenerateForBooking({ pool, owner, tuya, getToken, seal, 
   if (!tuya) return { error: "TUYA_NOT_SET_UP" };
   const api = tuyaApi({ pool, owner, tuya, getToken, fetchFn });
   await resolveUncertain({ pool, owner, api, now, bookingId: Number(b.id) });
-  const r = await issueForBooking({ pool, owner, api, seal, settings, item, replacing: true, now, by, force: true, manual: true });
+  const r = await issueForBooking({ pool, owner, api, seal, settings, item, replacing: true, now, clock, by, force: true, manual: true });
   if (r === "issued" && sendEmail && unseal) await resendCodes({ pool, owner, unseal, sendEmail, now, bookingIds: [Number(b.id)] });
   return r === "issued" ? { ok: true } : { error: r === "uncertain" ? "TUYA_UNCERTAIN" : "TUYA_FAILED" };
 }
@@ -393,7 +448,13 @@ export async function createTestCode({ pool, owner, tuya, getToken, seal, fetchF
   const from = kind === "future" ? Math.ceil(now / HOUR) * HOUR + HOUR : now;
   const to = kind === "future" ? from + HOUR : now + 30 * 60_000;
   const api = tuyaApi({ pool, owner, tuya, getToken, fetchFn });
-  const track = tracker(pool, owner, { bookingId: null, roomId: lock.room_id, deviceId, purpose: "test", stayKey: kind, by: String(by) }, now);
+  // review 26/12/2026 (2nd): under the lock's test advisory lock, so resolveUncertain never deletes a test password
+  // whose request is still running
+  return inTx(pool, codeLockKey(owner, null, deviceId), () => testCodeLocked({ pool, owner, api, seal, lock, deviceId, kind, by, from, to, settings, clock: clockFrom(now), now }));
+}
+
+async function testCodeLocked({ pool, owner, api, seal, lock, deviceId, kind, by, from, to, settings, clock, now }) {
+  const track = tracker(pool, owner, { bookingId: null, roomId: lock.room_id, deviceId, purpose: "test", stayKey: kind, by: String(by) }, clock);
   track.used = await onlineUsed(pool, owner, deviceId);
   let made;
   try { made = await issueCode(api, lock, from, to, kind === "future" ? "PMS test (future)" : "PMS test", settings.onlineDigits, track); } catch (e) {
@@ -548,7 +609,7 @@ const when = (ms, lang) => new Intl.DateTimeFormat(locales[lang] ?? "en-GB", { t
  * the new code exists, nothing is shown or sent (never a code for another door or other dates).
  */
 export async function doorCodeLine({ pool, owner, bookingId, lang, unseal, now = Date.now() }) {
-  const r = (await pool.query(`SELECT c.code_encrypted,c.valid_from,c.valid_to,r.code AS room FROM door_codes c
+  const r = (await pool.query(`SELECT c.id,c.code_encrypted,c.valid_from,c.valid_to,r.code AS room FROM door_codes c
      JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id AND b.status IN ('confirmed','checked_in') AND b.room_id=c.room_id
      JOIN smart_locks l ON l.owner_id=c.owner_id AND l.room_id=b.room_id AND l.device_id=c.device_id
      LEFT JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
@@ -558,13 +619,16 @@ export async function doorCodeLine({ pool, owner, bookingId, lang, unseal, now =
   let code;
   try { code = unseal(String(r.code_encrypted)); } catch { return null; }
   const l = texts[lang] ? lang : "en";
-  return { text: texts[l].line(String(r.room ?? ""), code, when(r.valid_from, l), when(r.valid_to, l)), code, room: String(r.room ?? ""), from: Number(r.valid_from), to: Number(r.valid_to) };
+  return { id: Number(r.id), text: texts[l].line(String(r.room ?? ""), code, when(r.valid_from, l), when(r.valid_to, l)), code, room: String(r.room ?? ""), from: Number(r.valid_from), to: Number(r.valid_to) };
 }
 
 /** For the automatic messages: {{doorCode}} where the template has it, else (setting on) added at the end. */
 export async function doorCodeForMessage({ pool, owner, bookingId, lang, unseal, now = Date.now() }) {
   const s = await lockSettings(pool, owner);
   const line = await doorCodeLine({ pool, owner, bookingId, lang, unseal, now });
-  return line ? { text: line.text, append: s.includeInEmail } : null;
+  // review 26/12/2026 (2nd): the id of the code in the message, so exactly that code is marked sent
+  return line ? { id: line.id, text: line.text, append: s.includeInEmail } : null;
 }
+/** After a message carrying the code was sent: that exact code (still active) is marked sent — never whichever is active now. */
+export const markMessageDoorCodeSent = (pool, owner, door, at = Date.now()) => (door?.id ? pool.query(`UPDATE door_codes SET sent_at=$3 WHERE owner_id=$1 AND id=$2 AND purpose='booking' AND status='active'`, [owner, door.id, at]) : Promise.resolve(null));
 export const withDoorCode = (body, door) => (door?.append && door.text && !String(body).includes("{{doorCode}}") ? `${body}\n\n{{doorCode}}` : String(body));

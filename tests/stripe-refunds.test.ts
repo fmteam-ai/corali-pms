@@ -183,7 +183,8 @@ test("Π2 PMS refund: needs the second confirmation, stays within what was paid 
   const t = await setup();
   const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_R", cents: 40000 }] });
   const s = fakeStripe();
-  const base = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_R" };
+  const base = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_R", requestId: "req-0000-pms1" };
+  await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, requestId: undefined, amountCents: 15000, confirmAmountCents: 15000 }), /REQUEST_ID_REQUIRED/, "2nd review: no refund without a request id");
   await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000 }), /CONFIRM_REFUND:15000/);
   await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000, confirmAmountCents: 1500 }), /CONFIRM_REFUND/);
   await assert.rejects(refunds.refundFromPms(t.tx, s, { ...base, amountCents: 50000, confirmAmountCents: 50000 }), /REFUND_EXCEEDS_PAID:40000/);
@@ -192,7 +193,7 @@ test("Π2 PMS refund: needs the second confirmation, stays within what was paid 
   assert.equal(s.calls.length, 0, "nothing sent to Stripe");
   const r = await refunds.refundFromPms(t.tx, s, { ...base, amountCents: 15000, confirmAmountCents: 15000 });
   assert.deepEqual([r.refundId, r.booked], ["re_pms1", 15000]);
-  assert.match(s.calls[0].key, new RegExp(`^corali-refund-pi_R-${b.id}-15000-t\\d+$`), "no request id: payment, reservation, amount and the 10-minute window");
+  assert.equal(s.calls[0].key, `corali-refund-pi_R-${b.id}-15000-rreq-0000-pms1`, "payment, reservation, amount and the panel's request id");
   assert.deepEqual(plain(s.calls[0].params.metadata), { kind: "pms_refund", owner_id: o, booking_id: String(b.id), booking_reference: b.reference, actor: "7" });
   assert.deepEqual(await t.refundLines(b.id), [[15000, "re_pms1", "stripe", "7"]]);
   // Stripe's webhook for the same refund: no second line
@@ -207,7 +208,7 @@ test("Π2 PMS refund: a double click sends one refund (same idempotency key → 
   const t = await setup();
   const b = await t.booking({ total: 40000, status: "cancelled", payments: [{ pi: "pi_D", cents: 40000 }] });
   const s = fakeStripe();
-  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_D", amountCents: 40000, confirmAmountCents: 40000, now: 1_800_000_000_000 };
+  const input = { ownerId: o, actor: "7", bookingId: b.id, paymentIntent: "pi_D", amountCents: 40000, confirmAmountCents: 40000, requestId: "req-0000-double", now: 1_800_000_000_000 };
   const both = await Promise.allSettled([refunds.refundFromPms(t.tx, s, input), refunds.refundFromPms(t.tx, s, input)]);
   assert.ok(both.some((x) => x.status === "fulfilled"));
   assert.equal(new Set(s.calls.map((c) => c.key)).size, 1, "one key");
@@ -457,10 +458,11 @@ test("review 1: refunds Stripe made before the feature went live (typed on the f
   await t.database.close();
 });
 
-test("review 1: the live moment is recorded once by the installer (migrate-core) and, on a database never migrated, on first use an hour back — never moved", async () => {
+test("review 1: the live moment is recorded once by the installer (migrate-core) and, on a database never migrated, on first use at that very moment (no grace) — never moved", async () => {
   const t = await setup();
   const first = await t.tx((c) => refunds.stripeRefundsLiveSince(c, o, 1_800_000_000_000));
-  assert.equal(first, 1_800_000_000_000 - 3_600_000);
+  assert.equal(first, 1_800_000_000_000, "2nd review: exactly now, not an hour back");
+  assert.match(readFileSync("lib/stripe-refunds.ts", "utf8"), /if \(!warnedLazyLive\) \{ warnedLazyLive = true; console\.warn\(/, "a warning, once");
   assert.equal(await t.tx((c) => refunds.stripeRefundsLiveSince(c, o, 1_900_000_000_000)), first, "never moved");
   assert.notEqual(await t.tx((c) => refunds.stripeRefundsLiveSince(c, "other-owner", 1_900_000_000_000)), first, "per owner");
   const migrate = readFileSync("scripts/migrate-core.mjs", "utf8");
@@ -493,8 +495,9 @@ test("review 2: a retry after a timed-out refund that went through sends the sam
   assert.equal(byKey.size, 1, "one refund at Stripe");
   assert.deepEqual([r.refundId, r.booked], ["re_t1", 15000]);
   assert.deepEqual((await t.refundLines(b.id)).map((l) => l[0]), [15000]);
-  // without a request id: the 10-minute window; a malformed id is not used
-  assert.equal(refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100, now: 1_800_000_000_000 }), refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100, now: 1_800_000_000_000 + 59_000, requestId: "bad id!" }));
+  // 2nd review: no time-window fallback — without a (well-formed) request id there is no key, hence no refund
+  assert.throws(() => refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100 }), /REQUEST_ID_REQUIRED/);
+  assert.throws(() => refunds.refundIdempotencyKey({ paymentIntent: "pi_X", bookingId: 4, amountCents: 100, requestId: "bad id!" }), /REQUEST_ID_REQUIRED/);
   // wiring: the panel keeps the request id until a definite answer; the route passes it on
   const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
   assert.match(panel, /refundRequests\.current\.set\(key, crypto\.randomUUID\(\)\)/);
@@ -553,5 +556,49 @@ test("review 4+5: after a Stripe refund the guest is not told of an automatic ch
   assert.match(panel, /data-stripe-unbooked/);
   assert.equal(pmsDictionaries.el["stp.refundHold" as never], "Μετά την επιστροφή χρημάτων το υπόλοιπο δεν χρεώνεται αυτόματα — εισπράξτε στη ρεσεψιόν ή στείλτε σύνδεσμο πληρωμής.");
   for (const k of ["stp.refundHold", "stp.unbooked.title", "stp.unbooked.before_live", "stp.unbooked.predates"]) assert.ok((pmsDictionaries.en as Record<string, string>)[k], `en ${k}`);
+  await t.database.close();
+});
+
+// ---------------- second review ----------------
+
+test("2nd review B2: a refund that failed / was canceled before the live moment is recorded quietly (no «FAILED» alert); one after it still alerts", async () => {
+  const t = await setup();
+  const now = Date.now(), hour = 3_600_000;
+  await t.pool.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'applied')`, [refunds.liveKey(o), now - hour]);
+  const b = await t.booking({ total: 40000, payments: [{ pi: "pi_Q", cents: 40000, at: now - 5 * hour }] });
+  const old = refund("re_oldfail", "pi_Q", 10000, { status: "failed", created: Math.floor((now - 3 * hour) / 1000) });
+  const oldCanceled = refund("re_oldcanc", "pi_Q", 5000, { status: "canceled", created: Math.floor((now - 2 * hour) / 1000) });
+  const r = await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [old, oldCanceled] }, o, event("charge.refunded", { payment_intent: "pi_Q" }));
+  assert.equal(r.status, 200);
+  assert.deepEqual((await t.pool.query(`SELECT refund_id,status FROM stripe_refunds ORDER BY refund_id`)).rows.map((x) => [x.refund_id, x.status]), [["re_oldcanc", "canceled"], ["re_oldfail", "failed"]], "recorded");
+  assert.equal((await t.pool.query(`SELECT 1 FROM pms_notifications`)).rows.length, 0, "no alert for history");
+  assert.equal((await t.refundLines(b.id)).length, 0);
+  // a refund after the live moment that fails: announced
+  const fresh = refund("re_newfail", "pi_Q", 7000, { status: "failed" });
+  await refunds.applyStripeRefundEvent(t.tx, { listRefunds: async () => [old, oldCanceled, fresh] }, o, event("refund.failed", fresh));
+  const notes = (await t.pool.query(`SELECT title_el FROM pms_notifications`)).rows.map((x) => String(x.title_el));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /re_newfail/);
+  await t.database.close();
+});
+
+test("2nd review B3 + B5: the panel drops the request id after a second unsure reply (trade-off explained); the route requires a request id", () => {
+  const panel = readFileSync("app/pms/reservations/[id]/stripe-panel.tsx", "utf8");
+  assert.match(panel, /const n = \(refundUnsure\.current\.get\(requestId\) \?\? 0\) \+ 1;\s*if \(n >= 2\) \{ refundUnsure\.current\.delete\(requestId\); for \(const \[k, v\] of refundRequests\.current\) if \(v === requestId\) refundRequests\.current\.delete\(k\); \}/);
+  assert.match(panel, /Trade-off: if the first try did reach Stripe and refund, a retry with a new id could refund again/);
+  const route = readFileSync("app/api/pms/reservations/[id]/stripe/route.ts", "utf8");
+  assert.match(route, /if \(!x\.requestId\) return Response\.json\(\{ ok: false, error: "REQUEST_ID_REQUIRED" \}, \{ status: 400 \}\);\s*const r = await refundFromPms\(/);
+  assert.doesNotMatch(readFileSync("lib/stripe-refunds.ts", "utf8"), /600_000/, "no 10-minute fallback key left");
+});
+
+test("2nd review B4: one reservation with a malformed check_in does not fail the refund-due list", async () => {
+  const t = await setup();
+  const now = Date.now();
+  const good = await t.booking({ total: 40000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_G", cents: 40000 }] });
+  const bad = await t.booking({ total: 20000, status: "cancelled", cancelledAt: now - 86_400_000, checkIn: addDays(new Date(now).toISOString().slice(0, 10), 60), payments: [{ pi: "pi_B", cents: 20000 }] });
+  await t.pool.query(`UPDATE bookings SET check_in='10/07/2027' WHERE id=$1`, [bad.id]);
+  const list = await due.refundsDueList(t.pool, o, now);
+  assert.ok(list.some((x: any) => x.id === good.id), "the list still loads, the valid reservation is listed");
+  assert.ok(!list.some((x: any) => x.id === bad.id), "the malformed one is left out (its policy cannot be worked out)");
   await t.database.close();
 });

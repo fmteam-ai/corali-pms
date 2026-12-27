@@ -97,6 +97,8 @@ export function installHarness() {
   stubs.set(resolve("lib/auth.ts"), {
     currentUser,
     requireUser: currentUser,
+    // a permission check inside a route (the real one also audits the denial)
+    forbidden: async () => Response.json({ ok: false, error: "FORBIDDEN" }, { status: 403 }),
     requireApiUser: async (permission: string) => {
       const u = harness.user;
       if (!u) return Response.json({ ok: false, error: "UNAUTHENTICATED" }, { status: 401 });
