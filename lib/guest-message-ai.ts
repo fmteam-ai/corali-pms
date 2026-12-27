@@ -11,6 +11,9 @@ import { db } from "@/lib/db";
 import { ASSISTANT_MODEL, assistantSystem } from "@/lib/guest-assistant";
 import { anthropicApiKey } from "@/lib/provider-connections";
 import { autoReplyBlocked } from "@/lib/guest-message-rules";
+import { otaBooking } from "@/lib/ota-booking";
+import { owedBalance } from "@/lib/folio";
+import { cardFeeSql } from "../scripts/automation-core.mjs";
 
 const Draft = z.object({
   reply: z.string().describe("The reply to send to the guest, in the guest's language, plain text, signed 'Hotel Corali'."),
@@ -19,22 +22,31 @@ const Draft = z.object({
 });
 export type ReplyDraft = z.infer<typeof Draft>;
 
-type BookingRow = { id: number; reference: string; guest_name: string; guest_language: string | null; check_in: string; check_out: string; status: string; total_cents: number; balance_cents: number; rate_policy: string | null; cancellation_days: number | null; refund_percent: number | null; adults: number; children: number; room_type: string | null; channel: string | null };
+type BookingRow = { id: number; reference: string; guest_name: string; guest_language: string | null; check_in: string; check_out: string; status: string; total_cents: number; balance_cents: number; rate_policy: string | null; cancellation_days: number | null; refund_percent: number | null; adults: number; children: number; room_type: string | null; channel: string | null; external_channel?: string | null; card_fee_cents?: number | string | null };
 
 async function loadBooking(ownerId: string, bookingId: number) {
-  const b = (await db().query(`SELECT b.id,b.reference,b.guest_name,b.guest_language,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.refund_percent,b.adults,b.children,b.channel,r.room_type FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.owner_id=$1 AND b.id=$2`, [ownerId, bookingId])).rows[0] as BookingRow | undefined;
+  const b = (await db().query(`SELECT b.id,b.reference,b.guest_name,b.guest_language,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.refund_percent,b.adults,b.children,b.channel,b.external_channel,${cardFeeSql("b.owner_id", "b.id")} AS card_fee_cents,r.room_type FROM bookings b LEFT JOIN rooms r ON r.id=b.room_id AND r.owner_id=b.owner_id WHERE b.owner_id=$1 AND b.id=$2`, [ownerId, bookingId])).rows[0] as BookingRow | undefined;
   if (!b) return null;
   const messages = (await db().query(`SELECT sender,body,created_at FROM booking_messages WHERE owner_id=$1 AND booking_id=$2 ORDER BY created_at DESC LIMIT 20`, [ownerId, bookingId])).rows.reverse() as { sender: string; body: string }[];
   return { b, messages };
 }
 
-function bookingFacts(b: BookingRow) {
+export function bookingFacts(b: BookingRow) {
   const euro = (c: number) => `€${(Number(c) / 100).toFixed(2)}`;
+  // a channel (OTA) booking is cancelled and changed at the channel, which holds its money — never «free cancellation
+  // until N days» from the hotel's own plan (owner 27/12/2026)
+  const channel = otaBooking(b);
+  const name = String(b.external_channel || b.channel || "").trim() || "the booking channel";
+  const cancellation = channel
+    ? `Booked through ${name}: cancellation and changes of dates are made at the booking channel (${name}), under its own terms — the hotel cannot cancel, change or refund it here`
+    : `Rate plan ${b.rate_policy ?? "-"}; free cancellation until ${b.cancellation_days ?? 7} days before arrival${b.refund_percent !== null && b.refund_percent !== undefined && Number(b.refund_percent) < 100 ? ` (${b.refund_percent}% refundable)` : ""}${Number(b.card_fee_cents ?? 0) > 0 ? `; the card processing fee ${euro(Number(b.card_fee_cents))} is non-refundable` : ""}`;
+  // a cancelled / no-show booking owes nothing
+  const owed = owedBalance(b.status, Number(b.balance_cents));
   return `THIS GUEST'S BOOKING
 - Reference ${b.reference}, guest ${b.guest_name}, status ${b.status}
 - Stay ${b.check_in} → ${b.check_out}, ${b.adults} adults, ${b.children} children, room type ${b.room_type ?? "-"}
-- Rate plan ${b.rate_policy ?? "-"}; free cancellation until ${b.cancellation_days ?? 7} days before arrival${b.refund_percent !== null && b.refund_percent !== undefined && Number(b.refund_percent) < 100 ? ` (${b.refund_percent}% refundable)` : ""}
-- Total ${euro(b.total_cents)}, balance due ${euro(b.balance_cents)}`;
+- ${cancellation}
+- Total ${euro(b.total_cents)}, ${owed.waived ? "nothing owed (booking cancelled)" : `balance due ${euro(owed.cents)}`}`;
 }
 
 const replyRules = `You are now answering a message a guest sent to the hotel from the "My booking" page, as Hotel Corali reception.
