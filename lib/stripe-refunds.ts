@@ -24,19 +24,21 @@ export const BEFORE_LIVE = "before_live";
 const NOT_HELD = [...ACTIVE_REFUND, BEFORE_LIVE];
 /** Key (schema_data_migrations) of the moment Stripe refunds started being booked on this owner's folios. */
 export const liveKey = (ownerId: string) => `feature:stripe-refunds-live:${ownerId}`;
-/**
- * Only for a database the installer did not migrate (development, tests): the moment is set on first use, this much
- * earlier, so the refund whose event first runs the code is still booked. Installs set it at migration time
- * (scripts/migrate-core.mjs), before the new code runs and before Stripe's refund events are switched on.
- */
-const LAZY_LIVE_GRACE_MS = 60 * 60 * 1000;
+let warnedLazyLive = false;
 
-/** Since when Stripe refunds are booked on the folio (ms): recorded once per owner, never moved. */
+/**
+ * Since when Stripe refunds are booked on the folio (ms): recorded once per owner, never moved. Installs set it at
+ * migration time (scripts/migrate-core.mjs), before the new code runs and before Stripe's refund events are switched
+ * on. Review 26/12/2026 (2nd): a database the installer did not migrate (development, tests) gets it on first use at
+ * exactly that moment — no grace back in time (a refund staff typed by hand within the last hour would otherwise be
+ * booked a second time) — and a warning in the log, once per process (no secrets: the owner id only).
+ */
 export async function stripeRefundsLiveSince(c: Q, ownerId: string, now = Date.now()): Promise<number> {
   const read = async () => (await c.query(`SELECT applied_at FROM schema_data_migrations WHERE key=$1`, [liveKey(ownerId)])).rows[0]?.applied_at;
   let at = await read();
   if (at === undefined || at === null) {
-    await c.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'stripe refunds live (first use)') ON CONFLICT (key) DO NOTHING`, [liveKey(ownerId), now - LAZY_LIVE_GRACE_MS]);
+    if (!warnedLazyLive) { warnedLazyLive = true; console.warn(`stripe refunds: the live moment was not set by the installer for ${ownerId}; set now (first use)`); }
+    await c.query(`INSERT INTO schema_data_migrations(key,applied_at,how) VALUES($1,$2,'stripe refunds live (first use)') ON CONFLICT (key) DO NOTHING`, [liveKey(ownerId), now]);
     at = await read();
   }
   return Number(at);
@@ -185,6 +187,11 @@ export async function syncStripeRefunds(c: Q, ownerId: string, pi: string, refun
         const shares = (await sharesOf(c, ownerId, pi)).filter((s) => locked.has(s.bookingId));
         const hint = Number(r.metadata?.booking_id);
         for (const part of allocateRefund(Number(r.amount), shares, Number.isSafeInteger(hint) ? hint : null)) await c.query(`INSERT INTO stripe_refunds(owner_id,refund_id,booking_id,payment_intent_id,amount_cents,status,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT DO NOTHING`, [ownerId, r.id, part.bookingId, pi, part.cents, status, o.actor, now]);
+        // review 26/12/2026 (2nd): a refund made before the feature went live, seen for the first time already failed /
+        // canceled (the first event of a payment lists its whole history): recorded quietly — no «FAILED» alert for
+        // something that happened before the PMS followed Stripe refunds. (One staff typed by hand that was recorded
+        // `before_live` and turns failed later is still announced above: that change is new.)
+        if (!rows.length && Number(r.created ?? 0) > 0 && Number(r.created) < liveSinceSec) continue;
       }
       const b = locked.get(Number(live[0]?.booking_id ?? first[0].bookingId));
       out.failed.push(r.id);
@@ -244,14 +251,17 @@ export async function applyStripeRefundEvent(tx: Tx, stripe: Pick<RefundStripe, 
  * the reservation, the amount and the request id the panel made when staff opened the refund confirmation — kept by the
  * panel until a definite answer, so a retry after a timeout (the refund may have gone through) sends the SAME refund,
  * never a second one. Nothing read from Stripe is in the key (what Stripe had refunded changes once the first try went
- * through). Without a request id: the payment, the reservation, the amount and the 10-minute window.
+ * through). Review 26/12/2026 (2nd): the request id is required (REQUEST_ID_REQUIRED) — the only caller is the PMS
+ * route, which requires it from the panel; the earlier 10-minute fallback key is gone.
  */
-export function refundIdempotencyKey(o: { paymentIntent: string; bookingId: number; amountCents: number; requestId?: string | null; now?: number }): string {
-  const id = typeof o.requestId === "string" && /^[A-Za-z0-9-]{8,64}$/.test(o.requestId) ? o.requestId : null;
-  return `corali-refund-${o.paymentIntent}-${o.bookingId}-${o.amountCents}-${id ? `r${id}` : `t${Math.floor((o.now ?? Date.now()) / 600_000)}`}`;
+export const validRefundRequestId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9-]{8,64}$/.test(v);
+export function refundIdempotencyKey(o: { paymentIntent: string; bookingId: number; amountCents: number; requestId?: string | null }): string {
+  if (!validRefundRequestId(o.requestId)) throw Error("REQUEST_ID_REQUIRED");
+  return `corali-refund-${o.paymentIntent}-${o.bookingId}-${o.amountCents}-r${o.requestId}`;
 }
 
 export async function refundFromPms(tx: Tx, stripe: RefundStripe, o: { ownerId: string; actor: string; bookingId: number; paymentIntent: string; amountCents: number; confirmAmountCents?: number; requestId?: string | null; now?: number }) {
+  if (!validRefundRequestId(o.requestId)) throw Error("REQUEST_ID_REQUIRED");
   const plan = await tx(async (c) => {
     const b = (await c.query(`SELECT id,reference FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [o.ownerId, o.bookingId])).rows[0];
     if (!b) throw Error("NOT_FOUND");

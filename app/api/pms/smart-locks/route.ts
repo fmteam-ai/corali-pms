@@ -45,7 +45,7 @@ async function handlePOST(request: Request) {
     else if (x.action === "lock") error = await setLock(u.ownerId, x.deviceId, x.roomId, x.enabled);
     else if (x.action === "refresh") error = await refreshLocks(u.ownerId);
     else if (x.action === "add") error = await refreshLocks(u.ownerId, x.deviceId);
-    else if (x.action === "cleared") error = (await markCodeCleared(u.ownerId, x.id, u.id, null)) ? "" : "NOT_FOUND";
+    else if (x.action === "cleared") error = await markCodeCleared(u.ownerId, x.id, u.id, null, true);
     else await setIdentity(u.ownerId, x);
     return Response.json({ ok: !error, error: error || undefined, ...(await smartLocksView(u.ownerId)) }, { status: error ? 502 : 200 });
   } catch (e) {

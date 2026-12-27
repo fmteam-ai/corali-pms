@@ -11,8 +11,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createCipheriv, createDecipheriv } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
-import { doorCodePlan } from "../scripts/tuya-lock-core.mjs";
-import { ONLINE_CAP, doorCodeLine, regenerateForBooking, runDoorCodes, syncLocks } from "../scripts/door-code-worker.mjs";
+import { doorCodePlan, parseTempPasswords } from "../scripts/tuya-lock-core.mjs";
+import { ONLINE_CAP, doorCodeForMessage, doorCodeLine, markMessageDoorCodeSent, regenerateForBooking, resendCodes, runDoorCodes, syncLocks } from "../scripts/door-code-worker.mjs";
 import { encryptField, decryptField } from "../lib/security/encryption.ts";
 import { stillOpens } from "../lib/smart-locks-core.ts";
 import { freshDb, harness, loadModule, loadRoute, ORIGIN, OWNER } from "./helpers/route-harness.ts";
@@ -35,7 +35,7 @@ async function fresh() {
 }
 
 /** Fake Tuya: online passwords are kept (list / delete); options make a request time out, a delete fail, a token be refused. */
-function fakeTuya(opts: { online?: boolean; lostReply?: number; failDelete?: boolean; token1010?: boolean; device?: Record<string, unknown> } = {}) {
+function fakeTuya(opts: { online?: boolean; lostReply?: number; failDelete?: boolean; token1010?: boolean; device?: Record<string, unknown>; hold?: () => Promise<void>; failOffline?: boolean; garbageList?: boolean } = {}) {
   const calls: Call[] = [];
   const passwords = new Map<string, { id: string; name: string }>();
   const ticketKeyPlain = "fedcba9876543210";
@@ -55,9 +55,11 @@ function fakeTuya(opts: { online?: boolean; lostReply?: number; failDelete?: boo
       assert.match(Buffer.concat([d.update(Buffer.from(String(body.password), "hex")), d.final()]).toString("utf8"), /^\d{6}$/);
       const id = String(++pid);
       passwords.set(id, { id, name: String(body.name) });
+      if (opts.hold) await opts.hold(); // created at Tuya; the reply is still on its way
       if (lost > 0) { lost--; throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }); } // created at Tuya, reply lost
       return ok({ id: Number(id) });
     }
+    if (path.includes("/door-lock/temp-passwords?") && opts.garbageList) return ok({ total: 3, page: { items: "?" } });
     if (path.includes("/door-lock/temp-passwords?")) return ok([...passwords.values()].map((p) => ({ ...p, effective_time: 1, invalid_time: 2 })));
     if (/\/door-lock\/temp-passwords\/\d+$/.test(path) && method === "DELETE") {
       if (opts.failDelete) return fail(2001, "device is offline");
@@ -66,11 +68,12 @@ function fakeTuya(opts: { online?: boolean; lostReply?: number; failDelete?: boo
     }
     if (path.startsWith("/v1.1/") && path.endsWith("/offline-temp-password")) {
       if (body.type === "clear_one") return ok({ offline_temp_password: "7777000011", offline_temp_password_id: String(++off) });
+      if (opts.failOffline) return fail(2002, "service unavailable");
       return ok({ offline_temp_password: `0282${String(++off).padStart(6, "0")}`, offline_temp_password_id: String(off), effective_time: body.effective_time, invalid_time: body.invalid_time });
     }
     return fail(404, `unexpected ${method} ${path}`);
   }) as unknown as typeof fetch;
-  return { fetchFn, calls, passwords, set failDelete(v: boolean) { opts.failDelete = v; } };
+  return { fetchFn, calls, passwords, set failDelete(v: boolean) { opts.failDelete = v; }, set failOffline(v: boolean) { opts.failOffline = v; }, set garbageList(v: boolean) { opts.garbageList = v; } };
 }
 
 const NOW = Date.parse("2027-07-10T09:00:00Z"); // 12:00 Athens
@@ -386,4 +389,178 @@ test("3: the PMS change paths and the guest's own change sync the door code afte
   assert.equal((guest.match(/doorCodeFollows\(/g) ?? []).length, 3, "date change + cancellation (+ the helper)");
   const lib = readFileSync("lib/smart-locks.ts", "utf8");
   assert.match(lib, /void syncBookingDoorCode\(ownerId, bookingId\)\.catch\(\(\) => undefined\)/);
+});
+
+// ---------- second review 26/12/2026 ----------
+
+/**
+ * Two «sessions» on one PGlite: transactions are not real (BEGIN / COMMIT no-ops) but advisory locks are — held per
+ * client until its COMMIT / ROLLBACK; pg_advisory_xact_lock waits, pg_try_advisory_xact_lock answers false when busy.
+ */
+function lockingPool(db: PGlite) {
+  const held = new Map<string, number>();
+  let ids = 0, waiting = 0;
+  const query = async (sql: string, params: unknown[] = []) => { const r = await db.query<Row>(sql, params); return { rows: r.rows, rowCount: r.affectedRows ?? r.rows.length }; };
+  const connect = async () => {
+    const me = ++ids, mine = new Set<string>();
+    const q = async (sql: string, params: unknown[] = []) => {
+      if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) { if (sql !== "BEGIN") { for (const k of mine) held.delete(k); mine.clear(); } return { rows: [] as Row[], rowCount: 0 }; }
+      if (sql.includes("advisory_xact_lock")) {
+        const k = String(params[0]), busy = () => held.has(k) && held.get(k) !== me;
+        if (sql.includes("pg_try_")) { if (busy()) return { rows: [{ ok: false }] as Row[], rowCount: 1 }; }
+        else { waiting++; while (busy()) await new Promise((r) => setTimeout(r, 5)); waiting--; }
+        held.set(k, me); mine.add(k);
+        return { rows: [{ ok: true }] as Row[], rowCount: 1 };
+      }
+      return query(sql, params);
+    };
+    return { query: q, release() {} };
+  };
+  return { pool: { query, connect }, get waiting() { return waiting; } };
+}
+const until = async (cond: () => boolean | Promise<boolean>) => { for (let i = 0; i < 400 && !(await cond()); i++) await new Promise((r) => setTimeout(r, 5)); };
+
+test("2nd review A1: a password still being created by another run is never deleted as abandoned (per-booking lock); a run for some bookings resolves only theirs", async () => {
+  const { db } = await fresh();
+  const lp = lockingPool(db);
+  await seed(db, { online: true });
+  await booking(db, 1);
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const t = fakeTuya({ online: true, hold: () => gate });
+  // run A (e.g. «Νέος κωδικός»): Tuya made the password, the reply is slow
+  const runA = runDoorCodes(base(lp.pool, t.fetchFn, NOW));
+  await until(() => t.passwords.size === 1);
+  const pending = (await codesOf(db, 1)).find((c) => c.status === "pending")!;
+  assert.ok(pending && Number(pending.updated_at) >= NOW && Number(pending.updated_at) < NOW + MIN, "stamped when written (the run's clock), not at the run's start");
+  // run B, for its clock 5 minutes later (another owner-wide run outside the cron lease): the row looks 5 minutes old
+  const runB = runDoorCodes(base(lp.pool, t.fetchFn, NOW + 5 * MIN));
+  try {
+    await until(() => lp.waiting > 0); // B reached the booking's lock (its resolveUncertain is done)
+    assert.ok(!t.calls.some((c) => c.method === "DELETE"), "B did not delete A's password");
+    assert.equal((await codesOf(db, 1)).find((c) => Number(c.id) === Number(pending.id))?.status, "pending", "left alone: the booking is busy");
+  } finally { open(); }
+  await Promise.all([runA, runB]);
+  const rows = await codesOf(db, 1);
+  assert.deepEqual(rows.map((c) => c.status), ["active"], "A's code saved; its marker removed; B made nothing more");
+  assert.equal(t.passwords.size, 1, "the guest's password is still on the lock");
+  assert.equal(String([...t.passwords.values()][0].name), `CR-1#${pending.id}`);
+  // scope: an old uncertain row of booking 1 is not touched by a run for booking 2 (syncBookingDoorCodeSoon) …
+  await booking(db, 2, { room: 2 });
+  const u = (await db.query<Row>(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,created_at,updated_at) VALUES($1,1,1,'lockdev101','booking','online','uncertain',$2,$2) RETURNING id`, [o, NOW])).rows[0];
+  t.passwords.set("950", { id: "950", name: `CR-1#${u.id}` });
+  await runDoorCodes({ ...base(lp.pool, t.fetchFn, NOW + 10 * MIN), bookingIds: [2] });
+  assert.ok(t.passwords.has("950"), "not resolved by a run for another booking");
+  // … but by a run for booking 1
+  await runDoorCodes({ ...base(lp.pool, t.fetchFn, NOW + 11 * MIN), bookingIds: [1] });
+  assert.ok(!t.passwords.has("950"));
+  assert.equal((await db.query<Row>(`SELECT status FROM door_codes WHERE id=$1`, [u.id])).rows[0].status, "resolved");
+});
+
+test("2nd review A2: a password list Tuya answers in a shape we cannot read leaves the request «uncertain» (never «not_created»)", async () => {
+  assert.equal(parseTempPasswords({ total: 3 }), null);
+  assert.equal(parseTempPasswords([{ id: 1 }]), null, "an entry without a name: not understood");
+  assert.equal(parseTempPasswords(null), null);
+  assert.deepEqual(parseTempPasswords([]), [], "a well-formed empty list");
+  assert.deepEqual(parseTempPasswords({ list: [{ id: 7, name: "CR-1#3" }] })!.map((p: { id: string; name: string }) => [p.id, p.name]), [["7", "CR-1#3"]]);
+  const { db, pool } = await fresh();
+  await seed(db, { online: true });
+  await booking(db, 1);
+  const t = fakeTuya({ online: true, lostReply: 1 });
+  await runDoorCodes(base(pool, t.fetchFn, NOW));
+  const marker = (await codesOf(db, 1)).find((c) => c.status === "uncertain")!;
+  t.garbageList = true;
+  await runDoorCodes(base(pool, t.fetchFn, NOW + 3 * MIN));
+  let row = (await codesOf(db, 1)).find((c) => Number(c.id) === Number(marker.id))!;
+  assert.deepEqual([row.status, String(row.error)], ["uncertain", "check: TUYA_UNREADABLE_PASSWORD_LIST"]);
+  assert.equal(t.passwords.size, 1, "the password made at Tuya is still known to be possibly there");
+  assert.equal(t.calls.filter((c) => c.path.endsWith("/temp-password")).length, 1, "no second code meanwhile");
+  t.garbageList = false;
+  await runDoorCodes(base(pool, t.fetchFn, NOW + 6 * MIN));
+  row = (await codesOf(db, 1)).find((c) => Number(c.id) === Number(marker.id))!;
+  assert.deepEqual([row.status, row.note], ["resolved", "deleted"]);
+});
+
+test("2nd review A5: «Νέος κωδικός» that fails after the old code was withdrawn is retried by the cron with automatic codes off", async () => {
+  const { db, pool } = await fresh();
+  await seed(db, { settings: { enabled: false, leadDays: 7 } });
+  await booking(db, 1);
+  const t = fakeTuya();
+  assert.deepEqual(await regenerateForBooking({ ...base(pool, t.fetchFn, NOW), bookingId: 1, by: "7" }), { ok: true });
+  t.failOffline = true;
+  assert.deepEqual(await regenerateForBooking({ ...base(pool, t.fetchFn, NOW + MIN), bookingId: 1, by: "7" }), { error: "TUYA_FAILED" });
+  let rows = await codesOf(db, 1);
+  assert.deepEqual(rows.map((c) => [c.status, Number(c.manual)]), [["superseded", 1], ["failed", 1]], "the old code is gone; the failure is a manual one");
+  t.failOffline = false;
+  const r1 = await runDoorCodes(base(pool, t.fetchFn, NOW + 5 * MIN));
+  assert.equal(r1?.waiting, 1, "backed off first");
+  const r2 = await runDoorCodes(base(pool, t.fetchFn, NOW + 20 * MIN));
+  assert.equal(r2?.issued, 1, "retried with automatic codes off");
+  rows = await codesOf(db, 1);
+  assert.deepEqual(rows.filter((c) => c.status === "active").map((c) => Number(c.manual)), [1], "a manual code again (kept by later runs)");
+  assert.ok(!rows.some((c) => c.status === "failed"));
+  const r3 = await runDoorCodes(base(pool, t.fetchFn, NOW + 30 * MIN));
+  assert.deepEqual([r3?.issued, r3?.revoked], [0, 0]);
+});
+
+test("2nd review A4 + A6: the message marks exactly the code it carried; a re-send stuck at «sending» is taken again after 10 minutes and flagged", async () => {
+  const { db, pool } = await fresh();
+  await seed(db);
+  await booking(db, 1);
+  const t = fakeTuya();
+  await runDoorCodes(base(pool, t.fetchFn, NOW));
+  const door = await doorCodeForMessage({ pool: pool as never, owner: o, bookingId: 1, lang: "en", unseal, now: NOW });
+  const first = (await codesOf(db, 1))[0];
+  assert.equal(door?.id, Number(first.id), "the message knows which code it carries");
+  // the code is replaced while the message is being sent: the new code is NOT marked sent
+  await db.query(`UPDATE bookings SET check_out='2027-07-16' WHERE id=1`);
+  await runDoorCodes(base(pool, t.fetchFn, NOW + MIN));
+  await markMessageDoorCodeSent(pool, o, door, NOW + 2 * MIN);
+  const now2 = (await codesOf(db, 1)).at(-1)!;
+  assert.equal(now2.status, "active");
+  assert.equal(now2.sent_at, null, "the replacement was not in the message");
+  const auto = readFileSync("scripts/run-message-automations.mjs", "utf8");
+  assert.doesNotMatch(auto, /UPDATE door_codes SET sent_at=\$3 WHERE owner_id=\$1 AND booking_id=\$2/, "no «whatever is active» update left");
+  assert.equal((auto.match(/markMessageDoorCodeSent\(pool,owner,door\)/g) ?? []).length, 2, "e-mail and WhatsApp");
+  assert.match(auto, /if\(door\?\.text&&whatsappVariables\(event,values,template\.whatsappTemplate\)\.includes\(door\.text\)\)await markMessageDoorCodeSent/);
+  // a re-send claimed by a run that died
+  await db.query(`UPDATE door_codes SET resend_state='sending',updated_at=$2 WHERE id=$1`, [now2.id, NOW + 2 * MIN]);
+  const sent: string[] = [];
+  const sendEmail = async (to: string) => { sent.push(to); };
+  await resendCodes({ pool: pool as never, owner: o, unseal, sendEmail, now: NOW + 5 * MIN });
+  assert.equal(sent.length, 0, "not within 10 minutes (it may still be sending)");
+  const { checkReliability } = await import("../scripts/reliability-core.mjs");
+  const flagged = async (now: number) => (await checkReliability({ pool: pool as never, owner: o, now })).areas.flatMap((a: { items: Array<{ key: string }> }) => a.items).some((i: { key: string }) => i.key === `door-resend:${now2.id}`);
+  assert.equal(await flagged(NOW + 5 * MIN), false);
+  assert.equal(await flagged(NOW + 40 * MIN), true, "stuck for 30 minutes: in the Reliability Center");
+  await resendCodes({ pool: pool as never, owner: o, unseal, sendEmail, now: NOW + 13 * MIN });
+  assert.deepEqual(sent, ["guest@example.com"]);
+  const after = (await codesOf(db, 1)).at(-1)!;
+  assert.deepEqual([after.resend_state, Number(after.sent_at)], ["sent", NOW + 13 * MIN]);
+});
+
+test("2nd review A3: «Καθαρίστηκε» keeps an online code «withdrawing» (still deleted by the cron, still counted); from a reservation only while it is current", async () => {
+  const d = await freshDb();
+  harness.db = d;
+  harness.user = { id: 7, ownerId: OWNER, username: "rec", role: "reception", permissions: {}, displayName: "Μαρία" };
+  await d.query(`INSERT INTO rooms(id,owner_id,code,room_type,capacity,active,base_rate_cents,operational_status) VALUES(1,$1,'101','d',2,1,1,'clean')`, [OWNER]);
+  await d.query(`INSERT INTO smart_locks(owner_id,device_id,room_id,name,category,enabled,online,updated_at) VALUES($1,'lockdev101',1,'Door 101','jtmspro',1,1,1)`, [OWNER]);
+  const now = Date.now();
+  const day = (n: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now + n * DAY));
+  for (const [id, status, ci, co] of [[1, "confirmed", day(0), day(3)], [2, "cancelled", day(0), day(3)], [3, "checked_out", day(-4), day(-1)]] as const)
+    await d.query(`INSERT INTO bookings(id,owner_id,reference,guest_name,check_in,check_out,status,room_id,total_cents,balance_cents,created_at) VALUES($1,$2,$3,'G',$4,$5,$6,1,1,0,1)`, [id, OWNER, `CR-${id}`, ci, co, status]);
+  const code = async (bookingId: number) => Number((await d.query(`INSERT INTO door_codes(owner_id,booking_id,room_id,device_id,purpose,mode,status,tuya_password_id,note,valid_from,valid_to,created_at,updated_at) VALUES($1,$2,1,'lockdev101','booking','online','withdrawing','555','replaced',$3,$4,1,1) RETURNING id`, [OWNER, bookingId, now - DAY, now + 2 * DAY])).rows[0].id);
+  const w1 = await code(1), w2 = await code(2), w3 = await code(3);
+  const route = loadRoute("app/api/pms/reservations/[id]/door-code/route.ts") as { POST: (r: Request, c: unknown) => Promise<Response> };
+  const post = async (id: number, body: unknown) => { const r = await route.POST(new Request(`${ORIGIN}/api/pms/reservations/${id}/door-code`, { method: "POST", headers: { "Content-Type": "application/json", Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: String(id) }) }); return { status: r.status }; };
+  assert.equal((await post(1, { action: "cleared", id: w1 })).status, 200);
+  const row = (await d.query(`SELECT status,note,cleared_at,cleared_by FROM door_codes WHERE id=$1`, [w1])).rows[0];
+  assert.deepEqual([row.status, row.note, Number(row.cleared_by) === 7, Number(row.cleared_at) >= now], ["withdrawing", "replaced", true, true], "still withdrawing: the cron keeps deleting it at Tuya");
+  assert.equal((await post(2, { action: "cleared", id: w2 })).status, 403, "a cancelled booking's page: rooms.write only");
+  assert.equal((await post(3, { action: "cleared", id: w3 })).status, 403, "a past booking's page: rooms.write only");
+  harness.user = { id: 8, ownerId: OWNER, username: "mgr", role: "admin", permissions: {}, displayName: "Γιώργος" }; // Manager
+  assert.equal((await post(2, { action: "cleared", id: w2 })).status, 200, "a manager (rooms.write) may");
+  const lib = readFileSync("lib/smart-locks.ts", "utf8");
+  assert.doesNotMatch(lib, /THEN 'revoked'|cleared_by_staff/);
+  harness.db = null; harness.user = null;
 });

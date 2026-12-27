@@ -113,6 +113,8 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
     // every PaymentIntent read carries its dispute status (open / won / lost) when its charge is disputed
     const client = new Stripe(credentials.secretKey);
     if (x.action === "refund") {
+      // 2nd review: the request id is the Stripe idempotency key — no refund without one (no time-window fallback)
+      if (!x.requestId) return Response.json({ ok: false, error: "REQUEST_ID_REQUIRED" }, { status: 400 });
       const r = await refundFromPms(withTransaction, {
         listRefunds: async (pi) => (await client.refunds.list({ payment_intent: pi, limit: 100 })).data as unknown as StripeRefund[],
         retrieveIntent: async (pi) => (await client.paymentIntents.retrieve(pi, { expand: ["latest_charge"] })) as unknown as { id: string; status: string; amount_received: number; latest_charge: unknown },

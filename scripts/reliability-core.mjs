@@ -316,7 +316,7 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
     one(pool, `SELECT c.id,c.booking_id,c.mode,c.status,c.valid_to,c.updated_at,c.clear_code_encrypted<>'' AS has_clear,b.reference,r.code FROM door_codes c LEFT JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id LEFT JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
       WHERE c.owner_id=$1 AND c.purpose='booking' AND c.cleared_at IS NULL AND c.valid_to>$2 AND ((c.mode='offline' AND c.status IN ('superseded','cancelled','ended')) OR c.status IN ('withdrawing','uncertain')) ORDER BY c.valid_to LIMIT 20`, [owner, now]).catch(() => []),
     one(pool, `SELECT c.id,c.booking_id,c.note,c.resend_state,c.error,c.valid_to,c.updated_at,b.reference,r.code FROM door_codes c JOIN bookings b ON b.owner_id=c.owner_id AND b.id=c.booking_id LEFT JOIN rooms r ON r.owner_id=c.owner_id AND r.id=c.room_id
-      WHERE c.owner_id=$1 AND c.purpose='booking' AND c.status='active' AND c.valid_to>$2 AND b.status IN ('confirmed','checked_in') AND (c.note LIKE '%times_changed%' OR c.resend_state IN ('failed','no_email')) LIMIT 20`, [owner, now]).catch(() => []),
+      WHERE c.owner_id=$1 AND c.purpose='booking' AND c.status='active' AND c.valid_to>$2 AND b.status IN ('confirmed','checked_in') AND (c.note LIKE '%times_changed%' OR c.resend_state IN ('failed','no_email') OR (c.resend_state='sending' AND c.updated_at<$3)) LIMIT 20`, [owner, now, now - 30 * 60_000]).catch(() => []),
   ]);
   for (const d of doorFails) add("network", { key: `door:${d.booking_id}`, level: Number(d.attempts) >= 3 ? "fail" : "warn", text: `Κωδικός πόρτας ${d.reference ?? d.booking_id}${d.code ? ` (δωμ. ${d.code})` : ""}: δεν δημιουργήθηκε · ${String(d.error).slice(0, 120)}`, link: `/pms/reservations/${d.booking_id}`, at: Number(d.updated_at) });
   for (const l of lockErrs) add("network", { key: `lock:${l.device_id}`, level: "warn", text: `Κλειδαριά ${l.code ? `δωμ. ${l.code}` : l.name}: ${String(l.error).slice(0, 120)}`, link: "/pms/smart-locks", at: Number(l.updated_at) });
@@ -330,6 +330,8 @@ export async function checkReliability({ pool, owner, now = Date.now(), version 
   for (const c of doorFlags) {
     const where = `${c.reference ?? c.booking_id}${c.code ? ` (δωμ. ${c.code})` : ""}`;
     if (String(c.note).includes("times_changed")) add("network", { key: `door-times:${c.id}`, level: "warn", text: `Κωδικός πόρτας ${where}: η ώρα check-in / check-out άλλαξε ενώ η διαμονή είχε ξεκινήσει — ο κωδικός ισχύει έως ${hhmm(c.valid_to)}· «Νέος κωδικός» αν χρειάζεται`, link: `/pms/reservations/${c.booking_id}`, at: Number(c.updated_at) });
+    // 2nd review: a re-send claimed by a run that never finished (the cron takes it again after 10 minutes)
+    if (c.resend_state === "sending") add("network", { key: `door-resend:${c.id}`, level: "warn", text: `Κωδικός πόρτας ${where}: η αποστολή του νέου κωδικού στον επισκέπτη δεν ολοκληρώθηκε — ελέγξτε ή «Αποστολή κωδικού στον επισκέπτη»`, link: `/pms/reservations/${c.booking_id}`, at: Number(c.updated_at) });
     if (c.resend_state === "failed" || c.resend_state === "no_email") add("network", { key: `door-resend:${c.id}`, level: "warn", text: `Κωδικός πόρτας ${where}: ο νέος κωδικός δεν στάλθηκε στον επισκέπτη (${c.resend_state === "no_email" ? "χωρίς email" : String(c.error).slice(0, 100)}) — «Αποστολή κωδικού στον επισκέπτη»`, link: `/pms/reservations/${c.booking_id}`, at: Number(c.updated_at) });
   }
 

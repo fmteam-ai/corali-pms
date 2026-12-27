@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { audited } from "@/lib/audit";
-import { requireApiUser } from "@/lib/auth";
+import { forbidden, requireApiUser } from "@/lib/auth";
 import { bookingLanguage } from "@/lib/booking-i18n";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/notifications/email";
 import { allowAttempt } from "@/lib/request-limit";
 import { assertTrustedOrigin } from "@/lib/security/origin";
+import { can } from "@/lib/security/permissions";
 import { bookingDoorCodes, guestDoorCode, markCodeCleared, markDoorCodeSent, regenerateDoorCode, revealDoorCode } from "@/lib/smart-locks";
 import { auditBody } from "@/lib/smart-locks-core";
 import { doorCodeTitle } from "../../../../../../scripts/door-code-worker.mjs";
@@ -47,8 +48,10 @@ async function handlePOST(request: Request, context: { params: Promise<{ id: str
       return code ? Response.json({ ok: true, code }, { headers: noStore }) : Response.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
     }
     if (x.action === "cleared") {
-      const ok = await markCodeCleared(u.ownerId, x.id, u.id, id);
-      return Response.json({ ok, error: ok ? undefined : "NOT_FOUND", ...(await bookingDoorCodes(u.ownerId, id)) }, { status: ok ? 200 : 404 });
+      // review 26/12/2026 (2nd): reservations.edit only for a current booking; a cancelled / past one takes rooms.write
+      const err = await markCodeCleared(u.ownerId, x.id, u.id, id, can(u.role, "rooms.write", u.permissions));
+      if (err === "FORBIDDEN") return forbidden(u, "rooms.write", "door_code.cleared");
+      return Response.json({ ok: !err, error: err || undefined, ...(await bookingDoorCodes(u.ownerId, id)) }, { status: err ? 404 : 200 });
     }
     if (x.action === "regenerate") {
       if (!(await allowAttempt(`door-code:${u.ownerId}:${id}`, 10, 60 * 60_000, 60 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY_ATTEMPTS" }, { status: 429 });
