@@ -12,18 +12,21 @@ export type RefundDueInput = {
   refundPercent: number | null;
   checkIn: string;
   cancelledOn: string; // YYYY-MM-DD (hotel day of the cancellation)
+  cardFeeCents?: number; // owner decision «Α» 27/12/2026: the card processing fee charged on the booking — never refunded
 };
-export type RefundDue = { dueCents: number; refundableCents: number; retainedCents: number; refundedCents: number; outcome: string };
+export type RefundDue = { dueCents: number; refundableCents: number; retainedCents: number; refundedCents: number; outcome: string; cardFeeCents: number };
 
 const cents = (v: unknown) => Math.max(0, Math.trunc(Number(v) || 0));
 
 /** Only a cancelled reservation with money kept has a refund due; `retainedCents`: what the policy lets the hotel keep. */
 export function refundDue(x: RefundDueInput): RefundDue {
   const paid = cents(x.paymentsCents), refunded = cents(x.refundsCents);
-  if (x.status !== "cancelled" || paid <= 0) return { dueCents: 0, refundableCents: 0, retainedCents: 0, refundedCents: refunded, outcome: "none" };
-  const policy = cancellationRefund({ paidCents: paid, ratePolicy: x.ratePolicy, cancellationDays: x.cancellationDays, checkIn: x.checkIn, cancelledOn: x.cancelledOn, refundPercent: x.refundPercent });
+  if (x.status !== "cancelled" || paid <= 0) return { dueCents: 0, refundableCents: 0, retainedCents: 0, refundedCents: refunded, outcome: "none", cardFeeCents: 0 };
+  const policy = cancellationRefund({ paidCents: paid, ratePolicy: x.ratePolicy, cancellationDays: x.cancellationDays, checkIn: x.checkIn, cancelledOn: x.cancelledOn, refundPercent: x.refundPercent, cardFeeCents: cents(x.cardFeeCents) });
   const refundable = Math.min(paid, cents(policy.refundCents));
-  return { dueCents: Math.max(0, refundable - refunded), refundableCents: refundable, retainedCents: paid - refundable, refundedCents: refunded, outcome: String(policy.outcome) };
+  // the fee is named only when something comes back (on a non-refundable outcome nothing does anyway)
+  const fee = refundable > 0 || policy.outcome === "refund" || policy.outcome === "partial_refund" ? cents(policy.feeCents) : 0;
+  return { dueCents: Math.max(0, refundable - refunded), refundableCents: refundable, retainedCents: paid - refundable, refundedCents: refunded, outcome: String(policy.outcome), cardFeeCents: fee };
 }
 
 type MethodEntry = { entry_type: string; amount_cents: number | string; payment_method?: string | null; payer?: string | null; created_at?: number | string };

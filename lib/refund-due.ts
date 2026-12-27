@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { impliedInitialPayment } from "@/lib/folio";
 import { OTA_WORD_PG, otaBooking } from "@/lib/ota-booking";
 import { daysWaiting, heldByMethod, refundDue, type RefundDue } from "@/lib/refund-due-core";
+import { CARD_FEE_PG, cardFeeOf } from "../scripts/automation-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 
@@ -23,18 +24,19 @@ const policyOf = (b: BookingPolicy, now: number) => ({
 export type RefundDueView = RefundDue & { paidCents: number; held: { method: string; cents: number }[]; stripeHeldCents: number };
 
 /** «Προς επιστροφή» of one reservation from its folio view (lib/folio-db folioView): null when nothing applies. */
-export function refundDueView(b: BookingPolicy, folio: { summary: { payments: number; refunds: number }; entries: { entry_type: string; amount_cents: number | string; payment_method?: string | null; payer?: string | null; created_at?: number | string }[] }, now = Date.now()): RefundDueView | null {
+export function refundDueView(b: BookingPolicy, folio: { summary: { payments: number; refunds: number }; entries: { entry_type: string; amount_cents: number | string; payment_method?: string | null; payer?: string | null; created_at?: number | string; description?: string | null }[] }, now = Date.now()): RefundDueView | null {
   const ota = otaBooking(b);
   const entries = ota ? folio.entries.filter((e) => !otaHeld(e.payment_method)) : folio.entries;
   const sum = (type: string) => entries.filter((e) => e.entry_type === type).reduce((a, e) => a + Math.abs(Number(e.amount_cents)), 0);
   const payments = ota ? sum("payment") : folio.summary.payments, refunds = ota ? sum("refund") : folio.summary.refunds;
   if (b.status !== "cancelled" || !(payments > 0)) return null;
-  const due = refundDue({ ...policyOf(b, now), paymentsCents: payments, refundsCents: refunds });
+  // owner decision «Α» 27/12/2026: the card processing fee charged on a direct booking is not refunded
+  const due = refundDue({ ...policyOf(b, now), paymentsCents: payments, refundsCents: refunds, cardFeeCents: ota ? 0 : cardFeeOf(folio.entries) });
   const held = heldByMethod(entries);
   return { ...due, paidCents: payments, held, stripeHeldCents: held.find((h) => h.method === "stripe")?.cents ?? 0 };
 }
 
-export type RefundDueRow = { id: number; reference: string; guestName: string; dueCents: number; cancelledAt: number | null; days: number };
+export type RefundDueRow = { id: number; reference: string; guestName: string; dueCents: number; cancelledAt: number | null; days: number; cardFeeCents: number };
 
 /**
  * Cancelled reservations with money still owed back under the policy, longest waiting first. The policy's due is
@@ -48,11 +50,11 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
     `SELECT * FROM (
        SELECT b.id,b.reference,b.guest_name,b.status,b.check_in,b.rate_policy,b.cancellation_days,b.refund_percent,b.cancelled_at,b.total_cents,b.balance_cents,b.folio_initialized_at,
               (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) AS ota,
-              (COALESCE(f.paid,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_paid,0) ELSE 0 END)::bigint AS paid,(COALESCE(f.refunded,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_refunded,0) ELSE 0 END)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,
+              (COALESCE(f.paid,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_paid,0) ELSE 0 END)::bigint AS paid,(COALESCE(f.refunded,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_refunded,0) ELSE 0 END)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,GREATEST(0,COALESCE(f.card_fee,0))::bigint AS card_fee,
               EXISTS(SELECT 1 FROM booking_nightly_rates n WHERE n.owner_id=b.owner_id AND n.booking_id=b.id) AS has_nights
          FROM bookings b
          LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed,
-                             sum(CASE WHEN entry_type='payment' AND payment_method IN ('prior','ota') THEN -amount_cents ELSE 0 END) AS ota_paid,sum(CASE WHEN entry_type='refund' AND payment_method IN ('prior','ota') THEN amount_cents ELSE 0 END) AS ota_refunded
+                             sum(CASE WHEN entry_type='payment' AND payment_method IN ('prior','ota') THEN -amount_cents ELSE 0 END) AS ota_paid,sum(CASE WHEN entry_type='charge' AND description ~* '${CARD_FEE_PG}' THEN amount_cents ELSE 0 END) AS card_fee,sum(CASE WHEN entry_type='refund' AND payment_method IN ('prior','ota') THEN amount_cents ELSE 0 END) AS ota_refunded
                       FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
         WHERE b.owner_id=$1 AND b.status='cancelled' AND COALESCE(b.rate_policy,'')<>'non_refundable' AND COALESCE(b.refund_percent,100)>0
           -- check_in is TEXT: compared as text (YYYY-MM-DD sorts as a date), never cast — one malformed or impossible
@@ -71,8 +73,8 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
     const implied = !b.ota && !b.folio_initialized_at && !b.has_nights ? impliedInitialPayment(Number(b.total_cents), Number(b.balance_cents), [Number(b.signed)]) : 0;
     // one reservation whose dates cannot be worked out (an impossible day) is left out, never the whole list
     let due: ReturnType<typeof refundDue>;
-    try { due = refundDue({ ...policyOf(b as BookingPolicy, now), paymentsCents: Number(b.paid) + implied, refundsCents: Number(b.refunded) }); } catch { continue; }
-    if (due.dueCents > 0) rows.push({ id: Number(b.id), reference: String(b.reference), guestName: String(b.guest_name ?? ""), dueCents: due.dueCents, cancelledAt: b.cancelled_at ? Number(b.cancelled_at) : null, days: b.cancelled_at ? daysWaiting(Number(b.cancelled_at), now) : 0 });
+    try { due = refundDue({ ...policyOf(b as BookingPolicy, now), paymentsCents: Number(b.paid) + implied, refundsCents: Number(b.refunded), cardFeeCents: b.ota ? 0 : Number(b.card_fee) }); } catch { continue; }
+    if (due.dueCents > 0) rows.push({ id: Number(b.id), reference: String(b.reference), guestName: String(b.guest_name ?? ""), dueCents: due.dueCents, cancelledAt: b.cancelled_at ? Number(b.cancelled_at) : null, days: b.cancelled_at ? daysWaiting(Number(b.cancelled_at), now) : 0, cardFeeCents: due.cardFeeCents });
   }
   return rows.sort((a, b) => b.days - a.days || a.id - b.id);
 }

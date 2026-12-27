@@ -10,10 +10,15 @@ export declare function whatsappVariables(event: string, values: Record<string, 
 export declare function reviewRoute(rating: unknown): "public" | "private" | null;
 export declare const triggeredEvents: string[];
 export declare function guestMessaging(channel: unknown): boolean;
-export declare function cancellationRefund(input: { paidCents: number; ratePolicy: unknown; cancellationDays: unknown; checkIn: string; cancelledOn: string; refundPercent?: unknown }): { outcome: "none_paid" | "refund" | "partial_refund" | "no_refund"; freeUntil: string | null; refundCents: number; percent: number };
+export declare function cancellationRefund(input: { paidCents: number; ratePolicy: unknown; cancellationDays: unknown; checkIn: string; cancelledOn: string; refundPercent?: unknown; cardFeeCents?: unknown }): { outcome: "none_paid" | "refund" | "partial_refund" | "no_refund"; freeUntil: string | null; refundCents: number; percent: number; feeCents: number };
+export declare const CARD_FEE_RE: RegExp;
+export declare const CARD_FEE_PG: string;
+export declare function cardFeeOf(entries: readonly { entry_type?: unknown; description?: unknown; amount_cents?: unknown }[] | null | undefined): number;
+export declare function cardFeeSql(owner: string, booking: string): string;
+export declare const cardFeeKeptTexts: Record<string, string>;
 export declare const cancellationReasons: string[];
 export declare function reasonText(code: string, lang: string, custom?: string | null): string;
-export declare function refundText(outcome: string, lang: string, extra?: { paid?: string; freeUntil?: string | null; nonRefundable?: boolean; refund?: string; percent?: number }): string;
+export declare function refundText(outcome: string, lang: string, extra?: { paid?: string; freeUntil?: string | null; nonRefundable?: boolean; refund?: string; percent?: number; fee?: string }): string;
 export declare const triggeredTemplates: Record<"payment_failed" | "cancellation" | "modification", Record<"el" | "en" | "fr" | "de" | "it" | "es", { subject: string; body: string }>>;
 export declare const ALWAYS_ON_EVENTS: string[];
 export declare function eventOn(event: string, enabled: Record<string, boolean> | null | undefined, scheduledOn: boolean): boolean;

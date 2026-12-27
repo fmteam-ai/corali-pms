@@ -1,3 +1,4 @@
+import { cardFeeSql } from "../../../../../scripts/automation-core.mjs";
 import { audited } from "@/lib/audit";
 import { assertRoomsFree } from "../../../../../scripts/room-hold-core.mjs";
 import { reservationSnapshot } from "@/lib/audit-snapshots";
@@ -60,6 +61,8 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
     let vacatedOld = false; // (9th review LOW-3: the room left by a move was freed — nobody else in it)
     const { saved: updated, prevRoomId } = await withTransaction(async (client) => {
       const locked=await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2 FOR UPDATE",[user.ownerId,id]); const before=locked.rows[0];
+      // owner decision «Α» 27/12/2026: the card processing fee charged on the booking (not refunded on a cancellation)
+      const feeOf=async()=>({...before,card_fee_cents:Number((await client.query(`SELECT ${cardFeeSql("$1","$2")} AS fee`,[user.ownerId,id])).rows[0]?.fee??0)});
       if(!before) throw new Error("NOT_FOUND"); if(Number(before.version)!==input.version) throw new Error("VERSION_CONFLICT");
       if (!validReservationTransition(String(before.status), input.action)) throw new Error("INVALID_TRANSITION");
       const next={roomId:input.roomId===undefined?before.room_id:input.roomId,checkIn:input.checkIn??before.check_in,checkOut:input.checkOut??before.check_out,status:before.status,checkedInAt:before.checked_in_at,checkedOutAt:before.checked_out_at};
@@ -115,12 +118,12 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
       let saved=result.rows[0];
       if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await adjustClimateFeeOnMove(client,user.ownerId,{id,adults:Number(before.adults??1),children:Number(before.children??0)},next.checkIn,next.checkOut,String(user.id));await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
       if(['move','cancel','no_show','confirm'].includes(input.action)){await enqueueAvailability(client,user.ownerId,String(before.check_in),String(before.check_out),input.action);if(input.action==='move')await enqueueAvailability(client,user.ownerId,next.checkIn,next.checkOut,'move');}
-      if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
+      if(input.action==="cancel"&&input.notifyGuest)await queueGuestMessage(client,user.ownerId,before,"cancellation",cancellationPayload(await feeOf(),input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday()));
       // owner 26/12/2026: a change of dates / room — the guest's «modification» message (new dates or room type; when
       // «notify guest» is on) and the hotel's notification; a cancellation — the hotel's notification and «refund due»
       // under the policy. Written with the change (SAVEPOINT inside), sent by the cron after commit.
       if(input.action==="move")await afterBookingChange(client,user.ownerId,id,before,{source:otaBooking(before)?"ota":"reception",actorLabel:user.displayName||user.username,guestMessage:input.notifyGuest?"auto":false});
-      if(input.action==="cancel"){const pay=cancellationPayload(before,input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday());// review 26/12/2026: an OTA booking's money is refunded by the channel — no «refund due» (as run-channel-sync.mjs);
+      if(input.action==="cancel"){const pay=cancellationPayload(await feeOf(),input.reason&&input.reason!=="other"?input.reason:"hotel",input.reason==="other"?input.note??null:null,hotelToday());// review 26/12/2026: an OTA booking's money is refunded by the channel — no «refund due» (as run-channel-sync.mjs);
         // the reason in the hotel's Greek words (the PMS's own cancellation-reason labels), not its code
         const ota=otaBooking(before);// review 27/12/2026: the same channel rule as the refund list (lib/ota-booking.ts)
         await afterBookingCancel(client,user.ownerId,id,{source:otaBooking(before)?"ota":"reception",actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason?pmsT("el")(`res.reason.${input.reason}`):"",refundCents:ota?0:pay.refundCents})}

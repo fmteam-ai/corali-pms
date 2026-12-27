@@ -106,3 +106,11 @@ export function impliedInitialPayment(totalCents: number, balanceCents: number, 
   const implied = Number(totalCents) + signedEntries.reduce((sum, v) => sum + Number(v), 0) - Number(balanceCents);
   return Math.max(0, Math.trunc(implied));
 }
+
+/** Owner 27/12/2026: a cancelled (or no-show) booking owes nothing — its folio may still read «charges − payments +
+ * refunds» > 0 (e.g. a full refund of 122,31 € leaves the nights in place), which is never a debt. A credit (< 0: money
+ * still to give back) is shown as it is. The stored balance and the movements are not changed. */
+export const closedWithoutStay = (status: string | null | undefined) => status === "cancelled" || status === "no_show";
+export function owedBalance(status: string | null | undefined, balanceCents: number): { cents: number; waived: boolean } {
+  return closedWithoutStay(status) && balanceCents > 0 ? { cents: 0, waived: true } : { cents: balanceCents, waived: false };
+}

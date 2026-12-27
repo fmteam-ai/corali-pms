@@ -10,7 +10,7 @@ function pendingAmount(cents: number, lang: PmsLang) {
 }
 
 type Unknown = { id: number; amountCents: number; createdAt: number; automatic: boolean; paymentIntent?: string | null };
-type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null; refundable?: { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number }[]; unbooked?: { refundId: string; paymentIntent: string; cents: number; status: string }[]; refundHold?: boolean };
+type State = { configured: boolean; authorization: { cents: number; at: number; capturing?: boolean } | null; savedCard: boolean; balanceCents: number; heldDays?: number; deadline: number | null; unknown?: Unknown[]; dispute?: { id: number; amountCents: number; createdAt: number; kind?: string } | null; staleLink?: { id: number; session: string | null; amountCents: number } | null; refundable?: { paymentIntent: string; paidCents: number; refundedCents: number; refundableCents: number; at: number; cardFeeKeptCents: number }[]; unbooked?: { refundId: string; paymentIntent: string; cents: number; status: string }[]; refundHold?: boolean };
 /** «Δεν έγινε χρέωση» needs a typed confirmation: the prompt says why (unknown-card-charge confirmUnknownNotCharged). */
 const TYPE_CONFIRM: Record<string, PmsKey> = { no_customer: "stp.unknown.typeConfirmNoCustomer", too_many: "stp.unknown.typeConfirmTooMany", missing: "stp.unknown.typeConfirmMissing", currency: "stp.unknown.typeConfirmCurrency", disputed: "stp.unknown.typeConfirmDisputed" };
 const UNKNOWN_ERRORS = ["CLOSE_CHECK_MONEY", "INVALID_PAYMENT_ID", "NOT_UNKNOWN", "PI_NOT_FOUND", "PI_NOT_SUCCEEDED", "PI_CUSTOMER_MISMATCH", "PI_AMOUNT_MISMATCH", "PI_OTHER_OPERATION", "PI_ALREADY_RECORDED", "PI_REFUNDED", "PI_DISPUTED", "PI_CURRENCY_MISMATCH", "PI_TOO_OLD", "STRIPE_UNREACHABLE", "CONFIRM_NO_CHARGE", "UNKNOWN_CHARGE_FOUND"];
@@ -225,6 +225,7 @@ export function StripePanel({ lang, bookingId, canWrite }: { lang: PmsLang; book
       {refundable.length > 0 && (
         <section id="stripe-refund" data-stripe-refund>
           <p><b>{t("stp.refund.title")}</b></p>
+          {refundable.some((p) => p.cardFeeKeptCents > 0) && <p className="hint" data-card-fee-kept={refundable[0].cardFeeKeptCents}><small>{t("refunds.cardFeeKept", { amount: euro(Math.max(...refundable.map((p) => p.cardFeeKeptCents))) })}</small></p>}
           {refundable.map((p) => <RefundRow key={p.paymentIntent} payment={p} euro={euro} label={t("stp.refund.payment", { pi: p.paymentIntent, paid: euro(p.paidCents) }) + (p.refundedCents > 0 ? t("stp.refund.refunded", { amount: euro(p.refundedCents) }) : "")} amountLabel={t("stp.amount")} button={t("stp.refund.button")} disabled={busy || !canWrite} onRefund={(cents) => refund(p.paymentIntent, cents)} />)}
         </section>
       )}

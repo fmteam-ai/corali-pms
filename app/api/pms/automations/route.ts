@@ -7,6 +7,7 @@ import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { bookingLanguages } from "@/lib/booking-i18n";
+import { historyFilter, historyPage, historyQuery } from "@/lib/delivery-history";
 import { messageEvents, requiredVariables, withDefaultTemplates, type MessageEvent } from "@/lib/message-templates";
 
 const template = z.object({ subject: z.string().trim().min(3).max(200), body: z.string().trim().min(10).max(4000), whatsappTemplate: z.string().trim().max(120).regex(/^[a-z0-9_]*$/) });
@@ -25,13 +26,23 @@ const input = z.object({
 
 const defaultEvents: Record<MessageEvent, boolean> = { confirmation: true, pre_arrival: true, checkin: true, welcome: true, instay: false, balance: true, pre_departure: true, review: false, payment_failed: true, cancellation: true, modification: true };
 
-export async function GET() {
+export async function GET(request?: Request) {
   const u = await requireApiUser("integrations.read");
   if (u instanceof Response) return u;
-  const [row, history] = await Promise.all([
+  // owner 27/12/2026: the delivery history — the last 7 days by default, from–to (Athens days) and a booking
+  // reference for older ones, filtered here with a row limit (`more` says there are more rows)
+  const params = new URL(request?.url ?? "http://localhost/").searchParams;
+  const filter = historyFilter(params);
+  const hq = historyQuery(u.ownerId, filter);
+  if (params.get("history") === "1") {
+    const rows = (await db().query(hq.sql, hq.params)).rows;
+    return Response.json({ ok: true, filter, ...historyPage(rows, filter.limit) });
+  }
+  const [row, historyRows] = await Promise.all([
     db().query(`SELECT * FROM message_automation_settings WHERE owner_id=$1`, [u.ownerId]),
-    db().query(`SELECT d.id,d.event_key,d.channel,d.scheduled_at,d.status,d.attempts,d.last_error,d.sent_at,b.reference FROM message_deliveries d JOIN bookings b ON b.id=d.booking_id AND b.owner_id=d.owner_id WHERE d.owner_id=$1 ORDER BY d.id DESC LIMIT 100`, [u.ownerId]),
+    db().query(hq.sql, hq.params),
   ]);
+  const page = historyPage(historyRows.rows, filter.limit);
   const s = row.rows[0];
   const parse = (v: string, fallback: unknown) => { try { return JSON.parse(v); } catch { return fallback; } };
   const settings = s
@@ -43,7 +54,7 @@ export async function GET() {
         events: savedEventFlags(parse(s.events_json, {}), Number(s.enabled) === 1, defaultEvents), templates: withDefaultTemplates(parse(s.templates_json, {})),
       }
     : { enabled: false, emailEnabled: true, whatsappEnabled: false, checkinDaysBefore: 3, balanceDaysBeforeCheckout: 1, reviewDaysAfterCheckout: 2, sendHour: 10, preArrivalHour: 15, welcomeHour: 16, preDepartureHour: 18, reviewUrl: "", tripadvisorUrl: "", events: defaultEvents, templates: withDefaultTemplates({}) };
-  return Response.json({ ok: true, settings, history: history.rows });
+  return Response.json({ ok: true, settings, filter, ...page });
 }
 
 async function handlePUT(request: Request) {

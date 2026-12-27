@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { pmsLocale, pmsT, type PmsKey, type PmsLang } from "@/lib/pms-i18n";
-import { payers, summarizeFolio, type FolioSummary } from "@/lib/folio";
+import { owedBalance, payers, summarizeFolio, type FolioSummary } from "@/lib/folio";
 import { FiscalPanel } from "./fiscal-panel";
 import { actorOf } from "@/lib/booking-history-core";
 import { actorText } from "@/lib/booking-history-labels";
@@ -17,7 +17,7 @@ const methods = ["cash", "pos", "bank", "stripe", "viva", "other"] as const;
 // a card refund through Stripe is made with «Επιστροφή μέσω Stripe» and booked by itself: never typed in here (the API refuses it)
 const refundMethods = methods.filter((m) => m !== "stripe");
 
-export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0 }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number }) {
+export function FolioPanel({ lang, bookingId, reference, guestName, initial, canWrite, canEditRates, refundDueCents = 0, cardFeeKeptCents = 0, status = "" }: { lang: PmsLang; bookingId: number; reference: string; guestName: string; initial: Folio; canWrite: boolean; canEditRates: boolean; refundDueCents?: number; cardFeeKeptCents?: number; status?: string }) {
   const t = pmsT(lang);
   const router = useRouter();
   const locale = pmsLocale(lang);
@@ -80,6 +80,8 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
   const draftNights = nights.map((n) => ({ stay_date: n.stay_date, amount_cents: Math.round(Number(n.value || 0) * 100), payer: n.payer }));
   const nightsChanged = nights.some((n, i) => Math.round(Number(n.value) * 100) !== Number(folio.nights[i]?.amount_cents) || n.payer !== folio.nights[i]?.payer);
   const s = nightsChanged ? summarizeFolio(draftNights, folio.entries) : folio.summary;
+  const owed = owedBalance(status, s.balance);
+  const notOwedText = t(status === "no_show" ? "folio.notOwedNoShow" : "folio.notOwed", { amount: money(0) });
   const usedPayers = payers.filter((p) => p === "guest" || s.byPayer[p].charges !== 0 || s.byPayer[p].paid !== 0 || folio.payers.some((d) => d.payer_type === p));
   const detail = (p: "company" | "agency") => folio.payers.find((d) => d.payer_type === p);
   const weekday = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" });
@@ -101,12 +103,17 @@ export function FolioPanel({ lang, bookingId, reference, guestName, initial, can
         <div className="total"><small>{t("folio.charges")}</small><b>{money(s.charges)}</b></div>
         <div><small>{t("folio.payments")}</small><b>{money(s.payments)}</b></div>
         {s.refunds > 0 && <div><small>{t("folio.refunds")}</small><b>{money(s.refunds)}</b></div>}
-        <div className={s.balance > 0 ? "due" : "settled"}><small>{s.balance < 0 ? t("folio.credit") : t("folio.balance")}</small><b>{money(Math.abs(s.balance))}</b></div>
+        {/* owner 27/12/2026: a cancelled / no-show booking owes nothing — «0 € · ακυρωμένη κράτηση, δεν οφείλεται», not red */}
+        {owed.waived
+          ? <div className="settled" data-not-owed="1"><small>{t("folio.balance")}</small><b>{notOwedText}</b></div>
+          : <div className={s.balance > 0 ? "due" : "settled"}><small>{s.balance < 0 ? t("folio.credit") : t("folio.balance")}</small><b>{money(Math.abs(s.balance))}</b></div>}
       </div>
 
+      {/* owner decision «Α» 27/12/2026: the card processing fee is non-refundable */}
+      {cardFeeKeptCents > 0 && <p className="hint" data-card-fee-kept={cardFeeKeptCents}>{t("refunds.cardFeeKept", { amount: money(cardFeeKeptCents) })}</p>}
       <h3>{t("folio.byPayer")}</h3>
       <div className="tableWrap"><table><thead><tr><th>{t("folio.payer")}</th><th>{t("folio.charges")}</th><th>{t("folio.paid")}</th><th>{t("folio.balance")}</th></tr></thead>
-        <tbody>{usedPayers.map((p) => <tr key={p}><td>{t(`folio.payer.${p}` as PmsKey)}{p !== "guest" && detail(p)?.name ? ` · ${detail(p)?.name}` : ""}</td><td>{money(s.byPayer[p].charges)}</td><td>{money(s.byPayer[p].paid)}</td><td className={s.byPayer[p].balance > 0 ? "debit" : "credit"}>{money(s.byPayer[p].balance)}</td></tr>)}</tbody></table></div>
+        <tbody>{usedPayers.map((p) => <tr key={p}><td>{t(`folio.payer.${p}` as PmsKey)}{p !== "guest" && detail(p)?.name ? ` · ${detail(p)?.name}` : ""}</td><td>{money(s.byPayer[p].charges)}</td><td>{money(s.byPayer[p].paid)}</td>{owedBalance(status, s.byPayer[p].balance).waived ? <td className="credit" data-not-owed="1">{notOwedText}</td> : <td className={s.byPayer[p].balance > 0 ? "debit" : "credit"}>{money(s.byPayer[p].balance)}</td>}</tr>)}</tbody></table></div>
 
       <h3>{t("folio.nightly")}</h3>
       {canEditRates && <p className="hint">{t("folio.nightlyHint")}</p>}

@@ -122,17 +122,34 @@ export function guestMessaging(channel) {
  * nothing paid → "none_paid"; non-refundable rate or cancelled after the free-cancellation deadline → "no_refund";
  * otherwise "refund". The free-cancellation deadline is `cancellationDays` before check-in.
  */
-export function cancellationRefund({ paidCents, ratePolicy, cancellationDays, checkIn, cancelledOn, refundPercent = null }) {
+export function cancellationRefund({ paidCents, ratePolicy, cancellationDays, checkIn, cancelledOn, refundPercent = null, cardFeeCents = 0 }) {
   const paid = Math.max(0, Math.trunc(Number(paidCents) || 0));
-  if (!(paid > 0)) return { outcome: "none_paid", freeUntil: null, refundCents: 0, percent: 0 };
+  // Owner decision «Α» 27/12/2026: the card processing fee actually charged on the booking is non-refundable — the
+  // refundable base is what was paid less that fee (never below 0); a partly refundable plan's share is of that base.
+  const feeCents = Math.min(paid, Math.max(0, Math.trunc(Number(cardFeeCents) || 0)));
+  if (!(paid > 0)) return { outcome: "none_paid", freeUntil: null, refundCents: 0, percent: 0, feeCents: 0 };
   const percent = String(ratePolicy ?? "") === "non_refundable" ? 0 : refundPercent === null || refundPercent === undefined || refundPercent === "" ? 100 : Math.max(0, Math.min(100, Math.trunc(Number(refundPercent))));
-  if (percent === 0) return { outcome: "no_refund", freeUntil: null, refundCents: 0, percent };
+  if (percent === 0) return { outcome: "no_refund", freeUntil: null, refundCents: 0, percent, feeCents };
   const until = new Date(`${checkIn}T00:00:00Z`);
   until.setUTCDate(until.getUTCDate() - Math.max(0, Number(cancellationDays ?? 0)));
   const freeUntil = until.toISOString().slice(0, 10);
-  if (cancelledOn > freeUntil) return { outcome: "no_refund", freeUntil, refundCents: 0, percent };
-  // Partly refundable: only the plan's share of what was paid comes back.
-  return percent === 100 ? { outcome: "refund", freeUntil, refundCents: paid, percent } : { outcome: "partial_refund", freeUntil, refundCents: Math.round((paid * percent) / 100), percent };
+  if (cancelledOn > freeUntil) return { outcome: "no_refund", freeUntil, refundCents: 0, percent, feeCents };
+  const base = paid - feeCents;
+  // Partly refundable: only the plan's share of what was paid (less the card fee) comes back.
+  return percent === 100 ? { outcome: "refund", freeUntil, refundCents: base, percent, feeCents } : { outcome: "partial_refund", freeUntil, refundCents: Math.round((base * percent) / 100), percent, feeCents };
+}
+
+/** The folio line of the card processing fee (online checkout: «Χρέωση επεξεργασίας κάρτας / Card processing fee»). */
+export const CARD_FEE_RE = /card processing fee|επεξεργασίας κάρτας/i;
+export const CARD_FEE_PG = "card processing fee|επεξεργασίας κάρτας";
+/** The card fee actually charged on a booking: its folio charge lines (never below 0). */
+export function cardFeeOf(entries) {
+  const sum = (entries ?? []).filter((e) => String(e?.entry_type) === "charge" && CARD_FEE_RE.test(String(e?.description ?? ""))).reduce((a, e) => a + Math.trunc(Number(e.amount_cents) || 0), 0);
+  return Math.max(0, sum);
+}
+/** The same in SQL, for one booking (owner / booking id expressions, e.g. "b.owner_id","b.id"). */
+export function cardFeeSql(owner, booking) {
+  return `(SELECT GREATEST(0,COALESCE(sum(cf.amount_cents),0))::bigint FROM folio_entries cf WHERE cf.owner_id=${owner} AND cf.booking_id=${booking} AND cf.entry_type='charge' AND cf.description ~* '${CARD_FEE_PG}')`;
 }
 
 const reasonTexts = {
@@ -157,14 +174,20 @@ const refundTexts = {
   partial_refund: { el: "Σύμφωνα με την πολιτική (μερικώς επιστρέψιμη τιμή), θα σας επιστραφεί το {percent}% του ποσού που έχει πληρωθεί: {refund} από {paid}.", en: "In line with the policy (partly refundable rate), {percent}% of the amount paid will be refunded: {refund} of {paid}.", fr: "Conformément à la politique (tarif partiellement remboursable), {percent} % du montant payé vous sera remboursé : {refund} sur {paid}.", de: "Gemäß den Bedingungen (teilweise erstattbarer Tarif) werden {percent} % des bezahlten Betrags erstattet: {refund} von {paid}.", it: "Secondo la politica (tariffa parzialmente rimborsabile), le sarà rimborsato il {percent}% dell’importo pagato: {refund} su {paid}.", es: "Según la política (tarifa parcialmente reembolsable), se le reembolsará el {percent} % del importe pagado: {refund} de {paid}." },
   none_paid: { el: "Δεν είχε γίνει καμία πληρωμή, επομένως δεν υπάρχει χρέωση ούτε επιστροφή.", en: "No payment had been made, so there is nothing to charge or refund.", fr: "Aucun paiement n’avait été effectué : il n’y a donc rien à débiter ni à rembourser.", de: "Es wurde keine Zahlung geleistet, daher gibt es weder eine Belastung noch eine Erstattung.", it: "Non era stato effettuato alcun pagamento: non c’è nulla da addebitare né da rimborsare.", es: "No se había realizado ningún pago, por lo que no hay nada que cobrar ni reembolsar." },
 };
+// Owner decision «Α» 27/12/2026: said with every refund of a booking whose card processing fee is kept
+export const cardFeeKeptTexts = { el: " Η χρέωση επεξεργασίας κάρτας {fee} δεν επιστρέφεται.", en: " The card processing fee of {fee} is non-refundable.", fr: " Les frais de traitement de carte de {fee} ne sont pas remboursables.", de: " Die Kartenbearbeitungsgebühr von {fee} wird nicht erstattet.", it: " La commissione di elaborazione carta di {fee} non è rimborsabile.", es: " La comisión de procesamiento de la tarjeta de {fee} no es reembolsable." };
 const whenTexts = { el: " (η δωρεάν ακύρωση ίσχυε έως {date})", en: " (free cancellation was possible until {date})", fr: " (l’annulation gratuite était possible jusqu’au {date})", de: " (kostenlose Stornierung war bis {date} möglich)", it: " (la cancellazione gratuita era possibile fino al {date})", es: " (la cancelación gratuita era posible hasta el {date})" };
 const nonRefundableWhen = { el: " (μη επιστρέψιμη τιμή)", en: " (non-refundable rate)", fr: " (tarif non remboursable)", de: " (nicht erstattbarer Tarif)", it: " (tariffa non rimborsabile)", es: " (tarifa no reembolsable)" };
 
 /** Refund sentence for the cancellation message, in the guest's language. */
-export function refundText(outcome, lang, { paid, freeUntil, nonRefundable, refund, percent } = {}) {
+export function refundText(outcome, lang, { paid, freeUntil, nonRefundable, refund, percent, fee } = {}) {
   const set = refundTexts[outcome] ?? refundTexts.none_paid;
   const when = outcome !== "no_refund" ? "" : nonRefundable ? (nonRefundableWhen[lang] ?? nonRefundableWhen.en) : freeUntil ? (whenTexts[lang] ?? whenTexts.en).replace("{date}", freeUntil) : "";
-  return (set[lang] ?? set.en).replace("{paid}", paid ?? "").replace("{when}", when).replace("{refund}", refund ?? "").replace("{percent}", String(percent ?? ""));
+  // a kept card fee: a full refund gives back what was paid less the fee (that amount is named), and it is said why
+  const kept = fee && (outcome === "refund" || outcome === "partial_refund");
+  const shown = kept && outcome === "refund" ? refund ?? paid : paid;
+  const text = (set[lang] ?? set.en).replace("{paid}", shown ?? "").replace("{when}", when).replace("{refund}", refund ?? "").replace("{percent}", String(percent ?? ""));
+  return kept ? `${text}${(cardFeeKeptTexts[lang] ?? cardFeeKeptTexts.en).replace("{fee}", fee)}` : text;
 }
 
 /** Default texts of the triggered messages (editable per language in PMS → Automated messages). */

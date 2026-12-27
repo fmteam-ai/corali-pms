@@ -169,6 +169,8 @@ export function composeHotelAlert(row, { pmsOrigin = "" } = {}) {
   const amounts = row.event === "abandoned_booking" ? `Σύνολο ${euro(s.totalCents)} · προς πληρωμή ${euro(s.payableCents ?? s.totalCents)} · δεν πληρώθηκε`
     : row.event === "refund_due" ? `Επιστροφή ${euro(d.refundCents ?? 0)} · σύνολο ${euro(s.totalCents)}`
     : row.event === "payment_failed" ? `Οφειλή ${euro(d.amountCents ?? s.balanceCents)} · σύνολο ${euro(s.totalCents)}`
+    // owner 27/12/2026: a cancelled / no-show booking owes nothing — never «υπόλοιπο X» as a debt
+    : row.event === "booking_cancelled" || ["cancelled", "no_show"].includes(String(s.status ?? "")) ? `Σύνολο ${euro(s.totalCents)} · πληρωμένο ${euro(paid)} · ακυρωμένη κράτηση, δεν οφείλεται`
     : `Σύνολο ${euro(s.totalCents)} · πληρωμένο ${euro(paid)} · υπόλοιπο ${euro(s.balanceCents)}`;
   const guests = `${Number(s.adults ?? 0)} ενήλικες${Number(s.children ?? 0) ? ` + ${Number(s.children)} παιδιά` : ""}`;
   const origin = String(pmsOrigin || "").replace(/\/$/, "");

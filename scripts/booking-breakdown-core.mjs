@@ -110,10 +110,11 @@ export async function loadBookingBreakdown(q, ownerId, bookingIds, lang, { today
   for (const key of ["extra", "fee", "adjustment", "card_fee", "discount"]) lines.push(...ordered.filter((g) => g.key === key));
   const totalCents = hasFolio ? lines.reduce((a, l) => a + l.amountCents, 0) : totalBooked;
   const paidCents = hasFolio ? payments - refunds : Math.max(0, totalBooked - balanceBooked);
-  const balanceCents = hasFolio ? Math.max(0, totalCents - paidCents) : balanceBooked;
+  const live = bookings.filter((b) => !["cancelled", "no_show"].includes(String(b.status)));
+  // owner 27/12/2026: a cancelled / no-show stay owes nothing — after a full refund its folio still holds the nights
+  const balanceCents = !live.length ? 0 : hasFolio ? Math.max(0, totalCents - paidCents) : balanceBooked;
   const p = policyRow.rows[0];
   const policy = { active: Number(p?.full_payment_window_active ?? 1) === 1, days: Number(p?.full_payment_days_before_arrival ?? 7) };
-  const live = bookings.filter((b) => !["cancelled", "no_show"].includes(String(b.status)));
   const bm = balanceMode(balanceCents, live[0] ?? bookings[0], policy, today);
   return { lines, totalCents, paidCents, balanceCents, balanceMode: bm.mode, balanceDate: bm.date };
 }

@@ -15,7 +15,7 @@ export function RefundsDueList({ lang, rows }: { lang: PmsLang; rows: RefundDueR
         <tbody>{rows.slice(0, 30).map((r) => (
           <tr key={r.id} className={r.days >= 7 ? "debit" : ""}>
             <td><Link href={`/pms/reservations/${r.id}`}>{r.reference}</Link> · {r.guestName}</td>
-            <td><b>{money(r.dueCents)}</b></td>
+            <td><b>{money(r.dueCents)}</b>{r.cardFeeCents > 0 && <><br /><small className="muted" data-card-fee-kept={r.cardFeeCents}>{t("refunds.cardFeeKept", { amount: money(r.cardFeeCents) })}</small></>}</td>
             <td>{t("refunds.days", { n: String(r.days) })}</td>
           </tr>
         ))}</tbody></table></div>

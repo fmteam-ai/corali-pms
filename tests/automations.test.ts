@@ -72,9 +72,9 @@ test("settings read as strings from BIGINT columns still schedule correctly",()=
 test("cancellation message: refund under the policy, reasons and WhatsApp parameters", async () => {
   const { cancellationRefund, refundText, reasonText, guestMessaging, whatsappVariables, eligible, triggeredTemplates } = await import("../scripts/automation-core.mjs");
   const base = { paidCents: 11640, ratePolicy: "flexible", cancellationDays: 14, checkIn: "2026-11-20" };
-  assert.deepEqual(cancellationRefund({ ...base, cancelledOn: "2026-11-01" }), { outcome: "refund", freeUntil: "2026-11-06", refundCents: 11640, percent: 100 });
+  assert.deepEqual(cancellationRefund({ ...base, cancelledOn: "2026-11-01" }), { outcome: "refund", freeUntil: "2026-11-06", refundCents: 11640, percent: 100, feeCents: 0 });
   assert.equal(cancellationRefund({ ...base, cancelledOn: "2026-11-10" }).outcome, "no_refund");
-  assert.deepEqual(cancellationRefund({ ...base, ratePolicy: "partly_refundable", refundPercent: 50, cancellationDays: 30, cancelledOn: "2026-10-01" }), { outcome: "partial_refund", freeUntil: "2026-10-21", refundCents: 5820, percent: 50 });
+  assert.deepEqual(cancellationRefund({ ...base, ratePolicy: "partly_refundable", refundPercent: 50, cancellationDays: 30, cancelledOn: "2026-10-01" }), { outcome: "partial_refund", freeUntil: "2026-10-21", refundCents: 5820, percent: 50, feeCents: 0 });
   assert.equal(cancellationRefund({ ...base, ratePolicy: "non_refundable", cancelledOn: "2026-10-01" }).outcome, "no_refund");
   assert.equal(cancellationRefund({ ...base, paidCents: 0, cancelledOn: "2026-10-01" }).outcome, "none_paid");
   assert.match(refundText("partial_refund", "en", { paid: "€116.40", refund: "€58.20", percent: 50 }), /50% of the amount paid will be refunded: €58.20 of €116.40/);

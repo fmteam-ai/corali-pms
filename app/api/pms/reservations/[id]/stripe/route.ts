@@ -1,3 +1,4 @@
+import { owedBalance } from "@/lib/folio";
 import Stripe from "stripe";
 import { z } from "zod";
 import { audited } from "@/lib/audit";
@@ -63,7 +64,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   // (scripts/run-balance-collection) — staff collect it at the hotel or send a payment link
   const refundHold = ["confirmed", "checked_in"].includes(String(b.status)) && Number(b.balance_cents) > 0
     && Boolean((await db().query(`SELECT 1 FROM bookings WHERE owner_id=$1 AND id=$2 AND ${refundedBookingSql("bookings.owner_id", "bookings.id")}`, [u.ownerId, id])).rowCount);
-  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, staleLink, refundable, unbooked, refundHold, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: Number(b.balance_cents), deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
+  return Response.json({ ok: true, configured: Boolean(credentials?.secretKey), unknown, dispute, staleLink, refundable, unbooked, refundHold, authorization: b.stripe_authorization_ref ? { cents: Number(b.stripe_authorized_cents), at: Number(b.stripe_authorized_at), capturing } : null, savedCard: Boolean(b.payment_customer_ref && b.payment_method_ref), balanceCents: owedBalance(String(b.status), Number(b.balance_cents)).cents, deadline: b.status === "confirmed" && Number(b.balance_cents) > 0 && b.balance_deadline_at ? Number(b.balance_deadline_at) : null });
 }
 
 function stripeError(e: unknown) {
