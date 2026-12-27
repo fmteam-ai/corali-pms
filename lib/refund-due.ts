@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { impliedInitialPayment } from "@/lib/folio";
 import { OTA_WORD_PG, otaBooking } from "@/lib/ota-booking";
 import { daysWaiting, heldByMethod, refundDue, type RefundDue } from "@/lib/refund-due-core";
-import { CARD_FEE_PG, cardFeeOf } from "../scripts/automation-core.mjs";
+import { cardFeeLineSql, cardFeeOf } from "../scripts/automation-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 
@@ -14,11 +14,12 @@ export const hotelDayOf = (ms: number) => new Intl.DateTimeFormat("en-CA", { tim
 /** An OTA booking: money the channel collected («prior» at import, «ota» after a modification) was never in the hotel's hands. */
 const otaHeld = (method: unknown) => ["prior", "ota"].includes(String(method ?? ""));
 
-type BookingPolicy = { status: string; channel?: string | null; external_channel?: string | null; rate_policy?: string | null; cancellation_days?: number | string | null; refund_percent?: number | string | null; check_in: string; cancelled_at?: number | string | null };
+type BookingPolicy = { status: string; channel?: string | null; external_channel?: string | null; rate_policy?: string | null; cancellation_days?: number | string | null; refund_percent?: number | string | null; check_in: string; cancelled_at?: number | string | null; total_cents?: number | string | null };
 const policyOf = (b: BookingPolicy, now: number) => ({
   status: String(b.status), ratePolicy: b.rate_policy ?? null, cancellationDays: b.cancellation_days === null || b.cancellation_days === undefined ? null : Number(b.cancellation_days),
   refundPercent: b.refund_percent === null || b.refund_percent === undefined || b.refund_percent === "" ? null : Number(b.refund_percent), checkIn: String(b.check_in),
   cancelledOn: hotelDayOf(b.cancelled_at ? Number(b.cancelled_at) : now),
+  totalCents: b.total_cents === null || b.total_cents === undefined || b.total_cents === "" ? null : Number(b.total_cents),
 });
 
 export type RefundDueView = RefundDue & { paidCents: number; held: { method: string; cents: number }[]; stripeHeldCents: number };
@@ -54,8 +55,8 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
               EXISTS(SELECT 1 FROM booking_nightly_rates n WHERE n.owner_id=b.owner_id AND n.booking_id=b.id) AS has_nights
          FROM bookings b
          LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed,
-                             sum(CASE WHEN entry_type='payment' AND payment_method IN ('prior','ota') THEN -amount_cents ELSE 0 END) AS ota_paid,sum(CASE WHEN entry_type='charge' AND description ~* '${CARD_FEE_PG}' THEN amount_cents ELSE 0 END) AS card_fee,sum(CASE WHEN entry_type='refund' AND payment_method IN ('prior','ota') THEN amount_cents ELSE 0 END) AS ota_refunded
-                      FROM folio_entries WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
+                             sum(CASE WHEN entry_type='payment' AND payment_method IN ('prior','ota') THEN -amount_cents ELSE 0 END) AS ota_paid,sum(${cardFeeLineSql("fe")}) AS card_fee,sum(CASE WHEN entry_type='refund' AND payment_method IN ('prior','ota') THEN amount_cents ELSE 0 END) AS ota_refunded
+                      FROM folio_entries fe WHERE owner_id=$1 GROUP BY booking_id) f ON f.booking_id=b.id
         WHERE b.owner_id=$1 AND b.status='cancelled' AND COALESCE(b.rate_policy,'')<>'non_refundable' AND COALESCE(b.refund_percent,100)>0
           -- check_in is TEXT: compared as text (YYYY-MM-DD sorts as a date), never cast — one malformed or impossible
           -- value must not fail the whole list; only a plain YYYY-MM-DD reaches refundDue below (an impossible day such as

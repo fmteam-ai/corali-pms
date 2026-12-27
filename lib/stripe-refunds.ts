@@ -8,7 +8,7 @@ import { ensureFolio, recalcBooking } from "@/lib/folio-db";
 import { pushNotification } from "@/lib/pms-notifications";
 import { applyUnbookedRefunds, type UnbookedRefund } from "../scripts/unbooked-payment-core.mjs";
 import { otaBooking } from "@/lib/ota-booking";
-import { cardFeeSql } from "../scripts/automation-core.mjs";
+import { cardFeeSql, keptCardFee } from "../scripts/automation-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 type Tx = <T>(fn: (c: Q) => Promise<T>) => Promise<T>;
@@ -63,9 +63,13 @@ export async function stripePaymentsOfBooking(c: Q, ownerId: string, bookingId: 
   // Owner decision «Α» 27/12/2026: the card processing fee charged on a direct booking is non-refundable — what can
   // still be refunded through Stripe, over all its payments, is what was paid less what was refunded less that fee
   // (each payment: never more than its own remainder; checked again before every refund)
-  const b = (await c.query(`SELECT b.channel,b.external_channel,${cardFeeSql("b.owner_id", "b.id")} AS fee FROM bookings b WHERE b.owner_id=$1 AND b.id=$2`, [ownerId, bookingId])).rows[0];
+  // a deposit keeps only its share of the fee (keptCardFee, the same rule and the same «paid» — the folio's payments —
+  // as the reservation's «Προς επιστροφή»), so the two agree to the cent
+  const b = (await c.query(`SELECT b.channel,b.external_channel,b.total_cents,${cardFeeSql("b.owner_id", "b.id")} AS fee,
+      (SELECT COALESCE(sum(-p.amount_cents),0) FROM folio_entries p WHERE p.owner_id=b.owner_id AND p.booking_id=b.id AND p.entry_type='payment')::bigint AS folio_paid
+      FROM bookings b WHERE b.owner_id=$1 AND b.id=$2`, [ownerId, bookingId])).rows[0];
   const rows = paid.rows.filter((r) => Number(r.paid) > 0);
-  const fee = b && !otaBooking(b) ? Math.max(0, Number(b.fee) || 0) : 0;
+  const fee = b && !otaBooking(b) ? keptCardFee({ feeCents: b.fee, paidCents: b.folio_paid, totalCents: b.total_cents }) : 0;
   const remaining = rows.reduce((a, r) => a + Math.max(0, Number(r.paid) - (back.get(String(r.pi)) ?? 0)), 0);
   const room = Math.max(0, remaining - fee);
   return rows.map((r) => {

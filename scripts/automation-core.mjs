@@ -122,11 +122,12 @@ export function guestMessaging(channel) {
  * nothing paid → "none_paid"; non-refundable rate or cancelled after the free-cancellation deadline → "no_refund";
  * otherwise "refund". The free-cancellation deadline is `cancellationDays` before check-in.
  */
-export function cancellationRefund({ paidCents, ratePolicy, cancellationDays, checkIn, cancelledOn, refundPercent = null, cardFeeCents = 0 }) {
+export function cancellationRefund({ paidCents, ratePolicy, cancellationDays, checkIn, cancelledOn, refundPercent = null, cardFeeCents = 0, totalCents = null }) {
   const paid = Math.max(0, Math.trunc(Number(paidCents) || 0));
   // Owner decision «Α» 27/12/2026: the card processing fee actually charged on the booking is non-refundable — the
-  // refundable base is what was paid less that fee (never below 0); a partly refundable plan's share is of that base.
-  const feeCents = Math.min(paid, Math.max(0, Math.trunc(Number(cardFeeCents) || 0)));
+  // refundable base is what was paid less the share of that fee the guest paid (keptCardFee; never below 0); a partly
+  // refundable plan's share is of that base.
+  const feeCents = keptCardFee({ feeCents: cardFeeCents, paidCents: paid, totalCents });
   if (!(paid > 0)) return { outcome: "none_paid", freeUntil: null, refundCents: 0, percent: 0, feeCents: 0 };
   const percent = String(ratePolicy ?? "") === "non_refundable" ? 0 : refundPercent === null || refundPercent === undefined || refundPercent === "" ? 100 : Math.max(0, Math.min(100, Math.trunc(Number(refundPercent))));
   if (percent === 0) return { outcome: "no_refund", freeUntil: null, refundCents: 0, percent, feeCents };
@@ -142,14 +143,39 @@ export function cancellationRefund({ paidCents, ratePolicy, cancellationDays, ch
 /** The folio line of the card processing fee (online checkout: «Χρέωση επεξεργασίας κάρτας / Card processing fee»). */
 export const CARD_FEE_RE = /card processing fee|επεξεργασίας κάρτας/i;
 export const CARD_FEE_PG = "card processing fee|επεξεργασίας κάρτας";
-/** The card fee actually charged on a booking: its folio charge lines (never below 0). */
+/**
+ * The signed amount a folio line with the card-fee wording adds to the fee, as lib/folio signedFolioAmount stores it:
+ * a charge or adjustment counts as stored, a discount always lowers it (stored negative), other types count 0.
+ */
+function cardFeeLineCents(type, amount) {
+  const a = Math.trunc(Number(amount) || 0);
+  return type === "charge" || type === "adjustment" ? a : type === "discount" ? -Math.abs(a) : 0;
+}
+/** The card fee actually charged on a booking, net of a waiver: its charge lines plus/minus matching discount/adjustment lines (never below 0). */
 export function cardFeeOf(entries) {
-  const sum = (entries ?? []).filter((e) => String(e?.entry_type) === "charge" && CARD_FEE_RE.test(String(e?.description ?? ""))).reduce((a, e) => a + Math.trunc(Number(e.amount_cents) || 0), 0);
+  const sum = (entries ?? []).filter((e) => CARD_FEE_RE.test(String(e?.description ?? ""))).reduce((a, e) => a + cardFeeLineCents(String(e?.entry_type), e?.amount_cents), 0);
   return Math.max(0, sum);
 }
-/** The same in SQL, for one booking (owner / booking id expressions, e.g. "b.owner_id","b.id"). */
+/** SQL of one folio line's contribution to the card fee (alias of folio_entries, e.g. "cf") — the same rule as cardFeeOf. */
+export function cardFeeLineSql(alias) {
+  return `CASE WHEN ${alias}.description ~* '${CARD_FEE_PG}' THEN CASE ${alias}.entry_type WHEN 'charge' THEN ${alias}.amount_cents WHEN 'adjustment' THEN ${alias}.amount_cents WHEN 'discount' THEN -abs(${alias}.amount_cents) ELSE 0 END ELSE 0 END`;
+}
+/** The same as cardFeeOf in SQL, for one booking (owner / booking id expressions, e.g. "b.owner_id","b.id"). */
 export function cardFeeSql(owner, booking) {
-  return `(SELECT GREATEST(0,COALESCE(sum(cf.amount_cents),0))::bigint FROM folio_entries cf WHERE cf.owner_id=${owner} AND cf.booking_id=${booking} AND cf.entry_type='charge' AND cf.description ~* '${CARD_FEE_PG}')`;
+  return `(SELECT GREATEST(0,COALESCE(sum(${cardFeeLineSql("cf")}),0))::bigint FROM folio_entries cf WHERE cf.owner_id=${owner} AND cf.booking_id=${booking} AND cf.entry_type IN ('charge','discount','adjustment') AND cf.description ~* '${CARD_FEE_PG}')`;
+}
+/**
+ * Owner rule: the card fee is non-refundable, but on a deposit booking the guest paid only part of the total (the
+ * booking total INCLUDING the fee), so only the share of the fee actually paid is kept:
+ * min(fee, round(fee × paid / total)); paid ≥ total (or no known total) → the whole fee. Never more than was paid.
+ * The one rule for every refund (cancellation, «Η κράτησή μου», refund due, the cancellation message, Stripe refunds).
+ */
+export function keptCardFee({ feeCents, paidCents, totalCents = null }) {
+  const fee = Math.max(0, Math.trunc(Number(feeCents) || 0)), paid = Math.max(0, Math.trunc(Number(paidCents) || 0));
+  if (!(fee > 0) || !(paid > 0)) return 0;
+  const total = totalCents === null || totalCents === undefined || totalCents === "" ? NaN : Math.trunc(Number(totalCents));
+  const kept = !(total > 0) || paid >= total ? fee : Math.min(fee, Math.round((fee * paid) / total));
+  return Math.min(paid, kept);
 }
 
 const reasonTexts = {

@@ -139,3 +139,78 @@ test("before booking (6 languages): booking form summary line and the policy tex
   assert.match(readFileSync("app/pms/refunds-due-list.tsx", "utf8"), /refunds\.cardFeeKept/);
   assert.match(readFileSync("app/pms/reservations/[id]/folio-panel.tsx", "utf8"), /cardFeeKeptCents > 0 && <p className="hint"/);
 });
+
+test("cardFeeOf: a waiver (discount / negative adjustment with the fee wording) nets the fee, floor 0", () => {
+  const charge = { entry_type: "charge", description: FEE_LINE, amount_cents: 31 };
+  assert.equal(cardFeeOf([charge, { entry_type: "discount", description: FEE_LINE, amount_cents: -31 }]), 0, "discount stored negative");
+  assert.equal(cardFeeOf([charge, { entry_type: "discount", description: FEE_LINE, amount_cents: 31 }]), 0, "a discount always lowers it");
+  assert.equal(cardFeeOf([charge, { entry_type: "adjustment", description: FEE_LINE, amount_cents: -20 }]), 11);
+  assert.equal(cardFeeOf([charge, { entry_type: "adjustment", description: FEE_LINE, amount_cents: 5 }]), 36, "adjustments count as signed, as signedFolioAmount stores them");
+  assert.equal(cardFeeOf([charge, { entry_type: "discount", description: FEE_LINE, amount_cents: -100 }]), 0, "floor 0");
+  assert.equal(cardFeeOf([charge, { entry_type: "discount", description: "Booking discount", amount_cents: -31 }]), 31, "other wording: not the fee");
+});
+
+test("keptCardFee: a deposit keeps only its share of the fee — €0.80 on €318.80, €159.40 paid → refund €159.00", async () => {
+  const { keptCardFee } = await import("../scripts/automation-core.mjs");
+  assert.equal(keptCardFee({ feeCents: 80, paidCents: 15940, totalCents: 31880 }), 40);
+  assert.equal(keptCardFee({ feeCents: 80, paidCents: 31880, totalCents: 31880 }), 80);
+  assert.equal(keptCardFee({ feeCents: 80, paidCents: 40000, totalCents: 31880 }), 80, "paid ≥ total → full fee");
+  assert.equal(keptCardFee({ feeCents: 80, paidCents: 15940 }), 80, "no known total → full fee");
+  assert.equal(keptCardFee({ feeCents: 80, paidCents: 0, totalCents: 31880 }), 0);
+  const base = { ratePolicy: "flexible", cancellationDays: 7, checkIn: "2027-07-20", cancelledOn: "2027-07-01", cardFeeCents: 80, totalCents: 31880 };
+  assert.deepEqual(cancellationRefund({ ...base, paidCents: 15940 }), { outcome: "refund", freeUntil: "2027-07-13", refundCents: 15900, percent: 100, feeCents: 40 });
+  assert.equal(cancellationRefund({ ...base, paidCents: 31880 }).refundCents, 31800);
+  assert.equal(cancellationRefund({ ...base, paidCents: 31880 }).feeCents, 80);
+  const g = { status: "confirmed", checkIn: "2027-07-20", today: "2027-07-01", ratePlanKey: "flexible", cancellationDays: 7, totalCents: 31880, cardFeeCents: 80 };
+  assert.equal(guestChangePolicy({ ...g, balanceCents: 15940 }).refundCents, 15900);
+  assert.equal(guestChangePolicy({ ...g, balanceCents: 15940 }).cardFeeCents, 40);
+  assert.equal(guestChangePolicy({ ...g, balanceCents: 0 }).cardFeeCents, 80);
+  const r = { status: "cancelled", refundsCents: 0, ratePolicy: "flexible", cancellationDays: 7, refundPercent: null, checkIn: "2027-07-20", cancelledOn: "2027-07-01", cardFeeCents: 80, totalCents: 31880 };
+  assert.deepEqual(refundDue({ ...r, paymentsCents: 15940 }), { dueCents: 15900, refundableCents: 15900, retainedCents: 40, refundedCents: 0, outcome: "refund", cardFeeCents: 40 });
+  assert.equal(refundDue({ ...r, paymentsCents: 31880 }).cardFeeCents, 80);
+  assert.match(refundText("refund", "en", { paid: "€159.40", refund: "€159.00", fee: "€0.40" }), /€159\.00 will be refunded.*card processing fee of €0\.40/);
+});
+
+test("DB: deposit booking — reservation, refunds-due list, cancellation payload, Stripe cap and auto-cancel agree on €0.40 kept; a waived fee is not kept", async () => {
+  const db = await freshDb();
+  harness.db = db;
+  const q = db.query;
+  const ins = async (ref: string, total: number, balance: number, lines: [string, string, number][]) => {
+    const id = Number((await q(`INSERT INTO bookings(owner_id,reference,guest_name,guest_email,check_in,check_out,status,total_cents,balance_cents,created_at,folio_initialized_at,rate_policy,cancellation_days,cancelled_at,channel) VALUES($1,$2,'A B','a@example.com','2099-07-20','2099-07-21','cancelled',$5,$3,1,1,'flexible',7,$4,'direct') RETURNING id`, [o, ref, balance, Date.parse("2099-07-01T09:00:00Z"), total])).rows[0].id);
+    await q(`INSERT INTO booking_nightly_rates(owner_id,booking_id,stay_date,amount_cents,original_cents,payer,updated_at) VALUES($1,$2,'2099-07-20',31800,31800,'guest',1)`, [o, id]);
+    let at = 1;
+    for (const [type, desc, cents] of lines) await q(`INSERT INTO folio_entries(owner_id,booking_id,entry_type,category,description,amount_cents,payer,payment_method,receipt_reference,actor_id,created_at) VALUES($1,$2,$3,'fee',$4,$5,'guest',$6,$7,'online',$8)`, [o, id, type, desc, cents, type === "payment" ? "stripe" : null, type === "payment" ? `pi_${ref}` : null, at++]);
+    return id;
+  };
+  const deposit = await ins("DEP", 31880, 15940, [["charge", FEE_LINE, 80], ["payment", "Stripe online", -15940]]);
+  const waived = await ins("WAI", 31800, 0, [["charge", FEE_LINE, 80], ["discount", FEE_LINE, -80], ["payment", "Stripe online", -31800]]);
+  const adj = await ins("ADJ", 31850, 0, [["charge", FEE_LINE, 80], ["adjustment", FEE_LINE, -30], ["payment", "Stripe online", -31850]]);
+  const { refundDueView, refundsDueList } = loadModule("lib/refund-due.ts");
+  const { folioView } = loadModule("lib/folio-db.ts");
+  const now = Date.parse("2099-07-01T10:00:00Z");
+  const row = async (id: number) => (await q(`SELECT * FROM bookings WHERE id=$1`, [id])).rows[0];
+  const view = async (id: number) => { const b = await row(id); return refundDueView(b, await folioView({ query: q }, o, b as never), now); };
+  const list = await refundsDueList({ query: q }, o, now);
+  const { stripePaymentsOfBooking } = loadModule("lib/stripe-refunds.ts");
+  const { cancellationPayload } = loadModule("lib/guest-messages.ts");
+  const { cardFeeSql } = await import("../scripts/automation-core.mjs");
+  for (const [id, due, kept, fee] of [[deposit, 15900, 40, 80], [waived, 31800, 0, 0], [adj, 31800, 50, 50]] as const) {
+    assert.equal(Number((await q(`SELECT ${cardFeeSql("$1", "$2")} AS fee`, [o, id])).rows[0].fee), fee, `SQL fee ${id}`);
+    const entries = (await q(`SELECT * FROM folio_entries WHERE booking_id=$1`, [id])).rows;
+    assert.equal(cardFeeOf(entries), fee, `JS fee ${id}`);
+    const v = await view(id);
+    assert.equal(v.dueCents, due, `view ${id}`);
+    assert.equal(v.cardFeeCents, kept);
+    const l = list.find((r: { id: number }) => r.id === id);
+    assert.equal(l.dueCents, due, `list ${id}`);
+    assert.equal(l.cardFeeCents, kept);
+    const [p] = await stripePaymentsOfBooking({ query: q }, o, id);
+    assert.equal(p.refundableCents, due, `stripe ${id}`);
+    assert.equal(p.cardFeeKeptCents, kept);
+    const pay = cancellationPayload({ ...(await row(id)), card_fee_cents: fee }, "hotel", null, "2099-07-01");
+    assert.equal(pay.refundCents, due, `payload ${id}`);
+    assert.equal(pay.cardFeeCents, kept);
+  }
+  // unpaid auto-cancel passes the booking total to the same rule
+  assert.match(readFileSync("scripts/run-balance-collection.mjs", "utf8"), /cardFeeCents, totalCents: booking\.total_cents \}\)/);
+});

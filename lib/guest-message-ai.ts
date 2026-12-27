@@ -13,7 +13,7 @@ import { anthropicApiKey } from "@/lib/provider-connections";
 import { autoReplyBlocked } from "@/lib/guest-message-rules";
 import { otaBooking } from "@/lib/ota-booking";
 import { owedBalance } from "@/lib/folio";
-import { cardFeeSql } from "../scripts/automation-core.mjs";
+import { cardFeeSql, keptCardFee } from "../scripts/automation-core.mjs";
 
 const Draft = z.object({
   reply: z.string().describe("The reply to send to the guest, in the guest's language, plain text, signed 'Hotel Corali'."),
@@ -36,10 +36,12 @@ export function bookingFacts(b: BookingRow) {
   // a channel (OTA) booking is cancelled and changed at the channel, which holds its money — never «free cancellation
   // until N days» from the hotel's own plan (owner 27/12/2026)
   const channel = otaBooking(b);
+  // the fee kept on a cancellation now: a deposit keeps only its share (keptCardFee — the same number as the refund)
+  const keptFee = keptCardFee({ feeCents: b.card_fee_cents, paidCents: Math.max(0, Number(b.total_cents) - Number(b.balance_cents)), totalCents: b.total_cents });
   const name = String(b.external_channel || b.channel || "").trim() || "the booking channel";
   const cancellation = channel
     ? `Booked through ${name}: cancellation and changes of dates are made at the booking channel (${name}), under its own terms — the hotel cannot cancel, change or refund it here`
-    : `Rate plan ${b.rate_policy ?? "-"}; free cancellation until ${b.cancellation_days ?? 7} days before arrival${b.refund_percent !== null && b.refund_percent !== undefined && Number(b.refund_percent) < 100 ? ` (${b.refund_percent}% refundable)` : ""}${Number(b.card_fee_cents ?? 0) > 0 ? `; the card processing fee ${euro(Number(b.card_fee_cents))} is non-refundable` : ""}`;
+    : `Rate plan ${b.rate_policy ?? "-"}; free cancellation until ${b.cancellation_days ?? 7} days before arrival${b.refund_percent !== null && b.refund_percent !== undefined && Number(b.refund_percent) < 100 ? ` (${b.refund_percent}% refundable)` : ""}${keptFee > 0 ? `; the card processing fee ${euro(keptFee)} is non-refundable` : ""}`;
   // a cancelled / no-show booking owes nothing
   const owed = owedBalance(b.status, Number(b.balance_cents));
   return `THIS GUEST'S BOOKING

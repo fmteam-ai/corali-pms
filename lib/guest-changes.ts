@@ -3,6 +3,7 @@
 // - After that deadline, or on a non-refundable rate: cancellation is possible but nothing is refunded, and dates
 //   cannot be changed online (the guest is asked to contact the hotel).
 // - Channel (OTA) booking: cancelled and changed at the channel, which holds its money — never here.
+import { keptCardFee } from "../scripts/automation-core.mjs";
 
 export type GuestChangeInput = { status: string; checkIn: string; today: string; ratePlanKey: string; cancellationDays: number; totalCents: number; balanceCents: number; refundPercent?: number | null; channelBooking?: boolean; cardFeeCents?: number | null };
 export type GuestChangePolicy = {
@@ -28,8 +29,9 @@ export function guestChangePolicy(x: GuestChangeInput): GuestChangePolicy {
   const refundPercent = nonRefundable ? 0 : x.refundPercent === null || x.refundPercent === undefined ? 100 : Math.max(0, Math.min(100, Math.trunc(Number(x.refundPercent))));
   const freeCancellation = !blocked && refundPercent > 0 && x.today <= deadline;
   // Owner decision «Α» 27/12/2026: the card processing fee is non-refundable — the refund (and a partly refundable
-  // plan's share) is of what was paid less that fee, never below 0. A channel booking is refunded by the channel.
-  const cardFeeCents = x.channelBooking ? 0 : Math.min(paidCents, Math.max(0, Math.trunc(Number(x.cardFeeCents) || 0)));
+  // plan's share) is of what was paid less the share of that fee paid (keptCardFee: a deposit keeps only its share),
+  // never below 0. A channel booking is refunded by the channel.
+  const cardFeeCents = x.channelBooking ? 0 : keptCardFee({ feeCents: x.cardFeeCents, paidCents, totalCents: x.totalCents });
   const base = paidCents - cardFeeCents;
   return {
     nonRefundable, daysUntilArrival: days, deadline, freeCancellation, cardFeeCents,
