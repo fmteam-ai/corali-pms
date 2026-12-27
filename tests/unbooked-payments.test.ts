@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { PGlite } from "@electric-sql/pglite";
 import * as core from "../scripts/unbooked-payment-core.mjs";
-import { stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
+import { reviewUnbookedPayments, stripeReconcile } from "../scripts/stripe-reconcile-core.mjs";
 import { checkReliability } from "../scripts/reliability-core.mjs";
 import { pmsDictionaries } from "../lib/pms-i18n.ts";
 
@@ -268,5 +268,75 @@ test("T6 Operational Reliability: an open item older than N hours is a failure, 
   const r = await checkReliability({ pool: t.pool, owner: o, now: Date.now() });
   const items = r.areas.find((a: any) => a.key === "payments")!.items.filter((i: any) => String(i.key).startsWith("paid-no-room:"));
   assert.deepEqual(items.map((i: any) => `${i.key}:${i.level}`).sort(), [`paid-no-room:${old.id}:fail`, `paid-no-room:${young.id}:warn`].sort());
+  await t.database.close();
+});
+
+test("T6 refund refused by Stripe AFTER the request was sent: reopened with a NEW attempt (new key); refused before any Stripe call or unsure: same attempt", async () => {
+  const t = await setup();
+  const s = await t.paidNoRoom({ pi: "pi_refused" });
+  const k = (attempt: number) => core.unbookedRefundKey({ ownerId: o, sessionId: s.id, paymentIntent: "pi_refused", attempt });
+  const input = { ownerId: o, user: owner, sessionId: s.id };
+  // refused before Stripe was asked for a refund (the PaymentIntent is not succeeded): the attempt is kept
+  await assert.rejects(unbooked.refundUnbookedPayment(t.tx, fakeStripe({ status: "processing" }), input), /REFUND_NOT_SUCCEEDED/);
+  assert.equal(Number((await t.resolution(s.id)).attempt), 1);
+  // an unsure answer: the same key stays
+  const unsure = fakeStripe({ failFirst: 1 });
+  await assert.rejects(unbooked.refundUnbookedPayment(t.tx, unsure, input), /STRIPE_UNREACHABLE/);
+  assert.equal(Number((await t.resolution(s.id)).attempt), 1);
+  // Stripe answered «no» to the refund request itself (400): open again with attempt 2
+  const keys: string[] = [];
+  const refusing = { ...fakeStripe(), createRefund: async (_p: any, key: string) => { keys.push(key); throw Object.assign(Error("invalid"), { statusCode: 400, code: "amount_too_large" }); } };
+  await assert.rejects(unbooked.refundUnbookedPayment(t.tx, refusing, input), /REFUND_REFUSED:amount_too_large/);
+  const after = await t.resolution(s.id);
+  assert.deepEqual([after.state, Number(after.attempt), after.last_error], ["open", 2, "REFUND_REFUSED:amount_too_large"]);
+  assert.deepEqual(keys, [k(1)], "the refused request used attempt 1");
+  // the retry is a new request (new idempotency key), not Stripe's stored error
+  const ok = fakeStripe();
+  const r = await unbooked.refundUnbookedPayment(t.tx, ok, input);
+  assert.deepEqual(ok.calls.map((c) => c.key), [k(2)]);
+  assert.equal(r.state, "refunded");
+  await t.untouched();
+  await t.database.close();
+});
+
+test("T6 reconcile: each item is applied in BEGIN/COMMIT on its own pool client (lock + write + audit together); an error rolls back and the client is released", async () => {
+  const t = await setup();
+  const a = await t.paidNoRoom({ pi: "pi_tx_ok", paidAgoMs: 30 * 3_600_000 });
+  const b = await t.paidNoRoom({ pi: "pi_tx_bad", paidAgoMs: 30 * 3_600_000 });
+  const log: string[] = [];
+  let released = 0, failAudit = false;
+  const pool = {
+    query: t.pool.query,
+    connect: async () => ({
+      query: async (sql: string, params?: unknown[]) => {
+        const s = sql.trim().replace(/\s+/g, " ");
+        log.push(s);
+        if (failAudit && /INSERT INTO audit_logs/i.test(sql)) throw Error("audit down");
+        return t.pool.query(sql, params);
+      },
+      release: () => { released++; log.push("release"); },
+    }),
+  };
+  const refunds = (pi: string) => pi.endsWith("_later") ? [] : [{ id: `re_${pi}`, amount: 40000, currency: "eur", status: "succeeded", payment_intent: pi, created: sec() }];
+  const fetchImpl = (async (url: string) => new Response(JSON.stringify({ data: refunds(new URL(url).searchParams.get("payment_intent")!) }), { status: 200 })) as typeof fetch;
+  const issues: any[] = [];
+  // first only the good one (the bad one is made to fail on its audit row)
+  await t.pool.query(`UPDATE booking_sessions SET unbooked_payment_reference='pi_tx_bad_later' WHERE id=$1`, [b.id]);
+  await reviewUnbookedPayments({ pool, owner: o, secretKey: "sk_test_x", fetchImpl, now: Date.now(), issues });
+  assert.equal((await t.view(a.id)).state, "refunded");
+  const first = log.join(" | ");
+  assert.match(first, /^BEGIN \| .*FOR UPDATE/);
+  assert.ok(log[0] === "BEGIN" && log.includes("COMMIT") && log.indexOf("COMMIT") > log.findIndex((x) => /INSERT INTO audit_logs/i.test(x)), first);
+  assert.equal(log.at(-1), "release");
+  // the failing one: rolled back — no resolution written, the client still released
+  await t.pool.query(`UPDATE booking_sessions SET unbooked_payment_reference='pi_tx_bad' WHERE id=$1`, [b.id]);
+  log.length = 0; released = 0; failAudit = true;
+  const issues2: any[] = [];
+  await reviewUnbookedPayments({ pool, owner: o, secretKey: "sk_test_x", fetchImpl, now: Date.now(), issues: issues2 });
+  assert.ok(log.includes("ROLLBACK") && !log.includes("COMMIT"), log.join(" | "));
+  assert.equal(released, 1);
+  assert.equal((await t.view(b.id)).state, "open", "nothing half-written");
+  assert.equal(Number((await t.pool.query(`SELECT count(*)::int n FROM audit_logs WHERE entity_id=$1`, [String(b.id)])).rows[0].n), 0);
+  assert.deepEqual(issues2.map((i) => `${i.kind}:${i.level}`), ["paid_no_room_open:fail"]);
   await t.database.close();
 });
