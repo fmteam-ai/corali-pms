@@ -19,14 +19,15 @@
 - Το WhatsApp επιβεβαίωσης γράφει τον τύπο δωματίου.
 - **Έξυπνες κλειδαριές Tuya:** κωδικός πόρτας για κάθε κράτηση, δοκιμαστικός κωδικός, ιστορικό εισόδων. **Μένει ανενεργό** μέχρι να βάλετε τα κλειδιά Tuya στο PMS και να μπει το gateway.
 - **Βάση δεδομένων:** μόνο προσθήκες. Τίποτα δεν σβήνεται και τίποτα δεν αλλάζει.
+- **Εξωτερικός έλεγχος 27/12/2026:** βρήκε 1 σφάλμα (ακυρωμένη prepaid κράτηση καναλιού φαινόταν σαν επιστροφή που χρωστά το ξενοδοχείο). Διορθώθηκε, μαζί με δύο σχετικά σημεία που βρήκε ο ανεξάρτητος επανέλεγχος. Το πακέτο αντικαθιστά το προηγούμενο (b1a11a8a).
 
 **Πακέτο:** `corali-pms-cpanel-v207-root.tar.gz`
-- **SHA-256:** `b1a11a8aeeb249e39d8f766b2dcc17417757977335aef45d77f71d9244b472c2`
-- **Commit:** `73aca3b3`
+- **SHA-256:** `afb1b7825a713265fdb3ba22515fc4abe602f12b7901b6745f509e852a2b9abb`
+- **Commit:** `aba7b855`
 
 **Έλεγχοι:**
 - tsc 0, eslint 0
-- 1936 tests: 0 fail, 0 cancelled
+- 1940 tests: 0 fail, 0 cancelled
 - e2e 13/13
 - QA 24/24 στο τελικό πακέτο. Οι εξωτερικοί έλεγχοι του Stripe μένουν NOT RUN, όπως και πριν.
 - πρόβα 37/37
@@ -34,7 +35,7 @@
 - ανεξάρτητος έλεγχος σε 3 γύρους: όλα τα ευρήματα διορθώθηκαν και ξαναελέγχθηκαν
 
 **Βοηθός:** `deploy/corali-v207-8-prod-update.sh`
-- **SHA-256:** `d088423113e34ef3ee8a69517b3dc6069d736d1e0a21d723dc9b584f10556fc3`
+- **SHA-256:** `1f2bdd80b3f7a999eba50ec5d548e3a398db81e50c88ae11245177dbd3e92bfb`
 - Κάνει τα ίδια βήματα με την ενημέρωση v207.7:
   1. έλεγχος της παραγωγής
   2. έλεγχος του πακέτου
@@ -51,7 +52,7 @@
 **Βήμα 2.** WHM → Terminal, αυτή η μία εντολή:
 
 ```bash
-f=/root/corali-v207-8-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-8-prod-update.sh </dev/null > "$f" && echo "d088423113e34ef3ee8a69517b3dc6069d736d1e0a21d723dc9b584f10556fc3  $f" | sha256sum -c - && bash "$f"
+f=/root/corali-v207-8-prod-update.sh && setsid -w runuser -u corali -- env -i PATH=/usr/bin:/bin cat /home/corali/corali-v207-8-prod-update.sh </dev/null > "$f" && echo "1f2bdd80b3f7a999eba50ec5d548e3a398db81e50c88ae11245177dbd3e92bfb  $f" | sha256sum -c - && bash "$f"
 ```
 
 **Η μία ερώτηση:** όταν δείτε τη σύνοψη, γράψτε `INSTALL` και πατήστε Enter.
