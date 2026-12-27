@@ -54,8 +54,8 @@ export const APPROVAL_SOURCES: ApprovalSource[] = [
   // system never raises a budget or acts by itself; the owner then makes the change in its module (with its own approval).
   { key: "marketing_proposals", permission: "marketing.approve", href: "/pms/marketing", el: "Προτάσεις βελτίωσης marketing (εβδομαδιαία αξιολόγηση)", en: "Marketing improvement proposals (weekly review)",
     sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM marketing_proposals WHERE owner_id=$1 AND status='pending'` },
-  { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
-    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions WHERE owner_id=$1 AND status='paid_no_room'` },
+  { key: "paid_no_room", permission: "reports.financial", href: "/pms/payments?tab=unbooked", el: "Πληρωμές χωρίς δωμάτιο (επιστροφή / επικοινωνία)", en: "Payments without a room (refund / contact)",
+    sql: `SELECT count(*)::int n,min(created_at)::bigint oldest FROM booking_sessions s WHERE owner_id=$1 AND status='paid_no_room' AND NOT EXISTS (SELECT 1 FROM unbooked_payment_resolutions u WHERE u.owner_id=s.owner_id AND u.session_id=s.id AND u.state IN ('refunded','resolved'))` },
 ];
 
 export type ApprovalRow = { key: string; label: string; href: string; count: number; oldestAt: number | null; ageHours: number | null; error: boolean };

@@ -59,7 +59,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // guest messages & hotel notifications (owner 26/12/2026): settings, hotel-notification outbox, unpaid-booking reminders — new tables only.
   "booking_notice_settings", "hotel_alerts", "abandoned_reminders",
   // Tuya smart locks and per-booking door codes (owner 26/12/2026) — new tables only.
-  "smart_locks", "smart_lock_settings", "door_codes", "lock_identities", "lock_events"];
+  "smart_locks", "smart_lock_settings", "door_codes", "lock_identities", "lock_events",
+  // T6 (27/12/2026): how staff resolved a «Πληρωμή χωρίς κράτηση» (paid_no_room) — a new table only.
+  "unbooked_payment_resolutions"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   // v208: each selected extra of an online checkout (nullable, no default)
@@ -344,7 +346,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 136 = 131 + the scheduled hotel messages: four nullable columns + one partial index (guest_announcements, v207.7)
   // 159 = 136 + smart locks / door codes (5 tables + 5 indexes) + audit_logs index by booking (booking history) + stripe_refunds with 2 indexes + booking_sessions.booking_reference + guest messages/hotel notifications (3 tables + 2 indexes) + closed periods (2 columns) + extras breakdown (1 column), 26/12/2026
   // 163 = 159 + door codes review (door_codes.manual, cleared_at, cleared_by, resend_state — a C0 table, nullable, no default), 26/12/2026
-  assert.equal(c0Statements.length, 163, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 165 = 163 + «Πληρωμή χωρίς κράτηση» resolutions (unbooked_payment_resolutions: 1 table + 1 index, T6), 27/12/2026
+  assert.equal(c0Statements.length, 165, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────
