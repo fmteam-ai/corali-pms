@@ -2,8 +2,8 @@
 // list «Ακυρωμένες με οφειλόμενη επιστροφή» (Reliability center, PMS home). Read only.
 import type { PoolClient } from "pg";
 import { impliedInitialPayment } from "@/lib/folio";
+import { OTA_WORD_PG, otaBooking } from "@/lib/ota-booking";
 import { daysWaiting, heldByMethod, refundDue, type RefundDue } from "@/lib/refund-due-core";
-import { OTA, bookingSource } from "../scripts/hotel-alert-core.mjs";
 
 type Q = Pick<PoolClient, "query">;
 
@@ -13,7 +13,7 @@ export const hotelDayOf = (ms: number) => new Intl.DateTimeFormat("en-CA", { tim
 /** An OTA booking: money the channel collected («prior» at import, «ota» after a modification) was never in the hotel's hands. */
 const otaHeld = (method: unknown) => ["prior", "ota"].includes(String(method ?? ""));
 
-type BookingPolicy = { status: string; channel?: string | null; rate_policy?: string | null; cancellation_days?: number | string | null; refund_percent?: number | string | null; check_in: string; cancelled_at?: number | string | null };
+type BookingPolicy = { status: string; channel?: string | null; external_channel?: string | null; rate_policy?: string | null; cancellation_days?: number | string | null; refund_percent?: number | string | null; check_in: string; cancelled_at?: number | string | null };
 const policyOf = (b: BookingPolicy, now: number) => ({
   status: String(b.status), ratePolicy: b.rate_policy ?? null, cancellationDays: b.cancellation_days === null || b.cancellation_days === undefined ? null : Number(b.cancellation_days),
   refundPercent: b.refund_percent === null || b.refund_percent === undefined || b.refund_percent === "" ? null : Number(b.refund_percent), checkIn: String(b.check_in),
@@ -24,7 +24,7 @@ export type RefundDueView = RefundDue & { paidCents: number; held: { method: str
 
 /** «Προς επιστροφή» of one reservation from its folio view (lib/folio-db folioView): null when nothing applies. */
 export function refundDueView(b: BookingPolicy, folio: { summary: { payments: number; refunds: number }; entries: { entry_type: string; amount_cents: number | string; payment_method?: string | null; payer?: string | null; created_at?: number | string }[] }, now = Date.now()): RefundDueView | null {
-  const ota = bookingSource(b.channel) === "ota";
+  const ota = otaBooking(b);
   const entries = ota ? folio.entries.filter((e) => !otaHeld(e.payment_method)) : folio.entries;
   const sum = (type: string) => entries.filter((e) => e.entry_type === type).reduce((a, e) => a + Math.abs(Number(e.amount_cents)), 0);
   const payments = ota ? sum("payment") : folio.summary.payments, refunds = ota ? sum("refund") : folio.summary.refunds;
@@ -47,8 +47,8 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
   const r = await q.query(
     `SELECT * FROM (
        SELECT b.id,b.reference,b.guest_name,b.status,b.check_in,b.rate_policy,b.cancellation_days,b.refund_percent,b.cancelled_at,b.total_cents,b.balance_cents,b.folio_initialized_at,
-              (COALESCE(b.channel,'') ~* $3 AND COALESCE(b.channel,'') !~* '^direct$') AS ota,
-              (COALESCE(f.paid,0)-CASE WHEN COALESCE(b.channel,'') ~* $3 AND COALESCE(b.channel,'') !~* '^direct$' THEN COALESCE(f.ota_paid,0) ELSE 0 END)::bigint AS paid,(COALESCE(f.refunded,0)-CASE WHEN COALESCE(b.channel,'') ~* $3 AND COALESCE(b.channel,'') !~* '^direct$' THEN COALESCE(f.ota_refunded,0) ELSE 0 END)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,
+              (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) AS ota,
+              (COALESCE(f.paid,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_paid,0) ELSE 0 END)::bigint AS paid,(COALESCE(f.refunded,0)-CASE WHEN (COALESCE(b.external_channel,'')<>'' OR (COALESCE(b.channel,'') ~* $3 AND btrim(COALESCE(b.channel,'')) !~* '^direct$')) THEN COALESCE(f.ota_refunded,0) ELSE 0 END)::bigint AS refunded,COALESCE(f.signed,0)::bigint AS signed,
               EXISTS(SELECT 1 FROM booking_nightly_rates n WHERE n.owner_id=b.owner_id AND n.booking_id=b.id) AS has_nights
          FROM bookings b
          LEFT JOIN (SELECT booking_id,sum(CASE WHEN entry_type='payment' THEN -amount_cents ELSE 0 END) AS paid,sum(CASE WHEN entry_type='refund' THEN amount_cents ELSE 0 END) AS refunded,sum(amount_cents) AS signed,
@@ -63,7 +63,7 @@ export async function refundsDueList(q: Q, ownerId: string, now = Date.now()): P
      ) x
      WHERE round((x.paid+CASE WHEN NOT x.ota AND x.folio_initialized_at IS NULL AND NOT x.has_nights THEN GREATEST(0,x.total_cents+x.signed-x.balance_cents) ELSE 0 END)*LEAST(100,COALESCE(x.refund_percent,100))/100.0)>x.refunded
      ORDER BY x.cancelled_at DESC NULLS FIRST,x.id DESC LIMIT 300`,
-    [ownerId, now, OTA.source],
+    [ownerId, now, OTA_WORD_PG],
   );
   const rows: RefundDueRow[] = [];
   for (const b of r.rows) {

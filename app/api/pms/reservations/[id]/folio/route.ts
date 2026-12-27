@@ -1,4 +1,5 @@
 import { audited } from "@/lib/audit";
+import { otaBooking } from "@/lib/ota-booking";
 import { z } from "zod";
 import { forbidden, requireApiUser } from "@/lib/auth";
 import { db, withTransaction } from "@/lib/db";
@@ -67,7 +68,11 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ id: 
         // a card refund through Stripe is booked on the folio by the refund button / Stripe's refund event (stripe_refunds):
         // writing it here too would count it twice
         if ((x.paymentMethod ?? "").trim().toLowerCase() === "stripe") throw Error("STRIPE_REFUND_USE_BUTTON");
-        const paid = await c.query(`SELECT COALESCE(sum(CASE WHEN entry_type IN ('payment','refund') THEN -amount_cents ELSE 0 END),0) AS net_paid FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND payer=$3`, [u.ownerId, id, x.payer]);
+        // review 27/12/2026: a channel booking's money the channel collected («prior» at import, «ota» after a change) is
+        // refunded by the channel — the hotel can refund only what it took itself
+        const bk = (await c.query(`SELECT channel,external_channel FROM bookings WHERE owner_id=$1 AND id=$2`, [u.ownerId, id])).rows[0] ?? {};
+        const channelMoney = otaBooking(bk) ? ` AND COALESCE(payment_method,'') NOT IN ('prior','ota')` : "";
+        const paid = await c.query(`SELECT COALESCE(sum(CASE WHEN entry_type IN ('payment','refund') THEN -amount_cents ELSE 0 END),0) AS net_paid FROM folio_entries WHERE owner_id=$1 AND booking_id=$2 AND payer=$3${channelMoney}`, [u.ownerId, id, x.payer]);
         if (!refundAllowed(x.amountCents, Number(paid.rows[0].net_paid))) throw Error("REFUND_EXCEEDS_PAYMENTS");
       }
       const category = x.entryType === "charge" ? x.category : "other";

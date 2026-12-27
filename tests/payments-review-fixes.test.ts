@@ -896,7 +896,7 @@ function folioRoute(t: Awaited<ReturnType<typeof setup>>) {
     "@/lib/db": { db: () => t.pool, withTransaction: t.tx },
     "@/lib/folio": moduleFromSource("lib/folio.ts"), "@/lib/folio-db": folioDb,
     "@/lib/security/permissions": { can: () => true }, "@/lib/security/origin": { assertTrustedOrigin: () => undefined },
-    "../../../../../../scripts/payment-progress-core.mjs": progress,
+    "../../../../../../scripts/payment-progress-core.mjs": progress, "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts"),
   });
   return {
     post: async (id: number, body: object) => {

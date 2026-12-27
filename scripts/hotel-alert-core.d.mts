@@ -13,7 +13,6 @@ export declare function validateNoticeSettings(input: unknown, o?: { senderNumbe
 export declare function loadNoticeSettings(q: Q, owner: string): Promise<NoticeSettings>;
 export declare function noticeChannels(s: NoticeSettings, event: HotelAlertEvent): { email: boolean; whatsapp: boolean };
 export declare function hotelAlertsCover(q: Q, owner: string, event: HotelAlertEvent): Promise<boolean>;
-export declare const OTA: RegExp;
 export declare function bookingSource(channel: unknown, fallback?: HotelAlertSource): HotelAlertSource;
 export type HotelAlertInput = { event: HotelAlertEvent; bookingId?: number | null; sessionId?: number | null; actorLabel?: string; source?: HotelAlertSource | ""; details?: Record<string, unknown>; changeKey?: string | null; keyVersion?: boolean | null };
 export declare function queueHotelAlert(q: Q, owner: string, alert: HotelAlertInput, o?: { now?: number; log?: Pick<Console, "error">; inTransaction?: boolean }): Promise<number | null>;

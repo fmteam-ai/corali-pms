@@ -32,7 +32,7 @@ const folio = moduleFromSource("lib/folio.ts");
 const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": folio });
 const refunds = moduleFromSource("lib/stripe-refunds.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": notifications });
 const dueCore = moduleFromSource("lib/refund-due-core.ts", { "../scripts/automation-core.mjs": automation });
-const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore });
+const due = moduleFromSource("lib/refund-due.ts", { "@/lib/folio": folio, "@/lib/refund-due-core": dueCore, "@/lib/ota-booking": moduleFromSource("lib/ota-booking.ts") });
 const wait = moduleFromSource("lib/payment-wait-i18n.ts");
 const balancePayment = moduleFromSource("lib/balance-payment.ts", { "../scripts/payment-progress-core.mjs": progress, "./payment-wait-i18n.ts": wait });
 const guestPay = moduleFromSource("lib/guest-balance-payment.ts", { "@/lib/balance-payment": balancePayment, "@/lib/security/tokens": moduleFromSource("lib/security/tokens.ts"), "../scripts/payment-progress-core.mjs": progress, "../scripts/automation-core.mjs": automation, "../scripts/balance-collection-core.mjs": balanceCore });
@@ -637,4 +637,22 @@ test("refund due: a direct booking (empty channel or «direct») keeps the payme
   assert.deepEqual(list, [["DIR-1", 10000], ["DIR-2", 10000]], "the 100 € paid at booking is owed back");
   assert.ok(b.id && direct.id);
   await t.database.close();
+});
+
+test("refund due (2nd look): a channel booking imported with any channel name (vrbo) is a channel booking; a free-text channel such as «rotary» is not", async () => {
+  const t = await setup();
+  const now = Date.now(), checkIn = addDays(new Date(now).toISOString().slice(0, 10), 60);
+  const add = (reference: string, channel: string, external: string | null) => t.row(`INSERT INTO bookings(owner_id,reference,guest_name,check_in,check_out,channel,external_channel,status,total_cents,balance_cents,created_at,cancelled_at) VALUES($1,$2,'G',$3,$4,$5,$6,'cancelled',30000,0,$7,$7) RETURNING *`, [o, reference, checkIn, addDays(checkIn, 2), channel, external, now]);
+  const vrbo = await add("VRBO-1", "vrbo", "vrbo"), rotary = await add("ROT-1", "rotary", null);
+  const view = async (id: number) => { const b = await t.row(`SELECT * FROM bookings WHERE id=$1`, [id]); return due.refundDueView(b, await folioDb.folioView(t.pool, o, b), now); };
+  assert.deepEqual(plain((await due.refundsDueList(t.pool, o, now)).map((x: any) => [x.reference, x.dueCents])), [["ROT-1", 30000]]);
+  assert.equal(await view(vrbo.id), null);
+  assert.equal((await view(rotary.id))?.dueCents, 30000);
+  await t.database.close();
+});
+
+test("folio: on a channel booking a manual refund is capped by what the hotel took itself (not the channel's «prior» / «ota» money)", () => {
+  const src = readFileSync("app/api/pms/reservations/[id]/folio/route.ts", "utf8");
+  assert.match(src, /const channelMoney = otaBooking\(bk\) \? ` AND COALESCE\(payment_method,''\) NOT IN \('prior','ota'\)` : "";/);
+  assert.match(src, /AND payer=\$3\$\{channelMoney\}`/);
 });
