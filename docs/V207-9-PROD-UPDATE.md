@@ -53,3 +53,4 @@ f=/root/corali-v207-9-prod-update.sh && setsid -w runuser -u corali -- env -i PA
 **Τέλος:** θα δείτε `ΑΠΟΤΕΛΕΣΜΑ: ΟΛΑ ΕΝΤΑΞΕΙ`. Στείλτε μου το log `/root/corali-v207-9-prod-update-….log`.
 
 ## Αποτελέσματα στην παραγωγή
+- 28/12/2026 08:01 UTC: **εγκαταστάθηκε στην παραγωγή — «ΑΠΟΤΕΛΕΣΜΑ: ΟΛΑ ΕΝΤΑΞΕΙ»**, 5/5 έλεγχοι μετά OK (pms/booking υγιή, όλα τα αρχεία σελίδων, νέα endpoints, καμία διεργασία ως root, online κρατήσεις ανοιχτές). Log `/root/corali-v207-9-prod-update-20261228T080149Z.log`.
