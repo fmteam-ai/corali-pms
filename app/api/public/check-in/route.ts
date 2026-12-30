@@ -9,7 +9,9 @@ import { pushNotification } from "@/lib/pms-notifications";
 import { encryptField } from "@/lib/security/encryption";
 import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { capturePrefs } from "@/lib/guest-prefs";
+import { loadCheckinPrefsConfig } from "@/lib/checkin-prefs-db";
 import { normalizePrefs } from "@/lib/guest-prefs-core";
+import { checkinPrefsFromSubmission } from "../../../../scripts/checkin-prefs-core.mjs";
 
 const schema = z.object({
   token: z.string().min(32).max(200),
@@ -93,6 +95,9 @@ export async function POST(request: Request) {
     if (!c.PMS_DOCUMENT_KEY) return Response.json({ ok: false, error: "DOCUMENT_KEY_NOT_CONFIGURED" }, { status: 503 });
     const documentKey = c.PMS_DOCUMENT_KEY, i = schema.parse(await request.json()), now = Date.now(), dob = new Date(`${i.dateOfBirth}T00:00:00Z`);
     if (ageOn(now, dob) < 18) return Response.json({ ok: false, error: "ADULT_REQUIRED" }, { status: 400 });
+    // The preference fields as the owner set them up: a disabled or unknown field is ignored, answers are checked
+    // against the fields' options (read before the transaction: an old database without the table means today's form).
+    const answered = checkinPrefsFromSubmission(await loadCheckinPrefsConfig(db(), c.PMS_OWNER_ID), { prefs: i.prefs ?? {}, dietary: i.dietary, allergies: i.allergies });
     const result = await withTransaction(async (client) => {
       const token = await client.query(
         `SELECT t.*,b.reference,b.adults,b.children,b.total_cents,b.balance_cents,b.check_in,b.check_out,b.folio_initialized_at,b.created_at booking_created_at
@@ -147,7 +152,7 @@ export async function POST(request: Request) {
       // Preferences go to the guest's CRM profile (booking e-mail); the arrival time is remembered too.
       const crmEmail = String((await client.query(`SELECT guest_email FROM bookings WHERE owner_id=$1 AND id=$2`, [c.PMS_OWNER_ID, row.booking_id])).rows[0]?.guest_email || i.email);
       const arrival = /^([01]\d|2[0-3]):[0-5]\d$/.test(i.arrivalTime.trim()) ? i.arrivalTime.trim() : "";
-      await capturePrefs(client, c.PMS_OWNER_ID, crmEmail, { ...normalizePrefs(i.prefs ?? {}), arrivalTime: arrival }, "check-in", { dietary: i.dietary, allergies: i.allergies });
+      await capturePrefs(client, c.PMS_OWNER_ID, crmEmail, { ...normalizePrefs(answered.prefs), arrivalTime: arrival }, "check-in", { dietary: answered.dietary, allergies: answered.allergies });
       // A "My booking" link for the rest of the stay: extras, upgrades and messages right after check-in.
       const manageToken = newOpaqueToken();
       await client.query(`INSERT INTO booking_manage_tokens(owner_id,booking_id,token_hash,status,expires_at,created_by,created_at) VALUES($1,$2,$3,'active',$4,'check-in',$5)`, [c.PMS_OWNER_ID, row.booking_id, hashToken(manageToken), Date.now() + 2 * 3_600_000, now]);

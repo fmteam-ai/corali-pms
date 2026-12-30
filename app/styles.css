@@ -370,6 +370,21 @@ p { line-height: 1.65; }
 .hubCard label,.arrivalEditor .two label{display:grid;gap:4px;font-weight:700}
 .hubCard textarea,.hubCard input{width:100%;box-sizing:border-box;font-weight:400}
 .hubCard .secondaryButton{justify-self:start}
+/* owner 30/12/2026: online check-in preference fields (PMS → Άφιξη, transfer & check-in) */
+.checkinFieldsEditor{display:grid;gap:12px;margin-top:16px}
+.checkinFieldsEditor fieldset{min-width:0;border:1px solid #ded8ce;border-radius:16px;padding:16px;display:grid;gap:12px;background:#fff}
+.checkinFieldsEditor .inline{display:flex;gap:8px;align-items:center}.checkinFieldsEditor .inline input{width:auto}
+.checkinFieldList{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.checkinFieldList>li{border:1px solid #e7e1d7;border-radius:12px;padding:10px 12px;background:#fbfaf7}
+.checkinFieldList>li.muted{opacity:.65}
+.checkinFieldRow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.checkinFieldActions{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.checkinFieldEdit{display:grid;gap:10px;margin-top:10px}
+.checkinFieldEdit .two label{display:grid;gap:4px;font-weight:700}
+.checkinFieldEdit input{box-sizing:border-box;font-weight:400}
+.checkinOption{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.checkinOption input:not([type=checkbox]){flex:1 1 160px}
+.checkinTypePick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.crmCustomPrefs{margin:0;padding-left:18px}
 .transferRules table input{width:100%;min-width:70px;box-sizing:border-box}
 .transferRow{display:grid;gap:4px;padding:10px 0;border-top:1px dashed #ded8ce}
 .transferRow.cancelled{opacity:.6;text-decoration:line-through}

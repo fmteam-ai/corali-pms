@@ -4586,3 +4586,12 @@ CREATE TABLE IF NOT EXISTS unbooked_payment_resolutions (
   PRIMARY KEY (owner_id, session_id)
 );
 CREATE INDEX IF NOT EXISTS unbooked_payment_resolutions_ref_idx ON unbooked_payment_resolutions (owner_id, payment_reference);
+
+-- Owner 30/12/2026: the online check-in «Your preferences (optional)» fields, managed in the PMS (built-ins on/off and
+-- relabelled, the owner's own fields added / removed). No row = today's form. A new table only (PG10-safe).
+CREATE TABLE IF NOT EXISTS checkin_form_settings (
+  owner_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  updated_by BIGINT,
+  updated_at BIGINT NOT NULL
+);

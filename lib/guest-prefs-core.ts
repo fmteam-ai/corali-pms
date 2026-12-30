@@ -1,6 +1,9 @@
 // Structured guest preferences (pure; unit tested). Kept per guest e-mail next to the free-text notes, filled by staff
 // (CRM), by the guest at online check-in, and automatically (TV requests for pillows / blankets, arrival time).
 // Shown before arrival to reception and housekeeping.
+// `custom` = answers to the owner's own check-in fields (scripts/checkin-prefs-core.mjs), keyed by field id, each with
+// a snapshot of its label so a later rename or removal of the field keeps its meaning.
+import { customAnswerLine, normalizeCustomAnswers, resolveCheckinPrefsForm, type CustomAnswer, type ResolvedPrefsForm } from "../scripts/checkin-prefs-core.mjs";
 
 export const pillowChoices = ["soft", "firm", "hypoallergenic"] as const;
 export const bedChoices = ["double", "twin"] as const;
@@ -16,9 +19,10 @@ export type GuestPrefs = {
   arrivalTime: string;
   drink: string;
   occasion: string;
+  custom: Record<string, CustomAnswer>;
 };
 
-export const emptyPrefs: GuestPrefs = { pillow: "", bed: "", floor: "", extraPillows: false, extraBlankets: false, babyCot: false, arrivalTime: "", drink: "", occasion: "" };
+export const emptyPrefs: GuestPrefs = { pillow: "", bed: "", floor: "", extraPillows: false, extraBlankets: false, babyCot: false, arrivalTime: "", drink: "", occasion: "", custom: {} };
 
 const pick = <T extends readonly string[]>(v: unknown, list: T): T[number] | "" => (typeof v === "string" && (list as readonly string[]).includes(v) ? (v as T[number]) : "");
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -32,17 +36,21 @@ export function normalizePrefs(raw: unknown): GuestPrefs {
     extraPillows: r.extraPillows === true, extraBlankets: r.extraBlankets === true, babyCot: r.babyCot === true,
     arrivalTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : "",
     drink: text(r.drink, 120), occasion: text(r.occasion, 120),
+    custom: normalizeCustomAnswers(r.custom),
   };
 }
 
 /** New values win where they are given; empty / false new values keep what was known (used for automatic capture). */
 export function mergePrefs(old: GuestPrefs, add: Partial<GuestPrefs>): GuestPrefs {
-  const out = { ...old };
-  for (const [k, v] of Object.entries(add) as [keyof GuestPrefs, GuestPrefs[keyof GuestPrefs]][]) if (v !== "" && v !== false && v !== undefined) (out as Record<string, unknown>)[k] = v;
+  const out: Record<string, unknown> = { ...old };
+  for (const [k, v] of Object.entries(add)) {
+    if (k === "custom") out.custom = { ...(old.custom ?? {}), ...(v && typeof v === "object" ? v : {}) }; // per field: a new answer wins
+    else if (v !== "" && v !== false && v !== undefined) out[k] = v;
+  }
   return normalizePrefs(out);
 }
 
-export const hasPrefs = (p: GuestPrefs) => Object.values(p).some((v) => v !== "" && v !== false);
+export const hasPrefs = (p: GuestPrefs) => Object.entries(p).some(([k, v]) => (k === "custom" ? Object.keys(v ?? {}).length > 0 : v !== "" && v !== false));
 
 type L = "el" | "en";
 const labels: Record<L, Record<string, string>> = {
@@ -64,11 +72,15 @@ export function prefLines(p: GuestPrefs, lang: L, extra: { dietary?: string; all
   if (p.babyCot) out.push(l.babyCot);
   if (extra.allergies?.trim()) out.push(v("allergies", extra.allergies.trim()));
   if (p.occasion) out.push(v("occasion", p.occasion));
+  const custom = Object.values(p.custom ?? {});
+  // the owner's own fields: those marked «for housekeeping» also on the room list
+  for (const a of custom) if (a.room) out.push(customAnswerLine(a, lang));
   if (room) return out;
   if (p.floor) out.push(l[`floor.${p.floor}`]);
   if (p.arrivalTime) out.push(v("arrivalTime", p.arrivalTime));
   if (p.drink) out.push(v("drink", p.drink));
   if (extra.dietary?.trim()) out.push(v("dietary", extra.dietary.trim()));
+  for (const a of custom) if (!a.room) out.push(customAnswerLine(a, lang));
   return out;
 }
 
@@ -81,3 +93,8 @@ export const prefFormTexts: Record<"el" | "en" | "fr" | "de" | "it" | "es", Reco
   it: { title: "Le vostre preferenze (facoltativo)", hint: "Prepareremo la camera come piace a voi — e lo ricorderemo la prossima volta.", pillow: "Cuscino", soft: "Morbido", firm: "Rigido", hypoallergenic: "Anallergico", bed: "Letto", double: "Matrimoniale", twin: "Due singoli", floor: "Camera", high: "Piano alto", low: "Piano basso", quiet: "Tranquilla", extraPillows: "Cuscini extra", extraBlankets: "Coperta extra", babyCot: "Culla", any: "Indifferente", dietary: "Dieta (es. vegetariana)", allergies: "Allergie", drink: "Vino / bevanda preferita", occasion: "Festeggiate qualcosa? (es. anniversario)" },
   es: { title: "Sus preferencias (opcional)", hint: "Tendremos su habitación lista como le gusta — y lo recordaremos la próxima vez.", pillow: "Almohada", soft: "Blanda", firm: "Firme", hypoallergenic: "Hipoalergénica", bed: "Cama", double: "Doble", twin: "Dos individuales", floor: "Habitación", high: "Piso alto", low: "Piso bajo", quiet: "Tranquila", extraPillows: "Almohadas extra", extraBlankets: "Manta extra", babyCot: "Cuna", any: "Indiferente", dietary: "Dieta (p. ej. vegetariana)", allergies: "Alergias", drink: "Vino / bebida favorita", occasion: "¿Celebra algo? (p. ej. aniversario)" },
 };
+
+/** The check-in «Your preferences» section as the owner set it up (PMS → arrival settings), in the guest's language. */
+export function checkinPrefsForm(config: unknown, lang: string): ResolvedPrefsForm {
+  return resolveCheckinPrefsForm(config, lang, prefFormTexts);
+}
