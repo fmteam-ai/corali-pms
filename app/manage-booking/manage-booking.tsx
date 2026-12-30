@@ -12,6 +12,7 @@ import {checkoutErrorText} from "@/lib/booking-errors-core";
 import {GuestApp} from "./guest-app";
 import {GuestPartners} from "./guest-partners";
 import {GuestNearby} from "./guest-nearby";
+import {CarRental} from "./car-rental";
 import {GUEST_APP_STORAGE} from "@/lib/guest-app-core";
 import {paymentInProgressText,paymentReviewText} from "@/lib/payment-review-text";
 import {balancePayText} from "@/lib/payment-wait-i18n";
@@ -50,6 +51,7 @@ export function ManageBooking({token:initialToken}:{token:string}){
   setNotice(d.error==="PAYMENT_UNDER_REVIEW"?paymentReviewText(lang,null):d.error==="PAYMENT_IN_PROGRESS"?paymentInProgressText(lang):d.error==="NOTHING_DUE"?bt.nothingDue:bt.failed);await load()}catch{setNotice(bt.failed)}setPaying(false)}
  const addDays=(d:string,n:number)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
  return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang).map((r,i)=><BRow key={i} r={r}/>):<><dt>{t.balance}</dt><dd>{money(["cancelled","no_show"].includes(b.status)?0:b.balance_cents)}</dd></>}</dl>
+  {!["cancelled","no_show","checked_out"].includes(b.status)&&<CarRental lang={lang}/>}
   <GuestPortal token={token} lang={lang} part="news"/>
   <DoorCode token={token} lang={lang}/>
   <GuestRoom token={token} lang={lang}/>

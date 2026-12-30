@@ -1,0 +1,42 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { CAR_RENTAL_TEXT, carRental, carRentalUrl } from "../scripts/car-rental-core.mjs";
+import { renderConfirmationEmail } from "../scripts/confirmation-email-core.mjs";
+
+const EL = "https://www.discovercars.com/gr/greece/paros?a_aid=paroscars&currency=eur";
+const EN = "https://www.discovercars.com/greece/paros?a_aid=paroscars&currency=eur";
+
+test("car rental (owner 30/12/2026): Greek → Greek DiscoverCars page, every other language → English page, partner code kept", () => {
+  assert.equal(carRentalUrl("el"), EL);
+  assert.equal(carRentalUrl("el-GR"), EL);
+  for (const l of ["en", "fr", "de", "it", "es", "", null, undefined, "xx"]) assert.equal(carRentalUrl(l as string), EN);
+  for (const l of ["el", "en", "fr", "de", "it", "es"] as const) {
+    const c = CAR_RENTAL_TEXT[l];
+    assert.ok(c.title && c.body && c.button, l);
+  }
+  assert.equal(carRental("de").button, "Mietwagen buchen");
+  assert.equal(carRental("zz").title, CAR_RENTAL_TEXT.en.title);
+});
+
+test("car rental in the confirmation email: confirmed and modified show the link in the guest's language; an unfinished (pending) booking does not", () => {
+  const brand = { name: "Hotel Corali" };
+  const el = renderConfirmationEmail({ lang: "el", brand, facts: { reference: "CR-1" } });
+  assert.ok(el.includes(EL.replace(/&/g, "&amp;")) || el.includes(EL));
+  assert.ok(el.includes("Κλείστε αυτοκίνητο"));
+  const fr = renderConfirmationEmail({ lang: "fr", brand, variant: "modified", facts: { reference: "CR-1" } });
+  assert.ok(fr.includes(EN.replace(/&/g, "&amp;")) || fr.includes(EN));
+  assert.ok(fr.includes("Réserver une voiture"));
+  const pending = renderConfirmationEmail({ lang: "en", brand, variant: "pending", facts: { reference: "CR-1" } });
+  assert.ok(!pending.includes("discovercars"));
+});
+
+test("car rental on the guest pages: My booking (not cancelled / no-show / checked out), online check-in (form + done), thank-you page", () => {
+  const manage = readFileSync("app/manage-booking/manage-booking.tsx", "utf8");
+  assert.match(manage, /!\["cancelled","no_show","checked_out"\]\.includes\(b\.status\)&&<CarRental lang=\{lang\}\/>/);
+  const checkin = readFileSync("app/check-in/form.tsx", "utf8");
+  assert.equal(checkin.match(/<CarRental lang=\{lang\}\/>/g)?.length, 2);
+  assert.match(readFileSync("app/book/result/result.tsx", "utf8"), /<CarRental lang=\{lang\}\/>/);
+  const component = readFileSync("app/manage-booking/car-rental.tsx", "utf8");
+  assert.match(component, /target="_blank" rel="noopener sponsored"/);
+});

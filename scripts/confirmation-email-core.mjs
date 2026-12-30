@@ -5,6 +5,7 @@
 // The texts are the page's own (lib/payment-result-i18n.ts; tests/confirmation-email.test.ts keeps them identical).
 import { contactLines, esc, normalizeBrand } from "./email-brand-core.mjs";
 import { BREAKDOWN_TEXT, breakdownRows, loadBookingBreakdown } from "./booking-breakdown-core.mjs";
+import { carRental } from "./car-rental-core.mjs";
 
 /**
  * Owner 26/12/2026: the e-mail after a change of dates / room / guests (the «modification» message), in the same design:
@@ -109,6 +110,16 @@ export function breakdownTable(f, lang) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows.map(tr).join("")}</table></td></tr></table>`;
 }
 
+/** Owner 30/12/2026: car rental in Paros (partner link: Greek site for Greek, English site otherwise). */
+export function carRentalBlock(lang) {
+  const c = carRental(lang);
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 0"><tr><td style="padding:16px 18px;border:1px solid #d9e6e8;border-radius:16px;background:#f4f9fa;text-align:center;font-family:Arial,Helvetica,sans-serif">
+<div style="font-size:17px;font-weight:700;color:#103e49">&#128663; ${esc(c.title)}</div>
+<div style="margin:6px 0 12px;font-size:14px;line-height:1.5;color:#4a5b61">${esc(c.body)}</div>
+<a href="${esc(c.url)}" target="_blank" rel="noopener sponsored" style="display:inline-block;padding:11px 20px;border-radius:12px;border:2px solid #1b5968;color:#1b5968;font-size:15px;font-weight:700;text-decoration:none">${esc(c.button)}</a>
+</td></tr></table>`;
+}
+
 /**
  * The confirmation text as the hotel wrote it in PMS → Αυτόματα μηνύματα. The default texts say only what the design
  * already shows, so they are left out; anything the hotel changed or added appears in the card, escaped, as paragraphs.
@@ -173,6 +184,7 @@ ${facts.reference ? `<table role="presentation" cellpadding="0" cellspacing="0" 
 ${rows.length ? grid(rows) : ""}
 ${breakdownTable(facts, L)}
 ${hotelMessage(message)}
+${variant === "pending" ? "" : carRentalBlock(L)}
 ${variant === "pending" ? "" : `<p style="margin:14px auto 0;max-width:460px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#6b7d83">${esc(t.emailNote)}</p>`}
 ${buttons ? `<div style="margin:20px 0 0;text-align:center">${buttons}</div>` : ""}
 <p style="margin:28px 0 0;padding-top:20px;border-top:1px solid #efe7db;font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;color:#b64b31">&#9728;&#65039; ${esc(t.seeYou)}</p>

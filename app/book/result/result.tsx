@@ -1,5 +1,6 @@
 "use client";
 import Image from "next/image";
+import {CarRental} from "@/app/manage-booking/car-rental";
 import {bookingLocale,type BookingLanguage} from "@/lib/booking-i18n";
 import {paymentReturnText} from "@/lib/payment-return-i18n";
 import {paymentResultText} from "@/lib/payment-result-i18n";
@@ -74,6 +75,7 @@ export function PaymentResult(){
     {breakdownRows(s.breakdown,lang,{paidLabel:!s.paymentMode||s.paymentMode==="paid"}).filter(r=>!s.paymentMode||s.paymentMode==="paid"||r.key!=="balance").map((r,i)=><tr key={i} className={[r.strong?"brStrong":"",r.key==="total"?"brTotal":""].join(" ").trim()||undefined}><th scope="row">{r.label}{r.small?<small> · {r.small}</small>:null}</th><td className={r.green?"brPaid":undefined}>{r.value}</td></tr>)}
    </tbody></table></section>:null}
    <p className="brNote">{t.emailNote}</p>
+   <CarRental lang={lang}/>
    <div className="brActions">
     <a className="brBtn brPrimary" href={`/manage-booking?lang=${lang}${view.reference?`&ref=${encodeURIComponent(view.reference)}`:""}`}>{t.manage}</a>
     <a className="brBtn brGhost" href={WEBSITE}>{t.website}</a>
