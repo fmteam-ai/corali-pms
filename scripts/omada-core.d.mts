@@ -9,3 +9,4 @@ export declare function omadaClient(conn: Conn, request?: typeof fetch): { siteI
 export declare function omadaCheck(conn: Conn & { siteName?: string; profile: string }, request?: typeof fetch): Promise<{ siteId: string; profileId: string; ssids: string[]; count: number }>;
 export declare function privateController(url: unknown): boolean;
 export declare function bridgeWork(entries: { booking_id: number | string; psk_name: string; status: string }[]): { add: { bookingId: number; name: string }[]; remove: { bookingId: number; name: string }[] };
+export function bridgeSession(now?: number): number;

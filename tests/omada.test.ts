@@ -93,3 +93,35 @@ test("worker in bridge mode: no Omada calls — new passwords wait as pending, e
     assert.ok(sql.some((x) => x.q.includes("SET status='removing'")));
   } finally { globalThis.fetch = realFetch; }
 });
+
+test("Omada client (v207.10): an expired token (HTTP 200 + -44112) signs in again once and the call succeeds", async () => {
+  const log: string[] = [];
+  let tokens = 0;
+  let expired = true;
+  const request = (async (url: string, init: { method: string; headers: Record<string, string> }) => {
+    log.push(`${init.method} ${new URL(url).pathname}`);
+    const ok = (result: unknown) => new Response(JSON.stringify({ errorCode: 0, msg: "", result }), { status: 200 });
+    if (url.includes("/authorize/token")) return ok({ accessToken: `AT-${++tokens}`, expiresIn: 7200 });
+    if (init.headers.Authorization === "AccessToken=AT-1" && expired) { expired = false; return new Response(JSON.stringify({ errorCode: -44112, msg: "The access token has expired." }), { status: 200 }); }
+    return ok({ data: [{ siteId: "S1", name: "Corali" }] });
+  }) as unknown as typeof fetch;
+  const client = omadaClient({ url: "https://euw1-omada-northbound.tplinkcloud.com", omadacId: "d7a2b74a3acaf62af37e3230d4865ae3", clientId: "c", clientSecret: "s" }, request);
+  assert.equal(await client.siteId("Corali"), "S1");
+  assert.equal(tokens, 2);
+  assert.equal(log.filter((l) => l.includes("/authorize/token")).length, 2);
+  // a second -44112 straight after a fresh sign-in is not retried forever: it surfaces as OMADA_AUTH
+  const always = (async (url: string) => new Response(JSON.stringify(url.includes("/authorize/token") ? { errorCode: 0, result: { accessToken: "AT" } } : { errorCode: -44112 }), { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(omadaClient({ url: "https://euw1-omada-northbound.tplinkcloud.com", omadacId: "d7a2b74a3acaf62af37e3230d4865ae3", clientId: "c", clientSecret: "s" }, always).siteId("Corali"), /OMADA_AUTH/);
+});
+
+test("bridge session (v207.10): changes every 45 minutes so installed bridges sign in again before the 2-hour token expires", async () => {
+  const { bridgeSession } = await import("../scripts/omada-core.mjs");
+  const start = 1_000 * 45 * 60_000; // the start of a 45-minute window
+  assert.equal(bridgeSession(start), bridgeSession(start + 45 * 60_000 - 1));
+  assert.equal(bridgeSession(start + 45 * 60_000), bridgeSession(start) + 1);
+});
+
+test("Pi bridge script (v207.10): re-signs in on HTTP 200 + -44112, retries once only", async () => {
+  const { execFileSync } = await import("node:child_process");
+  assert.match(execFileSync("python3", ["-I", "tests/py/test_corali_bridge_token.py"], { encoding: "utf8" }), /ok corali_bridge token refresh/);
+});

@@ -47,6 +47,9 @@ export function wifiPlan(stays, entries, today) {
 }
 
 /** A small Open API client. Throws Error(code) with OMADA_* codes the PMS shows. */
+/** Omada Open API: access token expired / invalid. The controller sends these with HTTP 200. */
+const TOKEN_ERRORS = [-44112, -44113];
+
 export function omadaClient({ url, omadacId, clientId, clientSecret }, request = fetch) {
   const base = omadaUrl(url);
   if (!base || !validOmadacId(omadacId) || !clientId || !clientSecret) throw Error("OMADA_NOT_CONFIGURED");
@@ -58,6 +61,7 @@ export function omadaClient({ url, omadacId, clientId, clientSecret }, request =
     } catch { throw Error("OMADA_UNREACHABLE"); }
     const data = await res.json().catch(() => null);
     if (!res.ok) throw Error(res.status === 401 || res.status === 403 ? "OMADA_AUTH" : `OMADA_HTTP_${res.status}`);
+    if (auth && TOKEN_ERRORS.includes(data?.errorCode)) throw Error("OMADA_AUTH");
     if (!data || data.errorCode !== 0) throw Error(`OMADA_ERROR_${data?.errorCode ?? "?"}`);
     return data.result;
   }
@@ -67,7 +71,15 @@ export function omadaClient({ url, omadacId, clientId, clientSecret }, request =
     if (!r?.accessToken) throw Error("OMADA_AUTH");
     token = r.accessToken;
   }
-  const api = async (method, path, body) => { await login(); return call(method, `/openapi/v1/${omadacId}${path}`, body); };
+  const api = async (method, path, body) => {
+    await login();
+    try { return await call(method, `/openapi/v1/${omadacId}${path}`, body); } catch (e) {
+      if (e.message !== "OMADA_AUTH") throw e;
+      token = null; // the access token expired (the controller answers -44112 with HTTP 200): sign in again once
+      await login();
+      return call(method, `/openapi/v1/${omadacId}${path}`, body);
+    }
+  };
   return {
     async siteId(name) {
       const r = await api("GET", "/sites?page=1&pageSize=100");
@@ -117,4 +129,13 @@ export function bridgeWork(entries) {
     add: entries.filter((e) => e.status === "pending").map((e) => ({ bookingId: Number(e.booking_id), name: String(e.psk_name) })),
     remove: entries.filter((e) => e.status === "removing").map((e) => ({ bookingId: Number(e.booking_id), name: String(e.psk_name) })),
   };
+}
+
+/**
+ * Changes every 45 minutes. A bridge keeps its controller sign-in while the plan's omada block is unchanged, so this makes
+ * bridges already installed (which only re-sign-in on HTTP 401) sign in afresh well before the 2-hour Omada access token
+ * expires — the controller answers an expired token with HTTP 200 + -44112, which those bridges never recover from.
+ */
+export function bridgeSession(now = Date.now()) {
+  return Math.floor(now / (45 * 60_000));
 }

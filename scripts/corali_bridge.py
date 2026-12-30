@@ -52,6 +52,9 @@ class OmadaError(Exception):
     pass
 
 
+TOKEN_ERRORS = (-44112, -44113)  # access token expired / invalid (Omada Open API)
+
+
 class Omada:
     def __init__(self, c):
         self.c = c
@@ -71,6 +74,8 @@ class Omada:
             raise OmadaError("OMADA_AUTH")
         if status != 200 or not isinstance(data, dict):
             raise OmadaError("OMADA_HTTP_%s" % status)
+        if data.get("errorCode") in TOKEN_ERRORS:
+            raise OmadaError("OMADA_AUTH")  # the controller answers an expired / invalid token with HTTP 200
         if data.get("errorCode") != 0:
             raise OmadaError("OMADA_ERROR_%s" % data.get("errorCode"))
         return data.get("result")

@@ -7,7 +7,7 @@ import { documentKey } from "@/lib/env";
 import { pushNotification } from "@/lib/pms-notifications";
 import { providerCredentials } from "@/lib/provider-connections";
 import { decryptField } from "@/lib/security/encryption";
-import { bridgeWork } from "../scripts/omada-core.mjs";
+import { bridgeSession, bridgeWork } from "../scripts/omada-core.mjs";
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -34,7 +34,7 @@ export async function bridgeOwner(token: string): Promise<string | null> {
 }
 
 export type BridgePlan = {
-  omada: { url: string; omadacId: string; clientId: string; clientSecret: string; siteName: string; profile: string } | null;
+  omada: { url: string; omadacId: string; clientId: string; clientSecret: string; siteName: string; profile: string; session: number } | null;
   add: { bookingId: number; name: string; psk: string }[];
   remove: { bookingId: number; name: string }[];
 };
@@ -49,7 +49,7 @@ export async function bridgePlan(ownerId: string): Promise<BridgePlan> {
   const psk = new Map(rows.map((r) => [Number(r.booking_id), String(r.psk_encrypted)]));
   const s = c.settings;
   return {
-    omada: { url: s.interfaceUrl ?? "", omadacId: s.omadacId ?? "", clientId: c.secrets.clientId ?? "", clientSecret: c.secrets.clientSecret ?? "", siteName: s.siteName ?? "", profile: s.profile ?? "" },
+    omada: { url: s.interfaceUrl ?? "", omadacId: s.omadacId ?? "", clientId: c.secrets.clientId ?? "", clientSecret: c.secrets.clientSecret ?? "", siteName: s.siteName ?? "", profile: s.profile ?? "", session: bridgeSession() },
     add: work.add.flatMap((a) => { try { return [{ ...a, psk: decryptField(psk.get(a.bookingId) ?? "", documentKey()) }]; } catch { return []; } }),
     remove: work.remove,
   };
