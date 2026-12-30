@@ -31,6 +31,8 @@ export const climateFee = moduleFromSource("lib/climate-fee.ts");
 export const tokens = moduleFromSource("lib/security/tokens.ts");
 const bookingI18n = moduleFromSource("lib/booking-i18n.ts");
 const waitTexts = moduleFromSource("lib/payment-wait-i18n.ts");
+/** The real «Important access information» settings (owner 30/12/2026): no row = today's box. */
+export const bookingAccess = moduleFromSource("lib/booking-access-db.ts", { "@/lib/booking-i18n": bookingI18n });
 const folio = moduleFromSource("lib/folio.ts");
 const folioDb = moduleFromSource("lib/folio-db.ts", { "@/lib/folio": folio });
 export const fulfillment = moduleFromSource("lib/booking-fulfillment.ts", { "@/lib/folio-db": folioDb, "@/lib/pms-notifications": { pushNotification: async () => 1 }, "@/lib/stripe-fulfillment": moduleFromSource("lib/stripe-fulfillment.ts"), "@/lib/channel-sync": { enqueueAvailability: async () => undefined } });
@@ -54,7 +56,7 @@ export function availabilityModule(pool: Q) {
 }
 /** GET /api/public/availability (what the booking form receives). */
 export function availabilityRoute(pool: Q, availability: Record<string, any>, policy: Policy, fee?: Record<string, unknown>) {
-  return moduleFromSource("app/api/public/availability/route.ts", { "@/lib/env": env(), "@/lib/public-rate": availability, "@/lib/payment-policy-db": { getPaymentPolicy: async () => policy }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-policy": { policyTextsFrom: () => ({}) }, "@/lib/db": poolDb(pool), "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/booking-gate-core": gateFrom({ open: true }), "@/lib/tape-chart": tapeChart, "@/lib/booking-party-core": party });
+  return moduleFromSource("app/api/public/availability/route.ts", { "@/lib/env": env(), "@/lib/public-rate": availability, "@/lib/payment-policy-db": { getPaymentPolicy: async () => policy }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-policy": { policyTextsFrom: () => ({}) }, "@/lib/db": poolDb(pool), "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/booking-gate-core": gateFrom({ open: true }), "@/lib/tape-chart": tapeChart, "@/lib/booking-party-core": party, "@/lib/booking-access-db": bookingAccess });
 }
 /** POST /api/public/checkout with the fake Stripe. */
 export function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Policy, fee?: Record<string, unknown>) {
@@ -64,7 +66,7 @@ export function checkoutRoute(pool: Q, availability: Record<string, any>, policy
     "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": stripeOptionsModule,
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
     "../../../../scripts/room-hold-core.mjs": require("../scripts/room-hold-core.mjs"), "@/lib/booking-gate-core": gateFrom({ open: true }), "@/lib/tape-chart": tapeChart,
-    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/payment-wait-i18n": waitTexts,
+    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/payment-wait-i18n": waitTexts, "@/lib/booking-access-db": bookingAccess,
   });
 }
 /** lib/guest-self-service.ts with the REAL booking gate (env PUBLIC_BOOKING_MODE decides). */

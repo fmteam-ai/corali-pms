@@ -1171,3 +1171,11 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 @media(max-width:850px){.checkoutGrid{grid-template-columns:minmax(0,1fr)}}
 .guestForm{grid-template-columns:minmax(0,1fr)}.guestForm select{min-width:0;max-width:100%}
 .carRental{display:flex;gap:14px;align-items:flex-start;margin:18px 0;padding:16px 18px;border:1px solid #d9e6e8;border-radius:14px;background:#f4f9fa}.carRental>span{font-size:28px;line-height:1}.carRental h2{margin:0 0 4px;font-size:18px}.carRental p{margin:0 0 10px}.carRental a{display:inline-block;text-decoration:none}
+/* owner 30/12/2026: booking form access information box (PMS → Τιμές → Προκαταβολές & πολιτική) */
+.accessNoticeEditor fieldset{min-width:0;border:0;padding:0;margin:0;display:grid;gap:12px}
+.accessNoticeEditor .accessSwitches{display:flex;flex-wrap:wrap;gap:10px}
+.accessNoticeEditor .accessField{display:grid;gap:4px;font-weight:700}
+.accessNoticeEditor .accessField input,.accessNoticeEditor .accessField textarea{width:100%;box-sizing:border-box;font:inherit;font-weight:400;padding:10px;border:1px solid #cad5df;border-radius:10px}
+.accessNoticeEditor .accessField small{font-weight:400;color:#66777c;justify-self:end}
+.accessNoticeEditor .accessPreview{display:grid;gap:8px;max-width:640px}
+.accessNoticeEditor .actions{display:flex;flex-wrap:wrap;gap:10px}

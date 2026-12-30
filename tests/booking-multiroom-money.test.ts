@@ -55,7 +55,7 @@ function checkoutRoute(pool: Q, availability: Record<string, any>, policy: Recor
     "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": moduleFromSource("lib/stripe-options.ts"),
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
     "../../../../scripts/room-hold-core.mjs": holds ?? require("../scripts/room-hold-core.mjs"), "@/lib/booking-gate-core": { gateForStay: () => ({ open: true }), loadBookingGate: async () => ({}) }, "@/lib/tape-chart": tapeChart,
-    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/payment-wait-i18n": waitTexts,
+    "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/booking-access-db": { bookingAccessRequired: async () => true }, "@/lib/payment-wait-i18n": waitTexts,
   });
 }
 const checkoutBody = (x: Record<string, unknown>) => ({ checkIn: IN, checkOut: OUT, adults: 2, children: 0, rooms: 1, roomType: "double", roomIds: [1], ratePlanKey: "flexible", selectedExtraIds: [], language: "el", guestFirstName: "Anna", guestLastName: "G", guestEmail: "anna@example.com", guestPhone: "+300000000", country: "GR", specialRequests: "", accessAcknowledged: true, policyAccepted: true, ...x });
@@ -94,7 +94,7 @@ test("party rule: never more rooms than adults (shared by form, quote and checko
 });
 
 test("1 adult / 2 rooms: refused by the quote (availability route + engine) and by checkout, with the guest's message", async () => {
-  const quoteRoute = moduleFromSource("app/api/public/availability/route.ts", { "@/lib/env": env(), "@/lib/public-rate": { publicAvailability: noCall("publicAvailability") }, "@/lib/payment-policy-db": { getPaymentPolicy: async () => null }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-policy": { policyTextsFrom: () => ({}) }, "@/lib/db": { db: () => ({ query: async () => ({ rows: [] }) }) }, "@/lib/provider-connections": { stripeCredentials: async () => null }, "@/lib/booking-gate-core": { gateForStay: () => ({ open: true }), loadBookingGate: async () => ({}) }, "@/lib/tape-chart": tapeChart, "@/lib/booking-party-core": party });
+  const quoteRoute = moduleFromSource("app/api/public/availability/route.ts", { "@/lib/env": env(), "@/lib/public-rate": { publicAvailability: noCall("publicAvailability") }, "@/lib/payment-policy-db": { getPaymentPolicy: async () => null }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-policy": { policyTextsFrom: () => ({}) }, "@/lib/db": { db: () => ({ query: async () => ({ rows: [] }) }) }, "@/lib/provider-connections": { stripeCredentials: async () => null }, "@/lib/booking-gate-core": { gateForStay: () => ({ open: true }), loadBookingGate: async () => ({}) }, "@/lib/tape-chart": tapeChart, "@/lib/booking-party-core": party, "@/lib/booking-access-db": { bookingAccessConfigOrDefault: async () => ({}), bookingAccessNotice: () => ({}) } });
   const quote = await quoteRoute.GET(new Request(`https://booking.example/api/public/availability?checkIn=${IN}&checkOut=${OUT}&adults=1&children=1&rooms=2`)) as Response;
   assert.equal(quote.status, 400);
   assert.deepEqual(await quote.json(), { ok: false, error: "ROOMS_EXCEED_ADULTS" });

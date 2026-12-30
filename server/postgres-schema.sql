@@ -4595,3 +4595,13 @@ CREATE TABLE IF NOT EXISTS checkin_form_settings (
   updated_by BIGINT,
   updated_at BIGINT NOT NULL
 );
+
+-- Owner 30/12/2026: the booking form «Important access information» box, managed in the PMS (shown or not, guest
+-- confirmation required or not, the owner's own title / text / checkbox wording). No row = today's box. A new table only
+-- (PG10-safe).
+CREATE TABLE IF NOT EXISTS booking_access_settings (
+  owner_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  updated_by BIGINT,
+  updated_at BIGINT NOT NULL
+);
