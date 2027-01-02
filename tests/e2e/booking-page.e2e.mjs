@@ -117,6 +117,21 @@ try {
     await noOverflow("guest form");
     // the total with the card fee, as checkout will charge it
     assert.ok((await page.locator("main.booking").innerText()).replace(/\s/g, " ").includes(euro(TOTAL).replace(/\s/g, " ")), `${name}: the total ${euro(TOTAL)} (incl. 0.3 % card fee) shown`);
+    // Owner 02/01/2027: pressing pay with something missing lists exactly what, sends nothing, and focuses it.
+    {
+      const before = sent.length;
+      await form.locator('button[type="submit"]').click();
+      const box = page.locator(".missingFields[role=alert]");
+      await box.waitFor({ timeout: 5_000 });
+      if (process.env.E2E_SHOT_DIR) { await box.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.E2E_SHOT_DIR}/missing-${name}.png` }); }
+      const items = await box.locator("li").allInnerTexts();
+      assert.ok(items.length >= 7, `${name}: every missing field listed (${items.join(" | ")})`);
+      assert.equal(sent.length, before, `${name}: no checkout request while something is missing`);
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("name")), "firstName", `${name}: first missing field focused`);
+      await form.locator('input[name="firstName"]').fill("Anna");
+      await page.waitForFunction(() => ![...document.querySelectorAll(".missingFields li")].some((li) => /Όνομα$|^First name$/.test(li.textContent ?? "")));
+      ok(`${name} (${lang}): pay with empty form → list of ${items.length} missing fields, nothing sent, list updates as fields are filled`);
+    }
     await form.locator('input[name="firstName"]').fill("Anna");
     await form.locator('input[name="lastName"]').fill("Papadopoulou");
     await form.locator('input[name="email"]').fill("anna@example.com");

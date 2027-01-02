@@ -1191,3 +1191,6 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 /* T20 (owner phone test 02/01/2027): on phones the «Ερωτήσεις; Ρωτήστε μας» button covered prices and notices.
    Smaller button, and room at the end of the page so the last card can scroll above it. */
 @media (max-width:720px){.assistantFab{right:12px;bottom:12px;padding:10px 14px;font-size:13px;max-width:calc(100vw - 24px)}body:has(.assistantFab){padding-bottom:76px}}
+/* Booking form: what is still missing (owner 02/01/2027) */
+.missingFields{margin:0 0 12px;padding:12px 14px;border:1px solid #e0a39a;background:#fdecea;border-radius:12px;color:#7a1f14}.missingFields ul{margin:6px 0 0;padding-left:20px}.missingFields li{margin:2px 0}
+.guestForm [aria-invalid="true"]{border-color:#c0392b!important;box-shadow:0 0 0 2px #c0392b33}.guestForm input[type=checkbox][aria-invalid="true"]{outline:2px solid #c0392b;outline-offset:2px}
