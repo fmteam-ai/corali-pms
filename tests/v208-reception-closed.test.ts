@@ -6,6 +6,7 @@
 // - «Κλείσιμο κρατήσεων για περίοδο» (PMS API): stored as a stop-sell closed_period row, on / off, not editable from the
 //   ordinary rules page, and refusing the guest's self-service date change.
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { freshDb, harness, loadModule, loadRoute, owner, post, ORIGIN, OWNER as o, type Q } from "./helpers/route-harness.ts";
 
@@ -289,4 +290,16 @@ test("review: source guards — the form waits for the new quote, the closures p
   assert.match(grid, /HOTEL_CLOSED[\s\S]{0,200}window\.confirm\(t\("tape\.closedConfirm"[\s\S]{0,300}overrideClosed: true/);
   const sync = readFileSync("scripts/run-channel-sync.mjs", "utf8");
   assert.doesNotMatch(sync, /FROM bookings WHERE id=\$1/, "owner scoped");
+});
+
+test("reception new booking: «Δική μου τιμή» in the rate-plan list (owner 02/01/2027)", () => {
+  const src = readFileSync("app/pms/reservations/new/new-reservation-form.tsx", "utf8");
+  assert.match(src, /<option value=\{CUSTOM_PLAN\}>✍️ \{t\("new\.customPlan"\)\}<\/option>/);
+  // price per night × nights fills the amount box as a manual (audited) price
+  assert.match(src, /setAmount\(c !== null \? centsToInput\(c \* quote\.nights\) : ""\)/);
+  // cancellation / deposit terms come from a real plan, so ratePlanKey is still sent
+  assert.match(src, /p\.key === \(custom \? termsKey : planKey\)/);
+  assert.match(src, /\.\.\.\(plan \? \{ ratePlanKey: plan\.key \} : \{\}\)/);
+  const i18n = readFileSync("lib/pms-i18n.ts", "utf8");
+  for (const k of ["new.customPlan", "new.customPerNight", "new.customTerms"]) assert.equal(i18n.split(`"${k}"`).length - 1, 2, k);
 });
