@@ -54,3 +54,9 @@ test("night count (owner 02/01/2027): «1 night», not «1 nights», in every gu
   assert.equal(nightsLabel(1, "xx"), "1 night");
   for (const f of ["app/book/result/result.tsx", "app/check-in/form.tsx"]) assert.doesNotMatch(readFileSync(f, "utf8"), /\{n\} \{t\.nights\}|t\.nightsN\.replace/);
 });
+
+test("T20: on phones the assistant button is compact and the page leaves room below the last card", () => {
+  const css = readFileSync("app/styles.css", "utf8");
+  assert.match(css, /@media \(max-width:720px\)\{\.assistantFab\{[^}]*padding:10px 14px/);
+  assert.match(css, /body:has\(\.assistantFab\)\{padding-bottom:76px\}/);
+});

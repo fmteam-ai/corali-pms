@@ -692,7 +692,7 @@ table.numeric tr.selected td{background:#fff8e6}
 .srList td{vertical-align:middle}.srList tr.inactive{opacity:.55}.srSwatch{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:middle;border:1px solid #0002}.srActions{display:flex;gap:6px;justify-content:flex-end}
 @media(hover:hover){.srGrid td button:not(:disabled):hover{background:#b64b3122;color:#8f3822;cursor:pointer}.srGrid tbody tr:hover th{background:#f2f7f8}}
 .srPage .card{max-width:none;width:100%;box-sizing:border-box;margin-bottom:18px}
-.minStayCard{opacity:.92}.minStayCard .roomMedia img{filter:grayscale(.35)}.minStayLock{margin:0;padding:14px 16px;background:#fff6e0;border:1px solid #f2c46d;border-radius:12px;color:#5b4310;font-weight:700;line-height:1.45}
+.soldOutCard{opacity:.85}.soldOutCard .roomMedia img{filter:grayscale(.6)}.soldOutBadge{margin:0;padding:12px 16px;background:#f3f3f3;border:1px solid #c9c9c9;border-radius:12px;color:#5a2a2a;font-weight:800;letter-spacing:.04em;text-transform:uppercase;text-align:center}.minStayCard{opacity:.92}.minStayCard .roomMedia img{filter:grayscale(.35)}.minStayLock{margin:0;padding:14px 16px;background:#fff6e0;border:1px solid #f2c46d;border-radius:12px;color:#5b4310;font-weight:700;line-height:1.45}
 .msYear{display:flex;gap:8px;align-items:center}.msYear input{width:90px;padding:8px 10px;border:1px solid #cbd6da;border-radius:8px;font:inherit}.msTable td small{color:#6b7b80}.msEditor{margin:12px 0;padding:16px;border-radius:14px;background:#fffaf7}
 
 /* v52 rate options: name | price | button never overlap (long Greek words wrap inside the price column) */
@@ -1181,3 +1181,13 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .accessNoticeEditor .actions{display:flex;flex-wrap:wrap;gap:10px}
 .srGuestName,.srSpread{display:block;font-weight:500;line-height:1.3;margin-top:2px}
 .srSpread{color:#a4461f}
+/* PMS → Δωμάτια → Τύποι δωματίων (owner 02/01/2027) */
+.roomTypeCards{display:grid;gap:16px}.roomTypeCard header h2{margin:0 0 2px}.roomTypeCard header small{color:#667}.roomTypeCard header p{margin:6px 0 12px}
+.roomTypeFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.roomTypeFields label,.roomTypePeriod label{display:grid;gap:4px;font-weight:600}.roomTypeFields small,.roomTypePeriods>small{font-weight:400;color:#667}
+.inputSuffix{display:flex;align-items:center;gap:6px}.inputSuffix input{max-width:140px}
+.roomTypeWarn{margin:12px 0 0;padding:10px 12px;background:#fff6e0;border:1px solid #f2c46d;border-radius:10px;color:#5b4310}
+.roomTypePeriods{margin-top:14px}.roomTypePeriods h3{margin:0 0 2px;font-size:1rem}.roomTypePeriod{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:8px 0}
+.roomTypeCard footer{display:flex;align-items:center;gap:12px;margin-top:14px}.roomTypeCard footer .ok{color:#1b6b3a}.roomTypeCard footer .error{color:#a11}
+/* T20 (owner phone test 02/01/2027): on phones the «Ερωτήσεις; Ρωτήστε μας» button covered prices and notices.
+   Smaller button, and room at the end of the page so the last card can scroll above it. */
+@media (max-width:720px){.assistantFab{right:12px;bottom:12px;padding:10px 14px;font-size:13px;max-width:calc(100vw - 24px)}body:has(.assistantFab){padding-bottom:76px}}
