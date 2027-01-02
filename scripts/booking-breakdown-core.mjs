@@ -43,6 +43,20 @@ export function nightsLabel(n, lang) {
   const w = NIGHT_WORDS[String(lang ?? "").slice(0, 2)] ?? NIGHT_WORDS.en;
   return `${n} ${Number(n) === 1 ? w[0] : w[1]}`;
 }
+/** Unit word of a mandatory charge line with the right singular / plural («1 νύχτα δωματίου», «2 νύχτες δωματίου»). */
+const UNIT_WORDS = {
+  el: { per_night: ["νύχτα", "νύχτες"], per_room: ["δωμάτιο", "δωμάτια"], per_person: ["άτομο", "άτομα"], per_room_night: ["νύχτα δωματίου", "νύχτες δωματίου"] },
+  en: { per_night: ["night", "nights"], per_room: ["room", "rooms"], per_person: ["guest", "guests"], per_room_night: ["room night", "room nights"] },
+  fr: { per_night: ["nuit", "nuits"], per_room: ["chambre", "chambres"], per_person: ["personne", "personnes"], per_room_night: ["nuit-chambre", "nuits-chambre"] },
+  de: { per_night: ["Nacht", "Nächte"], per_room: ["Zimmer", "Zimmer"], per_person: ["Person", "Personen"], per_room_night: ["Zimmernacht", "Zimmernächte"] },
+  it: { per_night: ["notte", "notti"], per_room: ["camera", "camere"], per_person: ["persona", "persone"], per_room_night: ["notte-camera", "notti-camera"] },
+  es: { per_night: ["noche", "noches"], per_room: ["habitación", "habitaciones"], per_person: ["persona", "personas"], per_room_night: ["noche-habitación", "noches-habitación"] },
+};
+export function chargeUnitLabel(lang, mode, qty) {
+  const w = (UNIT_WORDS[String(lang ?? "").slice(0, 2)] ?? UNIT_WORDS.en)[mode];
+  if (!w || qty === undefined || qty === null || !Number.isFinite(Number(qty))) return null;
+  return Number(qty) === 1 ? w[0] : w[1];
+}
 const nightsOf = (a, b) => (DATE.test(String(a)) && DATE.test(String(b)) ? Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 864e5)) : 0);
 
 /**

@@ -11,3 +11,4 @@ export declare function extraQuantity(mode: string, ctx: { nights: number; adult
 export declare function loadBookingBreakdown(q: (text: string, values: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>, ownerId: string, bookingIds: number | number[], lang: string, o?: { today?: string }): Promise<BookingBreakdown | null>;
 export declare function breakdownRows(b: BookingBreakdown | null | undefined, lang: string, o?: { paidLabel?: boolean }): BreakdownRow[];
 export declare function nightsLabel(n: number, lang: string): string;
+export declare function chargeUnitLabel(lang: string, mode: string, qty?: number): string | null;

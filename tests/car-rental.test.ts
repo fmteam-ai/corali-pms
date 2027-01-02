@@ -60,3 +60,13 @@ test("T20: on phones the assistant button is compact and the page leaves room be
   assert.match(css, /@media \(max-width:720px\)\{\.assistantFab\{[^}]*padding:10px 14px/);
   assert.match(css, /body:has\(\.assistantFab\)\{padding-bottom:76px\}/);
 });
+
+test("T20: charge lines use singular / plural («1 νύχτα δωματίου», not «1 νύχτες δωματίου»)", async () => {
+  const { chargeUnitLabel } = await import("../scripts/booking-breakdown-core.mjs");
+  assert.equal(chargeUnitLabel("el", "per_room_night", 1), "νύχτα δωματίου");
+  assert.equal(chargeUnitLabel("el", "per_room_night", 3), "νύχτες δωματίου");
+  assert.equal(chargeUnitLabel("en", "per_person", 1), "guest");
+  assert.equal(chargeUnitLabel("de", "per_night", 1), "Nacht");
+  assert.equal(chargeUnitLabel("el", "per_booking", 1), null);
+  assert.match(readFileSync("app/book/booking-form.tsx", "utf8"), /unitLabel\(x\.calculation_mode,Number\(x\.multiplier\)\)/);
+});
