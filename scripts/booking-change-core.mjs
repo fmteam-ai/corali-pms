@@ -4,6 +4,7 @@
 // notification (scripts/hotel-alert-core.mjs). Shared by Next.js (lib/*.ts) and the cron scripts (.mjs).
 import { athensToday, guestMessaging } from "./automation-core.mjs";
 import { bookingSource, queueHotelAlert } from "./hotel-alert-core.mjs";
+import { revokeStayArtefacts } from "./booking-cancellation-core.mjs";
 
 const BOOKING_COLUMNS = "id,reference,channel,status,guest_email,guest_phone,whatsapp_opt_in,check_in,check_out,room_id,adults,children,total_cents,balance_cents,rate_policy,cancellation_days,refund_percent,version";
 
@@ -111,8 +112,13 @@ async function roomTypeChanged(q, owner, a, b) {
   return kind(a) !== kind(b);
 }
 
-/** After a cancellation, in its transaction: the hotel's notification and, when money is owed back, «refund due». */
+/**
+ * After a cancellation, in its transaction: the stay's guest-facing artefacts switched off (owner 02/01/2027:
+ * scripts/booking-cancellation-core revokeStayArtefacts — check-in links, waiting messages, pending requests, digital
+ * keys, queued Wi-Fi; nothing deleted), the hotel's notification and, when money is owed back, «refund due».
+ */
 export async function afterBookingCancel(q, owner, bookingId, { source = "reception", actorLabel = "", reason = "", refundCents = 0, log = console } = {}) {
+  await revokeStayArtefacts(q, owner, bookingId, { log });
   // one alert per cancellation (the key carries the booking's version): cancel → reinstate → cancel is told twice
   const a = await queueHotelAlert(q, owner, { event: "booking_cancelled", bookingId, source, actorLabel, details: { reason }, keyVersion: true }, { log });
   const r = await refundDueAlert(q, owner, bookingId, { source, actorLabel, reason, refundCents, changeKey: "cancel", log });

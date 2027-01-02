@@ -3,7 +3,7 @@ import { bookingLanguage } from "@/lib/booking-i18n";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { cancelDeptOrder, freeSlots, placeDeptOrder, portalData } from "@/lib/guest-portal";
-import { bookingForToken } from "@/lib/guest-self-service";
+import { bookingForToken, refuseCancelledStay } from "@/lib/guest-self-service";
 import { allowAttempt } from "@/lib/request-limit";
 
 const input = z.discriminatedUnion("action", [
@@ -18,6 +18,7 @@ export async function GET(request: Request) {
   if (token.length < 32) return Response.json({ ok: false, error: "INVALID_TOKEN" }, { status: 401 });
   const b = await bookingForToken(db(), token);
   if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   const ownerId = env().PMS_OWNER_ID, slotItem = Number(url.searchParams.get("slots") ?? 0), date = url.searchParams.get("date") ?? "";
   if (slotItem > 0) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < String(b.check_in) || date > String(b.check_out)) return Response.json({ ok: true, slots: [] });
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
     const x = input.parse(await request.json());
     const b = await bookingForToken(db(), x.token);
     if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+    const stop = refuseCancelledStay(b); if (stop) return stop;
     if (!(await allowAttempt(`guest-portal:${b.id}`, 30, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY" }, { status: 429 });
     const ownerId = env().PMS_OWNER_ID;
     if (x.action === "order") await placeDeptOrder(ownerId, Number(b.id), bookingLanguage(x.lang), x);

@@ -4,7 +4,7 @@ import { env } from "@/lib/env";
 import { guestCancelPartnerOrder, guestPartnerOrders, guestPartners, guestPass, partnersEnabled, placePartnerOrder } from "@/lib/partners";
 import { orderInput } from "@/lib/partners-core";
 import { allowAttempt } from "@/lib/request-limit";
-import { bookingForToken } from "@/lib/guest-self-service";
+import { bookingForToken, refuseCancelledStay } from "@/lib/guest-self-service";
 
 const token = z.string().min(32).max(200);
 const lang = z.enum(["el", "en", "fr", "de", "it", "es"]).default("en");
@@ -20,6 +20,7 @@ export async function GET(request: Request) {
   const q = new URL(request.url).searchParams, t = q.get("token") ?? "";
   const b = t.length >= 32 && t.length <= 200 ? await bookingForToken(db(), t) : null;
   if (!b) return json({ ok: false, error: "INVALID_TOKEN" }, 401);
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   const owner = env().PMS_OWNER_ID, l = lang.catch("en").parse(q.get("lang") ?? "en");
   if (!(await partnersEnabled(owner))) return json({ ok: true, enabled: false, partners: [], orders: [], pass: null, canOrder: false });
   return json({ ok: true, partners: await guestPartners(owner, l), orders: await guestPartnerOrders(owner, Number(b.id)), pass: inStay(b) ? guestPass(b) : null, canOrder: inStay(b) });
@@ -30,6 +31,7 @@ export async function POST(request: Request) {
   if (!x.success) return json({ ok: false, error: "INVALID_INPUT" }, 400);
   const b = await bookingForToken(db(), x.data.token);
   if (!b) return json({ ok: false, error: "INVALID_TOKEN" }, 401);
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   try {
     if (!(await allowAttempt(`partner-order:${b.id}`, 20, 60 * 60_000, 30 * 60_000))) return json({ ok: false, error: "TOO_MANY" }, 429);
     if (x.data.action === "order") await placePartnerOrder(env().PMS_OWNER_ID, b, x.data.lang, x.data.order);

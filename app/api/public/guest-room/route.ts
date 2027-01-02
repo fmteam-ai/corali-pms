@@ -5,7 +5,7 @@ import { env } from "@/lib/env";
 import { guestRoomRequest, guestRoomState } from "@/lib/guest-room";
 import { recordInstay } from "@/lib/instay";
 import { instayTopics } from "@/lib/instay-core";
-import { bookingForToken } from "@/lib/guest-self-service";
+import { bookingForToken, refuseCancelledStay } from "@/lib/guest-self-service";
 import { allowAttempt } from "@/lib/request-limit";
 
 const input = z.object({ token: z.string().min(32).max(200), lang: z.string().max(5).default("en"), kind: z.enum(["cleaning", "dnd", "instay"]), on: z.boolean().optional(), topics: z.array(z.enum(instayTopics)).max(7).default([]) });
@@ -17,6 +17,7 @@ export async function GET(request: Request) {
   if (token.length < 32) return Response.json({ ok: false, error: "INVALID_TOKEN" }, { status: 401 });
   const b = await bookingForToken(db(), token);
   if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   return Response.json({ ok: true, ...(await guestRoomState(env().PMS_OWNER_ID, b, bookingLanguage(url.searchParams.get("lang") ?? "en"))) }, { headers: noStore });
 }
 
@@ -25,6 +26,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return Response.json({ ok: false, error: "INVALID" }, { status: 400 });
   const x = parsed.data, b = await bookingForToken(db(), x.token);
   if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   if (!(await allowAttempt(`guest-room:${b.id}`, 20, 15 * 60_000, 15 * 60_000))) return Response.json({ ok: false, error: "TOO_MANY" }, { status: 429 });
   const ownerId = env().PMS_OWNER_ID, lang = bookingLanguage(x.lang);
   try {

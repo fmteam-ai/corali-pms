@@ -1,0 +1,22 @@
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }> };
+export type CancellationSource = "guest" | "hotel" | "ota" | "system" | "no_show";
+export type CancellationRefund = { amountCents: number; at: number | null; status: "succeeded" | "pending" };
+export type CancellationSummary = {
+  status: string; cancelledAt: number | null; source: CancellationSource | null; channel: string | null;
+  paidCents: number; refunds: CancellationRefund[]; refundedCents: number; refundDueCents: number; retainedCents: number;
+  cardFeeKeptCents: number; cancellationChargeCents: number; balanceCents: number;
+};
+export type CancellationRow = { key: string; label: string; value: string; small?: string; strong?: boolean; green?: boolean };
+export declare const INACTIVE_BOOKING_STATUSES: readonly string[];
+export declare function bookingActive(status: unknown): boolean;
+export declare const BOOKING_CANCELLED: "BOOKING_CANCELLED";
+export declare const CANCELLED_TEXT: Record<"el" | "en" | "fr" | "de" | "it" | "es", string>;
+export declare function cancelledText(lang: unknown): string;
+export declare function cancelledBody(lang: unknown): { ok: false; error: "BOOKING_CANCELLED"; message: string };
+export declare const CANCELLATION_TEXT: Record<string, Record<string, unknown>>;
+export declare const CANCEL_ACTIONS: readonly string[];
+export declare function cancellationSource(action: unknown, after: unknown): CancellationSource | null;
+export declare function summarizeCancellation(x: { status: unknown; cancelledAt?: unknown; source?: CancellationSource | null; channel?: unknown; entries?: { entry_type: unknown; amount_cents: unknown; created_at?: unknown; refund_status?: unknown }[]; dueCents?: number; cardFeeCents?: number }): CancellationSummary | null;
+export declare function athensDay(ms: unknown): string;
+export declare function cancellationRows(s: CancellationSummary | null | undefined, lang: string): CancellationRow[];
+export declare function revokeStayArtefacts(q: Q, owner: string, bookingId: number, o?: { now?: number; log?: Pick<Console, "error"> }): Promise<Record<string, number>>;

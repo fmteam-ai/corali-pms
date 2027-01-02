@@ -12,6 +12,8 @@ import { capturePrefs } from "@/lib/guest-prefs";
 import { loadCheckinPrefsConfig } from "@/lib/checkin-prefs-db";
 import { normalizePrefs } from "@/lib/guest-prefs-core";
 import { checkinPrefsFromSubmission } from "../../../../scripts/checkin-prefs-core.mjs";
+import { bookingActive, cancelledBody } from "../../../../scripts/booking-cancellation-core.mjs";
+import { bookingLanguage } from "@/lib/booking-i18n";
 
 const schema = z.object({
   token: z.string().min(32).max(200),
@@ -55,6 +57,11 @@ export async function GET(request: Request) {
     const c = env();
     const token = new URL(request.url).searchParams.get("token") ?? "";
     if (token.length < 32 || token.length > 200) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    const lang = bookingLanguage(new URL(request.url).searchParams.get("lang"));
+    // owner 02/01/2027: a cancelled / no-show booking has no online check-in — any link of it, even one revoked by the
+    // cancellation or expired since, is answered «This booking has been cancelled» (not «invalid link»)
+    const stay = (await db().query(`SELECT b.status FROM checkin_access_tokens t JOIN bookings b ON b.id=t.booking_id AND b.owner_id=t.owner_id WHERE t.token_hash=$1 AND t.owner_id=$2 LIMIT 1`, [hashToken(token), c.PMS_OWNER_ID])).rows[0];
+    if (stay && !bookingActive(stay.status)) return Response.json(cancelledBody(lang), { status: 410, headers: { "Cache-Control": "no-store" } });
     const r = await db().query(
       `SELECT b.reference,b.check_in,b.check_out,b.adults,b.children,b.guest_name,b.guest_email,b.guest_phone,b.guest_country,b.guest_language,r.room_type,
               cat.name_el,cat.name_en,cat.name_translations_json,
@@ -90,22 +97,29 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  let lang = "en";
   try {
     const c = env();
     if (!c.PMS_DOCUMENT_KEY) return Response.json({ ok: false, error: "DOCUMENT_KEY_NOT_CONFIGURED" }, { status: 503 });
     const documentKey = c.PMS_DOCUMENT_KEY, i = schema.parse(await request.json()), now = Date.now(), dob = new Date(`${i.dateOfBirth}T00:00:00Z`);
+    lang = i.preferredLanguage;
     if (ageOn(now, dob) < 18) return Response.json({ ok: false, error: "ADULT_REQUIRED" }, { status: 400 });
     // The preference fields as the owner set them up: a disabled or unknown field is ignored, answers are checked
     // against the fields' options (read before the transaction: an old database without the table means today's form).
     const answered = checkinPrefsFromSubmission(await loadCheckinPrefsConfig(db(), c.PMS_OWNER_ID), { prefs: i.prefs ?? {}, dietary: i.dietary, allergies: i.allergies });
     const result = await withTransaction(async (client) => {
       const token = await client.query(
-        `SELECT t.*,b.reference,b.adults,b.children,b.total_cents,b.balance_cents,b.check_in,b.check_out,b.folio_initialized_at,b.created_at booking_created_at
+        `SELECT t.*,b.status booking_status,b.reference,b.adults,b.children,b.total_cents,b.balance_cents,b.check_in,b.check_out,b.folio_initialized_at,b.created_at booking_created_at
            FROM checkin_access_tokens t JOIN bookings b ON b.id=t.booking_id AND b.owner_id=t.owner_id
           WHERE t.token_hash=$1 AND t.owner_id=$2 AND t.status='active' AND t.expires_at>$3 FOR UPDATE OF t, b`,
         [hashToken(i.token), c.PMS_OWNER_ID, now],
       );
-      if (!token.rowCount) throw new Error("INVALID_TOKEN");
+      if (!token.rowCount) {
+        // owner 02/01/2027: a form opened before the cancellation and sent after it is refused with the reason
+        const stay = (await client.query(`SELECT b.status FROM checkin_access_tokens t JOIN bookings b ON b.id=t.booking_id AND b.owner_id=t.owner_id WHERE t.token_hash=$1 AND t.owner_id=$2 LIMIT 1`, [hashToken(i.token), c.PMS_OWNER_ID])).rows[0];
+        throw new Error(stay && !bookingActive(stay.status) ? "BOOKING_CANCELLED" : "INVALID_TOKEN");
+      }
+      if (!bookingActive(token.rows[0].booking_status)) throw new Error("BOOKING_CANCELLED");
       const row = token.rows[0];
       const settings = await loadArrivalSettings(client, c.PMS_OWNER_ID);
       const instructions = i.arrivalMode && i.arrivalHub ? arrivalInstructions(settings, i.arrivalMode, i.arrivalHub, i.preferredLanguage) : null;
@@ -163,6 +177,7 @@ export async function POST(request: Request) {
     if (e instanceof z.ZodError) return Response.json({ ok: false, error: "INVALID_INPUT", issues: e.issues }, { status: 400 });
     const m = e instanceof Error ? e.message : "";
     if (m === "INVALID_TOKEN") return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+    if (m === "BOOKING_CANCELLED") return Response.json(cancelledBody(lang), { status: 410 });
     if (["INVALID_ARRIVAL", "TRANSFER_DISABLED", "TRANSFER_NOT_FOR_MODE", "VEHICLE_UNAVAILABLE", "VEHICLE_TOO_SMALL"].includes(m)) return Response.json({ ok: false, error: m }, { status: 400 });
     return Response.json({ ok: false, error: "CHECKIN_FAILED" }, { status: 500 });
   }

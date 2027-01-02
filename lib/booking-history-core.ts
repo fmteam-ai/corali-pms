@@ -131,6 +131,14 @@ export function overrideDetails(action: string, before: unknown, after: unknown)
   return {};
 }
 
+/** Owner 02/01/2027: the reason a cancel path recorded with its history row (after_json.cancellation.reason), shown
+ *  on the cancellation's line; '' when none. Text only (the hotel's reason label or staff's own words), at most 200. */
+export function cancellationReason(after: unknown): string {
+  const c = parse(after).cancellation;
+  const r = c && typeof c === "object" ? (c as Record<string, unknown>).reason : "";
+  return typeof r === "string" ? r.trim().slice(0, 200) : "";
+}
+
 type AuditRow = { id: number | string; actor_id: string; action: string; before_json: string; after_json: string; created_at: number | string; actor_name?: string | null };
 type FolioRow = { id: number | string; entry_type: string; description: string; amount_cents: number | string; actor_id?: string | null; actor_name?: string | null; created_at: number | string };
 type LogRow = { id: number | string; entity_name: string; action: string; user_id: number | string | null; display_name?: string | null; ip_address?: string | null; created_at: number | string; channel?: string | null };
@@ -165,7 +173,7 @@ export function buildTimeline(input: {
       if (a === created) events.push({ ...base, at: Number(a.created_at), actor, kind: "created", action: "created" });
       continue;
     }
-    events.push({ ...base, at: Number(a.created_at), actor, kind: "change", action: a.action, changes: changedFields(a.before_json, a.after_json, rooms), ...overrideDetails(a.action, a.before_json, a.after_json) });
+    events.push({ ...base, at: Number(a.created_at), actor, kind: "change", action: a.action, changes: changedFields(a.before_json, a.after_json, rooms), ...overrideDetails(a.action, a.before_json, a.after_json), detail: cancellationReason(a.after_json) });
   }
   for (const f of input.folio) {
     if (!Number(f.created_at)) continue;

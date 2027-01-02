@@ -74,7 +74,7 @@ async function importRevision(rev) {
         if (b.status !== "confirmed") continue;
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE owner_id=$3 AND id=$1`, [b.id, Date.now(), owner]);
         await outbox(client, b.check_in, b.check_out, "ota_cancel");
-        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
+        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId, cancellation: { source: "ota", reason: `Ακύρωση από ${rev.channel}` } } });
         ids.push(Number(b.id));
         // owner 26/12/2026: the hotel's notification (SAVEPOINT inside: never fails the import)
         await afterBookingCancel(client, owner, Number(b.id), { source: "ota", actorLabel: rev.channel, reason: `Ακύρωση από ${rev.channel}` });
@@ -119,7 +119,7 @@ async function importRevision(rev) {
       for (const b of plan.cancels) {
         await client.query(`UPDATE bookings SET status='cancelled',cancelled_at=$2,version=version+1 WHERE owner_id=$3 AND id=$1`, [b.id, Date.now(), owner]);
         await outbox(client, b.check_in, b.check_out, "ota_modify");
-        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId } });
+        await recordBookingHistory(client, { ownerId: owner, bookingId: b.id, actor: "channex", action: "ota_cancel", before: b, after: { ...b, status: "cancelled" }, extra: { revision: rev.revisionId, cancellation: { source: "ota", reason: `Δωμάτιο που αφαιρέθηκε στην τροποποίηση (${rev.channel})` } } });
         await afterBookingCancel(client, owner, Number(b.id), { source: "ota", actorLabel: rev.channel, reason: `Δωμάτιο που αφαιρέθηκε στην τροποποίηση (${rev.channel})` });
       }
       const label = rev.status === "modified" || existing.length ? ["Τροποποίηση OTA — ελέγξτε ημερομηνίες/δωμάτιο", "OTA modification — check dates/room"] : ["Νέα κράτηση OTA", "New OTA booking"];

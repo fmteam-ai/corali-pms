@@ -20,6 +20,7 @@ import { hashToken, newOpaqueToken } from "@/lib/security/tokens";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { otaBooking } from "@/lib/ota-booking";
 import { afterBookingCancel, afterBookingChange, refundDueAlert } from "../scripts/booking-change-core.mjs";
+import { bookingActive, cancelledBody } from "../scripts/booking-cancellation-core.mjs";
 import { hotelToday } from "@/lib/tape-chart";
 import { leaveRoomByMove } from "../scripts/room-vacate.mjs";
 import { gateForStay, loadBookingGate } from "@/lib/booking-gate-core";
@@ -60,6 +61,16 @@ async function heldMoneyNotice(c: Q, owner: string, bookingId: number, mode: "re
 }
 
 export const BOOKING_COLUMNS = `b.id,b.reference,b.guest_name,b.guest_email,b.guest_language,b.room_id,b.check_in,b.check_out,b.status,b.total_cents,b.balance_cents,b.rate_policy,b.cancellation_days,b.adults,b.children,b.folio_initialized_at,b.created_at,b.version,b.channel,b.external_channel,b.guest_phone,b.whatsapp_opt_in,b.refund_percent,r.room_type,${cardFeeSql("b.owner_id", "b.id")} AS card_fee_cents`;
+
+/**
+ * Owner 02/01/2027: the refusal of a guest-app route (services, offers, requests, door code, room, partners, push) for a
+ * cancelled / no-show stay — HTTP 410 «This booking has been cancelled» in the guest's language — or null while the stay
+ * is on. Checked where the artefact is used, so every cancel path is covered. «Η κράτησή μου» itself still opens (it
+ * shows the cancellation, payments and refunds).
+ */
+export function refuseCancelledStay(b: Record<string, unknown>): Response | null {
+  return bookingActive(b.status) ? null : Response.json(cancelledBody(b.guest_language), { status: 410, headers: { "Cache-Control": "no-store" } });
+}
 
 export async function bookingForToken(q: Q, token: string, lock = false) {
   const r = await q.query(
@@ -519,7 +530,7 @@ export async function cancelBooking(token: string) {
     const busy = (await checkoutInProgress(c, owner, Number(b.id), now)) ? CHECKOUT_IN_PROGRESS_BEFORE_REFUND : { el: "", en: "" };
     const expire = await revokeOpenBalanceLinks(c, owner, Number(b.id));
     const after = (await c.query(`SELECT * FROM bookings WHERE owner_id=$1 AND id=$2`, [owner, b.id])).rows[0];
-    await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_cancel',$3,$4,$5)`, [owner, b.id, JSON.stringify(b), JSON.stringify(after), now]);
+    await c.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,'guest','guest_cancel',$3,$4,$5)`, [owner, b.id, JSON.stringify(b), JSON.stringify({ ...after, cancellation: { source: "guest", reason: "Ακύρωση από τον επισκέπτη (Η κράτησή μου)" } }), now]);
     await enqueueAvailability(c, owner, String(b.check_in), String(b.check_out), "guest_cancel");
     await queueGuestMessage(c, owner, b, "cancellation", cancellationPayload(b, "guest_request", null, hotelToday()));
     // Owner 26/12/2026: the hotel's notification (+ «refund due» under the free-cancellation policy), with the cancellation

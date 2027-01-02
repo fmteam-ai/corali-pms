@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { orderKinds } from "@/lib/guest-orders-core";
 import { bookingOrders, guestOffers, placeOrder } from "@/lib/guest-orders";
-import { bookingForToken } from "@/lib/guest-self-service";
+import { bookingForToken, refuseCancelledStay } from "@/lib/guest-self-service";
 
 const input = z.object({
   token: z.string().min(32).max(200),
@@ -24,6 +24,7 @@ export async function GET(request: Request) {
   if (token.length < 32) return Response.json({ ok: false, error: "INVALID_TOKEN" }, { status: 401 });
   const b = await bookingForToken(db(), token);
   if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   const lang = bookingLanguage(url.searchParams.get("lang") ?? "en"), ownerId = env().PMS_OWNER_ID;
   const [offers, orders] = await Promise.all([guestOffers(ownerId, b, lang), bookingOrders(ownerId, Number(b.id))]);
   return Response.json({ ok: true, stay: { checkIn: String(b.check_in), checkOut: String(b.check_out) }, offers, orders }, { headers: { "Cache-Control": "no-store" } });
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
     const x = input.parse(await request.json());
     const b = await bookingForToken(db(), x.token);
     if (!b) return Response.json({ ok: false, error: "INVALID_OR_EXPIRED_TOKEN" }, { status: 401 });
+    const stop = refuseCancelledStay(b); if (stop) return stop;
     const lang = bookingLanguage(x.lang), ownerId = env().PMS_OWNER_ID;
     await placeOrder(ownerId, b, lang, x);
     return Response.json({ ok: true, orders: await bookingOrders(ownerId, Number(b.id)) }, { status: 201 });

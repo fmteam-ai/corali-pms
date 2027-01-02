@@ -2,7 +2,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { subscribeGuest, unsubscribeGuest, vapidPublicKey } from "@/lib/guest-push";
-import { bookingForToken, rememberGuest } from "@/lib/guest-self-service";
+import { bookingForToken, rememberGuest, refuseCancelledStay } from "@/lib/guest-self-service";
 import { allowAttempt, clientIp } from "@/lib/request-limit";
 
 const token = z.string().min(32).max(200);
@@ -18,6 +18,7 @@ export async function GET(request: Request) {
   const t = new URL(request.url).searchParams.get("token") ?? "";
   const b = t.length >= 32 && t.length <= 200 ? await bookingForToken(db(), t) : null;
   if (!b) return json({ ok: false, error: "INVALID_TOKEN" }, 401);
+  const stop = refuseCancelledStay(b); if (stop) return stop;
   return json({ ok: true, vapidPublicKey: await vapidPublicKey(env().PMS_OWNER_ID) });
 }
 
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
     }
     const b = await bookingForToken(db(), d.token);
     if (!b) return json({ ok: false, error: "INVALID_TOKEN" }, 401);
+    if (d.action === "subscribe") { const stop = refuseCancelledStay(b); if (stop) return stop; }
     if (d.action === "subscribe") await subscribeGuest(env().PMS_OWNER_ID, Number(b.id), d.subscription, d.lang);
     else await unsubscribeGuest(env().PMS_OWNER_ID, d.endpoint);
     return json({ ok: true });

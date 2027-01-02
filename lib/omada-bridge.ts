@@ -42,6 +42,8 @@ export type BridgePlan = {
 /** What the bridge should do now (nothing when Omada is not set up / not active in PMS → Integrations). */
 export async function bridgePlan(ownerId: string): Promise<BridgePlan> {
   await db().query(`UPDATE omada_bridge SET last_seen_at=$2 WHERE owner_id=$1`, [ownerId, Date.now()]);
+  // owner 02/01/2027: a cancelled / no-show booking never gets a password — one still waiting to be created is dropped
+  await db().query(`UPDATE guest_wifi w SET status='removed',removed_at=$2,error='' FROM bookings b WHERE w.owner_id=$1 AND b.owner_id=w.owner_id AND b.id=w.booking_id AND w.status='pending' AND b.status IN ('cancelled','no_show')`, [ownerId, Date.now()]);
   const c = await providerCredentials(ownerId, "omada");
   if (!c?.active) return { omada: null, add: [], remove: [] };
   const rows = (await db().query(`SELECT booking_id,psk_name,psk_encrypted,status FROM guest_wifi WHERE owner_id=$1 AND status IN ('pending','removing') ORDER BY created_at`, [ownerId])).rows;

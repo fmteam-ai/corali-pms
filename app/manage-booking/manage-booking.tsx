@@ -17,10 +17,11 @@ import {GUEST_APP_STORAGE} from "@/lib/guest-app-core";
 import {paymentInProgressText,paymentReviewText} from "@/lib/payment-review-text";
 import {balancePayText} from "@/lib/payment-wait-i18n";
 import {breakdownRows,type BookingBreakdown,type BreakdownRow} from "../../scripts/booking-breakdown-core.mjs";
+import {bookingActive,cancellationRows,type CancellationSummary} from "../../scripts/booking-cancellation-core.mjs";
 const BRow=({r}:{r:BreakdownRow})=><><dt style={r.strong?{fontWeight:700}:undefined}>{r.label}{r.small?<small> · {r.small}</small>:null}</dt><dd style={r.strong||r.green?{fontWeight:700,color:r.green?"#1f6f58":undefined}:undefined}>{r.value}</dd></>;
 type Policy={nonRefundable:boolean;deadline:string;freeCancellation:boolean;canCancel:boolean;refundCents:number;paidCents:number;canChangeDates:boolean;blocked:null|string;cardFeeCents?:number};
 type BalancePayment={balanceCents:number;canPay:boolean;reason:"under_review"|"in_progress"|null;reviewReason:string|null;autoChargeOn:string|null};
-type Data={breakdown?:BookingBreakdown|null;policy:Policy;balancePayment?:BalancePayment|null;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
+type Data={breakdown?:BookingBreakdown|null;cancellation?:CancellationSummary|null;policy:Policy;balancePayment?:BalancePayment|null;booking:{reference:string;guest_name:string;check_in:string;check_out:string;status:string;room_code:string;room_type:string;total_cents:number;balance_cents:number};messages:Array<{id:number;sender:string;body:string;created_at:number}>};
 type Quote={nights:number;newTotalCents:number;differenceCents:number;newBalanceCents:number;refundDueCents:number;lastMinute:boolean};
 const logo=<a className="guestLogo" href="https://hotelcorali.gr" aria-label="Hotel Corali"><Image src="/hotel-corali-logo.png" alt="Hotel Corali · Piso Livadi, Paros" width={602} height={151} priority/></a>;
 
@@ -45,17 +46,20 @@ export function ManageBooking({token:initialToken}:{token:string}){
  const signOut=<button type="button" className="linkButton" onClick={()=>{try{localStorage.removeItem(GUEST_APP_STORAGE)}catch{/* storage off */}setToken("");setData(null);setError(false);history.replaceState(null,"",`/manage-booking?lang=${lang}`)}}>{t.otherBooking}</button>;
  if(!token||error)return <main className="shell"><form className="card loginForm manageLogin" onSubmit={signIn}>{logo}{picker}<h1>{t.manage}</h1>{error&&<p className="error">{t.invalidLink}</p>}<p>{t.loginIntro}</p><label>{t.bookingNumber}<input value={login.reference} onChange={e=>setLogin({...login,reference:e.target.value})} required minLength={3} maxLength={40} autoComplete="off"/></label><label>{t.emailLabel}<input type="email" value={login.email} onChange={e=>setLogin({...login,email:e.target.value})} required maxLength={200} autoComplete="email"/></label>{loginError&&<p className="error" role="alert">{loginError}</p>}<button className="primary" disabled={busy}>{t.signIn}</button></form></main>;
  if(!data)return <main className="shell">{picker}<p>{t.loading}</p></main>;
- const b=data.booking,p=data.policy,today=new Date().toISOString().slice(0,10),bp=data.balancePayment,bt=balancePayText[lang];
+ const b=data.booking,live=bookingActive(b.status),p=data.policy,today=new Date().toISOString().slice(0,10),bp=data.balancePayment,bt=balancePayText[lang];
  /** «Πληρωμή υπολοίπου»: the Stripe page is made on the click (a second click while it loads does nothing; the server reuses the open page). */
  async function payBalance(){if(paying)return;setPaying(true);setNotice("");try{const r=await fetch("/api/public/manage-booking/pay-balance",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token,lang})}),d=await r.json().catch(()=>({}));if(r.ok&&d.url){location.assign(d.url);return}
   setNotice(d.error==="PAYMENT_UNDER_REVIEW"?paymentReviewText(lang,null):d.error==="PAYMENT_IN_PROGRESS"?paymentInProgressText(lang):d.error==="NOTHING_DUE"?bt.nothingDue:bt.failed);await load()}catch{setNotice(bt.failed)}setPaying(false)}
  const addDays=(d:string,n:number)=>new Date(Date.parse(`${d}T00:00:00Z`)+n*86400000).toISOString().slice(0,10);
- return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang).map((r,i)=><BRow key={i} r={r}/>):<><dt>{t.balance}</dt><dd>{money(["cancelled","no_show"].includes(b.status)?0:b.balance_cents)}</dd></>}</dl>
+ return <main className="shell"><section className="card manageCard">{logo}{picker}<h1>{t.yourBooking}</h1><p><b>{b.reference}</b> · {b.guest_name}</p><dl><dt>{t.room}</dt><dd>{b.room_code} · {b.room_type}</dd><dt>{t.in}</dt><dd>{format(b.check_in)}</dd><dt>{t.out}</dt><dd>{format(b.check_out)}</dd><dt>{t.status}</dt><dd>{t[b.status]??b.status}</dd>{/* owner 26/12/2026: full price breakdown (each extra, fees, total, paid, balance with the right words) */}{data.breakdown?breakdownRows(data.breakdown,lang,{paidLabel:!data.cancellation}).map((r,i)=><BRow key={i} r={r}/>):!data.cancellation&&<><dt>{t.balance}</dt><dd>{money(["cancelled","no_show"].includes(b.status)?0:b.balance_cents)}</dd></>}
+  {/* owner 02/01/2027: a cancelled / no-show stay — the cancellation (date, by whom), paid, each refund, what was kept (card fee, cancellation charge) and the final balance */}
+  {cancellationRows(data.cancellation,lang).map((r,i)=><BRow key={`c${i}`} r={r}/>)}</dl>
   {!["cancelled","no_show","checked_out"].includes(b.status)&&<CarRental lang={lang}/>}
-  <GuestPortal token={token} lang={lang} part="news"/>
+  {/* owner 02/01/2027: no services, offers, door code, room controls, app / notifications for a cancelled stay (the server refuses them too) */}
+  {live&&<><GuestPortal token={token} lang={lang} part="news"/>
   <DoorCode token={token} lang={lang}/>
   <GuestRoom token={token} lang={lang}/>
-  <GuestApp token={token} lang={lang} onRefresh={load}/>
+  <GuestApp token={token} lang={lang} onRefresh={load}/></>}
   {notice&&<p className="notice" role="status">{notice}</p>}
   {payUrl&&Number(b.balance_cents)>0&&!["cancelled","no_show"].includes(b.status)?<p><a className="primary payLink" href={payUrl}>{t.payNow} · {money(b.balance_cents)}</a></p>:bp&&bp.balanceCents>0?<div className="balancePay" data-balance-pay>
    {bp.canPay?<p><button type="button" className="primary payLink" disabled={paying} onClick={payBalance}>{bt.pay.replace("{amount}",money(bp.balanceCents))}</button></p>
@@ -70,10 +74,10 @@ export function ManageBooking({token:initialToken}:{token:string}){
    :!p.nonRefundable&&<p className="hint">{t.changeNotAllowed.replace("{date}",format(p.deadline))}</p>}
    {p.canCancel&&<div className="cancelBox"><h3>{t.cancelTitle}</h3><p>{p.freeCancellation?t.cancelFree.replace("{date}",format(p.deadline)).replace("{amount}",money(p.refundCents)):t.cancelNoRefund.replace("{amount}",money(p.paidCents))}{p.freeCancellation&&Number(p.cardFeeCents)>0?` ${t.cardFeeKept.replace("{amount}",money(Number(p.cardFeeCents)))}`:""}</p>{!confirmCancel?<button type="button" className="secondaryButton danger" onClick={()=>setConfirmCancel(true)}>{t.cancelTitle}</button>:<div className="actions"><span>{t.cancelSure}</span><button type="button" className="danger" disabled={busy} onClick={cancel}>{t.cancelConfirm}</button><button type="button" className="linkButton" onClick={()=>setConfirmCancel(false)}>✕</button></div>}</div>}
   </section>}
-  <GuestPortal token={token} lang={lang} part="services"/>
+  {live&&<><GuestPortal token={token} lang={lang} part="services"/>
   <GuestPartners token={token} lang={lang}/>
   <GuestNearby token={token} lang={lang}/>
-  <GuestOrders token={token} lang={lang}/>
+  <GuestOrders token={token} lang={lang}/></>}
   <h2>{t.messages}</h2><div className="thread">{data.messages.map(m=><div className={`bubble ${m.sender}`} key={m.id}><b>{m.sender==="guest"?t.you:"Hotel Corali"}</b><p>{m.body}</p></div>)}</div>{messageError&&<p role="alert" className="error">{t.messageError}</p>}<form action={send} className="messageComposer"><textarea name="body" required maxLength={4000} placeholder={t.write}/><button disabled={busy}>{t.send}</button></form>
   <p>{signOut}</p></section></main>
 }

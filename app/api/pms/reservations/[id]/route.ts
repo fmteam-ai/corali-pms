@@ -16,6 +16,7 @@ import { validReservationTransition } from "@/lib/reservation-transition";
 import { assertTrustedOrigin } from "@/lib/security/origin";
 import { cancellationPayload, queueGuestMessage } from "@/lib/guest-messages";
 import { afterBookingCancel, afterBookingChange } from "../../../../../scripts/booking-change-core.mjs";
+import { revokeStayArtefacts } from "../../../../../scripts/booking-cancellation-core.mjs";
 import { otaBooking } from "@/lib/ota-booking";
 import { hotelToday } from "@/lib/tape-chart";
 import { pmsT } from "@/lib/pms-i18n";
@@ -113,7 +114,7 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         // Directive §3: the shared definition (incl. confirmed late check-outs); the room lock is already held.
         await assertRoomsFree(client,user.ownerId,[Number(next.roomId)],String(next.checkIn),String(next.checkOut),{now,exceptBookingId:id});
       }
-      const result=await client.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN $10 ELSE room_assigned_at END,room_id=$1,check_in=$2,check_out=$3,status=$4,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version, now]);
+      const result=await client.query(`UPDATE bookings SET room_assigned_at=CASE WHEN room_id IS DISTINCT FROM $1 THEN $10 ELSE room_assigned_at END,room_id=$1,check_in=$2,check_out=$3,status=$4,cancelled_at=CASE WHEN $4 IN ('cancelled','no_show') AND status NOT IN ('cancelled','no_show') THEN $10 ELSE cancelled_at END,checked_in_at=$5,checked_out_at=$6,version=version+1 WHERE owner_id=$7 AND id=$8 AND version=$9 RETURNING *`,[next.roomId,next.checkIn,next.checkOut,next.status,next.checkedInAt,next.checkedOutAt,user.ownerId,id,input.version, now]);
       if(!result.rowCount) throw new Error("VERSION_CONFLICT");
       let saved=result.rows[0];
       if(input.action==="move"&&(next.checkIn!==before.check_in||next.checkOut!==before.check_out)&&await moveNights(client,user.ownerId,id,next.checkIn,next.checkOut,String(user.id))){await adjustClimateFeeOnMove(client,user.ownerId,{id,adults:Number(before.adults??1),children:Number(before.children??0)},next.checkIn,next.checkOut,String(user.id));await recalcBooking(client,user.ownerId,id);saved=(await client.query("SELECT * FROM bookings WHERE owner_id=$1 AND id=$2",[user.ownerId,id])).rows[0];}
@@ -127,7 +128,12 @@ async function handlePATCH(request: Request, context: { params: Promise<{ id: st
         // the reason in the hotel's Greek words (the PMS's own cancellation-reason labels), not its code
         const ota=otaBooking(before);// review 27/12/2026: the same channel rule as the refund list (lib/ota-booking.ts)
         await afterBookingCancel(client,user.ownerId,id,{source:otaBooking(before)?"ota":"reception",actorLabel:user.displayName||user.username,reason:input.reason==="other"?input.note??"":input.reason?pmsT("el")(`res.reason.${input.reason}`):"",refundCents:ota?0:pay.refundCents})}
-      await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify(saved),now]);
+      // owner 02/01/2027: a no-show is a stay that will not happen either — its check-in links, waiting messages, pending
+      // requests, digital keys and queued Wi-Fi are switched off as on a cancellation (nothing deleted)
+      if(input.action==="no_show")await revokeStayArtefacts(client,user.ownerId,id);
+      // the history row says who / where / why (the reason in the hotel's words); never deleted
+      const cancellation=input.action==="cancel"||input.action==="no_show"?{cancellation:{source:input.action==="no_show"?"no_show":otaBooking(before)?"ota":"reception",reason:input.action==="cancel"?(input.reason==="other"?input.note??"":input.reason?pmsT("el")(`res.reason.${input.reason}`):""):""}}:{};
+      await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[user.ownerId,id,String(user.id),input.action,JSON.stringify(before),JSON.stringify({...saved,...cancellation}),now]);
       if(closure) await client.query(`INSERT INTO reservation_audit(owner_id,booking_id,actor_id,action,before_json,after_json,created_at) VALUES($1,$2,$3,'closed_period_override','{}',$4,$5)`,[user.ownerId,id,String(user.id),JSON.stringify({from:closure.from,to:closure.to,dates:closure.dates,by:user.username??String(user.id)}),now]);
       // 3rd review 17/12/2026: a guest arriving in a room (check-in, or a checked-in guest moved into it) starts without a
       // previous guest's «Do not disturb» — unless it is that of a guest still checked in there (scripts/room-vacate.mjs)
