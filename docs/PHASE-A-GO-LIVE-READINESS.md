@@ -62,7 +62,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **REQUIRED: Channex staging certification** (final architecture, 26/12) · NOT RUN |
 | T10 | AI price outside ±35% | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T11 | Change of auto-pricing mode | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
-| T12 | Room revenue / ADR / RevPAR | yes (financial basics) | NOT RUN | NOT RUN | NOT RUN |
+| T12 | Room revenue / ADR / RevPAR | yes (financial basics) | — | PASS 02/01/2027: «Οικονομικά κρατήσεων» 2026–2027 (12 κρατήσεις, 33 νύχτες, 2.460 €) reconciles: 2.460 + 12 + 879,36 retained − 20,01 = 3.331,35 €; ADR 2.460 ÷ 33 = 74,55 €; cost 20,01 ÷ 3.351,36 = 0,6% | **PASS** (page text clarified for v207.10) |
 | T13 | OTA modification keeps folio | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | T14 | Unsubscribe from messages | yes, if marketing messages are on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T15–T17 | Social approvals, worker stop, no review gating | yes, social is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
