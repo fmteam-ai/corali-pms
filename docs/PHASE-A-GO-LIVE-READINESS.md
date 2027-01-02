@@ -57,7 +57,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T4 | Checkout expiry | yes | PASS 8/12 | **PASS 26/12 (production)**: room held while the Stripe page is open, available again after ~35′ without payment, no booking created | as T2 |
 | T5 | Slow webhook → `paid_no_room` | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
 | T6 | `paid_no_room` resolved with exactly one refund | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
-| T7 | Duplicate webhook | yes | NOT RUN | NOT RUN | **NOT RUN (P0-3)** |
+| T7 | Duplicate webhook | yes | — | PASS 29/12/2026 (Stripe Sandbox resend evt_1UrI1g…, no duplicate payment) | **PASS** |
 | T8 | Async payment / 3-D Secure | yes | PASS 8/12 | **PASS** 26/12: card 3184 + 3DS → CR-2026-424CC467 confirmed, paid €102.21 / balance €102.20 = €204.41 in the PMS; finding: confirmation says «Balance at the hotel» although auto-charged (NEXT-PACKAGE-NOTES) | **PASS** (label fix pending) |
 | T9 | OTA + engine race for the last room | **no**: needs Channex | — | — | **REQUIRED: Channex staging certification** (final architecture, 26/12) · NOT RUN |
 | T10 | AI price outside ±35% | only if auto-pricing is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
@@ -68,13 +68,13 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | T15–T17 | Social approvals, worker stop, no review gating | yes, social is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
 | T18 | Partner price change needs approval | only if partner offers are shown | NOT RUN | NOT RUN | NOT RUN · Phase B |
 | T19 | Owner data analysis on a protected copy | no (Phase B) | — | — | Phase B |
-| T20 | Mobile + desktop | yes | NOT RUN | NOT RUN | NOT RUN |
+| T20 | Mobile + desktop | yes | — | PASS 02/01/2027 (phone, CR-2027-B5EB2B12, Sandbox 4242); desktop bookings 26–27/12 | **PASS** (fixes for v207.10: «1 νύχτα», chat button, missing-fields list) |
 | T21 | Channex warnings = failure | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
 | T22 | Channex read-back within 15′ | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
-| T23 | Clear booking error message | yes | NOT RUN | NOT RUN | NOT RUN |
-| T24 | Late checkout vs same-day arrival | yes | NOT RUN | NOT RUN | NOT RUN |
+| T23 | Clear booking error message | yes | — | PASS 29/12/2026 (card 4000…0002, CR-2026-980BD2D4) | **PASS** |
+| T24 | Late checkout vs same-day arrival | yes | — | PASS 02/01/2027 (late check-out 60 € offered for CR-2027-B5EB2B12; hidden after reception booking CR-2027-D2FB77FD in room 112 on 16/06) | **PASS** |
 | T25 | Spoofed prices in the chat | only if the assistant is on | NOT RUN | NOT RUN | NOT RUN · P0-5 |
-| T26 | One current price everywhere (incl. one-night surcharge) | yes | NOT RUN | NOT RUN | NOT RUN |
+| T26 | One current price everywhere (incl. one-night surcharge) | yes | — | PARTIAL 02/01/2027: booking page = site = reception (120 € + 2 €); PMS seasons overview showed room minimum (fixed for v207.10) | **PARTIAL** — re-check after v207.10 and type prices |
 | T27 | Engine closed while Reseliva sells | **yes** | — | open (owner decision §11) | **ACCEPTED BY OWNER while Stripe is in test mode** · PASS by design at cutover |
 | T28 | Widget without «best price» | only if the widget is on the site | NOT RUN | NOT RUN | NOT RUN |
 | M2b-1 | Sync worker stopped during payment | **no**: needs Channex | — | — | **REQUIRED: Channex staging** · NOT RUN |
@@ -92,7 +92,7 @@ None of the P0 items is a code defect found by tests. All tests pass. P0-1 and P
 | Partial refund, duplicate event, late payment | Π1–Π3 | NOT RUN (= T5–T7 + refund) |
 | Date change by the guest (gate + price difference) | new | NOT RUN |
 | Cancellation policy (refundable / non-refundable) | new | **PASS 26/12 (production)**: Flexible → guest cancel, full refund due €102.21 (CR-2026-9488E0C4); Non-refundable → guest cancel «χωρίς επιστροφή» (CR-2026-53E74E04, owner test) |
-| Taxes and fees: stay tax and mandatory fees shown and charged correctly | new | NOT RUN |
+| Taxes and fees: stay tax and mandatory fees shown and charged correctly | new | **PASS** 02/01/2027 (climate fee 2 €/night shown, in total, in folio); amount to be confirmed by the accountant |
 | One-night surcharge (v207.7) | A1.7 | NOT RUN |
 | Scheduled guest messages (v207.7) | A4.8 | NOT RUN (owner check pending) |
 
