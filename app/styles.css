@@ -1179,3 +1179,5 @@ details.tvFold>summary,details.tvFold>.tvFoldBody,.rtvList,.rtvRoom,.rtvBody,.rt
 .accessNoticeEditor .accessField small{font-weight:400;color:#66777c;justify-self:end}
 .accessNoticeEditor .accessPreview{display:grid;gap:8px;max-width:640px}
 .accessNoticeEditor .actions{display:flex;flex-wrap:wrap;gap:10px}
+.srGuestName,.srSpread{display:block;font-weight:500;line-height:1.3;margin-top:2px}
+.srSpread{color:#a4461f}
