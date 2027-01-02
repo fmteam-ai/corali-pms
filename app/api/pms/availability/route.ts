@@ -1,6 +1,7 @@
 import { requireApiUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isIsoDate } from "@/lib/tape-chart";
+import { emptyTypeInventory, loadTypeInventory, typePriceOf } from "../../../../scripts/room-type-inventory-core.mjs";
 
 /** Free rooms per room type for a date range (front desk "Check availability"): excludes out-of-order rooms, bookings and online holds. */
 export async function GET(request: Request) {
@@ -20,5 +21,7 @@ export async function GET(request: Request) {
        FROM rooms r WHERE r.owner_id=$1 AND r.active=1 GROUP BY r.room_type ORDER BY r.room_type`,
     [u.ownerId, checkIn, checkOut, guests],
   );
-  return Response.json({ ok: true, checkIn, checkOut, types: r.rows.map((x) => ({ roomType: x.room_type, total: Number(x.total), free: Number(x.free), fromCents: Number(x.from_cents), capacity: Number(x.capacity), firstFreeRoom: x.first_free_room ? Number(x.first_free_room) : null })) }, { headers: { "Cache-Control": "no-store" } });
+  // owner 02/01/2027: a price set per room type is what every room of it sells at
+  const typeInv = await loadTypeInventory((sql, params) => db().query(sql, params), u.ownerId).catch(() => emptyTypeInventory());
+  return Response.json({ ok: true, checkIn, checkOut, types: r.rows.map((x) => ({ roomType: x.room_type, total: Number(x.total), free: Number(x.free), fromCents: typePriceOf(typeInv, String(x.room_type)) ?? Number(x.from_cents), capacity: Number(x.capacity), firstFreeRoom: x.first_free_room ? Number(x.first_free_room) : null })) }, { headers: { "Cache-Control": "no-store" } });
 }

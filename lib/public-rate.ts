@@ -12,6 +12,7 @@ import { nightlyPrice, ruleTarget } from "@/lib/season-rates";
 import { DEFAULT_DIRECT_DISCOUNT_PERCENT, couponProblem, normalizeCouponCode, planPricing, priceWithOffers, type Coupon, type CouponProblem } from "@/lib/direct-pricing";
 import { hotelToday } from "@/lib/tape-chart";
 import { CLOSED_PERIOD_KIND, closedStay, firstOpenStay, isClosedPeriod } from "../scripts/closed-periods-core.mjs";
+import { baseForRoom, emptyTypeInventory, loadTypeInventory, onlineCountsForStay, typePriceOf } from "../scripts/room-type-inventory-core.mjs";
 import { applyOffer, bestOfferSet, combines, isPromotion, offerCoversNight, offerValue, offerFitsStay, promotionText, type Offer } from "@/lib/offers";
 
 type Lang = BookingLanguage;
@@ -49,6 +50,8 @@ export async function stayCharges(ownerId:string,checkIn:string,checkOut:string,
   const rows=(await db().query(MANDATORY_CHARGES_SQL,[ownerId,checkIn,checkOut])).rows;
   return chargeRowsFor(rows,dates,roomCount,persons,(value,el,en,fallback)=>translatedText(value,lang,el,en,fallback));
 }
+/** What the booking page shows of a room (card) — shared by the free-rooms query and the sold-out cards. */
+const ROOM_CARD_COLUMNS=`r.id,r.code,r.room_type,r.capacity,r.description,r.description_translations,r.base_rate_cents,r.amenities,r.images,(SELECT COALESCE(json_agg(json_build_object('icon',a.icon,'el',a.name_el,'en',a.name_en,'tr',a.name_translations_json) ORDER BY a.display_order,a.id),'[]'::json) FROM room_amenity_assignments x JOIN room_amenities a ON a.id=x.amenity_id AND a.owner_id=r.owner_id AND a.active=1 WHERE x.room_id=r.id) AS amenity_list,c.name_el,c.name_en,c.description_el,c.description_en,c.name_translations_json,c.description_translations_json`;
 export async function publicAvailability(input:AvailabilityInput){
   const nights=differenceInCalendarDays(parseISO(input.checkOut),parseISO(input.checkIn));
   if(nights<1||nights>60) throw new Error("INVALID_DATES");
@@ -57,8 +60,8 @@ export async function publicAvailability(input:AvailabilityInput){
   if(input.rooms>1&&Math.trunc(input.rooms)>Math.trunc(input.adults)) throw new Error("ROOMS_EXCEED_ADULTS");
   const dates=eachDayOfInterval({start:parseISO(input.checkIn),end:subDays(parseISO(input.checkOut),1)}).map(d=>d.toISOString().slice(0,10));
   const couponCode=normalizeCouponCode(input.couponCode);
-  const [rooms,plans,policies,extras,charges,rules,specials,restrictions,revenue,couponRows,oneNightRows]=await Promise.all([
-    db().query(`SELECT r.id,r.code,r.room_type,r.capacity,r.description,r.description_translations,r.base_rate_cents,r.amenities,r.images,(SELECT COALESCE(json_agg(json_build_object('icon',a.icon,'el',a.name_el,'en',a.name_en,'tr',a.name_translations_json) ORDER BY a.display_order,a.id),'[]'::json) FROM room_amenity_assignments x JOIN room_amenities a ON a.id=x.amenity_id AND a.owner_id=r.owner_id AND a.active=1 WHERE x.room_id=r.id) AS amenity_list,c.name_el,c.name_en,c.description_el,c.description_en,c.name_translations_json,c.description_translations_json
+  const [rooms,plans,policies,extras,charges,rules,specials,restrictions,revenue,couponRows,oneNightRows,typeInv,typeRooms]=await Promise.all([
+    db().query(`SELECT ${ROOM_CARD_COLUMNS}
       FROM rooms r LEFT JOIN room_categories c ON c.id=r.category_id AND c.owner_id=r.owner_id
       WHERE r.owner_id=$1 AND r.active=1 AND r.operational_status<>'out_of_order' AND r.capacity >= $4
       AND ${sellableForArrival("$2","$7","$5")}
@@ -76,6 +79,14 @@ export async function publicAvailability(input:AvailabilityInput){
     couponCode?db().query(`SELECT c.*,(SELECT count(*)::int FROM booking_sessions s WHERE s.owner_id=c.owner_id AND s.coupon_code=c.code AND s.status='payment_pending' AND s.recovery_due_at>$3) AS pending_uses FROM coupons c WHERE c.owner_id=$1 AND upper(c.code)=$2 LIMIT 1`,[input.ownerId,couponCode,Date.now()]):Promise.resolve({rows:[]}),
     // owner 19/12/2026: the one-night surcharge (only a one-night stay ever reads it)
     nights===1?db().query(`SELECT percent,starts_on,ends_on,room_types,active FROM one_night_surcharges WHERE owner_id=$1 AND active=1`,[input.ownerId]):Promise.resolve({rows:[]}),
+    // Owner 02/01/2027: price and online availability per room type (PMS → Δωμάτια → Τύποι δωματίων); no table / row = today.
+    loadTypeInventory((sql,params)=>db().query(sql,params),input.ownerId,input.checkIn,dates.at(-1)).catch(()=>emptyTypeInventory()),
+    // Owner 02/01/2027 «να εμφανιζεται ως sold out»: every room type shown on the booking page, free or not, for the
+    // sold-out cards (name, photos, text; no prices).
+    input.staffQuote?Promise.resolve({rows:[]}):db().query(`SELECT ${ROOM_CARD_COLUMNS}
+      FROM rooms r LEFT JOIN room_categories c ON c.id=r.category_id AND c.owner_id=r.owner_id
+      WHERE r.owner_id=$1 AND r.active=1 AND r.operational_status<>'out_of_order' AND r.capacity >= $2 AND (c.id IS NULL OR (c.show_in_booking=1 AND c.active=1))
+      ORDER BY COALESCE(c.display_order,999),r.code`,[input.ownerId,Math.ceil((input.adults+input.children)/input.rooms)]),
   ]);
   const cancellationDays=Number(policies.rows[0]?.free_cancellation_days??7);
   // Owner 26/12/2026: a closed period («Κλείσιμο κρατήσεων») on any night of the stay. Its stop sell already removes every
@@ -115,12 +126,20 @@ export async function publicAvailability(input:AvailabilityInput){
     for(const r of restrictions.rows)if(r.starts_on<input.checkOut&&r.ends_on>=input.checkIn&&!jsonArray<string>(r.rate_plan_keys).length&&Number(r.stop_sell)!==1&&(!jsonArray<string>(r.room_codes).length||codes.some(c=>jsonArray<string>(r.room_codes).includes(c))))need=Math.max(need,Number(r.minimum_stay)||1);
     return need;
   };
+  // Online availability of each type for the whole stay (scripts/room-type-inventory-core.mjs): min over the nights of
+  // min(rooms free for the stay, the type's online limit − rooms of the type sold or held that night). No limit = the
+  // free rooms, as before. Reception (staffQuote) is never limited: it only learns that the online limit is reached.
+  const online=await onlineCountsForStay((sql,params)=>db().query(sql,params),input.ownerId,typeInv,new Map([...grouped].map(([k,list])=>[k,list.length])),input.checkIn,input.checkOut,{now:Date.now(),exceptBookingId:input.excludeBookingId??0});
+  const onlineOf=(roomType:string,list:typeof rooms.rows)=>online.get(roomType)?.left??list.length;
+  const cardWithCount=(roomType:string,list:typeof rooms.rows)=>({...cardOf(roomType,list),availableCount:input.staffQuote?list.length:onlineOf(roomType,list)});
   const minStayNotices:(ReturnType<typeof cardOf>&{minNights:number})[]=[];
-  const available=[...grouped.entries()].filter(([roomType,list])=>{if(list.length<input.rooms)return false;const need=minNightsFor(roomType,list);if(nights<need&&!input.staffQuote){minStayNotices.push({...cardOf(roomType,list),minNights:need});return false}return true}).map(([roomType,list])=>{
+  const available=[...grouped.entries()].filter(([roomType,list])=>{if(list.length<input.rooms)return false;if(!input.staffQuote&&onlineOf(roomType,list)<input.rooms)return false;const need=minNightsFor(roomType,list);if(nights<need&&!input.staffQuote){minStayNotices.push({...cardWithCount(roomType,list),minNights:need});return false}return true}).map(([roomType,list])=>{
     // A room without a base price (0 €, e.g. added in the PMS without one) takes its category's price, so booking
     // several rooms never adds a free room to the total; a category with no price at all is not offered.
-    const typeBaseCents=Math.max(0,...list.map(r=>Number(r.base_rate_cents)||0));
-    const roomBase=(r:{base_rate_cents:unknown})=>Number(r.base_rate_cents)>0?Number(r.base_rate_cents):typeBaseCents;
+    // Owner 02/01/2027: a price set for the room type (PMS → Δωμάτια → Τύποι δωματίων) is every room's base price; the
+    // rooms' own prices are only the fallback (scripts/room-type-inventory-core.mjs baseForRoom, also the PMS overview's).
+    const typeBaseCents=Math.max(0,...list.map(r=>Number(r.base_rate_cents)||0)),typePrice=typePriceOf(typeInv,roomType);
+    const roomBase=(r:{base_rate_cents:unknown})=>baseForRoom(typePrice,r.base_rate_cents,typeBaseCents);
     const selectedRooms=list.slice(0,input.rooms),room=selectedRooms[0],arrivalDow=parseISO(input.checkIn).getUTCDay(),departureDow=parseISO(input.checkOut).getUTCDay();
     // One-night stay surcharge of this category (PMS → Τιμές → Μία νύχτα): on each room's nights, before the rate plan's,
     // direct and coupon discounts — so the reference (struck-through) price and every plan include it alike.
@@ -176,12 +195,18 @@ export async function publicAvailability(input:AvailabilityInput){
       if(offer.couponApplied)couponUsed=true;
       return [{key:p.plan_key,restricted:best.restricted,name:planName(p.plan_key,p.name,p.name_translations_json),adjustmentPercent:best.direct?-best.direct:best.adjustment,directPercent:best.direct,paymentPolicy:p.payment_policy,payment:{depositPercent:p.deposit_percent===null||p.deposit_percent===undefined?null:Number(p.deposit_percent),balanceMode:String(p.balance_mode??"general"),balanceDaysBefore:p.balance_days_before===null||p.balance_days_before===undefined?null:Number(p.balance_days_before),fullPrepayment:Number(p.full_prepayment??0)===1},cancellationDays:p.cancellation_days===null||p.cancellation_days===undefined?cancellationDays:Number(p.cancellation_days),refundPercent:refundPercentOf(p.plan_key,p.refund_percent),totalCents:offer.totalCents,standardCents:offer.standardCents,referenceCents:Math.max(referenceCents,offer.standardCents),directCents:offer.directCents,directSavingCents:offer.directSavingCents,couponCents:offer.couponCents,roomPrices,promotions:[...promos].map(([name,x])=>({name,...x}))}];
     });
-    return {...cardOf(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom,oneNightSurchargePercent:oneNightPercent,minNights:minNightsFor(roomType,list)};
+    return {...cardWithCount(roomType,list),roomIds:list.slice(0,input.rooms).map(r=>Number(r.id)),plans:plansForRoom,oneNightSurchargePercent:oneNightPercent,minNights:minNightsFor(roomType,list),onlineLimitReached:onlineOf(roomType,list)<input.rooms};
   }).filter(r=>r.plans.length>0);
+  // «Sold out» cards (owner 02/01/2027): a type shown on the booking page that cannot be booked for this stay (no free
+  // room, the online limit reached, or no price / a stop sell on a night) is listed without prices and cannot be
+  // selected; the checkout refuses it anyway. Not while the hotel is closed (the closed notice says why).
+  const listed=new Set([...available.map(r=>r.roomType),...minStayNotices.map(r=>r.roomType)]);
+  const typeCards=new Map<string,typeof rooms.rows>();for(const row of typeRooms.rows){const key=String(row.room_type);if(!listed.has(key))typeCards.set(key,[...(typeCards.get(key)??[]),row])}
+  const soldOut=closed||input.staffQuote?[]:[...typeCards.entries()].map(([roomType,list])=>({...cardOf(roomType,list),availableCount:0,soldOut:true as const}));
   const extraRows=extras.rows.map(e=>({...e,name:localized(e.name_translations_json,e.name_el,e.name_en,e.name),description:localized(e.description_translations_json,e.description_el,e.description_en,e.description),id:Number(e.id),price_cents:Number(e.price_cents)}));
   // R23 L3: a per-night charge counts only the nights its row is valid (a seasonal climate rate; chargeValidOn, as the
   // date-change quote): a stay across a season boundary pays each night at that night's rate. The row starts before
   // check-out (valid_from < checkOut: check-out day is not a night) and ends on or after check-in (valid_to inclusive).
   const chargeRows=chargeRowsFor(charges.rows,dates,input.rooms,input.adults+input.children,localized);
-  return {nights,cancellationDays,directDiscountPercent:directPercent,coupon:couponCode?{code:couponCode,problem,applied:couponUsed,combinable:coupon?Number(coupon.combinable)===1:null}:null,rooms:available,minStay:minStayNotices,extras:extraRows,charges:chargeRows,closed};
+  return {nights,cancellationDays,directDiscountPercent:directPercent,coupon:couponCode?{code:couponCode,problem,applied:couponUsed,combinable:coupon?Number(coupon.combinable)===1:null}:null,rooms:available,minStay:minStayNotices,soldOut,extras:extraRows,charges:chargeRows,closed};
 }

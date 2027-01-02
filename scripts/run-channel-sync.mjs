@@ -19,6 +19,7 @@ import { applyOtaStayChange } from "./ota-modify-core.mjs";
 import { recordBookingHistory } from "./room-hold-core.mjs";
 import { afterBookingCancel, afterBookingChange } from "./booking-change-core.mjs";
 import { queueHotelAlert } from "./hotel-alert-core.mjs";
+import { baseForRoom, limitAvailabilityRows, loadTypeInventory, typePriceOf } from "./room-type-inventory-core.mjs";
 import { AVAILABILITY_SQL, CHANNEX_HOSTS, PUSH_HORIZON_DAYS, planOutbox, availabilityRanges, computeRestrictions, feedHasMore, normalizeRevision, planRevision, restrictionKey, restrictionRanges, sellable, typeNightlyCents, otaRate, channexWarnings, readbackDue, parseRestrictionKey, parseRemoteRestrictions, compareRestrictions, revisionProblems, READBACK_HORIZON_DAYS, readbackWindows } from "./channel-core.mjs";
 
 if (!process.env.DATABASE_URL || !process.env.PMS_DOCUMENT_KEY) throw Error("DATABASE_URL and PMS_DOCUMENT_KEY are required");
@@ -43,9 +44,12 @@ async function api(host, key, path, init = {}) {
   return body;
 }
 
-/** Sellable rooms per room type and date (see AVAILABILITY_SQL). */
+/** Sellable rooms per room type and date (see AVAILABILITY_SQL), with each type's online limit applied (owner
+ *  02/01/2027, PMS → Δωμάτια → Τύποι δωματίων): min(free, limit − rooms of the type sold or held that night). */
 async function availability(from, to) {
-  return (await pool.query(AVAILABILITY_SQL, [owner, from, to, Date.now()])).rows;
+  const now = Date.now();
+  const rows = (await pool.query(AVAILABILITY_SQL, [owner, from, to, now])).rows;
+  return limitAvailabilityRows((sql, params) => pool.query(sql, params), owner, rows, now);
 }
 
 // Concurrent bookings (W0): the same per-room lock and conditions as the public checkout (scripts/room-hold-core.mjs);
@@ -274,12 +278,14 @@ try {
       pool.query(`SELECT starts_on,ends_on,minimum_stay,closed_arrival_weekdays,closed_departure_weekdays,room_codes,rate_plan_keys,stop_sell,active FROM booking_restrictions WHERE owner_id=$1 AND active=1 AND ends_on>=$2 AND starts_on<=$3`, [owner, from, end]),
       pool.query(`SELECT code,room_type,base_rate_cents FROM rooms WHERE owner_id=$1 AND active=1`, [owner]),
     ]);
+    const typeInv = pushRates ? await loadTypeInventory((sql, params) => pool.query(sql, params), owner) : { types: {}, periods: [] };
     const seasonRules = pushRates ? (await pool.query(`SELECT id,room_type,room_codes,weekdays,starts_on,ends_on,price_cents,active,updated_at FROM rate_rules WHERE owner_id=$1 AND active=1 AND price_cents IS NOT NULL AND ends_on>=$2 AND starts_on<=$3`, [owner, today, end])).rows : [];
     const dates = []; for (let d = today; d <= end; d = addDays(d, 1)) dates.push(d);
     for (const m of plans) {
       const days = computeRestrictions({ dates, roomType: m.room_type, roomCodes: rooms.rows.filter((r) => r.room_type === m.room_type).map((r) => r.code), rateRules: rateRules.rows, minStayRules: minStayRules.rows, restrictions: restrictions.rows });
       if (pushRates) {
-        const base = Math.max(0, ...rooms.rows.filter((r) => r.room_type === m.room_type).map((r) => Number(r.base_rate_cents) || 0));
+        // Owner 02/01/2027: the room type's own price when set (scripts/room-type-inventory-core.mjs), else as before.
+        const base = baseForRoom(typePriceOf(typeInv, m.room_type), 0, Math.max(0, ...rooms.rows.filter((r) => r.room_type === m.room_type).map((r) => Number(r.base_rate_cents) || 0)));
         for (const d of days) { const rate = otaRate(typeNightlyCents(seasonRules, d.date, m.room_type, base), markup); if (rate) d.rate = rate; }
       }
       const sent = drift ? new Map() : new Map((await pool.query(`SELECT date,values_json FROM channel_restriction_state WHERE owner_id=$1 AND rate_plan_id=$2 AND date>=$3`, [owner, m.external_rate_plan_id, today])).rows.map((r) => [r.date, r.values_json]));

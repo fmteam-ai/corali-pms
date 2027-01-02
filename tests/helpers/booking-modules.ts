@@ -65,7 +65,7 @@ export function checkoutRoute(pool: Q, availability: Record<string, any>, policy
     "@/lib/payment-policy-db": { getPaymentPolicy: async () => policy }, "@/lib/payment-policy": paymentPolicy, "@/lib/booking-i18n": bookingI18n,
     "@/lib/provider-connections": { stripeCredentials: async () => ({ secretKey: "sk_test_x", options: stripeOptions(fee) }) }, "@/lib/stripe-options": stripeOptionsModule,
     "@/lib/request-limit": { allowAttempt: async () => true, clientIp: () => "203.0.113.1" }, "@/lib/booking-session-lifecycle": { checkoutLimits: { perIp: 99, perEmail: 99, windowMs: 1, blockMs: 1 } },
-    "../../../../scripts/room-hold-core.mjs": require("../scripts/room-hold-core.mjs"), "@/lib/booking-gate-core": gateFrom({ open: true }), "@/lib/tape-chart": tapeChart,
+    "../../../../scripts/room-hold-core.mjs": require("../scripts/room-hold-core.mjs"), "../../../../scripts/room-type-inventory-core.mjs": require("../scripts/room-type-inventory-core.mjs"), "@/lib/booking-gate-core": gateFrom({ open: true }), "@/lib/tape-chart": tapeChart,
     "@/lib/marketing/booking-links-core": moduleFromSource("lib/marketing/booking-links-core.ts"), "@/lib/booking-party-core": party, "@/lib/payment-wait-i18n": waitTexts, "@/lib/booking-access-db": bookingAccess,
   });
 }

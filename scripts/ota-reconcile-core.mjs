@@ -4,6 +4,7 @@
 // made outside the normal flows). Dates still waiting in the queue are not differences: they are on their way.
 // Note: «sent» means the channel manager accepted the request (HTTP 2xx); its own copy is not read back.
 import { AVAILABILITY_SQL, sellable } from "./channel-core.mjs";
+import { limitAvailabilityRows } from "./room-type-inventory-core.mjs";
 
 const addDays = (d, n) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 export const athensToday = (now = Date.now()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Athens", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
@@ -24,7 +25,8 @@ export async function otaReconcile({ pool, owner, now = Date.now(), days = 120 }
   if (!mapped.length) return { active: false, checked: 0, neverPushed: 0, mismatches: [] };
   const from = athensToday(now), to = addDays(from, days);
   const [current, state, open] = await Promise.all([
-    pool.query(AVAILABILITY_SQL, [owner, from, to, now]).then((r) => r.rows),
+    // with each room type's online limit (owner 02/01/2027) — what the channel sync pushes
+    pool.query(AVAILABILITY_SQL, [owner, from, to, now]).then((r) => limitAvailabilityRows((sql, params) => pool.query(sql, params), owner, r.rows, now)),
     pool.query(`SELECT room_type,date,available FROM channel_availability_state WHERE owner_id=$1 AND date>=$2 AND date<=$3`, [owner, from, to]).then((r) => r.rows),
     pool.query(`SELECT date_from,date_to FROM channel_sync_outbox WHERE owner_id=$1 AND status IN ('pending','failed','processing')`, [owner]).then((r) => r.rows),
   ]);

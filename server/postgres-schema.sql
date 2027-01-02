@@ -4605,3 +4605,27 @@ CREATE TABLE IF NOT EXISTS booking_access_settings (
   updated_by BIGINT,
   updated_at BIGINT NOT NULL
 );
+
+-- Owner 02/01/2027: sales per room type (PMS → Δωμάτια → Τύποι δωματίων). One price per night for every room of a type
+-- (NULL = the rooms' own prices, today's rule) and how many rooms of the type are sold online (NULL = all); periods
+-- with another online number. Keyed by rooms.room_type. No row = today's behaviour. New tables only (PG10-safe).
+CREATE TABLE IF NOT EXISTS room_type_settings (
+  owner_id TEXT NOT NULL,
+  room_type TEXT NOT NULL,
+  base_rate_cents BIGINT,
+  online_limit BIGINT,
+  updated_by BIGINT,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, room_type)
+);
+CREATE TABLE IF NOT EXISTS room_type_limits (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  room_type TEXT NOT NULL,
+  starts_on TEXT NOT NULL,
+  ends_on TEXT NOT NULL,
+  online_limit BIGINT NOT NULL,
+  created_by BIGINT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS room_type_limits_owner_idx ON room_type_limits (owner_id, room_type, starts_on);

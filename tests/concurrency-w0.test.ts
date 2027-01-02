@@ -11,6 +11,7 @@ import test from "node:test";
 import pg from "pg";
 import { assertRoomsFree, assertRoomsFreeForHold, assignOtaRoom, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
 import { assertLateCheckoutFree } from "../lib/guest-orders-core.ts";
+import { assertTypeOnlineLimit, loadTypeInventory } from "../scripts/room-type-inventory-core.mjs";
 
 const binDir = (() => {
   const base = "/usr/lib/postgresql";
@@ -59,6 +60,26 @@ test("W0 race 1: 25 guests pay at the same moment for the last room → exactly 
     const r = await settle(Array.from({ length: 25 }, () => tx(pool, async (c) => { await assertRoomsFreeForHold(c, o, [7], "2027-07-01", "2027-07-04", now); await hold(c, [7], "2027-07-01", "2027-07-04", now); })));
     assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
     assert.ok(r.filter((x) => x.status === "rejected").every((x) => /ROOM_UNAVAILABLE/.test(String((x as PromiseRejectedResult).reason))));
+    assert.equal((await pool.query(`SELECT count(*)::int n FROM booking_sessions`)).rows[0].n, 1);
+  });
+});
+
+// Owner 02/01/2027: «Διαθέσιμα online» per room type. 5 rooms, limit 2, 1 already sold: 20 guests pay at the same moment,
+// each for a DIFFERENT free room of the type (the per-room lock alone would let 4 through) → exactly one hold, as checkout
+// does it (type lock first, then the rooms), reading the settings before the transaction.
+test("W0 race 1b: 20 checkouts for the last allowed room of a type (different rooms) → exactly one", { skip }, async () => {
+  await withCluster(async (pool) => {
+    for (let id = 1; id <= 5; id++) await room(pool, id, `10${id}`);
+    await pool.query(`INSERT INTO room_type_settings(owner_id,room_type,online_limit,updated_at) VALUES($1,'double',2,1)`, [o]);
+    await tx(pool, (c) => book(c, 1, "2027-07-01", "2027-07-03"));
+    const now = Date.now();
+    const r = await settle(Array.from({ length: 20 }, (_, i) => (async () => {
+      const inv = await loadTypeInventory((sql, p) => pool.query(sql, p), o, "2027-07-01", "2027-07-03");
+      const roomId = 2 + (i % 4);
+      return tx(pool, async (c) => { await assertTypeOnlineLimit(c, o, inv, "double", "2027-07-01", "2027-07-03", 1, { now }); await assertRoomsFreeForHold(c, o, [roomId], "2027-07-01", "2027-07-03", now); await hold(c, [roomId], "2027-07-01", "2027-07-03", now); });
+    })()));
+    assert.ok(r.every((x) => x.status === "fulfilled" || /ROOM_UNAVAILABLE/.test(String(x.reason))), "no deadlock or other error");
+    assert.equal(r.filter((x) => x.status === "fulfilled").length, 1, "limit 2 − 1 sold = one more online sale");
     assert.equal((await pool.query(`SELECT count(*)::int n FROM booking_sessions`)).rows[0].n, 1);
   });
 });

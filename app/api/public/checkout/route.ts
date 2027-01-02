@@ -12,6 +12,7 @@ import {bookingCheckoutParams,cardFeeCents} from "@/lib/stripe-options";
 import {allowAttempt,clientIp} from "@/lib/request-limit";
 import {checkoutLimits} from "@/lib/booking-session-lifecycle";
 import {assertRoomsFreeForHold} from "../../../../scripts/room-hold-core.mjs";
+import {assertTypeOnlineLimit,emptyTypeInventory,loadTypeInventory} from "../../../../scripts/room-type-inventory-core.mjs";
 import {gateForStay,loadBookingGate} from "@/lib/booking-gate-core";
 import {hotelToday} from "@/lib/tape-chart";
 import {sanitizeAttribution} from "@/lib/marketing/booking-links-core";
@@ -57,7 +58,12 @@ export async function POST(request:Request){
     // The booking number is chosen now (it is the first room's reference after the payment, lib/booking-fulfillment),
     // so the Stripe page, the card statement and the Stripe Dashboard show the same CR-… the guest's confirmation shows.
     const reference=`CR-${new Date(now).getUTCFullYear()}-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
+    // Owner 02/01/2027: the room type's online limit («Διαθέσιμα online»), read before the transaction (a database
+    // without the table = no limit) and re-checked inside it under the type's lock, so two guests paying at the same
+    // moment for the last allowed room of a type (different physical rooms) cannot both get it.
+    const typeInv=await loadTypeInventory((sql,params)=>db().query(sql,params),c.PMS_OWNER_ID,i.checkIn,i.checkOut).catch(()=>emptyTypeInventory());
     bookingSessionId=await withTransaction(async client=>{
+      await assertTypeOnlineLimit(client,c.PMS_OWNER_ID,typeInv,i.roomType,i.checkIn,i.checkOut,i.roomIds.length,{now});
       // Concurrent bookings (W0): same per-room lock and conditions as the OTA import (scripts/room-hold-core.mjs).
       await assertRoomsFreeForHold(client,c.PMS_OWNER_ID,i.roomIds,i.checkIn,i.checkOut,now);
       const inserted=await client.query(`INSERT INTO booking_sessions(owner_id,token,guest_first_name,guest_last_name,guest_email,guest_phone,country,check_in,check_out,guests,children,rooms_count,room_allocations,room_key,rate_policy,payment_gateway,special_requests,access_acknowledged,policy_accepted_at,selected_extra_ids,room_subtotal_cents,extras_cents,charges_cents,charge_breakdown,total_cents,status,recovery_due_at,created_at,updated_at,language,payable_cents,whatsapp_opt_in,email_marketing_opt_in,coupon_code,balance_charge_days,cancellation_days,refund_percent,utm_source,utm_medium,utm_campaign,utm_content,utm_term,cid,lead_id,landing_at,room_prices_json,extras_breakdown) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'stripe',$16,$43,$17,$18,$19,$20,$21,$22,$23,'payment_pending',$24,$17,$17,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42) RETURNING id`,[c.PMS_OWNER_ID,token,i.guestFirstName,i.guestLastName,i.guestEmail,i.guestPhone,i.country,i.checkIn,i.checkOut,i.adults,i.children,i.rooms,JSON.stringify(i.roomIds),i.roomType,i.ratePlanKey,i.specialRequests,now,JSON.stringify(i.selectedExtraIds),plan.totalCents,extrasCents,chargesCents,JSON.stringify(feeCents>0?[...availability.charges,{name:"Χρέωση επεξεργασίας κάρτας / Card processing fee",category:"card_fee",total_cents:feeCents}]:availability.charges),total,now+31*60_000,i.language,payment.payableNowCents,i.whatsappOptIn?1:0,i.emailMarketingOptIn?1:0,availability.coupon?.applied?availability.coupon.code:null,balanceChargeDays(terms),plan.cancellationDays,plan.refundPercent,a.utm_source,a.utm_medium,a.utm_campaign,a.utm_content,a.utm_term,a.cid,a.lead_id,a.landing_at,JSON.stringify(roomPrices),JSON.stringify(extraItems),i.accessAcknowledged===true?1:0]);

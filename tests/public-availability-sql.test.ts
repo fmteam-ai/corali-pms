@@ -9,7 +9,11 @@ test("every public availability query binds the exact PostgreSQL parameters",asy
  const queries=[...source.matchAll(/db\(\)\.query\(`([\s\S]*?)`,\[([^\]]*)\]\)/g)];
  // 12 = 11 + the one-night surcharge rules (v207.7, read only for 1-night stays) + the closed periods (v208) − the mandatory
  // charges, now the named MANDATORY_CHARGES_SQL shared with stayCharges (bound below)
- assert.equal(queries.length,12);
+// 13 = 12 + the sold-out cards' room types (owner 02/01/2027, «να εμφανιζεται ως sold out»)
+ assert.equal(queries.length,13);
+ // owner 02/01/2027: the room card columns shared by the free-rooms query and the sold-out cards
+ const cardColumns=source.match(/const ROOM_CARD_COLUMNS=`([^`]*)`/);
+ assert.ok(cardColumns,"ROOM_CARD_COLUMNS");
  const values:Record<string,string|number>={"input.ownerId":"hotel-corali","CLOSED_PERIOD_KIND":"closed_period","input.checkIn":"2026-09-30","input.checkOut":"2026-10-08","input.adults":2,"input.lang":"en","Date.now()":Date.now(),"input.excludeBookingId??0":0,"Math.ceil((input.adults+input.children)/input.rooms)":2,"couponCode":"BDAY-TEST","hotelToday()":"2026-09-30"};
  const database=new PGlite();
  try{
@@ -18,7 +22,7 @@ test("every public availability query binds the exact PostgreSQL parameters",asy
    const expressions=match[2].split(/,(?![^()]*\))/).map(s=>s.trim());
    const args=expressions.map(expr=>{assert.ok(expr in values,`query ${index}: unknown ${expr}`);return values[expr]});
    // v186: the shared «room ready» rule is interpolated into the room query.
-   const sql=match[1].replace(/\$\{sellableForArrival\("(\$\d+)","(\$\d+)","(\$\d+)"\)\}/g,(_,a,b,c)=>sellableForArrival(a,b,c));
+   const sql=match[1].replace(/\$\{ROOM_CARD_COLUMNS\}/g,cardColumns[1]).replace(/\$\{sellableForArrival\("(\$\d+)","(\$\d+)","(\$\d+)"\)\}/g,(_,a,b,c)=>sellableForArrival(a,b,c));
    assert.ok(!sql.includes("${"),`query ${index}: uninterpolated expression`);
    await database.query(sql,args);
   }

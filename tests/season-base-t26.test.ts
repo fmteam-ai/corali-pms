@@ -31,7 +31,9 @@ test("T26: overview uses the engine rule (no Math.min of raw base prices) and th
   assert.doesNotMatch(ui, /Math\.min\(\.\.\.rooms/);
   assert.match(ui, /effectiveRoomBase/);
   const engine = readFileSync("lib/public-rate.ts", "utf8");
-  assert.match(engine, /Number\(r\.base_rate_cents\)>0\?Number\(r\.base_rate_cents\):typeBaseCents/);
+  // owner 02/01/2027: one rule for the engine and the overview (type price, else the room's, else the type's highest)
+  assert.match(engine, /baseForRoom\(typePrice,r\.base_rate_cents,typeBaseCents\)/);
+  assert.match(readFileSync("scripts/season-base-core.mjs", "utf8"), /baseForRoom\(/);
   assert.match(engine, /ORDER BY COALESCE\(c\.display_order,999\),r\.code/);
 });
 

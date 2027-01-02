@@ -2,6 +2,7 @@ import { requireApiUser } from "@/lib/auth";
 import { explainAvailability, type ExplainRoom } from "@/lib/availability-explain";
 import { db } from "@/lib/db";
 import { isIsoDate } from "@/lib/tape-chart";
+import { emptyTypeInventory, loadTypeInventory, typePriceOf } from "../../../../scripts/room-type-inventory-core.mjs";
 
 /** For a stay and party: every room with whether the booking engine offers it, and why not. */
 export async function GET(request: Request) {
@@ -20,10 +21,12 @@ export async function GET(request: Request) {
     db().query(`SELECT name,starts_on,ends_on,minimum_stay,maximum_stay,closed_arrival_weekdays,closed_departure_weekdays,room_codes,rate_plan_keys,stop_sell FROM booking_restrictions WHERE owner_id=$1 AND active=1 AND starts_on<$3 AND ends_on>=$2`, [u.ownerId, checkIn, checkOut]),
     db().query(`SELECT id,room_type,starts_on,ends_on,min_nights,active,updated_at FROM min_stay_rules WHERE owner_id=$1 AND active=1`, [u.ownerId]),
   ]);
+  // owner 02/01/2027: a price set per room type is every room's base price (as in the booking engine)
+  const typeInv = await loadTypeInventory((sql, params) => db().query(sql, params), u.ownerId).catch(() => emptyTypeInventory());
   const held = holds.rows.flatMap((h) => { try { const v = JSON.parse(String(h.room_allocations ?? "[]")); return Array.isArray(v) ? v.map(Number) : []; } catch { return []; } });
   const result = explainAvailability({
     checkIn, checkOut, adults, children, rooms,
-    roomList: roomRows.rows.map((r) => ({ ...r, id: Number(r.id), capacity: Number(r.capacity), active: Number(r.active), base_rate_cents: Number(r.base_rate_cents) }) as ExplainRoom),
+    roomList: roomRows.rows.map((r) => ({ ...r, id: Number(r.id), capacity: Number(r.capacity), active: Number(r.active), base_rate_cents: typePriceOf(typeInv, String(r.room_type)) ?? Number(r.base_rate_cents) }) as ExplainRoom),
     bookings: bookings.rows.map((b) => ({ ...b, room_id: Number(b.room_id) })), holds: held,
     rateRules: rateRules.rows, restrictions: restrictions.rows, minStay: minStay.rows,
   });

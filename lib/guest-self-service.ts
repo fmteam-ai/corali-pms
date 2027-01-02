@@ -2,6 +2,7 @@
 // reservation & cancellation policy. Money is never moved automatically here: a higher price adds to the balance
 // (with a payment link), and refunds are flagged to reception, who issue them in the payment provider.
 import { assertRoomsFree, roomBooked, roomHeld } from "../scripts/room-hold-core.mjs";
+import { assertTypeOnlineLimit, emptyTypeInventory, loadTypeInventory } from "../scripts/room-type-inventory-core.mjs";
 import { cardFeeSql } from "../scripts/automation-core.mjs";
 import { checkoutInProgress, disputeHold, holdNotice, openAuthorization, paymentReview, unknownCardCharges } from "../scripts/payment-progress-core.mjs";
 import type { PoolClient } from "pg";
@@ -406,6 +407,8 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
   // R21C: the state at Stripe of a balance page in progress (for the OLD amount) is read BEFORE the transaction — never
   // inside it — and re-checked under the lock (revokeLinksForNewAmount): an open page is closed after commit, then revoked
   const { ids: read, states: pages } = await balancePageStates(token);
+  // Owner 02/01/2027: the room type's online limit, read before the transaction (no table = no limit), checked in it.
+  const typeInv = await loadTypeInventory((sql, params) => db().query(sql, params), env().PMS_OWNER_ID, checkIn, checkOut).catch(() => emptyTypeInventory());
   const { expire, close, retry, reference, bookingId, ...result } = await withTransaction(async (c) => {
     const b = await bookingForToken(c, token, true);
     if (!b) throw Error("INVALID_TOKEN");
@@ -414,6 +417,7 @@ export async function applyChange(token: string, checkIn: string, checkOut: stri
     if (quote.newTotalCents !== expectedTotalCents) throw Error("PRICE_CHANGED");
     // Concurrent bookings (W0, directive §3): the shared lock + definition — also a guest paying online for this room
     // right now, and confirmed late check-outs.
+    await assertTypeOnlineLimit(c, env().PMS_OWNER_ID, typeInv, String(b.room_type ?? ""), checkIn, checkOut, 1, { now: Date.now(), exceptBookingId: Number(b.id) }).catch((e) => { throw e instanceof Error && e.message === "ROOM_UNAVAILABLE" ? Error("UNAVAILABLE") : e; });
     await assertRoomsFree(c, env().PMS_OWNER_ID, [quote.roomId], checkIn, checkOut, { now: Date.now(), exceptBookingId: Number(b.id) }).catch((e) => { throw e instanceof Error && e.message === "ROOM_UNAVAILABLE" ? Error("UNAVAILABLE") : e; });
     const owner = env().PMS_OWNER_ID, now = Date.now();
     await ensureFolio(c, owner, b);

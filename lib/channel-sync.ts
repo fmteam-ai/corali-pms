@@ -6,6 +6,7 @@ import { providerCredentials } from "@/lib/provider-connections";
 import { addDays, hotelToday } from "@/lib/tape-chart";
 import type { PoolClient } from "pg";
 import { AVAILABILITY_SQL, CHANNEX_HOSTS, CHANNEX_LIST_PAGE, PUSH_HORIZON_DAYS, channexRatePlanList, channexRoomTypeList, sellable } from "../scripts/channel-core.mjs";
+import { limitAvailabilityRows } from "../scripts/room-type-inventory-core.mjs";
 import { PREREQUISITES, STATE_EL, activationReadiness, activateIntegration, channelSyncHealthy, configChangedAt, deactivateIntegration, integrationStates, recordIntegrationCheck } from "../scripts/integration-state-core.mjs";
 
 type Queryable = Pick<PoolClient, "query">;
@@ -122,7 +123,8 @@ export async function checkChannelConnection(ownerId: string, opts: { readbackDa
   try {
     const [held, local] = await Promise.all([
       api(`/availability?filter[property_id]=${encodeURIComponent(property)}&filter[date][gte]=${today}&filter[date][lte]=${end}`),
-      db().query(AVAILABILITY_SQL, [ownerId, today, end, Date.now()]),
+      // with each room type's online limit (owner 02/01/2027) — what the channel sync pushes
+      db().query(AVAILABILITY_SQL, [ownerId, today, end, Date.now()]).then(async (r) => ({ rows: await limitAvailabilityRows((sql, params) => db().query(sql, params), ownerId, r.rows) })),
     ]);
     const diffs: string[] = [];
     for (const m of mappings.rows) {

@@ -65,7 +65,9 @@ const C0_TABLES = ["partner_change_requests", "price_change_log", "ai_budget", "
   // owner 30/12/2026: the online check-in preference fields managed in the PMS — a new table only.
   "checkin_form_settings",
   // owner 30/12/2026: the booking form «Important access information» box managed in the PMS — a new table only.
-  "booking_access_settings"];
+  "booking_access_settings",
+  // owner 02/01/2027: price and online availability per room type (PMS → Δωμάτια → Τύποι δωματίων) — new tables only.
+  "room_type_settings", "room_type_limits"];
 
 const C0_COLUMNS: Record<string, string[]> = {
   // v208: each selected extra of an online checkout (nullable, no default)
@@ -353,7 +355,8 @@ test("1. v206 DB with data → v207 via migrate-core, twice: idempotent, no v206
   // 165 = 163 + «Πληρωμή χωρίς κράτηση» resolutions (unbooked_payment_resolutions: 1 table + 1 index, T6), 27/12/2026
   // 166 = 165 + the online check-in preference fields (checkin_form_settings: 1 table, owner 30/12/2026)
   // 167 = 166 + the booking form access information box (booking_access_settings: 1 table, owner 30/12/2026)
-  assert.equal(c0Statements.length, 167, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
+  // 170 = 167 + price / online availability per room type (room_type_settings, room_type_limits + 1 index), owner 02/01/2027
+  assert.equal(c0Statements.length, 170, "(+ 1 index on audit_logs, + stripe_refunds with 2 indexes and booking_sessions.booking_reference) 6 + 3 + 2 + 16 + 3 + 8 + 1 + 1 + 1 + 1 + 2 + 2 + 4 columns (+ 1 index on guest_announcements), 2 + 2 + 5 + 4 + 1 + 2 + 2 + 5 + 7 + 4 + 4 + 5 + 2 + 1 tables (one-night surcharge + C0 + §7 AI Gateway + §4/§5 + §3 Economics + Γ+ Guest Identity + S2 assets + S3 attribution + S4 ads + S6 inbox + S5 content studio + S7 analytics + video & reels + subtitles + TV minimum volume + TOTP replay + room prices + booking session + capture sent), 3 + 1 + 4 + 1 + 2 + 3 + 6 + 5 + 3 + 1 + 2 + 1 + 1 indexes (+ booking session index)");
 });
 
 // ───────────── 2. rollback v207 → v206 ─────────────

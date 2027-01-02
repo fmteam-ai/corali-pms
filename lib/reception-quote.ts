@@ -2,7 +2,7 @@
 // engine itself (lib/public-rate.ts publicAvailability, the function the booking page and checkout use): nightly rates,
 // seasons and offers, the one-night surcharge, the rate plans (Flexible / Non-refundable with their cancellation days and
 // payment terms) and the same mandatory charges (climate resilience fee …). Never a second price calculation.
-// Warnings (room taken, restriction / stop sell, closed period, minimum stay) do not block: reception may still book.
+// Warnings (room taken, restriction / stop sell, closed period, minimum stay, online limit of the type) do not block: reception may still book.
 import { db } from "@/lib/db";
 import { publicAvailability, stayCharges } from "@/lib/public-rate";
 import { getPaymentPolicy } from "@/lib/payment-policy-db";
@@ -11,7 +11,7 @@ import type { BookingLanguage } from "@/lib/booking-i18n";
 import { stayClosure } from "@/lib/closed-periods-db";
 import { isClimateFee } from "@/lib/climate-fee";
 
-export type ReceptionWarning = "NO_ROOM" | "ROOM_UNAVAILABLE" | "OUT_OF_ORDER" | "CAPACITY" | "MIN_STAY" | "RESTRICTED" | "CLOSED" | "NO_PRICE" | "LONG_STAY";
+export type ReceptionWarning = "NO_ROOM" | "ROOM_UNAVAILABLE" | "OUT_OF_ORDER" | "CAPACITY" | "MIN_STAY" | "RESTRICTED" | "CLOSED" | "NO_PRICE" | "LONG_STAY" | "ONLINE_LIMIT";
 export type ReceptionCharge = { id: number; name: string; category: string; calculationMode: string; multiplier: number; unitCents: number; totalCents: number; climate: boolean };
 export type ReceptionPlan = { key: string; name: string; roomCents: number; totalCents: number; cancellationDays: number; refundPercent: number; paymentPolicy: string; restricted: boolean; depositCents: number; depositPercent: number; fullPayment: boolean; balanceAtHotel: boolean };
 export type ReceptionQuote = {
@@ -58,6 +58,9 @@ export async function receptionQuote(ownerId: string, input: { roomId: number | 
   if (!free && !warnings.includes("CAPACITY")) warnings.push("ROOM_UNAVAILABLE");
   if (!entry) return { ...base, room: { ...roomInfo!, free }, plans: [], warnings: [...warnings, "NO_PRICE"] };
   if (entry.minNights > nights) warnings.push("MIN_STAY");
+  // Owner 02/01/2027: the room type's online limit (PMS → Δωμάτια → Τύποι δωματίων) is reached on a night of the stay.
+  // Reception may still sell the room (the limit is for online sales); it only sees the warning.
+  if (entry.onlineLimitReached) warnings.push("ONLINE_LIMIT");
   const policy = await getPaymentPolicy(ownerId);
   const plans: ReceptionPlan[] = entry.plans.map((p) => {
     const terms = planPaymentTerms(policy, p.payment, p.cancellationDays), total = p.totalCents + chargesCents, pay = calculatePayment(total, input.checkIn, terms.policy);

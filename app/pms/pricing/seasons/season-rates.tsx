@@ -14,7 +14,7 @@ const parse = <T,>(v: string): T[] => { try { const x = JSON.parse(v || "[]"); r
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const palette = ["#dbeef0", "#f6e3cf", "#e3e8f7", "#e7f3dc", "#f4dde6", "#efe9d2"];
 
-export function SeasonRates({ lang, today, rooms, rules, canCreate, canEdit, canDelete }: { lang: PmsLang; today: string; rooms: Room[]; rules: Rule[]; canCreate: boolean; canEdit: boolean; canDelete: boolean }) {
+export function SeasonRates({ lang, today, rooms, rules, canCreate, canEdit, canDelete, typePrices = {} }: { lang: PmsLang; today: string; rooms: Room[]; rules: Rule[]; canCreate: boolean; canEdit: boolean; canDelete: boolean; typePrices?: Record<string, number | null> }) {
   const t = pmsT(lang);
   const router = useRouter();
   const [from, setFrom] = useState(today);
@@ -32,7 +32,8 @@ export function SeasonRates({ lang, today, rooms, rules, canCreate, canEdit, can
   const colour = (id: number) => palette[rules.findIndex((r) => r.id === id) % palette.length];
   // T26 (02/01/2027): the same base price the booking engine charges (lib/public-rate.ts): a room without a price
   // takes its category's highest one, and the category row shows what its first room (by code) sells at.
-  const baseOf = (type: string, code?: string | null) => effectiveRoomBase(rooms, type, code);
+  // Owner 02/01/2027: a price set per room type (PMS → Δωμάτια → Τύποι δωματίων) is the «Βασική» of every room of it.
+  const baseOf = (type: string, code?: string | null) => effectiveRoomBase(rooms, type, code, typePrices);
   const rows = types.flatMap((type) => [{ key: `t:${type}`, type, code: null as string | null, label: type, base: baseOf(type) }, ...(perRoom ? rooms.filter((r) => r.roomType === type).map((r) => ({ key: `r:${r.code}`, type, code: r.code as string | null, label: `  ${r.code}`, base: baseOf(type, r.code) })) : [])]);
 
   const targetLabel = (r: Rule) => {
@@ -107,7 +108,7 @@ export function SeasonRates({ lang, today, rooms, rules, canCreate, canEdit, can
             <tbody>
               {rows.map((row) => (
                 <tr key={row.key} className={row.code ? "srRoomRow" : undefined}>
-                  <th scope="row">{row.code ? <span className="srRoom">{row.code}</span> : <b>{row.label}</b>}<small>{t("sr.base")} {euro(row.base)}</small>{!row.code && (() => { const n = guestNameOf(rooms, row.type); const spread = baseSpread(rooms, row.type); return <>{n && n !== row.type && <small className="srGuestName">{lang === "el" ? "Στη σελίδα κράτησης:" : "On the booking page:"} {n}</small>}{spread && <small className="srSpread" role="note">⚠ {lang === "el" ? `Διαφορετικές βασικές τιμές στα δωμάτια: ${euro(spread[0])} – ${euro(spread[1])}` : `Rooms have different base prices: ${euro(spread[0])} – ${euro(spread[1])}`}</small>}</>; })()}</th>
+                  <th scope="row">{row.code ? <span className="srRoom">{row.code}</span> : <b>{row.label}</b>}<small>{t("sr.base")} {euro(row.base)}</small>{!row.code && (() => { const n = guestNameOf(rooms, row.type); const spread = baseSpread(rooms, row.type, typePrices); return <>{n && n !== row.type && <small className="srGuestName">{lang === "el" ? "Στη σελίδα κράτησης:" : "On the booking page:"} {n}</small>}{spread && <small className="srSpread" role="note">⚠ {lang === "el" ? `Διαφορετικές βασικές τιμές στα δωμάτια: ${euro(spread[0])} – ${euro(spread[1])}` : `Rooms have different base prices: ${euro(spread[0])} – ${euro(spread[1])}`}</small>}</>; })()}</th>
                   {dates.map((d) => {
                     const rule = seasonRuleFor(rules, d, row.type, row.code) as Rule | null;
                     const price = rule ? Number(rule.price_cents) : row.base;
