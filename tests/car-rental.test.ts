@@ -40,3 +40,17 @@ test("car rental on the guest pages: My booking (not cancelled / no-show / check
   const component = readFileSync("app/manage-booking/car-rental.tsx", "utf8");
   assert.match(component, /target="_blank" rel="noopener sponsored"/);
 });
+
+test("night count (owner 02/01/2027): «1 night», not «1 nights», in every guest language", async () => {
+  const { nightsLabel } = await import("../scripts/booking-breakdown-core.mjs");
+  assert.equal(nightsLabel(1, "en"), "1 night");
+  assert.equal(nightsLabel(3, "en"), "3 nights");
+  assert.equal(nightsLabel(1, "el"), "1 νύχτα");
+  assert.equal(nightsLabel(2, "el"), "2 νύχτες");
+  assert.equal(nightsLabel(1, "de"), "1 Nacht");
+  assert.equal(nightsLabel(1, "fr"), "1 nuit");
+  assert.equal(nightsLabel(1, "it"), "1 notte");
+  assert.equal(nightsLabel(1, "es"), "1 noche");
+  assert.equal(nightsLabel(1, "xx"), "1 night");
+  for (const f of ["app/book/result/result.tsx", "app/check-in/form.tsx"]) assert.doesNotMatch(readFileSync(f, "utf8"), /\{n\} \{t\.nights\}|t\.nightsN\.replace/);
+});

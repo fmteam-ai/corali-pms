@@ -6,7 +6,7 @@ import {paymentReturnText} from "@/lib/payment-return-i18n";
 import {paymentResultText} from "@/lib/payment-result-i18n";
 import {returnWaitText} from "@/lib/payment-wait-i18n";
 import {usePaymentReturn,type ReturnView} from "../payment-return";
-import {BREAKDOWN_TEXT,breakdownRows} from "../../../scripts/booking-breakdown-core.mjs";
+import {BREAKDOWN_TEXT,breakdownRows,nightsLabel} from "../../../scripts/booking-breakdown-core.mjs";
 
 const WEBSITE="https://www.hotelcorali.gr";
 const DATE=/^\d{4}-\d{2}-\d{2}$/;
@@ -59,7 +59,7 @@ export function PaymentResult(){
    <p className="brLead">{t.thanksBody}</p>
    {view.reference?<div className="brTicket"><span>{t.bookingNo}</span><strong>{view.reference}</strong></div>:null}
    <dl className="brDetails">
-    {s.checkIn&&s.checkOut?<div className="brWide"><dt>{t.stay}</dt><dd>{day(s.checkIn,lang)} → {day(s.checkOut,lang)}{n>0?<small> · {n} {t.nights}</small>:null}</dd></div>:null}
+    {s.checkIn&&s.checkOut?<div className="brWide"><dt>{t.stay}</dt><dd>{day(s.checkIn,lang)} → {day(s.checkOut,lang)}{n>0?<small> · {nightsLabel(n,lang)}</small>:null}</dd></div>:null}
     {guests?<div><dt>{t.guests}</dt><dd>{guests}</dd></div>:null}
     {s.rooms?<div><dt>{t.rooms}</dt><dd>{s.rooms}</dd></div>:null}
     {/* what fulfilment recorded: paid, held on the card (charged only when captured), a card guarantee, or being checked */}

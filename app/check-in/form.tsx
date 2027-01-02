@@ -10,6 +10,7 @@ import {GuestOrders} from "@/app/manage-booking/guest-orders";
 import {PrefsFields,defaultPrefsForm,prefsFromForm} from "./prefs-fields";
 import type {ResolvedPrefsForm} from "../../scripts/checkin-prefs-core.mjs";
 import {CarRental} from "@/app/manage-booking/car-rental";
+import {nightsLabel} from "../../scripts/booking-breakdown-core.mjs";
 type Options={modes:{mode:string;hubs:{key:string;name:string}[];transfer:boolean}[];vehicles:{key:string;name:string;priceCents:number;maxPassengers:number}[];prefsForm?:ResolvedPrefsForm};
 type Result={instructions:{hubName:string;text:string}|null;transfer:{vehicle:string;priceCents:number}|null;manageToken:string|null};
 type Prefill={booking:{reference:string;checkIn:string;checkOut:string;nights:number;adults:number;children:number;room:{type:string;names:Record<string,string>}};guest:{firstName:string;lastName:string;email:string;phoneCountry:string;phoneLocal:string;arrivalTime:string;travelDetails:string;specialRequests:string;luggageAssistance:boolean;submitted:boolean}};
@@ -39,7 +40,7 @@ export function CheckinForm({token}:{token:string}){
    <header className="cbHead"><h2>{t.yourBooking}</h2><span className="cbRef"><small>{t.bookingRef}</small><b>{prefill.booking.reference}</b></span></header>
    <div className="cbDates">
     <div className="cbDate"><small>{t.in}</small><span className="cbWeekday">{weekday(prefill.booking.checkIn)}</span><b className="cbDay">{dayParts(prefill.booking.checkIn).day}</b><span className="cbMonth">{dayParts(prefill.booking.checkIn).month}</span><span className="cbYear">{year(prefill.booking.checkIn)}</span></div>
-    <div className="cbNights" aria-label={t.nightsN.replace("{n}",String(prefill.booking.nights))}><span>🌙 {t.nightsN.replace("{n}",String(prefill.booking.nights))}</span><i aria-hidden="true"/></div>
+    <div className="cbNights" aria-label={nightsLabel(prefill.booking.nights,lang)}><span>🌙 {nightsLabel(prefill.booking.nights,lang)}</span><i aria-hidden="true"/></div>
     <div className="cbDate"><small>{t.out}</small><span className="cbWeekday">{weekday(prefill.booking.checkOut)}</span><b className="cbDay">{dayParts(prefill.booking.checkOut).day}</b><span className="cbMonth">{dayParts(prefill.booking.checkOut).month}</span><span className="cbYear">{year(prefill.booking.checkOut)}</span></div>
    </div>
    <ul className="cbFacts">

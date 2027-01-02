@@ -4,7 +4,7 @@
 // «See you soon in Paros!». Pure (unit tested); tables and inline styles only, so mail clients show it the same way.
 // The texts are the page's own (lib/payment-result-i18n.ts; tests/confirmation-email.test.ts keeps them identical).
 import { contactLines, esc, normalizeBrand } from "./email-brand-core.mjs";
-import { BREAKDOWN_TEXT, breakdownRows, loadBookingBreakdown } from "./booking-breakdown-core.mjs";
+import { BREAKDOWN_TEXT, breakdownRows, loadBookingBreakdown, nightsLabel } from "./booking-breakdown-core.mjs";
 import { carRental } from "./car-rental-core.mjs";
 
 /**
@@ -53,7 +53,7 @@ export function confirmationRows(f, lang) {
   const t = CONFIRMATION_TEXT[lang] ?? CONFIRMATION_TEXT.en;
   const rows = [];
   const n = nightsOf(f.checkIn, f.checkOut);
-  if (day(f.checkIn, lang) && day(f.checkOut, lang)) rows.push({ key: "stay", wide: true, label: t.stay, value: `${day(f.checkIn, lang)} → ${day(f.checkOut, lang)}`, small: n > 0 ? `${n} ${t.nights}` : "" });
+  if (day(f.checkIn, lang) && day(f.checkOut, lang)) rows.push({ key: "stay", wide: true, label: t.stay, value: `${day(f.checkIn, lang)} → ${day(f.checkOut, lang)}`, small: n > 0 ? nightsLabel(n, lang) : "" });
   const guests = [Number(f.adults) > 0 ? `${Number(f.adults)} ${t.adults}` : "", Number(f.children) > 0 ? `${Number(f.children)} ${t.children}` : ""].filter(Boolean).join(" · ");
   if (guests) rows.push({ key: "guests", label: t.guests, value: guests });
   const room = roomLabel(f.roomTypes);

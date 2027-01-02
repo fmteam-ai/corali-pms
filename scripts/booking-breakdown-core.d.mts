@@ -10,3 +10,4 @@ export declare function balanceMode(balanceCents: number, booking: Record<string
 export declare function extraQuantity(mode: string, ctx: { nights: number; adults: number; children: number; rooms: number }): number;
 export declare function loadBookingBreakdown(q: (text: string, values: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>, ownerId: string, bookingIds: number | number[], lang: string, o?: { today?: string }): Promise<BookingBreakdown | null>;
 export declare function breakdownRows(b: BookingBreakdown | null | undefined, lang: string, o?: { paidLabel?: boolean }): BreakdownRow[];
+export declare function nightsLabel(n: number, lang: string): string;

@@ -37,6 +37,12 @@ export function folioLabel(description, lang) {
   return (lang === "el" ? parts[0] : parts[1]).trim() || d;
 }
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+/** Owner 02/01/2027: «1 night», not «1 nights» — the night count with the right singular / plural word. */
+const NIGHT_WORDS = { el: ["νύχτα", "νύχτες"], en: ["night", "nights"], fr: ["nuit", "nuits"], de: ["Nacht", "Nächte"], it: ["notte", "notti"], es: ["noche", "noches"] };
+export function nightsLabel(n, lang) {
+  const w = NIGHT_WORDS[String(lang ?? "").slice(0, 2)] ?? NIGHT_WORDS.en;
+  return `${n} ${Number(n) === 1 ? w[0] : w[1]}`;
+}
 const nightsOf = (a, b) => (DATE.test(String(a)) && DATE.test(String(b)) ? Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 864e5)) : 0);
 
 /**
@@ -98,7 +104,7 @@ export async function loadBookingBreakdown(q, ownerId, bookingIds, lang, { today
   }
   const hasFolio = Number(nights.rows[0]?.n ?? 0) > 0 || rows.length > 0;
   if (!hasFolio) accommodation = totalBooked;
-  if (accommodation) lines.push({ key: "accommodation", label: t.accommodation, amountCents: accommodation, small: (() => { const n = nightsOf(bookings[0].check_in, bookings[0].check_out); return n ? `${n} ${t.nights}` : ""; })() });
+  if (accommodation) lines.push({ key: "accommodation", label: t.accommodation, amountCents: accommodation, small: (() => { const n = nightsOf(bookings[0].check_in, bookings[0].check_out); return n ? nightsLabel(n, L) : ""; })() });
   // The online checkout's extras («Πρόσθετες υπηρεσίες / Extras», split over the rooms): each extra by name × quantity
   // from the checkout, when those add up to exactly what the folio holds; otherwise the folio's one line.
   if (onlineExtras) {
